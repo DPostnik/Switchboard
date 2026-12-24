@@ -19,17 +19,19 @@ struct OverviewView: View {
     var body: some View {
         let project = model.overviewProject
         let everything = model.overviewWaiting
+        // The page and the coordinator below it share their edges.
+        let contentWidth: CGFloat = project == nil ? .ui(1080) : .ui(760)
         VStack(spacing: 0) {
             ScrollView {
                 Group {
                     if let project { projectPage(project, waiting: everything.filter { $0.project == project.id }) } else { commonPage(everything) }
-                }.padding(.horizontal, .ui(24)).padding(.vertical, .ui(16)).frame(maxWidth: .infinity)
+                }.frame(maxWidth: contentWidth, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(16)).frame(maxWidth: .infinity)
                 .background(OverlayScrollers())
             }
             // Each page starts at its top.
             .id(project?.id)
             if model.coordinator.home != nil {
-                OverviewCoordinatorView(model: model, coordinator: model.coordinator, pageHeight: height)
+                OverviewCoordinatorView(model: model, coordinator: model.coordinator, pageHeight: height, contentWidth: contentWidth)
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
@@ -55,7 +57,7 @@ struct OverviewView: View {
                 }
                 if !quiet.isEmpty { quietLine(quiet.map(\.project)) }
             }
-        }.frame(maxWidth: .ui(1080), alignment: .leading)
+        }
     }
 
     private func quietLine(_ projects: [Project]) -> some View {
@@ -91,7 +93,7 @@ struct OverviewView: View {
             if project.hasOverviewModule {
                 ProjectOverviewBlocks(model: model, project: project, overview: model.projectOverviews.snapshots[project.id]?.overview)
             }
-        }.frame(maxWidth: .ui(760), alignment: .leading)
+        }
     }
 
     @ViewBuilder private func archiveDoneButton(_ chats: [OverviewChat]) -> some View {
@@ -293,7 +295,7 @@ struct OverviewView: View {
                     .help(L10n.text("Блокеры из отчётов заданий по расписанию и неудачные запуски. Сообщение остаётся здесь, пока ты не отметишь его решённым. Неудачный запуск закрывается сам после следующего успешного запуска того же задания.",
                                     "Blockers from scheduled task reports and failed runs. A message stays here until you mark it resolved. A failed run clears itself after the next successful run of the same task."))
             }
-            ForEach(open) { item in card(item) }
+            if !open.isEmpty { importantRows(open) }
             if !resolved.isEmpty {
                 HStack {
                     Button { showingResolved.toggle() } label: {
@@ -306,7 +308,7 @@ struct OverviewView: View {
                             .buttonStyle(PointerButtonStyle(base: .plain)).foregroundStyle(.secondary)
                     }
                 }.font(.ui(.callout).weight(.medium)).padding(.top, 4)
-                if showingResolved { ForEach(resolved) { item in card(item) } }
+                if showingResolved { importantRows(resolved) }
             }
         }
     }
@@ -342,48 +344,54 @@ struct OverviewView: View {
         }
     }
 
-    private func card(_ item: AttentionItem) -> some View {
-        let tint = item.kind == .blocker ? AttentionPalette.accent : AttentionPalette.problem
-        return HStack(alignment: .top, spacing: 12) {
-            Image(systemName: item.kind == .quotaWait ? "hourglass" : item.kind == .blocker ? "exclamationmark.triangle.fill" : "xmark.octagon.fill")
-                .font(.ui(.title3)).foregroundStyle(item.isOpen ? tint : .secondary)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(item.kind == .quotaWait ? L10n.text("Ожидание лимита", "Waiting for quota") : item.kind == .blocker ? L10n.text("Блокер", "Blocker") : L10n.text("Проблема запуска", "Run problem"))
-                    .font(.ui(.caption).weight(.semibold)).foregroundStyle(item.isOpen ? tint : .secondary)
-                let headline = item.headline
-                Text(verbatim: headline.title).font(.ui(.body).weight(.medium)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                if let detail = headline.context {
-                    Text(verbatim: detail).font(.ui(.callout)).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(6)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Text(meta(item)).font(.ui(.caption)).foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    if item.isOpen {
-                        Button { Task { await model.resolveAttention(item.id) } } label: {
-                            Label(L10n.text("Решено", "Resolved"), systemImage: "checkmark")
-                        }.buttonStyle(DeskButtonStyle(kind: .primary))
-                    } else {
-                        Button { Task { await model.reopenAttention(item.id) } } label: {
-                            Label(L10n.text("Вернуть", "Reopen"), systemImage: "arrow.uturn.backward")
-                        }.buttonStyle(DeskButtonStyle())
-                    }
-                    if let jobID = item.jobID, model.jobLedger.jobs.contains(where: { $0.id == jobID }) {
-                        Button { model.openScheduledJob(jobID) } label: {
-                            Label(L10n.text("Открыть задание", "Open task"), systemImage: "calendar")
-                        }.buttonStyle(DeskButtonStyle())
-                    }
-                    if let thread = item.threadID, let chat = model.chat(thread) {
-                        Button { Task { await model.openChat(chat) } } label: {
-                            Label(L10n.text("Открыть отчёт", "Open report"), systemImage: "bubble.left")
-                        }.buttonStyle(DeskButtonStyle())
-                    }
-                }.padding(.top, 4)
+    private func importantRows(_ items: [AttentionItem]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Divider()
+            ForEach(items) { item in
+                importantRow(item)
+                Divider()
             }
-            Spacer(minLength: 0)
         }
-        .padding(16)
-        .background(!item.isOpen ? DeskPalette.subtle : item.kind == .blocker ? DeskPalette.attentionWash : DeskPalette.problemWash,
-                    in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func importantRow(_ item: AttentionItem) -> some View {
+        let blocker = item.kind == .blocker, headline = item.headline, meta = meta(item)
+        return OverviewActionRow {
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                HStack(spacing: .ui(6)) {
+                    Image(systemName: item.kind == .quotaWait ? "hourglass" : blocker ? "exclamationmark.triangle.fill" : "xmark.octagon.fill")
+                        .font(.ui(size: 11, weight: .semibold)).accessibilityHidden(true)
+                        .foregroundStyle(!item.isOpen ? DeskPalette.muted : blocker ? AttentionPalette.accent : AttentionPalette.problem)
+                    Text(item.kind == .quotaWait ? L10n.text("Ожидание лимита", "Waiting for quota") : blocker ? L10n.text("Блокер", "Blocker") : L10n.text("Проблема запуска", "Run problem"))
+                        .font(.ui(.caption).weight(.semibold)).fixedSize()
+                        .foregroundStyle(!item.isOpen ? DeskPalette.muted : blocker ? DeskPalette.attentionInk : DeskPalette.problemInk)
+                    Text(verbatim: meta).font(.ui(.caption)).foregroundStyle(DeskPalette.muted).lineLimit(1).help(meta)
+                }
+                Text(verbatim: headline.title).font(.ui(.body).weight(.semibold)).foregroundStyle(DeskPalette.ink).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let detail = headline.context {
+                    Text(verbatim: detail).font(.ui(.callout)).foregroundStyle(DeskPalette.inkSoft).textSelection(.enabled).lineLimit(3)
+                        .frame(maxWidth: .ui(680), alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } buttons: {
+            if item.isOpen {
+                Button(L10n.text("Решено", "Resolved")) { Task { await model.resolveAttention(item.id) } }
+                    .buttonStyle(DeskButtonStyle(kind: .primary, compact: true)).fixedSize()
+            } else {
+                Button(L10n.text("Вернуть", "Reopen")) { Task { await model.reopenAttention(item.id) } }
+                    .buttonStyle(DeskButtonStyle(compact: true)).foregroundStyle(DeskPalette.ink).fixedSize()
+            }
+            if let jobID = item.jobID, model.jobLedger.jobs.contains(where: { $0.id == jobID }) {
+                Button(L10n.text("Открыть задание", "Open task")) { model.openScheduledJob(jobID) }
+                    .buttonStyle(DeskButtonStyle(compact: true)).foregroundStyle(DeskPalette.ink).fixedSize()
+            }
+            if let thread = item.threadID, let chat = model.chat(thread) {
+                Button(L10n.text("Открыть отчёт", "Open report")) { Task { await model.openChat(chat) } }
+                    .buttonStyle(DeskButtonStyle(compact: true)).foregroundStyle(DeskPalette.ink).fixedSize()
+            }
+        }
+        .accessibilityLabel(headline.title)
     }
 
     private func meta(_ item: AttentionItem) -> String {

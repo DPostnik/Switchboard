@@ -15,6 +15,8 @@ import Foundation
     @Published private(set) var starting = false
     /// The user's change of provider is connecting the new agent and closing the old conversation.
     @Published private(set) var changingAgent = false
+    /// The panel shows its conversation. Only the user's focus, clicks and messages open it, never a reply.
+    @Published var isExpanded = false
     /// The chat whose messages `transcript` holds.
     private var loadedChatID: String?
     /// The project page that was open when a message was written, by message ID: a queued message goes out later.

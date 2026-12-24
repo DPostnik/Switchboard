@@ -22,14 +22,17 @@ public struct NativeTranscript: NSViewRepresentable {
     let isLoading: Bool
     /// Monotonic version of rows before the active tail; unchanged on streaming deltas so updates skip O(N) prefix scans.
     let prefixVersion: Int?
+    /// The text takes the whole width instead of the readable column with margins.
+    let fillsWidth: Bool
     /// Read while the parent renders, so a zoom or theme change updates the view.
     let zoom = InterfaceZoom.shared.scale
     let theme = AppThemeStore.shared.theme
     public init(items: [TranscriptItem], conversationID: String?, followOutput: Bool, isWorking: Bool = false, workingStatus: String? = nil,
                 workingSince: Date? = nil, unreadCompletionID: String? = nil, unreadResponseItemID: String? = nil, projectPath: String? = nil,
-                isLoading: Bool = false, prefixVersion: Int? = nil, onOpenFile: ((URL, Int?) -> Void)? = nil, onReadToEnd: ((String, String) -> Void)? = nil) {
+                isLoading: Bool = false, prefixVersion: Int? = nil, fillsWidth: Bool = false, onOpenFile: ((URL, Int?) -> Void)? = nil,
+                onReadToEnd: ((String, String) -> Void)? = nil) {
         self.isLoading = isLoading
-        self.prefixVersion = prefixVersion
+        self.prefixVersion = prefixVersion; self.fillsWidth = fillsWidth
         self.unreadCompletionID = unreadCompletionID; self.onReadToEnd = onReadToEnd; self.projectPath = projectPath
         self.onOpenFile = onOpenFile
         self.unreadResponseItemID = unreadResponseItemID
@@ -55,6 +58,7 @@ public struct NativeTranscript: NSViewRepresentable {
         view.onOpenFile = onOpenFile
         view.zoom = zoom
         view.theme = theme
+        view.fillsWidth = fillsWidth
         // Covered (loading, or an empty chat): the view keeps what it shows. Taking the empty items would make the chat's
         // first items an ordinary update, rendered all at once instead of from the end.
         view.isCovered = isLoading || items.isEmpty
@@ -193,6 +197,10 @@ public struct NativeTranscript: NSViewRepresentable {
     public private(set) var hoveredItemID: String?
     /// Transcript text keeps a readable column; wider windows add margins instead of longer lines.
     public static let readableWidth: CGFloat = 760
+    /// The owner sets the width, so the text has no margins, column limit or minimap.
+    public var fillsWidth = false {
+        didSet { if fillsWidth != oldValue { needsLayout = true } }
+    }
     /// Interface zoom. Magnification keeps every font, inset and table width in proportion;
     /// TextKit lays out in unscaled document points, so the readable column scales too.
     public var zoom: CGFloat = 1 {
@@ -490,7 +498,8 @@ public struct NativeTranscript: NSViewRepresentable {
             if let scroll = current as? TranscriptScrollView, scroll.transcript.usesFindBar { return scroll }
             view = current.superview
         }
-        guard let chat = chatTranscript, chat.window != nil, !chat.isCovered else { return nil }
+        // The coordinator's collapsed conversation stays in the window without a visible part.
+        guard let chat = chatTranscript, chat.window != nil, !chat.isCovered, !chat.fillsWidth || !chat.visibleRect.isEmpty else { return nil }
         return chat
     }
 
@@ -920,13 +929,14 @@ public struct NativeTranscript: NSViewRepresentable {
     public override func layout() {
         changingLayout = true
         defer { changingLayout = false; rememberPosition() }
-        let margin = max(24, ((contentView.bounds.width - Self.readableWidth) / 2).rounded(.down))
-        if abs(transcript.textContainerInset.width - margin) > 0.5 {
-            transcript.textContainerInset = NSSize(width: margin, height: 24)
+        let margin = fillsWidth ? 0 : max(24, ((contentView.bounds.width - Self.readableWidth) / 2).rounded(.down))
+        let verticalInset: CGFloat = fillsWidth ? 12 : 24
+        if abs(transcript.textContainerInset.width - margin) > 0.5 || transcript.textContainerInset.height != verticalInset {
+            transcript.textContainerInset = NSSize(width: margin, height: verticalInset)
         }
         // Set here, not tracked from the view: the rounded margins made the column 760 or 761 points wide, and every message
         // wrapped and got its style again whenever the sidebar came or went.
-        let column = min(Self.readableWidth, contentView.bounds.width - 48)
+        let column = fillsWidth ? max(0, contentView.bounds.width) : min(Self.readableWidth, contentView.bounds.width - 48)
         if let container = transcript.textContainer, column > 0, abs(container.size.width - column) > 0.01 {
             container.size = NSSize(width: column, height: CGFloat.greatestFiniteMagnitude)
         }
@@ -1037,7 +1047,7 @@ public struct NativeTranscript: NSViewRepresentable {
     }
 
     private func layoutMinimap(margin: CGFloat) {
-        guard !isDocument, !isCovered,
+        guard !isDocument, !isCovered, !fillsWidth,
               bounds.width >= TranscriptMinimapLayout.minViewportWidth,
               bounds.height >= TranscriptMinimapLayout.minViewportHeight else {
             minimap.clearHover()

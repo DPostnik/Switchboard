@@ -3,6 +3,27 @@ import ContextCore
 import ContextTranscript
 import SwiftUI
 
+/// A row of "Needs you": text and its buttons on one line, or the buttons below when they would leave the text too little room.
+struct OverviewActionRow<Content: View, Buttons: View>: View {
+    @ViewBuilder let content: Content
+    @ViewBuilder let buttons: Buttons
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: .ui(28)) {
+                content.frame(minWidth: .ui(400), idealWidth: .ui(400), maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: .ui(6)) { buttons }.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: .ui(10)) {
+                content.frame(maxWidth: .infinity, alignment: .leading)
+                WrapLayout(spacing: .ui(6)) { buttons }
+            }
+        }
+        .padding(.vertical, .ui(12))
+        .accessibilityElement(children: .contain)
+    }
+}
+
 /// A chat in "Needs you" that asks or failed: what to decide, what happened, and the replies the agent offered.
 /// Every text comes from a chat, so it is shown as plain text without links or markup.
 struct OverviewQuestionRow: View {
@@ -13,20 +34,8 @@ struct OverviewQuestionRow: View {
 
     var body: some View {
         let check = waiting == .reply ? chat.currentTurnCheck : nil
-        // One column when the buttons would leave the text too little room.
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: .ui(28)) {
-                text(check).frame(minWidth: .ui(400), idealWidth: .ui(400), maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: .ui(6)) { buttons(check) }.fixedSize()
-            }
-            VStack(alignment: .leading, spacing: .ui(10)) {
-                text(check).frame(maxWidth: .infinity, alignment: .leading)
-                WrapLayout(spacing: .ui(6)) { buttons(check) }
-            }
-        }
-        .padding(.vertical, .ui(12))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(check?.question?.text ?? chat.title)
+        OverviewActionRow { text(check) } buttons: { buttons(check) }
+            .accessibilityLabel(check?.question?.text ?? chat.title)
     }
 
     private func text(_ check: TurnCheck?) -> some View {

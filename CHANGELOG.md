@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- `Overview` uses compact rows for `Important` items (with `Resolved`, `Open task`, and `Open report`), aligns the page and the coordinator panel to one width, lets the coordinator's messages use the full panel width, and expands or collapses the coordinator smoothly by focus (click inside to expand, click outside or press `Esc` to collapse while keeping the draft and running reply).
+
 - The coordinator in `Overview` has a model picker next to the message field: model, reasoning level and provider. A new model applies from the next message. Another provider cannot continue the conversation, so the app says so first, then starts a new one and keeps the old one in the archive. The choice survives a restart and holds for new conversations. The coordinator's role is fixed and no longer has a picker on its full-size page or in Switchboard Web.
 
 - A chat no longer reports your Chrome as disconnected right after Switchboard restarts. The extension needs up to 30 seconds to reconnect, and the first command used to fail at once; now it waits up to 40 seconds and then runs once. If Chrome is really closed, the refusal still comes at once after that. Click `Update extension files` in the Browser settings once to get this.

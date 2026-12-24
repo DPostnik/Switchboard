@@ -377,6 +377,46 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     AppThemeStore.shared.set(.defaultTheme)
 }
 
+/// The coordinator's panel closed and open below several important messages, in a small and a large window.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["SWITCHBOARD_OVERVIEW_CAPTURE"] != nil))
+@MainActor func overviewCoordinatorCapture() async throws {
+    let environment = ProcessInfo.processInfo.environment
+    let folder = URL(fileURLWithPath: try #require(environment["SWITCHBOARD_OVERVIEW_CAPTURE"])), language = environment["SWITCHBOARD_OVERVIEW_LANGUAGE"] ?? "en"
+    UserDefaults.standard.setVolatileDomain([AppLanguage.preferenceKey: language], forName: UserDefaults.argumentDomain)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    _ = NSApplication.shared
+    let fixture = try OverviewFixture(enabled: false), model = fixture.model, coordinator = model.coordinator
+    defer { try? FileManager.default.removeItem(at: fixture.root); AppThemeStore.shared.set(.defaultTheme) }
+    var job = ManagedJob(); job.name = "Morning search"; job.projectID = fixture.project.id
+    model.jobLedger.jobs = [job]
+    model.state.chats = [fixture.chat("report") { $0.scheduledJobID = job.id }, fixture.chat("Fix the header", in: fixture.other), fixture.chat("coordinator") { $0.coordinator = true }]
+    func item(_ kind: AttentionItem.Kind, _ text: String, _ detail: String? = nil) -> AttentionItem {
+        AttentionItem(kind: kind, text: text, detail: detail, jobID: job.id, jobName: job.name, runID: nil, threadID: "report", now: Date())
+    }
+    model.attention.items = [
+        item(.blocker, "Log in to the job board again. The session ended during the night, so the search read only the public pages. "
+             + "The saved filters and the messages from recruiters are missing from this report until you sign in. The next run is tomorrow at nine."),
+        item(.runProblem, "The run stopped before the report", "The agent lost its connection twice and did not finish the search."),
+        item(.quotaWait, "The run waits for the weekly limit"),
+    ]
+    await coordinator.load()
+    coordinator.transcript.replace([
+        TranscriptItem(id: "u1", kind: "user", text: "What needs me today?"),
+        TranscriptItem(id: "a1", kind: "assistant", text: "Two things need you:\n\n1. **Job board**: the session ended, so sign in again before tomorrow's run.\n2. **Header**: the change is ready for a look.\n\n"
+                       + "Everything else works without you. The weekly limit resets tonight and the waiting run continues by itself, so there is nothing to restart by hand."),
+        TranscriptItem(id: "u2", kind: "user", text: "Start the header review"),
+        TranscriptItem(id: "a2", kind: "assistant", text: "I prepared a launch card for the review. It starts when you confirm it."),
+    ])
+    AppThemeStore.shared.set(.swissZinc)
+    for size in [NSSize(width: 820, height: 748), NSSize(width: 1360, height: 860)] {
+        for expanded in [false, true] {
+            coordinator.isExpanded = expanded
+            try capture(OverviewView(model: model), size: size, .swissZinc,
+                        to: folder.appendingPathComponent("coordinator-\(expanded ? "expanded" : "collapsed")-\(Int(size.width))x\(Int(size.height))-\(language).png"))
+        }
+    }
+}
+
 @MainActor private func capture(_ view: some View, size: NSSize, _ theme: AppTheme, to file: URL) throws {
     let host = NSHostingView(rootView: view.environment(\.locale, L10n.locale).preferredColorScheme(theme.colorScheme))
     let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)

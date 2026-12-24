@@ -1,8 +1,11 @@
 import AgentContract
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import ContextCore
 @testable import ContextDesk
+@testable import ContextTranscript
 
 @MainActor private struct CoordinatorFixture {
     let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("coordinator-\(UUID().uuidString)")
@@ -370,4 +373,123 @@ private extension CoordinatorFixture {
     #expect(await fixture.eventually { exists("now.response.json") })
     let reply = try JSONDecoder().decode(ChatArchiveReply.self, from: Data(contentsOf: folder.appendingPathComponent("now.response.json")))
     #expect(reply.status == .done && model.isArchived(chat.id) && !exists("now.request.json"))
+}
+
+// MARK: Panel
+
+@Test func clicksOpenThePanelInsideAndCloseItOutside() {
+    let panel = CGRect(x: 0, y: 0, width: 800, height: 300), toggle = CGRect(x: 24, y: 260, width: 120, height: 20)
+    let content = CGRect(x: 0, y: 0, width: 800, height: 700)
+    func click(_ x: CGFloat, _ y: CGFloat, covered: Bool = false, toggle: CGRect? = toggle) -> Bool? {
+        CoordinatorPanelFocus.expanded(afterClickAt: CGPoint(x: x, y: y), panel: panel, toggle: toggle, content: content, covered: covered)
+    }
+    #expect(click(400, 40) == true && click(400, 500) == false)
+    // The arrow toggles by itself; before the first message there is none.
+    #expect(click(60, 270) == nil && click(60, 270, toggle: nil) == true)
+    // The title bar, and a sheet, popover or palette above the page.
+    #expect(click(400, 720) == nil)
+    #expect(click(400, 40, covered: true) == nil && click(400, 500, covered: true) == nil)
+}
+
+@Test func escapeClosesOnlyAnOpenUncoveredPanel() {
+    #expect(CoordinatorPanelFocus.escapeCollapses(expanded: true, covered: false, editingText: false))
+    #expect(!CoordinatorPanelFocus.escapeCollapses(expanded: false, covered: false, editingText: false))
+    #expect(!CoordinatorPanelFocus.escapeCollapses(expanded: true, covered: true, editingText: false))
+    #expect(!CoordinatorPanelFocus.escapeCollapses(expanded: true, covered: false, editingText: true))
+}
+
+@Test @MainActor func aCollapsedPanelKeepsTheDraftTheReplyAndTheConversation() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    await fixture.say("One")
+    let chat = try #require(coordinator.chat)
+    let image = fixture.root.appendingPathComponent("shot.png")
+    try Data().write(to: image)
+    let draft = "Look at \(image.path) "
+    coordinator.composer.text = draft
+    let images = coordinator.composer.images
+    #expect(images.count == 1)
+    coordinator.isExpanded = true
+
+    _ = NSApplication.shared
+    let host = NSHostingView(rootView: VStack(spacing: 0) {
+        Color.clear
+        OverviewCoordinatorView(model: model, coordinator: coordinator, pageHeight: 700, contentWidth: 760)
+    })
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false; window.contentView = host
+    func find<View: NSView>(_ type: View.Type, in view: NSView) -> View? {
+        (view as? View) ?? view.subviews.lazy.compactMap { find(type, in: $0) }.first
+    }
+    #expect(await fixture.eventually { host.layoutSubtreeIfNeeded(); return find(TranscriptScrollView.self, in: host)?.frame.height ?? 0 > 0 })
+    let conversation = try #require(find(TranscriptScrollView.self, in: host)), size = conversation.frame.size
+    let field = try #require(find(ComposerTextView.self, in: host))
+    #expect(conversation.fillsWidth && size.width == 752)
+    let middle = NSPoint(x: 400, y: conversation.convert(conversation.bounds, to: nil).midY)
+    func hit() -> NSView? { host.hitTest(host.superview?.convert(middle, from: nil) ?? middle) }
+    #expect(hit()?.isDescendant(of: conversation) == true)
+    window.makeFirstResponder(field)
+
+    coordinator.isExpanded = false
+    #expect(await fixture.eventually { host.layoutSubtreeIfNeeded(); return window.firstResponder !== field && conversation.transcript.visibleRect.isEmpty })
+    // The same view at the same size, and what is behind it gets the clicks.
+    #expect(find(TranscriptScrollView.self, in: host) === conversation && conversation.frame.size == size)
+    #expect(hit()?.isDescendant(of: conversation) != true)
+    #expect(TranscriptScrollView.findTarget(in: window) !== conversation)
+    #expect(coordinator.composer.text == draft && coordinator.composer.images == images && field.string == draft)
+    #expect(model.isBusy(threadID: chat.id))
+
+    // The reply arrives unread and leaves the panel closed.
+    try fixture.endTurn()
+    #expect(!coordinator.isExpanded && coordinator.composer.text == draft)
+}
+
+@Test @MainActor func windowEventsOpenAndCloseThePanel() async throws {
+    let fixture = try await CoordinatorFixture(), coordinator = fixture.coordinator; defer { fixture.remove() }
+    _ = NSApplication.shared
+    let host = NSHostingView(rootView: VStack(spacing: 0) {
+        Color.clear
+        OverviewCoordinatorView(model: fixture.model, coordinator: coordinator, pageHeight: 700, contentWidth: 760)
+    })
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false; window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    func click(_ x: CGFloat, _ y: CGFloat) throws {
+        NSApp.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: 0,
+                                                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+    }
+    func find(_ view: NSView) -> ComposerTextView? { (view as? ComposerTextView) ?? view.subviews.lazy.compactMap(find).first }
+    let field = try #require(find(host))
+    // The panel's edge beside the field, then the page. There is no chat yet, so the panel has no header.
+    try click(5, 5)
+    #expect(await fixture.eventually { coordinator.isExpanded })
+    window.makeFirstResponder(field)
+    try click(400, 600)
+    #expect(await fixture.eventually { !coordinator.isExpanded && window.firstResponder !== field })
+
+    // SwiftUI reports a change only between rendered states.
+    func open() async throws { coordinator.isExpanded = true; try await Task.sleep(for: .milliseconds(100)); host.layoutSubtreeIfNeeded() }
+    try await open()
+    window.makeFirstResponder(field)
+    field.cancelOperation(nil)
+    #expect(!coordinator.isExpanded)
+    #expect(await fixture.eventually { window.firstResponder !== field })
+    try await open()
+    NSApp.sendEvent(try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                  context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
+    #expect(!coordinator.isExpanded)
+}
+
+@Test @MainActor func theCoordinatorTextFillsItsWidth() throws {
+    let scroll = TranscriptScrollView()
+    scroll.frame = NSRect(x: 0, y: 0, width: 1080, height: 500)
+    scroll.update(items: (1...3).flatMap { [TranscriptItem(id: "u\($0)", kind: "user", text: "Question"), TranscriptItem(id: "a\($0)", kind: "assistant", text: "Answer")] },
+                  conversationID: "width", followOutput: false)
+    let container = try #require(scroll.transcript.textContainer)
+    scroll.layoutSubtreeIfNeeded()
+    #expect(container.size.width == TranscriptScrollView.readableWidth && scroll.transcript.textContainerInset == NSSize(width: 160, height: 24))
+    #expect(!scroll.minimap.isHidden)
+    scroll.fillsWidth = true
+    scroll.layoutSubtreeIfNeeded()
+    #expect(container.size.width == scroll.contentView.bounds.width && scroll.transcript.textContainerInset == NSSize(width: 0, height: 12))
+    #expect(scroll.minimap.isHidden)
 }

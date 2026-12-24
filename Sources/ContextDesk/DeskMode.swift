@@ -58,9 +58,9 @@ extension DeskModel {
     /// Esc goes back unless a document fills the window or the open chat has a typed message.
     var escapeGoesBack: Bool { overviewBack != nil && !documentExpanded && (showingPage || !composer.hasText) }
 
-    /// Esc outside the composer (`ChatView` handles its own). True when the key was used.
+    /// Esc outside the composer (`ChatView` handles its own; the open coordinator collapses first, `OverviewCoordinatorView`). True when the key was used.
     func handleEscape(_ event: NSEvent) -> Bool {
-        guard !event.isARepeat, escapeGoesBack, let window = event.window, window === navigation.window,
+        guard !event.isARepeat, escapeGoesBack, !(showingAttention && coordinator.isExpanded), let window = event.window, window === navigation.window,
               !navigation.paletteShown, ImageViewerState.shared.current == nil else { return false }
         // An edited text and a search bar have their own Esc.
         if let text = window.firstResponder as? NSTextView,

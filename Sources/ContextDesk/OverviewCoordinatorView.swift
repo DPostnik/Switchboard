@@ -1,4 +1,5 @@
 import AgentContract
+import AppKit
 import ContextCore
 import ContextTranscript
 import SwiftUI
@@ -8,7 +9,7 @@ struct OverviewCoordinatorView: View {
     @ObservedObject var model: DeskModel
     @ObservedObject var coordinator: OverviewCoordinator
     let pageHeight: CGFloat
-    @AppStorage("overviewCoordinatorOpen") private var open = true
+    let contentWidth: CGFloat
     @AppStorage(DictationController.enabledKey) private var dictationEnabled = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var focused = false
@@ -16,6 +17,8 @@ struct OverviewCoordinatorView: View {
     @State private var dictation = DictationController()
     /// Without an engine it never opens its list.
     @State private var skills = SkillSuggestionController()
+    @State private var panelArea = ViewReference()
+    @State private var toggleArea = ViewReference()
 
     var body: some View {
         let chat = coordinator.chat
@@ -24,13 +27,18 @@ struct OverviewCoordinatorView: View {
         let cards = chat.flatMap { model.handoffProposalsByChat[$0.id] } ?? []
         let decides = action != nil || access != nil || !cards.isEmpty
         // A card needs about 480 points with the field; in a low window it takes the conversation's place.
-        let conversation = decides ? min(pageHeight * 0.3, pageHeight - .ui(560)) : pageHeight * 0.4
+        let conversation = decides ? min(pageHeight * 0.3, pageHeight - .ui(560)) : max(0, min(pageHeight * 0.45, pageHeight * 0.5 - .ui(110)))
+        let expanded = coordinator.isExpanded
         VStack(spacing: .ui(8)) {
             if chat != nil || coordinator.starting {
-                header(chat)
-                if open, conversation >= 160 {
-                    CoordinatorConversation(model: model, transcript: coordinator.transcript, activity: model.activity, chat: chat, starting: coordinator.starting)
-                        .frame(height: conversation)
+                header(chat, decides: decides)
+                if conversation >= 120 {
+                    CoordinatorConversation(model: model, transcript: coordinator.transcript, activity: model.activity, chat: chat, starting: coordinator.starting,
+                                            expanded: expanded)
+                        // The text keeps its size while the outer frame moves, so the animation never lays it out again.
+                        .frame(height: conversation, alignment: .bottom)
+                        .frame(height: expanded ? conversation : 0, alignment: .bottom).clipped()
+                        .allowsHitTesting(expanded).accessibilityHidden(!expanded)
                 }
             }
             if let action {
@@ -42,22 +50,32 @@ struct OverviewCoordinatorView: View {
             }
             field(chat)
         }
-        .frame(maxWidth: InterfaceZoom.shared.scaled(TranscriptScrollView.readableWidth))
+        .frame(maxWidth: contentWidth)
         .padding(.horizontal, .ui(24)).padding(.top, .ui(8)).padding(.bottom, .ui(14)).frame(maxWidth: .infinity)
         .overlay(alignment: .top) { DeskPalette.border.frame(height: 1) }
+        .background(CoordinatorPanelEvents(panel: panelArea, toggle: toggleArea, covered: { model.navigation.paletteShown || ImageViewerState.shared.current != nil },
+                                           setExpanded: { coordinator.isExpanded = $0 },
+                                           escapeCollapses: { coordinator.isExpanded && !dictation.isActive && !skills.isActive }))
+        .animation(DeskMotion.standard(reduceMotion), value: expanded)
+        .onChange(of: focused) { if focused { coordinator.isExpanded = true } }
+        .onChange(of: expanded) {
+            // Focus the user has already moved elsewhere stays there.
+            if !expanded, let window = panelArea.view?.window, window.firstResponder is ComposerTextView { window.makeFirstResponder(nil) }
+        }
         .task(id: chat?.id) { await coordinator.load() }
     }
 
-    private func header(_ chat: Chat?) -> some View {
-        HStack(spacing: .ui(6)) {
-            Button { withAnimation(DeskMotion.standard(reduceMotion)) { open.toggle() } } label: {
+    private func header(_ chat: Chat?, decides: Bool) -> some View {
+        let open = coordinator.isExpanded
+        return HStack(spacing: .ui(6)) {
+            Button { coordinator.isExpanded.toggle() } label: {
                 HStack(spacing: .ui(6)) {
                     Image(systemName: open ? "chevron.down" : "chevron.right").font(.ui(.caption2).weight(.semibold)).frame(width: .ui(12))
                     Text(L10n.text("Координатор", "Coordinator")).font(.ui(.callout).weight(.medium))
-                    if let status = status(chat) { Text(status).font(.ui(.callout)).foregroundStyle(DeskPalette.muted) }
+                    if let status = status(chat, decides: decides) { Text(status).font(.ui(.callout)).foregroundStyle(DeskPalette.muted) }
                 }.contentShape(Rectangle())
             }
-            .buttonStyle(.plain).pointingHandCursor().foregroundStyle(DeskPalette.inkSoft)
+            .buttonStyle(.plain).pointingHandCursor().foregroundStyle(DeskPalette.inkSoft).background(ViewAnchor(reference: toggleArea))
             .help(open ? L10n.text("Свернуть переписку", "Hide the conversation") : L10n.text("Показать переписку", "Show the conversation"))
             Spacer(minLength: 0)
             if let chat {
@@ -74,12 +92,13 @@ struct OverviewCoordinatorView: View {
         }
     }
 
-    private func status(_ chat: Chat?) -> String? {
+    private func status(_ chat: Chat?, decides: Bool) -> String? {
         guard let chat else { return L10n.text("Запускается…", "Starting…") }
+        if decides, !coordinator.isExpanded { return L10n.text("Нужно решение", "Needs decision") }
         let queued = model.queuedMessages.count { $0.threadID == chat.id }
         if queued > 0 { return L10n.text("В очереди: \(queued)", "Queued: \(queued)") }
         if model.isBusy(threadID: chat.id) { return L10n.text("Отвечает…", "Replying…") }
-        return !open && chat.hasUnreadResponse ? L10n.text("Новый ответ", "New reply") : nil
+        return !coordinator.isExpanded && chat.hasUnreadResponse ? L10n.text("Новый ответ", "New reply") : nil
     }
 
     private func field(_ chat: Chat?) -> some View {
@@ -91,7 +110,10 @@ struct OverviewCoordinatorView: View {
                                focused: $focused, focusRequest: nil,
                                height: min(max(fieldHeight, minimum), 208), onContentHeight: { fieldHeight = $0 },
                                completion: skills, dictation: dictation,
-                               onCancel: page == nil ? nil : { if !coordinator.composer.hasText { model.goBackInOverview() } }) {
+                               onCancel: {
+                                   if coordinator.isExpanded { coordinator.isExpanded = false }
+                                   else if page != nil, !coordinator.composer.hasText { model.goBackInOverview() }
+                               }) {
                     if dictation.isActive { dictation.stop() } else { send() }
                 }
                 HStack(spacing: .ui(6)) {
@@ -109,7 +131,7 @@ struct OverviewCoordinatorView: View {
 
     private func send() {
         guard coordinator.canSend else { return }
-        open = true
+        coordinator.isExpanded = true
         Task { await coordinator.send() }
     }
 }
@@ -135,12 +157,102 @@ private struct CoordinatorConversation: View {
     let activity: ChatActivityStore
     let chat: Chat?
     let starting: Bool
+    let expanded: Bool
     var body: some View {
         let run = chat.map { model.runActivity(threadID: $0.id) }, working = starting || chat.map { model.isBusy(threadID: $0.id) } == true
         NativeTranscript(items: transcript.items, conversationID: chat?.id ?? "coordinator", followOutput: true, isWorking: working,
-                         workingStatus: run?.status, workingSince: run?.since, unreadCompletionID: chat?.unreadCompletionID,
-                         projectPath: chat.flatMap { model.workingDirectory(forChat: $0.id) }, prefixVersion: transcript.prefixVersion, onReadToEnd: { thread, completion in
+                         workingStatus: run?.status, workingSince: run?.since, unreadCompletionID: expanded ? chat?.unreadCompletionID : nil,
+                         projectPath: chat.flatMap { model.workingDirectory(forChat: $0.id) }, prefixVersion: transcript.prefixVersion, fillsWidth: true, onReadToEnd: { thread, completion in
             model.markResponseRead(threadID: thread, completionID: completion)
         })
     }
+}
+
+/// What a click or Esc does to the panel. Points and areas are in window coordinates.
+enum CoordinatorPanelFocus {
+    /// Nil leaves the panel as it is: the title bar, the panel's own arrow, or something open above the page.
+    static func expanded(afterClickAt point: CGPoint, panel: CGRect, toggle: CGRect?, content: CGRect, covered: Bool) -> Bool? {
+        guard !covered, content.contains(point), toggle?.contains(point) != true else { return nil }
+        return panel.contains(point)
+    }
+    /// An edited text and a search bar have their own Esc.
+    static func escapeCollapses(expanded: Bool, covered: Bool, editingText: Bool) -> Bool { expanded && !covered && !editingText }
+}
+
+/// An AppKit view that marks where a SwiftUI view is in the window.
+@MainActor private final class ViewReference { weak var view: NSView? }
+
+private struct ViewAnchor: NSViewRepresentable {
+    let reference: ViewReference
+    func makeNSView(context: Context) -> NSView { let view = NSView(); reference.view = view; return view }
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+
+/// Watches the window's clicks, focus and Esc while the panel is on screen. Clicks always go on to what is under them.
+private struct CoordinatorPanelEvents: NSViewRepresentable {
+    let panel: ViewReference
+    let toggle: ViewReference
+    let covered: () -> Bool
+    let setExpanded: (Bool) -> Void
+    let escapeCollapses: () -> Bool
+
+    final class PanelView: NSView {
+        var events: CoordinatorPanelEvents?
+        private var monitor: Any?
+        private var focus: NSKeyValueObservation?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+            focus = nil
+            guard let window else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+                guard let self, let window = self.window, event.window === window else { return event }
+                if event.type == .keyDown { return collapses(event, in: window) ? nil : event }
+                clicked(event, in: window)
+                return event
+            }
+            // Tab into the message field; the editor reports its focus only with the first typed character.
+            focus = window.observe(\.firstResponder) { [weak self] window, _ in
+                MainActor.assumeIsolated {
+                    guard NSApp.currentEvent?.type == .keyDown, let self, let field = window.firstResponder as? ComposerTextView,
+                          self.frameInWindow.contains(field.convert(field.visibleRect, to: nil)) else { return }
+                    // SwiftUI may be updating its views now.
+                    Task { self.events?.setExpanded(true) }
+                }
+            }
+        }
+
+        private var frameInWindow: CGRect { convert(bounds, to: nil) }
+
+        private func isCovered(_ window: NSWindow) -> Bool {
+            window.attachedSheet != nil || events?.covered() == true
+                || window.childWindows?.contains { $0.isVisible && $0.className.contains("Popover") } == true
+        }
+
+        private func clicked(_ event: NSEvent, in window: NSWindow) {
+            guard let expanded = CoordinatorPanelFocus.expanded(afterClickAt: event.locationInWindow, panel: frameInWindow,
+                                                                toggle: events?.toggle.view.map { $0.convert($0.bounds, to: nil) },
+                                                                content: window.contentLayoutRect, covered: isCovered(window)) else { return }
+            Task { [weak self] in
+                // Moving the page under a pressed button would lose its click.
+                while NSEvent.pressedMouseButtons != 0 { try? await Task.sleep(for: .milliseconds(10)) }
+                self?.events?.setExpanded(expanded)
+            }
+        }
+
+        private func collapses(_ event: NSEvent, in window: NSWindow) -> Bool {
+            guard event.keyCode == 53, !event.isARepeat, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+                  let events else { return false }
+            let text = window.firstResponder as? NSTextView
+            guard CoordinatorPanelFocus.escapeCollapses(expanded: events.escapeCollapses(), covered: isCovered(window),
+                                                        editingText: text?.isEditable == true || text?.enclosingScrollView?.isFindBarVisible == true)
+            else { return false }
+            events.setExpanded(false)
+            return true
+        }
+    }
+
+    func makeNSView(context: Context) -> PanelView { let view = PanelView(); panel.view = view; return view }
+    func updateNSView(_ view: PanelView, context: Context) { view.events = self }
 }
