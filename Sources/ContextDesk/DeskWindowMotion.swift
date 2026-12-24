@@ -1,32 +1,32 @@
 import AppKit
-import ContextCore
-import ContextTranscript
 import SwiftUI
 
-/// Puts the mode switch in the title bar, right after the window buttons. In the middle it was under the screen's notch, where
-/// Fringe opens over it; a toolbar item would move whenever the sidebar came or went.
+/// Puts the mode switch in the title bar, in the middle of the window. A toolbar centers its item beside the sidebar, so
+/// the switch moved whenever the sidebar came or went.
 struct TitlebarModeSwitch: NSViewRepresentable {
     let model: DeskModel
-    /// Room for the switch where no sidebar is under it.
-    @MainActor static var width: CGFloat { 212 * min(InterfaceZoom.shared.scale, 1.25) }
-    static let gap: CGFloat = 12
+    /// How far the switch leaves the middle of a window too narrow for the sidebar, its button and the switch.
+    let offset: CGFloat
 
     func makeNSView(context: Context) -> Anchor { Anchor(model: model) }
-    func updateNSView(_ view: Anchor, context: Context) {}
+    func updateNSView(_ view: Anchor, context: Context) { view.center?.constant = offset; view.offset = offset }
 
     final class Anchor: NSView {
         private let host: SwitchHost
+        fileprivate var offset: CGFloat = 0
+        fileprivate var center: NSLayoutConstraint?
         init(model: DeskModel) { host = SwitchHost(rootView: DeskModeSwitch(model: model)); super.init(frame: .zero) }
         required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            host.removeFromSuperview()
+            host.removeFromSuperview(); center = nil
             // The view of the window buttons is the title bar; it also moves with them in full screen.
-            guard let last = window?.standardWindowButton(.zoomButton), let bar = last.superview else { return }
+            guard let bar = window?.standardWindowButton(.closeButton)?.superview else { return }
             host.translatesAutoresizingMaskIntoConstraints = false
             bar.addSubview(host)
-            NSLayoutConstraint.activate([host.leadingAnchor.constraint(equalTo: last.trailingAnchor, constant: TitlebarModeSwitch.gap),
-                                         host.centerYAnchor.constraint(equalTo: bar.centerYAnchor)])
+            let center = host.centerXAnchor.constraint(equalTo: bar.centerXAnchor, constant: offset)
+            NSLayoutConstraint.activate([center, host.centerYAnchor.constraint(equalTo: bar.centerYAnchor)])
+            self.center = center
         }
     }
 

@@ -258,7 +258,10 @@ struct ChatView: View {
     @State private var inspectorShown = false
     @State private var inspectorChangedAt = Date.distantPast
     @State private var inspectorSettle: Task<Void, Never>?
-    /// The composer's `/` skill list, held without observing it: only its menu redraws as it changes.
+    /// Files the open chat changed or cited, in a column on the chat's right; it appears once the chat has any.
+    /// Held without observing it: only `ChatFilesOverlay` redraws when the lists change, not the whole chat.
+    @State private var chatFiles = ChatFilesModel()
+    /// The composer's `/` skill list, held without observing it like `chatFiles`: only its menu redraws as it changes.
     @State private var skillSuggestions = SkillSuggestionController()
     @AppStorage(DictationController.enabledKey) private var dictationEnabled = true
     @State private var dictation = DictationController()
@@ -297,7 +300,20 @@ struct ChatView: View {
                     }
                 }.padding()
             }
-            EmptyHistoryNotice(model: model, transcript: model.transcript)
+            if let chat = model.selectedChat {
+                HandoffPlanBar(model: model, chat: chat)
+                HandoffNavigationBar(model: model, chat: chat)
+            }
+            if let notice = model.localHistoryNotice {
+                Text(notice).font(.ui(.caption)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(8))
+            }
+            if let origin = model.selectedChat?.handoffOrigin {
+                HStack {
+                    Text(L10n.text("Контекст из чата", "Context from chat") + ": " + origin.conversation.value)
+                        .font(.ui(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
+                }.padding(.horizontal, .ui(24))
+            }
             ChatHistoryView(model: model, transcript: model.transcript, pageCovers: covered, onOpenFile: openPreview)
             if let action = model.currentAction {
                 ActionView(action: action, model: model).id(action.id)
@@ -416,7 +432,7 @@ struct ChatView: View {
         .animation(DeskMotion.standard(reduceMotion), value: model.currentSettingsProposal?.id)
         .animation(DeskMotion.standard(reduceMotion), value: model.currentHandoffProposal?.id)
         .overlay(alignment: .topTrailing) {
-            ChatFilesOverlay(files: model.chatFiles, model: model, open: openPreview,
+            ChatFilesOverlay(files: chatFiles, model: model, open: openPreview,
                              addToMessage: { model.addDroppedFiles([$0]) })
         }
         .background(DeskPalette.canvas)
@@ -482,7 +498,7 @@ struct ChatView: View {
         }
         // Project skills follow the chat's working folder; a new chat's draft uses the selected project's folder.
         .onChange(of: model.selectedWorkingDirectory, initial: true) { _, path in skillSuggestions.setProject(path) }
-        .onReceive(model.transcript.$items) { refreshChatFiles($0) } // Published before the model holds them.
+        .onReceive(model.transcript.$items) { _ in refreshChatFiles() }
         .overlay {
             ZStack {
                 if preview.expanded, let current = preview.current {
@@ -589,8 +605,8 @@ struct ChatView: View {
         }
     }
 
-    private func refreshChatFiles(_ items: [TranscriptItem]? = nil, immediately: Bool = false) {
-        model.chatFiles.update(chatID: model.chatID, items: items ?? model.transcript.items, projectPath: model.selectedWorkingDirectory,
+    private func refreshChatFiles(immediately: Bool = false) {
+        chatFiles.update(chatID: model.chatID, items: model.transcript.items, projectPath: model.selectedWorkingDirectory,
                          engine: model.turnCheckpoints.engine, immediately: immediately)
     }
 
@@ -601,18 +617,6 @@ struct ChatView: View {
         // The composer is hidden behind an expanded preview.
         preview.expanded = false
         model.focusComposer()
-    }
-}
-
-/// Why an empty chat has no messages. Beside messages the note is in the toolbar's "⋯" menu.
-private struct EmptyHistoryNotice: View {
-    @ObservedObject var model: DeskModel
-    @ObservedObject var transcript: TranscriptPresentation
-    var body: some View {
-        if let notice = model.localHistoryNotice, transcript.items.isEmpty {
-            Text(notice).font(.ui(.caption)).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(8))
-        }
     }
 }
 

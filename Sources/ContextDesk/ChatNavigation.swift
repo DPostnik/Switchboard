@@ -50,7 +50,7 @@ extension DeskModel {
     /// Previous or next chat in sidebar order, wrapping at the ends.
     func openAdjacentChat(offset: Int) {
         let current = showingPage ? nil : chatID
-        guard let id = state.adjacentSidebarChat(from: current, offset: offset, listing: navigation.sidebar, folds: foldsDone(navigation.sidebar)) else { return }
+        guard let id = state.adjacentSidebarChat(from: current, offset: offset, listing: navigation.sidebar) else { return }
         openChatFromKeyboard(id)
     }
 

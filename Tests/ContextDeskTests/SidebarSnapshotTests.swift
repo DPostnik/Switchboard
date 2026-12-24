@@ -23,7 +23,7 @@ import ContextCore
 
     #expect(snapshot().hasFavorites && snapshot().favorites.map(\.id) == ["pinned"])
     #expect(snapshot().favorites.first?.projectName == b.name && snapshot().favorites.first?.projectPath == b.path)
-    #expect(row("one")?.busy == false)
+    #expect(row("one")?.workingDirectory == a.path && row("one")?.busy == false)
     #expect(project(b.id)?.unread == true && project(a.id)?.unread == false && project(a.id)?.hasChats == true)
 
     // Unrelated publications: the snapshot stays equal, so the list is not rendered again.
@@ -65,28 +65,6 @@ import ContextCore
     await model.receive(.init(session: session, payload: .completed(.init(id: "t", status: .completed, hasError: false, error: nil,
         history: AgentHistoryTurn(id: "t", items: [], startedAt: nil, completedAt: nil, duration: nil, isComplete: true)))))
     #expect(project(a.id)?.runningChatTitles == [])
-}
-
-/// Only chats that need nothing and were left alone fold into "Done".
-@MainActor @Test func theDoneLineTakesOnlyReadQuietChats() {
-    let model = DeskModel()
-    let project = Project(path: "/tmp/done"), now = Date()
-    model.state.projects = [project]
-    model.state.chats = ["asks", "unread", "open", "recent", "old1", "old2"].map { id in
-        var chat = Chat(id: id, projectID: project.id, title: id, model: "")
-        chat.updated = id == "recent" ? now : now.addingTimeInterval(-7200)
-        if id == "asks" { chat.turnCheck = TurnCheck(checkedUpdatedAt: chat.updated, waits: true, summary: "Which one?") }
-        if id == "unread" { chat.unreadCompletionID = "turn" }
-        return chat
-    }
-    model.projectID = project.id; model.chatID = "open"
-    var listing = SidebarListing(expanded: [project.id], pageSize: 10, doneBefore: DeskView.doneBefore(now))
-    func row() -> SidebarProjectRow { model.sidebarSnapshot(listing).projects[0] }
-    #expect(Set(row().rows.map(\.id)) == ["asks", "unread", "open", "recent"] && row().doneTotal == 2 && row().doneRows.isEmpty)
-    // In an opened line the chat the user clicks stays in place.
-    listing.doneCounts = [project.id: 10]
-    #expect(Set(row().doneRows.map(\.id)) == ["open", "old1", "old2"])
-    #expect(DeskView.doneBefore(now) <= now.addingTimeInterval(-900) && DeskView.doneBefore(now) > now.addingTimeInterval(-1200))
 }
 
 @MainActor @Test func sidebarTracksIdleChatSubagentsAndBackgroundTasks() async throws {

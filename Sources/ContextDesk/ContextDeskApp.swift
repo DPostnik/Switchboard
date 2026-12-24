@@ -176,7 +176,6 @@ struct ContextDeskApp: App {
                 InterfaceZoomMenu()
                 Divider()
                 ChatFilesMenuItem()
-                ChatFolderCommands(model: model, menu: model.menu)
                 Divider()
             }
             CommandMenu(L10n.text("Браузеры", "Browsers")) {

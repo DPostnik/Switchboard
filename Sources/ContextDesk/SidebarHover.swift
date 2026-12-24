@@ -36,6 +36,19 @@ struct SidebarRowBackground: View {
     }
 }
 
+/// Hides a project row's trailing metadata (branch/PR) while the row is hovered or its menu is open,
+/// making room for the hover-only trailing project actions.
+struct SidebarHideOnHover<Content: View>: View {
+    let hover: SidebarHover
+    let rowID: String
+    let forceHidden: Bool
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        content.opacity(forceHidden || hover.isHovered(rowID) ? 0 : 1)
+    }
+}
+
 /// Shows a project row's trailing action buttons (`•••`, new chat) only while hovered or while its menu is open.
 struct SidebarShowOnHover<Content: View>: View {
     let hover: SidebarHover

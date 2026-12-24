@@ -187,8 +187,8 @@ private func turn(_ number: Int, _ id: String, otherChats: Bool? = nil) -> ChatT
     #expect(streamed < .milliseconds(100))
 }
 
-/// Draws the button of the closed panel and the open panel; with SWITCHBOARD_RENDER_PATH set the images are written for a visual check.
-@Test @MainActor func theButtonOpensThePanel() async throws {
+/// Draws the closed tile and the open panel; with SWITCHBOARD_RENDER_PATH set the images are written for a visual check.
+@Test @MainActor func overlayShowsTileThenPanel() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: root.appendingPathComponent("Sources"), withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -212,23 +212,16 @@ private func turn(_ number: Int, _ id: String, otherChats: Bool? = nil) -> ChatT
     for _ in 0..<100 where files.changed.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
     #expect(files.files.count == 17 && files.changed.count == 4)
     for open in [false, true] {
-        if open { files.togglePanel() }
-        #expect(files.panelOpen == open)
-        let host = NSHostingView(rootView: VStack(alignment: .trailing) {
-            ChatFilesButton(files: files, chatID: "chat")
-            ChatFilesOverlay(files: files, model: model, open: { _, _ in }, addToMessage: { _ in })
-        }.frame(width: 520, height: 640).background(DeskPalette.canvas))
+        UserDefaults.standard.set(open, forKey: "chatFilesPanelOpen")
+        let host = NSHostingView(rootView: ChatFilesOverlay(files: files, model: model, open: { _, _ in }, addToMessage: { _ in })
+            .frame(width: 520, height: 640).background(DeskPalette.canvas))
         host.frame = NSRect(x: 0, y: 0, width: 520, height: 640)
         host.layoutSubtreeIfNeeded()
         if let path = ProcessInfo.processInfo.environment["SWITCHBOARD_RENDER_PATH"] {
             let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
-            try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + (open ? ".panel.png" : ".button.png")))
+            try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + (open ? ".panel.png" : ".tile.png")))
         }
     }
-    // Each chat keeps its own panel state.
-    files.update(chatID: "other", items: items, projectPath: root.path, engine: GitCheckpoints(), immediately: true)
-    #expect(!files.panelOpen)
-    files.update(chatID: "chat", items: items, projectPath: root.path, engine: GitCheckpoints(), immediately: true)
-    #expect(files.panelOpen)
+    UserDefaults.standard.removeObject(forKey: "chatFilesPanelOpen")
 }

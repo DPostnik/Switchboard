@@ -5,8 +5,6 @@ import ContextCore
 /// Transparent native interaction surface; SwiftUI owns the visible label and its size.
 struct ChatRow: NSViewRepresentable {
     let chat: Chat
-    /// Tooltip lines after the title.
-    var details: [String] = []
     let enabled: Bool
     let activate: () -> Void
     var select: (ChatRowSelection) -> Void = { _ in }
@@ -30,7 +28,7 @@ struct ChatRow: NSViewRepresentable {
         view.projectID = chat.projectID
         view.archived = chat.isArchived
         view.title = chat.title
-        view.toolTip = ([chat.title] + details).joined(separator: "\n")
+        view.toolTip = chat.worktree.map { chat.title + "\n" + WorktreeText.tooltip($0) } ?? chat.title
         view.isInteractionEnabled = enabled
         view.activate = activate
         view.select = select

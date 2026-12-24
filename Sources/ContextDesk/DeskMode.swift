@@ -71,7 +71,7 @@ extension DeskModel {
     }
 }
 
-/// "Overview | Chats" at the start of the title bar, with the number of entries that wait for the user.
+/// "Overview | Chats" in the middle of the title bar, with the number of entries that wait for the user.
 /// A leaf view, so a change of that number renders only the switch.
 struct DeskModeSwitch: View {
     @ObservedObject var model: DeskModel
