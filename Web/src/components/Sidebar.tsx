@@ -275,8 +275,9 @@ function groupStatus(projects: RemoteProject[], chats: RemoteChat[], creations: 
   readCompletions: Readonly<Record<string, string>>): GroupStatusValue {
   const waiting = chats.some(needsYou) || projects.some((project) => (project.attention?.length ?? 0) > 0)
   const rows = chats.filter(inSidebar)
-  const running = rows.some((chat) => chat.running) || creations.length > 0
-  const unread = !waiting && !running && rows.some((chat) => isChatUnread(chat, readCompletions[chatKey(deviceID, chat.id)]))
+  const busy = rows.some((chat) => chat.running) || creations.length > 0
+  const running = busy || rows.some((chat) => workLabel(chat) !== null)
+  const unread = !waiting && !busy && rows.some((chat) => isChatUnread(chat, readCompletions[chatKey(deviceID, chat.id)]))
   return { waiting, running, unread }
 }
 
@@ -411,6 +412,7 @@ const ChatRow = memo(function ChatRow({ chat, unread, selected, active, onView, 
   }
 
   const title = chat.title || s('newChat')
+  const work = workLabel(chat)
   const tooltipKey = title + '\0' + (active ?? '')
   const [tooltip, setTooltip] = useState<{ key: string; text: string } | null>(null)
   const refreshTooltip = () => {
@@ -440,7 +442,7 @@ const ChatRow = memo(function ChatRow({ chat, unread, selected, active, onView, 
       {chat.pinned === true && <Icon name="pin" size={12} className="chat-row-badge" label={s('pinnedInFavorites')} />}
       {chat.keepActive === true && <Icon name="lock" size={12} className="chat-row-badge" label={s('protectedFromAutoArchive')} />}
       {needsYou(chat) && <span className="dot attention" role="img" aria-label={s('actionRequired')} />}
-      {chat.running && <span className="spinner small" role="img" aria-label={s('running')} />}
+      {work && <span className="spinner small" role="img" aria-label={work} title={work} />}
       {unread && !selected && !chat.running && !needsYou(chat) && (
         <span className="dot unread" role="img" aria-label={s('unreadResponse')} title={s('unreadResponse')} />
       )}
@@ -610,6 +612,12 @@ function ChatContextMenu({ engine, device, chat, point, onClose }: {
 
 function needsYou(chat: RemoteChat): boolean {
   return chatState(chat).section === 'waiting'
+}
+
+/** What the chat's agent is doing, or null. Sub-agents and background tasks outlive the turn, so `running` alone misses them. */
+function workLabel(chat: RemoteChat): string | null {
+  if (chat.running) return s('running')
+  return chatState(chat).reason === 'background' ? s('waitingForBackground') : null
 }
 
 /** A routine's chat that the project's Overview lists instead of the sidebar. */

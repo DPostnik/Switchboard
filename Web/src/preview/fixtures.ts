@@ -111,6 +111,7 @@ const overview: RemoteOverview = {
 
 /** As the Mac decides it, with a one-line summary where the chat has an answer. */
 function withState(chat: RemoteChat): RemoteChat {
+  if (chat.state) return chat
   const summary = chat.messages.findLast((message) => message.role === 'assistant')?.text.split('\n')[0].replace(/[*`#]/g, '').slice(0, 160)
   const state: RemoteChatState = chat.approvals.length > 0 || (chat.handoffs ?? []).length > 0 ? { section: 'waiting', reason: 'approval' }
     : (chat.interactions ?? []).length > 0 ? { section: 'waiting', reason: 'question' }
@@ -187,6 +188,7 @@ const chats: RemoteChat[] = [
   },
   {
     id: 'web:99999999-9999-4999-8999-999999999999', project: wiki, title: 'Sync layer: deltas, receipts and retention', running: false, supportsPhotos: true, agent: 'antigravity',
+    state: { section: 'progress', reason: 'background' },
     messages: [
       { id: 'l1', role: 'user', text: 'Explain how the web client keeps in sync with the Mac, with the code and a table of the cloud tables.' },
       { id: 'l2', role: 'assistant', text: longAnswer },

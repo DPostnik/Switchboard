@@ -1,0 +1,134 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { setLanguage } from '../i18n'
+import { Receipts } from '../protocol/receipts'
+import { replaceDevice } from '../protocol/snapshot'
+import type { RemoteChat, RemoteDevice } from '../protocol/types'
+import { idleVoice, type EngineState } from '../sync/engine'
+import type { EngineLike } from './engineLike'
+import { Sidebar } from './Sidebar'
+import type { ThemeController } from './theme'
+
+const deviceID = '22222222-2222-4222-8222-222222222222'
+const projectID = '33333333-3333-4333-8333-333333333333'
+const project = { id: projectID, name: 'switchboard' }
+const noop = () => {}
+const theme: ThemeController = { preference: 'system', resolved: 'swiss-zinc', isDark: false, setPreference: noop }
+
+function chat(patch: Partial<RemoteChat>): RemoteChat {
+  return { id: 'chat-1', project: projectID, title: 'Chat', running: false, messages: [], approvals: [], state: { section: 'done' }, ...patch }
+}
+const running = chat({ running: true, state: { section: 'progress', reason: 'running' } })
+const background = chat({ state: { section: 'progress', reason: 'background' } })
+const done = chat({})
+
+function deviceWith(value: RemoteChat, hidden = false): RemoteDevice {
+  return {
+    id: deviceID, owner: '11111111-1111-4111-8111-111111111111', name: 'Mac', seen: '2026-12-20T00:00:00.000Z', revision: 1, projects: [projectID],
+    snapshot: { version: 1, projects: [{ ...project, hidden }], chats: [value] },
+  }
+}
+
+describe('Sidebar indicators on a phone', () => {
+  let host: HTMLElement
+  let root: Root
+  let state: EngineState
+  const listeners = new Set<() => void>()
+  const engine = {
+    owner: '11111111-1111-4111-8111-111111111111',
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) },
+    getState: () => state,
+    isBlocked: () => false,
+  } as unknown as EngineLike
+
+  beforeEach(() => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    localStorage.clear()
+    setLanguage('en')
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+  })
+  afterEach(() => {
+    act(() => root.unmount())
+    host.remove()
+    listeners.clear()
+  })
+
+  const show = (device: RemoteDevice) => {
+    state = {
+      connection: 'connected', error: null, synced: true, devices: [device], commands: [], own: new Set(), macs: new Set([deviceID]),
+      receipts: new Receipts(), outgoing: [], undelivered: new Set(), inFlight: new Set(), chatErrors: {}, web: {}, lastActive: {},
+      webTables: true, readCompletions: {}, voice: idleVoice,
+    }
+    render()
+  }
+  const render = () => act(() => root.render(
+    <Sidebar engine={engine} device={state.devices[0]} selectedProject={projectID} onSelectProject={noop} view={{ kind: 'none' }} onView={noop}
+      onChooseDevice={noop} onSignOut={noop} onToggleLanguage={noop} theme={theme}
+      narrow onCloseDrawer={noop} hidden={false} />,
+  ))
+  /** The change as the Mac sends it: a delta with only the changed chat. */
+  const receive = (value: RemoteChat) => {
+    const previous = state.devices[0]
+    const { projects: _, ...snapshot } = previous.snapshot
+    const devices = replaceDevice(state.devices, deviceID, {
+      device: { ...previous, revision: (previous.revision ?? 0) + 1, snapshot: { ...snapshot, chats: [] } }, chats: [value], order: [value.id],
+    } as unknown as Parameters<typeof replaceDevice>[2])
+    state = { ...state, devices }
+    act(() => { for (const listener of listeners) listener() })
+    render()
+  }
+  const spinner = (scope: string) => host.querySelector(`${scope} .spinner`)
+
+  it('follows a chat that starts, leaves work in the background and finishes', () => {
+    show(deviceWith(done))
+    expect(spinner('.chat-row')).toBeNull()
+    receive(running)
+    expect(spinner('.chat-row')?.getAttribute('aria-label')).toBe('working')
+    receive(background)
+    expect(spinner('.chat-row')?.getAttribute('aria-label')).toBe('Waiting for background tasks')
+    receive(done)
+    expect(spinner('.chat-row')).toBeNull()
+  })
+
+  it('shows the same work on a collapsed project and on the collapsed hidden section', () => {
+    localStorage.setItem('switchboard.expanded', JSON.stringify({ [projectID]: false }))
+    act(() => root.unmount())
+    root = createRoot(host)
+    show(deviceWith(background))
+    expect(spinner('.project-toggle')).not.toBeNull()
+    receive(done)
+    expect(spinner('.project-toggle')).toBeNull()
+    show(deviceWith(background, true))
+    expect(spinner('.section-toggle')).not.toBeNull()
+  })
+
+  it('keeps an unread answer visible while background tasks run', () => {
+    show(deviceWith({ ...background, unread: true, unreadCompletionID: 'c-1' }))
+    expect(spinner('.chat-row')).not.toBeNull()
+    expect(host.querySelector('.chat-row .dot.unread')).not.toBeNull()
+  })
+
+  it('keeps indicators moving with Reduce Motion, without rotation, and stops other animations', () => {
+    const settings = (window as unknown as { happyDOM: { settings: { device: { prefersReducedMotion: string } } } }).happyDOM.settings
+    const style = document.head.appendChild(document.createElement('style'))
+    style.textContent = readFileSync('src/styles.css', 'utf8')
+    settings.device.prefersReducedMotion = 'reduce'
+    try {
+      host.innerHTML = '<span class="spinner small"></span><span class="pulse-dot"></span><div class="page-body"></div>'
+      const [ring, dot, page] = [...host.children].map((element) => getComputedStyle(element))
+      for (const value of [ring, dot]) {
+        expect(value.animation).toMatch(/^indicator-fade .*infinite/)
+        expect(value.animationIterationCount).not.toBe('1')
+      }
+      expect(page.animationIterationCount).toBe('1')
+    } finally {
+      settings.device.prefersReducedMotion = 'no-preference'
+      style.remove()
+      host.innerHTML = ''
+    }
+  })
+})
