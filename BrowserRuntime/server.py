@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import secrets
 import signal
 import subprocess
 import sys
@@ -196,6 +197,8 @@ class Browser:
         # failed call never reached a browser: there is nothing to quit.
         if owner is not None and not chrome.process_gone(owner):
             try:
+                if not owner.get('browserPath'):
+                    chrome.endpoint(owner)  # Fills it in after verifying the process.
                 chrome.graceful_close(owner)
             except Exception as error:
                 raise Rejected(tr('Chrome не принял команду закрытия: ', 'Chrome did not accept the close command: ') + str(error)[:300])
@@ -1619,7 +1622,8 @@ class Browser:
             'Пользователя уже ждут 5 вкладок. Дождись их через action=wait.', 'Five tabs already wait for the user. Wait for them with action=wait.'))
         site = urlparse(targets[target]).hostname or ''
         assist.store(self.root, {'session': token, 'environment': self.root.resolve().name, 'targetId': target, 'site': site,
-                                 'reason': ' '.join(reason.split()), 'state': 'waiting', 'parkedAt': time.time()})
+                                 'reason': ' '.join(reason.split()), 'state': 'waiting', 'parkedAt': time.time(),
+                                 'parkId': secrets.token_hex(8)})
         self.checkpoint.update(state='parked')
         self.persist()
         self.release_ownership()
@@ -1643,7 +1647,7 @@ class Browser:
         entry = assist.load(self.root, token)
         require(entry is not None, tr('Такой припаркованной вкладки у этого чата нет.', 'This chat has no such parked tab.'))
         require(entry['state'] == 'waiting', tr('Вкладка больше не припаркована: ', 'The tab is no longer parked: ') + entry['state'])
-        require(assist.is_done(self.root, token), tr(
+        require(assist.is_done(self.root, entry), tr(
             'Пользователь ещё не нажал «Готово». Жди через action=wait.', 'The user has not pressed Done yet. Wait with action=wait.'))
         chrome = self.attached_chrome()
         targets = chrome.page_targets(chrome.owner) if chrome is not None else {}
@@ -1675,22 +1679,29 @@ class Browser:
         """
         slot = "globalThis[Symbol.for('context-desk.parked')]"
         page, dialog = self.open_page()
+        marked = False
         try:
             if dialog:
                 raise self.dialog_blocked(dialog)
+            marked = True
             page.send('Runtime.evaluate', {'expression': slot + ' = ' + json.dumps(token)})
             inventory = self.text(self.native('list_pages', {}))
             found = []
             # A page with a title is listed as "Title (address)"; the mark, not the title, decides.
-            for number in re.findall(r'^(\d+): (?:.* \()?' + re.escape(url) + r'\)?(?:\s|$)', inventory, re.M):
+            for number in re.findall(r'^(\d+): (?:.* \()?' + re.escape(url) + r'\)?(?: \[selected\])?$', inventory, re.M):
                 self.page = int(number)
                 if self.evaluate('() => ({mark: ' + slot + ' ?? null})').get('mark') == token:
                     found.append(self.page)
-            page.send('Runtime.evaluate', {'expression': 'delete ' + slot})
         except (CDPError, CDPTransportError) as error:
             raise Rejected('cdp_error: ' + str(error))
         finally:
-            page.close()
+            try:
+                if marked:
+                    page.send('Runtime.evaluate', {'expression': 'delete ' + slot})
+            except (CDPError, CDPTransportError):
+                pass  # A leftover mark is harmless: the next resume overwrites it.
+            finally:
+                page.close()
         require(len(found) == 1, tr('Вкладка не опознана и осталась припаркованной. Повтори action=resume.',
                                     'The tab was not identified and stays parked. Call action=resume again.'))
         return found[0]

@@ -29,6 +29,7 @@ class Chrome:
         self.pages = {}  # page ID -> [target ID, url, mark]
         self.closed = []
         self.count = 0
+        self.on_list = None
 
     def add(self, url):
         self.count += 1
@@ -47,6 +48,8 @@ class Chrome:
             del self.pages[args['pageId']]
         elif name == 'list_pages':
             # Upstream 1.10.1 (`McpResponse.ts`): a page with a title is listed as "Title (address)".
+            if self.on_list:
+                self.on_list()
             text = '## Pages\n' + '\n'.join(
                 str(n) + ': ' + (p[1] if p[1].startswith('about:') else 'Apply (now) (' + p[1] + ')') + (' [selected]' if n == 1 else '')
                 for n, p in self.pages.items())
@@ -116,6 +119,8 @@ class AssistTests(unittest.TestCase):
         return session
 
     def app(self, session, **state):
+        """The app echoes the parkId of the entry it saw."""
+        state.setdefault('parkId', self.entry(session).get('parkId'))
         server.save(assist.folder(self.root) / (session + '.app.json'), state)
 
     def entry(self, session):
@@ -143,6 +148,54 @@ class AssistTests(unittest.TestCase):
         self.assertIsNone(self.chrome.pages[resumed['pageId']][2])  # The mark is gone from the page.
         self.assertEqual(self.entry(first)['state'], 'resumed')
         self.assertTrue(browser.close_session(first)['closed'])
+
+    def test_done_of_an_earlier_parking_does_not_count_for_the_same_tab(self):
+        browser = self.browser()
+        with patch.object(assist.time, 'time', return_value=1_800_000_000.0):  # Both parkings in the same millisecond.
+            session = self.parked(browser)
+            first = self.entry(session)['parkId']
+            self.app(session, doneAt=1_800_000_000.0, deadlineAt=1_800_000_100.0)
+            self.call(browser, action='resume', session=session)
+            self.assertTrue(self.call(browser, action='park', session=session, reason='Another CAPTCHA')['parked'])
+        second = self.entry(session)['parkId']
+        self.assertRegex(first, '^[0-9a-f]{16}$')
+        self.assertRegex(second, '^[0-9a-f]{16}$')
+        self.assertNotEqual(first, second)
+        tab = assist.view(self.root, self.entry(session))
+        self.assertEqual(tab['state'], 'waiting')
+        self.assertNotIn('secondsLeft', tab)
+        with self.assertRaisesRegex(Rejected, 'not pressed Done'):
+            self.call(browser, action='resume', session=session)
+        self.app(session, doneAt=time.time(), parkId=None)  # The app of an older version.
+        self.assertFalse(assist.is_done(self.root, self.entry(session)))
+        self.app(session, doneAt=time.time())
+        self.assertTrue(self.call(browser, action='resume', session=session)['resumed'])
+
+    def test_resume_tells_apart_addresses_that_only_begin_alike(self):
+        browser = self.browser()
+        session = self.parked(browser)
+        self.app(session, doneAt=time.time())
+        longer = self.chrome.add(FORM + ' (copy)')
+        self.chrome.pages[longer][2] = session  # Only the address can tell this page apart.
+        self.assertNotEqual(self.call(browser, action='resume', session=session)['pageId'], longer)
+
+    def test_resume_finds_the_selected_tab(self):
+        self.chrome = Chrome()
+        browser = self.browser()
+        session = self.parked(browser)
+        self.assertIn(1, self.chrome.pages)  # The fake marks page 1 as [selected].
+        self.app(session, doneAt=time.time())
+        self.assertEqual(self.call(browser, action='resume', session=session)['pageId'], 1)
+
+    def test_failed_resume_removes_its_mark_from_the_page(self):
+        browser = self.browser()
+        session = self.parked(browser)
+        self.app(session, doneAt=time.time())
+        self.chrome.on_list = Mock(side_effect=Rejected('list failed'))
+        with self.assertRaisesRegex(Rejected, 'list failed'):
+            self.call(browser, action='resume', session=session)
+        self.assertEqual([page[2] for page in self.chrome.pages.values()], [None] * len(self.chrome.pages))
+        self.assertEqual(self.entry(session)['state'], 'waiting')
 
     def test_a_new_connection_of_the_chat_can_resume(self):
         session = self.parked(self.browser())
@@ -250,6 +303,34 @@ class AssistTests(unittest.TestCase):
         self.assertIn(person, self.chrome.pages)
         record = json.loads((self.root / 'records' / (left_open['session'] + '.json')).read_text())
         self.assertEqual(record['state'], 'orphan_closed')
+
+    def test_stale_record_of_a_parked_tab_does_not_close_it(self):
+        browser = self.browser()
+        parked = self.parked(browser)
+        target = self.entry(parked)['targetId']
+        # An executor that died left another open record of the same tab.
+        server.save(self.root / 'records' / ('e' * 32 + '.json'), {'session': 'e' * 32, 'state': 'opened', 'targetId': target})
+        left_open = browser.open('https://left-open.test/')
+        left_target = browser.checkpoint['targetId']
+        with patch.object(Browser, 'opened_tabs', return_value=[target]):
+            self.assertTrue(assist.close_task_tabs(self.host())['kept'])
+        self.assertEqual(self.chrome.closed, [left_target])
+        self.assertEqual(self.entry(parked)['state'], 'waiting')
+        self.assertTrue(left_open['session'])
+
+    def test_close_waits_for_the_tabs_a_site_opened(self):
+        first, popup = 'A' * 32, 'B' * 32
+        host = self.host()
+        host.close_target = Mock(return_value=True)
+        host.page_targets = Mock(side_effect=[{popup: 'https://popup.test/'}, {}])
+        with patch.object(Browser, 'opened_tabs', return_value=[popup]), patch.object(assist.time, 'sleep'):
+            self.assertEqual(assist.close_targets(host, [first]), {first})
+        self.assertEqual(host.page_targets.call_count, 2)
+        self.assertEqual(host.close_target.call_count, 2)
+        # A popup that stays is not reported as a closed task tab, and does not hide that the task tab closed.
+        host.page_targets = Mock(return_value={popup: 'https://popup.test/'})
+        with patch.object(Browser, 'opened_tabs', return_value=[popup]):
+            self.assertEqual(assist.close_targets(host, [first], seconds=0), {first})
 
     def test_forgotten_tab_is_closed_with_chrome_and_the_connected_agent_can_open_again(self):
         browser = self.browser()

@@ -29,6 +29,11 @@ struct BrowserAssistSection: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Text(status(item, hasAgent: hasAgent, uncertain: uncertain)).font(.ui(.caption)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if !uncertain, model.parkedTabAgentIsOffline(item) {
+                    Text(L10n.text("Агент этого чата ещё не подключён или не вошёл в аккаунт. Он продолжит после «Готово», когда подключится.",
+                                   "This chat’s agent is not connected or signed in yet. After Done, it continues once it is connected."))
+                        .font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: 8) {
                     Button { Task { await model.browserAssist.show(item.id) } } label: {
                         Label(L10n.text("Показать браузер", "Show browser"), systemImage: "macwindow")

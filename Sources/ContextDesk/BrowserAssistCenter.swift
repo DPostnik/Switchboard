@@ -43,6 +43,11 @@ import ContextCore
     @ObservationIgnored private var idleBrowsers: [String: IdleBrowser] = [:]
     /// Makes the browser monitor look once although the app is in the background: at launch and after every turn.
     @ObservationIgnored var checkDue = true
+    /// Seconds since keyboard or mouse input while this Chrome is the front app; covers CAPTCHA frames that page scripts cannot see.
+    @ObservationIgnored var inputAge: (Int32) -> TimeInterval? = { pid in
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, let any = CGEventType(rawValue: ~0) else { return nil }
+        return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any)
+    }
 
     init(root: URL = BrowserEnvironmentStore.directory, runtime: URL? = Bundle.main.resourceURL?.appendingPathComponent("BrowserRuntime")) {
         store = ParkedTabStore(root: root); profiles = BrowserProfileStore(root: root); self.runtime = runtime
@@ -104,9 +109,10 @@ import ContextCore
             let pid = running[owner], chatID = chats[owner]
             // An unconfirmed close needs the user only while that Chrome still runs.
             if tab.state == ParkedTab.closeUncertain, pid == nil { continue }
-            let known = clocks[tab.session] ?? saved
+            // The same tab parked again starts over: Done, activity and the deadline of an earlier parking do not count.
+            let known = [clocks[tab.session], saved].compactMap { $0 }.first { $0.belongs(to: tab) }
             var clock = known ?? ParkedTabClock(tab: tab)
-            clock.refresh(tab: tab, activity: sampling ? pid.flatMap { Self.activityAge(of: $0) }.map { now.addingTimeInterval(-$0) } : nil)
+            clock.refresh(tab: tab, activity: sampling ? pid.flatMap { activityAge(of: $0, maxAge: 2 * Self.interval) }.map { now.addingTimeInterval(-$0) } : nil)
             var continues = tab.state == ParkedTab.waiting && clock.doneAt != nil && clock.continuationQueuedAt == nil
                 && chatID.map { model.canContinueParkedTab(in: $0) } == true
             if continues { clock.continuationQueuedAt = now }
@@ -212,7 +218,7 @@ import ContextCore
             var idle = idleBrowsers[key] ?? IdleBrowser(works: works, since: now)
             if idle.works != works { idle = IdleBrowser(works: works, since: now, lastActivity: idle.lastActivity) }
             if works, let call = lastCalls[key], call > idle.since { idle = IdleBrowser(works: true, since: call, lastActivity: idle.lastActivity) }
-            if let age = Self.activityAge(of: pid) { idle.lastActivity = now.addingTimeInterval(-age) }
+            if let age = activityAge(of: pid, maxAge: 30) { idle.lastActivity = now.addingTimeInterval(-age) }
             func deadline(_ limit: TimeInterval) -> Date { BrowserWaitLimit.chatDeadline(since: idle.since, lastActivity: idle.lastActivity, limit: limit) }
             if !idle.asked, now >= deadline(BrowserWaitLimit.grace) {
                 idle.asked = true
@@ -240,16 +246,17 @@ import ContextCore
                 }
                 AppLog.browser.notice("Idle browser of chat \(chat, privacy: .public): \(result.code ?? (result.running == true ? "kept" : "closed"), privacy: .public)")
             case .failure(let error):
+                // Asked again: a blank quit at the monitor's next look, a close after another grace period.
+                if blankOnly { self?.idleBrowsers[key]?.askedBlank = false }
+                else { self?.idleBrowsers[key]?.asked = false; self?.idleBrowsers[key]?.since = Date() }
                 AppLog.browser.error("Idle browser of chat \(chat, privacy: .public) was not closed: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
 
-    /// Seconds since keyboard or mouse input while this Chrome is the front app; covers CAPTCHA frames that page scripts cannot see.
-    private static func activityAge(of pid: Int32) -> TimeInterval? {
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, let any = CGEventType(rawValue: ~0) else { return nil }
-        let age = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any)
-        return age <= 2 * interval ? age : nil
+    /// `maxAge` must exceed the caller's period (5 s for parked tabs, 10 s for the browser monitor), or input between two looks is lost.
+    func activityAge(of pid: Int32, maxAge: TimeInterval) -> TimeInterval? {
+        inputAge(pid).flatMap { $0 <= maxAge ? $0 : nil }
     }
 
     // MARK: Notifications
@@ -289,6 +296,12 @@ import ContextCore
     func canContinueParkedTab(in id: String) -> Bool {
         guard let chat = chat(id) else { return false }
         return !chat.isArchived && !chat.isScheduledRecord && !isRoutineRunning(id) && chatIsAvailable(id)
+            && chatConnected(id) && chatAuthenticated(id)
+    }
+    /// The chat would continue the tab, but its agent is not connected or not signed in, so Done waits for that.
+    func parkedTabAgentIsOffline(_ item: BrowserAssistCenter.Item) -> Bool {
+        guard let id = item.chatID, parkedTabHasAgent(item), !isRoutineRunning(id) else { return false }
+        return !chatConnected(id) || !chatAuthenticated(id)
     }
     /// False when the run that parked the tab ended and its chat is read-only or archived.
     func parkedTabHasAgent(_ item: BrowserAssistCenter.Item) -> Bool {

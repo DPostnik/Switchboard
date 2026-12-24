@@ -4,6 +4,7 @@ Only connection establishment may poll/reconnect, before any tool is sent.
 An interrupted operation leaves a durable fence. A confirmed Chrome exit is
 required to retire that fence; action IDs are never removed or replayed.
 """
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -45,6 +46,27 @@ def endpoint(root):
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
         raise RuntimeError('unsafe_browser_ipc_directory')
     return directory / (hashlib.sha256(str(Path(root).resolve()).encode()).hexdigest()[:32] + '.sock')
+
+
+@contextmanager
+def environment_lock(root, name, wait=True):
+    """Hold one lock file of this environment.
+
+    The app deletes unused environments while it holds both locks. A lock granted after that
+    belongs to a deleted file and excludes nobody, so it is refused before anything is dispatched.
+    """
+    path = Path(root) / name
+    with path.open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        try:
+            current = Path(root).is_dir() and os.stat(path).st_ino == os.fstat(lock.fileno()).st_ino
+        except OSError:
+            current = False
+        if not current:
+            from server import Rejected, tr
+            raise Rejected(tr('Окружение браузера удалено во время запуска. Действие не отправлено; повтори вызов.',
+                              'The browser environment was removed during startup. No action was sent; call again.'))
+        yield
 
 
 class Wire:
@@ -465,8 +487,7 @@ class Executor:
             try:
                 if client.closed.is_set() or self.stopped.is_set():
                     continue
-                with (self.root / 'operation.lock').open('a') as operation_lock:
-                    fcntl.flock(operation_lock, fcntl.LOCK_EX)
+                with environment_lock(self.root, 'operation.lock'):
                     if client.closed.is_set() or self.stopped.is_set():
                         continue
                     from profiles import validate
@@ -548,8 +569,7 @@ class Executor:
         if live:
             self.record_quit('kept', 'other_task')
             return
-        with (self.root / 'operation.lock').open('a') as operation_lock:
-            fcntl.flock(operation_lock, fcntl.LOCK_EX)
+        with environment_lock(self.root, 'operation.lock'):
             if self.fence.exists():
                 self.record_quit('kept', 'outcome_unknown')
                 return
@@ -566,9 +586,8 @@ class Executor:
 
     def run(self):
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with (self.root / 'executor.lock').open('a') as lock:
-            # Also excludes old adapters. Never remove or replace this lock file.
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Also excludes old adapters. Never remove or replace this lock file.
+        with environment_lock(self.root, 'executor.lock', wait=False):
             self.apply_approved_read_recovery()
             self.mark_interrupted_quit()
             self.path.unlink(missing_ok=True)

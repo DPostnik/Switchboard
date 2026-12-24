@@ -636,6 +636,77 @@ class Transport(unittest.TestCase):
             worker.join(2)
         self.assertEqual(output['error'], 'chat_permission_revoked')
 
+    def test_a_lost_permission_ends_the_reconnect_wait_at_once(self):
+        self.assertEqual(server.RECONNECT_SECONDS, 40)
+        self.disconnect()
+        for command, arguments, error in (('revoke', {'chatId': 'chat'}, 'chat_permission_revoked'),
+                                          ('set-enabled', {'enabled': False}, 'user_chrome_disabled'),
+                                          ('shutdown-if-idle', {}, 'coordinator_shutting_down')):
+            with self.subTest(command=command):
+                self.coordinator.state['enabled'] = True
+                self.grant = self.control('grant', chatId='chat', projectRoot=str(self.root))
+                worker, output = self.execute_while_disconnected('open')
+                started = time.monotonic()
+                self.control(command, **arguments)
+                worker.join(1)
+                self.assertFalse(worker.is_alive())
+                self.assertLess(time.monotonic() - started, 1)
+                self.assertEqual(output, {'error': error})
+
+    def test_another_chats_revoke_does_not_end_the_wait(self):
+        self.control('grant', chatId='other', projectRoot=str(self.root))
+        self.disconnect()
+        worker, _ = self.execute_while_disconnected('open')
+        self.control('revoke', chatId='other')
+        worker.join(0.1)
+        self.assertTrue(worker.is_alive())
+        self.control('revoke', chatId='chat')
+        worker.join(1)
+        self.assertFalse(worker.is_alive())
+
+    def chunked_upload(self, **fields):
+        """An 11-chunk upload in flight; returns the client's end of its connection."""
+        _, output = self.execute_fake(self.request('open'), {'tabId': 5})
+        self.coordinator.links['profile']['revision'] = 4
+        large = self.root / 'large.bin'
+        large.write_bytes(b'A' * (10 * server.UPLOAD_CHUNK_BYTES + 1))
+        request = {**self.request('upload', 'large', ref='r', expectedURL='https://example.test/', documentToken='d', paths=[str(large)]),
+                   'leaseId': output['result']['leaseId'], **fields}
+        coordinator_end, client_end = socket.socketpair()
+        self.addCleanup(client_end.close)
+        threading.Thread(target=self.coordinator.client, args=(coordinator_end,), daemon=True).start()
+        return request, client_end
+
+    def answer_upload(self, delay=0.0):
+        """The extension's side: answers every frame, then returns the operations it saw."""
+        seen = []
+        while not seen or seen[-1] != 'upload':
+            frame = server.read_frame(self.stream)
+            seen.append(frame.get('operation') or frame['type'])
+            time.sleep(delay)
+            server.write_frame(self.stream, {'type': 'response', 'id': frame['id'], 'result': {'uploaded': 1}})
+        return seen
+
+    def test_each_upload_chunk_restarts_the_client_deadline(self):
+        request, client_end = self.chunked_upload()
+        client_end.settimeout(0.5)  # `connect` sets CLIENT_SECONDS; the upload below takes longer than this in total.
+        extension = threading.Thread(target=self.answer_upload, args=(0.08,), daemon=True)
+        extension.start()
+        started = time.monotonic()
+        with unittest.mock.patch.object(server, 'connect', return_value=client_end):
+            self.assertEqual(server.call(self.root, request), {'uploaded': 1})
+        self.assertGreater(time.monotonic() - started, 0.5)
+        extension.join(1)
+
+    def test_an_older_client_gets_only_the_final_frame(self):
+        request, client_end = self.chunked_upload()
+        extension = threading.Thread(target=self.answer_upload, daemon=True)
+        extension.start()
+        with client_end.makefile('rwb', buffering=0) as stream:
+            server.write_frame(stream, request)
+            self.assertEqual(server.read_frame(stream), {'result': {'uploaded': 1}})
+        extension.join(1)
+
     def test_absent_profile_is_refused_at_once_after_the_reconnect_window(self):
         self.disconnect()
         self.coordinator.disconnected_at['profile'] -= server.RECONNECT_SECONDS

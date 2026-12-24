@@ -148,16 +148,22 @@ export function isObscured(el, x, y) {
   const root = el.getRootNode();
   const hit = (root.elementFromPoint ? root : document).elementFromPoint(x, y);
   if (!hit) return true;
-  if (el === hit || el.contains(hit) || (hit.shadowRoot && hit.contains(el))) return false;
-  if (hit.tagName === 'LABEL' && (hit.control === el || hit.contains(el))) return false;
+  // contains() stops at a shadow boundary: climb from the host of each shadow root instead.
+  const holds = (outer, inner) => {
+    for (let node = inner; node; node = node.getRootNode?.().host) if (outer.contains(node)) return true;
+    return false;
+  };
+  if (el === hit || holds(el, hit) || (hit.shadowRoot && holds(hit, el))) return false;
+  if (hit.tagName === 'LABEL' && (hit.control === el || holds(hit, el))) return false;
   const controls = 'button,a[href],input,textarea,select,label,[contenteditable="true"],[contenteditable=""],[tabindex],' +
     '[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="switch"],[role="radio"]';
   const nearest = hit.closest(controls);
   if (nearest?.tagName === 'LABEL' && nearest.control === el) return false;
   const a = el.getBoundingClientRect(), b = hit.getBoundingClientRect(), slack = 24;
   if (b.left < a.left - slack || b.top < a.top - slack || b.right > a.right + slack || b.bottom > a.bottom + slack) return true;
-  let wrap = el.parentElement;
-  for (let depth = 0; wrap && depth < 3 && !wrap.contains(hit); depth++) wrap = wrap.parentElement;
+  const parent = node => node.parentElement || (root.host && node !== root ? root : null);
+  let wrap = parent(el);
+  for (let depth = 0; wrap && depth < 3 && !wrap.contains(hit); depth++) wrap = parent(wrap);
   if (!wrap?.contains(hit) || wrap === wrap.ownerDocument.body) return true;
   return [...wrap.querySelectorAll(controls)].some(other => other !== el && !el.contains(other) && !other.contains(el));
 }
@@ -189,6 +195,34 @@ export function editContent(el, inputType, data = null) {
   target.insertNode(node);
   sel.collapse(node, data.length);
   el.dispatchEvent(new view.InputEvent('input', event));
+}
+
+// Set the value of an input or textarea the way a framework-controlled field accepts it.
+export function setFieldValue(el, next, pos, inputType, data = null) {
+  const view = el.ownerDocument.defaultView;
+  const proto = el.tagName === 'TEXTAREA' ? view.HTMLTextAreaElement?.prototype : view.HTMLInputElement?.prototype;
+  const setter = proto && Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+  if (setter) setter.call(el, next);
+  else el.value = next;
+  try { el.setSelectionRange?.(pos, pos); } catch {}
+  const InputEv = view.InputEvent || view.Event;
+  el.dispatchEvent(new InputEv('input', {bubbles: true, composed: true, inputType, data}));
+}
+
+// Replace the selection of a focused field with text. An unchanged value does not prove that execCommand did
+// nothing: the same text may have been selected, or the page may have rejected the edit in its input handler.
+export function insertFieldText(el, text, inputType = 'insertText') {
+  const doc = el.ownerDocument, isValueField = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
+  const before = isValueField ? el.value : '';
+  let start = before.length, end = before.length;
+  try { start = el.selectionStart ?? start; end = el.selectionEnd ?? end; } catch {}
+  let ok = false, edited = false;
+  const onInput = () => { edited = true; };
+  el.addEventListener?.('input', onInput, true);
+  try { ok = !!doc.execCommand?.('insertText', false, text); } catch {}
+  el.removeEventListener?.('input', onInput, true);
+  if (!isValueField || edited || el.value !== before || (ok && before.slice(start, end) === text)) return;
+  setFieldValue(el, before.slice(0, start) + text + before.slice(end), start + text.length, inputType, text);
 }
 
 export function resolveElement(args) {
@@ -451,24 +485,7 @@ export async function domType(args) {
     }
     return {typed: text.length};
   }
-  const before = isValueField ? el.value : null;
-  let ok = false;
-  try { ok = !!doc.execCommand?.('insertText', false, text); } catch {}
-  if (isValueField && (!ok || (text.length > 0 && el.value === before))) {
-    let start = before.length, end = before.length;
-    try {
-      if (typeof el.selectionStart === 'number') start = el.selectionStart;
-      if (typeof el.selectionEnd === 'number') end = el.selectionEnd;
-    } catch {}
-    const next = before.slice(0, start) + text + before.slice(end);
-    const proto = el.tagName === 'TEXTAREA' ? view.HTMLTextAreaElement?.prototype : view.HTMLInputElement?.prototype;
-    const setter = proto && Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-    if (setter) setter.call(el, next);
-    else el.value = next;
-    try { el.setSelectionRange?.(start + text.length, start + text.length); } catch {}
-    const InputEv = view.InputEvent || view.Event;
-    el.dispatchEvent(new InputEv('input', {bubbles: true, composed: true, inputType: 'insertText', data: text}));
-  }
+  insertFieldText(el, text);
   return {typed: text.length};
 }
 
@@ -521,15 +538,6 @@ export function domKey(args) {
   };
   const down = new view.KeyboardEvent('keydown', init);
   const notPrevented = el.dispatchEvent(down);
-  const setVal = (field, next, pos, inputType, data = null) => {
-    const proto = field.tagName === 'TEXTAREA' ? view.HTMLTextAreaElement?.prototype : view.HTMLInputElement?.prototype;
-    const setter = proto && Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-    if (setter) setter.call(field, next);
-    else field.value = next;
-    try { field.setSelectionRange?.(pos, pos); } catch {}
-    const InputEv = view.InputEvent || view.Event;
-    field.dispatchEvent(new InputEv('input', {bubbles: true, composed: true, inputType, data}));
-  };
   const isValueField = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
   const editable = el.isContentEditable || el.tagName === 'TEXTAREA' ||
     (el.tagName === 'INPUT' && !['checkbox', 'radio', 'file', 'submit', 'button', 'reset', 'image', 'range', 'color'].includes((el.type || '').toLowerCase()));
@@ -537,6 +545,7 @@ export function domKey(args) {
   if (notPrevented) {
     if (args.command === 'selectAll' || ((init.metaKey || init.ctrlKey) && args.key.toLowerCase() === 'a')) {
       if (typeof el.select === 'function') el.select();
+      else if (richText) view.getSelection().selectAllChildren(el);
       else try { doc.execCommand?.('selectAll'); } catch {}
     } else if (args.key === 'Backspace' && richText) {
       editContent(el, 'deleteContentBackward');
@@ -547,8 +556,8 @@ export function domKey(args) {
       if (isValueField && (!ok || (before.length > 0 && el.value === before))) {
         let start = before.length, end = before.length;
         try { start = el.selectionStart ?? before.length; end = el.selectionEnd ?? before.length; } catch {}
-        if (start !== end) setVal(el, before.slice(0, start) + before.slice(end), start, 'deleteContentBackward');
-        else if (start > 0) setVal(el, before.slice(0, start - 1) + before.slice(end), start - 1, 'deleteContentBackward');
+        if (start !== end) setFieldValue(el, before.slice(0, start) + before.slice(end), start, 'deleteContentBackward');
+        else if (start > 0) setFieldValue(el, before.slice(0, start - 1) + before.slice(end), start - 1, 'deleteContentBackward');
       }
     } else if (args.key === 'Delete' && richText) {
       editContent(el, 'deleteContentForward');
@@ -559,23 +568,19 @@ export function domKey(args) {
       if (isValueField && (!ok || (before.length > 0 && el.value === before))) {
         let start = before.length, end = before.length;
         try { start = el.selectionStart ?? before.length; end = el.selectionEnd ?? before.length; } catch {}
-        if (start !== end) setVal(el, before.slice(0, start) + before.slice(end), start, 'deleteContentForward');
-        else if (start < before.length) setVal(el, before.slice(0, start) + before.slice(start + 1), start, 'deleteContentForward');
+        if (start !== end) setFieldValue(el, before.slice(0, start) + before.slice(end), start, 'deleteContentForward');
+        else if (start < before.length) setFieldValue(el, before.slice(0, start) + before.slice(start + 1), start, 'deleteContentForward');
       }
+    } else if (['Enter', ' '].includes(args.key) && (init.metaKey || init.ctrlKey || init.altKey)) {
+      // A shortcut: the page's keydown handler was the whole action.
+    } else if ((args.key === 'Enter' || args.key === ' ' || args.text) && !el.dispatchEvent(new view.KeyboardEvent('keypress', init))) {
+      // The page cancelled the key.
     } else if (args.key === 'Enter') {
-      el.dispatchEvent(new view.KeyboardEvent('keypress', init));
       const role = (el.getAttribute?.('role') || '').toLowerCase();
       if (richText) {
         editContent(el, init.shiftKey ? 'insertLineBreak' : 'insertParagraph');
       } else if (el.tagName === 'TEXTAREA') {
-        const before = el.value;
-        let ok = false;
-        try { ok = !!doc.execCommand?.('insertText', false, '\n'); } catch {}
-        if (!ok || el.value === before) {
-          let start = before.length, end = before.length;
-          try { start = el.selectionStart ?? before.length; end = el.selectionEnd ?? before.length; } catch {}
-          setVal(el, before.slice(0, start) + '\n' + before.slice(end), start + 1, 'insertLineBreak', '\n');
-        }
+        insertFieldText(el, '\n', 'insertLineBreak');
       } else if (el.tagName === 'BUTTON' || el.tagName === 'A' || role === 'button' || role === 'link') {
         if (typeof el.click === 'function') el.click();
       } else if (el.tagName === 'INPUT' && el.form) {
@@ -583,7 +588,6 @@ export function domKey(args) {
         else el.form.submit();
       }
     } else if (args.key === ' ') {
-      el.dispatchEvent(new view.KeyboardEvent('keypress', init));
       const role = (el.getAttribute?.('role') || '').toLowerCase();
       const inputType = (el.type || '').toLowerCase();
       if (el.tagName === 'BUTTON' || el.tagName === 'A' || (el.tagName === 'INPUT' && ['checkbox', 'radio', 'submit', 'button'].includes(inputType)) ||
@@ -592,28 +596,13 @@ export function domKey(args) {
       } else if (richText) {
         editContent(el, 'insertText', ' ');
       } else if (editable) {
-        const before = isValueField ? el.value : null;
-        let ok = false;
-        try { ok = !!doc.execCommand?.('insertText', false, ' '); } catch {}
-        if (isValueField && (!ok || el.value === before)) {
-          let start = before.length, end = before.length;
-          try { start = el.selectionStart ?? before.length; end = el.selectionEnd ?? before.length; } catch {}
-          setVal(el, before.slice(0, start) + ' ' + before.slice(end), start + 1, 'insertText', ' ');
-        }
+        insertFieldText(el, ' ');
       }
     } else if (args.text) {
-      el.dispatchEvent(new view.KeyboardEvent('keypress', init));
       if (richText) {
         editContent(el, 'insertText', args.text);
       } else if (editable) {
-        const before = isValueField ? el.value : null;
-        let ok = false;
-        try { ok = !!doc.execCommand?.('insertText', false, args.text); } catch {}
-        if (isValueField && (!ok || el.value === before)) {
-          let start = before.length, end = before.length;
-          try { start = el.selectionStart ?? before.length; end = el.selectionEnd ?? before.length; } catch {}
-          setVal(el, before.slice(0, start) + args.text + before.slice(end), start + args.text.length, 'insertText', args.text);
-        }
+        insertFieldText(el, args.text);
       }
     } else if (args.key === 'Tab') {
       const focusable = [...doc.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')]

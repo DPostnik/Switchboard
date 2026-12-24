@@ -51,12 +51,14 @@ def store(root, entry, **changes):
     return entry
 
 
-def app_state(root, session):
-    return read(folder(root) / (session + '.app.json')) or {}
+def app_state(root, entry):
+    """The app's answer to this parking. The same tab can be parked again: an answer to an earlier parking is ignored."""
+    app = read(folder(root) / (entry['session'] + '.app.json')) or {}
+    return app if app.get('parkId') == entry.get('parkId') else {}
 
 
-def is_done(root, session):
-    return isinstance(app_state(root, session).get('doneAt'), (int, float))
+def is_done(root, entry):
+    return isinstance(app_state(root, entry).get('doneAt'), (int, float))
 
 
 def entries(root):
@@ -82,8 +84,8 @@ def purge(root, now=None):
 
 def view(root, entry):
     """What the agent sees. `waiting` turns into `done` when the user pressed Done in the app."""
-    app = app_state(root, entry['session'])
-    state = 'done' if entry['state'] == 'waiting' and isinstance(app.get('doneAt'), (int, float)) else entry['state']
+    app = app_state(root, entry)
+    state = 'done' if entry['state'] == 'waiting' and is_done(root, entry) else entry['state']
     result = {'session': entry['session'], 'site': entry.get('site'), 'reason': entry.get('reason'), 'state': state}
     if state in ('waiting', 'done') and isinstance(app.get('deadlineAt'), (int, float)):
         result['secondsLeft'] = max(0, round(app['deadlineAt'] - time.time()))
@@ -140,8 +142,8 @@ def inventory(host):
     return targets
 
 
-def close_targets(host, targets, seconds=2):
-    """One close request per tab, and per tab its site opened. Returns the targets that left the inventory."""
+def close_targets(host, targets, seconds=2, keep=()):
+    """One close request per tab, and per tab its site opened, except `keep`. Returns the `targets` that left the inventory."""
     from server import Browser
     opened = []
     for target in targets:
@@ -149,12 +151,13 @@ def close_targets(host, targets, seconds=2):
         browser.chrome, browser.checkpoint = host, {'targetId': target}
         opened += browser.opened_tabs()
         browser.drop_cdp()
-    for target in dict.fromkeys(list(targets) + opened):
+    closing = [t for t in dict.fromkeys(list(targets) + opened) if t not in keep]
+    for target in closing:
         host.close_target(host.owner, target)
     deadline = time.monotonic() + seconds
     while True:
         left = host.page_targets(host.owner)
-        if isinstance(left, dict) and not any(t in left for t in targets):
+        if isinstance(left, dict) and not any(t in left for t in closing):
             return set(targets)
         if time.monotonic() >= deadline:
             return {t for t in targets if isinstance(left, dict) and t not in left}
@@ -208,14 +211,15 @@ def close_task_tabs(host):
     if (host.root / 'executor-in-flight.json').exists():
         return {'running': True, 'kept': True}
     targets, records = inventory(host), {}
+    parked = {e['targetId'] for e in entries(host.root) if e['state'] == 'waiting'}
     for path in sorted((host.root / 'records').glob('*.json')):
         record = read(path) if SESSION.fullmatch(path.stem) else None
         if (record and record.get('state') in OPEN_STATES and record.get('outcomeUnknown') is not True
-                and record.get('targetId') in targets):
+                and record.get('targetId') in targets and record['targetId'] not in parked):
             save(path, {**record, 'state': 'orphan_close_uncertain'})
             records[record['targetId']] = (path, record)
     if records:
-        for target in close_targets(host, list(records)):
+        for target in close_targets(host, list(records), keep=parked):
             path, record = records[target]
             save(path, {**record, 'state': 'orphan_closed', 'outcomeUnknown': False})
     return quit_if_idle(host)

@@ -1,4 +1,4 @@
-import {observePage, pageInfo, resolveElement, resolveFileInput, inspectPoint, inspectFocus, selectOption, domClick, domType, domKey, domScroll, isObscured, editContent, readComboboxOptions, stageUploadChunk, installUpload, installUploadNode, renderTabOverlay} from './page.js';
+import {observePage, pageInfo, resolveElement, resolveFileInput, inspectPoint, inspectFocus, selectOption, domClick, domType, domKey, domScroll, isObscured, editContent, setFieldValue, insertFieldText, readComboboxOptions, stageUploadChunk, installUpload, installUploadNode, renderTabOverlay} from './page.js';
 
 export const HOST = 'local.daniil.switchboard.browser';
 export const VERSION = 1;
@@ -23,7 +23,7 @@ const PAGE_ERRORS = new Set([
   'no_focused_element', 'focused_element_unverified', 'focused_element_not_editable', 'cross_origin_frame'
 ]);
 // Page functions are serialized one by one; these are the helpers they share.
-const PAGE_HELPERS = [isObscured, editContent].map(String).join('\n');
+const PAGE_HELPERS = [isObscured, editContent, setFieldValue, insertFieldText].map(String).join('\n');
 const pageCall = (fn, args) => `(() => {${PAGE_HELPERS}\nreturn (${fn.toString()})(${JSON.stringify(args)});})()`;
 const fail = (code, message = code) => Object.assign(new Error(message), {code});
 const identifier = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(value);

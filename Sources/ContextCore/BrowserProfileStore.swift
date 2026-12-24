@@ -426,6 +426,12 @@ public struct BrowserProfileStore: Sendable {
             }
         }
 
+        // The locks of every pruned environment stay open together, and a macOS app may hold only 256 files.
+        // The oldest go first; the next launch takes the rest.
+        let sweepLimit = 64
+        keptDirectories += toPrune.dropLast(sweepLimit)
+        toPrune = toPrune.suffix(sweepLimit)
+
         var prunedIDs: Set<String> = []
         if !toPrune.isEmpty, let catalogLock = try? BrowserProfileFileLock(directory: root, name: "profiles.lock") {
             defer { catalogLock.release() }
@@ -433,6 +439,9 @@ public struct BrowserProfileStore: Sendable {
                 let protectedNow = Self.protectedEnvironmentIDs(in: catalog, activeSessionKeys: activeSessionKeys)
                 var confirmed: [(id: String, url: URL)] = []
                 var catalogChanged = false
+                // Held until every directory is gone: a runtime that starts meanwhile must not get a lock in between.
+                var heldEnvLocks: [BrowserProfileFileLock] = []
+                defer { heldEnvLocks.forEach { $0.release() } }
                 for item in toPrune {
                     guard !protectedNow.contains(item.id) else {
                         keptDirectories.append(item)
@@ -442,7 +451,7 @@ public struct BrowserProfileStore: Sendable {
                         keptDirectories.append(item)
                         continue
                     }
-                    defer { envLocks.forEach { $0.release() } }
+                    heldEnvLocks += envLocks
                     if catalog.profiles.removeValue(forKey: item.id) != nil { catalogChanged = true }
                     let staleKeys = catalog.bindings.compactMap { $0.value.environment.uuidString.lowercased() == item.id ? $0.key : nil }
                     for key in staleKeys {
@@ -583,21 +592,19 @@ public struct BrowserProfileStore: Sendable {
         return isRunningChrome(at: environmentURL, executablePath: executablePath)
     }
 
-    /// Acquires non-blocking flocks on existing `operation.lock` and `executor.lock` and confirms no live Chrome or in-flight fence.
+    /// Acquires non-blocking flocks on `operation.lock` and `executor.lock` and confirms no live Chrome or in-flight fence.
+    /// A missing lock file is created, so a runtime that starts later is excluded too; a missing environment stays missing.
     private func tryAcquireIdleEnvironmentLocks(at environmentURL: URL, executablePath: (Int32) -> String?, fileManager: FileManager) -> [BrowserProfileFileLock]? {
         guard !isEnvironmentBusyOrLive(at: environmentURL, executablePath: executablePath, fileManager: fileManager) else {
             return nil
         }
         var held: [BrowserProfileFileLock] = []
-        for lockName in ["operation.lock", "executor.lock"] {
-            let lockPath = environmentURL.appendingPathComponent(lockName).path
-            if fileManager.fileExists(atPath: lockPath) {
-                guard let lock = try? BrowserProfileFileLock(directory: environmentURL, name: lockName) else {
-                    held.forEach { $0.release() }
-                    return nil
-                }
-                held.append(lock)
+        for lockName in ["operation.lock", "executor.lock"] where fileManager.fileExists(atPath: environmentURL.path) {
+            guard let lock = try? BrowserProfileFileLock(directory: environmentURL, name: lockName) else {
+                held.forEach { $0.release() }
+                return nil
             }
+            held.append(lock)
         }
         // Recheck after locking so a Chrome launched concurrently is never touched.
         if isEnvironmentBusyOrLive(at: environmentURL, executablePath: executablePath, fileManager: fileManager) {

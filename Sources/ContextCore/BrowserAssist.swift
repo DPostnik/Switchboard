@@ -10,10 +10,12 @@ public struct ParkedTab: Codable, Equatable, Sendable, Identifiable {
     public var reason: String
     public var state: String
     public var parkedAt: Date
+    /// New for every parking: the same tab can be parked again. Nil in entries of an older runtime.
+    public var parkId: String?
     public var id: String { session }
-    public init(session: String, environment: UUID, site: String, reason: String, state: String = ParkedTab.waiting, parkedAt: Date) {
+    public init(session: String, environment: UUID, site: String, reason: String, state: String = ParkedTab.waiting, parkedAt: Date, parkId: String? = nil) {
         self.session = session; self.environment = environment; self.site = site
-        self.reason = reason; self.state = state; self.parkedAt = parkedAt
+        self.reason = reason; self.state = state; self.parkedAt = parkedAt; self.parkId = parkId
     }
 }
 
@@ -24,7 +26,10 @@ public struct ParkedTabClock: Codable, Equatable, Sendable {
     /// Set before the continuation is queued, so an idle chat gets it at most once.
     public var continuationQueuedAt: Date?
     public var deadlineAt: Date
-    public init(tab: ParkedTab) { deadlineAt = BrowserWaitLimit.deadline(since: tab.parkedAt) }
+    /// The parking this clock answers; the runtime ignores an answer to another one.
+    public var parkId: String?
+    public init(tab: ParkedTab) { deadlineAt = BrowserWaitLimit.deadline(since: tab.parkedAt); parkId = tab.parkId }
+    public func belongs(to tab: ParkedTab) -> Bool { parkId == tab.parkId }
 
     /// Keeps the deadline in step with the other fields.
     public mutating func refresh(tab: ParkedTab, activity: Date? = nil) {

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import socket
 import subprocess
@@ -12,7 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.dont_write_bytecode = True
 RUNTIME = Path(os.environ.get('BROWSER_RUNTIME_UNDER_TEST', Path(__file__).resolve().parents[2] / 'BrowserRuntime')).resolve()
@@ -377,6 +378,51 @@ class MultiClientTests(unittest.TestCase):
             self.assertEqual(record['state'], 'disconnected')
         with (self.root / 'executor.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_lock_of_a_removed_environment_is_refused(self):
+        """The app's cleanup deletes an environment while this process waits for its lock."""
+        flock = fcntl.flock
+        for name in ('operation.lock', 'executor.lock'):
+            for recreated in (False, True):
+                with self.subTest(name=name, recreated=recreated):
+                    root = self.root / 'environments' / (name + str(recreated))
+                    root.mkdir(parents=True)
+
+                    def remove_then_lock(*arguments):
+                        shutil.rmtree(root)
+                        if recreated:
+                            root.mkdir()
+                            (root / name).touch()
+                        flock(*arguments)
+                    with patch.object(broker.fcntl, 'flock', side_effect=remove_then_lock):
+                        with self.assertRaisesRegex(server.Rejected, 'was removed'):
+                            with broker.environment_lock(root, name):
+                                self.fail('dispatched in a removed environment')
+        with broker.environment_lock(self.root, 'operation.lock'):
+            with self.assertRaises(BlockingIOError):
+                with broker.environment_lock(self.root, 'operation.lock', wait=False):
+                    self.fail('locked twice')
+        with broker.environment_lock(self.root, 'operation.lock', wait=False):
+            pass
+
+    def test_executor_of_a_removed_environment_never_listens_or_dispatches(self):
+        def removed(root, name, wait=True):
+            raise server.Rejected('was removed')
+        executor = broker.Executor(self.root)
+        with patch.object(broker, 'environment_lock', removed):
+            with self.assertRaisesRegex(server.Rejected, 'was removed'):
+                executor.run()
+        self.assertIsNone(executor.listener)
+        self.assertFalse(executor.path.exists())
+
+        executor = broker.Executor(self.root)
+        client = broker.Client(Mock(), Mock(failed=False, uncertain=False), 'en')
+        client.wire.send.side_effect = lambda _: executor.stopped.set()
+        executor.jobs.put((client, {'id': 1, 'name': 'browser_open', 'arguments': {}}))
+        with patch.object(broker, 'environment_lock', removed), patch.object(server, 'dispatch') as dispatch:
+            executor.run_jobs()
+        dispatch.assert_not_called()
+        self.assertIn('was removed', client.wire.send.call_args.args[0]['error'])
 
     def test_unknown_action_fences_all_clients_and_survives_executor_restart(self):
         self.start_executor()

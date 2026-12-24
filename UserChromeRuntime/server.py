@@ -41,7 +41,8 @@ DEFAULT_MAX_OBSERVATION_BYTES = 24000
 # normally absent for that long after the coordinator starts or its connection drops.
 RECONNECT_SECONDS = 40
 RESPONSE_SECONDS = 45
-# Covers both waits and stays below the agents' 90-second tool timeout.
+# Covers both waits and stays below the agents' 90-second tool timeout. A chunked upload has one more
+# response wait per chunk; the coordinator reports each staged chunk, which restarts this deadline.
 CLIENT_SECONDS = RECONNECT_SECONDS + RESPONSE_SECONDS + 3
 OPERATIONS = ('status', 'list', 'select', 'open', 'read', 'find', 'screenshot', 'input', 'verify', 'upload', 'release')
 READONLY_OPERATIONS = ('status', 'list', 'read', 'find', 'screenshot', 'verify')
@@ -261,6 +262,7 @@ class Coordinator:
             elif command == 'shutdown-if-idle':
                 require(not self.state['leases'] and not self.pending, 'coordinator_busy')
                 self.shutting_down = True
+                self.linked.notify_all()
             elif command == 'set-enabled':
                 self.state['enabled'] = request.get('enabled') is True
                 if not self.state['enabled']:
@@ -321,6 +323,8 @@ class Coordinator:
                 except (OSError, Rejected):
                     pass
         self.save()
+        with self.lock:
+            self.linked.notify_all()  # A call that waits in await_link may have just lost its permission.
 
     def status(self):
         with self.lock:
@@ -456,13 +460,21 @@ class Coordinator:
         require(grant['profileId'] in self.state['profiles'], 'profile_not_paired')
         return grant
 
-    def await_link(self, profile):
+    def await_link(self, request):
         # Runs before anything is journaled or sent, so waiting never repeats an action. Past the
         # window the profile is really absent (Chrome closed, extension off) and the refusal is immediate.
+        profile = self.authorize(request)['profileId']
         deadline = self.disconnected_at.get(profile, self.started_at) + RECONNECT_SECONDS
-        self.linked.wait_for(lambda: profile in self.links, max(0, deadline - time.monotonic()))
 
-    def execute(self, request):
+        def settled():
+            try:
+                self.authorize(request)
+            except Rejected:
+                return True  # The caller authorizes again and reports the reason.
+            return profile in self.links
+        self.linked.wait_for(settled, max(0, deadline - time.monotonic()))
+
+    def execute(self, request, progress=lambda: None):
         operation = request.get('operation')
         require(operation in OPERATIONS, 'operation_denied')
         identifier = request.get('id')
@@ -470,7 +482,7 @@ class Coordinator:
         params = request.get('params', {})
         require(isinstance(params, dict), 'invalid_params')
         with self.lock:
-            self.await_link(self.authorize(request)['profileId'])
+            self.await_link(request)
             # The wait releases the lock: the grant may have been revoked meanwhile.
             grant = self.authorize(request)
             identifier = scoped_action_id(grant['chatId'], identifier)
@@ -537,7 +549,7 @@ class Coordinator:
                 pending = self.dispatch(identifier, operation, profile, info, grant['chatId'], lease_id, params, request)
         if staged_chunks is not None:
             upload_id, raw_files = staged_chunks
-            self.stage_upload_chunks(request, profile, session_id, grant['chatId'], lease_id, upload_id, raw_files)
+            self.stage_upload_chunks(request, profile, session_id, grant['chatId'], lease_id, upload_id, raw_files, progress)
             with self.lock:
                 grant = self.authorize(request)
                 info = self.links.get(profile)
@@ -550,7 +562,7 @@ class Coordinator:
                 pending = self.dispatch(identifier, operation, profile, info, grant['chatId'], lease_id, params, request)
         return self.wait_for_response(identifier, pending)
 
-    def stage_upload_chunks(self, request, profile, session_id, chat, lease_id, upload_id, raw_files):
+    def stage_upload_chunks(self, request, profile, session_id, chat, lease_id, upload_id, raw_files, progress):
         total_files = len(raw_files)
         for file_index, (name, mime, data) in enumerate(raw_files):
             parts = [data[offset:offset + UPLOAD_CHUNK_BYTES] for offset in range(0, len(data), UPLOAD_CHUNK_BYTES)] or [b'']
@@ -578,6 +590,7 @@ class Coordinator:
                         self.pending.pop(chunk_id, None)
                         raise Rejected('upload_staging_failed')
                 self.wait_for_response(chunk_id, pending)
+                progress()  # A client that has left fails here, before the upload itself is sent.
 
     def dispatch(self, identifier, operation, profile, info, chat, lease_id, params, request=None):
         try:
@@ -759,7 +772,9 @@ class Coordinator:
             elif kind == 'status':
                 result = self.status()
             elif kind == 'execute':
-                result = self.execute(request)
+                # Only a client that asks for progress frames gets them; an older one expects a single reply.
+                report = {'progress': lambda: write_frame(stream, {'progress': True})} if request.get('progress') is True else {}
+                result = self.execute(request, **report)
             else:
                 raise Rejected('request_type_denied')
             write_frame(stream, {'result': result})
@@ -896,9 +911,12 @@ def connect(root):
 def call(root, request):
     with connect(root) as connection:
         with connection.makefile('rwb', buffering=0) as stream:
-            write_frame(stream, request)
-            response = read_frame(stream)
-            require(response is not None, 'coordinator_disconnected')
+            write_frame(stream, {**request, 'progress': True} if request.get('type') == 'execute' else request)
+            while True:
+                response = read_frame(stream)  # The socket timeout counts from the previous frame.
+                require(response is not None, 'coordinator_disconnected')
+                if not response.get('progress'):
+                    break
             if response.get('error'):
                 raise Rejected(response['error']['code'])
             return response['result']

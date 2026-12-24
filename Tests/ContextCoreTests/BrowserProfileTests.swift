@@ -332,3 +332,66 @@ private struct ProfileFixture {
     #expect(namedProfiles[0].owner == nil)
     #expect(namedProfiles[0].state == .available)
 }
+
+/// Runs a check before each removal, while the sweep must still hold its locks.
+private final class ProbingFileManager: FileManager, @unchecked Sendable {
+    var beforeRemoval: (URL) -> Void = { _ in }
+    override func removeItem(at url: URL) throws { beforeRemoval(url); try super.removeItem(at: url) }
+}
+private func isLocked(_ file: URL) -> Bool {
+    let descriptor = open(file.path, O_RDWR | O_CLOEXEC)
+    guard descriptor >= 0 else { return false }
+    defer { close(descriptor) }
+    guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { return errno == EWOULDBLOCK }
+    flock(descriptor, LOCK_UN)
+    return false
+}
+
+@Test func sweepHoldsBothLocksOfEveryEnvironmentUntilItIsRemoved() throws {
+    let f = ProfileFixture(); defer { f.cleanup() }
+    let environments = [f.store.environment(try f.start(f.a).environment), f.store.environment(try f.start(f.b).environment)]
+    // A runtime that has not started yet leaves no executor.lock; the sweep must still shut it out.
+    #expect(environments.allSatisfy { !FileManager.default.fileExists(atPath: $0.appendingPathComponent("executor.lock").path) })
+    let files = ProbingFileManager()
+    var removed: [URL] = []
+    files.beforeRemoval = { url in
+        guard let index = environments.firstIndex(where: { $0.path == url.path }) else { return }
+        // Locks of both environments are held from the first removal on, and the catalog no longer lists them.
+        for environment in environments where !removed.contains(environment) {
+            #expect(isLocked(environment.appendingPathComponent("operation.lock")) && isLocked(environment.appendingPathComponent("executor.lock")))
+        }
+        #expect((try? f.store.current(session: f.a)) == .some(nil) && (try? f.store.current(session: f.b)) == .some(nil))
+        removed.append(environments[index])
+    }
+    let result = f.store.sweep(activeSessionKeys: [], maxInactiveEnvironments: 0, cachesRoot: nil, legacyCachesRoot: nil,
+                               executablePath: { _ in nil }, fileManager: files)
+    #expect(result.prunedEnvironments == 2 && removed.count == 2)
+}
+
+@Test func sweepKeepsAnEnvironmentWhoseExecutorIsRunning() throws {
+    let f = ProfileFixture(); defer { f.cleanup() }
+    let busy = try f.start(f.a), idle = try f.start(f.b)
+    let lock = try BrowserProfileFileLock(directory: f.store.environment(busy.environment), name: "executor.lock")
+    let result = f.store.sweep(activeSessionKeys: [], maxInactiveEnvironments: 0, cachesRoot: nil, legacyCachesRoot: nil, executablePath: { _ in nil })
+    #expect(result.prunedEnvironments == 1)
+    #expect(FileManager.default.fileExists(atPath: f.store.environment(busy.environment).path))
+    #expect(!FileManager.default.fileExists(atPath: f.store.environment(idle.environment).path))
+    #expect(try f.store.current(session: f.a)?.id == busy.environment)
+    #expect(!isLocked(f.store.environment(busy.environment).appendingPathComponent("operation.lock")))
+    lock.release()
+}
+
+@Test func oneSweepHoldsTheLocksOfALimitedNumberOfEnvironments() throws {
+    let f = ProfileFixture(); defer { f.cleanup() }
+    let ids = (0..<66).map { _ in UUID() }
+    for (index, id) in ids.enumerated() {
+        try FileManager.default.createDirectory(at: f.store.environment(id), withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -Double(index) * 60)], ofItemAtPath: f.store.environment(id).path)
+    }
+    func sweep() -> Int {
+        f.store.sweep(activeSessionKeys: [], maxInactiveEnvironments: 0, cachesRoot: nil, legacyCachesRoot: nil, executablePath: { _ in nil }).prunedEnvironments
+    }
+    #expect(sweep() == 64)
+    #expect(ids.prefix(2).allSatisfy { FileManager.default.fileExists(atPath: f.store.environment($0).path) })
+    #expect(sweep() == 2)
+}

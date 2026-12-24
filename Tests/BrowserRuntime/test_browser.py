@@ -506,6 +506,19 @@ class BrowserTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, 'session_not_owned'):
             dispatch(browser, 'browser_close', {'session': ''}, fenced=True)
 
+    def test_close_after_failure_verifies_the_address_of_a_chrome_without_one(self):
+        # The record on disk has no browserPath: Chrome started, but its first request never finished.
+        for stored, checks in ({'pid': 123}, 1), ({'pid': 123, 'browserPath': '/devtools/browser/x'}, 0):
+            browser = Browser(Path(self.directory.name), rpc=Mock())
+            browser.failed = True
+            chrome = browser.chrome = Mock(owner=dict(stored))
+            chrome.process_gone.side_effect = [False, True]
+            chrome.endpoint.side_effect = lambda owner: owner.update(browserPath='/devtools/browser/x')
+            result = dispatch(browser, 'browser_close', {'session': 'any'})
+            self.assertEqual(result['browserQuit'], 'quit')
+            self.assertEqual(chrome.endpoint.call_count, checks)
+            chrome.graceful_close.assert_called_once_with({'pid': 123, 'browserPath': '/devtools/browser/x'})
+
     def test_close_after_failure_without_chrome_clears_failed_state(self):
         browser = Browser(Path(self.directory.name), rpc=Mock())
         browser.failed = True

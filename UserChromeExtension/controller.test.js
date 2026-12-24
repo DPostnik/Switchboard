@@ -1185,3 +1185,146 @@ test('a decoration over a field does not obscure it, but anything unrelated does
   input = field(); cover = node('DIV', box(0, 0, 40, 24));
   assert.equal(check(input, cover, node('BODY', box(0, 0, 800, 600), [input, cover])), true);
 });
+
+// A focused text field in which execCommand and the page's own listeners are under the test's control.
+async function withField({tagName = 'INPUT', value = '', start = 0, end = value.length, exec, cancel = [], onInput}, run) {
+  const log = [], listeners = new Set();
+  class Ev { constructor(type, init) { Object.assign(this, init, {type}); } }
+  const proto = Object.defineProperty({}, 'value', {set(v) { this.current = v; }, configurable: true});
+  const view = {KeyboardEvent: Ev, InputEvent: Ev, HTMLInputElement: {prototype: proto}, HTMLTextAreaElement: {prototype: proto}};
+  const el = {
+    tagName, type: 'text', isConnected: true, current: value, selectionStart: start, selectionEnd: end,
+    get value() { return this.current; },
+    setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+    form: {requestSubmit: () => log.push('submit')}, click: () => log.push('click'),
+    matches: () => false, getAttribute: () => null,
+    addEventListener: (type, listener) => { if (type === 'input') listeners.add(listener); },
+    removeEventListener: (type, listener) => listeners.delete(listener),
+    dispatchEvent(ev) {
+      log.push(ev.type);
+      if (ev.type === 'input') { for (const listener of [...listeners]) listener(ev); onInput?.(el); }
+      return !cancel.includes(ev.type);
+    }
+  };
+  // Chrome's own edit: replaces the selection, moves the caret, then fires input.
+  const native = text => {
+    el.current = el.current.slice(0, el.selectionStart) + text + el.current.slice(el.selectionEnd);
+    el.selectionStart = el.selectionEnd = el.selectionStart + text.length;
+    el.dispatchEvent(new Ev('input', {}));
+    return true;
+  };
+  const doc = {defaultView: view, body: {}, activeElement: el, execCommand: (command, ui, text) => exec ? exec(el, text, native) : native(text)};
+  el.ownerDocument = doc;
+  const previous = globalThis.document;
+  globalThis.document = doc;
+  try { await run(el, log); } finally { globalThis.document = previous; }
+  assert.equal(listeners.size, 0);
+}
+test('typing the text that is already selected replaces it instead of doubling it', async () => {
+  await withField({value: 'foo'}, async (el, log) => {
+    await domType({text: 'foo'});
+    assert.equal(el.value, 'foo');
+    assert.deepEqual(log, ['input']);
+  });
+  // The page hides the input event: the replaced selection alone proves the edit.
+  const silent = (el, text) => { el.selectionStart = el.selectionEnd = el.selectionStart + text.length; return true; };
+  await withField({value: 'foo', exec: silent}, async el => {
+    await domType({text: 'foo'});
+    assert.equal(el.value, 'foo');
+  });
+  await withField({value: 'a'}, async el => {
+    domKey({key: 'a', code: 'KeyA', keyCode: 65, modifiers: 0, text: 'a'});
+    assert.equal(el.value, 'a');
+  });
+  await withField({value: ' '}, async el => {
+    domKey({key: ' ', code: 'Space', keyCode: 32, modifiers: 0, text: ' '});
+    assert.equal(el.value, ' ');
+  });
+  await withField({tagName: 'TEXTAREA', value: '\n'}, async el => {
+    domKey({key: 'Enter', code: 'Enter', keyCode: 13, modifiers: 0, text: '\r'});
+    assert.equal(el.value, '\n');
+  });
+});
+test('typing falls back to setting the value only when the browser changed nothing', async () => {
+  for (const exec of [() => false, () => true]) {
+    await withField({value: 'one two', start: 4, end: 7, exec}, async (el, log) => {
+      await domType({text: 'six'});
+      assert.equal(el.value, 'one six');
+      assert.deepEqual(log, ['input']);
+    });
+  }
+  // A page that rejects the character in its own input handler keeps its decision.
+  await withField({value: '12', start: 2, onInput: el => { el.current = '12'; }}, async (el, log) => {
+    await domType({text: 'x'});
+    assert.equal(el.value, '12');
+    assert.deepEqual(log, ['input']);
+  });
+});
+test('Enter and Space do nothing by themselves with a shortcut modifier or a cancelled keypress', async () => {
+  const enter = {key: 'Enter', code: 'Enter', keyCode: 13, text: '\r'}, space = {key: ' ', code: 'Space', keyCode: 32, text: ' '};
+  for (const modifiers of [1, 2, 4]) {
+    await withField({}, async (el, log) => { domKey({...enter, modifiers}); assert.deepEqual(log, ['keydown', 'keyup']); });
+    await withField({tagName: 'TEXTAREA'}, async el => {
+      domKey({...enter, modifiers}); domKey({...space, modifiers});
+      assert.equal(el.value, '');
+    });
+    await withField({tagName: 'BUTTON'}, async (el, log) => {
+      domKey({...enter, modifiers}); domKey({...space, modifiers});
+      assert.equal(log.includes('click'), false);
+    });
+  }
+  await withField({cancel: ['keypress']}, async (el, log) => {
+    domKey({...enter, modifiers: 0}); domKey({...space, modifiers: 0});
+    domKey({key: 'a', code: 'KeyA', keyCode: 65, modifiers: 0, text: 'a'});
+    assert.equal(el.value, '');
+    assert.equal(log.includes('submit'), false);
+  });
+  await withField({}, async (el, log) => { domKey({...enter, modifiers: 0}); assert.ok(log.includes('submit')); });
+  await withField({}, async el => { domKey({...space, modifiers: 8}); assert.equal(el.value, ' '); });
+});
+test('select all in a rich-text editor selects that editor and not the whole page', async () => {
+  await withEditor([], async log => {
+    const el = document.activeElement, selected = [];
+    document.defaultView.getSelection = () => ({selectAllChildren: node => selected.push(node)});
+    domKey({key: 'a', code: 'KeyA', keyCode: 65, modifiers: 4, command: 'selectAll'});
+    assert.deepEqual(selected, [el]);
+    assert.deepEqual(log, ['keydown:a', 'keyup:a']);
+  });
+});
+test('a field inside a shadow root is compared with its cover across the shadow boundary', () => {
+  const box = (width, height) => ({left: 0, top: 0, right: width, bottom: height});
+  const node = (tagName, rect, extra = {}) => {
+    const self = {tagName, parentElement: null, getBoundingClientRect: () => rect, contains: other => other === self,
+      closest: () => ['INPUT', 'BUTTON', 'LABEL'].includes(tagName) ? self : null, querySelectorAll: () => [], ownerDocument: {body: null}, ...extra};
+    return self;
+  };
+  const shadow = (hostRect, children, hit) => {
+    const host = node('X-FIELD', hostRect), root = {host, ownerDocument: {body: null}, elementFromPoint: () => hit(host),
+      contains: other => other === root || children.includes(other), querySelectorAll: () => children.filter(c => c.closest())};
+    host.shadowRoot = root;
+    host.getRootNode = () => ({});
+    for (const child of children) child.getRootNode = () => root;
+    return host;
+  };
+  // A placeholder beside the field, both directly under the shadow root.
+  let input = node('INPUT', box(40, 24)), cover = node('SPAN', box(40, 24));
+  shadow(box(400, 300), [input, cover], () => cover);
+  assert.equal(isObscured(input, 10, 10), false);
+  // Another control in the same shadow root still counts.
+  input = node('INPUT', box(40, 24)); cover = node('SPAN', box(40, 24));
+  shadow(box(400, 300), [input, cover, node('BUTTON', box(40, 24))], () => cover);
+  assert.equal(isObscured(input, 10, 10), true);
+  // The hit is retargeted to the component that holds the field, or to a label around that component.
+  input = node('INPUT', box(40, 24));
+  shadow(box(400, 300), [input], host => host);
+  assert.equal(isObscured(input, 10, 10), false);
+  input = node('INPUT', box(40, 24));
+  const label = node('LABEL', box(400, 300), {control: null});
+  const host = shadow(box(400, 300), [input], () => label);
+  label.contains = other => other === label || other === host;
+  assert.equal(isObscured(input, 10, 10), false);
+  // An overlay of the page above the component.
+  input = node('INPUT', box(40, 24));
+  shadow(box(400, 300), [input], () => node('DIV', box(800, 600)));
+  assert.equal(isObscured(input, 10, 10), true);
+});

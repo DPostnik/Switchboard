@@ -55,3 +55,19 @@ import Testing
     #expect(deadline(minutes(1)) == minutes(11))
     #expect(deadline(minutes(55)) == minutes(65))
 }
+
+@Test func clockBelongsToOneParkingOfTheTab() throws {
+    let tab = ParkedTab(session: String(repeating: "a", count: 32), environment: UUID(), site: "jobs.test", reason: "CAPTCHA",
+                        parkedAt: Date(timeIntervalSince1970: 1000), parkId: "0123456789abcdef")
+    var clock = ParkedTabClock(tab: tab)
+    #expect(clock.belongs(to: tab))
+    let decoded = try JSONDecoder().decode(ParkedTabClock.self, from: JSONEncoder().encode(clock))
+    #expect(decoded.parkId == "0123456789abcdef")
+    var again = tab; again.parkId = "fedcba9876543210"
+    #expect(!clock.belongs(to: again))
+    clock.parkId = nil
+    #expect(!clock.belongs(to: tab))
+    // A tab that an older runtime parked, with the clock of this app: Done must still work.
+    var legacy = tab; legacy.parkId = nil
+    #expect(!ParkedTabClock(tab: tab).belongs(to: legacy) && ParkedTabClock(tab: legacy).belongs(to: legacy))
+}
