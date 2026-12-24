@@ -640,7 +640,10 @@ struct DeskView: View {
         ]
         switch model.chatState(chat, model.chatStateContext()) {
         case .waiting(.failed), .waiting(.reply):
-            actions.append(SidebarMenuAction(title: L10n.text("Неактуально", "Not relevant")) { model.clearChatWaiting(chat.id) })
+            actions += [
+                SidebarMenuAction(title: L10n.text("Решено", "Resolved")) { model.clearChatWaiting(chat.id, resolved: true) },
+                SidebarMenuAction(title: L10n.text("Неактуально", "Not relevant")) { model.clearChatWaiting(chat.id) }
+            ]
         default: break
         }
         actions += [

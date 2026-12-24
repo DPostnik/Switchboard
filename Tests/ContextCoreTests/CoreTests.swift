@@ -218,6 +218,25 @@ private func triageAnswer(_ options: [(String, String)], question: String = "Sta
     }
 }
 
+@Test func aCheckKnowsTheQuestionTheUserHasResolved() throws {
+    let excerpt = TurnTriage.Excerpt(title: "Plan", messages: [.init(role: "assistant", text: "Card ready. Which project is next?")],
+                                     launchedHandoff: true, resolvedQuestion: "Is it visible?")
+    // Both facts stand after the final message, which stays the source of options and of the offline answer.
+    #expect(excerpt.messages.map(\.role) == ["assistant", "event", "event"] && excerpt.launchedHandoff)
+    #expect(excerpt.messages[1].text.contains("“Is it visible?”") && excerpt.finalMessage?.role == "assistant")
+    #expect(TurnTriage.heuristic(excerpt).summary == "Card ready. Which project is next?")
+    #expect(TurnTriage.instructions.contains("marked a question as resolved"))
+
+    func repeats(_ text: String, _ resolved: String?, _ decision: TurnTriage.Decision = .waiting) -> Bool {
+        TurnTriage.repeats(.init(decision: decision, summary: "S", question: .init(text: text)), resolved: resolved)
+    }
+    #expect(repeats("Is «it»  visible?", "is it visible"))
+    #expect(!repeats("Is it fast?", "Is it visible?") && !repeats("Is it visible?", nil) && !repeats("?", "!"))
+    #expect(!repeats("Is it visible?", "Is it visible?", .done))
+    // An offline check has only the summary.
+    #expect(TurnTriage.repeats(.init(decision: .waiting, summary: "Is it visible?"), resolved: "Is it visible?"))
+}
+
 @Test func aLaunchedCardSettlesTheRequestToLaunchIt() throws {
     func excerpt(_ text: String, launched: Bool) -> TurnTriage.Excerpt {
         .init(title: "Plan", messages: [.init(role: "assistant", text: text)], launchedHandoff: launched)

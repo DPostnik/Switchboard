@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- A chat in `Needs you` can be marked `Resolved`, separately from `Not relevant`: use it when you have done what the chat asked. The card goes away and does not return after a restart or when the agent only repeats the same question; a new question shows again. Your reply in the chat still resolves the card by itself, and opening the chat does not. A failed chat you settled no longer comes back as a question. The chat's menu in the sidebar has the same action.
+
 - Switchboard Web shows a reply while it is written about three times per second instead of once, and the chat is no longer written to the cloud again every second: the text and the agent's current action go straight to the open chat, and the cloud stores each message once, when it is finished. After a lost connection the text continues from the start of the message. Older web clients, and a browser whose live channel does not work, get the text from the cloud as before. Needs no Supabase migration.
 
 - Switchboard Web shows when the Mac app is about to restart: a line at the top of every page says that the restart waits for the chats to finish, then that the app is restarting. It goes away once the Mac is back, when the restart is cancelled or when the connection is lost.

@@ -242,6 +242,25 @@ func anAnswerWithAnUnclearOutcomeIsNeverRepeated(_ submit: SubmitCase) async thr
     #expect(fixture.waits)
 }
 
+@Test @MainActor func aReplyResolvesAQuestionAndOpeningTheChatDoesNot() async throws {
+    let fixture = try await DeliveryFixture(.turn), model = fixture.model
+    defer { fixture.remove() }
+    _ = fixture.ask()
+    model.state.chats[0].unreadCompletionID = "turn:1"
+    await model.openChat(model.state.chats[0])
+    model.markResponseRead(threadID: fixture.id, completionID: "turn:1")
+    #expect(model.chatID == fixture.id && fixture.waits)
+
+    model.state.chats[0].resolvedQuestion = "Resolved before"
+    let reply = RemoteCommand(owner: UUID().uuidString, device: UUID().uuidString, project: fixture.project.id.uuidString,
+                              chat: fixture.id, kind: "send", text: "Done, it works")
+    #expect(try await model.executeRemote(reply) == "submitted")
+    #expect(!fixture.waits && model.chat(fixture.id)?.resolvedQuestion == nil)
+    // Also once the turn has ended, before the next check.
+    model.runs = [:]
+    #expect(!fixture.waits && model.chat(fixture.id)?.currentTurnCheck == nil)
+}
+
 @Test @MainActor func aQuestionOfAnOlderBuildIsCheckedOnceMore() async throws {
     let fixture = try await DeliveryFixture(.turn), model = fixture.model
     defer { try? FileManager.default.removeItem(at: fixture.root) }

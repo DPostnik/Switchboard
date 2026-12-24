@@ -120,3 +120,73 @@ import AgentContract
     #expect(Set(model.turnCheckTimers.keys) == [chats[0].id])
     model.stopTurnChecks()
 }
+
+@Test @MainActor func aResolvedQuestionStaysAwayUntilTheChatAsksSomethingNew() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = try turnCheckModel(root, chats: ["chat"])
+    let chat = model.state.chats[0]
+    var question = "Is the coordinator visible?", calls = 0
+    model.turnTriageOverride = { _ in calls += 1; return .init(decision: .waiting, summary: "Check it.", question: .init(text: question)) }
+    func ask(_ turn: String, _ text: String) async throws {
+        question = text
+        let expected = calls + 1
+        await run(model, chat, turn: turn, answer: text)
+        try await eventually { calls == expected && model.state.chats[0].currentTurnCheck != nil }
+    }
+    var waits: Bool { model.attentionChats.contains { $0.chat.id == chat.id && $0.waiting == .reply } }
+
+    try await ask("t1", "Is the coordinator visible?")
+    #expect(waits && model.needsYouCount == 1)
+    model.clearChatWaiting(chat.id, resolved: true)
+    #expect(!waits && model.needsYouCount == 0)
+    // The web page and the coordinator's list of chats read the same state.
+    let published = try #require(await model.remoteSnapshot(projects: [chat.projectID.uuidString]).chats.first { $0.id == chat.id })
+    #expect(published.state?.section == "done")
+    #expect(ChatDirectory.state(model.chatState(model.state.chats[0], model.chatStateContext()), unread: false) == "idle")
+
+    // A relaunch reads the stored state and checks nothing again.
+    try await model.store.save(model.state)
+    model.state = try await model.store.load()
+    model.resumeTurnChecks()
+    #expect(!waits && model.turnCheckTimers.isEmpty)
+
+    // A turn that started by itself and reports the same question, then one with another question.
+    try await ask("t2", "Is the **coordinator** visible?")
+    #expect(!waits)
+    try await ask("t3", "Which project is next?")
+    #expect(waits)
+
+    // Once the user has written, the same question is a new one.
+    model.clearChatWaiting(chat.id, resolved: true)
+    model.noteUserJoined(chat.id)
+    try await ask("t4", "Which project is next?")
+    #expect(waits)
+    // "Not relevant" covers one reply only.
+    model.clearChatWaiting(chat.id)
+    #expect(!waits)
+    try await ask("t5", "Which project is next?")
+    #expect(waits)
+}
+
+@Test @MainActor func aSettledFailureIsNotCheckedForAQuestion() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = try turnCheckModel(root, chats: ["chat"])
+    let chat = model.state.chats[0]
+    var calls = 0
+    model.turnTriageOverride = { _ in calls += 1; return .init(decision: .waiting, summary: "Try again?") }
+    model.turnCheckDelay = .seconds(30)
+    await run(model, chat, turn: "t1", answer: "Shall I try again?", failed: true)
+    #expect(model.attentionChats.first?.waiting == .failed)
+    model.clearChatWaiting(chat.id, resolved: true)
+    #expect(model.attentionChats.isEmpty && !model.needsTurnCheck(chat.id))
+    model.stopTurnChecks()
+    model.resumeTurnChecks()
+    #expect(model.turnCheckTimers.isEmpty)
+    #expect(await model.checkTurn(chat.id)?.waits == false && calls == 0)
+    // The next failure is a new event.
+    await run(model, chat, turn: "t2", answer: "Shall I try again?", failed: true)
+    #expect(model.attentionChats.first?.waiting == .failed)
+    model.stopTurnChecks()
+}

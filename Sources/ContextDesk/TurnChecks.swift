@@ -71,7 +71,8 @@ extension DeskModel {
               let index = chatIndex(id), state.chats[index].updated == chat.updated,
               // The user settled or answered an outdated question while it was checked again.
               state.chats[index].turnCheck == chat.turnCheck else { return nil }
-        let check = TurnCheck(checkedUpdatedAt: chat.updated, waits: outcome.decision == .waiting, summary: outcome.summary, question: outcome.question)
+        let check = TurnCheck(checkedUpdatedAt: chat.updated, waits: outcome.decision == .waiting && !TurnTriage.repeats(outcome, resolved: chat.resolvedQuestion),
+                              summary: outcome.summary, question: outcome.question)
         state.chats[index].turnCheck = check
         persist(); refreshDockBadge()
         return check
@@ -87,7 +88,8 @@ extension DeskModel {
         let launched = await Task.detached {
             ChatEventLog.events(chat: id).contains { $0.kind == "handoff" && $0.date >= turnStart && $0.text.hasPrefix(Self.handoffLaunchedEvent) }
         }.value
-        let excerpt = TurnTriage.excerpt(title: chat.title, turns: turns, backgroundWork: backgroundWorkChatIDs.contains(id), launchedHandoff: launched)
+        let excerpt = TurnTriage.excerpt(title: chat.title, turns: turns, backgroundWork: backgroundWorkChatIDs.contains(id), launchedHandoff: launched,
+                                         resolvedQuestion: chat.resolvedQuestion)
         let answer = turns.last?.items.last { $0.kind == "assistant" }?.text
         guard !excerpt.messages.isEmpty, let encoded = try? TurnTriage.encode(excerpt) else { return TurnTriage.heuristic(excerpt, answer: answer) }
         let sourceSession = try? sessionForChat(chat.id)

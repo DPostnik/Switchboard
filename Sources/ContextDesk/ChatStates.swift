@@ -60,12 +60,19 @@ extension DeskModel {
         return ChatState.of(facts)
     }
 
-    /// The user settles a failed or asking chat without a reply; a later turn is judged anew.
-    func clearChatWaiting(_ id: String) {
+    /// The user settles a failed or asking chat without a reply; a later turn is judged anew. A question marked `resolved`
+    /// also stays away while later turns only repeat it (`Chat.resolvedQuestion`).
+    func clearChatWaiting(_ id: String, resolved: Bool = false) {
         guard let index = chatIndex(id) else { return }
         var chat = state.chats[index]
         chat.lastTurnFailed = nil
-        if var check = chat.currentTurnCheck { check.waits = false; chat.turnCheck = check }
+        if var check = chat.currentTurnCheck {
+            if resolved, check.waits { chat.resolvedQuestion = check.question?.text ?? check.summary }
+            check.waits = false; chat.turnCheck = check
+        } else {
+            // A failed turn has no check; without one the settled turn would be checked and could ask after all.
+            chat.turnCheck = TurnCheck(checkedUpdatedAt: chat.updated, waits: false, summary: chat.recap ?? ChatState.Waiting.failed.title)
+        }
         guard chat != state.chats[index] else { return }
         state.chats[index] = chat
         persist(); refreshDockBadge()

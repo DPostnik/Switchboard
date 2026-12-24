@@ -73,6 +73,10 @@ struct OverviewQuestionRow: View {
         }
         Button(L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } }
             .buttonStyle(DeskButtonStyle(compact: true)).foregroundStyle(DeskPalette.ink).fixedSize()
+        Button(L10n.text("Решено", "Resolved")) { model.clearChatWaiting(chat.id, resolved: true) }
+            .buttonStyle(DeskButtonStyle(compact: true)).foregroundStyle(DeskPalette.ink).fixedSize().disabled(sending)
+            .help(L10n.text("Дело сделано: убрать из списка. Повтор этого же вопроса не вернёт карточку, новый вопрос появится.",
+                            "It is done: remove from the list. The same question repeated does not bring the card back, a new question does."))
         Button(L10n.text("Неактуально", "Not relevant")) { model.clearChatWaiting(chat.id) }
             .buttonStyle(DeskButtonStyle(kind: .text, compact: true)).fixedSize().disabled(sending)
             .help(L10n.text("Убрать из списка до следующего ответа в этом чате. Сам чат не изменится.",

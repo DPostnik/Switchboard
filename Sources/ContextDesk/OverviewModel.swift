@@ -167,10 +167,12 @@ extension DeskModel {
         return threads.lazy.compactMap(chat).first ?? state.chats.filter { $0.scheduledJobID == job }.max { $0.updated < $1.updated }
     }
 
-    /// The user wrote in a scheduled run's or handler chat, so it returns to the sidebar (`SavedState.sidebarHides`).
+    /// The user wrote in the chat: a question resolved before may be asked again, and a scheduled run's or handler chat
+    /// returns to the sidebar (`SavedState.sidebarHides`).
     func noteUserJoined(_ id: String) {
-        guard let index = chatIndex(id),
-              state.chats[index].scheduledJobID != nil || state.chats[index].isOverviewHandler, state.chats[index].userJoined != true else { return }
+        guard let index = chatIndex(id) else { return }
+        if state.chats[index].resolvedQuestion != nil { state.chats[index].resolvedQuestion = nil; persist() }
+        guard state.chats[index].scheduledJobID != nil || state.chats[index].isOverviewHandler, state.chats[index].userJoined != true else { return }
         state.chats[index].userJoined = true
         persist()
     }

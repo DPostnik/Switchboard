@@ -66,19 +66,32 @@ public enum TurnTriage {
         /// The chat's own background tasks still run; the agent usually goes on when they end.
         public let backgroundWork: Bool
         /// The user has launched the new chat this turn prepared, so its request to launch the card is settled.
-        public var launchedHandoff: Bool { messages.last == TurnTriage.launchEvent }
-        /// The last message of the conversation, without the event after it.
-        var finalMessage: Message? { launchedHandoff ? messages.dropLast().last : messages.last }
+        public var launchedHandoff: Bool { messages.contains(TurnTriage.launchEvent) }
+        /// The last message of the conversation, without the events after it.
+        var finalMessage: Message? { messages.last { $0.role != "event" } }
 
-        public init(title: String, messages: [Message], backgroundWork: Bool = false, launchedHandoff: Bool = false) {
+        /// `resolvedQuestion` is `Chat.resolvedQuestion`.
+        public init(title: String, messages: [Message], backgroundWork: Bool = false, launchedHandoff: Bool = false, resolvedQuestion: String? = nil) {
+            let events = (resolvedQuestion.map { [TurnTriage.resolvedEvent($0)] } ?? []) + (launchedHandoff ? [TurnTriage.launchEvent] : [])
             self.title = title
-            self.messages = launchedHandoff && !messages.isEmpty ? messages + [TurnTriage.launchEvent] : messages
+            self.messages = messages.isEmpty ? messages : messages + events
             self.backgroundWork = backgroundWork
         }
     }
 
     /// Stands after the final message, in the order it happened: a light model overlooked the same fact in a separate field.
     static let launchEvent = Message(role: "event", text: "The user launched the new chat that the assistant prepared. The launch card is closed and its first step runs in that chat.")
+
+    static func resolvedEvent(_ question: String) -> Message {
+        Message(role: "event", text: "Before the final message, the user marked this question as resolved: “\(question)”")
+    }
+
+    /// The check found the question the user has already resolved, in the same words.
+    public static func repeats(_ outcome: Outcome, resolved question: String?) -> Bool {
+        guard outcome.decision == .waiting, let question else { return false }
+        let known = comparable(question)
+        return !known.isEmpty && known == comparable(outcome.question?.text ?? outcome.summary)
+    }
 
     public static let maximumMessages = 6
     public static let maximumMessageChars = 2_400
@@ -105,7 +118,7 @@ public enum TurnTriage {
     - Work paused midway and is explicitly blocked waiting on the user to act or reply.
     Choose "done" when the user's request or question was resolved and concluded, or the chat is a completed task or status report with no blocking user decision — even if the assistant adds passive, optional, or conditional closing notes (for example: "if X fails later, let me know", "CI is still running in the background", "check it when convenient", "not yet tested live — send the error if it breaks", or "let me know if you need anything else").
     An assistant that will continue by itself (after its own command, build, timer, restart, or another chat) does not wait for the user: choose "done" and say what it is waiting for. The same holds when "backgroundWork" is true, because its own tasks are still running. Only a direct question or request to the user in the final message makes such a chat "waiting".
-    A last message with the role "event" is a fact recorded by the app after the assistant's final message. When it says that the user launched the prepared chat, every request in the final message to launch, start, confirm or check that card or its first step is already done, and the work goes on in the other chat: choose "done", and say in the summary that it was launched. Offers of optional extra work do not change this. Choose "waiting" only when the final message also asks a separate question that blocks this chat.
+    Messages with the role "event" at the end are facts recorded by the app; the assistant's final message is the one before them. When an event says that the user marked a question as resolved, that question needs no reply: a final message that only repeats or rewords it is "done", and the summary does not present it as open. Choose "waiting" only when the final message also asks something else that blocks the chat, and then "question" is that other question. When an event says that the user launched the prepared chat, every request in the final message to launch, start, confirm or check that card or its first step is already done, and the work goes on in the other chat: choose "done", and say in the summary that it was launched. Offers of optional extra work do not change this. Choose "waiting" only when the final message also asks a separate question that blocks this chat.
     Write a summary of one or two short sentences, under 200 characters in total, no Markdown. When waiting, say what the user must decide or do. When done, say what was achieved or what still runs.
     When waiting, also fill "question", "context" and "options" for a person who does not remember this chat and will not open it:
     - "question": the one thing to decide or do, as one direct question under 100 characters. Name the subject, not "this" or "the plan".
@@ -132,7 +145,8 @@ public enum TurnTriage {
     ])
 
     /// Builds a bounded excerpt of the latest user/assistant exchanges for triage.
-    public static func excerpt(title: String, turns: [AgentHistoryTurn], backgroundWork: Bool = false, launchedHandoff: Bool = false) -> Excerpt {
+    public static func excerpt(title: String, turns: [AgentHistoryTurn], backgroundWork: Bool = false, launchedHandoff: Bool = false,
+                               resolvedQuestion: String? = nil) -> Excerpt {
         var collected: [Message] = []
         for turn in turns {
             for item in turn.items where item.kind == "user" || item.kind == "assistant" {
@@ -149,7 +163,7 @@ public enum TurnTriage {
                 : String(message.text.prefix(maximumMessageChars - 1)) + "…"
             return Message(role: message.role, text: clipped)
         }
-        return Excerpt(title: title, messages: recent, backgroundWork: backgroundWork, launchedHandoff: launchedHandoff)
+        return Excerpt(title: title, messages: recent, backgroundWork: backgroundWork, launchedHandoff: launchedHandoff, resolvedQuestion: resolvedQuestion)
     }
 
     public static func encode(_ excerpt: Excerpt) throws -> String {

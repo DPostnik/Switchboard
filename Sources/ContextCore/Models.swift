@@ -247,6 +247,9 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     public var turnCheck: TurnCheck?
     /// The check of this version of the chat; nil once a later turn changed it.
     public var currentTurnCheck: TurnCheck? { turnCheck?.checkedUpdatedAt == updated ? turnCheck : nil }
+    /// The latest question the user marked resolved without writing here. A later turn that only repeats it does not ask again;
+    /// the user's next message in the chat forgets it.
+    public var resolvedQuestion: String?
     public var archived: Bool?
     public var isArchived: Bool { archived == true }
     /// Non-nil when this chat was archived automatically by the hourly pass; cleared on restore or manual archive.
