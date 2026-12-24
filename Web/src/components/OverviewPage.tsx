@@ -35,6 +35,8 @@ export function OverviewPage({ engine, state, device, onOpen }: Props) {
   const [showingAllDone, setShowingAllDone] = useState(false)
   // Commands this page sent, by the chat column they carry.
   const [sent, setSent] = useState<Record<string, string>>({})
+  // The last command of each card. Its chat column names the card's old version, so a changed card still finds it here.
+  const [sentCards, setSentCards] = useState<Record<string, { commandID: string; chat: string }>>({})
   const [opening, setOpening] = useState<string | null>(null)
 
   const projects = device.snapshot.projects.filter((project) => project.hidden !== true)
@@ -65,9 +67,14 @@ export function OverviewPage({ engine, state, device, onOpen }: Props) {
     if (command) setSent((current) => ({ ...current, [command.chat]: command.id }))
     return command
   }
-  const progressOf = (chat: string): Progress => {
+  const performCard = (card: string, projectID: string, make: Parameters<typeof perform>[0]) => void perform((base) => {
+    const command = make(base)
+    setSentCards((current) => ({ ...current, [`${projectID}:${card}`]: { commandID: command.id, chat: command.chat } }))
+    return command
+  }, projectID)
+  const progressOf = (chat: string, id = sent[chat]): Progress => {
     if (state.inFlight.has(chatKey(device.id, chat))) return 'busy'
-    const command = sent[chat] ? state.commands.find((value) => value.id === sent[chat]) : undefined
+    const command = id ? state.commands.find((value) => value.id === id) : undefined
     if (!command) return 'idle'
     return command.status === 'rejected' || command.status === 'uncertain' ? 'failed' : 'busy'
   }
@@ -134,16 +141,18 @@ export function OverviewPage({ engine, state, device, onOpen }: Props) {
             {cards.length > 0 && (
               <Group title={s('projectCards')} count={cards.length}>
                 {cards.map(({ card, project: owner }) => {
-                  const chat = cardChatPrefix + (card.digest ?? '')
-                  const command = state.commands.find((value) => value.id === sent[chat])
+                  const last = sentCards[`${owner.id}:${card.id}`]
+                  const chat = last?.chat ?? cardChatPrefix + (card.digest ?? '')
+                  const submitted = last !== undefined && state.commands.some((value) => value.id === last.commandID && value.status === 'submitted')
                   return (
                     <div key={owner.id + card.id}>
                       <ProjectCard card={card} projectName={project ? null : owner.name} online={state.macs.has(device.id.toLowerCase())}
                         blocked={engine.isBlocked(chatKey(device.id, chat))}
                         // The Mac took it: from here the card's own state tells the rest.
-                        send={command?.status === 'submitted' ? 'idle' : progressOf(chat)}
-                        onAction={(digest, action, input) => perform((base) => commands.cardAction(base, card.id, digest, action, input), owner.id)}
-                        onUnlock={(digest, request) => void perform((base) => commands.unlockCard(base, digest, request), owner.id)}>
+                        send={submitted ? 'idle' : progressOf(chat, last?.commandID)}
+                        submittedID={submitted ? last.commandID : null}
+                        onAction={(digest, action, input) => performCard(card.id, owner.id, (base) => commands.cardAction(base, card.id, digest, action, input))}
+                        onUnlock={(digest, request) => performCard(card.id, owner.id, (base) => commands.unlockCard(base, digest, request))}>
                         {openButton(card.run?.chat, true, owner.id, 'openChat')}
                       </ProjectCard>
                       <DeliveryNotice engine={engine} state={state} keyValue={chatKey(device.id, chat)} />
@@ -329,14 +338,15 @@ interface CardProps {
   online: boolean
   blocked: boolean
   send: Progress
-  /** Null when the command did not leave this page. */
-  onAction: (digest: string, action: string, input: string | null) => Promise<RemoteCommand | null>
+  /** The card's last command, once the Mac has taken it. */
+  submittedID: string | null
+  onAction: (digest: string, action: string, input: string | null) => void
   onUnlock: (digest: string, request: string) => void
   children: ReactNode
 }
 
 /** A project's card. Its text is the project's own data, shown plain. */
-function ProjectCard({ card, projectName, online, blocked, send, onAction, onUnlock, children }: CardProps) {
+function ProjectCard({ card, projectName, online, blocked, send, submittedID, onAction, onUnlock, children }: CardProps) {
   const [bodyChoice, setBodyChoice] = useState<boolean | null>(null)
   // A button that uses the text without showing it in its own form needs the text on screen.
   const showingBody = bodyChoice ?? (card.actions ?? []).some((action) => action.usesBody === true && action.input?.prefillsBody !== true)
@@ -359,7 +369,7 @@ function ProjectCard({ card, projectName, online, blocked, send, onAction, onUnl
           {[projectName, dateText(card.createdAt), expires && t(`до ${expires}`, `until ${expires}`)].filter(Boolean).join(' · ')}
           <SiteLink url={card.url} />
         </div>
-        {card.digest && <CardActions card={card} digest={card.digest} bodyVisible={showingBody} online={online} blocked={blocked} send={send} onAction={onAction} onUnlock={onUnlock}>{children}</CardActions>}
+        {card.digest && <CardActions card={card} digest={card.digest} bodyVisible={showingBody} online={online} blocked={blocked} send={send} submittedID={submittedID} onAction={onAction} onUnlock={onUnlock}>{children}</CardActions>}
       </div>
     </article>
   )
@@ -368,23 +378,27 @@ function ProjectCard({ card, projectName, online, blocked, send, onAction, onUnl
 const runTexts: Record<string, StringKey> = { waiting: 'cardWaiting', running: 'cardRunning', failed: 'cardFailed' }
 const actionBlockerTexts = { mac: 'cardOnlyMac', noScript: 'cardNoScript', unknown: 'cardUnknownAction', bodyOnMac: 'cardBodyOnMac', bodyHidden: 'cardBodyHidden' } as const
 
-function CardActions({ card, digest, bodyVisible, online, blocked, send, onAction, onUnlock, children }: Omit<CardProps, 'projectName'> & { digest: string; bodyVisible: boolean }) {
+function CardActions({ card, digest, bodyVisible, online, blocked, send, submittedID, onAction, onUnlock, children }: Omit<CardProps, 'projectName'> & { digest: string; bodyVisible: boolean }) {
   // The card as it was when the user opened the form or the question: the Mac refuses the action if the card changed since.
-  const [open, setOpen] = useState<{ action: RemoteOverviewAction; digest: string } | null>(null)
+  // `tried`: this form was sent. After a refusal the user is asked to look again, so the next try is about the card shown now.
+  const [open, setOpen] = useState<{ action: RemoteOverviewAction; digest: string; tried: boolean } | null>(null)
   const [confirming, setConfirming] = useState(false)
   const [input, setInput] = useState('')
   const run = card.run
   const locked = run != null && run.state !== 'failed'
   const unavailable = !online || blocked || send === 'busy'
   const close = () => { setOpen(null); setConfirming(false) }
-  const submit = async (action: RemoteOverviewAction, seen: string) => {
-    if (await onAction(seen, action.id, action.input ? (action.input.type === 'choice' && !input ? null : input) : null)) close()
+  // Until the Mac takes the action, the form keeps what the user typed.
+  useEffect(() => { if (submittedID || locked) close() }, [submittedID, locked])
+  const submit = (action: RemoteOverviewAction, seen: string) => {
+    setOpen((current) => current && { ...current, tried: true })
+    onAction(seen, action.id, action.input ? (action.input.type === 'choice' && !input ? null : input) : null)
   }
   const start = (action: RemoteOverviewAction) => {
     setInput(action.input?.prefillsBody === true ? card.body ?? '' : '')
-    if (!action.input && action.confirm !== true) return void submit(action, digest)
+    if (!action.input && action.confirm !== true) return submit(action, digest)
     setConfirming(!action.input)
-    setOpen({ action, digest })
+    setOpen({ action, digest, tried: false })
   }
   const missing = open?.action.input?.required === true && input.trim() === ''
   return (
@@ -413,7 +427,7 @@ function CardActions({ card, digest, bodyVisible, online, blocked, send, onActio
         {!locked && open && (
           <>
             <button type="button" className="button small primary" disabled={unavailable || missing}
-              onClick={() => (open.action.confirm === true && !confirming ? setConfirming(true) : void submit(open.action, open.digest))}>
+              onClick={() => (open.action.confirm === true && !confirming ? setConfirming(true) : submit(open.action, open.tried && send === 'failed' ? digest : open.digest))}>
               <span>{open.action.label}</span>
             </button>
             <button type="button" className="button text small" onClick={close}><span>{s('cancel')}</span></button>

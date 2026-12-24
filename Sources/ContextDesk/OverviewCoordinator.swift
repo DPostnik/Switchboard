@@ -38,8 +38,8 @@ import Foundation
     /// The conversation's agent; before the first message, the one that will start it.
     var agent: AgentConnectionID? {
         if let connection = chat?.nativeSession?.connection { return connection }
-        if let picked = state.coordinatorModel?.connection, agents.contains(picked) { return picked }
-        return model.backgroundChatAgent
+        let supported = agents
+        return [state.coordinatorModel?.connection, model.backgroundChatAgent].lazy.compactMap { $0 }.first(where: supported.contains) ?? supported.first
     }
     /// Installed agents that give the coordinator its chat tools and keep every restriction of its role.
     var agents: [AgentConnectionID] {
@@ -89,12 +89,24 @@ import Foundation
         model.persist()
     }
 
-    /// Why the conversation cannot be closed for another provider now; nil when it can.
+    /// Why the conversation cannot be closed now, for another provider or a new conversation; nil when it can.
     var agentChangeRefusal: String? {
         guard let chat else { return nil }
         if model.queuedMessages.contains(where: { $0.threadID == chat.id }) || model.handoffProposalsByChat[chat.id]?.isEmpty == false || model.settingsProposalsByChat[chat.id]?.isEmpty == false {
             return L10n.text("В этом разговоре есть нерешённая карточка или сообщение в очереди. Сначала разбери их.",
                              "This conversation has an undecided card or a queued message. Settle it first.")
+        }
+        if model.browserAssist.items.contains(where: { $0.chatID == chat.id }) {
+            return L10n.text("Координатор ждёт тебя во вкладке браузера. Сначала закончи с ней.",
+                             "The coordinator waits for you in a browser tab. Finish there first.")
+        }
+        if model.backgroundWorkChatIDs.contains(chat.id) || model.isCrossReviewActive(chatID: chat.id) || model.isCodingWorkerActive(chatID: chat.id) {
+            return L10n.text("Координатор ещё ждёт фоновую работу. Разговор можно закрыть, когда она закончится.",
+                             "The coordinator still waits for background work. The conversation can be closed when it ends.")
+        }
+        if chat.limitResume?.isArmed == true || model.restartWaitingChatIDs.contains(chat.id) {
+            return L10n.text("Разговор продолжится сам после восстановления лимита или перезапуска приложения. Сейчас его нельзя закрыть.",
+                             "The conversation continues by itself after the limit resets or the app restarts. It cannot be closed now.")
         }
         guard model.canDeleteChat(chat.id) else {
             return L10n.text("Сейчас разговор нельзя закрыть: координатор отвечает, ждёт тебя или его агент не подключён.",
@@ -152,8 +164,9 @@ import Foundation
         arrived.forEach(transcript.merge)
     }
 
+    /// Taken once: the message goes out with it.
     func note(for message: String) -> String {
-        let project = pages[message]
+        let project = pages.removeValue(forKey: message)
         return L10n.text(CoordinatorNote.russian(project: project), CoordinatorNote.english(project: project))
     }
 
@@ -203,7 +216,7 @@ import Foundation
     func stop() async { if let chat { await model.interruptThread(chat.id) } }
 
     /// The next message starts a new chat; the old one stays in the archive.
-    var canStartOver: Bool { chat.map { model.canDeleteChat($0.id) } == true && !starting && !changingAgent }
+    var canStartOver: Bool { chat != nil && !starting && !changingAgent && agentChangeRefusal == nil }
     func startOver() async {
         guard canStartOver, let chat else { return }
         await model.archiveChats([chat.id])

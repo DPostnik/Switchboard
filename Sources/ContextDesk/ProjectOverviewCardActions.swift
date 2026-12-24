@@ -141,8 +141,8 @@ struct ProjectOverviewCardActions: View {
                 editing = nil; refusal = nil
             } catch {
                 refusal = error.message
-                // The user reads the new card now; the text in the form stays.
-                if error == .cardChanged { seen = card.digest }
+                // The user reads the new card now; the text in the form stays. `card` is still the one of the click.
+                if error == .cardChanged { seen = model.projectOverviews.snapshots[project]?.cards.first { $0.id == card.id }?.digest ?? card.digest }
             }
         }
     }

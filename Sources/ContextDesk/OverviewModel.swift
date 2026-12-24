@@ -125,10 +125,9 @@ extension DeskModel {
 
     /// Active chats of visible projects, newest first. Finished routine chats the sidebar hides stay in their routines block.
     var overviewChats: [OverviewChat] {
-        let background = backgroundWorkChatIDs
         let key = OverviewChatsMemoKey(chats: AttentionChatsMemoKey(
             stateRevision: stateRevision, pendingRevision: pendingRevision, runsRevision: runsRevision,
-            proposalsRevision: proposalsStore.attentionInputsRevision, signals: chatStateSignals), background: background)
+            proposalsRevision: proposalsStore.attentionInputsRevision, signals: chatStateSignals), background: chatStateBackground)
         if let cached = overviewChatsCache, cached.key == key { return cached.value }
         let hidden = Set(state.projects.filter(\.isHidden).map(\.id)), context = chatStateContext()
         let computed = activeChats.compactMap { chat -> OverviewChat? in

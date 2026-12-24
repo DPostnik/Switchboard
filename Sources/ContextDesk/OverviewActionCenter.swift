@@ -14,6 +14,8 @@ import Foundation
 
     private unowned let model: DeskModel
     private var lanes: Set<Lane> = []
+    /// Requests that are not on disk yet: they neither start nor can be taken back.
+    private var saving: Set<String> = []
     /// Replaced by tests.
     var runScript: ScriptRunner = OverviewActionCenter.runInsideBoundary
     var poll: Duration = .seconds(1)
@@ -36,6 +38,8 @@ import Foundation
                                               remote: remote, bodyVisible: bodyVisible)
         let previous = records
         let record = OverviewActionRecord(request, action: action, remote: remote)
+        saving.insert(record.id)
+        defer { saving.remove(record.id) }
         store(records.filter { $0.projectID != project.id || $0.cardID != request.cardID } + [record])
         do { try await model.store.save(model.state) } catch {
             store(records.filter { $0.id != record.id } + previous.filter { $0.projectID == project.id && $0.cardID == request.cardID })
@@ -46,7 +50,7 @@ import Foundation
 
     /// The user checked an unconfirmed action, or takes back one that has not started.
     @discardableResult func unlock(_ id: String) -> Bool {
-        guard let record = records.first(where: { $0.id == id }), record.state != .running else { return false }
+        guard !saving.contains(id), let record = records.first(where: { $0.id == id }), record.state != .running else { return false }
         store(records.filter { $0.id != id })
         model.persist()
         return true
@@ -95,7 +99,9 @@ import Foundation
         guard lanes.insert(lane).inserted else { return }
         // The action must not outlive the model it reports to.
         Task { [model] in
-            while !model.shuttingDown, let next = records.first(where: { $0.projectID == lane.project && $0.usesHandler == lane.handler && $0.state == .waiting }) {
+            while !model.shuttingDown, let next = records.first(where: {
+                $0.projectID == lane.project && $0.usesHandler == lane.handler && $0.state == .waiting && !saving.contains($0.id)
+            }) {
                 await perform(next.id)
             }
             lanes.remove(lane)
@@ -208,7 +214,7 @@ import Foundation
             : L10n.text("Обработчик закончил, но карточка не изменилась.", "The handler finished, but the card did not change.")) + summary
     }
 
-    /// The turn, its background work, its approvals and its parked tabs are over. Two looks in a row, because "Done" on a
+    /// The turn, its background work, its coding worker, its cross-review, its approvals and its parked tabs are over. Two looks in a row, because "Done" on a
     /// parked tab starts the next turn a moment after the tab leaves the list.
     private func untilIdle(_ id: String) async {
         var quiet = 0
@@ -220,6 +226,7 @@ import Foundation
     private func isIdle(_ id: String) -> Bool {
         let run = model.runs[id] ?? ChatRunState()
         return !run.running && !run.sending && !model.pending.contains { $0.threadID == id } && !model.backgroundWorkChatIDs.contains(id)
+            && !model.codingWorkerHoldsChat(id) && !model.isCrossReviewActive(chatID: id) && model.settingsProposalsByChat[id]?.isEmpty != false
             && (run.queuePaused || !model.queuedMessages.contains { $0.threadID == id }) && model.chat(id)?.limitResume?.isArmed != true
             && !model.browserAssist.items.contains { $0.chatID == id && $0.tab.state == ParkedTab.waiting }
     }

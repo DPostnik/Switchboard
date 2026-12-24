@@ -48,7 +48,7 @@ import AgentContract
                                              appState: appState,
                                              scheduleControl: scheduleControl,
                                              codingWorkerDir: codingWorkerDir,
-                                             chatArchiveDir: isInteractive && chat.isCoordinator ? chatArchiveDirectory.path : nil) + review
+                                             chatArchiveDir: isInteractive && id == coordinator.chat?.id ? chatArchiveDirectory.path : nil) + review
     }
     /// Reserve the final tool scope before Codex creates an in-memory-only empty thread.
     /// `projectPath` is the chat's folder; in a worktree it differs from the project's own path, so `projectID` names the project.

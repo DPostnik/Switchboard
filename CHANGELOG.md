@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Hardened Overview card actions and the Overview coordinator: overview actions never auto-replay across restarts or engine-turn rejections, post-send delivery failures downgrade `.accepted` to `.unknown`, Mac and Web preserve form drafts and card-refusal errors across digest updates (with fresh remote snapshot rereads and save-race locking), starting a new coordinator conversation is refused while cards or active work are open, non-current coordinators lose archive authority (with boot deduplication and unarchive/auto-archive/Web toggle guards), active coding workers and cross-reviews are tracked across Overview/idle/restart checks, and coordinator chats skip `TurnChecks` without leaking `.waiting(.reply)` to Web while keeping real approvals visible.
+
 - Claude coding workers now stop as soon as any permission, shared folder, or coding worker setting that applies to them changes, or their project or chat is deleted; messages wait in the queue until the worker has really exited, a request over 64 KiB is refused with a clear reason, and workers left over from a crash are stopped at the next launch.
 
 - Raised the default Claude coding worker turn limit (`--max-turns`) from 25 to 35.

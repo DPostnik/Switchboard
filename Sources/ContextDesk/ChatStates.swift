@@ -32,13 +32,18 @@ extension DeskModel {
         return signals
     }
 
+    /// Chats whose work goes on outside their own turn: background tasks, coding workers (a stopping one too) and cross-reviews.
+    var chatStateBackground: Set<String> {
+        backgroundWorkChatIDs.union(codingWorkers.keys).union(stoppingWorkers.keys).union(crossReviews.keys)
+    }
+
     func chatStateContext() -> ChatStateContext {
         var approvals = Set(settingsProposalsByChat.keys).union(handoffProposalsByChat.keys), questions: Set<String> = []
         for item in pending {
             if case .approval = item.interaction.kind { approvals.insert(item.threadID) } else { questions.insert(item.threadID) }
         }
         return ChatStateContext(signals: chatStateSignals, approvals: approvals, questions: questions,
-                                queued: Set(queuedMessages.map(\.threadID)), background: backgroundWorkChatIDs)
+                                queued: Set(queuedMessages.map(\.threadID)), background: chatStateBackground)
     }
 
     func chatState(_ chat: Chat, _ context: ChatStateContext) -> ChatState {

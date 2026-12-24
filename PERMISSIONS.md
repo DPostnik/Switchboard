@@ -410,11 +410,16 @@ Do not reopen these without the user.
   to do tasks itself; that is an instruction, and the limits stay those of the role.
   The user may change only its model (decision 2026-12-24): role and add-ons follow the project, and the Mac refuses a change
   from the composer and from the phone. The picker offers only agents that have the chat tools (`.chatDirectory`) and can
-  enforce the role (`unmet` is empty); another provider starts a new conversation. The coordinator never gets the coding
+  enforce the role (`unmet` is empty); when none can, no fallback agent is chosen; another provider starts a new conversation.
+  Starting a new conversation or switching provider is refused while undecided cards, queued messages, parked tabs, background
+  work, coding workers, cross-reviews, limit-resume, or restart-wait are open. The coordinator is never auto-archived, refuses
+  `keepActive` removal and `skipVerifyBuild` toggles, skips `TurnChecks` (keeping real approvals/questions visible on the web),
+  deduplicates older active coordinators on boot, and refuses unarchiving an archived coordinator while an active one exists or
+  its project is hidden. The coordinator never gets the coding
   worker (`run_coding_worker`), which an Antigravity chat of the same role has.
 - **Coordinator archives chats (`archive_chat`, `unarchive_chat`, requested by the user 2026-12-24;
   `ChatArchiveHandling.swift`):** channel 3 (`--chat-archive`, owner-only `chat-archive-requests/` outside every agent
-  sandbox), given only to the interactive coordinator chat, whatever its role. The tool writes a chat ID; the app removes the
+  sandbox), given only to the current interactive coordinator chat (`id == coordinator.chat?.id`), whatever its role. The tool writes a chat ID; the app removes the
   request before it acts (invariant 13), checks that the sender is the current coordinator, and uses the user's own archive
   path. It refuses, without stopping anything, a chat that waits for the user, runs (also sub-agents, background tasks and
   reviews), has queued messages or a scheduled continuation, and a coordinator conversation. A chat that an unfinished handoff

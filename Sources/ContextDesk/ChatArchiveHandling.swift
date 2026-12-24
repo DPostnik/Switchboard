@@ -25,9 +25,10 @@ import Foundation
         // A plan step may have been completed, or a card staged, since the last poll.
         await refreshHandoffProposalsAsync()
         await refreshHandoffPlansAsync()
-        guard !shuttingDown, let source = chat(request.sourceChatID), source.isCoordinator, !source.isArchived else {
+        // An older coordinator chat has no authority, even while it is not archived.
+        guard !shuttingDown, let source = chat(request.sourceChatID), source.id == coordinator.chat?.id else {
             return ChatArchiveReply(id: request.id, status: .refused, message: L10n.text(
-                "Архивировать чаты может только координатор.", "Only the coordinator can archive chats."))
+                "Архивировать чаты может только текущий координатор.", "Only the current coordinator can archive chats."))
         }
         guard let target = state.chats.first(where: { $0.id.caseInsensitiveCompare(request.chatID) == .orderedSame }) else {
             return ChatArchiveReply(id: request.id, status: .refused, message: L10n.text(

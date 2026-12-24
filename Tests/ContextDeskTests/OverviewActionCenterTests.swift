@@ -24,6 +24,11 @@ private actor ScriptProbe {
     }
 }
 
+private extension AppStore {
+    /// Every save waits until the gate opens.
+    func hold(_ gate: DispatchSemaphore, started: @Sendable () -> Void) { started(); gate.wait() }
+}
+
 @MainActor private struct ActionFixture {
     let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("overview-actions-\(UUID().uuidString)")
     let connection = AgentIntegrationFactory.antigravityProfile.connection
@@ -164,6 +169,32 @@ private actor ScriptProbe {
     #expect(refused?.decision == .denied && refused?.reason == "overviewActionRefused" && refused?.source == "overviewWeb")
 }
 
+@Test @MainActor func aRequestThatIsStillBeingSavedNeitherStartsNorUnlocks() async throws {
+    let fixture = try await ActionFixture(), store = fixture.model.store
+    defer { fixture.remove() }
+    await fixture.script.hold()
+    #expect(await fixture.submit(try fixture.request("V-1521", "skip")) == nil)
+    #expect(await fixture.eventually { await fixture.script.requests.count == 1 })
+
+    let gate = DispatchSemaphore(value: 0)
+    await withCheckedContinuation { started in Task.detached { await store.hold(gate) { started.resume() } } }
+    let request = try fixture.request("R-0172", "dismiss")
+    let second = Task { await fixture.submit(request) }
+    #expect(await fixture.eventually { fixture.record("R-0172") != nil })
+    let id = fixture.record("R-0172")?.id
+    #expect(id.map(fixture.center.unlock) == false)
+    // The first action ends, and its lane looks for the next one.
+    await fixture.script.release()
+    #expect(await fixture.eventually { fixture.record("V-1521")?.state == .notConfirmed })
+    #expect(fixture.record("R-0172")?.state == .waiting)
+    #expect(await fixture.script.requests.count == 1)
+
+    gate.signal()
+    #expect(await second.value == nil)
+    #expect(await fixture.eventually { fixture.record("R-0172")?.state == .notConfirmed })
+    #expect(await fixture.script.requests.map(\.actionID) == ["skip", "dismiss"])
+}
+
 @Test @MainActor func aRestartDuringAnActionLeavesItNotConfirmed() async throws {
     let fixture = try await ActionFixture()
     defer { fixture.remove() }
@@ -191,8 +222,9 @@ private actor ScriptProbe {
     #expect(message.contains("action_id: send_reply") && message.contains("Yes, 100 per hour.") && !message.contains("pick_slot"))
 
     // The second action waits for the end of the first turn, not in the chat's queue, which would join both messages.
-    try await Task.sleep(for: .milliseconds(100))
+    #expect(await fixture.eventually { model.runs[chat.id]?.turnID != nil && model.runs[chat.id]?.sending != true })
     #expect(fixture.record("M-0008")?.state == .waiting && model.queuedMessages.isEmpty)
+    #expect(await fixture.agent.submitted.count == 1)
     try fixture.write(removed: ["R-0172"])
     try fixture.endTurn()
     #expect(await fixture.eventually { await fixture.agent.submitted.count == 2 })
@@ -280,6 +312,25 @@ func theCardShowsWhetherTheHandlerGotTheMessage(_ submit: SubmitCase) async thro
     #expect(await fixture.submit(try fixture.request("R-7", "send_reply", "Hello")) == nil)
 }
 
+@Test @MainActor func aWebClickIsCheckedAgainstTheNewestData() async throws {
+    let fixture = try await ActionFixture(), model = fixture.model
+    defer { fixture.remove() }
+    let command = try RemoteCommand.cardAction(owner: "o", device: "d", project: fixture.project.id.uuidString, card: "R-0172", action: "send_reply",
+                                               digest: try fixture.card("R-0172").digest, input: "Hello")
+    // The Mac's copy is older than the file: it does not have the card, so it cannot tell whether the web showed its text.
+    try fixture.write(removed: ["R-0172"])
+    await model.projectOverviews.reread()
+    try fixture.write()
+    #expect(try await model.executeRemote(command) == "submitted")
+    #expect(fixture.record("R-0172")?.remote == true)
+
+    model.state.projects[0].overview?.enabled = false
+    await #expect(throws: RemoteFailure.self) {
+        try await model.executeRemote(RemoteCommand.cardAction(owner: "o", device: "d", project: fixture.project.id.uuidString, card: "V-1521",
+                                                               action: "skip", digest: "any", input: nil))
+    }
+}
+
 /// Without its own hold on the model, an action that ends after the model is gone stops the whole process.
 @Test @MainActor func aRunningActionKeepsItsModelUntilItEnds() async throws {
     let script: ScriptProbe
@@ -296,4 +347,31 @@ func theCardShowsWhetherTheHandlerGotTheMessage(_ submit: SubmitCase) async thro
     await script.release()
     for _ in 0..<500 where model?.overviewActions.isWorking == true { try? await Task.sleep(for: .milliseconds(10)) }
     #expect(model?.overviewActions.isWorking != true)
+}
+
+@Test @MainActor func anActionWaitsForTheHandlersWorkerReviewAndAccessRequest() async throws {
+    let fixture = try await ActionFixture(), model = fixture.model
+    defer { fixture.remove() }
+    #expect(await fixture.submit(try fixture.request("R-0172", "send_reply", "Yes")) == nil)
+    #expect(await fixture.eventually { await fixture.agent.submitted.count == 1 })
+    let chat = try #require(fixture.center.handlerChat(of: fixture.project.id))
+    #expect(await fixture.eventually { model.runs[chat.id]?.turnID != nil && model.runs[chat.id]?.sending != true })
+    try fixture.endTurn()
+    model.codingWorkers[chat.id] = CodingWorkerRun(id: "worker", projectID: chat.projectID)
+    model.crossReviews[chat.id] = try testCrossReview(chatID: chat.id, root: fixture.root)
+    var change = SettingsProposal.Change(project: fixture.project.path); change.addPresets = ["swift"]
+    model.settingsProposals = [SettingsProposalReview(id: "request.json", proposal: SettingsProposal(chat: chat.id, reason: "Build", changes: [change]), state: model.state)]
+    #expect(model.settingsProposalsByChat[chat.id]?.count == 1)
+    func stillRuns() async throws -> Bool {
+        // Many times the poll interval.
+        try await Task.sleep(for: .milliseconds(100))
+        return fixture.record("R-0172")?.state == .running
+    }
+    #expect(try await stillRuns())
+    model.codingWorkers[chat.id] = nil
+    #expect(try await stillRuns())
+    model.stopCrossReview(chat.id)
+    #expect(try await stillRuns())
+    model.settingsProposals = []
+    #expect(await fixture.eventually { fixture.record("R-0172")?.state == .notConfirmed })
 }

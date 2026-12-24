@@ -190,3 +190,38 @@ import AgentContract
     #expect(model.attentionChats.first?.waiting == .failed)
     model.stopTurnChecks()
 }
+
+@Test @MainActor func theCoordinatorAndAChatInReviewAreNotChecked() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = try turnCheckModel(root, chats: ["coordinator", "reviewed"])
+    model.state.chats[0].coordinator = true
+    let coordinator = model.state.chats[0], reviewed = model.state.chats[1]
+    let review = try testCrossReview(chatID: reviewed.id, root: root)
+    defer { review.stop() }
+    var calls: [String] = []
+    model.turnTriageOverride = { chat in
+        calls.append(chat.title)
+        // A review starts during the first check.
+        if calls.count == 1 { model.crossReviews[reviewed.id] = review }
+        return .init(decision: .waiting, summary: "Which one?")
+    }
+    model.turnCheckDelay = .seconds(30)
+    await run(model, coordinator, turn: "t1", answer: "Which one?")
+    #expect(model.turnCheckTimers.isEmpty && !model.needsTurnCheck(coordinator.id))
+    model.resumeTurnChecks()
+    #expect(Set(model.turnCheckTimers.keys) == [reviewed.id])
+    model.stopTurnChecks()
+    #expect(await model.checkTurn(coordinator.id) == nil)
+
+    #expect(model.needsTurnCheck(reviewed.id))
+    model.crossReviews[reviewed.id] = review
+    #expect(!model.needsTurnCheck(reviewed.id))
+    #expect(await model.checkTurn(reviewed.id) == nil && calls.isEmpty)
+    // The answer of a check that a review overtook is dropped.
+    model.crossReviews[reviewed.id] = nil
+    #expect(await model.checkTurn(reviewed.id) == nil && calls == ["reviewed"])
+    #expect(model.state.chats.allSatisfy { $0.turnCheck == nil })
+    model.crossReviews[reviewed.id] = nil
+    #expect(await model.checkTurn(reviewed.id)?.waits == true)
+}

@@ -322,7 +322,9 @@ struct RemoteChatCacheKey: Equatable {
         return titles
     }
     private func remoteState(_ chat: Chat, _ context: ChatStateContext) -> RemoteChatState {
-        let state = chatState(chat, context)
+        var state = chatState(chat, context)
+        // Its replies are read in its panel; what it asks the user to decide still shows.
+        if chat.isCoordinator, state == .waiting(.reply) { state = .done }
         let summary: String? = switch state {
         case .waiting: attentionDetail(chat)
         case .inProgress: nil

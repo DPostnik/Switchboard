@@ -72,7 +72,8 @@ struct OverviewCoordinatorView: View {
         .onChange(of: focused) { if focused { coordinator.isExpanded = true } }
         .onChange(of: expanded) {
             // Focus the user has already moved elsewhere stays there.
-            if !expanded, let window = panelArea.view?.window, window.firstResponder is ComposerTextView { window.makeFirstResponder(nil) }
+            if !expanded, let panel = panelArea.view as? CoordinatorPanelEvents.PanelView, let window = panel.window,
+               let field = window.firstResponder as? ComposerTextView, panel.holds(field) { window.makeFirstResponder(nil) }
         }
         .task(id: chat?.id) { await coordinator.load() }
     }
@@ -222,11 +223,19 @@ private struct CoordinatorPanelEvents: NSViewRepresentable {
 
     final class PanelView: NSView {
         var events: CoordinatorPanelEvents?
-        private var monitor: Any?
+        /// Only the main thread changes it; `deinit` reads it when nobody else can.
+        private nonisolated(unsafe) var monitor: Any?
         private var focus: NSKeyValueObservation?
+        private var clickTask: Task<Void, Never>?
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            clickTask?.cancel()
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            clickTask?.cancel(); clickTask = nil
             if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
             focus = nil
             guard let window else { return }
@@ -240,7 +249,7 @@ private struct CoordinatorPanelEvents: NSViewRepresentable {
             focus = window.observe(\.firstResponder) { [weak self] window, _ in
                 MainActor.assumeIsolated {
                     guard NSApp.currentEvent?.type == .keyDown, let self, let field = window.firstResponder as? ComposerTextView,
-                          self.frameInWindow.contains(field.convert(field.visibleRect, to: nil)) else { return }
+                          self.holds(field) else { return }
                     // SwiftUI may be updating its views now.
                     Task { self.events?.setExpanded(true) }
                 }
@@ -248,6 +257,8 @@ private struct CoordinatorPanelEvents: NSViewRepresentable {
         }
 
         private var frameInWindow: CGRect { convert(bounds, to: nil) }
+        /// The view lies behind the panel, so the field is never its descendant.
+        func holds(_ field: NSView) -> Bool { frameInWindow.contains(field.convert(field.visibleRect, to: nil)) }
 
         private func isCovered(_ window: NSWindow) -> Bool {
             window.attachedSheet != nil || events?.covered() == true
@@ -258,9 +269,11 @@ private struct CoordinatorPanelEvents: NSViewRepresentable {
             guard let expanded = CoordinatorPanelFocus.expanded(afterClickAt: event.locationInWindow, panel: frameInWindow,
                                                                 toggle: events?.toggle.view.map { $0.convert($0.bounds, to: nil) },
                                                                 content: window.contentLayoutRect, covered: isCovered(window)) else { return }
-            Task { [weak self] in
+            clickTask?.cancel()
+            clickTask = Task { [weak self] in
                 // Moving the page under a pressed button would lose its click.
-                while NSEvent.pressedMouseButtons != 0 { try? await Task.sleep(for: .milliseconds(10)) }
+                while !Task.isCancelled, NSEvent.pressedMouseButtons != 0 { try? await Task.sleep(for: .milliseconds(10)) }
+                guard !Task.isCancelled else { return }
                 self?.events?.setExpanded(expanded)
             }
         }

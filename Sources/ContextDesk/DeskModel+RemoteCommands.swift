@@ -88,8 +88,11 @@ import AgentContract
             Task { await launchJob(id) }
             return "submitted"
         case RemoteControl.cardAction:
-            guard let project = overviewModuleProjects.first(where: { $0.id.uuidString == command.project }), let card = control.card,
-                  let action = control.cardAction, let digest = control.digest, command.chat == RemoteControl.cardChatPrefix + digest else { throw RemoteFailure.invalidCommand }
+            guard let card = control.card, let action = control.cardAction, let digest = control.digest,
+                  command.chat == RemoteControl.cardChatPrefix + digest else { throw RemoteFailure.invalidCommand }
+            // The digest is compared with the newest data, so the body's visibility must come from the same data.
+            await projectOverviews.reread()
+            guard !shuttingDown, let project = overviewModuleProjects.first(where: { $0.id.uuidString == command.project }) else { throw RemoteFailure.invalidCommand }
             // What the web could show: a body that did not fit into the published copy was never read there.
             let published = remoteOverview(project, RoutineRunIndex(runs: jobLedger.runs, selectedJobID: nil)).cards?.first { $0.id == card }
             let request = OverviewActionRequest(id: command.id.lowercased(), projectID: project.id, cardID: card, actionID: action, digest: digest, input: control.input)
@@ -160,7 +163,8 @@ import AgentContract
             if command.text.hasPrefix(RemoteCommand.chatKeepActivePrefix) {
                 let value = String(command.text.dropFirst(RemoteCommand.chatKeepActivePrefix.count))
                 guard value == "1" || value == "0",
-                      let index = state.chats.firstIndex(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }) else {
+                      let index = state.chats.firstIndex(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
+                      value == "1" || !state.chats[index].isCoordinator else {
                     throw RemoteFailure.invalidCommand
                 }
                 let previous = state.chats[index].keepActive
@@ -190,7 +194,7 @@ import AgentContract
             if command.text.hasPrefix(RemoteCommand.chatSkipVerifyBuildPrefix) {
                 let value = String(command.text.dropFirst(RemoteCommand.chatSkipVerifyBuildPrefix.count))
                 guard value == "1" || value == "0",
-                      let index = state.chats.firstIndex(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived && !$0.isScheduledRecord }),
+                      let index = state.chats.firstIndex(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived && !$0.isScheduledRecord && !$0.isCoordinator }),
                       projectSupportsVerifyBuild(state.chats[index].projectID) else {
                     throw RemoteFailure.invalidCommand
                 }

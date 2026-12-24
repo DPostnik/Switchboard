@@ -1,4 +1,6 @@
+import Combine
 import Foundation
+import Observation
 import Testing
 @testable import ContextCore
 @testable import ContextDesk
@@ -62,9 +64,25 @@ enum SubmitCase: CaseIterable, Sendable {
         await model.connect(connection)
     }
 
-    func deliver() async -> DeliveryOutcome {
-        await model.deliver(text: "Hello", project: project, threadID: chat.id, localID: "local-user:" + UUID().uuidString,
+    func deliver(_ origin: String = "local-user:") async -> DeliveryOutcome {
+        await model.deliver(text: "Hello", project: project, threadID: chat.id, localID: origin + UUID().uuidString,
                             selectedModel: chat.model, selectedEffort: "medium")
+    }
+    /// A scheduled run that is ready to be sent.
+    func claimRun() async throws -> (ManagedJob, JobRun) {
+        var job = ManagedJob()
+        job.name = "Routine"; job.prompt = "Run"; job.engine = .antigravity; job.projectID = project.id; job.model = "gemini-4-neon"
+        job.enabled = true
+        model.schedulerReady = true
+        #expect(await model.saveJob(job))
+        let (claimed, run) = try #require(try await model.jobStore.claim(job.id, manual: true, accountID: "account"))
+        let access = claimed.role(project: project, catalog: model.roleCatalog).profile(for: project, sharedRoots: model.sharedRoots)
+        model.jobLedger = try await model.jobStore.bindExecution(run.id, model: claimed.model, permissions: access, accountID: "account")
+        let now = Date()
+        model.scheduledQuota.cached[connection] = .init(accountID: "account",
+            limits: .init(buckets: [], ordinaryUsageAllowed: nil, fetchedAt: now),
+            context: model.agentState(connection).descriptor?.context, fetchedAt: now)
+        return (claimed, run)
     }
     func remove() { try? FileManager.default.removeItem(at: root) }
 }
@@ -91,6 +109,29 @@ enum SubmitCase: CaseIterable, Sendable {
     fixture.model.shuttingDown = true
     #expect(await fixture.deliver() == .queued)
     #expect(fixture.model.queuedMessages.map(\.text) == ["Hello"])
+}
+
+/// The card's record tells the user what happened; a queued copy would run the action again.
+@Test(arguments: [SubmitCase.rejection, .notSent, .uncertain, .unavailable]) @MainActor
+func anOverviewActionIsNeverQueuedByTheQuit(_ submit: SubmitCase) async throws {
+    let fixture = try await DeliveryFixture(submit)
+    defer { fixture.remove() }
+    fixture.model.shuttingDown = true
+    #expect(await fixture.deliver("local-user:overview:") == submit.outcome)
+    #expect(fixture.model.queuedMessages.isEmpty)
+}
+
+@Test(arguments: [("local-user:", DeliveryOutcome.queued), ("local-user:overview:", .rejected)]) @MainActor
+func aRejectionByTheEnginesOwnTurnQueuesOnlyOrdinaryMessages(_ origin: String, _ expected: DeliveryOutcome) async throws {
+    let fixture = try await DeliveryFixture(.rejection), model = fixture.model, id = fixture.chat.id
+    defer { fixture.remove() }
+    // The engine starts a turn of its own while the send is on its way.
+    let engine = model.$runs.first { $0[id]?.sending == true }.sink { _ in Task { @MainActor in model.runs[id]?.turnID = "engine" } }
+    defer { engine.cancel() }
+    #expect(await fixture.deliver(origin) == expected)
+    #expect(model.runs[id]?.turnID == "engine" && model.runs[id]?.running == true)
+    #expect(model.queuedMessages.count == (expected == .queued ? 1 : 0))
+    #expect(await fixture.agent.submitted.count == 1)
 }
 
 @Test(arguments: SubmitCase.allCases) @MainActor func remoteDeliveryConfirmsOnlyAcceptedMessages(_ submit: SubmitCase) async throws {
@@ -124,18 +165,7 @@ func handoffLaunchesOnlyWithAnAcceptedMessage(_ submit: SubmitCase, web: Bool) a
     let fixture = try await DeliveryFixture(submit)
     defer { fixture.remove() }
     let model = fixture.model
-    var job = ManagedJob()
-    job.name = "Routine"; job.prompt = "Run"; job.engine = .antigravity; job.projectID = fixture.project.id; job.model = "gemini-4-neon"
-    job.enabled = true
-    model.schedulerReady = true
-    #expect(await model.saveJob(job))
-    let (claimed, run) = try #require(try await model.jobStore.claim(job.id, manual: true, accountID: "account"))
-    let access = claimed.role(project: fixture.project, catalog: model.roleCatalog).profile(for: fixture.project, sharedRoots: model.sharedRoots)
-    model.jobLedger = try await model.jobStore.bindExecution(run.id, model: claimed.model, permissions: access, accountID: "account")
-    let now = Date()
-    model.scheduledQuota.cached[fixture.connection] = .init(accountID: "account",
-        limits: .init(buckets: [], ordinaryUsageAllowed: nil, fetchedAt: now),
-        context: model.agentState(fixture.connection).descriptor?.context, fetchedAt: now)
+    let (claimed, run) = try await fixture.claimRun()
 
     #expect(await model.deliverScheduled(claimed, run: run, project: fixture.project, agent: fixture.connection) == submit.outcome)
     #expect(await fixture.agent.submitted.count == 1)
@@ -145,6 +175,26 @@ func handoffLaunchesOnlyWithAnAcceptedMessage(_ submit: SubmitCase, web: Bool) a
     await model.finishJob(run.id, status: .interrupted)
     #expect(await model.deliverScheduled(claimed, run: run, project: fixture.project, agent: fixture.connection) == .rejected)
     #expect(await fixture.agent.submitted.count == 1)
+}
+
+/// The job ledger gets the run's thread before the send and its turn after it.
+@MainActor private func stopSchedulerWhenTheTurnIsAttached(_ model: DeskModel) {
+    withObservationTracking { _ = model.jobLedger } onChange: {
+        MainActor.assumeIsolated {
+            if model.jobLedger.runs.first?.threadID == nil { stopSchedulerWhenTheTurnIsAttached(model) } else { model.schedulerStopping = true }
+        }
+    }
+}
+
+@Test @MainActor func anAcceptedRunWhoseNextStepFailsIsUnknown() async throws {
+    let fixture = try await DeliveryFixture(.turn), model = fixture.model
+    defer { fixture.remove() }
+    let (claimed, run) = try await fixture.claimRun()
+    // The scheduler stops right after the engine took the message, and this agent cannot interrupt a turn.
+    stopSchedulerWhenTheTurnIsAttached(model)
+    #expect(await model.deliverScheduled(claimed, run: run, project: fixture.project, agent: fixture.connection) == .unknown)
+    #expect(await fixture.agent.submitted.count == 1)
+    #expect(model.jobLedger.runs.first?.status == .uncertain)
 }
 
 // MARK: Answers from the Overview page

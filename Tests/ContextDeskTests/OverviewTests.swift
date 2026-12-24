@@ -433,3 +433,27 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     host.cacheDisplay(in: host.bounds, to: bitmap)
     try #require(bitmap.representation(using: .png, properties: [:])).write(to: file)
 }
+
+@Test @MainActor func workersAndReviewsKeepAChatInProgressAndHoldARestart() throws {
+    let fixture = try OverviewFixture(enabled: false), model = fixture.model
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    model.state.chats = ["coded", "stopping", "reviewed", "idle"].map { fixture.chat($0) }
+    func state(_ id: String) -> ChatState? { model.overviewChats.first { $0.id == id }?.state }
+    #expect(model.state.chats.allSatisfy { state($0.id) == .done } && !model.hasWorkOutsideArchiveSummaries)
+
+    // None of these changes the saved state, so the cached list must notice them by itself.
+    model.crossReviews["reviewed"] = try testCrossReview(chatID: "reviewed", root: fixture.root)
+    #expect(state("reviewed") == .inProgress(.background))
+    #expect(model.hasWorkOutsideArchiveSummaries && model.anyBusy && !model.readyForRestart)
+    #expect(model.restartBlockers.contains(L10n.text("Идёт кросс-ревью: ", "Cross-review running: ") + "reviewed"))
+    model.stopCrossReview("reviewed")
+    #expect(state("reviewed") == .done && !model.hasWorkOutsideArchiveSummaries)
+
+    model.stoppingWorkers["stopping"] = (UUID(), Task {})
+    #expect(state("stopping") == .inProgress(.background))
+    model.codingWorkers["coded"] = CodingWorkerRun(id: "worker", projectID: fixture.project.id)
+    #expect(state("coded") == .inProgress(.running) && model.chatStateContext().background == ["coded", "stopping"])
+    #expect(state("idle") == .done)
+    model.codingWorkers = [:]; model.stoppingWorkers = [:]
+    #expect(model.chatStateContext().background.isEmpty && state("coded") == .done)
+}

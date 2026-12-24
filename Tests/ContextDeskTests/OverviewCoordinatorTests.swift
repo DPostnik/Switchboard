@@ -7,6 +7,19 @@ import Testing
 @testable import ContextDesk
 @testable import ContextTranscript
 
+/// A cross-review of the chat that nobody has started. Its folders are below `root`, except the exchange folder that `stop()` removes.
+@MainActor func testCrossReview(chatID: String, root: URL) throws -> CrossReview {
+    let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let skill = root.appendingPathComponent("Skills/cross-review")
+    if !FileManager.default.fileExists(atPath: skill.path) {
+        try FileManager.default.createDirectory(at: skill.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: repository.appendingPathComponent(".agents/skills/cross-review"), to: skill)
+    }
+    return try CrossReview(try #require(PlanReview.Invocation("/cross-review --rounds=1 Check it")),
+                           reviewer: try #require(AgentIntegrationFactory.planReview.defaultReviewer(for: .appClaude)),
+                           resources: root, chatID: chatID, artifactsRoot: root.appendingPathComponent("reviews"))
+}
+
 @MainActor private struct CoordinatorFixture {
     let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("coordinator-\(UUID().uuidString)")
     let connection = AgentIntegrationFactory.antigravityProfile.connection
@@ -17,9 +30,9 @@ import Testing
     let project: Project
     var coordinator: OverviewCoordinator { model.coordinator }
 
-    init(claudeReady: Bool = true) async throws {
+    init(claudeReady: Bool = true, profile: AgentProfile = AgentIntegrationFactory.antigravityProfile, withClaude: Bool = true) async throws {
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Shop"), withIntermediateDirectories: true)
-        var profile = AgentIntegrationFactory.antigravityProfile
+        var profile = profile
         profile.installation = nil
         agent = PlanModelTestAgent(connection: connection, models: [
             AgentModelInfo(id: "gemini-4-neon", displayName: "Gemini 4 Neon", defaultEffort: "medium", efforts: ["medium", "high"]),
@@ -27,8 +40,8 @@ import Testing
         let home = root.appendingPathComponent("antigravity")
         project = Project(path: root.appendingPathComponent("Shop").path)
         model = DeskModel(
-            agents: [AgentRegistration(profile: profile, integration: agent, home: home, generationHome: home, generationExecutable: nil),
-                     AgentRegistration(profile: AgentIntegrationFactory.claudeProfile, integration: claude, home: home, generationHome: home, generationExecutable: nil)],
+            agents: [AgentRegistration(profile: profile, integration: agent, home: home, generationHome: home, generationExecutable: nil)]
+                + (withClaude ? [AgentRegistration(profile: AgentIntegrationFactory.claudeProfile, integration: claude, home: home, generationHome: home, generationExecutable: nil)] : []),
             store: AppStore(file: root.appendingPathComponent("meta.sqlite")),
             capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
             summaryResources: nil, summaryHome: root.appendingPathComponent("claude"),
@@ -37,7 +50,7 @@ import Testing
         model.state.browserEnabled = false
         model.state.defaultConnection = connection
         await model.connect(connection)
-        if claudeReady { await model.connect(.appClaude) }
+        if claudeReady, withClaude { await model.connect(.appClaude) }
         model.showMode(.overview)
     }
     func say(_ text: String) async { coordinator.composer.text = text; await coordinator.send() }
@@ -115,6 +128,71 @@ import Testing
     await fixture.say("Two")
     #expect(coordinator.chat != nil && coordinator.chat?.id != old.id)
     #expect(coordinator.transcript.items.filter { $0.kind == "user" }.map(\.text) == ["Two"])
+}
+
+@Test @MainActor func aConversationWithOpenWorkIsNotStartedOver() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    await fixture.say("One")
+    try fixture.endTurn()
+    let chat = try #require(coordinator.chat), index = try #require(model.chatIndex(chat.id))
+    func isHeld(_ what: String) async {
+        #expect(coordinator.agentChangeRefusal?.isEmpty == false && !coordinator.canStartOver, "\(what)")
+        await coordinator.startOver()
+        #expect(coordinator.chat?.id == chat.id, "\(what)")
+    }
+    model.activity.replaceBackgroundWaits([chat.id: 1])
+    await isHeld("background work")
+    model.activity.replaceBackgroundWaits([:])
+    model.crossReviews[chat.id] = try testCrossReview(chatID: chat.id, root: fixture.root)
+    await isHeld("cross-review")
+    model.stopCrossReview(chat.id)
+    model.codingWorkers[chat.id] = CodingWorkerRun(id: "worker", projectID: chat.projectID)
+    await isHeld("coding worker")
+    model.codingWorkers[chat.id] = nil
+    model.state.chats[index].limitResume = LimitResume(resetsAt: nil, continueAt: Date().addingTimeInterval(600))
+    await isHeld("limit")
+    model.state.chats[index].limitResume = nil
+    model.restartWaitingChatIDs = [chat.id]
+    await isHeld("restart")
+    model.restartWaitingChatIDs = []
+    model.state.queuedMessages = [QueuedMessage(id: "q", threadID: chat.id, projectID: fixture.project.id, text: "Next", model: "gemini-4-neon", effort: "medium")]
+    await isHeld("queue")
+    model.state.queuedMessages = []
+
+    let browser = fixture.root.appendingPathComponent("browser"), profiles = BrowserProfileStore(root: browser), session = try #require(chat.nativeSession)
+    try FileManager.default.createDirectory(at: browser, withIntermediateDirectories: true)
+    let grant = try profiles.prepareNew(project: fixture.project.path, connection: fixture.connection)
+    try profiles.acknowledge(grant, session: session)
+    let tabs = ParkedTabStore(root: browser).directory, tab = String(repeating: "a", count: 32)
+    try FileManager.default.createDirectory(at: tabs, withIntermediateDirectories: true)
+    let entry: [String: Any] = ["session": tab, "environment": grant.environment.uuidString.lowercased(), "targetId": "T", "site": "jobs.test",
+                                "reason": "Sign in", "state": "waiting", "parkedAt": Date().timeIntervalSince1970]
+    try JSONSerialization.data(withJSONObject: entry).write(to: tabs.appendingPathComponent(tab + ".json"))
+    let idle = model.browserAssist
+    model.browserAssist = BrowserAssistCenter(root: browser, runtime: nil)
+    model.browserAssist.start(model: model)
+    #expect(await fixture.eventually { model.browserAssist.items.first?.chatID == chat.id })
+    await isHeld("parked tab")
+    model.browserAssist = idle
+
+    // Work of another chat holds nothing.
+    model.activity.replaceBackgroundWaits(["other": 1])
+    model.restartWaitingChatIDs = ["other"]
+    #expect(coordinator.agentChangeRefusal == nil && coordinator.canStartOver)
+    await coordinator.startOver()
+    #expect(coordinator.chat == nil && model.isArchived(chat.id))
+}
+
+@Test @MainActor func aPageIsForgottenWithItsMessage() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
+    await fixture.say("One")
+    model.attentionState.overviewProjectID = fixture.project.id
+    await fixture.say("Two")
+    let message = try #require(model.queuedMessages.first).id
+    try fixture.endTurn()
+    #expect(await fixture.eventually { await fixture.agent.submitted.count == 2 })
+    #expect(await fixture.agent.submitted.last?.prompt.contains("Shop") == true)
+    #expect(!fixture.coordinator.note(for: message).contains("Shop"))
 }
 
 @Test func theCoordinatorNoteIsNotShown() {
@@ -210,6 +288,38 @@ import Testing
     await coordinator.select(agent: .appClaude)
     #expect(coordinator.chat?.id == chat.id && coordinator.agent == fixture.connection && !coordinator.changingAgent)
     #expect(model.error != nil && model.state.coordinatorModel == nil)
+}
+
+/// The Antigravity profile without the chat tools the coordinator needs.
+private func profileWithoutChatTools() -> AgentProfile {
+    let base = AgentIntegrationFactory.antigravityProfile
+    return AgentProfile(connection: base.connection, engine: base.engine, name: base.name, productName: base.productName,
+                        traits: base.traits.subtracting(.chatDirectory), accountLine: base.accountLine, accountLabel: base.accountLabel,
+                        signInPrompt: base.signInPrompt, noLimitsNotice: base.noLimitsNotice, browserImportTool: base.browserImportTool,
+                        remoteAgent: base.remoteAgent, restartRequester: base.restartRequester, routineCapabilities: base.routineCapabilities,
+                        accountCopy: base.accountCopy, modelCatalog: base.modelCatalog)
+}
+
+@Test @MainActor func onlyAnAgentWithTheCoordinatorsToolsStartsIt() async throws {
+    let supported = try await CoordinatorFixture(); defer { supported.remove() }
+    #expect(supported.coordinator.agent == supported.connection)
+    supported.model.state.coordinatorModel = CoordinatorModelChoice(connection: .appClaude)
+    #expect(supported.coordinator.agent == .appClaude)
+
+    // The default agent has no chat tools: the first one that has them starts the conversation.
+    let fixture = try await CoordinatorFixture(profile: profileWithoutChatTools()), model = fixture.model, coordinator = fixture.coordinator
+    defer { fixture.remove() }
+    #expect(model.backgroundChatAgent == fixture.connection && coordinator.agents == [.appClaude])
+    #expect(coordinator.agent == .appClaude)
+    model.state.coordinatorModel = CoordinatorModelChoice(connection: fixture.connection)
+    #expect(coordinator.agent == .appClaude)
+
+    // Nobody can run it, so nobody is offered and nothing is sent.
+    let none = try await CoordinatorFixture(profile: profileWithoutChatTools(), withClaude: false); defer { none.remove() }
+    #expect(none.model.backgroundChatAgent == none.connection && none.coordinator.agent == nil)
+    await none.say("One")
+    #expect(none.coordinator.chat == nil && none.coordinator.composer.text == "One" && none.model.error != nil)
+    #expect(await none.agent.submitted.isEmpty)
 }
 
 @Test @MainActor func theCoordinatorKeepsItsRoleAndGetsNoCodingWorker() async throws {
@@ -354,6 +464,114 @@ private extension CoordinatorFixture {
     #expect(initial(coordinator: false)?.contains(ChatDirectory.Flag.chatArchive) == false)
 }
 
+private extension CoordinatorFixture {
+    /// Another chat marked as the coordinator, used `age` seconds before the current one.
+    @discardableResult func addCoordinator(_ id: String, age: TimeInterval, _ change: (inout Chat) -> Void = { _ in }) throws -> Chat {
+        var chat = Chat(session: .init(connection: connection, nativeID: id), projectID: project.id, title: id, model: "gemini-4-neon")
+        chat.coordinator = true; chat.keepActive = true
+        chat.updated = try #require(coordinator.chat).updated.addingTimeInterval(-age)
+        change(&chat)
+        model.state.chats.append(chat)
+        return chat
+    }
+}
+
+@Test @MainActor func anOlderCoordinatorCannotArchiveChats() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
+    let chat = try await fixture.archiveSetup(), own = try #require(fixture.coordinator.chat)
+    let older = try fixture.addCoordinator("older", age: 60)
+    #expect(fixture.coordinator.chat?.id == own.id && !model.isArchived(older.id))
+    #expect(await fixture.ask(chat.id, from: older.id).status == .refused)
+    #expect(!model.isArchived(chat.id))
+    let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("ChatDirectoryRuntime/server.py")
+    func has(_ id: String) throws -> Bool {
+        ChatDirectory.Capabilities.from(serverArguments: try #require(model.chatDirectoryArguments(for: id, script: script))).chatArchive
+    }
+    #expect(try has(own.id) && !has(older.id))
+    #expect(await fixture.ask(chat.id).status == .done)
+}
+
+@Test @MainActor func olderCoordinatorsWithoutWorkGoToTheArchive() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
+    let ordinary = try await fixture.archiveSetup(), own = try #require(fixture.coordinator.chat)
+    let idle = try fixture.addCoordinator("idle", age: 60), busy = try fixture.addCoordinator("busy", age: 70)
+    let background = try fixture.addCoordinator("background", age: 80), reviewed = try fixture.addCoordinator("reviewed", age: 90)
+    let coded = try fixture.addCoordinator("coded", age: 100), queued = try fixture.addCoordinator("queued", age: 110)
+    model.runs[busy.id] = ChatRunState(running: true)
+    model.activity.replaceBackgroundWaits([background.id: 1])
+    model.crossReviews[reviewed.id] = try testCrossReview(chatID: reviewed.id, root: fixture.root)
+    defer { model.stopCrossReview(reviewed.id) }
+    model.codingWorkers[coded.id] = CodingWorkerRun(id: "worker", projectID: coded.projectID)
+    model.state.queuedMessages = [QueuedMessage(id: "q", threadID: queued.id, projectID: fixture.project.id, text: "Next", model: "", effort: "")]
+    model.archiveOlderCoordinators()
+    #expect(model.isArchived(idle.id))
+    #expect([own, ordinary, busy, background, reviewed, coded, queued].allSatisfy { !model.isArchived($0.id) })
+    model.codingWorkers = [:]
+}
+
+@Test @MainActor func aLaunchLeavesOneCoordinator() async throws {
+    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = AppStore(file: root.appendingPathComponent("boot.sqlite")), project = Project(path: root.path)
+    var state = SavedState(); state.projects = [project]
+    state.chats = ["older", "newer"].enumerated().map { index, id in
+        var chat = Chat(id: id, projectID: project.id, title: id, model: "")
+        chat.coordinator = true; chat.updated = Date().addingTimeInterval(Double(index) * 60 - 600)
+        return chat
+    }
+    try await store.save(state)
+    let model = DeskModel(agents: [], store: store, capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+                          summaryResources: nil, summaryHome: root.appendingPathComponent("codex"), jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+    await model.boot()
+    #expect(model.coordinator.chat?.id == "newer" && model.isArchived("older") && !model.isArchived("newer"))
+    await model.awaitBootReadiness(); await model.launchConnectTask?.value
+    await model.shutdown()
+}
+
+@Test @MainActor func anArchivedCoordinatorReturnsOnlyWhenThereIsNoOther() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    await fixture.say("One")
+    try fixture.endTurn()
+    let old = try #require(coordinator.chat)
+    await coordinator.startOver()
+    #expect(await model.setChatArchived(old.id, archived: false, revealArchive: false))
+    #expect(coordinator.chat?.id == old.id)
+
+    await coordinator.startOver()
+    await fixture.say("Two")
+    try fixture.endTurn()
+    let current = try #require(coordinator.chat)
+    model.error = nil
+    #expect(await model.setChatArchived(old.id, archived: false) == false)
+    #expect(model.isArchived(old.id) && coordinator.chat?.id == current.id && model.error != nil)
+
+    // Restoring an ordinary chat shows its hidden project again; the coordinator must not.
+    await coordinator.startOver()
+    model.state.projects[0].hidden = true
+    model.error = nil
+    #expect(await model.setChatArchived(old.id, archived: false) == false)
+    #expect(model.isArchived(old.id) && model.state.projects[0].isHidden && model.error != nil)
+}
+
+@Test @MainActor func autoArchiveNeverTakesTheCoordinator() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
+    let ordinary = try await fixture.archiveSetup(), own = try #require(fixture.coordinator.chat)
+    model.toggleChatKeepActive(own.id)
+    #expect(model.chat(own.id)?.keepActive == true)
+    model.toggleChatKeepActive(ordinary.id)
+    #expect(model.chat(ordinary.id)?.keepActive == true)
+    model.toggleChatKeepActive(ordinary.id)
+
+    // An older build could remove the protection.
+    let index = try #require(model.chatIndex(own.id))
+    model.state.chats[index].keepActive = nil
+    model.state.chats[index].unreadCompletionID = nil
+    model.state.autoArchiveInactiveChats = true
+    #expect(model.autoArchiveCandidates(now: Date().addingTimeInterval(60 * 24 * 3600)) == [ordinary.id])
+}
+
 @Test @MainActor func archiveRequestsAreTakenOnceAndAnswered() async throws {
     let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
     let chat = try await fixture.archiveSetup(), folder = model.chatArchiveDirectory
@@ -465,16 +683,26 @@ private extension CoordinatorFixture {
     func find(_ view: NSView) -> TranscriptScrollView? { (view as? TranscriptScrollView) ?? view.subviews.lazy.compactMap(find).first }
     #expect(await fixture.eventually { host.layoutSubtreeIfNeeded(); return find(host)?.frame.height ?? 0 > 0 && page.frame.height > 0 })
     let conversation = try #require(find(host))
-    try await Task.sleep(for: .milliseconds(300))
+    // The first layout is over when nothing moves any more.
+    var last = (CGSize.zero, CGFloat.zero), quiet = 0
+    let laidOut = await fixture.eventually {
+        let now = (conversation.frame.size, page.frame.height)
+        quiet = now == last ? quiet + 1 : 0; last = now
+        return quiet >= 20
+    }
+    #expect(laidOut)
     let size = conversation.frame.size, closed = page.frame.height
     for open in [true, false] {
         coordinator.isExpanded = open
-        for _ in 0..<95 {
-            try await Task.sleep(for: .milliseconds(10))
+        quiet = 0
+        let settled = await fixture.eventually {
             // What the page gives up is what the conversation shows.
             #expect(abs(closed - page.frame.height - conversation.visibleRect.height) <= 2)
             #expect(conversation.frame.size == size)
+            quiet = abs(closed - page.frame.height - (open ? size.height : 0)) <= 1 ? quiet + 1 : 0
+            return quiet >= 20
         }
+        #expect(settled)
         #expect(abs(closed - page.frame.height - (open ? size.height : 0)) <= 1)
     }
     // The open panel takes 80% of the page.
@@ -484,8 +712,15 @@ private extension CoordinatorFixture {
 @Test @MainActor func windowEventsOpenAndCloseThePanel() async throws {
     let fixture = try await CoordinatorFixture(), coordinator = fixture.coordinator; defer { fixture.remove() }
     _ = NSApplication.shared
+    // Reports the state SwiftUI has rendered.
+    struct Page: View {
+        @ObservedObject var coordinator: OverviewCoordinator
+        let rendered: (Bool) -> Void
+        var body: some View { Color.clear.onChange(of: coordinator.isExpanded, initial: true) { rendered(coordinator.isExpanded) } }
+    }
+    var rendered: Bool?
     let host = NSHostingView(rootView: VStack(spacing: 0) {
-        Color.clear
+        Page(coordinator: coordinator) { rendered = $0 }
         OverviewCoordinatorView(model: fixture.model, coordinator: coordinator, pageHeight: 700, contentWidth: 760)
     })
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
@@ -505,16 +740,55 @@ private extension CoordinatorFixture {
     #expect(await fixture.eventually { !coordinator.isExpanded && window.firstResponder !== field })
 
     // SwiftUI reports a change only between rendered states.
-    func open() async throws { coordinator.isExpanded = true; try await Task.sleep(for: .milliseconds(100)); host.layoutSubtreeIfNeeded() }
-    try await open()
+    func open() async -> Bool {
+        coordinator.isExpanded = true
+        return await fixture.eventually { host.layoutSubtreeIfNeeded(); return rendered == true }
+    }
+    #expect(await open())
     window.makeFirstResponder(field)
     field.cancelOperation(nil)
     #expect(!coordinator.isExpanded)
     #expect(await fixture.eventually { window.firstResponder !== field })
-    try await open()
+    #expect(await open())
     NSApp.sendEvent(try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                                                   context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
     #expect(!coordinator.isExpanded)
+}
+
+@Test @MainActor func aCollapsingPanelTakesTheFocusOnlyFromItsOwnField() async throws {
+    let fixture = try await CoordinatorFixture(), coordinator = fixture.coordinator; defer { fixture.remove() }
+    _ = NSApplication.shared
+    struct Page: View {
+        @ObservedObject var coordinator: OverviewCoordinator
+        let rendered: (Bool) -> Void
+        var body: some View { Color.clear.onChange(of: coordinator.isExpanded, initial: true) { rendered(coordinator.isExpanded) } }
+    }
+    var rendered: Bool?
+    let host = NSHostingView(rootView: VStack(spacing: 0) {
+        Page(coordinator: coordinator) { rendered = $0 }
+        OverviewCoordinatorView(model: fixture.model, coordinator: coordinator, pageHeight: 700, contentWidth: 760)
+    })
+    // The page has a message field of its own above the panel.
+    let content = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 700)), other = ComposerTextView(frame: NSRect(x: 100, y: 600, width: 300, height: 40))
+    host.frame = content.bounds
+    content.addSubview(host); content.addSubview(other)
+    let window = NSWindow(contentRect: content.frame, styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false; window.contentView = content
+    host.layoutSubtreeIfNeeded()
+    func find(_ view: NSView) -> ComposerTextView? { (view as? ComposerTextView) ?? view.subviews.lazy.compactMap(find).first }
+    let field = try #require(find(host))
+    func collapse(from responder: NSView) async -> Bool {
+        coordinator.isExpanded = true
+        guard await fixture.eventually({ host.layoutSubtreeIfNeeded(); return rendered == true }) else { return false }
+        window.makeFirstResponder(responder)
+        coordinator.isExpanded = false
+        return await fixture.eventually { host.layoutSubtreeIfNeeded(); return rendered == false }
+    }
+    #expect(await collapse(from: other))
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(window.firstResponder === other)
+    #expect(await collapse(from: field))
+    #expect(await fixture.eventually { window.firstResponder !== field })
 }
 
 @Test @MainActor func theCoordinatorTextFillsItsWidth() throws {

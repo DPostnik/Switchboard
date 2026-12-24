@@ -167,7 +167,14 @@ struct ChatRunState: Equatable {
         }
     }
     /// Workers told to stop whose process may still run, by chat. A newer stop of the same chat replaces the entry and waits for the older one.
-    var stoppingWorkers: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+    /// The chat counts as working until then, and nothing else reports the end of the stop.
+    var stoppingWorkers: [String: (id: UUID, task: Task<Void, Never>)] = [:] {
+        didSet {
+            guard oldValue.keys != stoppingWorkers.keys else { return }
+            runsRevision &+= 1
+            objectWillChange.send()
+        }
+    }
     var codingWorkerInboxRoot = CodingWorkerInbox.defaultRoot()
     var turnProgressRevealDelay: Duration = .seconds(20)
     var turnProgressInitialDelay: Duration = .seconds(45)
@@ -665,7 +672,7 @@ struct ChatRunState: Equatable {
     var queuePaused: Bool { runs[currentRunKey]?.queuePaused ?? true }
     var priorityMessageID: String? { runs[currentRunKey]?.priorityMessageID }
     var anyBusy: Bool { hasWorkOutsideArchiveSummaries || summaryTask != nil || archiveSummaryQueueUpdating }
-    var hasWorkOutsideArchiveSummaries: Bool { jobLedger.runs.contains { $0.status.active } || !deletingChatIDs.isEmpty || !archivingChatIDs.isEmpty || hasActiveCodingWorker || runs.values.contains { $0.running || $0.sending } }
+    var hasWorkOutsideArchiveSummaries: Bool { jobLedger.runs.contains { $0.status.active } || !deletingChatIDs.isEmpty || !archivingChatIDs.isEmpty || hasActiveCodingWorker || !crossReviews.isEmpty || runs.values.contains { $0.running || $0.sending } }
     func isBusy(threadID: String) -> Bool { runs[threadID]?.running == true }
     func isSending(threadID: String) -> Bool { runs[threadID]?.sending == true }
     /// Chats with a running or sending turn, without scanning every chat.
@@ -900,6 +907,7 @@ struct ChatRunState: Equatable {
         if state.applyClaudeOpus56Default() { persist() }
         normalizeInterruptedCrossReviewsOnLaunch()
         await bootNormalizeInterruptedCodingWorkers()
+        archiveOlderCoordinators()
         mailBrokerReadyTask = Task { [weak self] in
             guard let self else { return }
             await MailBroker.shared.configure(account: self.state.mailAccount)
@@ -1605,6 +1613,7 @@ struct ChatRunState: Equatable {
     @discardableResult
     func setChatArchived(_ id: String, archived: Bool, revealArchive: Bool = true) async -> Bool {
         guard canDeleteChat(id), isArchived(id) != archived else { return false }
+        if !archived, let refusal = coordinatorRestoreRefusal(id) { error = refusal; return false }
         archivingChatIDs.insert(id)
         runs[id, default: ChatRunState()].queuePaused = true
         defer { archivingChatIDs.remove(id) }
@@ -1618,6 +1627,31 @@ struct ChatRunState: Equatable {
         applyArchived([id], archived: archived, revealArchive: revealArchive)
         await saveArchived([id])
         return true
+    }
+    /// There is one coordinator for all projects, and restoring a chat must not bring a hidden project back for it.
+    private func coordinatorRestoreRefusal(_ id: String) -> String? {
+        guard let chat = chat(id), chat.isCoordinator else { return nil }
+        if coordinator.chat != nil || coordinator.starting {
+            return L10n.text("Координатор может быть только один. Сначала начни новый разговор в меню его панели: текущий уйдёт в архив.",
+                             "There can be only one coordinator. First start a new conversation in the menu of its panel: the current one goes to the archive.")
+        }
+        guard state.visibleProjects.contains(where: { $0.id == chat.projectID }) else {
+            return L10n.text("Проект этого координатора скрыт. Сначала верни проект в боковую панель.",
+                             "This coordinator's project is hidden. Return the project to the sidebar first.")
+        }
+        return nil
+    }
+    /// Leaves the coordinator that Overview shows. No agent is connected this early at launch, so only the app's own status changes.
+    func archiveOlderCoordinators() {
+        guard let current = coordinator.chat else { return }
+        let older = activeChats.filter { chat in
+            chat.isCoordinator && chat.id != current.id && !isBusy(threadID: chat.id) && !isSending(threadID: chat.id)
+                && !chatStateBackground.contains(chat.id) && !queuedMessages.contains { $0.threadID == chat.id }
+        }.map(\.id)
+        guard !older.isEmpty else { return }
+        applyArchived(older, archived: true, revealArchive: false)
+        persist()
+        AppLog.lifecycle.notice("Archived \(older.count, privacy: .public) older coordinator chat(s); \(current.id, privacy: .public) stays")
     }
     /// Applies agent-confirmed status changes in memory. Summaries are never queued here:
     /// they are generated only on explicit request from the archive.
@@ -2336,6 +2370,10 @@ struct ChatRunState: Equatable {
                 persist()
             }
         } catch {
+            // The engine took the message, but a step after it failed: nobody may read this as a clean send.
+            if outcome == .accepted { outcome = .unknown }
+            // The web and a project card tell the user what happened and never repeat a message by themselves.
+            let answersCaller = localID.hasPrefix("local-user:remote:") || localID.hasPrefix("local-user:overview:")
             if let reviewChat {
                 updateCrossReviewState(for: reviewChat) { $0.markInterrupted(reason: error.localizedDescription) }
                 crossReviews.removeValue(forKey: reviewChat)?.stop()
@@ -2345,7 +2383,7 @@ struct ChatRunState: Equatable {
             let engineTurn = runs[runKey]?.turnID.flatMap { $0 == priorTurn ? nil : $0 }
             // The app is quitting and closed its connections under this send: the message waits in the persisted
             // queue and goes out on the next launch (the quit itself was judged idle before the send arrived).
-            if shuttingDown, let threadID, scheduledRun == nil, handoffContext == nil, reviewChat == nil, !localID.hasPrefix("local-user:remote:") {
+            if shuttingDown, let threadID, scheduledRun == nil, handoffContext == nil, reviewChat == nil, !answersCaller {
                 holdForRestart(QueuedMessage(id: localID, threadID: threadID, projectID: project.id, text: text,
                                              model: selectedModel, effort: selectedEffort), first: true)
                 if engineTurn == nil {
@@ -2357,7 +2395,7 @@ struct ChatRunState: Equatable {
             // The engine started a turn of its own while this send was in flight (Claude resuming after its background
             // tasks): that turn keeps the chat running. A definite rejection delivered nothing, so the message waits
             // in the queue for that turn to finish, exactly as if it had been sent while the chat was busy.
-            if let engineTurn, let threadID, scheduledRun == nil, handoffContext == nil, reviewChat == nil, !localID.hasPrefix("local-user:remote:"),
+            if let engineTurn, let threadID, scheduledRun == nil, handoffContext == nil, reviewChat == nil, !answersCaller,
                (error as? AgentOperationFailure)?.rejection != nil {
                 AppLog.delivery.notice("Engine turn \(engineTurn, privacy: .public) started in chat \(threadID, privacy: .public) during a send; message queued, nothing was delivered")
                 items.removeAll { $0.id == localID }

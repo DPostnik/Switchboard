@@ -1380,3 +1380,73 @@ private final class BlockingPublishProtocol: URLProtocol, @unchecked Sendable {
     #expect(prepared.messages.count == 1)
     #expect(prepared.turnByMessage["m1"] == "turn-1")
 }
+
+@Test @MainActor func theWebShowsWhatTheCoordinatorAsksToDecideButNotItsReplies() async throws {
+    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")), summaryResources: nil)
+    let project = Project(path: root.path)
+    model.settingsProposalDirectory = root.appendingPathComponent("requests")
+    model.state.projects = [project]
+    model.state.chats = ["coordinator", "ordinary"].map { id in
+        var chat = Chat(id: id, projectID: project.id, title: id, model: "")
+        chat.turnCheck = TurnCheck(checkedUpdatedAt: chat.updated, waits: true, summary: "Which one?")
+        return chat
+    }
+    model.state.chats[0].coordinator = true
+    func state(_ id: String = "coordinator") async throws -> RemoteChatState {
+        try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first { $0.id == id }?.state)
+    }
+    let quiet = try await state(), ordinary = try await state("ordinary")
+    #expect(quiet.section == "done" && quiet.reason == nil)
+    #expect(ordinary.section == "waiting" && ordinary.reason == "reply")
+
+    let session = try #require(model.state.chats[0].nativeSession)
+    let requests: [(AgentInteraction.Kind, String)] = [(.approval(canAllow: true), "approval"), (.questions([]), "question")]
+    for (kind, reason) in requests {
+        model.pending = [PendingAction(interaction: AgentInteraction(id: UUID(), session: session, turn: "t", kind: kind, reason: nil, details: "rm"), threadID: "coordinator")]
+        let asks = try await state()
+        #expect(asks.section == "waiting" && asks.reason == reason)
+    }
+    model.pending = []
+    var change = SettingsProposal.Change(project: project.path); change.addPresets = ["swift"]
+    // The snapshot reads the requests from the inbox again.
+    let request = model.settingsProposalDirectory.appendingPathComponent("request.json")
+    try FileManager.default.createDirectory(at: model.settingsProposalDirectory, withIntermediateDirectories: true)
+    try JSONEncoder().encode(SettingsProposal(chat: "coordinator", reason: "Build", changes: [change])).write(to: request)
+    let access = try await state()
+    #expect(access.section == "waiting" && access.reason == "approval")
+    try FileManager.default.removeItem(at: request)
+    model.state.chats[0].lastTurnFailed = true
+    #expect(try await state().reason == "failed")
+}
+
+@Test @MainActor func theWebCannotUnprotectTheCoordinatorOrChangeItsBuildCheck() async throws {
+    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root.appendingPathComponent("scripts"), withIntermediateDirectories: true)
+    try Data().write(to: root.appendingPathComponent("scripts/verify-project.py"))
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")), summaryResources: nil)
+    let project = Project(path: root.path)
+    model.state.projects = [project]
+    model.state.chats = ["coordinator", "ordinary"].map { Chat(id: $0, projectID: project.id, title: $0, model: "") }
+    model.state.chats[0].coordinator = true
+    for index in model.state.chats.indices { model.state.chats[index].keepActive = true }
+    let owner = UUID().uuidString.lowercased(), device = UUID().uuidString.lowercased()
+    func keep(_ chat: String, _ enabled: Bool) async throws -> String {
+        try await model.executeRemote(.setKeepActive(owner: owner, device: device, project: project.id.uuidString, chat: chat, enabled: enabled))
+    }
+    func skip(_ chat: String, _ skip: Bool) async throws -> String {
+        try await model.executeRemote(.setSkipVerifyBuild(owner: owner, device: device, project: project.id.uuidString, chat: chat, skip: skip))
+    }
+    let isInvalidCommand: (any Error) -> Bool = { if case RemoteFailure.invalidCommand = $0 { true } else { false } }
+    await #expect { _ = try await keep("coordinator", false) } throws: { isInvalidCommand($0) }
+    await #expect { _ = try await skip("coordinator", true) } throws: { isInvalidCommand($0) }
+    await #expect { _ = try await skip("coordinator", false) } throws: { isInvalidCommand($0) }
+    #expect(model.state.chats[0].keepActive == true && model.state.chats[0].skipVerifyBuild == nil)
+    #expect(try await keep("coordinator", true) == "submitted")
+    #expect(try await keep("ordinary", false) == "submitted")
+    #expect(try await skip("ordinary", true) == "submitted")
+    #expect(model.state.chats[1].keepActive == nil && model.state.chats[1].skipVerifyBuild == true)
+}

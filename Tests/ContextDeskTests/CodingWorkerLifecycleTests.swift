@@ -188,14 +188,17 @@ private actor SlowWorker: CodingWorkerExecuting {
     let stopped = try #require(fixture.chat.codingWorker)
     #expect(stopped.status == .cancelled && stopped.finishedAt != nil && stopped.wakeDelivered && stopped.interruptedByRestart == nil)
     #expect(stopped.currentTurn == 6 && stopped.error?.isEmpty == false)
-    #expect(model.activity.codingWorkerProgress[id] == nil && fixture.state == .done)
+    // Its process still runs, so the chat is not done yet.
+    #expect(model.activity.codingWorkerProgress[id] == nil && fixture.state == .inProgress(.background))
     let marker = CodingWorkerInbox.chatDirectory(chatID: id).appendingPathComponent(CodingWorkerInbox.activeMarkerName)
     #expect(!FileManager.default.fileExists(atPath: marker.path))
     // The process ends later; its late report changes nothing.
     fixture.finish(.cancelled)
     #expect(fixture.chat.codingWorker == stopped && model.queuedMessages.isEmpty)
-    for _ in 0..<200 where await !fixture.worker.cancelled { try await Task.sleep(for: .milliseconds(10)) }
+    let revision = model.runsRevision
+    for _ in 0..<200 where await !fixture.worker.cancelled || !model.stoppingWorkers.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
     #expect(await fixture.worker.cancelled)
+    #expect(fixture.state == .done && model.runsRevision != revision)
 }
 
 @Test @MainActor func aWakeupThatCannotBeSentAsksForAttention() async throws {

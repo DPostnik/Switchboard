@@ -5,6 +5,8 @@ import ContextCore
 
 extension DeskModel {
     func toggleChatKeepActive(_ id: String) {
+        // The coordinator always keeps its protection.
+        guard chat(id)?.isCoordinator != true else { return }
         if state.toggleChatKeepActive(id) { persist() }
     }
 
@@ -21,7 +23,7 @@ extension DeskModel {
     }
 
     /// Active chats eligible for hourly auto-archiving: done (`ChatState`), inactive longer than `autoArchiveInactivityThreshold`,
-    /// not pinned, protected, unread or running an active job, and outside an unfinished handoff plan.
+    /// not pinned, protected, unread or running an active job, and outside an unfinished handoff plan. Never the coordinator.
     func autoArchiveCandidates(now: Date = Date()) -> [String] {
         guard state.isAutoArchiveEnabled, !shuttingDown else { return [] }
         let context = chatStateContext()
@@ -46,6 +48,7 @@ extension DeskModel {
                 || chat.scheduledJobID.map { waitUntilReadJobIDs.contains($0) } == true
             let canArchiveUnread = isScheduledChat && !waitUntilRead
             guard !chat.isArchived,
+                  !chat.isCoordinator,
                   !chat.isProtectedFromAutoArchive,
                   !chat.isPinned,
                   (!chat.hasUnreadResponse || canArchiveUnread),
