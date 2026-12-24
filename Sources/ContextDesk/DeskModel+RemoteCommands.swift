@@ -288,6 +288,7 @@ import AgentContract
             }
             if command.text.hasPrefix(RemoteCommand.handoffLaunchPrefix) {
                 let payload = try command.handoffLaunchPayload()
+                await refreshHandoffPlansAsync()
                 await refreshHandoffProposalsAsync()
                 guard let proposal = handoffProposals.first(where: { $0.id == payload.id }),
                       proposal.sourceChatID == command.chat,
@@ -305,17 +306,21 @@ import AgentContract
                 var launchEffort = payload.effort
                 var launchRoleAddOns = payload.roleAddOns
                 var launchSkipVerifyBuild = payload.skipVerifyBuild
+                if payload.useDefaultModel != true && launchModel == nil && launchEffort == nil {
+                    let selection = resolvedHandoffProposalSelection(for: proposal, project: targetProjectID, fallbackAgent: agentID)
+                    // The client chose no model, so the named one applies or the launch stops; it never falls back to a default.
+                    // An agent that is not registered here has no tag, so the client could not have shown it.
+                    if selection.isSuggested, selection.agent == agentID || !isRegistered(selection.agent) {
+                        guard selection.issue == nil else { throw RemoteFailure.invalidCommand }
+                        launchModel = selection.model
+                        launchEffort = selection.effort
+                    }
+                }
                 if let planID = proposal.planID, let stepID = proposal.stepID,
                    let plan = handoffPlan(id: planID) ?? HandoffPlanStore.load(id: planID, projects: state.projects, directory: handoffPlansDirectory),
                    let step = plan.step(id: stepID) {
                     let control = handoffPlanControl(for: planID)
                     let resolved = resolvedHandoffStepConfig(for: step, control: control, fallbackAgent: agentID)
-                    if payload.useDefaultModel != true && launchModel == nil && launchEffort == nil,
-                       resolved.agent == agentID,
-                       resolved.model != nil || resolved.effort != nil {
-                        launchModel = resolved.model
-                        launchEffort = resolved.effort
-                    }
                     if launchRoleAddOns == nil {
                         launchRoleAddOns = resolved.roleAddOns
                     }

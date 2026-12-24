@@ -8,6 +8,7 @@ import {
   effortsForHandoffModel,
   formatHandoffModelSummary,
   handoffCommandModelFields,
+  handoffSelectionIssueText,
   initialHandoffSelection,
   modelMenuOptions,
   modelsForHandoffAgent,
@@ -74,8 +75,10 @@ function localizedStepStatus(status: string): string {
 }
 
 interface StepReviewDraft {
+  agent: string
   model: string
   effort: string
+  userEditedModel?: boolean
   roleAddOns: string[]
   hasExplicitAddOns: boolean
   skipVerifyBuild: boolean
@@ -153,10 +156,12 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
   const buildInitialDrafts = (baseSelection: HandoffModelSelection): Record<string, StepReviewDraft> => {
     const drafts: Record<string, StepReviewDraft> = {}
     for (const step of remainingSteps) {
+      const stepAgent = (step.agent || baseSelection.agent).toLowerCase()
       const hasStepPref = Boolean(
-        step.hasModelOverride || step.hasEffortOverride || step.model || step.effort || plan.autoAdvanceEnabled,
+        step.hasModelOverride || step.hasEffortOverride || step.model || step.effort || step.selectionIssue || plan.autoAdvanceEnabled || stepAgent !== baseSelection.agent,
       )
       drafts[step.id.toLowerCase()] = {
+        agent: stepAgent,
         model: hasStepPref ? (step.model ?? '') : baseSelection.model,
         effort: hasStepPref ? (step.effort ?? '') : baseSelection.effort,
         roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? step.roleAddOns ?? []),
@@ -194,7 +199,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
         if (!draft) continue
         const stepProject = findProject(device, step.targetProjectID) ?? sourceProject
         const reconciled = reconcileHandoffSelection({ agent: nextAgent, model: draft.model, effort: draft.effort }, stepProject, sourceProject, agentOptions)
-        next[key] = { ...draft, model: reconciled.model, effort: reconciled.effort }
+        next[key] = { ...draft, agent: reconciled.agent, model: reconciled.model, effort: reconciled.effort, userEditedModel: true }
       }
       return next
     })
@@ -205,10 +210,10 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
       const next: Record<string, StepReviewDraft> = { ...prev }
       for (const step of remainingSteps) {
         const key = step.id.toLowerCase()
-        const draft = prev[key] ?? { model: '', effort: '', roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []), hasExplicitAddOns: step.roleAddOns != null, skipVerifyBuild: step.skipVerifyBuild === true }
+        const draft = prev[key] ?? { agent: reconciledSelection.agent, model: '', effort: '', roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []), hasExplicitAddOns: step.roleAddOns != null, skipVerifyBuild: step.skipVerifyBuild === true }
         const stepProject = findProject(device, step.targetProjectID) ?? sourceProject
         const reconciled = reconcileHandoffSelection({ agent: reconciledSelection.agent, model: nextModel, effort: draft.effort }, stepProject, sourceProject, agentOptions)
-        next[key] = { ...draft, model: reconciled.model, effort: reconciled.effort }
+        next[key] = { ...draft, agent: reconciled.agent, model: reconciled.model, effort: reconciled.effort, userEditedModel: true }
       }
       return next
     })
@@ -219,10 +224,10 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
       const next: Record<string, StepReviewDraft> = { ...prev }
       for (const step of remainingSteps) {
         const key = step.id.toLowerCase()
-        const draft = prev[key] ?? { model: '', effort: '', roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []), hasExplicitAddOns: step.roleAddOns != null, skipVerifyBuild: step.skipVerifyBuild === true }
+        const draft = prev[key] ?? { agent: reconciledSelection.agent, model: '', effort: '', roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []), hasExplicitAddOns: step.roleAddOns != null, skipVerifyBuild: step.skipVerifyBuild === true }
         const stepProject = findProject(device, step.targetProjectID) ?? sourceProject
-        const reconciled = reconcileHandoffSelection({ agent: reconciledSelection.agent, model: draft.model, effort: nextEffort }, stepProject, sourceProject, agentOptions)
-        next[key] = { ...draft, effort: reconciled.effort }
+        const reconciled = reconcileHandoffSelection({ agent: draft.agent, model: draft.model, effort: nextEffort }, stepProject, sourceProject, agentOptions)
+        next[key] = { ...draft, effort: reconciled.effort, userEditedModel: true }
       }
       return next
     })
@@ -232,7 +237,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
       const next: Record<string, StepReviewDraft> = { ...prev }
       for (const step of remainingSteps) {
         const key = step.id.toLowerCase()
-        const draft = prev[key] ?? { model: reconciledSelection.model, effort: reconciledSelection.effort, roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []), hasExplicitAddOns: true, skipVerifyBuild: step.skipVerifyBuild === true }
+        const draft = prev[key] ?? { agent: (step.agent || reconciledSelection.agent).toLowerCase(), model: reconciledSelection.model, effort: reconciledSelection.effort, roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []), hasExplicitAddOns: true, skipVerifyBuild: step.skipVerifyBuild === true }
         next[key] = {
           ...draft,
           roleAddOns: toggleAddOnList(draft.roleAddOns, addOnID, enabled),
@@ -248,7 +253,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
       for (const step of remainingSteps) {
         if (!step.supportsVerifyBuild) continue
         const key = step.id.toLowerCase()
-        const draft = prev[key] ?? { model: reconciledSelection.model, effort: reconciledSelection.effort, roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []), hasExplicitAddOns: step.roleAddOns != null, skipVerifyBuild: skip }
+        const draft = prev[key] ?? { agent: (step.agent || reconciledSelection.agent).toLowerCase(), model: reconciledSelection.model, effort: reconciledSelection.effort, roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []), hasExplicitAddOns: step.roleAddOns != null, skipVerifyBuild: skip }
         next[key] = { ...draft, skipVerifyBuild: skip }
       }
       return next
@@ -312,8 +317,12 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
     action: 'resume',
     planDigest: plan.planImmutableDigest,
   }), true)
+  const hasReviewSelectionIssue = remainingSteps.some((step) => {
+    const draft = stepDrafts[step.id.toLowerCase()]
+    return Boolean(step.selectionIssue && !draft?.userEditedModel)
+  })
   const confirmReview = () => {
-    if (!reviewMode || operatorBlocked || remainingSteps.length === 0) return
+    if (!reviewMode || operatorBlocked || hasReviewSelectionIssue || remainingSteps.length === 0) return
     const action = reviewMode
     setReviewMode(null)
     const stepSelections = remainingSteps.map((step) => {
@@ -324,7 +333,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
       })
       return {
         stepID: step.id,
-        agent: reconciledSelection.agent,
+        agent: draft?.agent ?? (step.agent || reconciledSelection.agent),
         ...modelFields,
         ...(draft?.hasExplicitAddOns ? { roleAddOns: canonicalRoleAddOns(draft.roleAddOns) } : {}),
         ...(step.supportsVerifyBuild ? { skipVerifyBuild: draft?.skipVerifyBuild ?? (step.skipVerifyBuild === true) } : {}),
@@ -472,7 +481,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
 
               {plan.autoAdvanceEnabled && plan.pausedReason && (
                 <div className="handoff-plan-paused">
-                  <p className="handoff-plan-warn">{localizedPauseReason(plan.pausedReason)}</p>
+                  <p className="handoff-plan-warn">{plan.pausedDetail || localizedPauseReason(plan.pausedReason)}</p>
                   {plan.pausedRequiresReapproval ? (
                     <button
                       type="button"
@@ -599,23 +608,26 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                       const stepKey = step.id.toLowerCase()
                       const stepProject = findProject(device, step.targetProjectID) ?? sourceProject
                       const draft = stepDrafts[stepKey] ?? {
+                        agent: (step.agent || reconciledSelection.agent).toLowerCase(),
                         model: reconciledSelection.model,
                         effort: reconciledSelection.effort,
                         roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []),
                         hasExplicitAddOns: step.roleAddOns != null,
                         skipVerifyBuild: step.skipVerifyBuild === true,
                       }
-                      const stepAgentModels = modelsForHandoffAgent(stepProject, sourceProject, reconciledSelection.agent)
+                      const stepAgentOptions = availableHandoffAgents(stepProject, sourceProject, draft.agent)
+                      const stepAgentModels = modelsForHandoffAgent(stepProject, sourceProject, draft.agent)
                       const stepModelOptions = modelMenuOptions(stepProject, stepAgentModels)
                       const stepEffortInfo = effortsForHandoffModel(stepProject, stepAgentModels, draft.model)
                       const stepEffortOptions = effortMenuOptions(stepEffortInfo.efforts, stepEffortInfo.defaultEffort)
                       const stepModelSummary = formatHandoffModelSummary({
-                        agent: reconciledSelection.agent,
+                        agent: draft.agent,
                         model: draft.model,
                         effort: draft.effort,
                         targetProject: stepProject,
                         fallbackProject: sourceProject,
                       })
+                      const activeStepIssue = !draft.userEditedModel && step.selectionIssue ? step.selectionIssue : null
                       return (
                         <div key={step.id} className="handoff-plan-review-step">
                           <div className="handoff-plan-step-head">
@@ -633,15 +645,30 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                           </div>
                           <div className="handoff-plan-review-controls">
                             <ChoiceMenu
+                              icon="cpu"
+                              label={s('agent')}
+                              options={stepAgentOptions}
+                              value={draft.agent}
+                              onChange={(nextAgent) => {
+                                const reconciled = reconcileHandoffSelection({ agent: nextAgent, model: draft.model, effort: draft.effort }, stepProject, sourceProject, stepAgentOptions)
+                                setStepDrafts((prev) => ({
+                                  ...prev,
+                                  [stepKey]: { ...draft, agent: reconciled.agent, model: reconciled.model, effort: reconciled.effort, userEditedModel: true },
+                                }))
+                              }}
+                              disabled={blocked}
+                              direction="up"
+                            />
+                            <ChoiceMenu
                               icon="sparkle"
                               label={s('model')}
                               options={stepModelOptions}
                               value={draft.model}
                               onChange={(nextModel) => {
-                                const reconciled = reconcileHandoffSelection({ agent: reconciledSelection.agent, model: nextModel, effort: draft.effort }, stepProject, sourceProject, agentOptions)
+                                const reconciled = reconcileHandoffSelection({ agent: draft.agent, model: nextModel, effort: draft.effort }, stepProject, sourceProject, stepAgentOptions)
                                 setStepDrafts((prev) => ({
                                   ...prev,
-                                  [stepKey]: { ...draft, model: reconciled.model, effort: reconciled.effort },
+                                  [stepKey]: { ...draft, model: reconciled.model, effort: reconciled.effort, userEditedModel: true },
                                 }))
                               }}
                               disabled={blocked}
@@ -656,7 +683,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                                 onChange={(nextEffort) => {
                                   setStepDrafts((prev) => ({
                                     ...prev,
-                                    [stepKey]: { ...draft, effort: nextEffort },
+                                    [stepKey]: { ...draft, effort: nextEffort, userEditedModel: true },
                                   }))
                                 }}
                                 disabled={blocked}
@@ -700,6 +727,9 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                               </label>
                             )}
                           </div>
+                          {activeStepIssue && (
+                            <p className="handoff-plan-warn">{handoffSelectionIssueText(activeStepIssue)}</p>
+                          )}
                           <pre className="handoff-plan-review-prompt">{step.prompt}</pre>
                           {step.acceptanceCriteria && (
                             <div className="handoff-plan-step-meta">
@@ -718,7 +748,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                     <button
                       type="button"
                       className="button small primary"
-                      disabled={blocked || operatorBlocked || remainingSteps.length === 0}
+                      disabled={blocked || operatorBlocked || hasReviewSelectionIssue || remainingSteps.length === 0}
                       onClick={confirmReview}
                     >
                       {reviewMode === 'reapprove' ? s('handoffPlanAutoReapprove') : s('handoffPlanAutoEnable')}
@@ -819,6 +849,9 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                         </label>
                       )}
                     </div>
+                  )}
+                  {step.selectionIssue && (
+                    <p className="handoff-plan-warn">{handoffSelectionIssueText(step.selectionIssue)}</p>
                   )}
                   {step.summary && <p className="handoff-plan-step-summary">{step.summary}</p>}
                   {step.canStageNext && !cancelled && (

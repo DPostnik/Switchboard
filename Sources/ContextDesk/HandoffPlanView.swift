@@ -317,7 +317,7 @@ private struct HandoffPlanPopover: View {
                             HStack(spacing: .ui(6)) {
                                 Image(systemName: "pause.circle.fill")
                                     .foregroundStyle(DeskPalette.attention)
-                                Text(reason.localizedDescription())
+                                Text(control.pausedDetail ?? reason.localizedDescription())
                                     .font(.ui(.caption))
                                     .foregroundStyle(DeskPalette.attentionInk)
                             }
@@ -598,7 +598,13 @@ private struct HandoffPlanStepInlineControls: View {
     let resolved: ResolvedHandoffStepConfig
 
     var body: some View {
-        let modelOpts = model.handoffModelOptions(for: resolved.agent)
+        let selectedModel = resolved.model ?? ""
+        let selectedEffort = resolved.effort ?? ""
+        let modelOpts = model.handoffOptions(
+            model.handoffModelOptions(for: resolved.agent),
+            keeping: selectedModel,
+            title: model.handoffModelTitle(selectedModel, for: resolved.agent)
+        )
         let defaultModelName = model.handoffModelTitle(model.resolvedDefaultModel(resolved.agent, project: step.targetProjectID), for: resolved.agent)
         let modelSelectOptions: [DeskSelectOption<String>] = [
             DeskSelectOption(
@@ -609,7 +615,11 @@ private struct HandoffPlanStepInlineControls: View {
             )
         ] + modelOpts.map { DeskSelectOption(value: $0.id, title: $0.title) }
 
-        let effortOpts = model.handoffEffortOptions(for: resolved.agent, model: resolved.model, project: step.targetProjectID)
+        let effortOpts = model.handoffOptions(
+            model.handoffEffortOptions(for: resolved.agent, model: resolved.model, project: step.targetProjectID),
+            keeping: selectedEffort,
+            title: model.handoffEffortTitle(selectedEffort, for: resolved.agent)
+        )
         let defaultEffortName = model.handoffEffortTitle(
             model.resolveValidatedHandoffModelAndEffort(
                 agent: resolved.agent,
@@ -631,9 +641,23 @@ private struct HandoffPlanStepInlineControls: View {
         VStack(alignment: .leading, spacing: .ui(4)) {
             HStack(spacing: .ui(6)) {
                 DeskSelect(
+                    title: L10n.text("Агент", "Agent"),
+                    selection: Binding(
+                        get: { resolved.agent },
+                        set: { next in
+                            model.updatePendingHandoffPlanStepConfig(
+                                planID: planID,
+                                stepID: step.id,
+                                agent: next
+                            )
+                        }
+                    ),
+                    options: model.handoffAgentSelectOptions(keeping: resolved.agent)
+                )
+                DeskSelect(
                     title: L10n.text("Модель", "Model"),
                     selection: Binding(
-                        get: { resolved.model ?? "" },
+                        get: { selectedModel },
                         set: { next in
                             model.updatePendingHandoffPlanStepConfig(
                                 planID: planID,
@@ -649,7 +673,7 @@ private struct HandoffPlanStepInlineControls: View {
                     DeskSelect(
                         title: L10n.text("Рассуждение", "Reasoning"),
                         selection: Binding(
-                            get: { resolved.effort ?? "" },
+                            get: { selectedEffort },
                             set: { next in
                                 model.updatePendingHandoffPlanStepConfig(
                                     planID: planID,
@@ -663,6 +687,9 @@ private struct HandoffPlanStepInlineControls: View {
                     )
                 }
                 Spacer(minLength: 0)
+            }
+            if let issue = resolved.issue {
+                HandoffSelectionWarning(model: model, issue: issue, agent: resolved.agent)
             }
             HStack(spacing: .ui(10)) {
                 ForEach(RoleAddOn.allCases) { addOn in
@@ -714,8 +741,10 @@ private struct HandoffPlanStepInlineControls: View {
 }
 
 private struct HandoffPlanStepReviewDraft: Equatable {
+    var agent: AgentConnectionID
     var model: String
     var effort: String
+    var userEditedModel: Bool = false
     var roleAddOns: Set<RoleAddOn>
     var hasExplicitAddOns: Bool
     var skipVerifyBuild: Bool
@@ -776,7 +805,9 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                 || control.approvedSteps[key] != nil
                 || step.model != nil
                 || step.effort != nil
+                || resolved.agent != initialAgent
             drafts[key] = HandoffPlanStepReviewDraft(
+                agent: resolved.agent,
                 model: hasStepPreference ? (resolved.model ?? "") : fallbackModel,
                 effort: hasStepPreference ? (resolved.effort ?? "") : fallbackEffort,
                 roleAddOns: resolved.effectiveRoleAddOns,
@@ -792,7 +823,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
         _openChatAfterAutoLaunch = State(initialValue: control.autoAdvanceOpenChat)
     }
 
-    private func reconcileSelection(projectID: UUID?, remaining: [HandoffPlanStep]) {
+    private func reconcileBulkSelection(projectID: UUID?) {
         let modelOpts = model.handoffModelOptions(for: selectedAgent)
         if !selectedModel.isEmpty && !modelOpts.contains(where: { $0.id == selectedModel }) {
             selectedModel = ""
@@ -805,18 +836,20 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
         if !selectedEffort.isEmpty && !effortOpts.contains(where: { $0.id == selectedEffort }) {
             selectedEffort = ""
         }
+    }
+
+    private func applyAgentToAll(_ newAgent: AgentConnectionID, remaining: [HandoffPlanStep]) {
+        let modelOpts = model.handoffModelOptions(for: newAgent)
         for step in remaining {
             let key = step.id.lowercased()
-            guard var draft = stepDrafts[key] else { continue }
+            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(agent: newAgent, model: "", effort: "", roleAddOns: [], hasExplicitAddOns: false, skipVerifyBuild: false)
+            draft.agent = newAgent
+            draft.userEditedModel = true
             if !draft.model.isEmpty && !modelOpts.contains(where: { $0.id == draft.model }) {
                 draft.model = ""
             }
-            let stepEffortOpts = model.handoffEffortOptions(
-                for: selectedAgent,
-                model: draft.model.isEmpty ? nil : draft.model,
-                project: step.targetProjectID
-            )
-            if !draft.effort.isEmpty && !stepEffortOpts.contains(where: { $0.id == draft.effort }) {
+            let opts = model.handoffEffortOptions(for: newAgent, model: draft.model.isEmpty ? nil : draft.model, project: step.targetProjectID)
+            if !draft.effort.isEmpty && !opts.contains(where: { $0.id == draft.effort }) {
                 draft.effort = ""
             }
             stepDrafts[key] = draft
@@ -826,8 +859,10 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
     private func applyModelToAll(_ newModel: String, remaining: [HandoffPlanStep]) {
         for step in remaining {
             let key = step.id.lowercased()
-            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(model: "", effort: "", roleAddOns: [], hasExplicitAddOns: false, skipVerifyBuild: false)
+            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(agent: selectedAgent, model: "", effort: "", roleAddOns: [], hasExplicitAddOns: false, skipVerifyBuild: false)
+            draft.agent = selectedAgent
             draft.model = newModel
+            draft.userEditedModel = true
             let opts = model.handoffEffortOptions(for: selectedAgent, model: newModel.isEmpty ? nil : newModel, project: step.targetProjectID)
             if !draft.effort.isEmpty && !opts.contains(where: { $0.id == draft.effort }) {
                 draft.effort = ""
@@ -839,10 +874,11 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
     private func applyEffortToAll(_ newEffort: String, remaining: [HandoffPlanStep]) {
         for step in remaining {
             let key = step.id.lowercased()
-            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(model: "", effort: "", roleAddOns: [], hasExplicitAddOns: false, skipVerifyBuild: false)
-            let opts = model.handoffEffortOptions(for: selectedAgent, model: draft.model.isEmpty ? nil : draft.model, project: step.targetProjectID)
+            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(agent: selectedAgent, model: "", effort: "", roleAddOns: [], hasExplicitAddOns: false, skipVerifyBuild: false)
+            let opts = model.handoffEffortOptions(for: draft.agent, model: draft.model.isEmpty ? nil : draft.model, project: step.targetProjectID)
             if newEffort.isEmpty || opts.contains(where: { $0.id == newEffort }) {
                 draft.effort = newEffort
+                draft.userEditedModel = true
                 stepDrafts[key] = draft
             }
         }
@@ -851,7 +887,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
     private func applyAddOnToAll(_ addOn: RoleAddOn, enabled: Bool, remaining: [HandoffPlanStep]) {
         for step in remaining {
             let key = step.id.lowercased()
-            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(model: "", effort: "", roleAddOns: [], hasExplicitAddOns: true, skipVerifyBuild: false)
+            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(agent: selectedAgent, model: "", effort: "", roleAddOns: [], hasExplicitAddOns: true, skipVerifyBuild: false)
             if enabled { draft.roleAddOns.insert(addOn) } else { draft.roleAddOns.remove(addOn) }
             draft.hasExplicitAddOns = true
             stepDrafts[key] = draft
@@ -861,15 +897,44 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
     private func applySkipVerifyBuildToAll(_ skip: Bool, remaining: [HandoffPlanStep]) {
         for step in remaining where model.projectSupportsVerifyBuild(step.targetProjectID) {
             let key = step.id.lowercased()
-            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(model: "", effort: "", roleAddOns: [], hasExplicitAddOns: false, skipVerifyBuild: skip)
+            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(agent: selectedAgent, model: "", effort: "", roleAddOns: [], hasExplicitAddOns: false, skipVerifyBuild: skip)
             draft.skipVerifyBuild = skip
             stepDrafts[key] = draft
         }
     }
 
+    private func stepIssue(for step: HandoffPlanStep, draft: HandoffPlanStepReviewDraft, control: HandoffPlanControl) -> HandoffSuggestedSelectionIssue? {
+        if !draft.userEditedModel {
+            let resolved = model.resolvedHandoffStepConfig(for: step, control: control, fallbackAgent: selectedAgent)
+            if let issue = resolved.issue { return issue }
+        }
+        guard !draft.model.isEmpty || !draft.effort.isEmpty else {
+            return model.handoffSelectionIssue(agent: draft.agent, model: nil, effort: nil, project: step.targetProjectID, allowsConnectOnLaunch: true)
+        }
+        return model.handoffSelectionIssue(
+            agent: draft.agent,
+            model: draft.model.isEmpty ? nil : draft.model,
+            effort: draft.effort.isEmpty ? nil : draft.effort,
+            project: step.targetProjectID,
+            allowsConnectOnLaunch: true
+        )
+    }
+
     var body: some View {
+        let control = model.handoffPlanControl(for: plan.id)
         let remaining = model.remainingStepsForAutoAdvanceReview(plan: plan)
         let operatorBlocked = model.operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat.id)
+        let hasSelectionIssue = remaining.contains { step in
+            let draft = stepDrafts[step.id.lowercased()] ?? HandoffPlanStepReviewDraft(
+                agent: selectedAgent,
+                model: selectedModel,
+                effort: selectedEffort,
+                roleAddOns: [],
+                hasExplicitAddOns: false,
+                skipVerifyBuild: false
+            )
+            return stepIssue(for: step, draft: draft, control: control) != nil
+        }
         let firstProjectID = remaining.first?.targetProjectID ?? chat.projectID
         let modelOpts = model.handoffModelOptions(for: selectedAgent)
         let defaultModelName = model.handoffModelTitle(model.resolvedDefaultModel(selectedAgent, project: firstProjectID), for: selectedAgent)
@@ -921,9 +986,16 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
             VStack(alignment: .leading, spacing: .ui(8)) {
                 HStack(spacing: .ui(10)) {
                     DeskSelect(
-                        title: L10n.text("Агент", "Agent"),
-                        selection: $selectedAgent,
-                        options: model.selectableAgentIDs.map { DeskSelectOption(value: $0, title: model.agentName($0)) }
+                        title: L10n.text("Агент (всем)", "Agent (all)"),
+                        selection: Binding(
+                            get: { selectedAgent },
+                            set: { next in
+                                selectedAgent = next
+                                reconcileBulkSelection(projectID: firstProjectID)
+                                applyAgentToAll(next, remaining: remaining)
+                            }
+                        ),
+                        options: model.handoffAgentSelectOptions(keeping: selectedAgent)
                     )
                     DeskSelect(
                         title: L10n.text("Модель (всем)", "Model (all)"),
@@ -931,6 +1003,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                             get: { selectedModel },
                             set: { next in
                                 selectedModel = next
+                                reconcileBulkSelection(projectID: firstProjectID)
                                 applyModelToAll(next, remaining: remaining)
                             }
                         ),
@@ -989,10 +1062,10 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                 }
             }
             .onChange(of: selectedAgent) { _, _ in
-                reconcileSelection(projectID: firstProjectID, remaining: remaining)
+                reconcileBulkSelection(projectID: firstProjectID)
             }
             .onChange(of: selectedModel) { _, _ in
-                reconcileSelection(projectID: firstProjectID, remaining: remaining)
+                reconcileBulkSelection(projectID: firstProjectID)
             }
 
             if operatorBlocked {
@@ -1017,13 +1090,20 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                         let effectiveRole = targetProject?.chatRole(model.roleCatalog)
                         let isOperator = effectiveRole?.id == AgentRoleID.fullOperator || effectiveRole?.profile.effective.isUnrestricted == true
                         let draft = stepDrafts[stepKey] ?? HandoffPlanStepReviewDraft(
+                            agent: selectedAgent,
                             model: selectedModel,
                             effort: selectedEffort,
                             roleAddOns: targetProject.map(DeskModel.projectAddOns) ?? [],
                             hasExplicitAddOns: false,
                             skipVerifyBuild: false
                         )
-                        let stepDefaultModelName = model.handoffModelTitle(model.resolvedDefaultModel(selectedAgent, project: step.targetProjectID), for: selectedAgent)
+                        let currentStepIssue = stepIssue(for: step, draft: draft, control: control)
+                        let stepModelOpts = model.handoffOptions(
+                            model.handoffModelOptions(for: draft.agent),
+                            keeping: draft.model,
+                            title: model.handoffModelTitle(draft.model, for: draft.agent)
+                        )
+                        let stepDefaultModelName = model.handoffModelTitle(model.resolvedDefaultModel(draft.agent, project: step.targetProjectID), for: draft.agent)
                         let stepModelSelectOptions: [DeskSelectOption<String>] = [
                             DeskSelectOption(
                                 value: "",
@@ -1031,20 +1111,24 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                                     ? L10n.text("По умолчанию", "Default")
                                     : L10n.text("По умолч. (\(stepDefaultModelName))", "Default (\(stepDefaultModelName))")
                             )
-                        ] + modelOpts.map { DeskSelectOption(value: $0.id, title: $0.title) }
-                        let stepEffortOpts = model.handoffEffortOptions(
-                            for: selectedAgent,
-                            model: draft.model.isEmpty ? nil : draft.model,
-                            project: step.targetProjectID
+                        ] + stepModelOpts.map { DeskSelectOption(value: $0.id, title: $0.title) }
+                        let stepEffortOpts = model.handoffOptions(
+                            model.handoffEffortOptions(
+                                for: draft.agent,
+                                model: draft.model.isEmpty ? nil : draft.model,
+                                project: step.targetProjectID
+                            ),
+                            keeping: draft.effort,
+                            title: model.handoffEffortTitle(draft.effort, for: draft.agent)
                         )
                         let stepDefaultEffortName = model.handoffEffortTitle(
                             model.resolveValidatedHandoffModelAndEffort(
-                                agent: selectedAgent,
+                                agent: draft.agent,
                                 model: draft.model.isEmpty ? nil : draft.model,
                                 effort: nil,
                                 project: step.targetProjectID
                             ).effort,
-                            for: selectedAgent
+                            for: draft.agent
                         )
                         let stepEffortSelectOptions: [DeskSelectOption<String>] = [
                             DeskSelectOption(
@@ -1073,7 +1157,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                             HStack(spacing: .ui(8)) {
                                 Text(L10n.text("Проект: ", "Project: ") + step.targetProjectName)
                                 Text("·")
-                                Text(L10n.text("Агент: ", "Agent: ") + model.agentName(selectedAgent))
+                                Text(L10n.text("Агент: ", "Agent: ") + model.handoffProviderName(draft.agent))
                                 Text("·")
                                 Text(L10n.text("Роль: ", "Role: ") + (effectiveRole?.title ?? L10n.text("неизвестна", "unknown")))
                                     .foregroundStyle(isOperator ? DeskPalette.attentionInk : DeskPalette.muted)
@@ -1083,14 +1167,40 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
 
                             HStack(spacing: .ui(8)) {
                                 DeskSelect(
+                                    title: L10n.text("Агент", "Agent"),
+                                    selection: Binding(
+                                        get: { draft.agent },
+                                        set: { nextAgent in
+                                            var updated = draft
+                                            updated.agent = nextAgent
+                                            updated.userEditedModel = true
+                                            let nextModels = model.handoffModelOptions(for: nextAgent)
+                                            if !updated.model.isEmpty && !nextModels.contains(where: { $0.id == updated.model }) {
+                                                updated.model = ""
+                                            }
+                                            let nextEfforts = model.handoffEffortOptions(
+                                                for: nextAgent,
+                                                model: updated.model.isEmpty ? nil : updated.model,
+                                                project: step.targetProjectID
+                                            )
+                                            if !updated.effort.isEmpty && !nextEfforts.contains(where: { $0.id == updated.effort }) {
+                                                updated.effort = ""
+                                            }
+                                            stepDrafts[stepKey] = updated
+                                        }
+                                    ),
+                                    options: model.handoffAgentSelectOptions(keeping: draft.agent)
+                                )
+                                DeskSelect(
                                     title: L10n.text("Модель", "Model"),
                                     selection: Binding(
                                         get: { draft.model },
                                         set: { next in
                                             var updated = draft
                                             updated.model = next
+                                            updated.userEditedModel = true
                                             let nextEfforts = model.handoffEffortOptions(
-                                                for: selectedAgent,
+                                                for: draft.agent,
                                                 model: next.isEmpty ? nil : next,
                                                 project: step.targetProjectID
                                             )
@@ -1110,6 +1220,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                                             set: { next in
                                                 var updated = draft
                                                 updated.effort = next
+                                                updated.userEditedModel = true
                                                 stepDrafts[stepKey] = updated
                                             }
                                         ),
@@ -1117,6 +1228,9 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                                     )
                                 }
                                 Spacer(minLength: 0)
+                            }
+                            if let currentStepIssue {
+                                HandoffSelectionWarning(model: model, issue: currentStepIssue, agent: draft.agent)
                             }
 
                             HStack(spacing: .ui(10)) {
@@ -1200,7 +1314,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                                 ? RoleAddOn.allCases.filter(draft.roleAddOns.contains).map(\.rawValue)
                                 : nil
                             perStep[key] = HandoffPlanStepSelectionInput(
-                                agent: selectedAgent,
+                                agent: draft.agent,
                                 model: draft.model.isEmpty ? nil : draft.model,
                                 effort: draft.effort.isEmpty ? nil : draft.effort,
                                 roleAddOns: canonicalAddOns,
@@ -1235,7 +1349,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                     }
                 }
                 .buttonStyle(DeskButtonStyle(kind: .primary))
-                .disabled(operatorBlocked || remaining.isEmpty)
+                .disabled(operatorBlocked || remaining.isEmpty || hasSelectionIssue)
             }
         }
         .padding(16)
@@ -1358,6 +1472,25 @@ private struct HandoffPlanStepEditSheet: View {
 
             HStack(spacing: .ui(10)) {
                 DeskSelect(
+                    title: L10n.text("Агент", "Agent"),
+                    selection: Binding(
+                        get: { selectedAgent },
+                        set: { next in
+                            selectedAgent = next
+                            didChangeConfig = true
+                            let nextModels = model.handoffModelOptions(for: next)
+                            if !selectedModel.isEmpty && !nextModels.contains(where: { $0.id == selectedModel }) {
+                                selectedModel = ""
+                            }
+                            let nextEfforts = model.handoffEffortOptions(for: next, model: selectedModel.isEmpty ? nil : selectedModel, project: targetProjectID)
+                            if !selectedEffort.isEmpty && !nextEfforts.contains(where: { $0.id == selectedEffort }) {
+                                selectedEffort = ""
+                            }
+                        }
+                    ),
+                    options: model.handoffAgentSelectOptions(keeping: selectedAgent)
+                )
+                DeskSelect(
                     title: L10n.text("Модель", "Model"),
                     selection: Binding(
                         get: { selectedModel },
@@ -1458,6 +1591,7 @@ private struct HandoffPlanStepEditSheet: View {
                             _ = model.updatePendingHandoffPlanStepConfig(
                                 planID: plan.id,
                                 stepID: step.id,
+                                agent: selectedAgent,
                                 model: selectedModel.isEmpty ? nil : selectedModel,
                                 updateModel: true,
                                 effort: selectedEffort.isEmpty ? nil : selectedEffort,

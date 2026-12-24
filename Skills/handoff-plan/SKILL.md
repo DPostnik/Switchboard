@@ -17,7 +17,7 @@ Create a structured multi-step handoff plan so each stage runs in a fresh chat w
    - Each step must have a clear scope, concrete files/symbols, and testable `acceptance_criteria`.
    - Keep `title` concise (`<= 240` UTF-8 bytes), `prompt` self-contained (`<= 16 KiB`), `acceptance_criteria` concise (`<= 4 KiB`), and `shared_context` focused (`<= 8 KiB`).
    - If the plan references a spec file in the current repository, pass its repository-relative path in `document_path` (no leading `/`, `~`, `\`, or `..`).
-   - Optionally suggest per-step `model` (`<= 128` UTF-8 bytes) and/or `effort` (`<= 32` UTF-8 bytes, e.g. `low`, `medium`, `high`, `xhigh`) when different steps benefit from different reasoning budgets. User selection in the UI always takes precedence; never pass permission/add-on fields.
+   - When the user names a model or effort for a step, pass `model` (`<= 128` UTF-8 bytes; an ID or an alias such as `neon`, `opus`, `sol`) and/or `effort` (`<= 32` UTF-8 bytes, e.g. `low`, `medium`, `high`, `xhigh`) in that step. The provider follows from the model, and steps may use different providers. Otherwise leave both empty and do not choose a model for the user. The user's choice in the UI always takes precedence; never pass permission/add-on fields.
 3. **Choose `worktree` deliberately.**
    - Set `worktree: false` when steps work sequentially on the main checkout.
    - Set `worktree: true` when a step should run on an isolated git branch. If consecutive steps in the same project both use `worktree: true`, Switchboard automatically bases step `k+1` on step `k`'s worktree branch.
@@ -25,6 +25,7 @@ Create a structured multi-step handoff plan so each stage runs in a fresh chat w
 4. **Stage the plan with `create_handoff_plan`.**
    - Call `create_handoff_plan` once with `title`, `steps`, and optional `document_path` / `shared_context`.
    - Creating a plan never launches a chat and never enables auto-advance: Switchboard displays the plan bar and a confirmation card for Step 1. Wait for the user to review and click Launch.
+   - The result lists the provider, model and effort of each step. If a step has `selection_issue`, tell the user: its card cannot launch until they pick another model or connect the provider.
 5. **Completing a step (`complete_handoff_step`).**
    - Inside a step chat, execute only the assigned step.
    - When the step's work and required checks succeed, call `complete_handoff_step` with a concise `summary` (`<= 2 KiB`), optional `commit_sha`, and optional `next_step_notes` (`<= 4 KiB`) for the next step.

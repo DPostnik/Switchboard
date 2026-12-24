@@ -1639,3 +1639,126 @@ private actor HandoffTestAgent: AgentIntegration {
                                                                    permissions: opProfile, roleID: AgentRoleID.developer, scheduled: false, script: script))
     #expect(!initDev.contains(ChatDirectory.Flag.scheduleControl))
 }
+
+@MainActor
+@Test func handoffToolsResolveAliasesReportSelectionAndFlagIssues() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("handoff-mcp-model-\(UUID().uuidString)")
+    let inbox = root.appendingPathComponent("handoff-proposals", isDirectory: true)
+    let plansDir = root.appendingPathComponent("handoff-plans", isDirectory: true)
+    let snapshotFile = root.appendingPathComponent("chat-directory.json")
+    try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: plansDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
+    let project = Project(path: root.appendingPathComponent("switchboard").path)
+    var sourceChat = Chat(session: .init(connection: .appClaude, nativeID: "coord-mcp"), projectID: project.id, title: "Coordinator", model: "claude-opus-5-6")
+    sourceChat.effort = "medium"
+    var state = SavedState()
+    state.projects = [project]
+    state.chats = [sourceChat]
+    try await store.save(state)
+
+    let providers: [ChatDirectory.HandoffProvider] = [
+        .init(id: "claude-code", name: "Claude", names: ["claude", "anthropic"], aliases: ["opus": "claude-opus-5-6"], modelPrefix: nil,
+              installed: true, connected: true,
+              models: [.init(id: "claude-opus-5-6", title: "Claude Opus 5.6", efforts: ["low", "medium", "high", "xhigh"])]),
+        .init(id: "antigravity", name: "Antigravity", names: ["antigravity", "gemini", "google"], aliases: ["neon": "gemini-4-neon"], modelPrefix: "gemini-",
+              installed: true, connected: true,
+              models: [.init(id: "gemini-4-neon", title: "Gemini 4 Neon", efforts: ["low", "medium", "high", "xhigh"])]),
+        .init(id: "codex", name: "Codex", names: ["codex", "openai", "gpt"], aliases: ["sol": "gpt-6.2-sol"], modelPrefix: "gpt-",
+              installed: true, connected: false,
+              models: [.init(id: "gpt-6.2-sol", title: "GPT-6.2 Sol", efforts: ["low", "medium", "high"])]),
+    ]
+    let snapshot = ChatDirectory.Snapshot(
+        generatedAt: Date(),
+        chats: [],
+        projects: [.init(id: project.id.uuidString, name: project.name,
+                         defaultModels: ["claude-code": "claude-opus-5-6", "antigravity": "gemini-4-neon"],
+                         defaultEfforts: ["claude-code": "medium", "antigravity": "medium"])],
+        handoffProviders: providers,
+        defaultHandoffProvider: "claude-code"
+    )
+    try ChatDirectory.write(snapshot, to: snapshotFile)
+
+    let args = ["--root", root.path, "--snapshot", snapshotFile.path, "--chat", sourceChat.id,
+                "--handoff-inbox", inbox.path, "--handoff-plans", plansDir.path]
+    let replies = try serve([
+        // 1. Alias `neon` + `high` switches provider to Antigravity and writes model/effort to proposal JSON.
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "prepare_handoff", "arguments": [
+            "project": project.name, "title": "Neon review", "prompt": "Review on neon", "model": "neon", "effort": "high"
+        ]]],
+        // 2. No model given -> reports source chat's remembered model/effort.
+        ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "prepare_handoff", "arguments": [
+            "project": project.name, "title": "Default task", "prompt": "Use default"
+        ]]],
+        // 3. Unknown model -> still stages card and reports selection_issue_code == unknownModel.
+        ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "prepare_handoff", "arguments": [
+            "project": project.name, "title": "Unknown model", "prompt": "Test unknown", "model": "mystery-model"
+        ]]],
+        // 4. Disconnected provider (`sol` -> Codex connected=false) -> reports providerNotConnected.
+        ["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "prepare_handoff", "arguments": [
+            "project": project.name, "title": "Codex offline", "prompt": "Test offline", "model": "sol", "effort": "high"
+        ]]],
+        // 5. Unsupported effort -> reports unsupportedEffort.
+        ["jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": ["name": "prepare_handoff", "arguments": [
+            "project": project.name, "title": "Bad effort", "prompt": "Test bad effort", "model": "neon", "effort": "turbo"
+        ]]],
+        // 6. Control character in model is rejected as tool error.
+        ["jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": ["name": "prepare_handoff", "arguments": [
+            "project": project.name, "title": "Corrupt", "prompt": "Bad", "model": "neon\nhigh"
+        ]]],
+        // 7. Multi-step plan with different models returns per-step selections and copies model/effort to Step 1 proposal.
+        ["jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": ["name": "create_handoff_plan", "arguments": [
+            "title": "Mixed plan",
+            "steps": [
+                ["project": project.name, "title": "S1", "prompt": "Review", "model": "neon", "effort": "high"],
+                ["project": project.name, "title": "S2", "prompt": "Fix", "model": "opus", "effort": "medium"],
+            ]
+        ]]],
+    ], arguments: args)
+
+    let r1 = text(replies[1])
+    #expect(r1["provider"] as? String == "Antigravity")
+    #expect(r1["provider_id"] as? String == "antigravity")
+    #expect(r1["model"] as? String == "gemini-4-neon")
+    #expect(r1["effort"] as? String == "high")
+    #expect(r1["selection_issue"] == nil)
+
+    let r2 = text(replies[2])
+    #expect(r2["provider"] as? String == "Claude")
+    #expect(r2["model"] as? String == "claude-opus-5-6")
+    #expect(r2["effort"] as? String == "medium")
+    #expect(r2["selection_issue"] == nil)
+
+    let r3 = text(replies[3])
+    #expect(r3["prepared"] as? Bool == true)
+    #expect(r3["selection_issue_code"] as? String == "unknownModel")
+    #expect((r3["selection_issue"] as? String)?.isEmpty == false)
+
+    let r4 = text(replies[4])
+    #expect(r4["prepared"] as? Bool == true)
+    #expect(r4["provider"] as? String == "Codex")
+    #expect(r4["selection_issue_code"] as? String == "providerNotConnected")
+
+    let r5 = text(replies[5])
+    #expect(r5["prepared"] as? Bool == true)
+    #expect(r5["selection_issue_code"] as? String == "unsupportedEffort")
+
+    #expect((replies[6]?["result"] as? [String: Any])?["isError"] as? Bool == true)
+
+    let r7 = text(replies[7])
+    #expect(r7["provider"] as? String == "Antigravity")
+    #expect(r7["model"] as? String == "gemini-4-neon")
+    #expect(r7["effort"] as? String == "high")
+    let planSteps = try #require(r7["steps"] as? [[String: Any]])
+    #expect(planSteps.count == 2)
+    #expect(planSteps[0]["provider"] as? String == "Antigravity" && planSteps[0]["model"] as? String == "gemini-4-neon")
+    #expect(planSteps[1]["provider"] as? String == "Claude" && planSteps[1]["model"] as? String == "claude-opus-5-6")
+
+    // Verify Step 1 proposal JSON on disk carries model & effort.
+    let step1PropID = try #require(r7["proposal_id"] as? String)
+    let loadedProposals = HandoffProposalInbox.load(state: state, directory: inbox)
+    let step1Prop = try #require(loadedProposals.first { $0.id == step1PropID })
+    #expect(step1Prop.model == "neon" && step1Prop.effort == "high")
+}

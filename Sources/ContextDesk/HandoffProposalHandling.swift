@@ -259,6 +259,12 @@ import ContextCore
             try? await store.save(state)
         }
 
+        /// Names the model and effort of a failed validation, which the paused plan shows.
+        func unavailableDetail(_ failure: HandoffModelSelectionFailure) -> String {
+            handoffSelectionIssue(agent: agent, model: normalizedModel, effort: normalizedEffort, project: targetProject.id)?
+                .localizedDescription ?? failure.localizedDescription
+        }
+
         if !agentState(agent).connected, !traits(agent).contains(.connectsAtLaunch) {
             await connect(agent)
         }
@@ -266,7 +272,9 @@ import ContextCore
         guard let client = self.client(agent), agentState(agent).connected && agentState(agent).authenticated else {
             await rollbackPreparing()
             if isAutoAdvance, let snap = planSnapshot {
-                pauseHandoffPlanAutoAdvance(planID: snap.plan.id, reason: .targetUnavailable)
+                let issue: HandoffSuggestedSelectionIssue = agentState(agent).installed && isRegistered(agent)
+                    ? .providerNotConnected(agentName: handoffProviderName(agent)) : .providerNotInstalled(agentName: handoffProviderName(agent))
+                pauseHandoffPlanAutoAdvance(planID: snap.plan.id, reason: .targetUnavailable, detail: issue.localizedDescription)
             } else if reportUIError {
                 self.error = L10n.text("Агент \(agentName(agent)) не подключён или не выполнен вход.",
                                        "\(agentName(agent)) is not connected or not signed in.")
@@ -293,7 +301,7 @@ import ContextCore
         case .invalid(let failure):
             await rollbackPreparing()
             if isAutoAdvance, let snap = planSnapshot {
-                pauseHandoffPlanAutoAdvance(planID: snap.plan.id, reason: .targetUnavailable)
+                pauseHandoffPlanAutoAdvance(planID: snap.plan.id, reason: .targetUnavailable, detail: unavailableDetail(failure))
             } else if reportUIError {
                 self.error = failure.localizedDescription
             }
@@ -316,10 +324,9 @@ import ContextCore
         if let support = agentState(agent).descriptor?.permissions, !support.unmet(permissions).isEmpty {
             await rollbackPreparing()
             if isAutoAdvance, let snap = planSnapshot {
-                pauseHandoffPlanAutoAdvance(planID: snap.plan.id, reason: .targetUnavailable)
+                pauseHandoffPlanAutoAdvance(planID: snap.plan.id, reason: .targetUnavailable, detail: handoffRoleUnsupported(agent))
             } else if reportUIError {
-                self.error = L10n.text("Выбранная роль не поддерживается агентом \(agentName(agent)).",
-                                       "The selected role is not supported by \(agentName(agent)).")
+                self.error = handoffRoleUnsupported(agent)
             }
             return .rejected
         }
@@ -427,6 +434,7 @@ import ContextCore
                             }
                             if isAutoAdvance {
                                 control.pausedReason = .targetUnavailable
+                                control.pausedDetail = unavailableDetail(failure)
                             }
                         }
                         try? await store.save(state)

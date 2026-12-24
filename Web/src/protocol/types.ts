@@ -360,6 +360,8 @@ export interface RemoteHandoffProposal {
   totalSteps?: number | null
   countdownSeconds?: number | null
   countdownFireAt?: string | null
+  selectionIssue?: string | null
+  hasSuggestedSelection?: boolean | null
 }
 
 export interface RemoteHandoffPlanStep {
@@ -391,6 +393,7 @@ export interface RemoteHandoffPlanStep {
   effectiveRoleAddOns?: string[] | null
   skipVerifyBuild?: boolean | null
   supportsVerifyBuild?: boolean | null
+  selectionIssue?: string | null
 }
 
 export interface RemoteHandoffPlanCountdown {
@@ -422,6 +425,7 @@ export interface RemoteHandoffPlan {
   autoAdvanceModel?: string | null
   autoAdvanceEffort?: string | null
   pausedReason?: string | null
+  pausedDetail?: string | null
   pausedRequiresReapproval?: boolean | null
   pausedIsTransient?: boolean | null
   operatorBlocked?: boolean | null

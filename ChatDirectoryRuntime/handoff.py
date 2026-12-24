@@ -114,10 +114,164 @@ def list_projects(options, arguments):
     return {"projects": available_projects(options)}
 
 
+def _split_model_effort(model, effort):
+    """`<model>:<effort>` carries an effort; an explicit effort wins."""
+    if model and ":" in model:
+        head, tail = model.rsplit(":", 1)
+        model, effort = head.strip() or None, effort or tail.strip() or None
+    return model, effort
+
+
+def _normalize_effort(effort):
+    lowered = effort.strip().lower()
+    return "xhigh" if lowered in ("x-high", "extra", "extra-high", "extra_high") else lowered
+
+
+def _match_model(providers, raw):
+    """Provider and model ID of a name or alias; the ID is None when only the provider is recognized."""
+    candidates, token = providers, raw
+    if "/" in raw:
+        prefix, token = (part.strip() for part in raw.split("/", 1))
+        candidates = [p for p in providers if prefix.lower() in p["names"]]
+    key = token.lower()
+    if not key:
+        return None, None
+    for provider in candidates:
+        listed = {m["id"].lower(): m["id"] for m in provider["models"]}
+        # Codex lists nothing until it connects, so an alias is trusted there and the connection problem is reported.
+        if key in provider["aliases"]:
+            return provider, provider["aliases"][key]
+        if key in listed:
+            return provider, listed[key]
+    for provider in candidates:
+        if provider.get("modelPrefix") and key.startswith(provider["modelPrefix"]):
+            return provider, None
+    return None, None
+
+
+def _selection_issue(code, english, russian):
+    return {"selection_issue_code": code, "selection_issue": f"{english} / {russian}"}
+
+
+def _provider_issue(provider):
+    name = provider["name"]
+    if not provider["installed"]:
+        return _selection_issue("providerNotInstalled", f"{name} is not installed", f"{name} не установлен")
+    if not provider["connected"]:
+        return _selection_issue("providerNotConnected", f"{name} is not connected or not signed in",
+                                f"{name} не подключён или в нём не выполнен вход")
+    return None
+
+
+def _source_chat_choice(app, chat_id):
+    """Provider ID, model and effort of the calling chat."""
+    for chat in (app.get("chats") or []) if isinstance(app, dict) else []:
+        if isinstance(chat, dict) and chat.get("id") == chat_id:
+            session = chat.get("nativeSession")
+            connection = session.get("connection") if isinstance(session, dict) else None
+            agent = connection.get("agent") if isinstance(connection, dict) else None
+            if isinstance(agent, dict):
+                agent = agent.get("rawValue")
+            return agent, chat.get("model") or "", chat.get("effort") or ""
+    return None, "", ""
+
+
+def _resolve_selection(options, project_id, raw_model, raw_effort, app=None, snapshot=None, remembers_chat=True):
+    """What the card preselects, resolved against the app's snapshot the way `DeskModel.resolveSuggestedHandoffSelection` does."""
+    snapshot = snapshot if snapshot is not None else (load(options.snapshot) if options.snapshot else None)
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    providers = snapshot.get("handoffProviders") or []
+    model, effort = _split_model_effort(raw_model, raw_effort)
+    effort = _normalize_effort(effort) if effort else None
+    result = {"provider": None, "provider_id": None, "model": model, "model_title": model, "effort": effort,
+              "selection_source": "requested" if model or effort else "default"}
+    if not providers:
+        return result
+    project = next((p for p in snapshot.get("projects") or [] if str(p.get("id")).lower() == str(project_id).lower()), {})
+    default_id = snapshot.get("defaultHandoffProvider")
+    if model:
+        provider, matched = _match_model(providers, model)
+        if provider is None:
+            aliases = ", ".join(sorted({a for p in providers for a in p["aliases"] if a.isalpha()}))
+            return {**result, **_selection_issue("unknownModel", f"Unknown model '{model}'. Known names: {aliases}",
+                                                 f"Неизвестная модель «{model}». Известные имена: {aliases}")}
+        result.update(provider=provider["name"], provider_id=provider["id"])
+        issue = _provider_issue(provider)
+        if issue is None and matched is None:
+            issue = _selection_issue("unknownModel", f"{provider['name']} has no model '{model}'",
+                                     f"У {provider['name']} нет модели «{model}»")
+        if matched is None:
+            return {**result, **(issue or {})}
+        model = matched
+    else:
+        provider = next((p for p in providers if p["id"] == default_id), None)
+        if provider is None:
+            return result
+        result.update(provider=provider["name"], provider_id=provider["id"])
+        source_id, chat_model, chat_effort = None, "", ""
+        if remembers_chat:
+            if app is None and options.root:
+                app = state_value(options.root, "app")
+            source_id, chat_model, chat_effort = _source_chat_choice(app, options.chat)
+        issue = _provider_issue(provider) if effort else None
+        if source_id == provider["id"] and any(m["id"] == chat_model for m in provider["models"]):
+            model = chat_model
+            if not effort:
+                result["selection_source"] = "source_chat"
+                listed = next(m for m in provider["models"] if m["id"] == model)["efforts"]
+                result["effort"] = chat_effort if chat_effort in listed else None
+        else:
+            model = (project.get("defaultModels") or {}).get(provider["id"])
+            if not effort:
+                result["selection_source"] = "project_default"
+    entry = next((m for m in provider["models"] if m["id"] == model), None)
+    result.update(model=model, model_title=entry["title"] if entry else model)
+    if issue is None and raw_model and entry is None:
+        issue = _selection_issue("modelUnavailable", f"{model} is not available in {provider['name']}",
+                                 f"Модель {model} недоступна в {provider['name']}")
+    efforts = entry["efforts"] if entry else []
+    if issue is None and effort and effort not in efforts:
+        supported = ", ".join(efforts) or "-"
+        issue = _selection_issue("unsupportedEffort", f"Effort '{effort}' is not supported for {model}. Supported: {supported}",
+                                 f"Уровень «{effort}» не поддерживается для {model}. Доступны: {supported}")
+    if result["effort"] is None and efforts:
+        default_effort = (project.get("defaultEfforts") or {}).get(provider["id"])
+        result["effort"] = default_effort if default_effort in efforts else None
+    return {**result, **(issue or {})}
+
+
+def _resolve_step_selections(options, steps, app):
+    snapshot = (load(options.snapshot) if options.snapshot else None) or {}
+    return [_resolve_selection(options, step["targetProjectID"], step.get("model"), step.get("effort"), app, snapshot) for step in steps]
+
+
+def _next_step_selection(options, step, control, app):
+    if step is None:
+        return {}
+    chosen = {}
+    for key in ("approvedSteps", "stepOverrides"):
+        values = control.get(key)
+        entry = next((v for k, v in values.items() if k.lower() == str(step["id"]).lower()), None) if isinstance(values, dict) else None
+        if isinstance(entry, dict):
+            chosen[key] = entry
+    override, approved = chosen.get("stepOverrides", {}), chosen.get("approvedSteps")
+    model, effort = _split_model_effort(step.get("model"), step.get("effort"))
+    if approved is not None:
+        model, effort = approved.get("model"), approved.get("effort")
+    if override.get("hasModelOverride"):
+        model = override.get("model")
+    if override.get("hasEffortOverride"):
+        effort = override.get("effort")
+    selection = _resolve_selection(options, step["targetProjectID"], model, effort, app, remembers_chat=approved is None and not override)
+    if approved is not None or override.get("hasModelOverride") or override.get("hasEffortOverride"):
+        selection["selection_source"] = "user"
+    return {"next_step_" + key: value for key, value in selection.items()}
+
+
 def prepare_handoff(options, arguments):
     if not handoff_available(options):
         raise ValueError("Handoff is unavailable in this chat / Хендофф недоступен в этом чате")
-    if arguments.keys() - {"project", "title", "prompt", "worktree"}:
+    if arguments.keys() - {"project", "title", "prompt", "worktree", "model", "effort"}:
         raise ValueError("Unexpected arguments / Недопустимые аргументы")
     raw_project = arguments.get("project")
     raw_title = arguments.get("title")
@@ -131,6 +285,8 @@ def prepare_handoff(options, arguments):
         raise ValueError("Prompt is required / Укажи текст хендоффа")
     if not isinstance(worktree, bool):
         raise ValueError("worktree must be a boolean / Параметр worktree должен быть boolean")
+    model = _sanitize_optional_single_line(arguments.get("model"), HANDOFF_PLAN_MAX_MODEL_BYTES, "model")
+    effort = _sanitize_optional_single_line(arguments.get("effort"), HANDOFF_PLAN_MAX_EFFORT_BYTES, "effort")
     target = raw_project.strip()
     title = raw_title.strip()
     prompt = raw_prompt.strip()
@@ -182,6 +338,10 @@ def prepare_handoff(options, arguments):
         "useWorktree": worktree,
         "createdAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    if model is not None:
+        payload["model"] = model
+    if effort is not None:
+        payload["effort"] = effort
     encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     temp_path = inbox / f".{proposal_id}.tmp"
     final_path = inbox / f"{proposal_id}.json"
@@ -203,6 +363,7 @@ def prepare_handoff(options, arguments):
         "target_project_id": matched["id"],
         "title": title,
         "worktree": worktree,
+        **_resolve_selection(options, matched["id"], model, effort),
         "parent_chat_reference": "switchboard-chat:" + options.chat,
         "status": "awaiting_user_confirmation",
         "message": "Handoff card added to this chat. Nothing has been launched yet; wait for the user to confirm. / "
@@ -402,7 +563,9 @@ def _plan_is_finished(plan, control):
 def _build_plan_proposal(plan_id, step, step_position, total_steps, source_chat_id, created_at):
     proposal_id = _deterministic_proposal_id(plan_id, step["id"])
     card_title = step["title"][:HANDOFF_MAX_TITLE]
+    selection = {key: step[key] for key in ("model", "effort") if step.get(key)}
     return {
+        **selection,
         "version": 1,
         "id": proposal_id,
         "sourceChatID": source_chat_id,
@@ -634,6 +797,7 @@ def create_handoff_plan(options, arguments):
             _atomic_write_json(plans_dir / f"{plan_id}.json", encoded_plan)
             _atomic_write_json(inbox / f"{first_proposal['id']}.json", encoded_proposal)
 
+    selections = _resolve_step_selections(options, steps, app)
     return {
         "created": True,
         "plan_id": plan_id,
@@ -641,6 +805,8 @@ def create_handoff_plan(options, arguments):
         "step_count": len(steps),
         "first_step_id": steps[0]["id"],
         "proposal_id": first_proposal["id"],
+        **selections[0],
+        "steps": [{"step_id": step["id"], "title": step["title"], **selection} for step, selection in zip(steps, selections)],
         "status": "awaiting_user_confirmation",
         "message": "Handoff plan created and Step 1 card staged. Nothing has been launched yet; wait for the user to confirm. / "
                    "План хендоффов создан, карточка шага 1 показана в этом чате. Ничего не запущено; жди подтверждения пользователя.",
@@ -758,6 +924,7 @@ def complete_handoff_step(options, arguments):
                 "next_step_dismissed": next_dismissed,
                 "next_step_already_launched": next_already_launched,
                 "plan_finished": next_step is None,
+                **_next_step_selection(options, next_step, control, app),
             }
 
         # First completion: check pending card limit and 1 MiB plan budget BEFORE mutating plan.json.
@@ -799,4 +966,5 @@ def complete_handoff_step(options, arguments):
         "next_step_dismissed": next_dismissed,
         "next_step_already_launched": next_already_launched,
         "plan_finished": next_step is None,
+        **_next_step_selection(options, next_step, control, app),
     }

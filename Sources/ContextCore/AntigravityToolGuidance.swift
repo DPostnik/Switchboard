@@ -99,19 +99,19 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "prepare_handoff",
                 required: ["project", "title", "prompt"],
-                shape: #"prepare_handoff: {"project*":"...","title*":"...","prompt*":"...","worktree":false}"#
+                shape: #"prepare_handoff: {"project*":"","title*":"","prompt*":"","worktree":false,"model":"","effort":""}"#
             ))
         }
         if capabilities.handoffPlan {
             specs.append(ToolSpec(
                 tool: "create_handoff_plan",
                 required: ["title"],
-                shape: #"create_handoff_plan: {"title*":"...","steps_json":"[{\"project*\":\"...\",\"title*\":\"...\",\"prompt*\":\"...\",\"worktree\":false,\"acceptance_criteria\":\"...\"}]","document_path":"...","shared_context":"..."}"#
+                shape: #"create_handoff_plan: {"title*":"","steps_json":"[{\"project*\":\"\",\"title*\":\"\",\"prompt*\":\"\",\"worktree\":false,\"acceptance_criteria\":\"\",\"model\":\"\",\"effort\":\"\"}]","document_path":"","shared_context":""}"#
             ))
             specs.append(ToolSpec(
                 tool: "complete_handoff_step",
                 required: ["summary"],
-                shape: #"complete_handoff_step: {"summary*":"...","commit_sha":"...","next_step_notes":"...","plan_id":"..."}"#
+                shape: #"complete_handoff_step: {"summary*":"","commit_sha":"","next_step_notes":"","plan_id":""}"#
             ))
         }
         if capabilities.crossReviewStart {
@@ -128,7 +128,7 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "review_plan",
                 required: ["round"],
-                shape: #"review_plan: {"round*":1,"material":"...","summary":"...","feedback_summary":"...","reviewer":"...","effort":"low|medium|high|xhigh|max"}"#
+                shape: #"review_plan: {"round*":1,"material":"","summary":"","feedback_summary":"","reviewer":"","effort":"low|medium|high|xhigh|max"}"#
             ))
         }
         if capabilities.backlogRead {

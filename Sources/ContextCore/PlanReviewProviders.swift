@@ -71,7 +71,7 @@ public struct PlanReviewDirectory: Sendable {
 
     public func title(of model: String) -> String? { providers.lazy.compactMap { $0.titles[model] }.first }
 
-    private func provider(_ connection: AgentConnectionID) -> PlanReviewProvider? { providers.first { $0.connection == connection } }
+    public func provider(_ connection: AgentConnectionID) -> PlanReviewProvider? { providers.first { $0.connection == connection } }
 
     private func name(_ connection: AgentConnectionID) -> String { provider(connection)?.name ?? connection.agent.rawValue }
 
@@ -208,8 +208,10 @@ public struct PlanReviewDirectory: Sendable {
         }
     }
 
-    private func matchModel(_ raw: String, preferredProvider: AgentConnectionID?,
-                            models: (AgentConnectionID) -> [AgentModelInfo]) -> (connection: AgentConnectionID, model: String)? {
+    /// Finds the provider and model ID a name, alias or `provider/model` means. `allowPrefixFallback: false` accepts only
+    /// aliases and listed models, so an invented ID with a known prefix does not match.
+    public func matchModel(_ raw: String, preferredProvider: AgentConnectionID?, allowPrefixFallback: Bool = true,
+                           models: (AgentConnectionID) -> [AgentModelInfo]) -> (connection: AgentConnectionID, model: String)? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
@@ -233,7 +235,7 @@ public struct PlanReviewDirectory: Sendable {
             if let exact = (catalog ?? models(provider.connection).map(\.id)).first(where: { $0.lowercased() == key }) {
                 return (provider.connection, exact)
             }
-            if let prefix = provider.modelPrefix, key.hasPrefix(prefix) { return (provider.connection, modelToken) }
+            if allowPrefixFallback, let prefix = provider.modelPrefix, key.hasPrefix(prefix) { return (provider.connection, modelToken) }
         }
         return nil
     }

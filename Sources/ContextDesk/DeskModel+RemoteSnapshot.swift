@@ -136,7 +136,9 @@ struct RemoteChatCacheKey: Equatable {
                           let step = plan.step(id: stepID) else { return nil }
                     return resolvedHandoffStepConfig(for: step, control: handoffPlanControl(for: planID))
                 }()
-                let proposalDefaultAgent = resolvedStep.flatMap { profile($0.agent)?.remoteAgent } ?? defaultHandoffAgentTag
+                let selection = resolvedHandoffProposalSelection(for: proposal)
+                let suggested = selection.isSuggested ? selection : nil
+                let proposalDefaultAgent = profile(selection.agent)?.remoteAgent ?? defaultHandoffAgentTag
                 let proposalSupportsVerify = projectSupportsVerifyBuild(proposal.targetProjectID)
                 return RemoteHandoffProposal(
                     id: proposal.id,
@@ -147,8 +149,8 @@ struct RemoteChatCacheKey: Equatable {
                     useWorktree: proposal.wantsWorktree ? true : nil,
                     createdAt: Self.remoteTimestampFormatter.string(from: proposal.createdAt),
                     defaultAgent: proposalDefaultAgent,
-                    defaultModel: resolvedStep?.model,
-                    defaultEffort: resolvedStep?.effort,
+                    defaultModel: suggested?.model,
+                    defaultEffort: suggested?.effort,
                     defaultRoleAddOns: resolvedStep?.roleAddOns,
                     defaultSkipVerifyBuild: (proposalSupportsVerify && resolvedStep?.skipVerifyBuild == true) ? true : nil,
                     supportsVerifyBuild: proposalSupportsVerify ? true : nil,
@@ -158,7 +160,9 @@ struct RemoteChatCacheKey: Equatable {
                     stepPosition: proposal.stepPosition,
                     totalSteps: proposal.totalSteps,
                     countdownSeconds: countdown?.remainingSeconds,
-                    countdownFireAt: countdown.map { Self.remoteTimestampFormatter.string(from: $0.fireAt) }
+                    countdownFireAt: countdown.map { Self.remoteTimestampFormatter.string(from: $0.fireAt) },
+                    selectionIssue: suggested?.issue?.code,
+                    hasSuggestedSelection: suggested == nil ? nil : true
                 )
             }
             let handoffPlan = remoteHandoffPlan(for: chat)

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Handoff cards and handoff plan steps now preselect the provider, model, and reasoning effort that the user asked for (including aliases like `neon`, `opus`, and `sol`), both in normal chats and in the `Overview` coordinator panel. `prepare_handoff` now accepts optional `model` and `effort` fields, handoff tools report the resolved selection or any issue back to the agent, manual edits on the card always win while remembered defaults apply when no model is named, and unknown, disconnected, or unsupported selections show a warning and block silent fallback launches (including pausing multi-step auto-advance with the exact reason).
+
 - The coordinator panel in `Overview` has its own background tone and a shadow above it, so it no longer blends into the page. When open, it takes about 80% of the page. It opens and closes more slowly, and the project tiles now move together with the panel instead of jumping to their final size at once.
 
 - `Overview` uses compact rows for `Important` items (with `Resolved`, `Open task`, and `Open report`), aligns the page and the coordinator panel to one width, lets the coordinator's messages use the full panel width, and expands or collapses the coordinator smoothly by focus (click inside to expand, click outside or press `Esc` to collapse while keeping the draft and running reply).

@@ -733,15 +733,22 @@ PREPARE_HANDOFF_TOOL = {
                    "the user reviews the card and clicks Launch. A `switchboard-chat:<UUID>` reference to this parent chat is "
                    "attached automatically so the new chat can inspect extra context via `inspect_chat`. Pass `project` from "
                    "`list_projects` (never a raw path), a short `title`, a self-contained `prompt`, and optionally `worktree: true` "
-                   "for a separate git branch. / Подготовить в этом чате карточку подтверждения хендоффа для запуска нового чата в "
+                   "for a separate git branch. When the user names a model or reasoning effort, pass `model` (ID or alias such as "
+                   "`neon`, `opus`, `sol`; the provider follows from it) and `effort`; otherwise leave them empty and do not "
+                   "choose a model for the user. The result reports the selected provider, model and effort, and "
+                   "`selection_issue` when they cannot run: tell the user. / Подготовить в этом чате карточку подтверждения хендоффа для запуска нового чата в "
                    "зарегистрированном проекте Switchboard (текущем или другом). Сам инструмент чат не запускает и доступ к файлам "
                    "не запрашивает: пользователь проверяет карточку и нажимает «Запустить». Ссылка `switchboard-chat:<UUID>` на "
-                   "текущий чат добавится автоматически.",
+                   "текущий чат добавится автоматически. Если пользователь назвал модель или уровень рассуждений, передай `model` "
+                   "(ID или псевдоним: `neon`, `opus`, `sol`; провайдер определится сам) и `effort`; иначе оставь их пустыми и "
+                   "не выбирай модель за пользователя. О `selection_issue` в ответе сообщи пользователю.",
     "inputSchema": {"type": "object", "properties": {
         "project": {"type": "string", "description": "Registered Switchboard project name or UUID from list_projects (not a filesystem path)"},
         "title": {"type": "string", "minLength": 1, "maxLength": HANDOFF_MAX_TITLE, "description": "Short title for the new chat"},
         "prompt": {"type": "string", "minLength": 1, "description": "Complete self-contained handoff prompt for the new chat"},
-        "worktree": {"type": "boolean", "default": False, "description": "Create a separate git worktree branch for the new chat"}},
+        "worktree": {"type": "boolean", "default": False, "description": "Create a separate git worktree branch for the new chat"},
+        "model": {"type": "string", "description": "Model the user named: ID or alias such as neon, opus, sol (<= 128 UTF-8 bytes). Leave empty when the user named none"},
+        "effort": {"type": "string", "description": "Reasoning effort the user named (e.g. low, medium, high, xhigh; <= 32 UTF-8 bytes). Leave empty when the user named none"}},
         "required": ["project", "title", "prompt"], "additionalProperties": False},
     "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
 }
@@ -757,7 +764,12 @@ CREATE_HANDOFF_PLAN_TOOL = {
     "name": "create_handoff_plan",
     "description": "Create a sequential multi-step handoff plan (1-15 steps) and stage a confirmation card for Step 1 in this chat. "
                    "Never launches chats and never enables auto-advance: the user reviews and launches each step. "
-                   "/ Создать пошаговый план хендоффов (1–15 шагов) и показать карточку подтверждения для шага 1 в этом чате.",
+                   "When the user names a model or effort for a step, pass its `model` (ID or alias such as `neon`, `opus`, `sol`) and "
+                   "`effort`; otherwise leave them empty and do not choose a model for the user. The result reports each step's "
+                   "provider, model, effort and any `selection_issue`: tell the user about issues. "
+                   "/ Создать пошаговый план хендоффов (1–15 шагов) и показать карточку подтверждения для шага 1 в этом чате. "
+                   "Если пользователь назвал модель или уровень рассуждений шага, передай `model` и `effort` этого шага; иначе "
+                   "оставь их пустыми и не выбирай модель за пользователя. О `selection_issue` сообщи пользователю.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -775,8 +787,8 @@ CREATE_HANDOFF_PLAN_TOOL = {
                         "prompt": {"type": "string", "minLength": 1, "description": "Self-contained step prompt (<= 16 KiB)"},
                         "worktree": {"type": "boolean", "default": False, "description": "Run step in a separate git worktree branch"},
                         "acceptance_criteria": {"type": "string", "description": "Optional verification criteria (<= 4 KiB)"},
-                        "model": {"type": "string", "description": "Optional suggested model ID (<= 128 UTF-8 bytes); user UI selection takes precedence"},
-                        "effort": {"type": "string", "description": "Optional suggested reasoning effort (e.g. low, medium, high, xhigh; <= 32 UTF-8 bytes); user UI selection takes precedence"},
+                        "model": {"type": "string", "description": "Model the user named for this step: ID or alias such as neon, opus, sol (<= 128 UTF-8 bytes). Leave empty when the user named none; user UI selection takes precedence"},
+                        "effort": {"type": "string", "description": "Reasoning effort the user named for this step (e.g. low, medium, high, xhigh; <= 32 UTF-8 bytes). Leave empty when the user named none; user UI selection takes precedence"},
                         "skip_verify_build": {"type": "boolean", "default": False, "description": "Optional opt-out from verify build for Switchboard steps; only set when explicitly requested by the user"},
                     },
                     "required": ["project", "title", "prompt"],
@@ -802,6 +814,7 @@ COMPLETE_HANDOFF_STEP_TOOL = {
     "name": "complete_handoff_step",
     "description": "Mark the current handoff plan step completed and stage the confirmation card for the next pending step (if any). "
                    "Idempotent; fails closed if this chat is not a plan step or the plan was cancelled. "
+                   "Reports the next step's provider, model, effort and any `selection_issue`. "
                    "/ Отметить текущий шаг плана выполненным и выставить карточку следующего шага (если он есть).",
     "inputSchema": {
         "type": "object",

@@ -190,7 +190,8 @@ struct ChatRunState: Equatable {
     /// Latest messages per chat for the chat directory, reloaded when the chat changes.
     var directoryHistoryCache: [String: (updated: Date, messages: [TranscriptItem])] = [:]
     /// Last written chat-directory payload so unchanged ticks skip disk writes.
-    var lastChatDirectoryContent: (file: URL, chats: [ChatDirectory.Entry], projects: [ChatDirectory.ProjectEntry]?)?
+    var lastChatDirectoryContent: (file: URL, chats: [ChatDirectory.Entry], projects: [ChatDirectory.ProjectEntry]?,
+                                   providers: [ChatDirectory.HandoffProvider], defaultProvider: String?)?
     /// Explicit boot readiness gates (Wave 2C) so `boot()` unblocks UI immediately while consumers await-on-first-use.
     var handoffReadyTask: Task<[String], Never>?
     var schedulerReadyTask: Task<Void, Never>?
@@ -1159,6 +1160,7 @@ struct ChatRunState: Equatable {
     }
     func refreshAccount(_ id: AgentConnectionID) async {
         guard let slot = slots[id] else { return }
+        defer { republishChatDirectoryProviders() }
         let shared = slot.profile.traits.contains(.sharedEngine)
         do {
             let result = try await slot.client.account()
@@ -1237,6 +1239,7 @@ struct ChatRunState: Equatable {
     /// Lists the engine's models; the default model setting follows the engine's default when it is no longer listed.
     func refreshModels(_ id: AgentConnectionID) async {
         guard let client = client(id) else { return }
+        defer { republishChatDirectoryProviders() }
         do {
             let models = try await client.models()
             if agentState(id).models != models { agentStates[id]?.models = models }

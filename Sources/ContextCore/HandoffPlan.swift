@@ -126,7 +126,11 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     public var planImmutableDigest: String?
     public var approvedSteps: [String: HandoffPlanApprovedStep]
     public var stepOverrides: [String: HandoffPlanStepOverride]
-    public var pausedReason: HandoffPlanPauseReason?
+    public var pausedReason: HandoffPlanPauseReason? {
+        didSet { if pausedReason != .targetUnavailable { pausedDetail = nil } }
+    }
+    /// What exactly is unavailable while `pausedReason` is `.targetUnavailable`, in the app language of that moment.
+    public var pausedDetail: String?
     public var evaluatedAutoAdvanceStepIDs: Set<String>
 
     public init(
@@ -143,6 +147,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         approvedSteps: [String: HandoffPlanApprovedStep] = [:],
         stepOverrides: [String: HandoffPlanStepOverride] = [:],
         pausedReason: HandoffPlanPauseReason? = nil,
+        pausedDetail: String? = nil,
         evaluatedAutoAdvanceStepIDs: Set<String> = []
     ) {
         self.stepChatIDs = stepChatIDs
@@ -158,12 +163,13 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         self.approvedSteps = approvedSteps
         self.stepOverrides = stepOverrides
         self.pausedReason = pausedReason
+        self.pausedDetail = pausedDetail
         self.evaluatedAutoAdvanceStepIDs = evaluatedAutoAdvanceStepIDs
     }
 
     private enum CodingKeys: String, CodingKey {
         case stepChatIDs, stepLaunchStates, dismissedStepIDs, skippedStepIDs, manualStepCompletions, cancelledAt, finishedAt
-        case autoAdvanceEnabled, autoAdvanceOpenChat, planImmutableDigest, approvedSteps, stepOverrides, pausedReason, evaluatedAutoAdvanceStepIDs
+        case autoAdvanceEnabled, autoAdvanceOpenChat, planImmutableDigest, approvedSteps, stepOverrides, pausedReason, pausedDetail, evaluatedAutoAdvanceStepIDs
     }
 
     public init(from decoder: Decoder) throws {
@@ -181,6 +187,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         approvedSteps = try container.decodeIfPresent([String: HandoffPlanApprovedStep].self, forKey: .approvedSteps) ?? [:]
         stepOverrides = try container.decodeIfPresent([String: HandoffPlanStepOverride].self, forKey: .stepOverrides) ?? [:]
         pausedReason = try container.decodeIfPresent(HandoffPlanPauseReason.self, forKey: .pausedReason)
+        pausedDetail = try container.decodeIfPresent(String.self, forKey: .pausedDetail)
         evaluatedAutoAdvanceStepIDs = try container.decodeIfPresent(Set<String>.self, forKey: .evaluatedAutoAdvanceStepIDs) ?? []
     }
 }

@@ -9,6 +9,8 @@ public struct HandoffProposal: Codable, Identifiable, Equatable, Sendable {
     public static let maximumPromptBytes = 65_536
     public static let maximumFileBytes = 131_072
     public static let maximumPendingPerChat = 10
+    public static let maximumModelBytes = 128
+    public static let maximumEffortBytes = 32
 
     public var version: Int
     public var id: String
@@ -23,11 +25,15 @@ public struct HandoffProposal: Codable, Identifiable, Equatable, Sendable {
     public var stepID: String?
     public var stepPosition: Int?
     public var totalSteps: Int?
+    /// Model and reasoning effort the user named for this handoff, as the agent passed them (aliases allowed).
+    public var model: String?
+    public var effort: String?
 
     public init(id: String = UUID().uuidString, sourceChatID: String, targetProjectID: UUID, targetProjectName: String,
                 title: String, prompt: String, useWorktree: Bool? = nil, createdAt: Date = Date(),
                 version: Int = HandoffProposal.currentVersion,
-                planID: String? = nil, stepID: String? = nil, stepPosition: Int? = nil, totalSteps: Int? = nil) {
+                planID: String? = nil, stepID: String? = nil, stepPosition: Int? = nil, totalSteps: Int? = nil,
+                model: String? = nil, effort: String? = nil) {
         self.version = version
         self.id = id
         self.sourceChatID = sourceChatID
@@ -41,6 +47,8 @@ public struct HandoffProposal: Codable, Identifiable, Equatable, Sendable {
         self.stepID = stepID?.lowercased()
         self.stepPosition = stepPosition
         self.totalSteps = totalSteps
+        self.model = HandoffPlanAutoAdvance.normalizedSelection(model)
+        self.effort = HandoffPlanAutoAdvance.normalizedSelection(effort)
     }
 
     public var wantsWorktree: Bool { useWorktree == true }
@@ -274,6 +282,14 @@ public enum HandoffProposalInbox {
                   !prompt.isEmpty, prompt.utf8.count <= HandoffProposal.maximumPromptBytes else {
                 try? manager.removeItem(at: file); continue
             }
+            let model = HandoffPlanAutoAdvance.normalizedSelection(proposal.model)
+            let effort = HandoffPlanAutoAdvance.normalizedSelection(proposal.effort)
+            guard model.map({ HandoffPlan.sanitizeSingleLine($0, maxBytes: HandoffProposal.maximumModelBytes) != nil }) ?? true,
+                  effort.map({ HandoffPlan.sanitizeSingleLine($0, maxBytes: HandoffProposal.maximumEffortBytes) != nil }) ?? true else {
+                try? manager.removeItem(at: file); continue
+            }
+            proposal.model = model
+            proposal.effort = effort
             proposal.title = title
             proposal.prompt = prompt
             proposal.targetProjectName = targetProject.name

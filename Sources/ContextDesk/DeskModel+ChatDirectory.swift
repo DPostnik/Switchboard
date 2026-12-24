@@ -149,17 +149,49 @@ import AgentContract
                                  messages: messages.map { .init(role: $0.kind, text: $0.text) }))
         }
         let projectEntries = state.projects.filter { !$0.isRemoved }.map {
-            ChatDirectory.ProjectEntry(id: $0.id.uuidString, name: $0.name, hidden: $0.isHidden ? true : nil)
+            handoffProjectEntry($0)
         }
+        let providers = handoffDirectoryProviders()
+        let defaultProvider = defaultHandoffAgent().agent.rawValue
         if let last = lastChatDirectoryContent,
-           last.file == file, last.chats == entries, last.projects == projectEntries {
+           last.file == file, last.chats == entries, last.projects == projectEntries,
+           last.providers == providers, last.defaultProvider == defaultProvider {
             return
         }
         do {
-            try await ChatDirectory.writeAsync(.init(generatedAt: now, chats: entries, projects: projectEntries), to: file)
-            lastChatDirectoryContent = (file, entries, projectEntries)
+            try await ChatDirectory.writeAsync(.init(generatedAt: now, chats: entries, projects: projectEntries,
+                                                     handoffProviders: providers, defaultHandoffProvider: defaultProvider), to: file)
+            lastChatDirectoryContent = (file, entries, projectEntries, providers, defaultProvider)
         }
         catch { AppLog.delivery.error("Chat directory snapshot failed: \(error.localizedDescription, privacy: .public)") }
+    }
+    /// Updates an already written snapshot after an agent connects, signs in or lists its models.
+    func republishChatDirectoryProviders() {
+        guard let last = lastChatDirectoryContent,
+              last.providers != handoffDirectoryProviders() || last.defaultProvider != defaultHandoffAgent().agent.rawValue else { return }
+        Task { [weak self] in await self?.refreshChatDirectory(file: last.file) }
+    }
+    private func handoffProjectEntry(_ project: Project) -> ChatDirectory.ProjectEntry {
+        var models: [String: String] = [:], efforts: [String: String] = [:]
+        for agent in agentIDs {
+            let model = resolvedDefaultModel(agent, project: project.id), effort = resolvedDefaultEffort(agent, project: project.id)
+            if !model.isEmpty { models[agent.agent.rawValue] = model }
+            if !effort.isEmpty { efforts[agent.agent.rawValue] = effort }
+        }
+        return .init(id: project.id.uuidString, name: project.name, hidden: project.isHidden ? true : nil,
+                     defaultModels: models.isEmpty ? nil : models, defaultEfforts: efforts.isEmpty ? nil : efforts)
+    }
+    /// Providers, aliases and models the handoff tools resolve a named model against.
+    func handoffDirectoryProviders() -> [ChatDirectory.HandoffProvider] {
+        AgentIntegrationFactory.planReview.providers.map { provider in
+            let agent = provider.connection, state = agentState(agent), registered = isRegistered(agent)
+            return .init(id: agent.agent.rawValue, name: handoffProviderName(agent), names: Array(provider.names).sorted(),
+                         aliases: provider.aliases, modelPrefix: provider.modelPrefix, installed: registered && state.installed,
+                         connected: registered && state.connected && state.authenticated,
+                         models: registered ? handoffModelOptions(for: agent).map {
+                             .init(id: $0.id, title: $0.title, efforts: allowedHandoffEfforts(for: agent, modelID: $0.id))
+                         } : [])
+        }
     }
     /// A chat whose unpaused queue will send next; a restart in that gap would leave it paused.
 }

@@ -7,6 +7,7 @@ import {
   effortMenuOptions,
   effortsForHandoffModel,
   handoffCommandModelFields,
+  handoffSelectionIssueText,
   initialHandoffSelection,
   modelMenuOptions,
   modelsForHandoffAgent,
@@ -71,7 +72,9 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
     savedModel: proposal.defaultModel,
     savedEffort: proposal.defaultEffort,
     hasSavedApproval: Boolean(proposal.defaultModel || proposal.defaultEffort),
+    hasSuggestedSelection: proposal.hasSuggestedSelection === true,
   }))
+  const [userEditedSelection, setUserEditedSelection] = useState(false)
   const [roleAddOns, setRoleAddOns] = useState<string[]>(() => {
     if (proposal.defaultRoleAddOns != null) return [...proposal.defaultRoleAddOns]
     const initialProject = findProject(device, proposal.targetProjectID)
@@ -107,12 +110,15 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
     setSelection((current) => reconcileHandoffSelection(current, nextProject, sourceProject))
   }
   const handleAgentChange = (nextAgent: string) => {
+    setUserEditedSelection(true)
     setSelection((current) => reconcileHandoffSelection({ ...current, agent: nextAgent }, selectedProject, sourceProject, agentOptions))
   }
   const handleModelChange = (nextModel: string) => {
+    setUserEditedSelection(true)
     setSelection((current) => reconcileHandoffSelection({ ...current, model: nextModel }, selectedProject, sourceProject, agentOptions))
   }
   const handleEffortChange = (nextEffort: string) => {
+    setUserEditedSelection(true)
     setSelection((current) => reconcileHandoffSelection({ ...current, effort: nextEffort }, selectedProject, sourceProject, agentOptions))
   }
 
@@ -133,10 +139,11 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
   const launching = proposal.launching === true || (pendingCommand && response.status !== 'submitted')
   const locked = engine.isBlocked(chatKey(device.id, chat.id)) || proposal.launching === true || pendingCommand
 
+  const activeSelectionIssue = !userEditedSelection && proposal.selectionIssue ? proposal.selectionIssue : null
   const trimmedTitle = title.trim()
   const trimmedPrompt = prompt.trim()
   const promptTooLong = utf8Length(trimmedPrompt) > limits.handoffPromptBytes
-  const canLaunch = !locked && trimmedTitle.length > 0 && trimmedPrompt.length > 0 && !promptTooLong
+  const canLaunch = !locked && !activeSelectionIssue && trimmedTitle.length > 0 && trimmedPrompt.length > 0 && !promptTooLong
   const base = { owner: engine.owner, device: device.id, project: chat.project }
   const hasCountdown = Boolean(proposal.planID && (proposal.countdownFireAt || proposal.countdownSeconds != null))
   const now = useNow(500, hasCountdown)
@@ -327,6 +334,9 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
         <span className="handoff-hint">{s('handoffParentLinkHint')}</span>
       </div>
 
+      {activeSelectionIssue && (
+        <div className="status-line bad" role="alert">{handoffSelectionIssueText(activeSelectionIssue)}</div>
+      )}
       {!projectShared && <div className="action-note">{s('handoffProjectNotShared')}</div>}
       {promptTooLong && <div className="status-line bad" role="alert">{s('handoffPromptTooLong')}</div>}
 

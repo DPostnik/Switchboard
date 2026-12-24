@@ -120,6 +120,7 @@ import Testing
 @Test func theCoordinatorNoteIsNotShown() {
     for note in [CoordinatorNote.russian(project: "Shop"), CoordinatorNote.english(project: nil)] {
         #expect(TranscriptItem(id: "1", kind: "user", text: CoordinatorNote.applying(note, to: "Fix [it]")).text == "Fix [it]")
+        #expect(note.contains("model") && note.contains("effort") && note.contains("neon") && note.contains("selection_issue"))
         let both = CoordinatorNote.applying(note, to: ChatJobNote.applying(ChatJobNote.englishClosed(done: true), to: "Fix it"))
         #expect(TranscriptItem(id: "1", kind: "user", text: both).text == "Fix it")
     }

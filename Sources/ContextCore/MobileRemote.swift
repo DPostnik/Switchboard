@@ -928,13 +928,18 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
     /// Active 5-second auto-advance countdown remaining seconds and ISO 8601 fire timestamp; nil when no countdown is active.
     public var countdownSeconds: Int?
     public var countdownFireAt: String?
+    /// Code of the problem with the suggested model (`HandoffSuggestedSelectionIssue.code`); launching needs another choice.
+    public var selectionIssue: String?
+    /// True when the defaults come from a named model or effort, an approval or a manual override, not from remembered settings.
+    public var hasSuggestedSelection: Bool?
     public init(id: String, targetProjectID: String, targetProjectName: String, title: String, prompt: String,
                 useWorktree: Bool? = nil, createdAt: String, defaultAgent: String? = nil,
                 defaultModel: String? = nil, defaultEffort: String? = nil, defaultRoleAddOns: [String]? = nil,
                 defaultSkipVerifyBuild: Bool? = nil, supportsVerifyBuild: Bool? = nil,
                 launching: Bool? = nil,
                 planID: String? = nil, stepID: String? = nil, stepPosition: Int? = nil, totalSteps: Int? = nil,
-                countdownSeconds: Int? = nil, countdownFireAt: String? = nil) {
+                countdownSeconds: Int? = nil, countdownFireAt: String? = nil,
+                selectionIssue: String? = nil, hasSuggestedSelection: Bool? = nil) {
         self.id = id
         self.targetProjectID = targetProjectID
         self.targetProjectName = targetProjectName
@@ -955,6 +960,8 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
         self.totalSteps = totalSteps
         self.countdownSeconds = countdownSeconds
         self.countdownFireAt = countdownFireAt
+        self.selectionIssue = selectionIssue
+        self.hasSuggestedSelection = hasSuggestedSelection
     }
     public static func isValidID(_ id: String) -> Bool {
         !id.isEmpty && id.count <= maximumIDLength && !id.hasPrefix(".") && !id.contains("/") && !id.contains("\\") && !id.contains("..")
@@ -1084,6 +1091,8 @@ public struct RemoteHandoffPlanStep: Codable, Identifiable, Sendable, Equatable 
     public var skipVerifyBuild: Bool?
     /// True when the step's target project supports verify-build toggling.
     public var supportsVerifyBuild: Bool?
+    /// Code of the problem with the step's suggested model (`HandoffSuggestedSelectionIssue.code`).
+    public var selectionIssue: String?
     public init(
         id: String,
         position: Int,
@@ -1112,8 +1121,10 @@ public struct RemoteHandoffPlanStep: Codable, Identifiable, Sendable, Equatable 
         roleAddOns: [String]? = nil,
         effectiveRoleAddOns: [String]? = nil,
         skipVerifyBuild: Bool? = nil,
-        supportsVerifyBuild: Bool? = nil
+        supportsVerifyBuild: Bool? = nil,
+        selectionIssue: String? = nil
     ) {
+        self.selectionIssue = selectionIssue
         self.id = id
         self.position = position
         self.title = title
@@ -1201,6 +1212,8 @@ public struct RemoteHandoffPlan: Codable, Identifiable, Sendable, Equatable {
     public var autoAdvanceModel: String?
     public var autoAdvanceEffort: String?
     public var pausedReason: String?
+    /// What exactly is unavailable, in the Mac's language; nil when the reason says it all.
+    public var pausedDetail: String?
     public var pausedRequiresReapproval: Bool?
     public var pausedIsTransient: Bool?
     public var operatorBlocked: Bool?
@@ -1222,6 +1235,7 @@ public struct RemoteHandoffPlan: Codable, Identifiable, Sendable, Equatable {
         autoAdvanceModel: String? = nil,
         autoAdvanceEffort: String? = nil,
         pausedReason: String? = nil,
+        pausedDetail: String? = nil,
         pausedRequiresReapproval: Bool? = nil,
         pausedIsTransient: Bool? = nil,
         operatorBlocked: Bool? = nil,
@@ -1243,6 +1257,7 @@ public struct RemoteHandoffPlan: Codable, Identifiable, Sendable, Equatable {
         self.autoAdvanceModel = autoAdvanceModel
         self.autoAdvanceEffort = autoAdvanceEffort
         self.pausedReason = pausedReason
+        self.pausedDetail = pausedDetail
         self.pausedRequiresReapproval = pausedRequiresReapproval
         self.pausedIsTransient = pausedIsTransient
         self.operatorBlocked = operatorBlocked

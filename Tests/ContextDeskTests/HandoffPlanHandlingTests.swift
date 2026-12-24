@@ -1300,3 +1300,216 @@ actor PlanModelTestAgent: AgentIntegration {
     let submitted = try #require((await agent.submitted).last)
     #expect(submitted.skipVerifyBuild == true)
 }
+
+@MainActor
+@Test func handoffPreselectionCrossProviderAliasesDefaultsManualOverrideIssuesAndPerStepAutoAdvance() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("hp-preselect-\(UUID().uuidString)", isDirectory: true)
+    let plansDir = root.appendingPathComponent("plans", isDirectory: true)
+    let inboxDir = root.appendingPathComponent("inbox", isDirectory: true)
+    try FileManager.default.createDirectory(at: plansDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    var claudeProfile = AgentIntegrationFactory.claudeProfile
+    claudeProfile.installation = nil
+    var antigravityProfile = AgentIntegrationFactory.antigravityProfile
+    antigravityProfile.installation = nil
+    var codexProfile = AgentIntegrationFactory.codexProfile
+    codexProfile.installation = nil
+
+    let claudeConn = claudeProfile.connection
+    let agConn = antigravityProfile.connection
+    let codexConn = codexProfile.connection
+
+    let claudeAgent = PlanModelTestAgent(connection: claudeConn, models: [])
+    let neon = AgentModelInfo(id: "gemini-4-neon", displayName: "Gemini 4 Neon", defaultEffort: "medium", efforts: ["low", "medium", "high", "xhigh"])
+    let agAgent = PlanModelTestAgent(connection: agConn, models: [neon])
+    let sol = AgentModelInfo(id: "gpt-6.2-sol", displayName: "GPT-6.2 Sol", defaultEffort: "medium", efforts: ["low", "medium", "high", "xhigh"])
+    let codexAgent = PlanModelTestAgent(connection: codexConn, models: [sol])
+
+    let model = DeskModel(
+        agents: [
+            AgentRegistration(profile: claudeProfile, integration: claudeAgent, home: root.appendingPathComponent("claude"), generationHome: root.appendingPathComponent("claude"), generationExecutable: nil),
+            AgentRegistration(profile: antigravityProfile, integration: agAgent, home: root.appendingPathComponent("ag"), generationHome: root.appendingPathComponent("ag"), generationExecutable: nil),
+            AgentRegistration(profile: codexProfile, integration: codexAgent, home: root.appendingPathComponent("codex"), generationHome: root.appendingPathComponent("codex"), generationExecutable: nil),
+        ],
+        store: AppStore(file: root.appendingPathComponent("meta.sqlite")),
+        capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+        summaryResources: nil,
+        summaryHome: root.appendingPathComponent("claude"),
+        jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
+    )
+    model.handoffPlansDirectory = plansDir
+    model.handoffProposalDirectory = inboxDir
+
+    var project = Project(path: root.appendingPathComponent("Repo").path)
+    project.chatRoleID = AgentRoleID.developer
+    try FileManager.default.createDirectory(atPath: project.path, withIntermediateDirectories: true)
+
+    var coordinatorChat = Chat(session: .init(connection: claudeConn, nativeID: "coord-1"), projectID: project.id, title: "Coordinator", model: "claude-opus-5-6")
+    coordinatorChat.effort = "medium"
+    coordinatorChat.coordinator = true
+    model.state.projects = [project]
+    model.state.chats = [coordinatorChat]
+    model.state.defaultConnection = claudeConn
+
+    await model.connect(claudeConn)
+    await model.connect(agConn)
+    await model.connect(codexConn)
+
+    // 1. Cross-provider model from a Claude coordinator chat switches to Antigravity and selects Gemini 4 Neon + high.
+    let crossProposal = HandoffProposal(
+        id: "prop-cross", sourceChatID: coordinatorChat.id, targetProjectID: project.id, targetProjectName: project.name,
+        title: "Review", prompt: "Review changes", model: "gemini-4-neon", effort: "high"
+    )
+    let crossSel = model.resolvedHandoffProposalSelection(for: crossProposal)
+    #expect(crossSel.agent == agConn)
+    #expect(crossSel.model == "gemini-4-neon")
+    #expect(crossSel.effort == "high")
+    #expect(crossSel.issue == nil)
+    #expect(crossSel.isSuggested == true)
+
+    // 2. Aliases (`neon`, `opus`, `sol`, `gemini/neon`, `neon:x-high`) resolve to canonical provider, model and effort.
+    let neonAlias = model.resolveSuggestedHandoffSelection(model: "neon", effort: "x-high", project: project.id)
+    #expect(neonAlias.agent == agConn && neonAlias.model == "gemini-4-neon" && neonAlias.effort == "xhigh" && neonAlias.issue == nil)
+    let opusAlias = model.resolveSuggestedHandoffSelection(model: "opus", effort: nil, project: project.id)
+    #expect(opusAlias.agent == claudeConn && opusAlias.model == "claude-opus-5-6" && opusAlias.issue == nil)
+    let solAlias = model.resolveSuggestedHandoffSelection(model: "sol:high", effort: nil, project: project.id)
+    #expect(solAlias.agent == codexConn && solAlias.model == "gpt-6.2-sol" && solAlias.effort == "high" && solAlias.issue == nil)
+    let qualifiedAlias = model.resolveSuggestedHandoffSelection(model: "gemini/neon", effort: "high", project: project.id)
+    #expect(qualifiedAlias.agent == agConn && qualifiedAlias.model == "gemini-4-neon" && qualifiedAlias.effort == "high" && qualifiedAlias.issue == nil)
+
+    // Also works for .sessionModels (Antigravity) before the first session lists models.
+    await agAgent.setModels([])
+    await model.refreshModels(agConn)
+    let preSession = model.resolveSuggestedHandoffSelection(model: "neon", effort: "high", project: project.id)
+    #expect(preSession.agent == agConn && preSession.model == "gemini-4-neon" && preSession.effort == "high" && preSession.issue == nil)
+    await agAgent.setModels([neon])
+    await model.refreshModels(agConn)
+
+    // 3. No model given -> remembered defaults apply (source chat's model/effort on default agent).
+    let noModelProposal = HandoffProposal(
+        id: "prop-default", sourceChatID: coordinatorChat.id, targetProjectID: project.id, targetProjectName: project.name,
+        title: "Default task", prompt: "Do default"
+    )
+    let defaultSel = model.resolvedHandoffProposalSelection(for: noModelProposal)
+    #expect(defaultSel.agent == claudeConn)
+    #expect(defaultSel.model == "claude-opus-5-6")
+    #expect(defaultSel.effort == "medium")
+    #expect(defaultSel.isSuggested == false)
+    #expect(defaultSel.issue == nil)
+
+    // 4. Plan-step card before `handoffPlans` loads still resolves `model`/`effort` from the proposal (fixes 2026-12-24 race).
+    let unloadedPlanProposal = HandoffProposal(
+        id: "hp-111111111111-222222222222", sourceChatID: coordinatorChat.id, targetProjectID: project.id, targetProjectName: project.name,
+        title: "Unloaded plan step", prompt: "Review",
+        planID: "11111111-1111-1111-1111-111111111111", stepID: "22222222-2222-2222-2222-222222222222",
+        stepPosition: 1, totalSteps: 1, model: "gemini-4-neon", effort: "high"
+    )
+    let unloadedSel = model.resolvedHandoffProposalSelection(for: unloadedPlanProposal)
+    #expect(unloadedSel.agent == agConn && unloadedSel.model == "gemini-4-neon" && unloadedSel.effort == "high" && unloadedSel.issue == nil)
+
+    // 5. Unknown model, bogus prefixed model, unsupported effort, and disconnected provider return issues (no silent fallback).
+    let unknownSel = model.resolveSuggestedHandoffSelection(model: "nonexistent-model", effort: "high", project: project.id)
+    #expect(unknownSel.issue == .unknownModel(model: "nonexistent-model"))
+    let bogusPrefixSel = model.resolveSuggestedHandoffSelection(model: "gemini-99-fake", effort: "high", project: project.id)
+    #expect(bogusPrefixSel.issue == .unknownModel(model: "gemini-99-fake"))
+    let badEffortSel = model.resolveSuggestedHandoffSelection(model: "neon", effort: "turbo", project: project.id)
+    if case .unsupportedEffort(let effort, _, _) = badEffortSel.issue {
+        #expect(effort == "turbo")
+    } else {
+        Issue.record("Expected .unsupportedEffort, got \(String(describing: badEffortSel.issue))")
+    }
+    model.agentStates[agConn]?.connected = false
+    let disconnectedSel = model.resolveSuggestedHandoffSelection(model: "neon", effort: "high", project: project.id)
+    #expect(disconnectedSel.agent == agConn)
+    if case .providerNotConnected = disconnectedSel.issue {} else {
+        Issue.record("Expected .providerNotConnected, got \(String(describing: disconnectedSel.issue))")
+    }
+    // Remote launch omitting explicit model/effort is rejected while suggestion has an issue (no silent fallback to Claude).
+    try HandoffProposalInbox.write(crossProposal, directory: inboxDir)
+    model.refreshHandoffProposals()
+    let blockedRemote = try RemoteCommand.launchHandoff(
+        owner: UUID().uuidString, device: UUID().uuidString, project: project.id.uuidString, chat: coordinatorChat.id,
+        payload: RemoteHandoffLaunch(id: crossProposal.id, project: project.id.uuidString, agent: "antigravity",
+                                     title: crossProposal.title, prompt: crossProposal.prompt)
+    )
+    await #expect(throws: Error.self) { _ = try await model.executeRemote(blockedRemote) }
+
+    // 6. Manual change before launch wins over suggestion (even when suggestion had an issue).
+    let manualLaunch = try #require(await model.launchHandoffProposal(
+        crossProposal.id, projectID: project.id, agent: codexConn,
+        model: "gpt-6.2-sol", effort: "low",
+        title: crossProposal.title, prompt: crossProposal.prompt, useWorktree: false, openAfterLaunch: false
+    ))
+    #expect(manualLaunch.nativeSession?.connection == codexConn)
+    #expect(manualLaunch.model == "gpt-6.2-sol")
+    #expect(manualLaunch.effort == "low")
+    model.agentStates[agConn]?.connected = true
+
+    // 7. Multi-step plan with different providers/models per step + auto-advance stops with clear reason on unavailable model.
+    let step1 = HandoffPlanStep(title: "Step 1 Opus", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do 1", model: "opus", effort: "high", status: .staged)
+    let step2 = HandoffPlanStep(title: "Step 2 Neon", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do 2", model: "neon", effort: "medium", status: .pending)
+    let step3 = HandoffPlanStep(title: "Step 3 Sol", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do 3", model: "sol", effort: "low", status: .pending)
+    let multiPlan = HandoffPlan(sourceChatID: coordinatorChat.id, title: "Multi-Provider Plan", steps: [step1, step2, step3])
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(multiPlan).write(to: HandoffPlanStore.planURL(id: multiPlan.id, directory: plansDir))
+    let det1 = HandoffPlan.deterministicProposalID(planID: multiPlan.id, stepID: step1.id)
+    try HandoffProposalInbox.write(
+        HandoffProposal(id: det1, sourceChatID: coordinatorChat.id, targetProjectID: project.id, targetProjectName: project.name,
+                        title: step1.title, prompt: step1.prompt, planID: multiPlan.id, stepID: step1.id,
+                        stepPosition: 1, totalSteps: 3, model: step1.model, effort: step1.effort),
+        directory: inboxDir
+    )
+    model.refreshHandoffPlans()
+    model.refreshHandoffProposals()
+
+    let control0 = model.handoffPlanControl(for: multiPlan.id)
+    let res1 = model.resolvedHandoffStepConfig(for: step1, control: control0)
+    let res2 = model.resolvedHandoffStepConfig(for: step2, control: control0)
+    let res3 = model.resolvedHandoffStepConfig(for: step3, control: control0)
+    #expect(res1.agent == claudeConn && res1.model == "claude-opus-5-6" && res1.effort == "high")
+    #expect(res2.agent == agConn && res2.model == "gemini-4-neon" && res2.effort == "medium")
+    #expect(res3.agent == codexConn && res3.model == "gpt-6.2-sol" && res3.effort == "low")
+
+    // Enabling auto-advance with nil bulk model preserves each step's own provider, model and effort.
+    #expect(model.enableHandoffPlanAutoAdvance(
+        planID: multiPlan.id, agent: claudeConn, model: nil, effort: nil, openChat: false, currentChatID: coordinatorChat.id
+    ) == nil)
+    let approvedControl = model.handoffPlanControl(for: multiPlan.id)
+    #expect(approvedControl.approvedSteps[step1.id]?.agent == claudeConn && approvedControl.approvedSteps[step1.id]?.model == "claude-opus-5-6")
+    #expect(approvedControl.approvedSteps[step2.id]?.agent == agConn && approvedControl.approvedSteps[step2.id]?.model == "gemini-4-neon")
+    #expect(approvedControl.approvedSteps[step3.id]?.agent == codexConn && approvedControl.approvedSteps[step3.id]?.model == "gpt-6.2-sol")
+
+    // Launch step 1, complete step 1, stage step 2, then make step 2's model unavailable -> auto-advance stops with clear pausedDetail.
+    let step1Chat = try #require(await model.launchHandoffProposal(
+        det1, projectID: project.id, agent: claudeConn, model: "claude-opus-5-6", effort: "high",
+        title: step1.title, prompt: step1.prompt, useWorktree: false, openAfterLaunch: false
+    ))
+    var completedPlan = multiPlan
+    completedPlan.steps[0].status = .completed
+    completedPlan.steps[0].completedByChatID = step1Chat.id
+    completedPlan.steps[1].status = .staged
+    let det2 = HandoffPlan.deterministicProposalID(planID: multiPlan.id, stepID: step2.id)
+    completedPlan.steps[1].proposalID = det2
+    try encoder.encode(completedPlan).write(to: HandoffPlanStore.planURL(id: multiPlan.id, directory: plansDir))
+    try HandoffProposalInbox.write(
+        HandoffProposal(id: det2, sourceChatID: step1Chat.id, targetProjectID: project.id, targetProjectName: project.name,
+                        title: step2.title, prompt: step2.prompt, planID: multiPlan.id, stepID: step2.id,
+                        stepPosition: 2, totalSteps: 3, model: step2.model, effort: step2.effort),
+        directory: inboxDir
+    )
+    // Remove gemini-4-neon from Antigravity's discovered models so step 2's approved model is unavailable.
+    await agAgent.setModels([AgentModelInfo(id: "gemini-4-flash", displayName: "Gemini 4 Flash", defaultEffort: "medium", efforts: ["low", "medium"])])
+    await model.refreshModels(agConn)
+    model.runs.removeValue(forKey: step1Chat.id)
+
+    await model.evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: step1Chat.id, status: .completed, hasError: false, wasStopped: false)
+    let pausedControl = model.handoffPlanControl(for: multiPlan.id)
+    #expect(pausedControl.pausedReason == .targetUnavailable)
+    let detail = try #require(pausedControl.pausedDetail)
+    #expect(detail.contains("gemini-4-neon"))
+    #expect(model.handoffPlanCountdowns[multiPlan.id] == nil)
+    #expect(model.remoteHandoffPlan(for: step1Chat)?.pausedDetail == detail)
+}

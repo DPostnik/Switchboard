@@ -14,10 +14,11 @@ import AgentContract
                 let activeWork = self.anyBusy || !self.settingsProposals.isEmpty || !self.handoffProposals.isEmpty
                 if activeWork || NSApplication.shared.isActive || !self.settingsProposalsLoaded || !self.handoffProposalsLoaded || !self.handoffPlansLoaded {
                     await self.refreshSettingsProposalsAsync()
+                    // Plans first: a plan step's card reads its model and approvals from the plan.
+                    await self.refreshHandoffPlansAsync()
                     await self.refreshHandoffProposalsAsync()
                     await self.processCrossReviewRequestsAsync()
                     await self.processCodingWorkerRequestsAsync()
-                    await self.refreshHandoffPlansAsync()
                     guard !Task.isCancelled else { return }
                 }
                 let delay: Duration = (self.anyBusy || !self.settingsProposals.isEmpty || !self.handoffProposals.isEmpty) ? .seconds(2) : .seconds(10)

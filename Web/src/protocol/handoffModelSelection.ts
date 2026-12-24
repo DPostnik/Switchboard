@@ -141,6 +141,23 @@ export function effortMenuOptions(
   ]
 }
 
+export function handoffSelectionIssueText(code: string): string {
+  switch (code) {
+    case 'unknownModel':
+      return t('Запрошенная модель не найдена. Выбери модель вручную.', 'Requested model is unknown. Choose a model manually.')
+    case 'providerNotInstalled':
+      return t('Провайдер для запрошенной модели не установлен на этом Mac. Выбери другого агента.', 'The provider for the requested model is not installed on this Mac. Choose another agent.')
+    case 'providerNotConnected':
+      return t('Провайдер для запрошенной модели не подключён или не выполнен вход. Подключи его на Mac или выбери другого агента.', 'The provider for the requested model is not connected or not signed in. Connect it on the Mac or choose another agent.')
+    case 'modelUnavailable':
+      return t('Запрошенная модель недоступна у выбранного агента. Выбери другую модель.', 'The requested model is not available for this agent. Choose another model.')
+    case 'unsupportedEffort':
+      return t('Запрошенный уровень рассуждения недоступен для этой модели. Выбери другой уровень.', 'The requested reasoning effort is not supported for this model. Choose another effort.')
+    default:
+      return t('Запрошенная модель или уровень рассуждения недоступны. Выбери их вручную.', 'The requested model or reasoning effort is unavailable. Choose them manually.')
+  }
+}
+
 /** Computes initial `(agent, model, effort)`: saved/approved selection -> current chat (same agent) -> project default. */
 export function initialHandoffSelection(params: {
   targetProject: RemoteProject | undefined
@@ -150,8 +167,9 @@ export function initialHandoffSelection(params: {
   savedModel?: string | null
   savedEffort?: string | null
   hasSavedApproval?: boolean
+  hasSuggestedSelection?: boolean
 }): HandoffModelSelection {
-  const { targetProject, fallbackProject, chat, savedAgent, savedModel, savedEffort, hasSavedApproval } = params
+  const { targetProject, fallbackProject, chat, savedAgent, savedModel, savedEffort, hasSavedApproval, hasSuggestedSelection } = params
   const agents = availableHandoffAgents(targetProject, fallbackProject, savedAgent)
   const preferredAgent = normalizeSelection(savedAgent).toLowerCase()
   const agent = agents.some((item) => item.id === preferredAgent) ? preferredAgent : (agents[0]?.id ?? 'codex')
@@ -159,7 +177,7 @@ export function initialHandoffSelection(params: {
 
   const explicitModel = normalizeSelection(savedModel)
   const explicitEffort = normalizeSelection(savedEffort)
-  if (hasSavedApproval || explicitModel || explicitEffort) {
+  if (hasSavedApproval || hasSuggestedSelection || explicitModel || explicitEffort) {
     return reconcileHandoffSelection(
       { agent, model: explicitModel, effort: explicitEffort },
       targetProject,

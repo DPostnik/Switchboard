@@ -243,3 +243,75 @@ import Testing
         )
     }
 }
+
+@Test func handoffProposalAndControlRemainBackwardCompatibleWithLegacyJSON() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("handoff-legacy-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let project = Project(path: dir.path)
+    let chat = Chat(id: "legacy-chat", projectID: project.id, title: "Parent", model: "claude-opus-5-6")
+    var state = SavedState()
+    state.projects = [project]
+    state.chats = [chat]
+
+    // Legacy proposal JSON written before model/effort fields existed.
+    let legacyJSON = """
+    {
+      "version": 1,
+      "id": "legacy-prop-1",
+      "sourceChatID": "legacy-chat",
+      "targetProjectID": "\(project.id.uuidString)",
+      "targetProjectName": "\(project.name)",
+      "title": "Old card",
+      "prompt": "Do legacy task",
+      "useWorktree": false,
+      "createdAt": "2026-12-20T10:00:00Z"
+    }
+    """
+    try Data(legacyJSON.utf8).write(to: dir.appendingPathComponent("legacy-prop-1.json"))
+
+    // New proposal JSON with model and effort fields.
+    let modernProposal = HandoffProposal(
+        id: "modern-prop-2",
+        sourceChatID: "legacy-chat",
+        targetProjectID: project.id,
+        targetProjectName: project.name,
+        title: "New card",
+        prompt: "Do modern task",
+        model: "neon",
+        effort: "high"
+    )
+    try HandoffProposalInbox.write(modernProposal, directory: dir)
+
+    // Corrupt proposal with control characters in model is rejected and pruned.
+    let corruptJSON = """
+    {
+      "version": 1,
+      "id": "corrupt-prop-3",
+      "sourceChatID": "legacy-chat",
+      "targetProjectID": "\(project.id.uuidString)",
+      "targetProjectName": "\(project.name)",
+      "title": "Bad",
+      "prompt": "Bad",
+      "createdAt": "2026-12-20T10:00:01Z",
+      "model": "neon\\nhigh"
+    }
+    """
+    try Data(corruptJSON.utf8).write(to: dir.appendingPathComponent("corrupt-prop-3.json"))
+
+    let loaded = HandoffProposalInbox.load(state: state, directory: dir)
+    #expect(loaded.map(\.id) == ["legacy-prop-1", "modern-prop-2"])
+    #expect(loaded[0].model == nil && loaded[0].effort == nil)
+    #expect(loaded[1].model == "neon" && loaded[1].effort == "high")
+
+    // Legacy HandoffPlanControl without pausedDetail decodes cleanly; pausedDetail clears when pausedReason changes.
+    let legacyControlJSON = Data(#"{"autoAdvanceEnabled":true,"pausedReason":"targetUnavailable"}"#.utf8)
+    var control = try JSONDecoder().decode(HandoffPlanControl.self, from: legacyControlJSON)
+    #expect(control.autoAdvanceEnabled == true)
+    #expect(control.pausedReason == .targetUnavailable)
+    #expect(control.pausedDetail == nil)
+    control.pausedDetail = "Antigravity is not connected."
+    control.pausedReason = nil
+    #expect(control.pausedDetail == nil)
+}

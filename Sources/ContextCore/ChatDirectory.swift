@@ -14,8 +14,39 @@ public enum ChatDirectory {
         public var id: String
         public var name: String
         public var hidden: Bool?
-        public init(id: String, name: String, hidden: Bool? = nil) {
+        /// Default model and effort of the project's new chats, by `HandoffProvider.id`.
+        public var defaultModels: [String: String]?
+        public var defaultEfforts: [String: String]?
+        public init(id: String, name: String, hidden: Bool? = nil,
+                    defaultModels: [String: String]? = nil, defaultEfforts: [String: String]? = nil) {
             self.id = id; self.name = name; self.hidden = hidden
+            self.defaultModels = defaultModels; self.defaultEfforts = defaultEfforts
+        }
+    }
+
+    /// One provider a handoff may name, so the handoff tools resolve a model exactly as the card does.
+    public struct HandoffProvider: Codable, Equatable, Sendable {
+        public struct Model: Codable, Equatable, Sendable {
+            public var id: String
+            public var title: String
+            public var efforts: [String]
+            public init(id: String, title: String, efforts: [String]) { self.id = id; self.title = title; self.efforts = efforts }
+        }
+        /// `AgentID` raw value, as stored in a chat's session.
+        public var id: String
+        public var name: String
+        /// Lowercased names accepted before a slash.
+        public var names: [String]
+        public var aliases: [String: String]
+        public var modelPrefix: String?
+        public var installed: Bool
+        /// Connected and signed in.
+        public var connected: Bool
+        public var models: [Model]
+        public init(id: String, name: String, names: [String], aliases: [String: String], modelPrefix: String?,
+                    installed: Bool, connected: Bool, models: [Model]) {
+            self.id = id; self.name = name; self.names = names; self.aliases = aliases; self.modelPrefix = modelPrefix
+            self.installed = installed; self.connected = connected; self.models = models
         }
     }
 
@@ -23,8 +54,13 @@ public enum ChatDirectory {
         public var generatedAt: Date
         public var chats: [Entry]
         public var projects: [ProjectEntry]?
-        public init(generatedAt: Date, chats: [Entry], projects: [ProjectEntry]? = nil) {
+        public var handoffProviders: [HandoffProvider]?
+        /// Provider a handoff card starts with when no model is named.
+        public var defaultHandoffProvider: String?
+        public init(generatedAt: Date, chats: [Entry], projects: [ProjectEntry]? = nil,
+                    handoffProviders: [HandoffProvider]? = nil, defaultHandoffProvider: String? = nil) {
             self.generatedAt = generatedAt; self.chats = chats; self.projects = projects
+            self.handoffProviders = handoffProviders; self.defaultHandoffProvider = defaultHandoffProvider
         }
     }
 

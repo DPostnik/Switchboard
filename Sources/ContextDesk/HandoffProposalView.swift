@@ -21,6 +21,8 @@ struct HandoffProposalCard: View {
     @State private var selectedModel: String
     /// "" inherits the target project's default reasoning effort.
     @State private var selectedEffort: String
+    /// A manual agent, model or effort choice wins over the suggestion from then on.
+    @State private var userEditedSelection = false
     @State private var selectedAddOns: Set<RoleAddOn>
     @State private var hasExplicitAddOns: Bool
     @State private var skipVerifyBuild: Bool
@@ -48,32 +50,13 @@ struct HandoffProposalCard: View {
                   let step = plan.step(id: stepID) else { return nil }
             return model.resolvedHandoffStepConfig(for: step, control: model.handoffPlanControl(for: planID))
         }()
-        let initialAgent = resolvedStep?.agent ?? approvedStep?.agent ?? model.defaultHandoffAgent()
-        let initialModel: String
-        let initialEffort: String
-        if let resolvedStep, (resolvedStep.model != nil || resolvedStep.effort != nil || resolvedStep.hasManualModelOverride || resolvedStep.hasManualEffortOverride || approvedStep != nil) {
-            initialModel = resolvedStep.model ?? ""
-            initialEffort = resolvedStep.effort ?? ""
-        } else if let sourceChat = model.chat(proposal.sourceChatID),
-                  sourceChat.nativeSession?.connection == initialAgent {
-            let modelOpts = model.handoffModelOptions(for: initialAgent)
-            let chatModel = HandoffPlanAutoAdvance.normalizedSelection(sourceChat.model)
-            let validChatModel = chatModel.flatMap { candidate in modelOpts.contains(where: { $0.id == candidate }) ? candidate : nil }
-            initialModel = validChatModel ?? ""
-            let effectiveModel = validChatModel ?? model.resolvedDefaultModel(initialAgent, project: proposal.targetProjectID)
-            let allowedEfforts = model.allowedHandoffEfforts(for: initialAgent, modelID: effectiveModel)
-            let chatEffort = HandoffPlanAutoAdvance.normalizedSelection(sourceChat.effort)
-            initialEffort = chatEffort.flatMap { allowedEfforts.contains($0) ? $0 : nil } ?? ""
-        } else {
-            initialModel = ""
-            initialEffort = ""
-        }
+        let selection = model.resolvedHandoffProposalSelection(for: proposal)
         let initialAddOns = resolvedStep?.effectiveRoleAddOns ?? targetProject.map(DeskModel.projectAddOns) ?? []
         _projectID = State(initialValue: proposal.targetProjectID)
-        _agent = State(initialValue: initialAgent)
+        _agent = State(initialValue: selection.agent)
         _roleID = State(initialValue: approvedStep?.roleID)
-        _selectedModel = State(initialValue: initialModel)
-        _selectedEffort = State(initialValue: initialEffort)
+        _selectedModel = State(initialValue: selection.model ?? "")
+        _selectedEffort = State(initialValue: selection.effort ?? "")
         _selectedAddOns = State(initialValue: initialAddOns)
         _hasExplicitAddOns = State(initialValue: resolvedStep?.roleAddOns != nil)
         _skipVerifyBuild = State(initialValue: resolvedStep?.skipVerifyBuild ?? false)
@@ -95,6 +78,35 @@ struct HandoffProposalCard: View {
         if !selectedEffort.isEmpty && !effortOpts.contains(where: { $0.id == selectedEffort }) {
             selectedEffort = ""
         }
+    }
+
+    private var resolvedSelection: ResolvedHandoffSelection {
+        model.resolvedHandoffProposalSelection(for: proposal, project: projectID)
+    }
+
+    private func apply(_ selection: ResolvedHandoffSelection) {
+        guard !userEditedSelection else { return }
+        agent = selection.agent
+        selectedModel = selection.model ?? ""
+        selectedEffort = selection.effort ?? ""
+    }
+
+    /// Why the current choice cannot launch. A manual choice drops the suggestion's problem and is checked by itself.
+    private var selectionIssue: HandoffSuggestedSelectionIssue? {
+        guard userEditedSelection else { return resolvedSelection.issue }
+        guard !selectedModel.isEmpty || !selectedEffort.isEmpty else { return nil }
+        return model.handoffSelectionIssue(agent: agent, model: selectedModel.isEmpty ? nil : selectedModel,
+                                           effort: selectedEffort.isEmpty ? nil : selectedEffort, project: projectID,
+                                           allowsConnectOnLaunch: true)
+    }
+
+    /// Marks the choice as manual, then drops the model or effort that the new choice does not have.
+    private func manual<Value>(_ value: Binding<Value>, reconciles: Bool = true) -> Binding<Value> {
+        Binding(get: { value.wrappedValue }, set: { next in
+            userEditedSelection = true
+            value.wrappedValue = next
+            if reconciles { reconcileModelSelection() }
+        })
     }
 
     private var launching: Bool { model.launchingHandoffProposalIDs.contains(proposal.id) }
@@ -127,6 +139,7 @@ struct HandoffProposalCard: View {
 
     private var canLaunch: Bool {
         !launching
+            && selectionIssue == nil
             && targetProject != nil
             && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -261,8 +274,8 @@ struct HandoffProposalCard: View {
                     )
                     DeskSelect(
                         title: L10n.text("Агент", "Agent"),
-                        selection: $agent,
-                        options: model.selectableAgentIDs.map { DeskSelectOption(value: $0, title: model.agentName($0)) }
+                        selection: manual($agent),
+                        options: model.handoffAgentSelectOptions(keeping: agent)
                     )
                     DeskSelect(
                         title: L10n.text("Роль", "Role"),
@@ -271,7 +284,8 @@ struct HandoffProposalCard: View {
                     )
                     Spacer(minLength: 0)
                 }
-                let modelOpts = model.handoffModelOptions(for: agent)
+                let modelOpts = model.handoffOptions(model.handoffModelOptions(for: agent), keeping: selectedModel,
+                                                     title: model.handoffModelTitle(selectedModel, for: agent))
                 let defaultModelName = model.handoffModelTitle(model.resolvedDefaultModel(agent, project: projectID), for: agent)
                 let modelSelectOptions: [DeskSelectOption<String>] = [
                     DeskSelectOption(
@@ -281,10 +295,9 @@ struct HandoffProposalCard: View {
                             : L10n.text("По умолчанию (\(defaultModelName))", "Default (\(defaultModelName))")
                     )
                 ] + modelOpts.map { DeskSelectOption(value: $0.id, title: $0.title) }
-                let effortOpts = model.handoffEffortOptions(
-                    for: agent,
-                    model: selectedModel.isEmpty ? nil : selectedModel,
-                    project: projectID
+                let effortOpts = model.handoffOptions(
+                    model.handoffEffortOptions(for: agent, model: selectedModel.isEmpty ? nil : selectedModel, project: projectID),
+                    keeping: selectedEffort, title: model.handoffEffortTitle(selectedEffort, for: agent)
                 )
                 let defaultEffortName = model.handoffEffortTitle(
                     model.resolveValidatedHandoffModelAndEffort(
@@ -307,22 +320,25 @@ struct HandoffProposalCard: View {
                 HStack(spacing: .ui(8)) {
                     DeskSelect(
                         title: L10n.text("Модель", "Model"),
-                        selection: $selectedModel,
+                        selection: manual($selectedModel),
                         options: modelSelectOptions
                     )
                     if !effortOpts.isEmpty {
                         DeskSelect(
                             title: L10n.text("Рассуждение", "Reasoning"),
-                            selection: $selectedEffort,
+                            selection: manual($selectedEffort, reconciles: false),
                             options: effortSelectOptions
                         )
                     }
                     Spacer(minLength: 0)
                 }
             }
-            .onChange(of: projectID) { _, _ in reconcileModelSelection() }
-            .onChange(of: agent) { _, _ in reconcileModelSelection() }
-            .onChange(of: selectedModel) { _, _ in reconcileModelSelection() }
+            .onChange(of: projectID) { _, _ in if userEditedSelection { reconcileModelSelection() } }
+            .onChange(of: resolvedSelection) { _, selection in apply(selection) }
+
+            if let issue = selectionIssue {
+                HandoffSelectionWarning(model: model, issue: issue, agent: agent)
+            }
 
             TextField(L10n.text("Заголовок нового чата", "New chat title"), text: $title)
                 .textFieldStyle(.plain)
@@ -431,6 +447,44 @@ struct HandoffProposalCard: View {
             let info = await model.previousWorktreeInfoForPlanStep(plan: plan, stepID: stepID, targetProject: targetProject)
             unmergedWorktreeBranch = info.unmergedIntoHead ? info.branch : nil
         }
+    }
+}
+
+/// Says why the selected model or effort cannot run; offers to connect an installed agent.
+struct HandoffSelectionWarning: View {
+    @ObservedObject var model: DeskModel
+    let issue: HandoffSuggestedSelectionIssue
+    let agent: AgentConnectionID
+
+    var body: some View {
+        HStack(spacing: .ui(6)) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(DeskPalette.attention)
+            Text(issue.localizedDescription)
+                .font(.ui(.caption))
+                .foregroundStyle(DeskPalette.attentionInk)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if case .providerNotConnected = issue {
+                Button(L10n.text("Подключить", "Connect")) {
+                    Task { await model.connect(agent) }
+                }
+                .buttonStyle(DeskButtonStyle())
+                .disabled(model.agentState(agent).connecting)
+            }
+        }
+        .padding(.horizontal, .ui(8))
+        .padding(.vertical, .ui(6))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DeskPalette.attentionWash, in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+extension DeskModel {
+    /// Installed agents plus the selected one, so a suggestion for a missing agent stays visible.
+    func handoffAgentSelectOptions(keeping selected: AgentConnectionID) -> [DeskSelectOption<AgentConnectionID>] {
+        let ids = selectableAgentIDs
+        return (ids.contains(selected) ? ids : ids + [selected]).map { DeskSelectOption(value: $0, title: handoffProviderName($0)) }
     }
 }
 

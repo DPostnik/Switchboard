@@ -6,6 +6,7 @@ import {
   effortsForHandoffModel,
   formatHandoffModelSummary,
   handoffCommandModelFields,
+  handoffSelectionIssueText,
   initialHandoffSelection,
   modelMenuOptions,
   modelsForHandoffAgent,
@@ -115,6 +116,23 @@ describe('handoffModelSelection', () => {
       savedAgent: 'claude',
       hasSavedApproval: false,
     })).toEqual({ agent: 'claude', model: '', effort: '' })
+
+    // 5. Suggested selection flag prevents copying parent chat's model/effort even when defaultModel is empty (e.g. issue).
+    expect(initialHandoffSelection({
+      targetProject: projectA,
+      fallbackProject: projectA,
+      chat: chatOnNeonHigh,
+      savedAgent: 'antigravity',
+      savedModel: null,
+      savedEffort: null,
+      hasSuggestedSelection: true,
+    })).toEqual({ agent: 'antigravity', model: '', effort: '' })
+  })
+
+  it('localizes every handoff selection issue code', () => {
+    for (const code of ['unknownModel', 'providerNotInstalled', 'providerNotConnected', 'modelUnavailable', 'unsupportedEffort', 'futureCode']) {
+      expect(handoffSelectionIssueText(code).trim().length).toBeGreaterThan(0)
+    }
   })
 
   it('strictly filters models by agent and preserves agents with no discovered models', () => {
