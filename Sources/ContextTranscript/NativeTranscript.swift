@@ -2147,6 +2147,8 @@ public struct NativeTranscript: NSViewRepresentable {
         // Image paths show as chips: the bubble fits the chips, not the long paths.
         let body = TranscriptImagePaths.measuringText(item.text, attributes: font)
             ?? NSAttributedString(string: item.text.isEmpty ? " " : item.text, attributes: font)
+        // Laying out a long message blocks the window (about 100 ms at 4,000 characters of short lines): it gets the full width.
+        if body.length > 2_000 { return max(0, width - maxText - 32) }
         var textWidth = body.boundingRect(with: NSSize(width: maxText, height: .greatestFiniteMagnitude),
                                           options: [.usesLineFragmentOrigin, .usesFontLeading]).width
         if let phase = item.phase {

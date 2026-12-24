@@ -330,6 +330,16 @@ $ swift test
     #expect(view.transcript.string.components(separatedBy: title).count == 3)
 }
 
+@Test @MainActor func longUserMessageTakesTheFullBubbleWidthWithoutMeasuring() {
+    func inset(lines: Int) -> CGFloat {
+        let text = Array(repeating: "Короткая строка", count: lines).joined(separator: "\n")
+        return TranscriptScrollView.outgoingInset(TranscriptItem(id: "u", kind: "user", text: text), width: 600)
+    }
+    // Short lines hug their text; a long message of the same lines takes 78% of the column.
+    #expect(inset(lines: 3) > 600 * 0.22 + 100)
+    #expect(abs(inset(lines: 1_000) - 600 * 0.22) < 0.5)
+}
+
 @Test @MainActor func messageControlsAndInsetsAreMeasuredOnce() {
     let user = TranscriptItem(id: "u", kind: "user", text: "Короткий вопрос")
     let inset = TranscriptScrollView.outgoingInset(user, width: 600)
