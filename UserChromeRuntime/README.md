@@ -140,7 +140,10 @@ like `list-1` while per-chat reuse is still rejected; omitting `actionId` genera
 values fail closed with `invalid_params`. On startup, a one-time transactional migration (`PRAGMA user_version`
 `0 -> 1` with a `0600` `actions.sqlite.pre-v1.bak` backup, no `DROP TABLE`) inserts `act_...` counterparts for
 legacy rows (converting `dispatched` to `unknown`). Dispatch is committed before sending. Disconnect,
-timeout or coordinator restart leaves `unknown`, never automatic replay. After an `unknown` outcome on
+timeout or coordinator restart leaves `unknown`, never automatic replay. An operation that arrives
+within 40 s after the coordinator starts or the paired profile disconnects waits for the extension
+(it reconnects on a 30 s Chrome alarm) before it is journaled or sent; later it is refused at once with
+`paired_profile_disconnected`. After an `unknown` outcome on
 `input` or `upload`, the coordinator sets `observationRequired` on that tab lease and blocks further
 `input`/`upload` mutations with `unknown_outcome_observe_required` (before journaling) until a successful
 `read`, `find`, `screenshot`, or `verify` clears the fence (`release` stays allowed). No page bodies, response

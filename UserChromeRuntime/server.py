@@ -37,6 +37,12 @@ INLINE_UPLOAD_BYTES = 512000
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 UPLOAD_CHUNK_BYTES = 450000
 DEFAULT_MAX_OBSERVATION_BYTES = 24000
+# The extension retries its native connection on a 30-second Chrome alarm, so a paired profile is
+# normally absent for that long after the coordinator starts or its connection drops.
+RECONNECT_SECONDS = 40
+RESPONSE_SECONDS = 45
+# Covers both waits and stays below the agents' 90-second tool timeout.
+CLIENT_SECONDS = RECONNECT_SECONDS + RESPONSE_SECONDS + 3
 OPERATIONS = ('status', 'list', 'select', 'open', 'read', 'find', 'screenshot', 'input', 'verify', 'upload', 'release')
 READONLY_OPERATIONS = ('status', 'list', 'read', 'find', 'screenshot', 'verify')
 MUTATIONS = {'select', 'open', 'input', 'upload', 'release'}
@@ -194,6 +200,9 @@ class Coordinator:
         self.extension_id = extension_id
         self.lock = threading.RLock()
         self.links = {}
+        self.linked = threading.Condition(self.lock)
+        self.started_at = time.monotonic()
+        self.disconnected_at = {}
         self.pending = {}
         self.shutting_down = False
         self.shutdown_event = threading.Event()
@@ -387,6 +396,7 @@ class Coordinator:
                 paired['name'] = info['profileName']
                 self.save()
             self.welcome(profile)
+            self.linked.notify_all()
         try:
             while True:
                 message = read_frame(stream)
@@ -429,6 +439,7 @@ class Coordinator:
             with self.lock:
                 if self.links.get(profile) is info:
                     self.links.pop(profile)
+                    self.disconnected_at[profile] = time.monotonic()
                     self.state['leases'] = {key: lease for key, lease in self.state['leases'].items() if lease['profileId'] != profile}
                     self.save()
                 for key, item in list(self.pending.items()):
@@ -445,6 +456,12 @@ class Coordinator:
         require(grant['profileId'] in self.state['profiles'], 'profile_not_paired')
         return grant
 
+    def await_link(self, profile):
+        # Runs before anything is journaled or sent, so waiting never repeats an action. Past the
+        # window the profile is really absent (Chrome closed, extension off) and the refusal is immediate.
+        deadline = self.disconnected_at.get(profile, self.started_at) + RECONNECT_SECONDS
+        self.linked.wait_for(lambda: profile in self.links, max(0, deadline - time.monotonic()))
+
     def execute(self, request):
         operation = request.get('operation')
         require(operation in OPERATIONS, 'operation_denied')
@@ -453,6 +470,8 @@ class Coordinator:
         params = request.get('params', {})
         require(isinstance(params, dict), 'invalid_params')
         with self.lock:
+            self.await_link(self.authorize(request)['profileId'])
+            # The wait releases the lock: the grant may have been revoked meanwhile.
             grant = self.authorize(request)
             identifier = scoped_action_id(grant['chatId'], identifier)
             if operation == 'status':
@@ -599,7 +618,7 @@ class Coordinator:
             raise Rejected('unknown_outcome_do_not_replay')
 
     def wait_for_response(self, identifier, pending):
-        pending['event'].wait(45)
+        pending['event'].wait(RESPONSE_SECONDS)
         with self.lock:
             if 'error' in pending:
                 raise Rejected(pending['error'])
@@ -865,7 +884,7 @@ def required_revision(operation, params, upload_bytes=0):
 def connect(root):
     root = safe_root(root)
     connection = socket.socket(socket.AF_UNIX)
-    connection.settimeout(55)
+    connection.settimeout(CLIENT_SECONDS)
     try:
         connection.connect(str(root / 'coordinator.sock'))
         return connection

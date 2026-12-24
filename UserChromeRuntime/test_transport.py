@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import server
 
 
@@ -584,6 +585,64 @@ class Transport(unittest.TestCase):
         self.remote.shutdown(socket.SHUT_RDWR)
         self.thread.join(1)
         self.assertEqual(self.coordinator.state['leases'], {})
+
+    def disconnect(self):
+        self.remote.shutdown(socket.SHUT_RDWR)
+        self.thread.join(1)
+        self.assertNotIn('profile', self.coordinator.links)
+
+    def execute_while_disconnected(self, operation):
+        output = {}
+        def run():
+            try:
+                output['result'] = self.coordinator.execute(self.request(operation))
+            except server.Rejected as error:
+                output['error'] = str(error)
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(0.1)
+        self.assertTrue(worker.is_alive(), output)
+        return worker, output
+
+    def test_action_waits_for_the_extension_to_reconnect_and_is_sent_once(self):
+        self.disconnect()
+        worker, output = self.execute_while_disconnected('open')
+        self.assertEqual(self.coordinator.database.execute('SELECT count(*) FROM actions').fetchone()[0], 0)
+        client, remote = socket.socketpair()
+        thread = threading.Thread(target=self.coordinator.client, args=(client,), daemon=True)
+        thread.start()
+        with remote, remote.makefile('rwb', buffering=0) as stream:
+            server.write_frame(stream, {'type': 'native', 'origin': 'chrome-extension://' + 'a' * 32 + '/',
+                'hello': {'type': 'hello', 'version': 1, 'profileId': 'profile', 'profileName': 'Fixture', 'pairingCode': '123456', 'pairingSecret': 'fixture-secret'}})
+            self.assertEqual(server.read_frame(stream)['type'], 'welcome')
+            wire = server.read_frame(stream)
+            self.assertEqual(wire['operation'], 'open')
+            server.write_frame(stream, {'type': 'response', 'id': wire['id'], 'result': {'tabId': 5}})
+            worker.join(2)
+            self.assertEqual(output['result']['tabId'], 5)
+            remote.shutdown(socket.SHUT_RDWR)
+            thread.join(1)
+
+    def test_status_waits_for_reconnect_but_the_app_status_does_not(self):
+        self.disconnect()
+        self.execute_while_disconnected('status')
+        self.assertFalse(self.coordinator.status()['profiles'][0]['connected'])
+
+    def test_grant_revoked_while_waiting_is_refused(self):
+        self.disconnect()
+        with unittest.mock.patch.object(server, 'RECONNECT_SECONDS', 0.4):
+            worker, output = self.execute_while_disconnected('open')
+            self.control('revoke', chatId='chat')
+            worker.join(2)
+        self.assertEqual(output['error'], 'chat_permission_revoked')
+
+    def test_absent_profile_is_refused_at_once_after_the_reconnect_window(self):
+        self.disconnect()
+        self.coordinator.disconnected_at['profile'] -= server.RECONNECT_SECONDS
+        started = time.monotonic()
+        with self.assertRaisesRegex(server.Rejected, 'paired_profile_disconnected'):
+            self.coordinator.execute(self.request('open'))
+        self.assertLess(time.monotonic() - started, 1)
 
     def test_detached_event_preserves_connection_grant_and_other_tabs(self):
         _, first = self.execute_fake(self.request('open', 'open-first'), {'tabId': 5})
