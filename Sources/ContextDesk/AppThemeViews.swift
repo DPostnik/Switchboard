@@ -143,7 +143,7 @@ struct DeskSelect<Selection: Hashable>: View {
             .contentShape(RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
         }
         .buttonStyle(.plain)
-        .fixedSize(horizontal: !fullWidth, vertical: true)
+        .fixedSize(horizontal: false, vertical: true)
         .onHover { hovering = $0 }
         .pointingHandCursor()
         .popover(isPresented: $showing, arrowEdge: .bottom) {

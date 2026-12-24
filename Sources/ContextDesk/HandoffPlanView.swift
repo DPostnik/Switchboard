@@ -205,7 +205,7 @@ private struct HandoffPlanRow: View {
     }
 }
 
-private struct HandoffPlanPopover: View {
+struct HandoffPlanPopover: View {
     @ObservedObject var model: DeskModel
     let plan: HandoffPlan
     let chat: Chat
@@ -230,10 +230,12 @@ private struct HandoffPlanPopover: View {
                     Text(plan.title)
                         .font(.ui(.headline))
                         .foregroundStyle(DeskPalette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
                     if let docPath = plan.documentPath, !docPath.isEmpty {
                         Text(L10n.text("Спецификация: ", "Spec: ") + docPath)
                             .font(.ui(.caption))
                             .foregroundStyle(DeskPalette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                     }
                 }
@@ -243,8 +245,10 @@ private struct HandoffPlanPopover: View {
                         confirmCancel = true
                     }
                     .buttonStyle(DeskButtonStyle())
+                    .fixedSize()
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if cancelled {
                 Text(L10n.text("План отменён. Оставшиеся шаги не будут выставляться.",
@@ -268,6 +272,7 @@ private struct HandoffPlanPopover: View {
                             Text(L10n.text("Автозапуск следующих шагов", "Auto-advance next steps"))
                                 .font(.ui(.callout).weight(.medium))
                                 .foregroundStyle(DeskPalette.ink)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .toggleStyle(.switch).pointingHandCursor()
                         .controlSize(.small)
@@ -278,6 +283,7 @@ private struct HandoffPlanPopover: View {
                                 model.pauseHandoffPlanAutoAdvance(planID: plan.id, reason: .userPaused)
                             }
                             .buttonStyle(DeskButtonStyle())
+                            .fixedSize()
                         }
                     }
 
@@ -328,7 +334,7 @@ private struct HandoffPlanPopover: View {
                                 }
                                 .buttonStyle(DeskButtonStyle(kind: .primary))
                             } else if reason.isTransient {
-                                HStack(spacing: .ui(6)) {
+                                WrapLayout(spacing: .ui(6)) {
                                     Button(L10n.text("Возобновить автозапуск", "Resume auto-advance")) {
                                         if !model.resumeHandoffPlanAutoAdvance(planID: plan.id) {
                                             let updated = model.handoffPlanControl(for: plan.id)
@@ -395,12 +401,13 @@ private struct HandoffPlanPopover: View {
                     }
                 }
                 .padding(.ui(8))
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 8))
             }
 
             Divider()
 
-            ScrollView {
+            ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: .ui(8)) {
                     ForEach(Array(plan.steps.enumerated()), id: \.element.id) { index, step in
                         let stepKey = step.id.lowercased()
@@ -425,12 +432,14 @@ private struct HandoffPlanPopover: View {
                                 Text("\(index + 1). \(step.title)")
                                     .font(.ui(.callout).weight(.medium))
                                     .foregroundStyle(DeskPalette.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 0)
                                 Text(statusLabel(status))
                                     .font(.ui(.caption2).weight(.medium))
                                     .foregroundStyle(DeskPalette.muted)
+                                    .fixedSize()
                             }
-                            HStack(spacing: .ui(6)) {
+                            WrapLayout(spacing: .ui(6)) {
                                 Text(step.targetProjectName)
                                     .font(.ui(.caption))
                                     .foregroundStyle(DeskPalette.muted)
@@ -477,9 +486,10 @@ private struct HandoffPlanPopover: View {
                                     .font(.ui(.caption))
                                     .foregroundStyle(DeskPalette.inkSoft)
                                     .lineLimit(3)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
 
-                            HStack(spacing: .ui(6)) {
+                            WrapLayout(spacing: .ui(6)) {
                                 if let stepChat {
                                     Button(status == .uncertain
                                            ? L10n.text("Открыть чат / отправить повторно", "Open chat / resend")
@@ -528,11 +538,12 @@ private struct HandoffPlanPopover: View {
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DeskPalette.border, lineWidth: 1))
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxHeight: 340)
         }
         .padding(14)
-        .frame(width: 440)
+        .frame(width: 440, alignment: .leading)
         .alert(L10n.text("Отменить план хендоффов?", "Cancel handoff plan?"), isPresented: $confirmCancel) {
             Button(L10n.text("Отменить план", "Cancel plan"), role: .destructive) {
                 model.cancelHandoffPlan(plan.id)
@@ -639,7 +650,7 @@ private struct HandoffPlanStepInlineControls: View {
         ] + effortOpts.map { DeskSelectOption(value: $0.id, title: $0.title) }
 
         VStack(alignment: .leading, spacing: .ui(4)) {
-            HStack(spacing: .ui(6)) {
+            WrapLayout(spacing: .ui(6)) {
                 DeskSelect(
                     title: L10n.text("Агент", "Agent"),
                     selection: Binding(
@@ -686,12 +697,11 @@ private struct HandoffPlanStepInlineControls: View {
                         options: effortSelectOptions
                     )
                 }
-                Spacer(minLength: 0)
             }
             if let issue = resolved.issue {
                 HandoffSelectionWarning(model: model, issue: issue, agent: resolved.agent)
             }
-            HStack(spacing: .ui(10)) {
+            WrapLayout(spacing: .ui(8)) {
                 ForEach(RoleAddOn.allCases) { addOn in
                     Toggle(isOn: Binding(
                         get: { resolved.effectiveRoleAddOns.contains(addOn) },
@@ -733,7 +743,6 @@ private struct HandoffPlanStepInlineControls: View {
                     .toggleStyle(.checkbox).pointingHandCursor()
                     .controlSize(.small)
                 }
-                Spacer(minLength: 0)
             }
         }
         .padding(.top, .ui(2))

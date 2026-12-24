@@ -526,7 +526,9 @@ struct WrapLayout: Layout {
     private func place(_ subviews: Subviews, width: CGFloat, _ put: (LayoutSubview, CGPoint, CGSize) -> Void) -> CGSize {
         var x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, widest: CGFloat = 0
         for view in subviews {
-            let ideal = view.sizeThatFits(.unspecified), size = CGSize(width: min(ideal.width, width), height: ideal.height)
+            let ideal = view.sizeThatFits(.unspecified)
+            let fitted = ideal.width > width ? view.sizeThatFits(ProposedViewSize(width: width, height: nil)) : ideal
+            let size = CGSize(width: min(fitted.width, width), height: fitted.height)
             if x > 0, x + size.width > width { x = 0; y += line + spacing; line = 0 }
             put(view, CGPoint(x: x, y: y), size)
             widest = max(widest, x + size.width); x += size.width + spacing; line = max(line, size.height)

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The `Overview` coordinator message field now uses the full inner width for typed text (moving the model picker, microphone, and send button to a row underneath, as in normal chats), and the handoff plan popover wraps its per-step pickers, add-on checkboxes, metadata, and action buttons so content fits cleanly inside the popover without clipping on the left.
+
 - Moved the `Overview | Chats` mode switch in the Mac title bar from the center (under the notch) to the left, next to the window buttons, while keeping it clear of the sidebar toggle, back button, and chat title across window widths and sidebar states.
 
 - Handoff cards and handoff plan steps now preselect the provider, model, and reasoning effort that the user asked for (including aliases like `neon`, `opus`, and `sol`), both in normal chats and in the `Overview` coordinator panel. `prepare_handoff` now accepts optional `model` and `effort` fields, handoff tools report the resolved selection or any issue back to the agent, manual edits on the card always win while remembered defaults apply when no model is named, and unknown, disconnected, or unsupported selections show a warning and block silent fallback launches (including pausing multi-step auto-advance with the exact reason).

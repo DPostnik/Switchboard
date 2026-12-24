@@ -28,8 +28,8 @@ struct OverviewCoordinatorView: View {
         let decides = action != nil || access != nil || !cards.isEmpty
         // The open panel takes 80% of the page (Daniil, 2026-12-24); a longer message takes its lines from the conversation.
         // A card needs about 480 points with the field; in a low window it takes the conversation's place.
-        let conversation = decides ? max(min(pageHeight * 0.3, pageHeight - .ui(560)), pageHeight * 0.8 - .ui(480))
-            : max(0, pageHeight * 0.8 - .ui(78) - shownFieldHeight)
+        let conversation = decides ? max(min(pageHeight * 0.3, pageHeight - .ui(600)), pageHeight * 0.8 - .ui(520))
+            : max(0, pageHeight * 0.8 - .ui(118) - shownFieldHeight)
         let expanded = coordinator.isExpanded
         VStack(spacing: .ui(8)) {
             if chat != nil || coordinator.starting {
@@ -118,27 +118,26 @@ struct OverviewCoordinatorView: View {
     private func field(_ chat: Chat?) -> some View {
         let page = model.overviewProject
         return VStack(spacing: 0) {
-            HStack(alignment: .bottom, spacing: .ui(6)) {
-                ComposerEditor(composer: coordinator.composer,
-                               placeholder: page.map { L10n.text("Новая задача в \($0.name)…", "New task in \($0.name)…") } ?? L10n.text("Что сделать или что узнать?", "What should be done, or what do you want to know?"),
-                               focused: $focused, focusRequest: nil,
-                               height: shownFieldHeight, onContentHeight: { fieldHeight = $0 },
-                               completion: skills, dictation: dictation,
-                               onCancel: {
-                                   if coordinator.isExpanded { coordinator.isExpanded = false }
-                                   else if page != nil, !coordinator.composer.hasText { model.goBackInOverview() }
-                               }) {
-                    if dictation.isActive { dictation.stop() } else { send() }
-                }
-                HStack(spacing: .ui(6)) {
-                    ModelChip(model: model, coordinator: coordinator, locked: !coordinator.canChangeModel)
-                    if dictationEnabled {
-                        DictationControl(controller: dictation, composer: coordinator.composer, project: page?.name, branch: nil)
-                    }
-                    CoordinatorSend(model: model, coordinator: coordinator, composer: coordinator.composer, chat: chat, reduceMotion: reduceMotion, send: send)
-                }.padding(.trailing, .ui(10)).padding(.bottom, .ui(10))
+            ComposerEditor(composer: coordinator.composer,
+                           placeholder: page.map { L10n.text("Новая задача в \($0.name)…", "New task in \($0.name)…") } ?? L10n.text("Что сделать или что узнать?", "What should be done, or what do you want to know?"),
+                           focused: $focused, focusRequest: nil,
+                           height: shownFieldHeight, onContentHeight: { fieldHeight = $0 },
+                           completion: skills, dictation: dictation,
+                           onCancel: {
+                               if coordinator.isExpanded { coordinator.isExpanded = false }
+                               else if page != nil, !coordinator.composer.hasText { model.goBackInOverview() }
+                           }) {
+                if dictation.isActive { dictation.stop() } else { send() }
             }
             DictationNotice(controller: dictation)
+            HStack(spacing: .ui(6)) {
+                Spacer(minLength: .ui(8))
+                ModelChip(model: model, coordinator: coordinator, locked: !coordinator.canChangeModel)
+                if dictationEnabled {
+                    DictationControl(controller: dictation, composer: coordinator.composer, project: page?.name, branch: nil)
+                }
+                CoordinatorSend(model: model, coordinator: coordinator, composer: coordinator.composer, chat: chat, reduceMotion: reduceMotion, send: send)
+            }.padding(.horizontal, .ui(8)).padding(.bottom, .ui(8))
         }
         .modifier(ComposerChrome(focused: focused))
     }

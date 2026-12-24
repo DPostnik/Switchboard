@@ -532,3 +532,65 @@ private extension CoordinatorFixture {
     #expect(scroll.minimap.isHidden)
     #expect((scroll.transcript.layoutManager as? BubbleLayoutManager)?.isOnPanel == true)
 }
+
+@Test @MainActor func theCoordinatorComposerTextUsesFullFieldWidth() async throws {
+    let fixture = try await CoordinatorFixture(), coordinator = fixture.coordinator; defer { fixture.remove() }
+    let longDraft = "Запусти ещё одну задачу в Switchboard: проверь ширину поля ввода координатора, чтобы длинный текст использовал всю внутреннюю ширину поля на любой ширине окна и не оставлял пустую правую треть рядом с выбором модели."
+    coordinator.composer.text = longDraft
+    coordinator.isExpanded = false
+    _ = NSApplication.shared
+
+    let host = NSHostingView(rootView: VStack(spacing: 0) {
+        Spacer(minLength: 0)
+        OverviewCoordinatorView(model: fixture.model, coordinator: coordinator, pageHeight: 700, contentWidth: 920)
+    })
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false; window.contentView = host
+    window.orderBack(nil); defer { window.orderOut(nil) }
+
+    func findText(_ view: NSView) -> ComposerTextView? {
+        (view as? ComposerTextView) ?? view.subviews.lazy.compactMap(findText).first
+    }
+    #expect(await fixture.eventually {
+        host.layoutSubtreeIfNeeded()
+        return (findText(host)?.enclosingScrollView?.frame.width ?? 0) > 850
+    })
+    let field = try #require(findText(host))
+    let scroll = try #require(field.enclosingScrollView)
+    let container = try #require(field.textContainer)
+    let layout = try #require(field.layoutManager)
+    // MessageComposer has 11 pt horizontal padding on each side inside the 920 pt field -> ~898 pt.
+    let wideWidth = scroll.frame.width
+    #expect(wideWidth >= 890 && wideWidth <= 905, "expected full inner field width (~898), got \(wideWidth)")
+    #expect(abs(container.size.width - scroll.contentView.bounds.width) <= 1)
+    layout.ensureLayout(for: container)
+    let wideTextHeight = layout.usedRect(for: container).height
+
+    if let dir = ProcessInfo.processInfo.environment["SWITCHBOARD_LAYOUT_SNAPSHOT_DIR"] {
+        let folder = URL(fileURLWithPath: dir)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        host.layoutSubtreeIfNeeded()
+        if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds),
+           let png = { host.cacheDisplay(in: host.bounds, to: bitmap); return bitmap.representation(using: .png, properties: [:]) }() {
+            try png.write(to: folder.appendingPathComponent("coordinator-composer-\(L10n.language.rawValue).png"))
+        }
+    }
+
+    // Live window width reduction: the text container narrows with the field and wraps into more lines.
+    window.setContentSize(NSSize(width: 640, height: 700))
+    #expect(await fixture.eventually {
+        host.layoutSubtreeIfNeeded()
+        return abs(scroll.frame.width - (640 - 48 - 22)) <= 6
+    })
+    #expect(abs(container.size.width - scroll.contentView.bounds.width) <= 1)
+    layout.ensureLayout(for: container)
+    let narrowTextHeight = layout.usedRect(for: container).height
+    #expect(narrowTextHeight > wideTextHeight, "expected more wrapped lines when narrowed (\(narrowTextHeight) <= \(wideTextHeight))")
+
+    // Project Overview page keeps the same full-width field.
+    fixture.model.attentionState.overviewProjectID = fixture.project.id
+    #expect(await fixture.eventually {
+        host.layoutSubtreeIfNeeded()
+        return abs(scroll.frame.width - (640 - 48 - 22)) <= 6
+    })
+}
