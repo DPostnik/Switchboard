@@ -140,10 +140,14 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         let workerID = input.request.id
         let maxTurns = input.maxTurns
         let timeoutSeconds = input.timeoutSeconds
+        var usageMeter = ClaudeUsageMeter(base: nil, window: nil, last: nil)
+        usageMeter.model = input.model
 
         func elapsed() -> Int {
             max(0, Int(Date().timeIntervalSince(startedAt)))
         }
+
+        func usedTokens() -> TokenCounters? { usageMeter.total == .zero ? nil : usageMeter.total }
 
         func makeFailure(status: CodingWorkerStatus, error: String, turns: Int = 0, summary: String = "",
                          lastActivity: String? = nil, resetsAt: Date? = nil, captureGit: Bool = false) async -> CodingWorkerResult {
@@ -161,7 +165,8 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 diffStat: git.stat,
                 lastActivity: lastActivity,
                 error: error,
-                rateLimitResetsAt: resetsAt
+                rateLimitResetsAt: resetsAt,
+                tokens: usedTokens()
             )
         }
 
@@ -407,10 +412,21 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                         report(clean)
                     }
                 }
+            case "stream_event":
+                guard frame["parent_tool_use_id"].string == nil else { break }
+                let event = frame["event"]
+                if event["type"].string == "message_start", let message = event["message"]["id"].string {
+                    usageMeter.current = message
+                    _ = usageMeter.observe(message: message, usage: event["message"]["usage"])
+                } else if event["type"].string == "message_delta", let message = usageMeter.current {
+                    _ = usageMeter.observe(message: message, usage: event["usage"])
+                }
             case "assistant":
                 limitStop.observe(frame)
                 if frame["parent_tool_use_id"].string == nil {
                     let messageID = frame["message"]["id"].string ?? frame["uuid"].string ?? UUID().uuidString
+                    // Before the turn limit below: a call over the limit has still spent its tokens.
+                    _ = usageMeter.observe(message: messageID, usage: frame["message"]["usage"])
                     // The CLI's own notices (limits, API errors) are not model turns.
                     if frame["message"]["model"].string != "<synthetic>", seenAssistantMessageIDs.insert(messageID).inserted {
                         guard turnsUsed < maxTurns else {
@@ -441,6 +457,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 }
             case "result":
                 sawResult = true
+                usageMeter.complete(result: frame)
                 resultSubtype = frame["subtype"].string
                 resultIsError = frame["is_error"].bool == true
                 if case .number(let n) = frame["num_turns"], n > 0 {
@@ -557,7 +574,8 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             lastActivity: lastActivity,
             error: finalStatus == .blocked
                 ? L10n.text("Воркер сообщил о несоответствии плана или блокере.", "Worker reported a plan mismatch or blocker.")
-                : nil
+                : nil,
+            tokens: usedTokens()
         )
     }
 

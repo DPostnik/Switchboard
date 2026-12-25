@@ -6,9 +6,9 @@ import AgentContract
 public struct CodingWorkerSettings: Codable, Hashable, Sendable {
     public static let defaultModel = "claude-opus-5-6"
     public static let defaultEffort = "medium"
-    public static let defaultMaxTurns = 35
+    public static let defaultMaxTurns = 45
     public static let minMaxTurns = 5
-    public static let maxMaxTurns = 50
+    public static let maxMaxTurns = 60
     public static let defaultTimeoutSeconds = 1200
     public static let minTimeoutSeconds = 60
     public static let maxTimeoutSeconds = 1800
@@ -185,12 +185,15 @@ public struct CodingWorkerState: Codable, Hashable, Identifiable, Sendable {
     public var wakeDelivered: Bool
     /// Set when an app exit ended the run; the next launch then wakes the chat once.
     public var interruptedByRestart: Bool?
+    /// Tokens of the whole run; nil when the CLI reported none or an older build stored the run.
+    public var tokens: TokenCounters?
 
     public init(id: String, goal: String, model: String, effort: String, maxTurns: Int, timeoutSeconds: Int,
                 status: CodingWorkerStatus = .running, currentTurn: Int = 0, activity: String? = nil,
                 startedAt: Date = Date(), updatedAt: Date = Date(), finishedAt: Date? = nil,
                 summary: String? = nil, diffStat: String? = nil, changedFiles: [String]? = nil, error: String? = nil,
-                rateLimitResetsAt: Date? = nil, wakeDelivered: Bool = false, interruptedByRestart: Bool? = nil) {
+                rateLimitResetsAt: Date? = nil, wakeDelivered: Bool = false, interruptedByRestart: Bool? = nil,
+                tokens: TokenCounters? = nil) {
         self.id = id
         self.goal = Self.line(goal, limit: Self.maxGoalChars)
         self.model = model
@@ -210,6 +213,7 @@ public struct CodingWorkerState: Codable, Hashable, Identifiable, Sendable {
         self.rateLimitResetsAt = rateLimitResetsAt
         self.wakeDelivered = wakeDelivered
         self.interruptedByRestart = interruptedByRestart
+        self.tokens = tokens
     }
 
     /// One redacted line.
@@ -258,10 +262,11 @@ public struct CodingWorkerState: Codable, Hashable, Identifiable, Sendable {
         updatedAt = now
     }
 
-    /// Workspace changes; a worker the user stopped reports them only after its state is settled.
+    /// Workspace changes and token totals; a worker the user stopped reports them only after its state is settled.
     public mutating func recordChanges(of result: CodingWorkerResult) {
         if !result.diffStat.isEmpty { diffStat = Self.text(result.diffStat, limit: Self.maxDiffStatChars) }
         if !result.changedFiles.isEmpty { changedFiles = Array(result.changedFiles.prefix(Self.maxChangedFiles)) }
+        if let tokens = result.tokens { self.tokens = tokens }
     }
 
     public mutating func markInterruptedForRestart(now: Date = Date()) {
@@ -315,9 +320,12 @@ public enum CodingWorkerStopReason: Sendable, Equatable {
 /// Bounded request payload written atomically by `ChatDirectoryRuntime/server.py` (`run_coding_worker`).
 public struct CodingWorkerRequest: Codable, Hashable, Sendable {
     public static let maxGoalChars = 4000
+    /// Limit of one `files` path.
     public static let maxItemChars = 500
+    /// Limit of one `decisions` or `constraints` item.
+    public static let maxSpecItemChars = 1500
     public static let maxListCount = 40
-    public static let maxCommandChars = 600
+    public static let maxCommandChars = 1000
     public static let maxRequestBytes = 64 * 1024
 
     public let id: String
@@ -461,11 +469,12 @@ public struct CodingWorkerResult: Equatable, Sendable {
     public let lastActivity: String?
     public let error: String?
     public let rateLimitResetsAt: Date?
+    public let tokens: TokenCounters?
 
     public init(workerID: String, status: CodingWorkerStatus, model: String, effort: String,
                 turnsUsed: Int, maxTurns: Int, elapsedSeconds: Int, summary: String,
                 changedFiles: [String] = [], diffStat: String = "", lastActivity: String? = nil,
-                error: String? = nil, rateLimitResetsAt: Date? = nil) {
+                error: String? = nil, rateLimitResetsAt: Date? = nil, tokens: TokenCounters? = nil) {
         self.workerID = workerID
         self.status = status
         self.model = model
@@ -484,6 +493,7 @@ public struct CodingWorkerResult: Equatable, Sendable {
         self.lastActivity = lastActivity.map(CodingWorkerRedaction.redact)
         self.error = error.map(CodingWorkerRedaction.redact)
         self.rateLimitResetsAt = rateLimitResetsAt
+        self.tokens = tokens
     }
 
     /// Detects whether Claude's final text explicitly escalated a plan/API mismatch (`BLOCKED:` prefix).

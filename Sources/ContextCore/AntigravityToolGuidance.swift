@@ -175,7 +175,7 @@ public enum AntigravityToolGuidance {
                     "group_by": ["chat", "project", "agent", "day", "hour"],
                     "sort_by": ["tokens", "turns", "duration", "time"],
                 ],
-                shape: #"usage_summary: {"since":"YYYY-MM-DD","until":"YYYY-MM-DD","project":"...","agent":"...","chat_id":"...","group_by":"chat|project|agent|day|hour","sort_by":"tokens|turns|duration|time","include_claude_subagents":false,"limit":20,"offset":0}"#
+                shape: #"usage_summary: {"since":"YYYY-MM-DD","until":"YYYY-MM-DD","project":"","agent":"","chat_id":"","group_by":"chat|project|agent|day|hour","sort_by":"tokens|turns|duration|time","include_claude_subagents":false,"limit":20,"offset":0}"#
             ))
             specs.append(ToolSpec(
                 tool: "query_capability_ledger",
@@ -192,20 +192,20 @@ public enum AntigravityToolGuidance {
                 tool: "create_scheduled_job",
                 required: ["name", "project", "prompt", "rule", "time_zone", "model", "effort"],
                 enums: scheduleEnums,
-                shape: #"create_scheduled_job: {"name*":"...","project*":"...","prompt*":"...","rule*":"...","time_zone*":"...","engine":"codex|claude|antigravity","model*":"...","effort*":"low|medium|high","enabled":false,"allow_remote_connectors":false,"browser_session_import":{"profile":"Default","site":"..."}}"#
+                shape: #"create_scheduled_job: {"name*":"","project*":"","prompt*":"","rule*":"","time_zone*":"","engine":"codex|claude|antigravity","model*":"","effort*":"low|medium|high","enabled":false,"allow_remote_connectors":false,"browser_session_import":{"profile":"Default","site":""}}"#
             ))
             specs.append(ToolSpec(
                 tool: "update_scheduled_job",
                 required: ["id"],
                 enums: scheduleEnums,
-                shape: #"update_scheduled_job: {"id*":"...","name":"...","prompt":"...","rule":"...","time_zone":"...","engine":"codex|claude|antigravity","model":"...","effort":"low|medium|high","enabled":true,"accept_external_policy":false,"allow_remote_connectors":false,"browser_session_import":{"profile":"Default","site":"..."},"clear_browser_session_import":false}"#
+                shape: #"update_scheduled_job: {"id*":"","name":"","prompt":"","rule":"","time_zone":"","engine":"codex|claude|antigravity","model":"","effort":"low|medium|high","enabled":true,"accept_external_policy":false,"allow_remote_connectors":false,"browser_session_import":{"profile":"Default","site":""},"clear_browser_session_import":false}"#
             ))
         }
         if capabilities.codingWorker {
             specs.append(ToolSpec(
                 tool: "run_coding_worker",
                 required: ["goal"],
-                shape: #"run_coding_worker: {"goal*":"...","files":["..."],"decisions":["..."],"constraints":["..."],"verification_command":"...","max_turns":35,"timeout_seconds":1200}"#
+                shape: #"run_coding_worker: {"goal*":"","files":[""],"decisions":[""],"constraints":[""],"verification_command":"","max_turns":45,"timeout_seconds":1200}"#
             ))
         }
         if capabilities.chatArchive {

@@ -5,6 +5,7 @@ Gated by `--app-state`.
 - Phase 3b: Optional bounded scan of Claude Code subagent transcripts (`agent-*.jsonl` under `claude/projects/`)
   with `realpath` containment, `O_NOFOLLOW`, `S_ISREG`, mtime pre-filter, 200-file / 64 MiB caps, and
   `(message.id, requestId)` max-deduplication matching `ClaudeUsageMeter`.
+- Coding worker runs (`codingWorker` and `codingWorkerHistory` of each chat in the app state).
 """
 import sys
 
@@ -21,6 +22,8 @@ from datetime import datetime, timezone
 
 _COMMON_MODULE = None
 MAX_SUBAGENT_FILES = 200
+MAX_TOP_CODING_WORKERS = 5
+MAX_CODING_WORKER_GOAL_CHARS = 80
 MAX_SUBAGENT_BYTES = 64 * 1024 * 1024
 MAX_SUBAGENT_WINDOW_SECONDS = 7 * 86400 + 3600  # 7 days + 1 h DST margin
 
@@ -318,11 +321,76 @@ def _scan_claude_subagents(
     return summary, records
 
 
+def _empty_coding_workers():
+    return {"included": True, "runs": 0, "runs_without_tokens": 0, **_empty_totals()}
+
+
+def _coding_worker_runs(chats, projects_by_id, since_ts, until_ts, target_project_id, target_chat_id):
+    """Coding worker runs kept in the app state, one record per worker ID."""
+    common = _common()
+    now = time.time()
+    seen = set()
+    records = []
+
+    def moment(worker, key):
+        value = worker.get(key)
+        return value + common.REFERENCE_DATE if type(value) in (int, float) else None
+
+    for chat in chats:
+        if not isinstance(chat, dict) or not chat.get("id"):
+            continue
+        chat_id = str(chat["id"])
+        pid = str(chat.get("projectID") or "")
+        if target_chat_id is not None and chat_id.lower() != target_chat_id:
+            continue
+        if target_project_id is not None and pid.lower() != target_project_id:
+            continue
+        history = chat.get("codingWorkerHistory")
+        for worker in [chat.get("codingWorker")] + (history if isinstance(history, list) else []):
+            if not isinstance(worker, dict) or not worker.get("id") or worker["id"] in seen:
+                continue
+            seen.add(worker["id"])
+            started, updated, finished = (moment(worker, key) for key in ("startedAt", "updatedAt", "finishedAt"))
+            ts = next((value for value in (finished, updated, started) if value is not None), None)
+            if ts is None or (since_ts is not None and ts < since_ts) or (until_ts is not None and ts >= until_ts):
+                continue
+            # The same rule as `CodingWorkerState.elapsedSeconds`.
+            end = finished if finished is not None else (now if worker.get("status") == "running" else updated)
+            counts = worker.get("tokens")
+            has_tokens = isinstance(counts, dict) and any(
+                _non_neg_int(counts.get(key)) is not None for key in ("input", "cached", "output"))
+            if not has_tokens:
+                counts = {}
+            inp = _non_neg_int(counts.get("input")) or 0
+            cached = min(_non_neg_int(counts.get("cached")) or 0, inp)
+            out = _non_neg_int(counts.get("output")) or 0
+            project = projects_by_id.get(pid.lower())
+            records.append({
+                "ts": ts,
+                "worker": worker,
+                "chat": chat,
+                "chat_id": chat_id,
+                "project_id": pid,
+                "project_name": project.get("name") if project else None,
+                "has_tokens": has_tokens,
+                "usage": {
+                    "turns": _non_neg_int(worker.get("currentTurn")) or 0,
+                    "duration_seconds": round(max(0, end - started)) if None not in (started, end) else 0,
+                    "input_tokens": inp,
+                    "cached_tokens": cached,
+                    "uncached_tokens": inp - cached,
+                    "output_tokens": out,
+                    "total_tokens": inp + out,
+                },
+            })
+    return records
+
+
 def usage_summary(ctx, arguments):
     common = _common()
     allowed_keys = {
         "since", "until", "project", "agent", "chat_id",
-        "group_by", "sort_by", "include_claude_subagents", "limit", "offset",
+        "group_by", "sort_by", "include_claude_subagents", "include_coding_workers", "limit", "offset",
     }
     if set(arguments) - allowed_keys:
         raise ValueError("Unexpected arguments")
@@ -336,6 +404,9 @@ def usage_summary(ctx, arguments):
     include_subagents = arguments.get("include_claude_subagents", False)
     if not isinstance(include_subagents, bool):
         raise ValueError("include_claude_subagents must be a boolean")
+    include_workers = arguments.get("include_coding_workers", True)
+    if not isinstance(include_workers, bool):
+        raise ValueError("include_coding_workers must be a boolean")
     limit = arguments.get("limit", 15)
     if type(limit) is not int or not (1 <= limit <= 50):
         raise ValueError("limit must be an integer between 1 and 50")
@@ -383,6 +454,7 @@ def usage_summary(ctx, arguments):
                 "total_groups": 0,
                 "groups": [],
                 "next_offset": None,
+                **({"coding_workers": _empty_coding_workers()} if include_workers else {}),
             }
         raise
 
@@ -631,6 +703,55 @@ def usage_summary(ctx, arguments):
             if rec["chat_id"]:
                 grp["_chats"].add(rec["chat_id"].lower())
 
+    worker_summary = None
+    if include_workers:
+        worker_summary = _empty_coding_workers()
+        worker_runs = _coding_worker_runs(
+            chats, projects_by_id, since_ts, until_ts, target_project_id, target_chat_id
+        ) if agent_filter in (None, "claude-code") else []
+        for run in worker_runs:
+            usage = run["usage"]
+            worker_summary["runs"] += 1
+            for key, value in usage.items():
+                worker_summary[key] += value
+            if run["has_tokens"]:
+                tokens_available_by_agent["claude-code"] = True
+            else:
+                worker_summary["runs_without_tokens"] += 1
+
+            # A chat keeps its own agent; only the agent grouping books the run under Claude Code.
+            ns = run["chat"].get("nativeSession")
+            conn_obj = ns.get("connection") if isinstance(ns, dict) else None
+            chat_agent = str(conn_obj.get("agent") or "unknown") if isinstance(conn_obj, dict) else "unknown"
+            gkey, meta = group_key_and_meta(
+                run["chat"], run["chat_id"], run["project_id"], run["project_name"],
+                "claude-code" if group_by == "agent" else chat_agent, run["ts"]
+            )
+            grp = ensure_group(gkey, meta)
+            # Turns and duration of the run stay in `coding_workers`: the parent chat's own counts must not mix with them.
+            for key in ("input_tokens", "cached_tokens", "uncached_tokens", "output_tokens", "total_tokens"):
+                totals[key] += usage[key]
+                grp[key] += usage[key]
+            grp["coding_worker_runs"] = grp.get("coding_worker_runs", 0) + 1
+            grp["coding_worker_tokens"] = grp.get("coding_worker_tokens", 0) + usage["total_tokens"]
+            grp["_last_ts"] = max(grp["_last_ts"], run["ts"])
+            grp["_chats"].add(run["chat_id"].lower())
+        if offset == 0:
+            top = sorted(worker_runs, key=lambda run: (run["usage"]["total_tokens"], run["ts"]), reverse=True)
+            worker_summary["top_runs"] = [{
+                "worker_id": run["worker"]["id"],
+                "chat_id": run["chat_id"],
+                "link": "switchboard-chat:" + run["chat_id"],
+                "project": run["project_name"],
+                "model": run["worker"].get("model"),
+                "status": run["worker"].get("status"),
+                "goal": str(run["worker"].get("goal") or "")[:MAX_CODING_WORKER_GOAL_CHARS],
+                "last_activity": common.local_iso(run["ts"]),
+                "turns": run["usage"]["turns"],
+                "duration_seconds": run["usage"]["duration_seconds"],
+                "total_tokens": run["usage"]["total_tokens"] if run["has_tokens"] else None,
+            } for run in top[:MAX_TOP_CODING_WORKERS]]
+
     totals["duration_seconds"] = round(totals["duration_seconds"])
     group_list = []
     for grp in groups.values():
@@ -683,10 +804,14 @@ def usage_summary(ctx, arguments):
             "Context snapshots (`usage:`) flush with ~2 s debounce; `cached_tokens` is a subset of `input_tokens` (`uncached = input - cached`). "
             + ("Claude subagent transcripts are excluded; pass include_claude_subagents=true for windows <= 7 days or a single chat_id."
                if not include_subagents else "Includes deduplicated Claude subagent JSONL calls.")
+            + (" Token totals include coding worker runs; their turns and duration are only in `coding_workers`. "
+               "Each chat keeps its latest 13 runs." if include_workers else " Coding worker runs are excluded.")
         ),
     }
     if subagent_summary is not None:
         result["claude_subagents"] = subagent_summary
+    if worker_summary is not None:
+        result["coding_workers"] = worker_summary
     result = common.sanitize_output(result)
     budget = common.effective_budget(ctx.max_observation_bytes)
     if budget is not None:

@@ -287,8 +287,7 @@ GET_PROJECT_SETTINGS_TOOL = {
 
 USAGE_SUMMARY_TOOL = {
     "name": "usage_summary",
-    "description": "Read-only token, turn, and duration usage summary from metadata.sqlite (and optional Claude subagent JSONL scan for "
-                   "windows <= 7 days or a single chat_id). Grouped by chat, project, agent, day, or hour.",
+    "description": "Read-only token, turn, and duration summary from metadata.sqlite (with coding workers and optional Claude subagent JSONL).",
     "inputSchema": {"type": "object", "properties": {
         "since": {"type": "string", "description": "YYYY-MM-DD or ISO-8601 start (inclusive)"},
         "until": {"type": "string", "description": "YYYY-MM-DD (inclusive local day) or ISO-8601 end (exclusive)"},
@@ -298,6 +297,7 @@ USAGE_SUMMARY_TOOL = {
         "group_by": {"type": "string", "enum": ["chat", "project", "agent", "day", "hour"]},
         "sort_by": {"type": "string", "enum": ["tokens", "turns", "duration", "time"]},
         "include_claude_subagents": {"type": "boolean", "description": "Scan Claude subagent JSONL files (requires chat_id or window <= 7 days)"},
+        "include_coding_workers": {"type": "boolean", "description": "Count run_coding_worker runs as claude-code usage (default true)"},
         "limit": {"type": "integer", "minimum": 1, "maximum": 50},
         "offset": {"type": "integer", "minimum": 0}},
         "additionalProperties": False},
@@ -885,20 +885,32 @@ def backlog_write_available(options):
 
 # The app refuses a larger request file (`CodingWorkerRequest.maxRequestBytes`).
 MAX_CODING_WORKER_REQUEST_BYTES = 65536
+# The same limits as `CodingWorkerRequest` and `CodingWorkerSettings` in the app.
+MAX_CODING_WORKER_GOAL_CHARS = 4000
+MAX_CODING_WORKER_LIST_ITEMS = 40
+MAX_CODING_WORKER_FILE_CHARS = 500
+MAX_CODING_WORKER_SPEC_ITEM_CHARS = 1500
+MAX_CODING_WORKER_COMMAND_CHARS = 1000
+MAX_CODING_WORKER_TURNS = 60
+
+
+def _coding_worker_list_schema(max_item_chars, description):
+    return {"type": "array", "maxItems": MAX_CODING_WORKER_LIST_ITEMS,
+            "items": {"type": "string", "maxLength": max_item_chars}, "description": description}
+
 
 CODING_WORKER_TOOL = {
     "name": "run_coding_worker",
-    "description": "Delegate a non-trivial coding task to Switchboard's sandboxed Claude CLI worker in this chat's workspace. "
-                   "Provide a tight specification (goal, exact files, architectural decisions, constraints, verification command). "
-                   "Returns immediately (`wakeup: true`): end your turn without editing files; Switchboard runs the worker under "
-                   "the same project sandbox and wakes you with a structured report.",
+    "description": "Delegate a coding task to Switchboard's sandboxed Claude CLI worker in this workspace. "
+                   "Returns immediately (`wakeup: true`): end your turn without editing files and wait for its report.",
     "inputSchema": {"type": "object", "properties": {
-        "goal": {"type": "string", "description": "Concrete coding specification and acceptance criteria"},
-        "files": {"type": "array", "items": {"type": "string"}, "description": "Exact relative file paths to inspect or modify"},
-        "decisions": {"type": "array", "items": {"type": "string"}, "description": "Architectural and API decisions already made"},
-        "constraints": {"type": "array", "items": {"type": "string"}, "description": "Constraints, invariants, or out-of-scope boundaries"},
-        "verification_command": {"type": "string", "description": "Optional build/test command for the worker to run inside the sandbox"},
-        "max_turns": {"type": "integer", "minimum": 5, "maximum": 50},
+        "goal": {"type": "string", "maxLength": MAX_CODING_WORKER_GOAL_CHARS, "description": "Coding specification and acceptance criteria"},
+        "files": _coding_worker_list_schema(MAX_CODING_WORKER_FILE_CHARS, "Relative file paths to inspect or modify"),
+        "decisions": _coding_worker_list_schema(MAX_CODING_WORKER_SPEC_ITEM_CHARS, "Architectural and API decisions"),
+        "constraints": _coding_worker_list_schema(MAX_CODING_WORKER_SPEC_ITEM_CHARS, "Constraints or out-of-scope boundaries"),
+        "verification_command": {"type": "string", "maxLength": MAX_CODING_WORKER_COMMAND_CHARS,
+                                 "description": "Build/test command to run inside the sandbox"},
+        "max_turns": {"type": "integer", "minimum": 5, "maximum": MAX_CODING_WORKER_TURNS},
         "timeout_seconds": {"type": "integer", "minimum": 60, "maximum": 1800}},
         "required": ["goal"], "additionalProperties": False},
     "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
@@ -939,22 +951,22 @@ def chat_archive_available(options):
     return bool(getattr(options, "chat_archive", None) and options.chat and CHAT_ID.fullmatch(options.chat))
 
 
-def _validate_string_list(value, field, max_items=40, max_item_chars=500):
+def _validate_string_list(value, field, max_item_chars):
     if value is None:
         return []
     if not isinstance(value, list):
         raise ValueError(f"{field} must be a list of strings")
-    if len(value) > max_items:
-        raise ValueError(f"{field} exceeds maximum of {max_items} items")
+    if len(value) > MAX_CODING_WORKER_LIST_ITEMS:
+        raise ValueError(f"{field} exceeds maximum of {MAX_CODING_WORKER_LIST_ITEMS} items (got {len(value)})")
     cleaned = []
-    for item in value:
+    for index, item in enumerate(value):
         if not isinstance(item, str):
-            raise ValueError(f"{field} items must be strings")
+            raise ValueError(f"{field}[{index}] must be a string")
         text = item.strip()
         if not text:
             continue
         if len(text) > max_item_chars:
-            raise ValueError(f"{field} item exceeds {max_item_chars} characters")
+            raise ValueError(f"{field}[{index}] exceeds {max_item_chars} characters (got {len(text)})")
         cleaned.append(text)
     return cleaned
 
@@ -968,24 +980,26 @@ def run_coding_worker(options, arguments):
     if not isinstance(goal, str) or not goal.strip():
         raise ValueError("goal must be a non-empty string")
     goal = goal.strip()
-    if len(goal) > 4000:
-        raise ValueError("goal exceeds 4000 characters")
-    files = _validate_string_list(arguments.get("files"), "files")
-    decisions = _validate_string_list(arguments.get("decisions"), "decisions")
-    constraints = _validate_string_list(arguments.get("constraints"), "constraints")
+    if len(goal) > MAX_CODING_WORKER_GOAL_CHARS:
+        raise ValueError(f"goal exceeds {MAX_CODING_WORKER_GOAL_CHARS} characters (got {len(goal)})")
+    files = _validate_string_list(arguments.get("files"), "files", MAX_CODING_WORKER_FILE_CHARS)
+    decisions = _validate_string_list(arguments.get("decisions"), "decisions", MAX_CODING_WORKER_SPEC_ITEM_CHARS)
+    constraints = _validate_string_list(arguments.get("constraints"), "constraints", MAX_CODING_WORKER_SPEC_ITEM_CHARS)
     verification_command = arguments.get("verification_command")
     if verification_command is not None:
         if not isinstance(verification_command, str):
             raise ValueError("verification_command must be a string")
         verification_command = verification_command.strip()
-        if len(verification_command) > 600:
-            raise ValueError("verification_command exceeds 600 characters")
+        if len(verification_command) > MAX_CODING_WORKER_COMMAND_CHARS:
+            raise ValueError(
+                f"verification_command exceeds {MAX_CODING_WORKER_COMMAND_CHARS} characters (got {len(verification_command)})"
+            )
         if not verification_command:
             verification_command = None
     max_turns = arguments.get("max_turns")
     if max_turns is not None:
-        if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 5 or max_turns > 50:
-            raise ValueError("max_turns must be an integer between 5 and 50")
+        if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 5 or max_turns > MAX_CODING_WORKER_TURNS:
+            raise ValueError(f"max_turns must be an integer between 5 and {MAX_CODING_WORKER_TURNS}")
     timeout_seconds = arguments.get("timeout_seconds")
     if timeout_seconds is not None:
         if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or timeout_seconds < 60 or timeout_seconds > 1800:

@@ -385,7 +385,7 @@ private struct CodingWorkerSettingsCard: View {
     }
 
     private var maxTurnsOptions: [DeskSelectOption<Int>] {
-        [10, 15, 25, 35, 50].map { DeskSelectOption(value: $0, title: "\($0)") }
+        [10, 15, 25, 35, 45, 50, 60].map { DeskSelectOption(value: $0, title: "\($0)") }
     }
 
     private var timeoutOptions: [DeskSelectOption<Int>] {

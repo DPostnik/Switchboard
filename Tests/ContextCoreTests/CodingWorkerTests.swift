@@ -11,7 +11,7 @@ import TestSupport
     #expect(defaults.enabled == true)
     #expect(defaults.model == "claude-opus-5-6")
     #expect(defaults.effort == "medium")
-    #expect(defaults.maxTurns == 35)
+    #expect(defaults.maxTurns == 45 && CodingWorkerSettings.maxMaxTurns == 60)
     #expect(defaults.timeoutSeconds == 1200)
     #expect(CodingWorkerSettings(timeoutSeconds: 9999).clamped.timeoutSeconds == 1800)
 
@@ -241,6 +241,62 @@ import TestSupport
     #expect(call4["result"]["content"].array.first?["text"].string?.contains("between 60 and 1800") == true)
 }
 
+@Test func codingWorkerServerLimitsMatchTheAppAndNameTheItem() throws {
+    let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("ChatDirectoryRuntime/server.py")
+    let temp = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-limits-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: temp) }
+    let spec = CodingWorkerRequest.maxSpecItemChars, command = CodingWorkerRequest.maxCommandChars
+    #expect(spec == 1500 && command == 1000 && CodingWorkerRequest.maxItemChars == 500)
+    func text(_ count: Int) -> JSONValue { .string(String(repeating: "x", count: count)) }
+    let calls: [[String: JSONValue]] = [
+        ["decisions": .array([text(spec + 1)])],
+        ["constraints": .array([text(1), text(spec + 1)])],
+        ["files": .array([text(501)])],
+        ["verification_command": text(command + 1)],
+        ["max_turns": .number(61)],
+        ["decisions": .array([text(spec)]), "constraints": .array([text(spec)]), "verification_command": text(command), "max_turns": .number(60)],
+    ]
+    var requests = [JSONValue.object(["jsonrpc": .string("2.0"), "id": .number(0), "method": .string("tools/list")])]
+    for (index, call) in calls.enumerated() {
+        requests.append(.object([
+            "jsonrpc": .string("2.0"), "id": .number(Double(index + 1)), "method": .string("tools/call"),
+            "params": .object(["name": .string("run_coding_worker"), "arguments": .object(call.merging(["goal": .string("G")]) { own, _ in own })]),
+        ]))
+    }
+    let process = Process(), stdin = Pipe(), stdout = Pipe()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    process.arguments = ["-I", script.path, "--chat", "chat-test", "--coding-worker", temp.path]
+    process.standardInput = stdin; process.standardOutput = stdout; process.standardError = FileHandle.nullDevice
+    try process.run()
+    for request in requests { try stdin.fileHandleForWriting.write(contentsOf: JSONEncoder().encode(request) + Data("\n".utf8)) }
+    try stdin.fileHandleForWriting.close()
+    let replies = try stdout.fileHandleForReading.readDataToEndOfFile().split(separator: UInt8(ascii: "\n"))
+        .map { try JSONDecoder().decode(JSONValue.self, from: Data($0)) }
+    process.waitUntilExit()
+    try #require(replies.count == requests.count)
+
+    let tool = try #require(replies[0]["result"]["tools"].array.first { $0["name"].string == "run_coding_worker" })
+    let schema = tool["inputSchema"]["properties"]
+    #expect(schema["goal"]["maxLength"].int == CodingWorkerRequest.maxGoalChars)
+    for (field, limit) in [("files", CodingWorkerRequest.maxItemChars), ("decisions", spec), ("constraints", spec)] {
+        #expect(schema[field]["maxItems"].int == CodingWorkerRequest.maxListCount && schema[field]["items"]["maxLength"].int == limit)
+    }
+    #expect(schema["verification_command"]["maxLength"].int == command)
+    #expect(schema["max_turns"]["maximum"].int == CodingWorkerSettings.maxMaxTurns)
+
+    let expected = [
+        "decisions[0] exceeds 1500 characters (got 1501)", "constraints[1] exceeds 1500 characters (got 1501)",
+        "files[0] exceeds 500 characters (got 501)", "verification_command exceeds 1000 characters (got 1001)",
+        "max_turns must be an integer between 5 and 60",
+    ]
+    for (index, message) in expected.enumerated() {
+        let result = replies[index + 1]["result"]
+        #expect(result["isError"].bool == true && result["content"].array.first?["text"].string?.contains(message) == true, "\(result)")
+    }
+    #expect(replies[6]["result"]["isError"].bool != true, "\(replies[6])")
+}
+
 @Test func codingWorkerStateNeverShowsMoreTurnsThanItsLimit() {
     var state = CodingWorkerState(id: "cw", goal: "G", model: "m", effort: "medium", maxTurns: 25, timeoutSeconds: 600, currentTurn: 40)
     #expect(state.currentTurn == 25)
@@ -359,6 +415,60 @@ private final class ProgressLog: @unchecked Sendable {
     out({'type':'result','subtype':'error_max_turns','is_error':True,'num_turns':6})
     """, maxTurns: 5)
     #expect(run.result.status == .maxTurns && run.result.turnsUsed == 5)
+}
+
+@Test func codingWorkerReportsTheTokensOfTheRun() async throws {
+    // Usage repeats per block and grows in the deltas; the sub-agent's call runs in its own context.
+    let calls = """
+    def event(value,**extra): out({'type':'stream_event','event':value,**extra})
+    def usage(new,read,output): return {'input_tokens':new,'cache_read_input_tokens':read,'output_tokens':output}
+    event({'type':'message_start','message':{'id':'m1','usage':usage(100,0,1)}})
+    tool('m1','Read',usage=usage(100,0,1))
+    event({'type':'message_delta','usage':{'output_tokens':20}})
+    event({'type':'message_start','message':{'id':'s1','usage':usage(9000,0,9)}},parent_tool_use_id='m1Read')
+    out({'type':'assistant','parent_tool_use_id':'m1Read','message':{'id':'s1','content':[],'usage':usage(9000,0,9)}})
+    text('m2','COMPLETED',usage=usage(10,100,5))
+
+    """
+    let completed = try await runFixtureWorker(frames: calls + """
+    out({'type':'result','subtype':'success','is_error':False,'num_turns':2,'result':'COMPLETED','usage':usage(115,100,30)})
+    """, maxTurns: 5)
+    #expect(completed.result.status == .completed, "\(completed.result.error ?? "")")
+    #expect(completed.result.tokens == TokenCounters(input: 215, cached: 100, output: 30))
+
+    // No result frame arrives, so the observed calls are the total; the call over the limit was still made.
+    let limited = try await runFixtureWorker(frames: calls + "text('m3','Third',usage=usage(1,200,2))", maxTurns: 2)
+    #expect(limited.result.status == .maxTurns, "\(limited.result.error ?? "")")
+    #expect(limited.result.tokens == TokenCounters(input: 411, cached: 300, output: 27))
+
+    let silent = try await runFixtureWorker(frames: "out({'type':'result','subtype':'success','is_error':False,'num_turns':1,'result':'COMPLETED'})", maxTurns: 5)
+    #expect(silent.result.status == .completed && silent.result.tokens == nil)
+}
+
+@Test func codingWorkerStateKeepsTokensOfFinishedAndStoppedRuns() throws {
+    let tokens = TokenCounters(input: 215, cached: 100, output: 30)
+    func result(_ status: CodingWorkerStatus, tokens: TokenCounters?) -> CodingWorkerResult {
+        .init(workerID: "cw", status: status, model: "m", effort: "medium", turnsUsed: 2, maxTurns: 5, elapsedSeconds: 1, summary: "", tokens: tokens)
+    }
+    let running = CodingWorkerState(id: "cw", goal: "G", model: "m", effort: "medium", maxTurns: 5, timeoutSeconds: 60)
+    var finished = running
+    finished.finish(result: result(.completed, tokens: tokens))
+    #expect(finished.tokens == tokens)
+
+    var stopped = running
+    stopped.markStoppedByUser()
+    stopped.recordChanges(of: result(.cancelled, tokens: tokens))
+    #expect(stopped.tokens == tokens && stopped.status == .cancelled)
+    stopped.recordChanges(of: result(.cancelled, tokens: nil))
+    #expect(stopped.tokens == tokens)
+
+    let data = try JSONEncoder().encode(finished)
+    #expect(try JSONDecoder().decode(CodingWorkerState.self, from: data) == finished)
+    // State saved by an older build has no such key.
+    var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(object.removeValue(forKey: "tokens") != nil)
+    let old = try JSONDecoder().decode(CodingWorkerState.self, from: JSONSerialization.data(withJSONObject: object))
+    #expect(old.tokens == nil && old.status == .completed)
 }
 
 @Test func codingWorkerStoppedBeforeItsProcessStartsRunsNothing() async throws {

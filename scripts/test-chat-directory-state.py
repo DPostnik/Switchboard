@@ -998,6 +998,68 @@ class Phase3AppStateToolsTests(unittest.TestCase):
         self.assertEqual(u_proj["groups"][0]["project"], "vacancy-prepare")
         self.assertEqual(u_proj["totals"]["turns"], 2)
 
+    def test_usage_summary_counts_coding_workers(self):
+        def worker(name, age, tokens=None, **extra):
+            end = self.apple_now - age
+            value = {"id": name, "goal": "Goal " + "g" * 200, "model": "claude-opus-5-6", "status": "completed", "currentTurn": 4,
+                     "startedAt": end - 100, "updatedAt": end, "finishedAt": end, **extra}
+            if tokens:
+                value["tokens"] = dict(zip(("input", "cached", "output"), tokens))
+            return value
+
+        chats = {chat["id"]: chat for chat in self.app_state["chats"]}
+        current = worker("cw-1", 50, (5000, 4000, 100))
+        # The history repeats the current run, holds a run of an older build and one outside the window.
+        chats[self.chat_mob].update(codingWorker=current, codingWorkerHistory=[
+            current, worker("cw-legacy", 55), worker("cw-old", 40 * 86400, (70000, 0, 7))])
+        chats[self.chat_web]["codingWorker"] = worker("cw-web", 45, (300, 0, 20))
+        for path in (self.meta_db, Path(str(self.meta_db) + "-wal"), Path(str(self.meta_db) + "-shm")):
+            path.unlink(missing_ok=True)
+        create_metadata_db(self.meta_db, self.app_state, extra_rows={
+            f"timing:{self.chat_mob}": {"t": {"startedAt": self.apple_now - 70, "completedAt": self.apple_now - 60, "durationSeconds": 10,
+                                              "tokens": {"counts": {"input": 10, "cached": 0, "output": 5}}}}})
+        since = datetime.fromtimestamp(self.now_ts - 86400, timezone.utc).isoformat()
+        variants = [
+            {}, {"include_coding_workers": False}, {"group_by": "agent"}, {"agent": "codex"}, {"agent": "claude-code"},
+            {"project": "hidden-proj"}, {"chat_id": self.chat_mob}, {"offset": 1}, {"since": None}, {"include_coding_workers": 1},
+        ]
+        reqs = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "usage_summary", "arguments": {
+                    key: value for key, value in {"since": since, **variant}.items() if value is not None}}}
+                for i, variant in enumerate(variants, 1)]
+        replies, _ = run_mcp(RUNTIME_DIR / "server.py", ["--root", str(self.root), "--chat", "own", "--app-state"], reqs)
+        self.assertTrue(replies[len(variants)]["result"]["isError"])
+        plain, without, by_agent, codex, claude, project, chat, paged, unbounded = (
+            json.loads(replies[i]["result"]["content"][0]["text"]) for i in range(1, len(variants)))
+
+        runs = plain["coding_workers"]
+        self.assertEqual({key: value for key, value in runs.items() if key != "top_runs"}, {
+            "included": True, "runs": 3, "runs_without_tokens": 1, "turns": 12, "duration_seconds": 300, "input_tokens": 5300,
+            "cached_tokens": 4000, "uncached_tokens": 1300, "output_tokens": 120, "total_tokens": 5420})
+        self.assertEqual([run["worker_id"] for run in runs["top_runs"]], ["cw-1", "cw-web", "cw-legacy"])
+        self.assertIsNone(runs["top_runs"][2]["total_tokens"])
+        self.assertEqual(plain["totals"], {"turns": 1, "duration_seconds": 10, "input_tokens": 5310, "cached_tokens": 4000,
+                                           "uncached_tokens": 1310, "output_tokens": 125, "total_tokens": 5435})
+        mobile = plain["groups"][0]
+        self.assertEqual((mobile["chat_id"], mobile["agent"], mobile["total_tokens"], mobile["coding_worker_runs"], mobile["coding_worker_tokens"]),
+                         (self.chat_mob, "antigravity", 5115, 2, 5100))
+
+        self.assertNotIn("coding_workers", without)
+        self.assertEqual(without["totals"]["total_tokens"], 15)
+        self.assertNotIn("coding_worker_runs", without["groups"][0])
+
+        agents = {group["agent"]: group for group in by_agent["groups"]}
+        self.assertEqual(set(agents), {"claude-code", "antigravity"})
+        self.assertEqual((agents["claude-code"]["total_tokens"], agents["antigravity"]["total_tokens"]), (5420, 15))
+        self.assertTrue(by_agent["tokens_available_by_agent"]["claude-code"])
+
+        self.assertEqual((codex["coding_workers"]["runs"], codex["totals"]["total_tokens"]), (0, 0))
+        self.assertEqual((claude["coding_workers"]["runs"], claude["totals"]["total_tokens"]), (3, 5420))
+        self.assertEqual([run["worker_id"] for run in project["coding_workers"]["top_runs"]], ["cw-web"])
+        self.assertEqual((chat["coding_workers"]["runs"], chat["totals"]["total_tokens"]), (2, 5115))
+        self.assertEqual(paged["coding_workers"]["runs"], 3)
+        self.assertNotIn("top_runs", paged["coding_workers"])
+        self.assertEqual(unbounded["coding_workers"]["runs"], 4)
+
     def test_capability_ledger_modes_redaction_and_older_schema(self):
         args = ["--root", str(self.root), "--chat", "own", "--app-state"]
         reqs = [

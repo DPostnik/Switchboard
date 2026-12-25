@@ -215,7 +215,7 @@ public enum PromptCacheState: Sendable, Equatable {
     public var needsAttention: Bool { if case .warm = self { false } else { true } }
 }
 
-public struct TokenCounters: Codable, Sendable, Equatable {
+public struct TokenCounters: Codable, Sendable, Hashable {
     public var input: Int
     public var cached: Int
     public var output: Int
