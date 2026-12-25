@@ -15,7 +15,8 @@ extension WorkspaceModel {
     func scheduleTurnCheck(_ id: String) {
         cancelTurnCheck(id)
         guard !shuttingDown, !isRoutineChat(id), chat(id)?.isCoordinator != true else { return }
-        let delay = turnCheckDelay
+        // A finished group waits only for this check before its digest.
+        let delay = isLastOfCoordinatorGroup(id) ? min(turnCheckDelay, coordinatorAutomation.groupCheckDelay) : turnCheckDelay
         turnCheckTimers[id] = Task { [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }
             guard let self else { return }
@@ -76,6 +77,7 @@ extension WorkspaceModel {
                               summary: outcome.summary, question: outcome.question)
         state.chats[index].turnCheck = check
         persist(); refreshDockBadge()
+        reconcileCoordinatorDigests()
         return check
     }
 

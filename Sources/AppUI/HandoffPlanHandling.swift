@@ -848,11 +848,13 @@ enum HandoffModelValidationOutcome: Equatable {
             let proposals = HandoffProposalInbox.load(state: snapshot, directory: proposalsDir)
             return (plans, proposals)
         }.value
+        let plansChanged = !handoffPlansLoaded || loaded != handoffPlans
         handoffPlansLoaded = true
         if loaded != handoffPlans {
             handoffPlans = loaded
         }
         closeReplacedHandoffPlans(loaded)
+        if plansChanged { markCoordinatorDigestPlans(loaded) }
         logHandoffPlanStates()
         let actions = planHandoffPlanReconciliation(plans: loaded, currentProposals: currentProposals)
         guard !actions.removeIDs.isEmpty || !actions.writeProposals.isEmpty else { return }
@@ -876,13 +878,26 @@ enum HandoffModelValidationOutcome: Equatable {
     }
 
     private func applyHandoffPlans(_ loaded: [HandoffPlan]) {
+        let changed = !handoffPlansLoaded || loaded != handoffPlans
         handoffPlansLoaded = true
         if loaded != handoffPlans {
             handoffPlans = loaded
         }
         closeReplacedHandoffPlans(loaded)
+        if changed { markCoordinatorDigestPlans(loaded) }
         logHandoffPlanStates()
         reconcileHandoffPlanProposals(plans: loaded)
+    }
+
+    /// Plans the coordinator made since this launch get a digest when they finish; an earlier plan never gets a late one.
+    private func markCoordinatorDigestPlans(_ plans: [HandoffPlan]) {
+        // Plan files keep whole seconds.
+        for plan in plans where plan.createdAt.addingTimeInterval(1) >= launchedAt && chat(plan.sourceChatID)?.isCoordinator == true
+            && handoffPlanControl(for: plan.id).coordinatorDigestEligible == nil {
+            mutateHandoffPlanControl(for: plan.id) { $0.coordinatorDigestEligible = true }
+            persist()
+        }
+        reconcileCoordinatorDigests()
     }
 
     /// Deterministic reconciliation planner using a single proposal list and a `Set<String>` of active IDs.
@@ -1120,6 +1135,7 @@ enum HandoffModelValidationOutcome: Equatable {
         withdrawHandoffPlanProposals(planKey)
         persist()
         refreshHandoffProposals()
+        reconcileCoordinatorDigests()
     }
 
     /// Removes the plan's cards that were not launched.
@@ -1231,6 +1247,7 @@ enum HandoffModelValidationOutcome: Equatable {
             mutateHandoffPlanControl(for: planKey) { $0.finishedAt = $0.finishedAt ?? Date() }
             persist()
             refreshHandoffProposals()
+            reconcileCoordinatorDigests()
             return nil
         }
         let nextKey = nextStep.id.lowercased()

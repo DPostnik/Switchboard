@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- With the new Autonomy switch (off by default, in the Overview coordinator and in Settings), the coordinator quietly adds a digest when the chats it started are finished and once continues a chat that went silent, within daily budgets and only with enough quota; a chat it stopped but could not continue appears in Waiting for you.
+
 - The Overview coordinator now adds one final `feature-video-guide` walkthrough step to handoff plans that ship a notable UI feature (one video per plan, skipping bug fixes, single-control tweaks, and non-UI work).
 
 - At your request the Overview coordinator can now write to other chats, stop and continue them, change their model or reasoning effort, and list what waits for your approval; every action appears in a new Actions list in its panel, with Undo for model changes, archiving and messages that are still queued. Turns that the app started itself (after a limit reset or a restart) cannot change other chats, archive them or prepare handoff cards.

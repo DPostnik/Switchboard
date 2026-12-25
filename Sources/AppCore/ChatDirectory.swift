@@ -100,7 +100,7 @@ public enum ChatDirectory {
     public static func state(_ state: ChatState, unread: Bool) -> String {
         switch state {
         case .waiting(.approval): "needs-approval"
-        case .waiting(.question), .waiting(.browser), .waiting(.reply): "needs-answer"
+        case .waiting(.question), .waiting(.browser), .waiting(.coordinatorPaused), .waiting(.reply): "needs-answer"
         case .waiting(.failed): "failed"
         case .inProgress(.running): "working"
         case .waiting(.important), .waiting(.pullRequest), .inProgress, .done: unread ? "unread" : "idle"

@@ -206,6 +206,9 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     public var handoffOrigin: HandoffProvenance?
     /// The Switchboard chat ID that spawned this chat via a cross-project/task handoff card.
     public var handoffParentChatID: String?
+    /// The coordinator's wave of cards that started this chat; its chats get one digest (`CoordinatorGroupResolver`). Nil on
+    /// chats started before digests existed.
+    public var coordinatorWaveID: String?
     /// The latest completion remains unread until its transcript end is visible.
     public var unreadCompletionID: String?
     public var hasUnreadResponse: Bool { unreadCompletionID != nil }
@@ -518,6 +521,13 @@ public struct SavedState: Codable, Sendable {
     public var overviewActions: [OverviewActionRecord]?
     /// What the Overview coordinator did to other chats, oldest first (`CoordinatorActionRecord.limit`).
     public var coordinatorActions: [CoordinatorActionRecord]?
+    /// The coordinator may act without a request from the user; absent means off.
+    public var coordinatorAutonomyEnabled: Bool?
+    public var isCoordinatorAutonomyEnabled: Bool { coordinatorAutonomyEnabled == true }
+    /// Digests of finished chat groups (`CoordinatorDigestOutbox`), oldest first.
+    public var coordinatorDigestOutbox: [CoordinatorDigestRecord]?
+    public var coordinatorAntiLoop: CoordinatorAntiLoopState?
+    public var coordinatorWakeupBudget: CoordinatorWakeupBudget?
     /// App-owned control state for multi-step `/handoff-plan` workflows, keyed by lowercase `planID`.
     public var handoffPlanControls: [String: HandoffPlanControl]?
     /// Global default for delegating Antigravity (Gemini) coding tasks to a Claude CLI worker (`run_coding_worker`).

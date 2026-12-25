@@ -144,6 +144,8 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     /// What exactly is unavailable while `pausedReason` is `.targetUnavailable`, in the app language of that moment.
     public var pausedDetail: String?
     public var evaluatedAutoAdvanceStepIDs: Set<String>
+    /// Set on plans of the coordinator made since digests exist; an earlier plan never gets one.
+    public var coordinatorDigestEligible: Bool?
 
     public init(
         stepChatIDs: [String: String] = [:],
@@ -161,7 +163,8 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         stepOverrides: [String: HandoffPlanStepOverride] = [:],
         pausedReason: HandoffPlanPauseReason? = nil,
         pausedDetail: String? = nil,
-        evaluatedAutoAdvanceStepIDs: Set<String> = []
+        evaluatedAutoAdvanceStepIDs: Set<String> = [],
+        coordinatorDigestEligible: Bool? = nil
     ) {
         self.stepChatIDs = stepChatIDs
         self.stepLaunchStates = stepLaunchStates
@@ -179,11 +182,13 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         self.pausedReason = pausedReason
         self.pausedDetail = pausedDetail
         self.evaluatedAutoAdvanceStepIDs = evaluatedAutoAdvanceStepIDs
+        self.coordinatorDigestEligible = coordinatorDigestEligible
     }
 
     private enum CodingKeys: String, CodingKey {
         case stepChatIDs, stepLaunchStates, dismissedStepIDs, skippedStepIDs, manualStepCompletions, cancelledAt, finishedAt, closedAt, replacedAt
         case autoAdvanceEnabled, autoAdvanceOpenChat, planImmutableDigest, approvedSteps, stepOverrides, pausedReason, pausedDetail, evaluatedAutoAdvanceStepIDs
+        case coordinatorDigestEligible
     }
 
     public init(from decoder: Decoder) throws {
@@ -205,6 +210,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         pausedReason = try container.decodeIfPresent(HandoffPlanPauseReason.self, forKey: .pausedReason)
         pausedDetail = try container.decodeIfPresent(String.self, forKey: .pausedDetail)
         evaluatedAutoAdvanceStepIDs = try container.decodeIfPresent(Set<String>.self, forKey: .evaluatedAutoAdvanceStepIDs) ?? []
+        coordinatorDigestEligible = try container.decodeIfPresent(Bool.self, forKey: .coordinatorDigestEligible)
     }
 }
 

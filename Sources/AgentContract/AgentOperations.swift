@@ -68,7 +68,7 @@ public struct AgentExecutionRequest: Sendable {
 /// Deliberately closed recipes; JSON schemas and native tool-disabling flags live in adapters.
 public struct AgentGenerationRequest: Sendable {
     public static let maximumInputBytes = 128 * 1024
-    public enum Recipe: String, Sendable { case chatTitleV1, archiveSummaryV1, planReviewV1, turnProgressV1, turnTriageV1 }
+    public enum Recipe: String, Sendable { case chatTitleV1, archiveSummaryV1, planReviewV1, turnProgressV1, turnTriageV1, coordinatorDigestV1 }
     public let id: UUID
     /// A Codex archive summary can receive bounded excerpts from another adapter without a Codex session.
     public let source: AgentSessionReference?
@@ -94,6 +94,8 @@ public enum AgentGenerationOutput: Sendable {
     case turnProgress(String)
     /// Whether a finished turn waits for the user, with a short summary of the chat and, when it waits, what to decide.
     case turnTriage(waits: Bool, summary: String, question: AgentTurnQuestion?, usage: AgentUsage?)
+    /// A short text about a finished group of chats that the coordinator started.
+    case coordinatorDigest(String, usage: AgentUsage?)
 }
 
 /// What the user must decide, readable without the chat. Plain text written by a model about untrusted chat content.

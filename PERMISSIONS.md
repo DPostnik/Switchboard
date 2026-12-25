@@ -179,6 +179,9 @@ Do not reopen these without the user. Full specifications live in the topic guid
   `archive_chat`/`unarchive_chat` and chat control (send, stop, continue, model, list of pending
   requests). A mutating call needs the per-launch token and a turn the user started; app-started turns
   are refused, and a send at the user's request needs no second confirmation for any active chat.
+  With the user's autonomy switch on (default off), the app itself writes quiet digests (isolated,
+  no tools) and stops and continues a silent turn once with a fixed text: never during an open tool
+  call or card, for `Operator` or outside `nono`, within budgets and at 20% quota or more.
   It never answers approvals and never gets `run_coding_worker`. Accepted residual risk: retains
   shell and writes inside its project (`CoordinatorNote` is instruction-only). Details:
   [`guides/permissions/channel3-tools.md`](guides/permissions/channel3-tools.md).

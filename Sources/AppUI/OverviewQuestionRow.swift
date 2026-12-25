@@ -211,7 +211,7 @@ struct OverviewQuestionRow: View {
         Button(L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } }
             .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).fixedSize()
         // An open request is settled only by its answer in the chat.
-        if waiting == .reply || waiting == .failed {
+        if waiting == .reply || waiting == .failed || waiting == .coordinatorPaused {
             Button(L10n.text("Решено", "Resolved")) { resolve() }
                 .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).fixedSize().disabled(sending)
                 .help(L10n.text("Дело сделано: убрать из списка. Повтор этого же вопроса не вернёт карточку, новый вопрос появится.",

@@ -4,7 +4,7 @@ import Foundation
 public enum ChatState: Equatable, Sendable {
     /// What the chat needs from the user, most urgent first.
     public enum Waiting: Int, Comparable, Sendable {
-        case approval = 0, question, browser, failed, reply, important, pullRequest
+        case approval = 0, question, browser, failed, coordinatorPaused, reply, important, pullRequest
 
         public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 
@@ -12,7 +12,7 @@ public enum ChatState: Equatable, Sendable {
         public var hasOwnCard: Bool {
             switch self {
             case .browser, .important, .pullRequest: true
-            case .approval, .question, .failed, .reply: false
+            case .approval, .question, .failed, .coordinatorPaused, .reply: false
             }
         }
 
@@ -22,6 +22,7 @@ public enum ChatState: Equatable, Sendable {
             case .question: L10n.text("Нужен ответ", "Needs an answer")
             case .browser: L10n.text("Нужна помощь в браузере", "Browser needs you")
             case .failed: L10n.text("Ошибка", "Failed")
+            case .coordinatorPaused: L10n.text("Остановлен координатором", "Paused by coordinator")
             case .reply: L10n.text("Ждёт твоего ответа", "Waits for your reply")
             case .important: L10n.text("Есть важное сообщение", "Has an important message")
             case .pullRequest: L10n.text("Пул-реквест требует внимания", "Pull request needs attention")
@@ -46,6 +47,8 @@ public enum ChatState: Equatable, Sendable {
         public var limit = false
         public var restart = false
         public var failed = false
+        /// The coordinator stopped the chat and nothing continued it.
+        public var coordinatorPaused = false
         public var queued = false
         /// The final message asks the user something.
         public var asks = false
@@ -63,8 +66,9 @@ public enum ChatState: Equatable, Sendable {
         if facts.running { return .inProgress(.running) }
         if facts.limit { return .inProgress(.limit) }
         if facts.restart { return .inProgress(.restart) }
-        // A failed turn pauses the queue, so queued messages do not move it on.
+        // A failed turn or a stop by the coordinator pauses the queue, so queued messages do not move it on.
         if facts.failed { return .waiting(.failed) }
+        if facts.coordinatorPaused { return .waiting(.coordinatorPaused) }
         if facts.queued { return .inProgress(.queued) }
         // A question stays visible while a dev server or a watcher keeps running.
         if facts.asks { return .waiting(.reply) }

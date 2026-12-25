@@ -152,6 +152,12 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   (limit, restart, interruption and background continuations). No trigger = refusal. The gate covers
   chat control, `archive_chat`/`unarchive_chat` (`.user` only) and new handoff cards and plans of the
   coordinator (others are discarded, a new plan is closed, a replaced card returns).
+  - Autonomy (`CoordinatorEventRouter.swift`, `SavedState.coordinatorAutonomyEnabled`, default off) is
+    app code and starts no coordinator turn. Digests use `AgentGenerationRunner.coordinatorDigest`
+    without tools. Stall recovery needs an unchanged silent turn without an open tool call or card, a
+    role other than `Operator`, an eligible external boundary, `CoordinatorAntiLoopState`,
+    `CoordinatorWakeupBudget` and `CoordinatorQuotaFloor`; it sends only `coordinatorContinueText`.
+    A stop without a continuation stays paused as `.coordinator` and waits for the user in Overview.
   - `send_chat_message` (`.user`; 1..16000 B) goes directly to any active chat, also with mail, My
     Chrome, Keychain items or `Operator` (user decision 2026-12-24), with the coordinator badge and
     `CoordinatorMessageNote`; a busy chat queues it. `interrupt_if_busy` refuses while a tool call is

@@ -121,11 +121,13 @@ public enum CoordinatorMessageNote {
     public static func contains(_ text: String) -> Bool { stripped(text) != text }
 }
 
-/// Agent-facing context with the coordinator's latest digest. Only its prefix is defined, so a transcript written by a
-/// newer build already hides it, including any markup inside. The note must end with "]".
+/// Agent-facing context with the coordinator's latest digests; `CoordinatorDigestContext` writes the note. It must begin
+/// with `start` and end with "]", or transcripts show it.
 public enum CoordinatorDigestContextNote {
     static let prefixes = ["[Switchboard: coordinator digest"]
+    public static let start = prefixes[0]
     static let separator = "\n\n"
+    public static func applying(_ note: String, to text: String) -> String { text + separator + note }
     public static func stripped(_ text: String) -> String { withoutNote(text, startingWith: prefixes.map { separator + $0 }) }
 }
 

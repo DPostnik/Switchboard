@@ -118,6 +118,13 @@ struct OverviewCoordinatorView: View {
             .buttonStyle(.plain).pointingHandCursor().foregroundStyle(AppPalette.inkSoft).background(ViewAnchor(reference: toggleArea))
             .help(open ? L10n.text("Свернуть переписку", "Hide the conversation") : L10n.text("Показать переписку", "Show the conversation"))
             Spacer(minLength: 0)
+            if model.state.isCoordinatorAutonomyEnabled, let pause = model.coordinatorAutonomyPause {
+                Label(pause, systemImage: "pause.circle").font(.ui(.caption)).foregroundStyle(AppPalette.attentionInk).lineLimit(1).help(pause)
+            }
+            Toggle(L10n.text("Автономия", "Autonomy"), isOn: Binding(get: { model.state.isCoordinatorAutonomyEnabled },
+                                                                     set: { model.setCoordinatorAutonomyEnabled($0) }))
+                .toggleStyle(.switch).controlSize(.mini).font(.ui(.caption)).foregroundStyle(AppPalette.muted).fixedSize().pointingHandCursor()
+                .help(CoordinatorAutonomySettings.summary)
             if let actions = model.state.coordinatorActions, !actions.isEmpty { CoordinatorActionsButton(model: model, actions: actions) }
             if chat != nil {
                 Menu {

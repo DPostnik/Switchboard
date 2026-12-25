@@ -225,6 +225,7 @@ private actor RunCounter {
     let labels: [(ChatState.Waiting, String, String)] = [
         (.approval, "Подтвердить", "Approve"), (.question, "Ответить", "Answer"), (.reply, "Ответить", "Answer"),
         (.browser, "Помочь в браузере", "Help in browser"), (.failed, "Проверить ошибку", "Check error"),
+        (.coordinatorPaused, "Продолжить чат", "Continue chat"),
         (.important, "Разобрать", "Look into it"), (.pullRequest, "Посмотреть PR", "Check PR"),
     ]
     for (waiting, russian, english) in labels {

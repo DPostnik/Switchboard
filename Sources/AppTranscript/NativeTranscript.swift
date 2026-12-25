@@ -1755,6 +1755,11 @@ public struct NativeTranscript: NSViewRepresentable {
                 }
                 result.append(header)
             }
+            if item.kind == AnchoredCoordinatorDigest.itemKind {
+                result.append(NSAttributedString(string: L10n.text("Сводка", "Digest") + "\n", attributes: [
+                    .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: AppPalette.ns.muted, .responseHeader: true
+                ]))
+            }
             if item.showsAuthor, let timing = item.timing {
                 let open = expandedMetrics.contains(item.id)
                 let attributes: [NSAttributedString.Key: Any] = [
@@ -1806,10 +1811,15 @@ public struct NativeTranscript: NSViewRepresentable {
         return result
     }
 
+    /// Text that can be copied as a whole: a message, or a digest the app wrote.
+    private static func isMessage(_ item: TranscriptItem) -> Bool {
+        item.kind == "user" || item.kind == "assistant" || item.kind == AnchoredCoordinatorDigest.itemKind
+    }
+
     /// Appends the optional copy control/timestamp, normalizes trailing newlines, and applies message styling.
     /// Returns the UTF-16 offset (including `prefixLength`) where trailing-newline trimming stopped.
     private func finalizeMessage(_ item: TranscriptItem, into result: NSMutableAttributedString, prefixLength: Int = 0) -> Int {
-        if (item.kind == "user" || item.kind == "assistant"), item.showsCopyControl, !item.text.isEmpty {
+        if Self.isMessage(item), item.showsCopyControl, !item.text.isEmpty {
             if !result.string.hasSuffix("\n") { result.append(NSAttributedString(string: "\n")) }
             let feedback = copyFeedback.flatMap { $0.id == item.id && $0.block == nil ? $0.succeeded : nil }
             result.append(copyControl(feedback: feedback,
@@ -2072,7 +2082,7 @@ public struct NativeTranscript: NSViewRepresentable {
             TranscriptChangesCard.restyle(text, range: range, width: container.containerSize.width, padding: container.lineFragmentPadding)
             return
         }
-        guard item.kind == "user" || item.kind == "assistant", (totalLength ?? range.length) > 2 else { return }
+        guard Self.isMessage(item), (totalLength ?? range.length) > 2 else { return }
         let width = max(1, transcript.textContainer?.containerSize.width ?? 600)
         let outgoing = item.kind == "user"
         let inset = outgoing ? Self.outgoingInset(item, width: width) : 0
@@ -2277,7 +2287,7 @@ public struct NativeTranscript: NSViewRepresentable {
         }
         if value.hasPrefix("app-copy:") {
             let id = String(value.dropFirst("app-copy:".count))
-            guard let item = previous.first(where: { $0.id == id && ($0.kind == "user" || $0.kind == "assistant") }),
+            guard let item = previous.first(where: { $0.id == id && Self.isMessage($0) }),
                   item.showsCopyControl, !item.text.isEmpty else { return true }
             // Copy the source body and, when the user did not write it, its author; never rendered headers, disclosures or adjacent messages.
             pasteboard.clearContents()

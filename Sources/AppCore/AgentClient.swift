@@ -220,4 +220,16 @@ public actor AgentGenerationRunner {
         }
         return (.init(decision: waits ? .waiting : .done, summary: summary, question: question), usage)
     }
+    /// One isolated digest of a finished chat group; `input` comes from `CoordinatorDigest.encode`.
+    public func coordinatorDigest(input: String, model: String, route: RequestRoute, environment: AgentGenerationEnvironment,
+                                  language: AppLanguage = L10n.language) async throws -> (text: String, usage: AgentUsage?) {
+        let context = try await integration.descriptor().value().context
+        let request = AgentGenerationRequest(source: nil, recipe: .coordinatorDigestV1, historicalInput: input,
+            model: .init(context: context, model: model), route: route.agentRoute, language: language.rawValue)
+        active = request.id; defer { active = nil }
+        guard case .coordinatorDigest(let text, let usage) = try await integration.generate(request, environment: environment, willStart: {}).value() else {
+            throw AgentOperationFailure(rejection: .invalidResponse, failure: nil)
+        }
+        return (text, usage)
+    }
 }

@@ -227,11 +227,14 @@ import Foundation
         loadedChatID = chat?.id
         // The token of the previous conversation stops working at once.
         if model.chatControlToken != nil { _ = model.chatControlAccess() }
-        guard let id = loadedChatID else { return }
+        guard let current = chat, let id = loadedChatID else { return }
         let saved = try? await model.store.loadTranscript(conversationID: id)
-        guard loadedChatID == id, let saved else { return }
+        let digests = await model.coordinatorDigests(current)
+        guard loadedChatID == id, saved != nil || !digests.isEmpty else { return }
         let arrived = transcript.items
-        transcript.replace(LocalHistory.items(saved))
+        var items = saved.map(LocalHistory.items) ?? []
+        AnchoredCoordinatorDigest.carry(from: digests, into: &items)
+        transcript.replace(items)
         arrived.forEach(transcript.merge)
     }
 
@@ -314,6 +317,8 @@ import Foundation
             $0.keepActive = true
         }.chat
         loadedChatID = chat.id
+        // Digests may wait for a conversation to appear in.
+        model.reconcileCoordinatorDigests()
         return chat
     }
 

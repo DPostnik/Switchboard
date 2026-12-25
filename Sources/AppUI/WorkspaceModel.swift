@@ -443,6 +443,8 @@ struct ChatRunState: Equatable {
     var turnCheckTimers: [String: Task<Void, Never>] = [:]
     var lastTurnCheck: Task<Void, Never>?
     var turnCheckDelay: Duration = .seconds(120)
+    /// Digests and stall recovery (`CoordinatorEventRouter.swift`).
+    let coordinatorAutomation = CoordinatorAutomationRuntime()
     var turnTriageOverride: (@MainActor (Chat) async -> TurnTriage.Outcome)?
     var autoArchiveInactivityThreshold: TimeInterval { state.resolvedAutoArchiveTimeout.interval }
     /// One-time launch pass that reduces the tool bodies of archived chats (`ActivityCleanup.swift`).
@@ -968,6 +970,7 @@ struct ChatRunState: Equatable {
         handoffReadyTask = Task { @MainActor [weak self] in
             guard let self else { return [] }
             let continuations = self.recoverHandoffPlansForBoot()
+            self.reconcileCoordinatorDigests()
             if isAppBundle {
                 Task { await self.sweepExpiredHandoffPlans() }
             }
@@ -1354,6 +1357,7 @@ struct ChatRunState: Equatable {
             let result = try await slot.client.limits()
             guard slot.limitsRequestID == requestID, agentState(id).authenticated, agentState(id).connected else { return }
             apply(limits: result, error: nil)
+            reconcileCoordinatorDigests()
         } catch let failure as AgentOperationFailure where failure.rejection == .staleContext {
             return
         } catch let failure as AgentOperationFailure where failure.rejection == .unsupported(.accountLimits) && slot.profile.noLimitsNotice != nil {
@@ -1460,10 +1464,11 @@ struct ChatRunState: Equatable {
         if recentOpenTranscripts[chat.id] == nil {
             do {
                 let saved = try await store.loadTranscript(conversationID: chat.id)
-                let sent = await coordinatorSent(chat.id)
+                let sent = await coordinatorSent(chat.id), digests = await coordinatorDigests(chat)
                 guard selectionGeneration == generation else { return }
                 var loadedItems = saved.map(LocalHistory.items) ?? []
                 LocalHistory.applyOrigin(to: &loadedItems, records: sent)
+                AnchoredCoordinatorDigest.carry(from: digests, into: &loadedItems)
                 items = loadedItems
                 localHistoryNotice = LocalHistory.notice(saved)
                 savedCompleteness = saved?.completeness
@@ -1492,7 +1497,7 @@ struct ChatRunState: Equatable {
                 let history = try await self.clientForChat(chat.id).history(session)
                 guard !Task.isCancelled, self.selectionGeneration == generation else { return }
                 // Engine histories have no plans; the stored transcript shown so far keeps each turn's latest one.
-                let planned = AgentPlan.carry(from: self.items, into: history)
+                let planned = AnchoredCoordinatorDigest.carry(from: await self.coordinatorDigests(chat), into: AgentPlan.carry(from: self.items, into: history))
                 let timings = try await self.store.loadTimings(threadID: chat.id)
                 let sent = await self.coordinatorSent(chat.id)
                 guard !Task.isCancelled, self.selectionGeneration == generation else { return }
@@ -1571,7 +1576,8 @@ struct ChatRunState: Equatable {
                 guard !Task.isCancelled else { return }
                 // Plans live only in the stored transcript; keep them when it is rewritten from the engine's history.
                 let stored = (try? await store.loadTranscript(conversationID: chat.id)).flatMap { $0 }.map(LocalHistory.items) ?? []
-                let turns = LocalHistory.applyOrigin(to: AgentPlan.carry(from: stored, into: history),
+                let kept = AnchoredCoordinatorDigest.carry(from: await coordinatorDigests(chat), into: AgentPlan.carry(from: stored, into: history))
+                let turns = LocalHistory.applyOrigin(to: kept,
                                                      records: await coordinatorSent(chat.id), previous: stored)
                 let timings = try await store.loadTimings(threadID: chat.id)
                 // Encoding a long transcript takes tens of milliseconds; on the main actor it made scrolling stutter.
@@ -1785,6 +1791,7 @@ struct ChatRunState: Equatable {
             }
         }
         refreshDockBadge()
+        reconcileCoordinatorDigests()
     }
     private func saveArchived(_ ids: [String]) async {
         guard !ids.isEmpty else { return }
@@ -2024,8 +2031,11 @@ struct ChatRunState: Equatable {
                      origin: MessageOrigin = .user, coordinatorActionID: String? = nil) async -> DeliveryOutcome {
         let message = QueuedMessage(id: localID, threadID: threadID, projectID: project.id, text: text, model: model, effort: effort,
                                     origin: origin == .user ? nil : origin, coordinatorActionID: coordinatorActionID)
+        if origin == .user { noteCoordinatorUserTurn(threadID) }
         if shuttingDown { holdForRestart(message, first: false); return .queued }
         let waiting = queuedMessages.contains { $0.threadID == threadID }
+        // The user continues the chat, so the coordinator's stop is over.
+        if origin == .user, !waiting, queuePauseOwner(threadID: threadID) == .coordinator { releaseQueue(threadID) }
         let heldByWorker = codingWorkerHoldsChat(threadID)
         if isChatWorking(threadID) || heldByWorker || waiting {
             if heldByWorker { noteMessageWaitsForCodingWorker() }
@@ -2387,6 +2397,14 @@ struct ChatRunState: Equatable {
             }
             let jobNote = scheduledRun == nil ? chat(id)?.job?.pendingNote : nil
             if let jobNote { outgoing = ChatJobNote.applying(ChatJob.noteText(jobNote), to: outgoing) }
+            var digestIDs: Set<String> = []
+            if chat(id)?.isCoordinator == true, coordinator.trigger(for: localID) == .user {
+                let digests = CoordinatorDigestOutbox(state.coordinatorDigestOutbox).pendingContext(coordinatorChatID: id)
+                if let note = CoordinatorDigestContext.note(digests) {
+                    outgoing = CoordinatorDigestContextNote.applying(note, to: outgoing)
+                    digestIDs = Set(digests.map(\.digestID))
+                }
+            }
             if chat(id)?.isCoordinator == true, let note = coordinator.note(for: localID) { outgoing = CoordinatorNote.applying(note, to: outgoing) }
             if origin == .coordinator { outgoing = CoordinatorMessageNote.applying(CoordinatorMessageNote.text, to: outgoing) }
             if mobileRemote.attachmentsEnabled, let chat = chat(id), state.remoteProjectIDs.contains(chat.projectID.uuidString) {
@@ -2472,6 +2490,7 @@ struct ChatRunState: Equatable {
             // Set before the steps below: their failure must not read as "not sent".
             outcome = submittedTurn == nil ? .unknown : .accepted
             coordinator.confirmTurn(localID: localID, turnID: submittedTurn)
+            if outcome == .accepted { markCoordinatorDigestsSent(digestIDs) }
             if threadID == nil && scheduledRun == nil {
                 generateChatTitle(id, firstMessage: text, model: effectiveModel, route: route)
             }
@@ -2654,6 +2673,7 @@ struct ChatRunState: Equatable {
         }
         // A chat that handed its work to a coding worker is judged after the turn the worker wakes.
         if hasChat(threadID), !isCodingWorkerActive(chatID: threadID) { scheduleTurnCheck(threadID) }
+        reconcileCoordinatorDigests()
         scheduleQueue(threadID: threadID)
     }
     private func setDelivery(_ id: String, phase: String) {
@@ -2789,6 +2809,7 @@ struct ChatRunState: Equatable {
         activityCleanupTask?.cancel()
         stopAutoArchiveClock()
         stopTurnChecks()
+        await stopCoordinatorAutomation()
         openChatHistoryTask?.cancel(); openChatHistoryTask = nil
         for task in historyRefreshTasks.values { task.cancel() }
         let archiveWorkers = Array(summaryWorkers.values)

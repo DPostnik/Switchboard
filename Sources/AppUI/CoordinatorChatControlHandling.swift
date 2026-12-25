@@ -217,7 +217,7 @@ struct CoordinatorTurn: Equatable {
     }
 
     /// Waits for the engine's own report about the turn. Nil means that its end is unknown.
-    private func endOfTurn(_ turnID: String, in chatID: String) async -> (status: AgentExecutionOutcome, hasError: Bool)? {
+    func endOfTurn(_ turnID: String, in chatID: String) async -> (status: AgentExecutionOutcome, hasError: Bool)? {
         let deadline = ContinuousClock.now + chatControlInterruptWait
         while true {
             if let end = completedTurns[chatID + ":" + turnID] { return end }

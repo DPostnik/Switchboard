@@ -20,26 +20,7 @@ public enum ScheduledLimitPolicy {
         if case .unreported = provider { return .allowed }
         guard let limits, maximumAge.isFinite, maximumAge >= 0,
               limits.fetchedAt <= now, now.timeIntervalSince(limits.fetchedAt) <= maximumAge else { return .unknown }
-        let selected = model?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        let windows = limits.buckets.filter { bucket in
-            let id = bucket.id.lowercased()
-            switch provider {
-            case .codex:
-                return id == "codex" || (!selected.isEmpty && id == selected)
-            case .claude:
-                if id == "all" { return true }
-                if id == "sonnet" || id == "opus" { return selected.contains(id) }
-                // Provider display names are not a reliable mapping to model IDs. Exact matches are safe;
-                // unknown scopes must not block every other model on the account.
-                return id.hasPrefix("model:") && !selected.isEmpty && bucket.name.lowercased() == selected
-            case .antigravity:
-                // Groups are model families ("Gemini Models"); only a Gemini model maps to one safely. Other models
-                // match no group and stay unknown.
-                return selected.hasPrefix("gemini") && id.contains("gemini")
-            case .unreported:
-                return false
-            }
-        }.flatMap(\.windows)
+        let selected = normalized(model), windows = Self.windows(limits, provider: provider, model: model)
         let exhausted = windows.filter { ($0.remainingPercent ?? 1) <= 0 }
         if !exhausted.isEmpty {
             let resets = exhausted.compactMap(\.resetsAt)
@@ -60,6 +41,33 @@ public enum ScheduledLimitPolicy {
         if !windows.isEmpty { return .allowed }
         if case .codex = provider, limits.ordinaryUsageAllowed == true { return .allowed }
         return .unknown
+    }
+
+    /// The windows that `model` draws from.
+    static func windows(_ limits: AccountLimits, provider: Provider, model: String?) -> [LimitWindow] {
+        let selected = normalized(model)
+        return limits.buckets.filter { bucket in
+            let id = bucket.id.lowercased()
+            switch provider {
+            case .codex:
+                return id == "codex" || (!selected.isEmpty && id == selected)
+            case .claude:
+                if id == "all" { return true }
+                if id == "sonnet" || id == "opus" { return selected.contains(id) }
+                // Provider display names are not a reliable mapping to model IDs. Exact matches are safe;
+                // unknown scopes must not block every other model on the account.
+                return id.hasPrefix("model:") && !selected.isEmpty && bucket.name.lowercased() == selected
+            case .antigravity:
+                // Groups are model families ("Gemini Models"); only a Gemini model maps to one safely. Other models
+                // match no group and stay unknown.
+                return selected.hasPrefix("gemini") && id.contains("gemini")
+            case .unreported:
+                return false
+            }
+        }.flatMap(\.windows)
+    }
+    private static func normalized(_ model: String?) -> String {
+        model?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
     }
 }
 

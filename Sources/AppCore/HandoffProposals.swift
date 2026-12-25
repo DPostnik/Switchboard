@@ -35,6 +35,8 @@ public struct HandoffProposal: Codable, Identifiable, Equatable, Sendable {
     public var replacesID: String?
     public var replacesTitle: String?
     public var replacesKind: String?
+    /// Passed on to the launched chat (`Chat.coordinatorWaveID`).
+    public var coordinatorWaveID: String?
 
     public init(id: String = UUID().uuidString, sourceChatID: String, targetProjectID: UUID, targetProjectName: String,
                 title: String, prompt: String, useWorktree: Bool? = nil, createdAt: Date = Date(),

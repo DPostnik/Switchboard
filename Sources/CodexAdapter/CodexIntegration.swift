@@ -721,6 +721,17 @@ public actor CodexIntegration: AgentIntegration {
                         output = .turnTriage(waits: outcome.decision == .waiting, summary: outcome.summary, question: outcome.question,
                                              usage: answer.tokens.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) })
                     } catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
+                case .coordinatorDigestV1:
+                    let answer = try await runner.structured(input: request.historicalInput,
+                        instructions: CoordinatorDigest.instructions(language: AppLanguage(rawValue: request.language) ?? .english),
+                        schema: CoordinatorDigest.schema, model: request.model.model, route: route,
+                        responseTimeout: Self.generationTimeout(for: request.recipe),
+                        executable: executable, home: environment.home, workspace: environment.workspace,
+                        providerArguments: [], willStart: start)
+                    do {
+                        output = .coordinatorDigest(try CoordinatorDigest.validate(answer.text),
+                                                    usage: answer.tokens.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) })
+                    } catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
                 case .archiveSummaryV1:
                     guard let directory = environment.recipeDirectory else { return .rejected(.invalidInput) }
                     let fragments = try JSONDecoder().decode([AgentSummaryFragment].self, from: Data(request.historicalInput.utf8))
@@ -755,7 +766,7 @@ public actor CodexIntegration: AgentIntegration {
     /// Wall-clock timeout per isolated generation recipe (titles stay short; high-effort plan reviews get 10 min).
     public static func generationTimeout(for recipe: AgentGenerationRequest.Recipe) -> Duration {
         switch recipe {
-        case .chatTitleV1, .turnTriageV1, .turnProgressV1: .seconds(30)
+        case .chatTitleV1, .turnTriageV1, .turnProgressV1, .coordinatorDigestV1: .seconds(30)
         case .planReviewV1: .seconds(600)
         case .archiveSummaryV1: .seconds(180)
         }

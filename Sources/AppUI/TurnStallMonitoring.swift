@@ -19,7 +19,8 @@ import AppCore
 }
 
 /// Every `TurnStallWatch.checkInterval` while turns run: a turn without progress is marked in the chat with Stop and
-/// Retry. Only a runaway output is stopped automatically, and nothing is repeated without the user's click.
+/// Retry. Only a runaway output is stopped automatically, and nothing is repeated without the user's click. With the
+/// coordinator's autonomy on, a silent turn may also be stopped and continued once (`CoordinatorEventRouter.swift`).
 @MainActor extension WorkspaceModel {
     func beginTurnStallWatch(chatID: String, turnID: String, now: Date = Date()) {
         // Engines may announce the same turn twice.
@@ -98,6 +99,7 @@ import AppCore
                 AppLog.delivery.notice("Chat \(chatID, privacy: .public): turn \(turn.turnID, privacy: .public) looks stuck: \(stall.reason.rawValue, privacy: .public)")
             }
             activity.setTurnStall(stall, for: chatID)
+            if let stall { recoverStalledTurn(chatID, stall: stall, now: now) }
             guard let stall, TurnStallWatch.shouldAutoStop(stall), turnStallClock.autoStopped[chatID] != turn.turnID,
                   runs[chatID]?.stopRequested != true else { continue }
             turnStallClock.autoStopped[chatID] = turn.turnID

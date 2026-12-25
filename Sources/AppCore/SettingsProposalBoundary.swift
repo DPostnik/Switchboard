@@ -73,9 +73,7 @@ public enum SettingsProposalBoundary {
         // Without a verified helper no chat runs under the boundary, so a trusted command keeps its native meaning.
         guard case .success = helper else { return [] }
         func plan(_ input: ExternalSandboxPlanner.Input, inventory: Bool) -> ExternalSandboxPlan? {
-            var input = input
-            input.mediateProcessList = true; input.commandInventory = inventory
-            return try? ExternalSandboxPlanner.plan(input, helper: helper).get()
+            Self.plan(input, inventory: inventory, helper: helper)
         }
         func project(_ diff: SettingsProposalReview.ProjectDiff) -> Project? {
             var copy = state, single = review
@@ -107,6 +105,18 @@ public enum SettingsProposalBoundary {
             }
         }
         return notes
+    }
+
+    private static func plan(_ input: ExternalSandboxPlanner.Input, inventory: Bool,
+                             helper: Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>) -> ExternalSandboxPlan? {
+        var input = input
+        input.mediateProcessList = true; input.commandInventory = inventory
+        return try? ExternalSandboxPlanner.plan(input, helper: helper).get()
+    }
+
+    /// Whether these chats run under the external boundary on the project as it is now.
+    public static func holds(_ project: Project, kind: Kind, helper: Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>) -> Bool {
+        kind.input(project).flatMap { plan($0, inventory: true, helper: helper) } != nil
     }
 
     /// The first access set, not yet ticked, with which the planner would mediate `head`. Only sets with trusted commands

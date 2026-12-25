@@ -421,7 +421,7 @@ public actor AppStore {
             do {
                 try putApp(conn, bytes: bytes, state: migrated)
                 let stmt = try conn.statement(
-                    "DELETE FROM state WHERE key=? OR key=? OR key=? OR key=? OR key=? OR key=? OR key=? OR key=?",
+                    "DELETE FROM state WHERE key=? OR key=? OR key=? OR key=? OR key=? OR key=? OR key=? OR key=? OR key=?",
                     failure: ClientFailure(L10n.text("Не удалось удалить метрики чата", "Could not delete chat metrics"))
                 )
                 defer { sqlite3_reset(stmt); sqlite3_clear_bindings(stmt) }
@@ -433,6 +433,7 @@ public actor AppStore {
                 _ = ("transcript-revision:" + threadID).withCString { sqlite3_bind_text(stmt, 5, $0, -1, Self.sqliteTransient) }
                 _ = ("turnChanges:" + threadID).withCString { sqlite3_bind_text(stmt, 6, $0, -1, Self.sqliteTransient) }
                 _ = ("coordinatorSent:" + threadID).withCString { sqlite3_bind_text(stmt, 8, $0, -1, Self.sqliteTransient) }
+                _ = ("coordinatorDigests:" + threadID).withCString { sqlite3_bind_text(stmt, 9, $0, -1, Self.sqliteTransient) }
                 if let dropHandoff {
                     _ = dropHandoff.withCString { sqlite3_bind_text(stmt, 7, $0, -1, Self.sqliteTransient) }
                 } else {
@@ -636,6 +637,30 @@ public actor AppStore {
     }
     private func putCoordinatorSent(_ conn: Connection, _ records: ArraySlice<CoordinatorSentMessageRecord>, _ threadID: String) throws {
         try putRaw(conn, key: "coordinatorSent:" + threadID, bytes: JSONEncoder().encode(Array(records)))
+    }
+
+    // MARK: Coordinator digests
+
+    /// Digests shown in the coordinator's conversation, oldest first.
+    public func coordinatorDigests(for coordinatorChatID: String) throws -> [AnchoredCoordinatorDigest] {
+        try withDatabase { conn in
+            guard let data = try bytes(conn: conn, key: "coordinatorDigests:" + coordinatorChatID) else { return [] }
+            return try JSONDecoder().decode([AnchoredCoordinatorDigest].self, from: data)
+        }
+    }
+    /// The outbox and the conversation's digests must commit together, or a digest would be lost or shown twice.
+    /// `digests` replaces the stored list.
+    public func saveCoordinatorDigestDelivery(state: SavedState, coordinatorChatID: String, digests: [AnchoredCoordinatorDigest]) throws {
+        let migrated = try ConversationIdentity.migrated(state)
+        let bytes = try Self.stableEncoder.encode(migrated)
+        let stored = try JSONEncoder().encode(Array(digests.suffix(AnchoredCoordinatorDigest.chatLimit)))
+        try withDatabase { conn in
+            try transaction(conn, failure: ClientFailure(L10n.text("Не удалось сохранить сводку координатора", "Could not save the coordinator digest"))) {
+                try putApp(conn, bytes: bytes, state: migrated)
+                try putRaw(conn, key: "coordinatorDigests:" + coordinatorChatID, bytes: stored)
+            }
+            app = CachedApp(bytes: bytes, state: migrated)
+        }
     }
 
     // MARK: Transcripts

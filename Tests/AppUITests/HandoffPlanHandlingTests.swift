@@ -561,6 +561,7 @@ actor PlanModelTestAgent: AgentIntegration {
     private(set) var submitted: [AgentExecutionRequest] = []
     private(set) var cancelled: [String?] = []
     private var cancelReply: AgentResult<AgentCancellation> = .unavailable
+    private var limitsReply: AgentResult<AccountLimits> = .rejected(.unsupported(.accountLimits))
     private var onDelete: (@Sendable () async -> AgentResult<Void>)?
     private var onArchive: (@Sendable (Bool) async -> AgentResult<Void>)?
 
@@ -584,6 +585,7 @@ actor PlanModelTestAgent: AgentIntegration {
     func setModels(_ models: [AgentModelInfo]) { advertisedModels = models }
     func setPostPrepareModels(_ models: [AgentModelInfo]?) { postPrepareModels = models }
     func setCancelReply(_ value: AgentResult<AgentCancellation>) { cancelReply = value }
+    func setLimits(_ value: AccountLimits) { limitsReply = .success(value) }
     func setSubmitReply(_ value: AgentResult<String?>?) { submitReply = value }
 
     private var descriptorValue: AgentDescriptor {
@@ -608,7 +610,7 @@ actor PlanModelTestAgent: AgentIntegration {
         }
         return .success(advertisedModels)
     }
-    func limits() async -> AgentResult<AccountLimits> { .rejected(.unsupported(.accountLimits)) }
+    func limits() async -> AgentResult<AccountLimits> { limitsReply }
     func configure(_ tools: AgentToolConfiguration, context: AgentContext) async -> AgentResult<Void> { .rejected(.unsupported(.toolRegistration)) }
     func prepare(_ request: AgentExecutionRequest) async -> AgentResult<AgentSessionReference> {
         prepared.append(request)

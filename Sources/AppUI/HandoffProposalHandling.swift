@@ -51,11 +51,14 @@ import AppCore
     }
 
     private func applyHandoffProposals(_ loaded: [HandoffProposal]) {
-        let current = loaded.filter(acceptsCoordinatorProposal)
+        let current = loaded.filter(acceptsCoordinatorProposal).map(taggingCoordinatorWave)
         for proposal in loaded where !current.contains(where: { $0.id == proposal.id }) { discardCoordinatorProposal(proposal) }
         let announce = handoffProposalsLoaded
         handoffProposalsLoaded = true
-        guard current != handoffProposals else { return }
+        guard current != handoffProposals else {
+            if !announce { reconcileCoordinatorDigests() }
+            return
+        }
         let known = Set(handoffProposals.map(\.id))
         handoffProposals = current
         if announce {
@@ -77,6 +80,19 @@ import AppCore
             }
         }
         refreshDockBadge()
+        reconcileCoordinatorDigests()
+    }
+
+    /// Cards of one turn of the coordinator form a wave, whose chats get one digest. The wave is kept in the card's file.
+    private func taggingCoordinatorWave(_ proposal: HandoffProposal) -> HandoffProposal {
+        guard !proposal.isPlanStep, proposal.coordinatorWaveID == nil, proposal.sourceChatID == coordinator.chat?.id else { return proposal }
+        var tagged = proposal
+        // Card files keep whole seconds. A card from before the turn, or of an unknown turn, is a wave of its own.
+        let turn = coordinator.activeTurn.flatMap { proposal.createdAt.addingTimeInterval(1) >= $0.startedAt ? $0 : nil }
+        tagged.coordinatorWaveID = turn?.localID ?? proposal.id
+        do { try HandoffProposalInbox.write(tagged, directory: handoffProposalDirectory) }
+        catch { AppLog.lifecycle.error("Handoff card \(proposal.id, privacy: .public) has no digest group: \(error.localizedDescription, privacy: .public)"); return proposal }
+        return tagged
     }
 
     var handoffProposalsByChat: [String: [HandoffProposal]] {
@@ -537,6 +553,7 @@ import AppCore
             chat.accessMode = explicitRole?.legacyAccessMode
             chat.inheritsProjectAccess = explicitRole == nil
             chat.handoffParentChatID = proposal.sourceChatID
+            if planSnapshot == nil { chat.coordinatorWaveID = proposal.coordinatorWaveID }
             if let snap = planSnapshot {
                 chat.handoffPlanRef = HandoffPlanRef(planID: snap.plan.id, stepID: snap.step.id)
                 mutateHandoffPlanControl(for: snap.plan.id) { control in

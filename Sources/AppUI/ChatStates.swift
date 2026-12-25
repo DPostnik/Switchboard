@@ -57,6 +57,8 @@ extension WorkspaceModel {
         facts.restart = context.signals.restart.contains(id)
         // The important message of a failed routine run outlives reading its chat; the chat itself then waits for nobody.
         facts.failed = chat.lastTurnFailed == true && (chat.hasUnreadResponse || !isRoutineChat(id))
+        facts.coordinatorPaused = queuePauseOwner(threadID: id) == .coordinator && !isBusy(threadID: id) && !isSending(threadID: id)
+            && chat.turnInFlightID == nil
         facts.queued = context.queued.contains(id)
         facts.asks = chat.currentTurnCheck?.waits == true
         facts.important = context.signals.important.contains(id)
@@ -69,6 +71,8 @@ extension WorkspaceModel {
     /// also stays away while later turns only repeat it (`Chat.resolvedQuestion`).
     func clearChatWaiting(_ id: String, resolved: Bool = false) {
         guard let index = chatIndex(id) else { return }
+        // The queue stays paused; from now on it is the user's pause.
+        if queuePauseOwner(threadID: id) == .coordinator { setQueuePauseOwner(.user, for: id) }
         var chat = state.chats[index]
         chat.lastTurnFailed = nil
         if var check = chat.currentTurnCheck {
@@ -89,6 +93,7 @@ extension ChatState.Waiting {
         switch self {
         case .approval, .question, .browser, .important, .pullRequest: "exclamationmark.circle.fill"
         case .failed: "xmark.octagon.fill"
+        case .coordinatorPaused: "pause.circle.fill"
         case .reply: "ellipsis.message.fill"
         }
     }
@@ -102,6 +107,7 @@ extension ChatState.Waiting {
         case .question, .reply: L10n.text("Ответить", "Answer", language: language)
         case .browser: L10n.text("Помочь в браузере", "Help in browser", language: language)
         case .failed: L10n.text("Проверить ошибку", "Check error", language: language)
+        case .coordinatorPaused: L10n.text("Продолжить чат", "Continue chat", language: language)
         case .important: L10n.text("Разобрать", "Look into it", language: language)
         case .pullRequest: L10n.text("Посмотреть PR", "Check PR", language: language)
         }

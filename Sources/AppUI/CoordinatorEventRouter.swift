@@ -1,0 +1,395 @@
+import AgentContract
+import AppCore
+import AppTranscript
+import Foundation
+
+/// Running work of the coordinator's automation. What must survive a restart is in `SavedState` (`CoordinatorAutomation.swift`).
+@MainActor final class CoordinatorAutomationRuntime {
+    /// Changes at every switch of autonomy: work that waited stops, even when autonomy is on again.
+    var session = UUID()
+    /// One digest is written at a time.
+    var digestTask: Task<Void, Never>?
+    var digestRunner: AgentGenerationRunner?
+    /// The next look at the outbox: a chat settles without its check, or a delayed digest is tried again.
+    var wake: (at: Date, task: Task<Void, Never>)?
+    /// Chats whose stuck turn is being stopped and continued.
+    var recovering: Set<String> = []
+    /// Those of them whose continuation is going out now.
+    var continuing: Set<String> = []
+    /// Stuck turns outside the external boundary; their chats are not planned again at every check.
+    var unboundedTurns: Set<String> = []
+    var limitsAskedAt: [AgentConnectionID: Date] = [:]
+
+    var groupCheckDelay: Duration = .seconds(5)
+    /// Tests write the text themselves.
+    var digestOverride: (@MainActor (WorkspaceModel.TurnTriageTarget, String) async throws -> String)?
+    /// Tests have no sandbox helper.
+    var boundaryOverride: ((Chat) -> Bool)?
+
+    /// A digest delayed without a known reset time is tried again after this.
+    static let retryInterval: TimeInterval = 1800
+    static let limitsAskInterval: TimeInterval = 300
+}
+
+/// Work the app does for the coordinator without a message to it: quiet digests of finished chat groups and one continuation
+/// of a silent turn. It starts no turn of the coordinator, and all of it needs the user's autonomy switch.
+@MainActor extension WorkspaceModel {
+    /// Why a digest waits (`CoordinatorDigestRecord.deferReason`).
+    private enum DigestDelay: String { case lowQuota, unknownLimits, budget, autonomyOff, noCoordinator, failed }
+
+    // MARK: Switch
+
+    func setCoordinatorAutonomyEnabled(_ enabled: Bool) {
+        guard enabled != state.isCoordinatorAutonomyEnabled else { return }
+        let runtime = coordinatorAutomation
+        state.coordinatorAutonomyEnabled = enabled
+        runtime.session = UUID()
+        persist()
+        AppLog.lifecycle.notice("Coordinator autonomy \(enabled ? "on" : "off", privacy: .public)")
+        if enabled { reconcileCoordinatorDigests(); return }
+        cancelCoordinatorDigestWork()
+        updateDigestOutbox { outbox in
+            for record in outbox.records where record.state == .synthesizing {
+                _ = outbox.markDeferred(record.groupID, reason: DigestDelay.autonomyOff.rawValue, now: Date())
+            }
+        }
+        // A continuation that has not reached the agent is stopped as soon as the agent names its turn.
+        for id in runtime.continuing { Task { await interruptThread(id, pauseOwner: .coordinator) } }
+    }
+
+    private func cancelCoordinatorDigestWork() {
+        let runtime = coordinatorAutomation
+        runtime.digestTask?.cancel(); runtime.digestTask = nil
+        runtime.wake?.task.cancel(); runtime.wake = nil
+        if let runner = runtime.digestRunner { Task { await runner.stop() } }
+        runtime.digestRunner = nil
+    }
+
+    func stopCoordinatorAutomation() async {
+        let runner = coordinatorAutomation.digestRunner
+        coordinatorAutomation.session = UUID()
+        cancelCoordinatorDigestWork()
+        await runner?.stop()
+    }
+
+    /// Why autonomy does less than usual now; nil while it is off or nothing holds it.
+    var coordinatorAutonomyPause: String? {
+        guard state.isCoordinatorAutonomyEnabled else { return nil }
+        let now = Date(), budget = state.coordinatorWakeupBudget ?? .init()
+        var reasons: [String] = []
+        let quotas = coordinator.chat.map { turnTriageTargets(for: $0).map { coordinatorQuota($0.connection, model: $0.model, now: now) } } ?? []
+        let waiting = Set(CoordinatorDigestOutbox(state.coordinatorDigestOutbox).pendingForReconcile().compactMap(\.deferReason))
+        if !quotas.isEmpty, quotas.allSatisfy({ if case .low = $0 { true } else { false } }) {
+            reasons.append(L10n.text("мало квоты", "low quota"))
+        } else if waiting.contains(DigestDelay.unknownLimits.rawValue), !quotas.contains(.allowed) {
+            reasons.append(L10n.text("лимиты неизвестны", "limits unknown"))
+        }
+        if !budget.allows(.digests, now: now) { reasons.append(L10n.text("исчерпан бюджет сводок", "digest budget spent")) }
+        if !budget.allows(.stallRecovery, now: now) { reasons.append(L10n.text("исчерпан бюджет восстановлений", "recovery budget spent")) }
+        return reasons.isEmpty ? nil : L10n.text("Пауза: ", "Paused: ") + reasons.joined(separator: ", ")
+    }
+
+    // MARK: Saved state
+
+    private func updateDigestOutbox(_ change: (inout CoordinatorDigestOutbox) -> Void) {
+        var outbox = CoordinatorDigestOutbox(state.coordinatorDigestOutbox)
+        change(&outbox)
+        guard outbox.records != state.coordinatorDigestOutbox ?? [] else { return }
+        state.coordinatorDigestOutbox = outbox.records
+        persist()
+    }
+    private func updateAntiLoop(_ change: (inout CoordinatorAntiLoopState) -> Void) {
+        var loop = state.coordinatorAntiLoop ?? .init()
+        change(&loop)
+        guard loop != state.coordinatorAntiLoop ?? .init() else { return }
+        state.coordinatorAntiLoop = loop
+        persist()
+    }
+    /// Takes one use, or returns false.
+    private func consumeCoordinatorBudget(_ bucket: CoordinatorWakeupBudget.Bucket, now: Date) -> Bool {
+        var budget = state.coordinatorWakeupBudget ?? .init()
+        guard budget.consume(bucket, now: now) else { return false }
+        state.coordinatorWakeupBudget = budget
+        persist()
+        return true
+    }
+    func noteCoordinatorUserTurn(_ chatID: String) { updateAntiLoop { $0.recordUserTurn(chatID: chatID) } }
+    func markCoordinatorDigestsSent(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        updateDigestOutbox { $0.markContextSent(ids, now: Date()) }
+    }
+    /// Digests shown in the chat; none in an ordinary one. A failed read hides them until the next load.
+    func coordinatorDigests(_ chat: Chat) async -> [AnchoredCoordinatorDigest] {
+        guard chat.isCoordinator else { return [] }
+        do { return try await store.coordinatorDigests(for: chat.id) }
+        catch {
+            AppLog.lifecycle.error("Digests of coordinator \(chat.id, privacy: .public) are unreadable: \(error.localizedDescription, privacy: .public)")
+            return []
+        }
+    }
+
+    // MARK: Quota
+
+    func coordinatorQuota(_ connection: AgentConnectionID, model: String?, now: Date) -> CoordinatorQuotaFloor.Decision {
+        guard let provider = profile(connection).flatMap({ AgentIntegrationFactory.quotaProvider($0.engine) }) else { return .unknown }
+        return CoordinatorQuotaFloor.evaluate(agentState(connection).limits, provider: provider, model: modelCatalog(connection)?.resolveModel(model) ?? model, now: now)
+    }
+    /// Reads missing or old limits once before the decision.
+    private func freshCoordinatorQuota(_ connection: AgentConnectionID, model: String?, now: Date) async -> CoordinatorQuotaFloor.Decision {
+        let known = coordinatorQuota(connection, model: model, now: now)
+        guard known == .unknown,
+              now.timeIntervalSince(coordinatorAutomation.limitsAskedAt[connection] ?? .distantPast) >= CoordinatorAutomationRuntime.limitsAskInterval else { return known }
+        coordinatorAutomation.limitsAskedAt[connection] = now
+        await refreshLimits(connection, quiet: true)
+        return coordinatorQuota(connection, model: model, now: now)
+    }
+
+    // MARK: Groups
+
+    private func coordinatorGroupActivity() -> CoordinatorGroupResolver.Activity {
+        let running = runs.filter { $0.value.running || $0.value.sending }.map(\.key)
+        let queued = queuedMessages.map(\.threadID).filter { !isQueuePaused(threadID: $0) }
+        let limited = state.chats.filter { $0.limitResume?.isArmed == true }.map(\.id)
+        return .init(busy: chatStateBackground.union(running).union(queued).union(limited).union(restartWaitingChatIDs).union(coordinatorAutomation.recovering),
+                     blocked: Set(state.chats.map(\.id).filter(chatHasBlockingCard)))
+    }
+    private func coordinatorGroups(_ activity: CoordinatorGroupResolver.Activity, now: Date) -> [CoordinatorGroup] {
+        CoordinatorGroupResolver.groups(state: state, plans: handoffPlans, proposals: handoffProposals, activity: activity, now: now)
+    }
+    /// Every other chat of the group has settled, so the group waits only for this chat's check.
+    func isLastOfCoordinatorGroup(_ chatID: String, now: Date = Date()) -> Bool {
+        guard state.isCoordinatorAutonomyEnabled, let chat = chat(chatID), chat.coordinatorWaveID != nil || chat.handoffPlanRef != nil else { return false }
+        let activity = coordinatorGroupActivity()
+        guard let group = coordinatorGroups(activity, now: now).first(where: { $0.chatIDs.contains(chatID) }),
+              group.kind == .plan || group.chatIDs.count >= CoordinatorGroupResolver.minimumWaveChats else { return false }
+        return group.chatIDs.allSatisfy { id in
+            id == chatID || self.chat(id).map { CoordinatorGroupResolver.isSettled($0, activity: activity, now: now) } != false
+        }
+    }
+
+    // MARK: Digests
+
+    /// Records finished groups and starts the oldest waiting digest. Safe to call at any event.
+    func reconcileCoordinatorDigests(now: Date = Date()) {
+        // Before the cards are loaded an open one would not hold its wave.
+        guard !shuttingDown, handoffProposalsLoaded, handoffPlansLoaded else { return }
+        let activity = coordinatorGroupActivity(), groups = coordinatorGroups(activity, now: now)
+        updateDigestOutbox { outbox in
+            outbox.upsertPending(groups, now: now)
+            for record in outbox.pendingForReconcile() where isAbandoned(record) { _ = outbox.markCancelled(record.groupID, now: now) }
+        }
+        // Without a check a chat settles by time (`CoordinatorGroupResolver.turnCheckTimeout`), which is no event.
+        let settling = groups.filter { !$0.isReady }.flatMap(\.chatIDs).compactMap(chat)
+            .filter { !activity.busy.contains($0.id) && !activity.blocked.contains($0.id) && $0.currentTurnCheck == nil }
+            .map { $0.updated.addingTimeInterval(CoordinatorGroupResolver.turnCheckTimeout) }.filter { $0 > now }
+        if let next = settling.min() { wakeCoordinatorDigests(at: next) }
+
+        let runtime = coordinatorAutomation
+        guard state.isCoordinatorAutonomyEnabled, runtime.digestTask == nil, coordinator.chat != nil else { return }
+        // The user may have continued a chat of a waiting group.
+        let next = CoordinatorDigestOutbox(state.coordinatorDigestOutbox).pendingForReconcile()
+            .first { record in groups.first { $0.id == record.groupID }?.isReady != false }
+        guard let next else { return }
+        runtime.digestTask = Task { [weak self] in
+            guard let self else { return }
+            let retryAt = await self.deliverCoordinatorDigest(next.groupID)
+            guard !Task.isCancelled else { return }
+            runtime.digestTask = nil; runtime.digestRunner = nil
+            if let retryAt { self.wakeCoordinatorDigests(at: retryAt) } else { self.reconcileCoordinatorDigests() }
+        }
+    }
+
+    /// Nothing is left to tell about: the plan was cancelled or closed, or its chats were deleted.
+    private func isAbandoned(_ record: CoordinatorDigestRecord) -> Bool {
+        if record.kind == .plan, handoffPlanControl(for: String(record.groupID.dropFirst("plan:".count))).isWithdrawn { return true }
+        return !record.chatIDs.contains(where: hasChat)
+    }
+
+    private func wakeCoordinatorDigests(at date: Date) {
+        let runtime = coordinatorAutomation
+        if let wake = runtime.wake, wake.at <= date { return }
+        runtime.wake?.task.cancel()
+        runtime.wake = (date, Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow) + 0.1)) } catch { return }
+            runtime.wake = nil
+            self?.reconcileCoordinatorDigests()
+        })
+    }
+
+    /// Writes and delivers one digest. Returns when to try again, or nil when the record is settled.
+    private func deliverCoordinatorDigest(_ groupID: String) async -> Date? {
+        let now = Date(), runtime = coordinatorAutomation, retry = now.addingTimeInterval(CoordinatorAutomationRuntime.retryInterval)
+        func delay(_ reason: DigestDelay, until: Date? = nil) -> Date {
+            updateDigestOutbox { _ = $0.markDeferred(groupID, reason: reason.rawValue, now: Date()) }
+            return min(until ?? retry, retry)
+        }
+        guard let own = coordinator.chat else { return delay(.noCoordinator) }
+        guard (state.coordinatorWakeupBudget ?? .init()).allows(.digests, now: now) else { return delay(.budget) }
+        var targets: [TurnTriageTarget] = [], until: Date?, low = false
+        for target in turnTriageTargets(for: own) {
+            switch await freshCoordinatorQuota(target.connection, model: target.model, now: now) {
+            case .allowed: targets.append(target)
+            case .low(let reset): low = true; until = [until, reset].compactMap { $0 }.min()
+            case .unknown: break
+            }
+        }
+        guard !Task.isCancelled else { return nil }
+        guard !targets.isEmpty else { return delay(low ? .lowQuota : .unknownLimits, until: until) }
+        guard let record = CoordinatorDigestOutbox(state.coordinatorDigestOutbox).records.first(where: { $0.groupID == groupID }),
+              consumeCoordinatorBudget(.digests, now: now) else { return delay(.budget) }
+        updateDigestOutbox { _ = $0.markSynthesizing(groupID, now: now) }
+
+        let text: String
+        do { text = try await synthesizeCoordinatorDigest(record, targets: targets) }
+        catch {
+            guard !Task.isCancelled else { return nil }
+            AppLog.lifecycle.warning("Digest \(groupID, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            return delay(.failed)
+        }
+        // The conversation may have been replaced while the text was written: the digest goes to the current one.
+        guard !Task.isCancelled else { return nil }
+        guard let target = coordinator.chat else { return delay(.noCoordinator) }
+        do {
+            let stored = try await store.coordinatorDigests(for: target.id)
+            let items: [TranscriptItem] = if let shown = coordinator.transcript(of: target.id)?.items { shown }
+                else { try await store.loadTranscript(conversationID: target.id).map(LocalHistory.items) ?? [] }
+            guard !Task.isCancelled else { return nil }
+            guard coordinator.chat?.id == target.id else { return delay(.noCoordinator, until: Date()) }
+            let anchor = items.last { $0.kind != AnchoredCoordinatorDigest.itemKind && $0.kind != "loading" }
+            let digest = AnchoredCoordinatorDigest(groupID: groupID, text: text, deliveredAt: Date(), after: anchor)
+            var outbox = CoordinatorDigestOutbox(state.coordinatorDigestOutbox)
+            guard outbox.markDelivered(groupID, digest: digest, coordinatorChatID: target.id, now: digest.deliveredAt) else { return nil }
+            state.coordinatorDigestOutbox = outbox.records
+            do { try await store.saveCoordinatorDigestDelivery(state: state, coordinatorChatID: target.id, digests: stored + [digest]) }
+            catch {
+                if let index = state.coordinatorDigestOutbox?.firstIndex(where: { $0.groupID == groupID }) { state.coordinatorDigestOutbox?[index] = record }
+                throw error
+            }
+            // Quiet by the user's decision (2026-12-25): the panel stays closed, and nothing is announced or marked unread.
+            coordinator.transcript(of: target.id)?.merge(digest.item)
+            AppLog.lifecycle.notice("Digest \(groupID, privacy: .public) delivered to coordinator \(target.id, privacy: .public)")
+            return nil
+        } catch {
+            AppLog.lifecycle.error("Digest \(groupID, privacy: .public) was not saved: \(error.localizedDescription, privacy: .public)")
+            return delay(.failed)
+        }
+    }
+
+    /// The next target is tried only when nothing was sent to the previous one, as in `runTurnTriageTargets`.
+    private func synthesizeCoordinatorDigest(_ record: CoordinatorDigestRecord, targets: [TurnTriageTarget]) async throws -> String {
+        let input = try CoordinatorDigest.encode(title: record.title, chats: record.chatIDs.compactMap(chat).map(coordinatorDigestResult))
+        var failure: any Error = ClientFailure(L10n.text("Агент недоступен", "Agent unavailable"))
+        for target in targets {
+            do {
+                if let write = coordinatorAutomation.digestOverride { return try await write(target, input) }
+                guard let client = client(target.connection) else { continue }
+                let runner = AgentGenerationRunner(integration: client.integration)
+                coordinatorAutomation.digestRunner = runner
+                return try await runner.coordinatorDigest(input: input, model: target.model, route: target.route,
+                                                          environment: generationEnvironment(connection: target.connection, workspace: ".summary-workspace")).text
+            } catch {
+                failure = error
+                if Task.isCancelled { break }
+                if let delivery = (error as? AgentOperationFailure)?.failure?.delivery, delivery != .notSent { break }
+            }
+        }
+        throw failure
+    }
+
+    private func coordinatorDigestResult(_ chat: Chat) -> CoordinatorDigest.ChatResult {
+        let failed = chat.lastTurnFailed == true, check = chat.currentTurnCheck
+        return .init(title: chat.title, project: project(chat.projectID)?.name,
+                     summary: check?.summary ?? chat.recap ?? (failed ? "The last turn failed." : "The turn has ended; no summary is available."),
+                     waitsForUser: check?.waits == true || chatHasBlockingCard(chat.id) || queuePauseOwner(threadID: chat.id) == .coordinator, failed: failed)
+    }
+
+    // MARK: Stall recovery
+
+    /// Stops a silent turn and continues it once with the app's fixed text. A turn inside a tool call and a runaway output
+    /// stay with the user.
+    func recoverStalledTurn(_ chatID: String, stall: TurnStallState, now: Date) {
+        let runtime = coordinatorAutomation
+        guard !runtime.recovering.contains(chatID), let seen = turnStallClock.turns[chatID]?.lastActivityAt,
+              let chat = stallRecoveryTarget(chatID, stall: stall, seen: seen, now: now), let connection = chat.nativeSession?.connection else { return }
+        let session = runtime.session, turnModel = dispatchModel(chat)
+        runtime.recovering.insert(chatID)
+        Task {
+            defer { runtime.recovering.remove(chatID); reconcileCoordinatorDigests() }
+            guard await freshCoordinatorQuota(connection, model: turnModel, now: now) == .allowed, runtime.session == session,
+                  // Everything is checked again: reading the limits takes time, and the turn may have gone on.
+                  let chat = stallRecoveryTarget(chatID, stall: stall, seen: seen, now: now) else { return }
+            guard runsUnderExternalBoundary(chat) else {
+                runtime.unboundedTurns.insert(CoordinatorAntiLoopState.stallTurnKey(chatID: chatID, turnID: stall.turnID))
+                return
+            }
+            guard consumeCoordinatorBudget(.stallRecovery, now: now) else { return }
+            await stopAndContinue(chat, stall: stall, session: session, now: now)
+        }
+    }
+
+    /// The chat, when the coordinator may stop and continue its stuck turn now.
+    private func stallRecoveryTarget(_ chatID: String, stall: TurnStallState, seen: Date, now: Date) -> Chat? {
+        let key = CoordinatorAntiLoopState.stallTurnKey(chatID: chatID, turnID: stall.turnID)
+        guard !shuttingDown, state.isCoordinatorAutonomyEnabled, [.silentThinking, .toolArgumentGeneration, .silentAfterTool].contains(stall.reason),
+              let activity = turnStallClock.turns[chatID], activity.lastActivityAt == seen, !activity.hasOpenCalls,
+              isTurnStalled(chatID: chatID, turnID: stall.turnID), !turnStallClock.retrying.contains(chatID),
+              runs[chatID]?.stopRequested != true, runs[chatID]?.priorityMessageID == nil,
+              let chat = chat(chatID), !chat.isArchived, !chat.isCoordinator, !chat.isScheduledRecord, !isChangingChat(chatID), !chatHasBlockingCard(chatID),
+              // The user's own pause must not end with the continuation.
+              queuePauseOwner(threadID: chatID) != .user || !queuedMessages.contains(where: { $0.threadID == chatID }),
+              !coordinatorAutomation.unboundedTurns.contains(key),
+              (state.coordinatorAntiLoop ?? .init()).refusal(chatID: chatID, stallTurnKey: key, now: now) == nil,
+              (state.coordinatorWakeupBudget ?? .init()).allows(.stallRecovery, now: now) else { return nil }
+        let role = effectiveRole(for: chat)
+        return role.id == AgentRoleID.fullOperator || role.profile.effective.isUnrestricted ? nil : chat
+    }
+
+    /// Planned as the adapters plan a launch. A chat that a worker started without the boundary for a passing reason, such as
+    /// an expired sign-in, is not known here.
+    private func runsUnderExternalBoundary(_ chat: Chat) -> Bool {
+        if let decide = coordinatorAutomation.boundaryOverride { return decide(chat) }
+        guard var project = project(chat.projectID), let registration = chat.nativeSession.flatMap({ self.registration($0.connection) }) else { return false }
+        let access = chat.permissions(in: project, catalog: roleCatalog, sharedRoots: sharedRoots)
+        project.path = workingDirectory(forChat: chat.id) ?? project.path
+        guard let kind = AgentIntegrationFactory.proposalBoundaryKind(registration.profile, home: registration.home, executable: registration.generationExecutable,
+                                                                      resources: proposalBoundaryResources, permissions: { _ in access }) else { return false }
+        return SettingsProposalBoundary.holds(project, kind: kind, helper: proposalBoundaryHelper())
+    }
+
+    private func stopAndContinue(_ chat: Chat, stall: TurnStallState, session: UUID, now: Date) async {
+        let runtime = coordinatorAutomation, chatID = chat.id, action = UUID().uuidString
+        updateAntiLoop {
+            $0.prune(keeping: Set(state.chats.map(\.id)))
+            $0.recordAction(chatID: chatID, stallTurnKey: CoordinatorAntiLoopState.stallTurnKey(chatID: chatID, turnID: stall.turnID), now: now)
+        }
+        AppLog.delivery.notice("Chat \(chatID, privacy: .public): the coordinator recovers stuck turn \(stall.turnID, privacy: .public)")
+        func finish(_ kind: CoordinatorActionRecord.Kind, _ outcome: CoordinatorActionRecord.Outcome) {
+            updateAntiLoop { $0.recordOutcome(chatID: chatID, failed: outcome != .done) }
+            if outcome != .done {
+                // The pause names the coordinator, so Overview lists the chat (`ChatState.Waiting.coordinatorPaused`).
+                if queuePauseOwner(threadID: chatID) != .user { pauseQueue(chatID, owner: .coordinator) }
+                refreshDockBadge()
+            }
+            logCoordinatorAction(id: action, kind: kind, mode: .autonomous, outcome: outcome, chat: chat,
+                                 summary: kind == .continueChat ? Self.coordinatorContinueText : "",
+                                 reason: L10n.text("Ход завис: ", "The turn was stuck: ") + stall.headline(now: now))
+        }
+        let end = await interruptThread(chatID, pauseOwner: .coordinator) ? await endOfTurn(stall.turnID, in: chatID) : nil
+        guard let end else { return finish(.stop, .uncertain) }
+        // The user, the switch or a new request may have changed the chat while the turn was ending.
+        guard end.status == .cancelled, !end.hasError, !shuttingDown, runtime.session == session, let current = self.chat(chatID), !current.isArchived,
+              let project = project(current.projectID), !isBusy(threadID: chatID), !isSending(threadID: chatID), !isChangingChat(chatID),
+              !chatHasBlockingCard(chatID), queuePauseOwner(threadID: chatID) == .coordinator, chatConnected(chatID) else { return finish(.stop, .failed) }
+        runtime.continuing.insert(chatID)
+        let outcome = await deliver(text: Self.coordinatorContinueText, project: project, threadID: chatID, localID: "local-user:coordinator:" + action,
+                                    selectedModel: dispatchModel(current), selectedEffort: dispatchEffort(current), afterInterrupt: true,
+                                    origin: .coordinator, coordinatorActionID: action)
+        runtime.continuing.remove(chatID)
+        guard outcome == .accepted, runtime.session == session else { return finish(.continueChat, outcome == .rejected ? .failed : .uncertain) }
+        if queuePauseOwner(threadID: chatID) == .coordinator {
+            releaseQueue(chatID)
+            scheduleQueue(threadID: chatID)
+        }
+        finish(.continueChat, .done)
+    }
+}

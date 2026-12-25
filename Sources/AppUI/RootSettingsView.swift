@@ -173,6 +173,9 @@ struct SettingsView: View {
             CodingWorkerSettingsCard(model: model)
                 .settingsAnchor("general.codingWorker", highlighted: highlightedAnchor)
 
+            CoordinatorAutonomySettings(model: model)
+                .settingsAnchor("general.coordinatorAutonomy", highlighted: highlightedAnchor)
+
             AppSettingsCard(L10n.text("Окно и Mac", "Window & Mac")) {
                 MainWindowScreenSettings()
                     .settingsAnchor("general.window", highlighted: highlightedAnchor, cornerRadius: 8)
@@ -349,6 +352,28 @@ struct SettingsView: View {
                 }
             }
             .settingsAnchor("browser.agent", highlighted: highlightedAnchor)
+        }
+    }
+}
+
+/// The user's switch for everything the coordinator's automation does by itself (`CoordinatorEventRouter.swift`).
+struct CoordinatorAutonomySettings: View {
+    @ObservedObject var model: WorkspaceModel
+
+    static var summary: String {
+        L10n.text("Когда включено, координатор без уведомлений показывает сводку по завершённым чатам, которые он запустил, и один раз продолжает замолчавший ход. Выключение сразу останавливает такую работу. Твои просьбы координатору выполняются и без автономии.",
+                  "When on, the coordinator shows a silent digest of the finished chats it started and continues a turn that went silent once. Turning it off stops such work at once. Your own requests to the coordinator work without autonomy.")
+    }
+
+    var body: some View {
+        AppSettingsCard(L10n.text("Автономия координатора", "Coordinator autonomy")) {
+            Toggle(L10n.text("Разрешить координатору действовать самому", "Let the coordinator act by itself"),
+                   isOn: Binding(get: { model.state.isCoordinatorAutonomyEnabled }, set: { model.setCoordinatorAutonomyEnabled($0) }))
+                .pointingHandCursor()
+            Text(Self.summary).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let pause = model.coordinatorAutonomyPause {
+                Label(pause, systemImage: "pause.circle").font(.ui(.caption)).foregroundStyle(AppPalette.attentionInk)
+            }
         }
     }
 }

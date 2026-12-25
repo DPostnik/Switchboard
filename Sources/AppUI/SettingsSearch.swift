@@ -264,6 +264,15 @@ enum AppSettingsCatalog {
                 keywords: ["кодер", "worker", "opus", "claude", "gemini", "antigravity", "делегирование", "subagent", "подагент", "max-turns"]
             ),
             .init(
+                id: "general.coordinatorAutonomy",
+                target: .init(tab: .general, anchor: "general.coordinatorAutonomy"),
+                title: L10n.text("Автономия координатора", "Coordinator autonomy"),
+                subtitle: L10n.text("Тихие сводки и продолжение зависших чатов (по умолчанию выключено)", "Silent digests and continuing stuck chats (off by default)"),
+                location: general,
+                icon: "person.2.wave.2",
+                keywords: ["координатор", "coordinator", "автономия", "autonomy", "сводка", "digest", "зависание", "stall", "рубильник", "kill switch", "бюджет", "budget"]
+            ),
+            .init(
                 id: "general.window",
                 target: .init(tab: .general, anchor: "general.window"),
                 title: L10n.text("Экран главного окна", "Main window display"),
