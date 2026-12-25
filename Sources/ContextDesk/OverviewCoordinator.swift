@@ -17,12 +17,22 @@ import Foundation
     @Published private(set) var changingAgent = false
     /// The panel shows its conversation. Only the user's focus, clicks and messages open it, never a reply.
     @Published var isExpanded = false
+    /// Counts `open()`, so the click that asked for the panel does not close it (`CoordinatorPanelEvents`).
+    private(set) var openings = 0
     /// The chat whose messages `transcript` holds.
     private var loadedChatID: String?
     /// The project page that was open when a message was written, by message ID: a queued message goes out later.
     private var pages: [String: String] = [:]
 
-    init(model: DeskModel) { self.model = model }
+    private var draftTask: Task<Void, Never>?
+    static let draftDelay: Duration = .milliseconds(400)
+
+    init(model: DeskModel) {
+        self.model = model
+        composer.onChange = { [weak self] _ in self?.scheduleDraft() }
+    }
+
+    func open() { openings += 1; isExpanded = true }
 
     var chat: Chat? {
         model.activeChats.filter { chat in chat.isCoordinator && model.state.visibleProjects.contains { $0.id == chat.projectID } }.max { $0.updated < $1.updated }
@@ -169,6 +179,30 @@ import Foundation
         CoordinatorNote.text(project: pages.removeValue(forKey: message))
     }
 
+    // MARK: Draft
+
+    /// `DeskModel.state` changes only after a pause: each change of it renders the window again.
+    private func scheduleDraft() {
+        draftTask?.cancel()
+        draftTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.draftDelay)
+            guard !Task.isCancelled else { return }
+            self?.flushDraft()
+        }
+    }
+    func flushDraft() {
+        draftTask?.cancel(); draftTask = nil
+        let draft = composer.hasText ? composer.text : nil
+        guard state.coordinatorDraft != draft else { return }
+        model.state.coordinatorDraft = draft
+        model.persist()
+    }
+    /// After launch; a text typed before the state was loaded wins.
+    func restoreDraft() {
+        guard !composer.hasText, let draft = state.coordinatorDraft else { return }
+        composer.text = draft
+    }
+
     // MARK: Actions
 
     var canSend: Bool { composer.hasMessage && !starting && !changingAgent && !model.shuttingDown && home != nil && chat.map { !model.isChangingChat($0.id) } != false }
@@ -178,6 +212,7 @@ import Foundation
         await load()
         let text = composer.text, id = "local-user:" + UUID().uuidString
         composer.text = ""
+        flushDraft()
         if let page = model.overviewProject?.name { pages[id] = page }
         do {
             let chat = if let chat { chat } else { try await create(showing: text, id) }
@@ -195,6 +230,7 @@ import Foundation
         pages[id] = nil
         remove(id)
         if !composer.hasText { composer.text = text }
+        flushDraft()
     }
 
     private func create(showing text: String, _ message: String) async throws -> Chat {

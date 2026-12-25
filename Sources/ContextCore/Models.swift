@@ -411,6 +411,8 @@ public struct SavedState: Codable, Sendable {
     }
     /// Absent until the user picks a model for the coordinator; it then follows the app default like a new chat.
     public var coordinatorModel: CoordinatorModelChoice?
+    /// The unsent message in the coordinator's field; absent when it is empty.
+    public var coordinatorDraft: String?
     /// Absent means on: Switchboard checks hourly and archives chats inactive longer than `resolvedAutoArchiveTimeout`.
     public var autoArchiveInactiveChats: Bool?
     public var isAutoArchiveEnabled: Bool { autoArchiveInactiveChats != false }

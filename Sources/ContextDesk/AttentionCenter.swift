@@ -79,10 +79,17 @@ import ContextCore
     }
 
     /// A notification opens all projects, so the item it is about is on the page.
-    func openAttention(keepingProject: Bool = false) {
+    /// Without `tab` the page keeps the tab the user left.
+    func openAttention(keepingProject: Bool = false, tab: OverviewTab? = nil) {
         if !keepingProject { attentionState.overviewProjectID = nil }
         showingArchive = false; archiveViewingChat = false; showingJobs = false
+        if let tab { attentionState.overviewTab = tab }
         showingAttention = true
+    }
+    /// The coordinator never opens as an ordinary chat: Overview shows its open panel, on the project page the user is on.
+    func openCoordinator() {
+        openAttention(keepingProject: mode == .overview, tab: .projects)
+        coordinator.open()
     }
     @discardableResult
     func resolveAttention(_ id: UUID) async -> Bool {

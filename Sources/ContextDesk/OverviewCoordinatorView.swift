@@ -66,7 +66,7 @@ struct OverviewCoordinatorView: View {
                 .frame(height: .ui(18)).offset(y: -.ui(18)).allowsHitTesting(false).accessibilityHidden(true)
         }
         .background(CoordinatorPanelEvents(panel: panelArea, toggle: toggleArea, covered: { model.navigation.paletteShown || ImageViewerState.shared.current != nil },
-                                           setExpanded: { coordinator.isExpanded = $0 },
+                                           setExpanded: { coordinator.isExpanded = $0 }, openings: { coordinator.openings },
                                            escapeCollapses: { coordinator.isExpanded && !dictation.isActive && !skills.isActive }))
         .background(DeskPalette.sidebar)
         .onChange(of: focused) { if focused { coordinator.isExpanded = true } }
@@ -91,15 +91,14 @@ struct OverviewCoordinatorView: View {
             .buttonStyle(.plain).pointingHandCursor().foregroundStyle(DeskPalette.inkSoft).background(ViewAnchor(reference: toggleArea))
             .help(open ? L10n.text("Свернуть переписку", "Hide the conversation") : L10n.text("Показать переписку", "Show the conversation"))
             Spacer(minLength: 0)
-            if let chat {
+            if chat != nil {
                 Menu {
-                    Button(L10n.text("Открыть на весь экран", "Open full size")) { Task { await model.openChat(chat) } }
                     Button(L10n.text("Начать новый разговор", "Start a new conversation")) { Task { await coordinator.startOver() } }
                         .disabled(!coordinator.canStartOver)
                 } label: { Image(systemName: "ellipsis").frame(width: .ui(24), height: .ui(20)).contentShape(Rectangle()) }
                     .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().pointingHandCursor()
                     .foregroundStyle(DeskPalette.muted)
-                    .help(L10n.text("Открыть на весь экран или начать новый разговор", "Open full size or start a new conversation"))
+                    .help(L10n.text("Начать новый разговор", "Start a new conversation"))
                     .accessibilityLabel(L10n.text("Действия координатора", "Coordinator actions"))
             }
         }
@@ -219,6 +218,7 @@ private struct CoordinatorPanelEvents: NSViewRepresentable {
     let toggle: ViewReference
     let covered: () -> Bool
     let setExpanded: (Bool) -> Void
+    let openings: () -> Int
     let escapeCollapses: () -> Bool
 
     final class PanelView: NSView {
@@ -270,11 +270,13 @@ private struct CoordinatorPanelEvents: NSViewRepresentable {
                                                                 toggle: events?.toggle.view.map { $0.convert($0.bounds, to: nil) },
                                                                 content: window.contentLayoutRect, covered: isCovered(window)) else { return }
             clickTask?.cancel()
+            let openings = events?.openings()
             clickTask = Task { [weak self] in
                 // Moving the page under a pressed button would lose its click.
                 while !Task.isCancelled, NSEvent.pressedMouseButtons != 0 { try? await Task.sleep(for: .milliseconds(10)) }
-                guard !Task.isCancelled else { return }
-                self?.events?.setExpanded(expanded)
+                // The clicked button may have opened the panel itself.
+                guard !Task.isCancelled, let events = self?.events, events.openings() == openings else { return }
+                events.setExpanded(expanded)
             }
         }
 

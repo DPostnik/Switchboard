@@ -6,6 +6,7 @@ struct OverviewChat: Identifiable, Equatable {
     let chat: Chat
     let state: ChatState
     var id: String { chat.id }
+    var isWaiting: Bool { if case .waiting = state { true } else { false } }
 
     /// Waits for the user, works, continues by itself later, done.
     private var rank: Int {
@@ -40,26 +41,26 @@ struct OverviewChat: Identifiable, Equatable {
     }
 }
 
-/// A project on the common Overview page: its most urgent chats and what is left out.
+/// A project on the "Projects" tab: its most urgent chats and what is left out. What waits for the user is only counted,
+/// because the "Needs you" tab lists it.
 struct OverviewTile: Identifiable, Equatable {
     static let rowLimit = 3
     let project: Project
     let rows: [OverviewChat]
     /// Chats behind "N more".
     let more: Int
-    /// Chats that wait for the user.
+    /// Chats that wait for the user, and the project's cards and messages that no such chat stands for.
     let waiting: Int
-    /// Entries of "Needs you" that no waiting chat of the project stands for: project cards and messages.
-    let entries: Int
     var id: UUID { project.id }
     /// The project goes to the "No changes" line.
-    var isQuiet: Bool { rows.isEmpty && entries == 0 }
+    var isQuiet: Bool { rows.isEmpty && waiting == 0 }
 
     /// A done chat stays only until the user has read its answer.
     static func make(_ project: Project, chats: [OverviewChat], entries: Int = 0) -> OverviewTile {
-        let listed = OverviewChat.ordered(chats.filter { $0.state != .done || $0.chat.hasUnreadResponse })
+        let waiting = chats.count(where: \.isWaiting)
+        let listed = OverviewChat.ordered(chats.filter { !$0.isWaiting && ($0.state != .done || $0.chat.hasUnreadResponse) })
         return OverviewTile(project: project, rows: Array(listed.prefix(rowLimit)), more: max(0, listed.count - rowLimit),
-                            waiting: listed.count { if case .waiting = $0.state { true } else { false } }, entries: entries)
+                            waiting: waiting + entries)
     }
 }
 
@@ -86,7 +87,7 @@ enum OverviewWaitingItem {
 }
 
 extension DeskModel {
-    /// Everything that waits for the user: the page's first section, the sidebar badge and the Dock badge.
+    /// Everything that waits for the user: the "Needs you" tab, the sidebar badge and the Dock badge.
     var overviewWaiting: [(project: UUID?, item: OverviewWaitingItem)] {
         var result: [(project: UUID?, item: OverviewWaitingItem)] = []
         for project in overviewModuleProjects {
@@ -115,7 +116,7 @@ extension DeskModel {
     /// The tiles of the common page in sidebar order, quiet projects included.
     func overviewTiles(_ waiting: [(project: UUID?, item: OverviewWaitingItem)]) -> [OverviewTile] {
         let chats = Dictionary(grouping: overviewChats, by: \.chat.projectID)
-        let rows = Set(overviewChats.lazy.filter { if case .waiting = $0.state { true } else { false } }.map(\.id))
+        let rows = Set(overviewChats.lazy.filter(\.isWaiting).map(\.id))
         let entries = waiting.reduce(into: [UUID: Int]()) { counts, entry in
             guard let project = entry.project, entry.item.chatID.map(rows.contains) != true else { return }
             counts[project, default: 0] += 1

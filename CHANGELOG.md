@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Overview now has two tabs: `Projects` with the project tiles and the coordinator below them, and `Needs you` with everything that waits for you; tiles no longer repeat waiting chats and link to that tab instead, project pages are as wide as the main page, the coordinator's unsent message survives an app restart, and the coordinator always opens in its Overview panel, never as an ordinary chat.
+
 - The app version now grows by one patch number with every commit since the last release (for example 1.2.165 instead of a constant 1.2.0), so each build is recognizable by its version; a new release such as 2.0.0 starts again at patch 0.
 
 - Turns without visible progress now show a bilingual banner naming since when and on what they are stuck, with Stop and Retry buttons (Retry never replays automatically or on uncertain outcomes); large or streaming tool arguments show their live size and duration, clearly runaway output (65,536 single-step output tokens or 128 KiB of streaming tool arguments) stops automatically without replaying, long legitimate tool calls and active coding workers/background tasks are never marked stuck, and stuck turns no longer block a pending app restart forever.

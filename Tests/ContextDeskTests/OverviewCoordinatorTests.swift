@@ -115,6 +115,79 @@ import Testing
     #expect(coordinator.composer.text.isEmpty && fixture.model.state.chats.filter(\.isCoordinator).count == 1)
 }
 
+@Test @MainActor func theCoordinatorOpensOnlyInItsPanel() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    await fixture.say("One")
+    try fixture.endTurn()
+    let chat = try #require(coordinator.chat)
+    func opens(keeping project: UUID?, _ open: () async -> Void) async {
+        coordinator.isExpanded = false
+        let openings = coordinator.openings
+        await open()
+        #expect(await fixture.eventually { coordinator.isExpanded })
+        #expect(model.mode == .overview && model.showingAttention && model.chatID != chat.id && coordinator.openings == openings + 1)
+        #expect(model.attentionState.overviewTab == .projects && model.attentionState.overviewProjectID == project)
+    }
+    model.openAttention(tab: .needsYou)
+    await opens(keeping: nil) { await model.openChat(chat) }
+    model.attentionState.overviewProjectID = fixture.project.id
+    await opens(keeping: fixture.project.id) { await model.focusAction(threadID: chat.id) }
+    model.showMode(.chats)
+    await opens(keeping: nil) { model.openChatLink(chat.id) }
+
+    // Even a pinned one is in no list that opens chats.
+    let index = try #require(model.chatIndex(chat.id))
+    model.state.chats[index].pinned = true
+    #expect(model.state.sidebarHides(model.state.chats[index]) && model.state.visiblePinnedChats.isEmpty && model.state.recentChats().isEmpty)
+    #expect(model.state.sidebarChatRows(SidebarListing(expanded: [fixture.project.id]), includeCollapsed: true).isEmpty)
+    let ranking = PaletteRanking()
+    ranking.update(model.state, query: "", chatLimit: 8, projectLimit: 6)
+    #expect(ranking.chatIDs.isEmpty && ranking.projectIDs == [fixture.project.id])
+
+    // An archived conversation opens in the archive; a restored one goes back to the panel.
+    model.state.chats[index].pinned = nil
+    await coordinator.startOver()
+    await model.openChat(try #require(model.chat(chat.id)))
+    #expect(model.chatID == chat.id && model.showingArchive)
+    #expect(await model.setChatArchived(chat.id, archived: false))
+    #expect(model.chatID == nil && coordinator.chat?.id == chat.id)
+}
+
+@Test @MainActor func theDraftSurvivesARestart() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    let file = fixture.root.appendingPathComponent("meta.sqlite")
+    // Typing reaches the state after a pause.
+    coordinator.composer.editorChanged("Fix the log")
+    #expect(model.state.coordinatorDraft == nil)
+    #expect(await fixture.eventually { model.state.coordinatorDraft == "Fix the log" })
+    // Quitting does not wait for the pause.
+    coordinator.composer.editorChanged("Fix the login")
+    await model.shutdown(); await model.flushPersist()
+    #expect(try await AppStore(file: file).load().coordinatorDraft == "Fix the login")
+
+    let next = DeskModel(agents: [], store: AppStore(file: file), capabilityLedger: CapabilityLedger(file: fixture.root.appendingPathComponent("next-ledger.sqlite")),
+                         summaryResources: nil, summaryHome: fixture.root.appendingPathComponent("claude"),
+                         jobStore: JobStore(file: fixture.root.appendingPathComponent("next-jobs.json")))
+    await next.boot()
+    #expect(next.coordinator.composer.text == "Fix the login")
+    await next.awaitBootReadiness(); await next.launchConnectTask?.value
+    await next.shutdown()
+    #expect(try JSONDecoder().decode(SavedState.self, from: Data(#"{"projects":[],"chats":[],"model":"m"}"#.utf8)).coordinatorDraft == nil)
+}
+
+@Test @MainActor func aSentDraftIsForgottenAndARefusedOneIsKept() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
+    fixture.coordinator.composer.text = "Fix the login"
+    fixture.coordinator.flushDraft()
+    #expect(model.state.coordinatorDraft == "Fix the login")
+    await fixture.agent.setSubmitReply(SubmitCase.rejection.reply)
+    await fixture.coordinator.send()
+    #expect(model.state.coordinatorDraft == "Fix the login")
+    await fixture.agent.setSubmitReply(nil)
+    await fixture.coordinator.send()
+    #expect(model.state.coordinatorDraft == nil)
+}
+
 @Test @MainActor func startingOverArchivesTheConversation() async throws {
     let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
     await fixture.say("One")
@@ -394,13 +467,12 @@ private func profileWithoutChatTools() -> AgentProfile {
     await fixture.say("One")
     try fixture.endTurn()
     let chat = try #require(fixture.coordinator.chat)
-    await model.openChat(chat)
-    #expect(model.chatID == chat.id)
+    // The checks of the role hold even for a selected coordinator.
+    model.chatID = chat.id
     model.selectRole(AgentRoleID.fullOperator)
     RoleAddOn.allCases.forEach(model.toggleAddOn)
     #expect(model.chat(chat.id)?.roleID == nil && model.chat(chat.id)?.inheritsProjectRole == true && model.chat(chat.id)?.roleAddOns == nil)
     #expect(model.remoteSettings(chat, project: fixture.project).roles?.count == 1)
-    // Its own page changes the same choice.
     model.selectModel("gemini-4-flash")
     #expect(model.state.coordinatorModel?.choice.model == "gemini-4-flash")
 

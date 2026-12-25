@@ -114,7 +114,12 @@ import ContextTranscript
     #expect(model.mode == .chats && model.chatID == "a" && !model.showingPage)
     // An important message lives on the Overview page.
     model.openAttention()
-    #expect(model.mode == .overview && model.showingAttention)
+    #expect(model.mode == .overview && model.showingAttention && model.attentionState.overviewTab == .projects)
+    model.openAttention(tab: .needsYou)
+    #expect(model.attentionState.overviewTab == .needsYou)
+    // Back from a chat returns to the tab the user left.
+    await model.focusAction(threadID: "b"); model.goBackInOverview()
+    #expect(model.showingAttention && model.attentionState.overviewTab == .needsYou)
 }
 
 @Test @MainActor func draftsSurviveEveryTransition() async {

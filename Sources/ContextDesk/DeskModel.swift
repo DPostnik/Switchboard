@@ -906,6 +906,7 @@ struct ChatRunState: Equatable {
         }
         defer { isBootstrapping = false; step("rest") }
         do { state = try await store.load(); usage = try await store.loadUsage(); projectID = state.visibleProjects.first?.id } catch { self.error = error.localizedDescription; return }
+        coordinator.restoreDraft()
         if let backup = await store.consumeDowngradeBackup() {
             AppLog.lifecycle.notice("Saved state has values of a newer build; the original is kept in \(backup.path, privacy: .public)")
             notices.append(DeskNotice(threadID: "", title: L10n.text("Часть данных сброшена: их сохранила более новая версия", "Some data was reset: a newer version saved it"),
@@ -1408,6 +1409,7 @@ struct ChatRunState: Equatable {
     }
     func openChat(_ chat: Chat, freshSession: Bool = false) async {
         guard !isChangingChat(chat.id), hasChat(chat.id) else { return }
+        if chat.isCoordinator, !isArchived(chat.id) { openCoordinator(); return }
         Perf.begin("chat.open", id: chat.id); let perfLoad = Perf.span("chat.load", id: chat.id); defer { perfLoad.end() }
         openChatHistoryTask?.cancel(); openChatHistoryTask = nil
         if let previous = chatID, previous != chat.id, !loadingChat, !items.isEmpty {
@@ -1704,7 +1706,11 @@ struct ChatRunState: Equatable {
             // A restored chat of a hidden or deleted project brings the project back to the sidebar.
             if !archived { state.showProject(state.chats[index].projectID) }
             if chatID == id {
-                if !archived { archiveViewingChat = false }
+                if !archived {
+                    archiveViewingChat = false
+                    // Its place is the panel in Overview; a selected one would be the open chat of Chats.
+                    if state.chats[index].isCoordinator { clearSelectedChat() }
+                }
                 else if revealArchive { openArchive() }
             }
             state.chats[index].sidebarOrder = nil
@@ -2648,6 +2654,7 @@ struct ChatRunState: Equatable {
         let log = AppLog.lifecycle
         func step(_ name: String) { log.notice("Shutdown step: \(name, privacy: .public)") }
         flushDeltas()
+        coordinator.flushDraft()
         launchConnectTask?.cancel(); launchConnectTask = nil
         handoffReadyTask?.cancel(); handoffReadyTask = nil
         schedulerReadyTask?.cancel(); schedulerReadyTask = nil

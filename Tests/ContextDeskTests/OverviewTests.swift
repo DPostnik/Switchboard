@@ -147,7 +147,7 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     #expect(Set(model.archivableDoneChats(ids.filter { $0 != "unseen" })) == ["read", "checked"])
 }
 
-@Test @MainActor func aTileShowsTheThreeMostUrgentChatsAndCountsTheRest() throws {
+@Test @MainActor func aTileShowsThreeChatsThatDoNotWaitAndCountsTheRest() throws {
     let fixture = try OverviewFixture(enabled: false), now = Date()
     defer { try? FileManager.default.removeItem(at: fixture.root) }
     func entry(_ id: String, _ state: ChatState, age: TimeInterval = 0, unread: Bool = false) -> OverviewChat {
@@ -159,10 +159,12 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     #expect(OverviewChat.ordered(all).map(\.id) == ["approval", "reply", "run", "old run", "server", "queued", "done", "read"])
     // "N more" leaves out the answer the user has read.
     let tile = OverviewTile.make(fixture.project, chats: all)
-    #expect(tile.rows.map(\.id) == ["approval", "reply", "run"] && tile.more == 4 && tile.waiting == 2 && !tile.isQuiet)
+    #expect(tile.rows.map(\.id) == ["run", "old run", "server"] && tile.more == 2 && tile.waiting == 2 && !tile.isQuiet)
     let three = OverviewTile.make(fixture.project, chats: Array(all[1...3]))
     #expect(three.rows.map(\.id) == ["server", "queued", "done"] && three.more == 0 && three.waiting == 0)
     #expect(OverviewTile.make(fixture.project, chats: []).isQuiet && OverviewTile.make(fixture.project, chats: [all[0]]).isQuiet)
+    let asks = OverviewTile.make(fixture.project, chats: Array(all.suffix(2)), entries: 1)
+    #expect(asks.rows.isEmpty && asks.more == 0 && asks.waiting == 3 && !asks.isQuiet)
     #expect(!OverviewTile.make(fixture.project, chats: [], entries: 1).isQuiet)
 }
 
@@ -194,8 +196,8 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     model.runs["run", default: ChatRunState()].running = true
     func tiles() -> [OverviewTile] { model.overviewTiles(model.overviewWaiting) }
     #expect(tiles().map(\.id) == [fixture.project.id, fixture.other.id] && tiles()[1].rows.map(\.id) == ["run", "done"])
-    // The question is a row of the tile, not a second entry.
-    #expect(tiles()[0].waiting == 1 && tiles()[0].entries == 0)
+    // The question is counted once and listed only on the other tab.
+    #expect(tiles()[0].waiting == 1 && tiles()[0].rows.isEmpty && !tiles()[0].isQuiet)
 
     // Steps of a running turn reach only the row's status text: neither the page nor a tile reads them.
     let fired = FiredFlag()
@@ -215,9 +217,38 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     try fixture.write()
     center.start(model: model)
     #expect(await fixture.eventually { center.snapshots[fixture.project.id]?.cards.count == 3 })
-    #expect(tiles()[0].entries == 3 && tiles()[0].rows.isEmpty && !tiles()[0].isQuiet && tiles()[1].isQuiet)
+    #expect(tiles()[0].waiting == 3 && tiles()[0].rows.isEmpty && !tiles()[0].isQuiet && tiles()[1].isQuiet)
     _ = model.state.hideProject(fixture.other.id)
     #expect(tiles().map(\.id) == [fixture.project.id])
+}
+
+@Test @MainActor func theCoordinatorStaysBetweenPagesAndLeavesTheNeedsYouTab() async throws {
+    let fixture = try OverviewFixture(enabled: false), model = fixture.model
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    model.state.chats = [fixture.chat("coordinator") { $0.coordinator = true }]
+    model.openAttention(); model.coordinator.isExpanded = true
+    await model.coordinator.load()
+    model.coordinator.transcript.replace([TranscriptItem(id: "a", kind: "assistant", text: "Ready")])
+    _ = NSApplication.shared
+    let host = NSHostingView(rootView: OverviewView(model: model))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1300, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false; window.contentView = host
+    func find<View: NSView>(_ type: View.Type, in view: NSView) -> View? {
+        (view as? View) ?? view.subviews.lazy.compactMap { find(type, in: $0) }.first
+    }
+    func conversation() -> TranscriptScrollView? { host.layoutSubtreeIfNeeded(); return find(TranscriptScrollView.self, in: host) }
+    #expect(await fixture.eventually { conversation()?.frame.width == OverviewView.contentWidth })
+    let shown = try #require(conversation()), size = shown.frame.size
+    model.coordinator.composer.text = "draft"
+    // A project's page has no tabs and keeps the same panel at the same size.
+    model.attentionState.overviewProjectID = fixture.project.id
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(conversation() === shown && shown.frame.size == size && model.coordinator.isExpanded)
+    model.attentionState.overviewProjectID = nil; model.attentionState.overviewTab = .needsYou
+    #expect(await fixture.eventually { conversation() == nil && find(ComposerTextView.self, in: host) == nil })
+    model.attentionState.overviewTab = .projects
+    #expect(await fixture.eventually { conversation() != nil && find(ComposerTextView.self, in: host)?.string == "draft" })
+    #expect(model.coordinator.isExpanded)
 }
 
 @Test @MainActor func aRoutineQuestionThatHasACardIsShownOnceAndClosesWithIt() async throws {
@@ -368,8 +399,8 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     defer { InterfaceZoom.shared.set(1) }
     for (theme, zoom) in [(AppTheme.swissZinc, 1), (.midnightSlate, 1), (.swissZinc, 1.4)] as [(AppTheme, Double)] {
         AppThemeStore.shared.set(theme); InterfaceZoom.shared.set(zoom)
-        for (name, project) in [("tiles", nil), ("project", projects[0].id)] as [(String, UUID?)] {
-            model.attentionState.overviewProjectID = project
+        for (name, project, tab) in [("tiles", nil, .projects), ("needs-you", nil, .needsYou), ("project", projects[0].id, .projects)] as [(String, UUID?, OverviewTab)] {
+            model.attentionState.overviewProjectID = project; model.attentionState.overviewTab = tab
             try capture(OverviewView(model: model), size: NSSize(width: 995, height: 748), theme,
                         to: folder.appendingPathComponent("\(name)-\(theme.isDark ? "dark" : "light")-\(zoom)-\(language).png"))
         }

@@ -206,7 +206,7 @@ private struct CommandPalette: View {
         if messageHits.query == query {
             let listed = Set(chatIDs)
             for hit in messageHits.hits where messageEntries.count < Self.messageLimit && !listed.contains(hit.chatID) {
-                guard let chat = chat(hit.chatID), !hidden.contains(chat.projectID) else { continue }
+                guard let chat = chat(hit.chatID), !hidden.contains(chat.projectID), chat.isArchived || !chat.isCoordinator else { continue }
                 let base = chatEntry(chat, project: projects[chat.projectID])
                 messageEntries.append(PaletteEntry(id: "message:\(chat.id)", icon: chat.isArchived ? "archivebox" : "text.magnifyingglass",
                                                    title: chat.title, subtitle: hit.snippet, status: base.status, perform: base.perform))
@@ -346,7 +346,7 @@ private struct CommandPalette: View {
         let names = Dictionary(state.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         var candidates: [PaletteSearch.Candidate<String>] = []
         var lastActivity: [UUID: Date] = [:]
-        for chat in state.chats where !chat.isArchived && !hidden.contains(chat.projectID) {
+        for chat in state.chats where !chat.isArchived && !chat.isCoordinator && !hidden.contains(chat.projectID) {
             candidates.append(PaletteSearch.Candidate(id: chat.id, title: chat.title, detail: names[chat.projectID] ?? "", recency: chat.updated))
             lastActivity[chat.projectID] = max(lastActivity[chat.projectID] ?? chat.updated, chat.updated)
         }

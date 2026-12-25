@@ -17,7 +17,7 @@ extension SavedState {
     /// `active` is `activeChats()`, which callers may keep.
     public func visiblePinnedChats(_ active: [Chat]) -> [Chat] {
         let visibleIDs = Set(visibleProjects.map(\.id))
-        return active.filter { $0.isPinned && visibleIDs.contains($0.projectID) }
+        return active.filter { $0.isPinned && !$0.isCoordinator && visibleIDs.contains($0.projectID) }
     }
 
     @discardableResult public mutating func hideProject(_ id: UUID) -> Bool {

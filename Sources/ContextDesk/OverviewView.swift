@@ -2,36 +2,45 @@ import SwiftUI
 import ContextTranscript
 import ContextCore
 
-/// The Overview page. The common page shows what needs the user and one tile per project
-/// (`OverviewTile`). The page of a project (`attentionState.overviewProjectID`) lists all its chats, the blocks of its
+/// The Overview page. The common page has two tabs (`OverviewTab`): one tile per project (`OverviewTile`), and what needs
+/// the user. The page of a project (`attentionState.overviewProjectID`) lists all its chats, the blocks of its
 /// Overview module and its routines (`ProjectOverviewBlocks`). Important messages stay until the user marks them resolved.
-/// The coordinator chat stays at the bottom of both pages.
+/// The coordinator chat stays at the bottom of the projects and of a project's page.
 struct OverviewView: View {
     @ObservedObject var model: DeskModel
     @State private var showingResolved = false
     @State private var showingAllDone = false
     @State private var archiving = false
-    @State private var showingAllWaiting = false
     @State private var height: CGFloat = 0
     private static let doneLimit = 10
-    private static let waitingLimit = 3
+    /// Both tabs, a project's page and the coordinator share their edges.
+    static var contentWidth: CGFloat { .ui(1080) }
+
+    /// What the page scrolls: each starts at its top.
+    private struct PageID: Hashable { let project: UUID?, tab: OverviewTab? }
 
     var body: some View {
         let project = model.overviewProject
         let everything = model.overviewWaiting
-        // The page and the coordinator below it share their edges.
-        let contentWidth: CGFloat = project == nil ? .ui(1080) : .ui(760)
+        let tab = project == nil ? model.attentionState.overviewTab : nil
         VStack(spacing: 0) {
+            if let tab {
+                OverviewTabBar(selected: tab, working: model.overviewChats.count { $0.state == .inProgress(.running) }, waiting: everything.count) {
+                    model.attentionState.overviewTab = $0
+                }
+            }
             ScrollView {
                 Group {
-                    if let project { projectPage(project, waiting: everything.filter { $0.project == project.id }) } else { commonPage(everything) }
-                }.frame(maxWidth: contentWidth, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(16)).frame(maxWidth: .infinity)
+                    if let project { projectPage(project, waiting: everything.filter { $0.project == project.id }) }
+                    else if tab == .needsYou { waitingSection(everything, project: nil) }
+                    else { projectsTab(everything) }
+                }.frame(maxWidth: Self.contentWidth, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(16)).frame(maxWidth: .infinity)
                 .background(OverlayScrollers())
             }
-            // Each page starts at its top.
-            .id(project?.id)
-            if model.coordinator.home != nil {
-                OverviewCoordinatorView(model: model, coordinator: model.coordinator, pageHeight: height, contentWidth: contentWidth)
+            .id(PageID(project: project?.id, tab: tab))
+            // Outside the scroll view, so the panel keeps its state between the projects and a project's page.
+            if tab != .needsYou, model.coordinator.home != nil {
+                OverviewCoordinatorView(model: model, coordinator: model.coordinator, pageHeight: height, contentWidth: Self.contentWidth)
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
@@ -41,15 +50,13 @@ struct OverviewView: View {
 
     private func openProject(_ id: UUID) { model.attentionState.overviewProjectID = id }
 
-    // MARK: Common page
+    // MARK: Projects tab
 
-    private func commonPage(_ waiting: [(project: UUID?, item: OverviewWaitingItem)]) -> some View {
+    private func projectsTab(_ waiting: [(project: UUID?, item: OverviewWaitingItem)]) -> some View {
         let tiles = model.overviewTiles(waiting), quiet = tiles.filter(\.isQuiet)
         return VStack(alignment: .leading, spacing: .ui(22)) {
             moduleNotices(nil)
-            waitingSection(waiting, project: nil)
             VStack(alignment: .leading, spacing: .ui(8)) {
-                pageHeader(L10n.text("Проекты", "Projects"))
                 if quiet.count < tiles.count {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: .ui(290)), spacing: .ui(10), alignment: .top)], spacing: .ui(10)) {
                         ForEach(tiles.filter { !$0.isQuiet }) { OverviewTileView(tile: $0, model: model).equatable() }
@@ -198,8 +205,8 @@ struct OverviewView: View {
         }
         let resolved = model.attention.resolved.filter { project == nil || model.projectID(of: $0) == project?.id }
         return VStack(alignment: .leading, spacing: .ui(14)) {
-            // A project page without entries shows only its resolved messages here.
-            if project == nil || !entries.isEmpty { pageHeader(L10n.text("Нужно от тебя", "Needs you"), count: entries.isEmpty ? nil : entries.count) }
+            // The common page's tab already has this title. A project page without entries shows only its resolved messages here.
+            if project != nil, !entries.isEmpty { pageHeader(L10n.text("Нужно от тебя", "Needs you"), count: entries.count) }
             if project == nil, entries.isEmpty { calm }
             if !browser.isEmpty { BrowserAssistSection(model: model, items: browser) }
             if !cards.isEmpty {
@@ -221,10 +228,10 @@ struct OverviewView: View {
             .help(L10n.text("Открыть чат", "Open chat"))
     }
 
-    private func pageHeader(_ title: String, count: Int? = nil) -> some View {
+    private func pageHeader(_ title: String, count: Int) -> some View {
         HStack(spacing: 8) {
             Text(title).font(.ui(.title3).weight(.semibold)).foregroundStyle(DeskPalette.ink)
-            if let count { Text("\(count)").font(.ui(.callout)).foregroundStyle(.secondary).monospacedDigit() }
+            Text("\(count)").font(.ui(.callout)).foregroundStyle(.secondary).monospacedDigit()
         }
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
     }
@@ -246,25 +253,20 @@ struct OverviewView: View {
         }
     }
 
-    /// Only the common page lists waiting chats here, so each row names its project.
+    /// Only the "Needs you" tab lists waiting chats, so each row names its project.
     private func waitingChats(_ waiting: [(chat: Chat, waiting: ChatState.Waiting)], titled: Bool) -> some View {
         VStack(alignment: .leading, spacing: .ui(6)) {
             if titled { sectionHeader(L10n.text("Чаты", "Chats"), count: waiting.count) }
             // Lines instead of filled cards, so the grey buttons stand out.
             VStack(alignment: .leading, spacing: 0) {
                 Divider()
-                ForEach(showingAllWaiting ? waiting[...] : waiting.prefix(Self.waitingLimit), id: \.chat.id) { entry in
+                ForEach(waiting, id: \.chat.id) { entry in
                     switch entry.waiting {
                     case .reply, .failed: OverviewQuestionRow(model: model, chat: entry.chat, waiting: entry.waiting)
                     default: chatButton(entry.chat, wash: .clear) { waitingRow(entry.chat, entry.waiting) }.padding(.horizontal, .ui(-14))
                     }
                     Divider()
                 }
-            }
-            if waiting.count > Self.waitingLimit {
-                Button(showingAllWaiting ? L10n.text("Показать меньше", "Show less") : L10n.text("Ещё \(waiting.count - Self.waitingLimit)", "\(waiting.count - Self.waitingLimit) more")) {
-                    showingAllWaiting.toggle()
-                }.buttonStyle(DeskButtonStyle(kind: .text, compact: true))
             }
         }
     }
@@ -408,7 +410,52 @@ struct OverviewView: View {
     }
 }
 
-/// A project on the common page. Compared by value, so publications of the model that do not change the tile skip it.
+/// The two tabs of the common page (`docs/mockups/overview-usability-2026-12-24.html`, variant D).
+private struct OverviewTabBar: View {
+    let selected: OverviewTab
+    let working: Int
+    let waiting: Int
+    let select: (OverviewTab) -> Void
+
+    var body: some View {
+        HStack(spacing: .ui(4)) {
+            tab(.projects, L10n.text("Проекты", "Projects"),
+                label: working > 0 ? L10n.text("Проекты, чатов в работе: \(working)", "Projects, chats working: \(working)") : nil) {
+                if working > 0 { pill(L10n.text("\(working) в работе", "\(working) working"), ink: DeskPalette.muted, fill: DeskPalette.subtle) }
+            }
+            tab(.needsYou, L10n.text("Ждёт тебя", "Needs you"),
+                label: waiting > 0 ? L10n.text("Ждёт тебя: \(waiting)", "Needs you: \(waiting)") : nil) {
+                if waiting > 0 { pill("\(waiting)", ink: DeskPalette.attentionBadgeText, fill: DeskPalette.attention) }
+            }
+        }
+        .frame(maxWidth: OverviewView.contentWidth, alignment: .leading)
+        .padding(.horizontal, .ui(24)).padding(.top, .ui(8)).frame(maxWidth: .infinity)
+        .background(alignment: .bottom) { DeskPalette.border.frame(height: 1) }
+        .accessibilityElement(children: .contain).accessibilityLabel(L10n.text("Разделы Обзора", "Overview sections"))
+    }
+
+    private func tab(_ value: OverviewTab, _ title: String, label: String?, @ViewBuilder badge: () -> some View) -> some View {
+        let isSelected = value == selected
+        return Button { select(value) } label: {
+            HStack(spacing: .ui(6)) {
+                Text(title).font(.ui(.body).weight(isSelected ? .semibold : .medium)).foregroundStyle(isSelected ? DeskPalette.ink : DeskPalette.muted).lineLimit(1)
+                badge()
+            }
+            .padding(.horizontal, .ui(12)).padding(.top, .ui(7)).padding(.bottom, .ui(9))
+            .overlay(alignment: .bottom) { if isSelected { DeskPalette.ink.frame(height: 2) } }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PointerButtonStyle(base: .plain)).fixedSize()
+        .accessibilityLabel(label ?? title).accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func pill(_ text: String, ink: Color, fill: Color) -> some View {
+        Text(text).font(.ui(.caption).weight(.semibold)).monospacedDigit().foregroundStyle(ink)
+            .padding(.horizontal, .ui(7)).padding(.vertical, .ui(1)).background(fill, in: Capsule())
+    }
+}
+
+/// A project on the "Projects" tab. Compared by value, so publications of the model that do not change the tile skip it.
 struct OverviewTileView: View, Equatable {
     let tile: OverviewTile
     let model: DeskModel
@@ -424,21 +471,19 @@ struct OverviewTileView: View, Equatable {
                 .accessibilityHint(L10n.text("Открыть страницу проекта", "Open the project page"))
                 Spacer(minLength: 0)
                 if tile.waiting > 0 {
-                    Text("\(tile.waiting)").font(.ui(.caption).weight(.semibold)).monospacedDigit().foregroundStyle(DeskPalette.attentionBadgeText)
-                        .padding(.horizontal, .ui(7)).padding(.vertical, .ui(1)).background(DeskPalette.attention, in: Capsule())
-                        .accessibilityLabel(L10n.text("Ждут тебя: \(tile.waiting)", "Waiting for you: \(tile.waiting)"))
+                    Button { model.attentionState.overviewTab = .needsYou } label: {
+                        Text(L10n.text("Ждёт тебя: \(tile.waiting) →", "Needs you: \(tile.waiting) →")).font(.ui(.caption).weight(.medium)).monospacedDigit()
+                            .foregroundStyle(DeskPalette.attentionInk).contentShape(Rectangle())
+                    }
+                    .buttonStyle(PointerButtonStyle(base: .plain)).fixedSize()
+                    .help(L10n.text("Открыть вкладку «Ждёт тебя»", "Open the Needs you tab"))
+                    .accessibilityLabel(L10n.text("\(tile.project.name), ждёт тебя: \(tile.waiting)", "\(tile.project.name), needs you: \(tile.waiting)"))
                 }
             }.padding(.horizontal, .ui(8)).padding(.top, .ui(3)).padding(.bottom, .ui(5))
             ForEach(tile.rows) { row($0) }
-            if tile.entries > 0 {
-                Button(action: openProject) {
-                    HStack(spacing: .ui(8)) {
-                        Image(systemName: "tray.full").font(.ui(size: 11, weight: .semibold)).foregroundStyle(DeskPalette.attention).frame(width: .ui(14))
-                        Text(L10n.text("Карточки и сообщения", "Cards and messages")).font(.ui(.body)).foregroundStyle(DeskPalette.ink).lineLimit(1)
-                        Spacer(minLength: 0)
-                        Text("\(tile.entries)").font(.ui(.caption)).monospacedDigit().foregroundStyle(DeskPalette.attentionInk)
-                    }.accessibilityElement(children: .combine)
-                }.buttonStyle(OverviewCardStyle(wash: .clear, compact: true)).help(L10n.text("Открыть страницу проекта", "Open the project page"))
+            if tile.rows.isEmpty, tile.waiting > 0 {
+                Text(L10n.text("Вопросы и сообщения — на вкладке «Ждёт тебя».", "Questions and messages are on the Needs you tab."))
+                    .font(.ui(.caption)).foregroundStyle(DeskPalette.muted).padding(.horizontal, .ui(8)).padding(.bottom, .ui(5))
             }
             if tile.more > 0 {
                 Button(L10n.text("Ещё \(tile.more)", "\(tile.more) more"), action: openProject)

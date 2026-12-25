@@ -69,6 +69,9 @@ import ContextCore
     }
 }
 
+/// The two tabs of the common Overview page: the projects with the coordinator, and what waits for the user.
+enum OverviewTab: Hashable { case projects, needsYou }
+
 /// UI attention state (important messages ledger, notices, unread response anchors, the window's mode and the Overview page).
 /// Distinct from `ContextCore.AttentionStore` (the disk persistence actor).
 @MainActor @Observable final class DeskAttentionStore {
@@ -84,6 +87,8 @@ import ContextCore
     private(set) var showingAttention = false
     /// The project whose page Overview shows; nil shows the tiles of all projects.
     var overviewProjectID: UUID?
+    /// The tab of the common page; a project's page has none.
+    var overviewTab = OverviewTab.projects
     @ObservationIgnored let changes = PassthroughSubject<Void, Never>()
 
     func replaceAttention(_ value: AttentionLedger) {
