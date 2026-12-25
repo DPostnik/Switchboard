@@ -559,6 +559,8 @@ private extension CoordinatorFixture {
     #expect(await fixture.ask(chat.id, archived: false).status == .done)
     #expect(!model.isArchived(chat.id) && model.mode == .overview)
     #expect(await fixture.ask(chat.id, archived: false).status == .unchanged)
+    #expect(ChatEventLog.events(chat: chat.id).filter { $0.kind == "archive" }.suffix(2).map(\.text)
+        == ["Archived (source: coordinator)", "Unarchived (source: coordinator)"])
 }
 
 @Test @MainActor func onlyTheCoordinatorArchivesAndNeverItself() async throws {

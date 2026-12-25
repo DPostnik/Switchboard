@@ -837,7 +837,12 @@ struct ChatRunState: Equatable {
     var chats: [Chat] { projectID.map { state.orderedChats(projectID: $0, archived: false) } ?? [] }
     var currentAction: PendingAction? { pending.first { $0.threadID == chatID } }
     var currentUsage: UsageSnapshot? { chatID.flatMap { usage[$0] } }
-    var canSend: Bool { selectedChat?.isScheduledRecord != true && (chatID.map { chatIsAvailable($0) } ?? isRegistered(currentAgent)) && !selectedChatIsArchived && !isChangingChat(currentRunKey) && currentAgentConnected && currentAgentAuthenticated && roleRefusal.isEmpty && selectedProject != nil && !sending && !creatingWorktree && !loadingChat && composer.hasMessage }
+    var canSend: Bool { selectedChat?.isScheduledRecord != true && (chatID.map { chatIsAvailable($0) } ?? isRegistered(currentAgent)) && canSendToSelectedArchive && !isChangingChat(currentRunKey) && currentAgentConnected && currentAgentAuthenticated && roleRefusal.isEmpty && selectedProject != nil && !sending && !creatingWorktree && !loadingChat && composer.hasMessage }
+    /// Sending to an archived chat restores it first, so it needs what Restore needs. An archived coordinator is never restored by a message.
+    private var canSendToSelectedArchive: Bool {
+        guard let chat = selectedChat, chat.isArchived else { return true }
+        return !chat.isCoordinator && canExplicitlyDeleteChat(chat.id)
+    }
     /// True when the open chat has a started session and is idle enough to compact its context.
     var canCompactCurrentChat: Bool {
         guard let thread = chatID, let chat = chat(thread), chat.nativeSession != nil else { return false }
@@ -1432,7 +1437,7 @@ struct ChatRunState: Equatable {
         } else {
             loadingChat = true; items = []; localHistoryNotice = nil
         }
-        if !chat.isArchived, !chat.isScheduledRecord, let connection = chat.nativeSession?.connection,
+        if !chat.isScheduledRecord, let connection = chat.nativeSession?.connection,
            !traits(connection).contains(.connectsAtLaunch), isRegistered(connection),
            agentState(connection).installed, !agentState(connection).connected, !agentState(connection).connecting {
             Task { await connect(connection) }
@@ -1605,7 +1610,7 @@ struct ChatRunState: Equatable {
     }
     /// Confirms all chats with their agents concurrently, then commits the confirmed ones in one save.
     /// Failures keep the remaining chats and are reported once.
-    func archiveChats(_ ids: [String], autoArchivedAt: Date? = nil) async {
+    func archiveChats(_ ids: [String], autoArchivedAt: Date? = nil, source: ArchiveActionSource = .manual) async {
         let ids = ids.filter { !isArchived($0) }
         var failures: [String?] = []
         var targets: [(id: String, client: AgentClient, session: AgentSessionReference, record: Bool)] = []
@@ -1636,7 +1641,7 @@ struct ChatRunState: Equatable {
                 failures.append(L10n.text("Не удалось подтвердить архивирование: ", "Could not confirm archiving: ") + failure)
             } else { confirmed.append(target.id) }
         }
-        applyArchived(confirmed, archived: true, revealArchive: false, autoArchivedAt: autoArchivedAt)
+        applyArchived(confirmed, archived: true, revealArchive: false, autoArchivedAt: autoArchivedAt, source: source)
         await saveArchived(confirmed)
         if selectedChatIsArchived { leaveRemovedChat() }
         if !failures.isEmpty {
@@ -1644,8 +1649,18 @@ struct ChatRunState: Equatable {
             error = L10n.text("Не удалось заархивировать чатов: \(failures.count) из \(ids.count).", "Could not archive \(failures.count) of \(ids.count) chats.") + (first.map { " " + $0 } ?? "")
         }
     }
+    /// `openRestored` opens a chat that left the archive; a restore in the background keeps the user's page.
     @discardableResult
-    func setChatArchived(_ id: String, archived: Bool, revealArchive: Bool = true) async -> Bool {
+    func setChatArchived(_ id: String, archived: Bool, revealArchive: Bool = true, source: ArchiveActionSource = .manual, openRestored: Bool = true) async -> Bool {
+        let selection = selectionGeneration
+        guard await confirmChatArchived(id, archived: archived, revealArchive: revealArchive, source: source, openRestored: openRestored) else { return false }
+        // The user may have opened another chat while the agent confirmed.
+        guard !archived, openRestored, chatID != id, selectionGeneration == selection, let restored = chat(id) else { return true }
+        await openChat(restored)
+        if chatID == id { focusComposer() }
+        return true
+    }
+    private func confirmChatArchived(_ id: String, archived: Bool, revealArchive: Bool, source: ArchiveActionSource, openRestored: Bool) async -> Bool {
         guard canExplicitlyDeleteChat(id), isArchived(id) != archived else { return false }
         if archived, let reason = archiveBlockReason(id) { error = reason; return false }
         if !archived, let refusal = coordinatorRestoreRefusal(id) { error = refusal; return false }
@@ -1659,7 +1674,7 @@ struct ChatRunState: Equatable {
             return false
         }
         guard hasChat(id) else { return false }
-        applyArchived([id], archived: archived, revealArchive: revealArchive)
+        applyArchived([id], archived: archived, revealArchive: revealArchive, source: source, openRestored: openRestored)
         await saveArchived([id])
         return true
     }
@@ -1684,13 +1699,14 @@ struct ChatRunState: Equatable {
                 && !chatStateBackground.contains(chat.id) && !queuedMessages.contains { $0.threadID == chat.id }
         }.map(\.id)
         guard !older.isEmpty else { return }
-        applyArchived(older, archived: true, revealArchive: false)
+        applyArchived(older, archived: true, revealArchive: false, source: .automatic)
         persist()
         AppLog.lifecycle.notice("Archived \(older.count, privacy: .public) older coordinator chat(s); \(current.id, privacy: .public) stays")
     }
     /// Applies agent-confirmed status changes in memory. Summaries are never queued here:
     /// they are generated only on explicit request from the archive.
-    private func applyArchived(_ ids: [String], archived: Bool, revealArchive: Bool, autoArchivedAt: Date? = nil) {
+    private func applyArchived(_ ids: [String], archived: Bool, revealArchive: Bool, autoArchivedAt: Date? = nil,
+                               source: ArchiveActionSource, openRestored: Bool = false) {
         for id in ids {
             guard let index = chatIndex(id) else { continue }
             if archived {
@@ -1700,6 +1716,9 @@ struct ChatRunState: Equatable {
             }
             state.chats[index].archived = archived
             state.chats[index].autoArchivedAt = archived ? autoArchivedAt : nil
+            state.chats[index].restoredAt = archived ? nil : Date()
+            ChatEventLog.append(chat: id, kind: "archive", text: "\(archived ? "Archived" : "Unarchived") (source: \(source.rawValue))")
+            AppLog.lifecycle.notice("Chat \(id, privacy: .public) \(archived ? "archived" : "unarchived", privacy: .public), source \(source.rawValue, privacy: .public)")
             if archived { state.chats[index].limitResume = nil }
             // Further turns add bodies to the history file; the next archive pass reads it again.
             if !archived { state.chats[index].historyReduced = nil }
@@ -1707,9 +1726,16 @@ struct ChatRunState: Equatable {
             if !archived { state.showProject(state.chats[index].projectID) }
             if chatID == id {
                 if !archived {
+                    // A background restore moves the user only out of the archive's view of this chat, which is no longer there.
+                    if openRestored || (showingArchive && archiveViewingChat) {
+                        showingArchive = false; showingJobs = false; showingAttention = false
+                    }
                     archiveViewingChat = false
                     // Its place is the panel in Overview; a selected one would be the open chat of Chats.
-                    if state.chats[index].isCoordinator { clearSelectedChat() }
+                    if state.chats[index].isCoordinator {
+                        clearSelectedChat()
+                        if openRestored { openCoordinator() }
+                    } else if openRestored { focusComposer() }
                 }
                 else if revealArchive { openArchive() }
             }
@@ -1923,6 +1949,12 @@ struct ChatRunState: Equatable {
     var deferredChatReferences: [String: [String]] = [:]
     func send() async {
         guard canSend, let project = selectedProject else { return }
+        // The text stays in the composer until the agent confirms that the chat left the archive.
+        if let thread = chatID, isArchived(thread) {
+            let selection = selectionGeneration
+            guard await setChatArchived(thread, archived: false, revealArchive: false, source: .send, openRestored: true),
+                  selectionGeneration == selection, chatID == thread, !isArchived(thread), canSend else { return }
+        }
         if let thread = chatID {
             await cancelScheduledQuota(in: thread); dropLimitResume(thread) // The user's own message replaces a planned continuation.
             noteUserActivityInChatForHandoffPlan(thread)

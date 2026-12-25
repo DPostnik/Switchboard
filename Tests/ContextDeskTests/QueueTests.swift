@@ -389,6 +389,8 @@ private func parallelChatFixture() throws -> (URL, URL) {
     #expect(try await store.loadUsage()["a"] == snapshot)
     model.resumeQueue()
     await model.sendQueuedMessageNow("q-a")
+    // Without a message nothing leaves the archive; a typed one restores the chat (`ArchiveNavigationTests`).
+    model.draft = ""
     await model.send()
     #expect(model.visibleQueue.count == 1)
     #expect(!model.canSend)
@@ -396,6 +398,7 @@ private func parallelChatFixture() throws -> (URL, URL) {
     #expect(!model.selectedChatIsArchived)
     #expect(model.queuePaused)
     #expect(model.visibleQueue.count == 1)
+    model.draft = "Can send again"
     #expect(model.canSend)
     #expect(try await store.load().chats.first { $0.id == "a" }?.isArchived == false)
     await model.setChatArchived("failed-archive", archived: true)

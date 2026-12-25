@@ -273,6 +273,8 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     /// Non-nil when this chat was archived automatically by the hourly pass; cleared on restore or manual archive.
     public var autoArchivedAt: Date?
     public var isAutoArchived: Bool { isArchived && autoArchivedAt != nil }
+    /// When this chat last left the archive; it delays auto-archiving without reordering the chat like `updated`.
+    public var restoredAt: Date?
     /// True once the agent's own history file was reduced to headlines and metadata (`ActivityRetention`), so the
     /// launch cleanup skips the file without reading it; cleared when the chat leaves the archive.
     public var historyReduced: Bool?

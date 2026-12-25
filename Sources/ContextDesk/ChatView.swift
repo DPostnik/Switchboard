@@ -394,9 +394,8 @@ struct ChatView: View {
                 }.frame(maxWidth: columnWidth).padding(.horizontal, .ui(24)).padding(.vertical, .ui(12))
             }
             QueuePanel(model: model, columnWidth: columnWidth,
-                       fileDrop: ChatFileDrop(enabled: !model.selectedChatIsArchived, targeted: $fileDropTargeted) { model.addDroppedFiles($0) })
+                       fileDrop: ChatFileDrop(enabled: true, targeted: $fileDropTargeted) { model.addDroppedFiles($0) })
             BranchChangeBanner(model: model, width: columnWidth)
-            if !model.selectedChatIsArchived {
             VStack(spacing: 0) {
                 ComposerEditor(composer: model.composer,
                                placeholder: model.selectedChat?.isScheduledRecord == true ? L10n.text("Ответить в новом чате…", "Reply in a new chat…") : L10n.text("Напиши сообщение…", "Write a message…"),
@@ -438,7 +437,6 @@ struct ChatView: View {
                 }
                 .frame(maxWidth: columnWidth).padding(.horizontal, .ui(24))
             composerContextBar
-            }
         }
         .animation(DeskMotion.standard(reduceMotion), value: model.currentAction?.id)
         .animation(DeskMotion.standard(reduceMotion), value: model.currentSettingsProposal?.id)
@@ -449,8 +447,8 @@ struct ChatView: View {
         }
         .background(DeskPalette.canvas)
         // The whole chat accepts dropped files, such as a screenshot thumbnail, and adds their paths to the draft.
-        .onDrop(of: [.fileURL], delegate: ChatFileDrop(enabled: !covered && !model.selectedChatIsArchived, targeted: $fileDropTargeted) { model.addDroppedFiles($0) })
-        .overlay { FileDropHighlight(shown: fileDropTargeted && !model.selectedChatIsArchived) }
+        .onDrop(of: [.fileURL], delegate: ChatFileDrop(enabled: !covered, targeted: $fileDropTargeted) { model.addDroppedFiles($0) })
+        .overlay { FileDropHighlight(shown: fileDropTargeted) }
         .modifier(DropTargetRecovery(targeted: $fileDropTargeted, watchdog: dropWatchdog) { model.focusComposer() })
         .onReceive(model.navigation.filesToggle) { if !covered { toggleFiles() } }
         // Expanding moves the preview out of the inspector, so hiding the inspector then must not close it.

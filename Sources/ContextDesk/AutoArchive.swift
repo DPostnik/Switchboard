@@ -41,7 +41,7 @@ extension DeskModel {
         }
         let threshold = autoArchiveInactivityThreshold
         return state.chats.compactMap { chat in
-            let lastActivity = max(chat.updated, max(chat.webSince ?? .distantPast, chat.readAt ?? .distantPast))
+            let lastActivity = max(chat.updated, chat.webSince ?? .distantPast, chat.readAt ?? .distantPast, chat.restoredAt ?? .distantPast)
             let isScheduledChat = chat.isScheduledRecord || chat.scheduledJobID != nil || scheduledRunChats.contains(chat.id)
             let waitUntilRead = waitUntilReadChats.contains(chat.id)
                 || chat.scheduledRecord.map { waitUntilReadRecords.contains($0) } == true
@@ -80,7 +80,7 @@ extension DeskModel {
             if autoArchiveCandidates(now: now).contains(id) { toArchive.append(id) }
         }
         guard !toArchive.isEmpty else { return [] }
-        await archiveChats(toArchive, autoArchivedAt: now)
+        await archiveChats(toArchive, autoArchivedAt: now, source: .automatic)
         let archived = toArchive.filter { isArchived($0) }
         if !archived.isEmpty {
             AppLog.lifecycle.notice("Auto-archived \(archived.count, privacy: .public) inactive chat(s)")

@@ -562,6 +562,7 @@ actor PlanModelTestAgent: AgentIntegration {
     private(set) var cancelled: [String?] = []
     private var cancelReply: AgentResult<AgentCancellation> = .unavailable
     private var onDelete: (@Sendable () async -> AgentResult<Void>)?
+    private var onArchive: (@Sendable (Bool) async -> AgentResult<Void>)?
 
     init(
         connection: AgentConnectionID,
@@ -579,6 +580,7 @@ actor PlanModelTestAgent: AgentIntegration {
 
     func setFailConnect(_ value: Bool) { failConnect = value }
     func setDelete(_ body: @escaping @Sendable () async -> AgentResult<Void>) { onDelete = body }
+    func setArchive(_ body: (@Sendable (Bool) async -> AgentResult<Void>)?) { onArchive = body }
     func setModels(_ models: [AgentModelInfo]) { advertisedModels = models }
     func setPostPrepareModels(_ models: [AgentModelInfo]?) { postPrepareModels = models }
     func setCancelReply(_ value: AgentResult<AgentCancellation>) { cancelReply = value }
@@ -632,7 +634,7 @@ actor PlanModelTestAgent: AgentIntegration {
     func history(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<[AgentHistoryTurn]> { .success([]) }
     func summarySource(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentSummarySource> { .unavailable }
     func rename(_ session: AgentSessionReference, title: String, context: AgentContext) async -> AgentResult<Void> { .unavailable }
-    func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { .success(()) }
+    func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { await onArchive?(archived) ?? .success(()) }
     func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { await onDelete?() ?? .unavailable }
     func generate(_ request: AgentGenerationRequest, environment: AgentGenerationEnvironment,
                   willStart: @escaping @Sendable () async throws -> Void) async -> AgentResult<AgentGenerationOutput> { .unavailable }

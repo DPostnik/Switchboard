@@ -163,6 +163,17 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
 
   // Archive-search answers: "Open in browser" for each found chat.
   const [restoring, setRestoring] = useState<Record<string, string>>({})
+  // The chat to open once its restore puts it on the list; `from` is the chat whose answer asked for it.
+  const [opening, setOpening] = useState<{ id: string; from: string } | null>(null)
+  useEffect(() => {
+    if (!opening) return
+    const status = state.commands.find((command) => command.id === restoring[opening.id])?.status
+    const left = opening.from !== chat.id
+    const listed = device.snapshot.chats.some((value) => value.id === opening.id)
+    if (!left && !listed && status !== 'rejected' && status !== 'uncertain') return
+    setOpening(null)
+    if (!left && listed) onOpen(opening.id)
+  }, [chat.id, device.snapshot.chats, onOpen, opening, restoring, state.commands])
   // Other chats: a chat reference opens its chat. Keyed by the ID list, so a snapshot update does not re-render messages.
   const listedIDs = device.snapshot.chats.map((value) => value.id).join('\n')
   const openLinks = useMemo<ChatLinkRender>(() => {
@@ -196,7 +207,9 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
       return
     }
     const command = await engine.perform((owner) => commands.restore({ owner, device: device.id, project: chat.project }, id))
-    if (command) setRestoring((value) => ({ ...value, [id]: command.id }))
+    if (!command) return
+    setRestoring((value) => ({ ...value, [id]: command.id }))
+    setOpening({ id, from: chat.id })
   }
   const onTranscriptClick = (event: MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement

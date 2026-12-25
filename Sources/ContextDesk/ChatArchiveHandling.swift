@@ -1,6 +1,11 @@
 import ContextCore
 import Foundation
 
+/// Who moved a chat into or out of the archive, for the chat's event log and the app log.
+enum ArchiveActionSource: String {
+    case manual, automatic, coordinator, send, remote
+}
+
 /// Archive requests of the Overview coordinator (`archive_chat`, `unarchive_chat`; PERMISSIONS.md section 4).
 /// The user's own archive path does the work; this adds the checks a person makes by looking at the chat.
 @MainActor extension DeskModel {
@@ -50,11 +55,11 @@ import Foundation
             return reply(.refused, L10n.text("Сейчас чат нельзя изменить: его агент не подключён или чат уже изменяется.",
                                              "The chat cannot be changed now: its agent is not connected, or the chat is already being changed."))
         }
-        if request.archived { await archiveChats([target.id]) } else { await setChatArchived(target.id, archived: false, revealArchive: false) }
+        if request.archived { await archiveChats([target.id], source: .coordinator) }
+        else { await setChatArchived(target.id, archived: false, revealArchive: false, source: .coordinator, openRestored: false) }
         guard isArchived(target.id) == request.archived else {
             return reply(.failed, L10n.text("Агент чата не подтвердил изменение: ", "The chat's agent did not confirm the change: ") + (error ?? ""))
         }
-        ChatEventLog.append(chat: target.id, kind: "archive", text: request.archived ? "Archived by the coordinator" : "Unarchived by the coordinator")
         return reply(.done, request.archived ? L10n.text("Чат в архиве.", "The chat is archived.") : L10n.text("Чат возвращён из архива.", "The chat is out of the archive."))
     }
 

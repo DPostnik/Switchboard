@@ -134,7 +134,7 @@ extension DeskModel {
         guard let chat = chat(command.chat), chat.projectID.uuidString == command.project,
               !chat.isScheduledRecord, chat.chatSearch != true else { throw RemoteFailure.invalidCommand }
         if chat.isArchived {
-            guard await setChatArchived(chat.id, archived: false, revealArchive: false) else { throw RemoteFailure.invalidCommand }
+            guard await setChatArchived(chat.id, archived: false, revealArchive: false, source: .remote, openRestored: false) else { throw RemoteFailure.invalidCommand }
         }
         guard let index = chatIndex(chat.id) else { throw RemoteFailure.invalidCommand }
         state.chats[index].webSince = Date()
