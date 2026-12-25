@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Clicking Launch on a handoff card or plan step 1 in the Overview coordinator now opens the newly created chat immediately (including chats in other projects) while keeping unsent coordinator text and staying in the coordinator on failed launches or when more cards remain in the stack.
+
 - A card or a long warning can no longer stretch the page beyond the window: the Overview coordinator, the message field, the sidebar and scrolling stay in place whatever a page shows; activity spinners in the sidebar keep turning after you return from Overview.
 
 - Large text pastes (>15 KB) in the Mac and Web composers now auto-attach as `.txt` files (`dropped-files/` on Mac, `remote-inbox/` on Web) with localized RU/EN chips so agents can read or move the file directly instead of re-emitting long text; static Overview coordinator instructions moved from per-turn messages into the system prompt (leaving only the 1-line open project page note per turn); `usage_summary` omits `top_subagents` on paginated calls (`offset > 0`), `inspect_chat` accepts unambiguous 8+ character chat UUID prefixes, and `complete_handoff_step` automatically records and forwards `changed_files` to the next plan step.

@@ -10,8 +10,6 @@ struct HandoffProposalCard: View {
     @ObservedObject var model: WorkspaceModel
     let proposal: HandoffProposal
     let remainingCount: Int
-    /// False on Overview: the new chat appears in its project's tile.
-    let opensChat: Bool
 
     @State private var projectID: UUID
     @State private var agent: AgentConnectionID
@@ -33,11 +31,10 @@ struct HandoffProposalCard: View {
     @FocusState private var titleFocused: Bool
     @FocusState private var promptFocused: Bool
 
-    init(model: WorkspaceModel, proposal: HandoffProposal, remainingCount: Int, opensChat: Bool = true) {
+    init(model: WorkspaceModel, proposal: HandoffProposal, remainingCount: Int) {
         self.model = model
         self.proposal = proposal
         self.remainingCount = remainingCount
-        self.opensChat = opensChat
         let targetProject = model.state.projects.first { $0.id == proposal.targetProjectID && !$0.isRemoved }
         let approvedStep: HandoffPlanApprovedStep? = {
             guard let planID = proposal.planID, let stepID = proposal.stepID else { return nil }
@@ -109,6 +106,12 @@ struct HandoffProposalCard: View {
         })
     }
 
+    /// Opens the new chat on the last card or when a countdown was configured to follow it;
+    /// with more cards queued behind this one, stays so the user can launch the rest in sequence.
+    static func shouldOpenChatAfterLaunch(remainingCount: Int, countdownOpensChat: Bool = false) -> Bool {
+        countdownOpensChat || remainingCount <= 1
+    }
+
     /// Both Launch buttons start the chat with exactly what the card shows.
     func launch(countdown: HandoffPlanAutoAdvanceCountdown? = nil) async {
         _ = await model.launchHandoffProposal(
@@ -125,7 +128,10 @@ struct HandoffProposalCard: View {
             title: title,
             prompt: prompt,
             useWorktree: useWorktree,
-            openAfterLaunch: opensChat && (countdown?.config.openChat == true || remainingCount <= 1)
+            openAfterLaunch: Self.shouldOpenChatAfterLaunch(
+                remainingCount: remainingCount,
+                countdownOpensChat: countdown?.config.openChat == true
+            )
         )
     }
 

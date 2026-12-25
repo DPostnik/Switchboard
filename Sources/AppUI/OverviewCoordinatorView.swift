@@ -60,7 +60,7 @@ struct OverviewCoordinatorView: View {
                     } else if let access {
                         SettingsProposalCard(model: model, review: access).id(access.id)
                     } else if let card = cards.first {
-                        HandoffProposalCard(model: model, proposal: card, remainingCount: cards.count, opensChat: false).id(card.id)
+                        HandoffProposalCard(model: model, proposal: card, remainingCount: cards.count).id(card.id)
                     }
                 }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
             }

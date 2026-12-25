@@ -1392,3 +1392,131 @@ private extension CoordinatorFixture {
     let composer = try #require(field(host))
     #expect(host.bounds.contains(composer.convert(composer.bounds, to: host)))
 }
+
+@Test func handoffCardOpenAfterLaunchDecision() {
+    #expect(HandoffProposalCard.shouldOpenChatAfterLaunch(remainingCount: 1))
+    #expect(HandoffProposalCard.shouldOpenChatAfterLaunch(remainingCount: 0))
+    #expect(!HandoffProposalCard.shouldOpenChatAfterLaunch(remainingCount: 2))
+    #expect(HandoffProposalCard.shouldOpenChatAfterLaunch(remainingCount: 2, countdownOpensChat: true))
+    #expect(!HandoffProposalCard.shouldOpenChatAfterLaunch(remainingCount: 2, countdownOpensChat: false))
+}
+
+@Test @MainActor func launchingAHandoffCardFromTheCoordinatorOpensTheNewChat() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    model.handoffProposalDirectory = fixture.root.appendingPathComponent("proposals")
+    let otherDir = fixture.root.appendingPathComponent("OtherApp")
+    try FileManager.default.createDirectory(at: otherDir, withIntermediateDirectories: true)
+    let otherProject = Project(path: otherDir.path)
+    model.state.projects.append(otherProject)
+
+    await fixture.say("Start")
+    let coordChat = try #require(coordinator.chat)
+    try fixture.endTurn()
+    let sentBefore = await fixture.agent.submitted.count
+
+    // Unsent text in the coordinator composer survives launching a card.
+    coordinator.composer.text = "Follow-up note"
+    coordinator.isExpanded = false
+
+    // 1. Single card targeting another project from a collapsed coordinator opens the new chat at once.
+    let crossCard = HandoffProposal(id: "cross-card", sourceChatID: coordChat.id, targetProjectID: otherProject.id,
+                                    targetProjectName: otherProject.name, title: "Cross task", prompt: "Do cross work")
+    try HandoffProposalInbox.write(crossCard, directory: model.handoffProposalDirectory)
+    await model.refreshHandoffProposalsAsync()
+    await HandoffProposalCard(model: model, proposal: crossCard, remainingCount: 1).launch()
+
+    let crossChat = try #require(model.state.chats.first { $0.title == "Cross task" }, "\(model.error ?? "")")
+    #expect(!model.showingAttention)
+    #expect(model.chatID == crossChat.id && model.projectID == otherProject.id)
+    #expect(coordinator.composer.text == "Follow-up note")
+    #expect(await fixture.agent.submitted.count == sentBefore + 1)
+    #expect(model.overviewBack == .overview)
+
+    // Back returns to Overview with the coordinator draft intact.
+    model.goBackInOverview()
+    #expect(model.showingAttention && coordinator.composer.text == "Follow-up note")
+
+    // 2. Same-project card from an expanded coordinator opens the new chat; parent pill returns to the coordinator.
+    coordinator.isExpanded = true
+    let sameCard = HandoffProposal(id: "same-card", sourceChatID: coordChat.id, targetProjectID: fixture.project.id,
+                                   targetProjectName: fixture.project.name, title: "Same task", prompt: "Do local work")
+    try HandoffProposalInbox.write(sameCard, directory: model.handoffProposalDirectory)
+    await model.refreshHandoffProposalsAsync()
+    await HandoffProposalCard(model: model, proposal: sameCard, remainingCount: 1).launch()
+
+    let sameChat = try #require(model.state.chats.first { $0.title == "Same task" }, "\(model.error ?? "")")
+    #expect(!model.showingAttention && model.chatID == sameChat.id && model.projectID == fixture.project.id)
+    #expect(await fixture.agent.submitted.count == sentBefore + 2)
+    #expect(model.handoffParentChat(for: sameChat)?.id == coordChat.id)
+
+    await model.openChat(coordChat)
+    #expect(model.showingAttention && coordinator.isExpanded && coordinator.composer.text == "Follow-up note")
+
+    // 3. Failed launch (worktree creation in a non-git folder) stays in the coordinator and shows an error.
+    let badCard = HandoffProposal(id: "bad-card", sourceChatID: coordChat.id, targetProjectID: fixture.project.id,
+                                  targetProjectName: fixture.project.name, title: "Broken", prompt: "Should fail", useWorktree: true)
+    try HandoffProposalInbox.write(badCard, directory: model.handoffProposalDirectory)
+    await model.refreshHandoffProposalsAsync()
+    model.error = nil
+    await HandoffProposalCard(model: model, proposal: badCard, remainingCount: 1).launch()
+
+    #expect(model.showingAttention && model.error != nil)
+    #expect(!model.state.chats.contains { $0.title == "Broken" })
+    #expect(await fixture.agent.submitted.count == sentBefore + 2)
+}
+
+@Test @MainActor func launchingPlanStepAndMultipleCardsFromTheCoordinator() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    model.handoffProposalDirectory = fixture.root.appendingPathComponent("proposals")
+    model.handoffPlansDirectory = fixture.root.appendingPathComponent("plans")
+    await fixture.say("Plan")
+    let coordChat = try #require(coordinator.chat)
+    try fixture.endTurn()
+    let sentBefore = await fixture.agent.submitted.count
+
+    // 1. Plan step 1 launched from the coordinator opens the step 1 chat immediately.
+    try FileManager.default.createDirectory(at: model.handoffPlansDirectory, withIntermediateDirectories: true)
+    let plan = HandoffPlan(
+        sourceChatID: coordChat.id, title: "Two steps",
+        steps: [
+            HandoffPlanStep(id: "step-1", title: "Step 1", targetProjectID: fixture.project.id, targetProjectName: fixture.project.name, prompt: "First step", status: .staged),
+            HandoffPlanStep(id: "step-2", title: "Step 2", targetProjectID: fixture.project.id, targetProjectName: fixture.project.name, prompt: "Second step", status: .pending),
+        ]
+    )
+    let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: model.handoffPlansDirectory))
+    #expect(!HandoffPlanControl().autoAdvanceOpenChat)
+    let step1ProposalID = HandoffPlan.deterministicProposalID(planID: plan.id, stepID: "step-1")
+    let step1Card = HandoffProposal(id: step1ProposalID, sourceChatID: coordChat.id, targetProjectID: fixture.project.id,
+                                    targetProjectName: fixture.project.name, title: "Step 1", prompt: "First step",
+                                    planID: plan.id, stepID: "step-1", stepPosition: 1, totalSteps: 2)
+    try HandoffProposalInbox.write(step1Card, directory: model.handoffProposalDirectory)
+    await model.refreshHandoffPlansAsync()
+    await model.refreshHandoffProposalsAsync()
+
+    await HandoffProposalCard(model: model, proposal: step1Card, remainingCount: 1).launch()
+    let step1Chat = try #require(model.state.chats.first { $0.handoffPlanRef == HandoffPlanRef(planID: plan.id, stepID: "step-1") }, "\(model.error ?? "")")
+    #expect(!model.showingAttention && model.chatID == step1Chat.id)
+    #expect(await fixture.agent.submitted.count == sentBefore + 1)
+
+    // 2. Return to Overview: launching two cards one after another stays until the last card, then opens it.
+    model.goBackInOverview()
+    #expect(model.showingAttention)
+    let cardA = HandoffProposal(id: "seq-a", sourceChatID: coordChat.id, targetProjectID: fixture.project.id,
+                                targetProjectName: fixture.project.name, title: "Card A", prompt: "Prompt A")
+    let cardB = HandoffProposal(id: "seq-b", sourceChatID: coordChat.id, targetProjectID: fixture.project.id,
+                                targetProjectName: fixture.project.name, title: "Card B", prompt: "Prompt B")
+    try HandoffProposalInbox.write(cardA, directory: model.handoffProposalDirectory)
+    try HandoffProposalInbox.write(cardB, directory: model.handoffProposalDirectory)
+    await model.refreshHandoffProposalsAsync()
+
+    await HandoffProposalCard(model: model, proposal: cardA, remainingCount: 2).launch()
+    #expect(model.showingAttention)
+    #expect(model.state.chats.contains { $0.title == "Card A" })
+    #expect(await fixture.agent.submitted.count == sentBefore + 2)
+
+    await HandoffProposalCard(model: model, proposal: cardB, remainingCount: 1).launch()
+    let chatB = try #require(model.state.chats.first { $0.title == "Card B" })
+    #expect(!model.showingAttention && model.chatID == chatB.id)
+    #expect(await fixture.agent.submitted.count == sentBefore + 3)
+}

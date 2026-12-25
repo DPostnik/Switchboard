@@ -1921,7 +1921,7 @@ func coordinatorHandoffsStartWithTheTargetProjectsDefault(coordinatorAgent: Agen
 }
 
 @MainActor
-@Test(arguments: [false, true]) func launchNowDuringTheCountdownStartsWhatTheCardShows(opensChat: Bool) async throws {
+@Test func launchNowDuringTheCountdownStartsWhatTheCardShows() async throws {
     var profile = AgentIntegrationFactory.antigravityProfile
     profile.installation = nil
     let connection = profile.connection, home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1943,10 +1943,10 @@ func coordinatorHandoffsStartWithTheTargetProjectsDefault(coordinatorAgent: Agen
         config: .init(planID: fixture.plan.id, currentStepID: step.id, nextStepID: step.id, proposalID: proposal.id, targetProjectID: fixture.project.id,
                       agent: connection, roleID: nil, effectiveRoleID: AgentRoleID.developer, model: nil, effort: nil, openChat: true),
         startedAt: Date(), fireAt: Date().addingTimeInterval(60), remainingSeconds: 60)
-    await HandoffProposalCard(model: model, proposal: proposal, remainingCount: 2, opensChat: opensChat).launch(countdown: countdown)
+    await HandoffProposalCard(model: model, proposal: proposal, remainingCount: 2).launch(countdown: countdown)
     let launched = try #require(model.state.chats.first { $0.handoffPlanRef != nil }, "\(model.error ?? "")")
     #expect(launched.skipVerifyBuild == true && launched.roleAddOns == ["mail"])
-    #expect((model.chatID == launched.id) == opensChat)
+    #expect(model.chatID == launched.id)
 }
 
 @MainActor
