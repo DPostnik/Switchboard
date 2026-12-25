@@ -2397,6 +2397,8 @@ func claudeCompactBoundaryBecomesADividerWithItsSizes(prompt: String) async thro
     let old = projects.appendingPathComponent(ClaudeIntegration.transcriptFolder(root.resolvingSymlinksInPath().path))
     try FileManager.default.createDirectory(at: old.appendingPathComponent(session.nativeID + "/subagents"), withIntermediateDirectories: true)
     try Data("{}\n".utf8).write(to: old.appendingPathComponent(session.nativeID + ".jsonl"))
+    try FileManager.default.createDirectory(at: old.appendingPathComponent("memory"), withIntermediateDirectories: true)
+    try Data("- fact\n".utf8).write(to: old.appendingPathComponent("memory/MEMORY.md"))
 
     try await adapter.relocate(session, to: moved.path, context: descriptor.context).value()
     let new = projects.appendingPathComponent(ClaudeIntegration.transcriptFolder(moved.resolvingSymlinksInPath().path))
@@ -2404,6 +2406,9 @@ func claudeCompactBoundaryBecomesADividerWithItsSizes(prompt: String) async thro
     #expect(FileManager.default.fileExists(atPath: new.appendingPathComponent(session.nativeID + ".jsonl").path))
     #expect(FileManager.default.fileExists(atPath: new.appendingPathComponent(session.nativeID + "/subagents").path))
     #expect(FileManager.default.fileExists(atPath: old.appendingPathComponent(session.nativeID + ".jsonl").path)) // The old copy stays.
+    for folder in [old, new] {
+        #expect(try String(contentsOf: folder.appendingPathComponent("memory/MEMORY.md"), encoding: .utf8) == "- fact\n")
+    }
     let file = home.appendingPathComponent("contextdesk-sessions").appendingPathComponent(session.nativeID + ".json")
     let record = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
     #expect(record["cwd"] as? String == moved.path)

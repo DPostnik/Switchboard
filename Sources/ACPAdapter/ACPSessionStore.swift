@@ -8,7 +8,7 @@ import AppCore
 struct ACPSessionRecord: Codable {
     var version = 1
     let id: String
-    let cwd: String
+    var cwd: String
     var turns: [AgentHistoryTurn] = []
     /// The turn sent but not finished when last saved; still set after a crash, then closed as uncertain.
     var active: String?

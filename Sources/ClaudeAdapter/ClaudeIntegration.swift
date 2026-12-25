@@ -1764,7 +1764,7 @@ public actor ClaudeIntegration: AgentIntegration {
     }
     /// Points an idle session at a moved project folder: the record gets the new folder, and the CLI's transcript
     /// (`projects/<folder name>/<id>.jsonl` and the side folder with its sub-agents) is copied to the new folder's name,
-    /// so `--resume` from the new folder finds it. The old copy stays in the engine home.
+    /// so `--resume` from the new folder finds it. The project's `memory/` folder goes along unless the new one has its own. The old copy stays in the engine home.
     public func relocate(_ session: AgentSessionReference, to directory: String, context: AgentContext) async -> AgentResult<Void> {
         let id = session.nativeID
         guard checked(session, context: context), let home else { return .rejected(.wrongConnection) }
@@ -1797,7 +1797,7 @@ public actor ClaudeIntegration: AgentIntegration {
             .first(where: { FileManager.default.fileExists(atPath: $0.appendingPathComponent(id + ".jsonl").path) }) else { return }
         let target = projects.appendingPathComponent(transcriptFolder(URL(fileURLWithPath: new).resolvingSymlinksInPath().path))
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        for name in [id + ".jsonl", id] {
+        for name in [id + ".jsonl", id, "memory"] {
             let from = source.appendingPathComponent(name), to = target.appendingPathComponent(name)
             guard FileManager.default.fileExists(atPath: from.path), !FileManager.default.fileExists(atPath: to.path) else { continue }
             try FileManager.default.copyItem(at: from, to: to)

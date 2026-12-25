@@ -66,8 +66,10 @@ Steps outside the repository, by hand:
 
 1. **launchd:** run `scripts/install-nightly-tests.sh --uninstall` and `scripts/install-keepalive.sh --uninstall` before the
    change, and install the jobs again after it.
-2. **GitHub:** rename the repository and update the remotes. Rename the local folder only when no chat works in it, then
-   update the project path in the app.
+2. **GitHub and local folder:** rename the repository and update the remotes. To rename the local folder safely without
+   breaking linked worktrees, Claude memory or LaunchAgents, run `scripts/relocate-repo.py --dry-run` first, quit the
+   app (`Cmd+Q`), run `--apply` from a regular Terminal outside the repo (`cd ~`), open the moved app, choose the new
+   folder via "Choose moved folder...", and check with `--verify` (`--rollback` moves it back).
 3. **Vercel:** rename the project and add the new domain. Keep the old domain as a redirect: installed web apps and push
    subscriptions belong to the old origin, so users install and subscribe again.
 4. **Supabase:** add the new domain to the allowed redirect URLs before the switch. Do not edit applied migrations.

@@ -1840,6 +1840,32 @@ public actor ACPIntegration: AgentIntegration {
         }
         return .success(())
     }
+    /// Points an idle session at a moved project folder. Its worker runs in the old folder, so it is stopped; the next
+    /// turn attaches the session again with the new folder.
+    public func relocate(_ session: AgentSessionReference, to directory: String, context: AgentContext) async -> AgentResult<Void> {
+        let id = session.nativeID
+        guard checked(session, context: context), let home else { return .rejected(.wrongConnection) }
+        // Held while the worker stops, so a turn cannot start in the old folder meanwhile.
+        guard turns[id] == nil, busy.insert(id).inserted else { return .rejected(.invalidInput) }
+        defer { busy.remove(id) }
+        do {
+            let resident = records[id] != nil
+            var record = try peek(id)
+            guard record.active == nil else { return .rejected(.invalidInput) }
+            guard record.cwd != directory else { return .success(()) }
+            await stopWorker(id)
+            live.remove(id)
+            preparedBoundaries[id] = nil
+            sessionMCP[id] = nil
+            sessionProjectMCP[id] = nil
+            sessionSystemPrompt[id] = nil
+            modelContextCache.invalidate(id)
+            record.cwd = directory
+            try ACPSessionStore(home: home).save(record)
+            records[id] = resident ? record : nil
+            return .success(())
+        } catch { return failure(error) }
+    }
     /// Hides the chat only: the app's record and the agent's own files stay.
     public func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
         let id = session.nativeID

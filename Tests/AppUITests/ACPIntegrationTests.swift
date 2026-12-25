@@ -2790,3 +2790,52 @@ private actor LiveProgressStubAgent: AgentIntegration {
     #expect(cleared)
     await adapter.disconnect()
 }
+
+@Test func relocateUpdatesACPSessionCwdAndResumesFromMovedFolder() async throws {
+    let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]], "uniqueSessions": true],
+                                 roleRequirements: AntigravityProfile.roleRequirements, enforcedRules: [.commandInspection], supportsExternalBoundary: true)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let moved = fixture.root.appendingPathComponent("moved project")
+    try FileManager.default.createDirectory(at: moved, withIntermediateDirectories: true)
+    let fakeNono = fixture.root.appendingPathComponent("fake-nono")
+    try """
+    #!\(fixturePython)
+    import os, sys
+    command = sys.argv[sys.argv.index('--') + 1:]
+    os.execv(command[0], command)
+    """.write(to: fakeNono, atomically: true, encoding: .utf8)
+    try installFixtureExecutable(at: fakeNono)
+    let resources = fixture.root.appendingPathComponent("Resources", isDirectory: true), relay = resources.appendingPathComponent("SandboxRuntime", isDirectory: true)
+    try FileManager.default.createDirectory(at: relay, withIntermediateDirectories: true)
+    try Data("# relay\n".utf8).write(to: relay.appendingPathComponent("mcp_relay.py"))
+    try Data("import signal, sys, time\nsignal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\nprint('ready', flush=True)\ntime.sleep(300)\n".utf8)
+        .write(to: relay.appendingPathComponent("mcp_host.py"))
+    let helper = ExternalSandboxHelper(executable: fakeNono, version: "0.83.0-test")
+    let (adapter, events, reader, descriptor) = try await fixture.start(resources: resources, boundaryHelper: { .success(helper) })
+    defer { reader.cancel() }
+    func request(_ prompt: String, in folder: URL, session: AgentSessionReference? = nil) -> AgentExecutionRequest {
+        .init(conversation: ConversationID(), session: session, kind: .interactive, prompt: prompt, projectPath: folder.path,
+              permissions: .profile(AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: Project(path: folder.path)), root: folder.path),
+              model: .init(context: descriptor.context, model: ""), route: .direct)
+    }
+    let session = try await adapter.prepare(request("hi", in: fixture.project)).value()
+    _ = try await adapter.submit(request("hi", in: fixture.project, session: session)).value()
+    try await waitFor { await events.completions().count == 1 }
+    #expect(await adapter.liveWorkerCount == 1)
+
+    try await adapter.relocate(session, to: moved.path, context: descriptor.context).value()
+    #expect(await adapter.liveWorkerCount == 0)
+    #expect(try ACPSessionStore(home: fixture.home).load(session.nativeID).cwd == moved.path)
+
+    guard case .rejected(.invalidInput) = await adapter.submit(request("old", in: fixture.project, session: session)) else {
+        Issue.record("old folder accepted"); return
+    }
+    let before = fixture.received().count
+    _ = try await adapter.submit(request("again", in: moved, session: session)).value()
+    try await waitFor { await events.completions().count == 2 }
+    let attached = try #require(fixture.received().dropFirst(before).first { ["session/load", "session/resume"].contains($0["method"].string) })
+    #expect(attached["params"]["sessionId"].string == session.nativeID)
+    #expect(attached["params"]["cwd"].string == moved.path)
+    #expect(try await adapter.history(session, context: descriptor.context).value().count == 2)
+    await adapter.disconnect()
+}
