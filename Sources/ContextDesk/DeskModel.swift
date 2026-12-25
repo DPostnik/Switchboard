@@ -1785,6 +1785,7 @@ struct ChatRunState: Equatable {
         runs.removeValue(forKey: id)
         endTurnStallWatch(chatID: id)
         activity.clearRuns([id])
+        activity.retainCodingWorkerTimelines([], for: id)
         activity.setCodingWorkerProgress(nil, for: id)
         subagentWatch.reported[id] = nil
         revokedReviewArguments[id] = nil

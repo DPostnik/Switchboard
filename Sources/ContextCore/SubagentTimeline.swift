@@ -51,14 +51,19 @@ public enum SubagentTimeline {
 
     /// Builds grouped timeline blocks from a sub-agent's flat step stream.
     public static func blocks(for agent: AgentSubagent) -> [Block] {
+        blocks(steps: agent.steps, isRunning: agent.status == .running, pendingToolIDs: Set(agent.pendingTools.map(\.id)))
+    }
+
+    /// `pendingToolIDs` are the tool calls that still wait for a result; without `isRunning` no call counts as running.
+    public static func blocks(steps: [AgentSubagent.Step], isRunning: Bool, pendingToolIDs: Set<String>) -> [Block] {
         // Index results by their paired tool step ID (`<toolID>:result`).
         var resultsByToolID: [String: AgentSubagent.Step] = [:]
         var toolIDs = Set<String>()
-        for step in agent.steps where step.kind == .tool {
+        for step in steps where step.kind == .tool {
             toolIDs.insert(step.id)
         }
         var consumedResultIDs = Set<String>()
-        for step in agent.steps where step.kind == .result {
+        for step in steps where step.kind == .result {
             if step.id.hasSuffix(":result") {
                 let baseID = String(step.id.dropLast(":result".count))
                 if toolIDs.contains(baseID) {
@@ -68,7 +73,6 @@ public enum SubagentTimeline {
             }
         }
 
-        let pendingIDs = Set(agent.pendingTools.map(\.id))
         var result: [Block] = []
         var currentTools: [ToolEntry] = []
 
@@ -78,7 +82,7 @@ public enum SubagentTimeline {
             currentTools.removeAll(keepingCapacity: true)
         }
 
-        for step in agent.steps {
+        for step in steps {
             switch step.kind {
             case .text:
                 let trimmed = step.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -88,7 +92,7 @@ public enum SubagentTimeline {
 
             case .tool:
                 let paired = resultsByToolID[step.id]
-                let entry = makeToolEntry(step: step, pairedResult: paired, agentStatus: agent.status, pendingIDs: pendingIDs)
+                let entry = makeToolEntry(step: step, pairedResult: paired, isRunning: isRunning, pendingIDs: pendingToolIDs)
                 currentTools.append(entry)
 
             case .result:
@@ -102,8 +106,8 @@ public enum SubagentTimeline {
     }
 
     private static func makeToolEntry(step: AgentSubagent.Step, pairedResult: AgentSubagent.Step?,
-                                      agentStatus: AgentSubagent.Status, pendingIDs: Set<String>) -> ToolEntry {
-        let isPending = agentStatus == .running && (
+                                      isRunning: Bool, pendingIDs: Set<String>) -> ToolEntry {
+        let isPending = isRunning && (
             pendingIDs.contains(step.id)
                 || step.id.split(separator: ":").last.map { pendingIDs.contains(String($0)) } == true
                 || (pairedResult == nil && step.toolCall?.status == .inProgress)

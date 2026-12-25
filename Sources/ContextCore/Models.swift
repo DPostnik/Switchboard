@@ -239,6 +239,20 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     public var crossReview: CrossReviewState?
     /// Live and latest status of a cross-agent coding worker (`run_coding_worker`), persisted for UI and wakeup idempotency.
     public var codingWorker: CodingWorkerState?
+    /// Earlier coding workers of this chat, newest first.
+    public var codingWorkerHistory: [CodingWorkerState]?
+    static let maxCodingWorkerHistory = 12
+    /// The current or latest worker, then the earlier ones, newest first.
+    public var allCodingWorkers: [CodingWorkerState] {
+        guard let codingWorker else { return codingWorkerHistory ?? [] }
+        return [codingWorker] + (codingWorkerHistory ?? []).filter { $0.id != codingWorker.id }
+    }
+    /// Makes `worker` the current one and keeps the previous one readable.
+    public mutating func beginCodingWorker(_ worker: CodingWorkerState) {
+        let earlier = allCodingWorkers.filter { $0.id != worker.id }.prefix(Self.maxCodingWorkerHistory)
+        codingWorkerHistory = earlier.isEmpty ? nil : Array(earlier)
+        codingWorker = worker
+    }
     /// Link to the handoff plan and step this chat executes, when launched from a `/handoff-plan` card.
     public var handoffPlanRef: HandoffPlanRef?
     public var sidebarOrder: Int?

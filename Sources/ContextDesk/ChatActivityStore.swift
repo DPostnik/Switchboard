@@ -28,6 +28,9 @@ import ContextCore
     private(set) var turnProgress: [String: TurnProgressState] = [:]
     /// Thread ID -> latest step of its running coding worker. `Chat.codingWorker` gets it when the run ends.
     private(set) var codingWorkerProgress: [String: CodingWorkerProgress] = [:]
+    /// Thread ID -> worker ID -> steps of a worker run of this session; they stay readable after the run ends.
+    private(set) var codingWorkerTimelines: [String: [String: CodingWorkerTimeline]] = [:]
+    static let maxCodingWorkerTimelines = 6
     /// Thread ID -> why its running turn looks stuck; set by `TurnStallMonitoring`.
     private(set) var turnStalls: [String: TurnStallState] = [:]
     /// Thread ID -> tool arguments the model is writing now, from `TurnStallWatch.toolArgumentVisibleBytes`.
@@ -62,6 +65,20 @@ import ContextCore
         guard codingWorkerProgress[chatID] != progress else { return }
         codingWorkerProgress[chatID] = progress
         changed("codingWorkerProgress")
+    }
+    func setCodingWorkerTimeline(_ timeline: CodingWorkerTimeline, for chatID: String, worker: String) {
+        guard codingWorkerTimelines[chatID]?[worker] != timeline else { return }
+        codingWorkerTimelines[chatID, default: [:]][worker] = timeline
+        changed("codingWorkerTimelines")
+    }
+    /// Keeps the steps of the first `maxCodingWorkerTimelines` of `workers` (newest first) and forgets the chat's others.
+    func retainCodingWorkerTimelines(_ workers: [String], for chatID: String) {
+        guard let current = codingWorkerTimelines[chatID] else { return }
+        let kept = Set(workers.prefix(Self.maxCodingWorkerTimelines))
+        let next = current.filter { kept.contains($0.key) }
+        guard next.count != current.count else { return }
+        codingWorkerTimelines[chatID] = next.isEmpty ? nil : next
+        changed("codingWorkerTimelines")
     }
 
     func setTurnStall(_ stall: TurnStallState?, for chatID: String) {

@@ -376,6 +376,11 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         var resultErrors: [String] = []
         var limitStop = ClaudeLimitStop()
         var sawResult = false
+        var steps = CodingWorkerSteps()
+        func report(_ activity: String?) {
+            onProgress(CodingWorkerProgress(turn: turnsUsed, activity: activity, steps: steps.steps, droppedSteps: steps.dropped,
+                                            pendingTools: steps.pending))
+        }
 
         frames: for await frame in activeWire.frames {
             _ = subagents.observe(frame)
@@ -393,10 +398,10 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 limitStop.observe(frame)
             case "tool_use_summary":
                 if let summary = frame["summary"].string {
-                    let clean = CrossReviewSummary.clip(summary, limit: CodingWorkerState.maxActivityChars)
+                    let clean = CrossReviewSummary.clip(CodingWorkerRedaction.redact(summary), limit: CodingWorkerState.maxActivityChars)
                     if !clean.isEmpty {
                         lastActivity = clean
-                        onProgress(CodingWorkerProgress(turn: turnsUsed, activity: clean))
+                        report(clean)
                     }
                 }
             case "assistant":
@@ -412,6 +417,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                         turnsUsed += 1
                     }
                     let content = frame["message"]["content"].array
+                    steps.observeAssistant(content)
                     let textParts = content.compactMap { block -> String? in
                         guard block["type"].string == "text" else { return nil }
                         return block["text"].string
@@ -421,10 +427,14 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                     if let toolName = content.last(where: { $0["type"].string == "tool_use" })?["name"].string {
                         let label = L10n.text("Выполняет \(toolName)…", "Running \(toolName)…")
                         lastActivity = label
-                        onProgress(CodingWorkerProgress(turn: turnsUsed, activity: label))
+                        report(label)
                     } else {
-                        onProgress(CodingWorkerProgress(turn: turnsUsed, activity: lastActivity))
+                        report(lastActivity)
                     }
+                }
+            case "user":
+                if frame["parent_tool_use_id"].string == nil, steps.observeResults(frame["message"]["content"].array) {
+                    report(lastActivity)
                 }
             case "result":
                 sawResult = true
@@ -809,5 +819,85 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             let stat = runGit(["diff", "--stat"])
             return (files, stat)
         }.value
+    }
+}
+
+/// The worker's own messages, tool calls and results as bounded, redacted steps. Frames of its sub-agents stay out.
+private struct CodingWorkerSteps {
+    /// Longest input or output text that is scanned for secrets; what is shown is much shorter.
+    static let scanLimit = 32_000, diffLimit = 6000
+    private(set) var steps: [AgentSubagent.Step] = []
+    private(set) var dropped = 0
+    private(set) var pending: [AgentSubagent.PendingTool] = []
+    private var messages = 0
+
+    mutating func observeAssistant(_ content: [JSONValue]) {
+        for part in content {
+            switch part["type"].string {
+            case "text":
+                guard let text = part["text"].string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                messages += 1
+                append(.init(id: "text:\(messages)", kind: .text, text: Self.clean(text, limit: ClaudeSubagentTracker.textLimit)))
+            case "tool_use":
+                let name = part["name"].string ?? "", id = part["id"].string ?? UUID().uuidString
+                // Redacted first: titles and summaries made from the input are already shortened.
+                let input = Self.redacted(part["input"])
+                var call = ClaudeToolCalls.toolCall(id: id, name: name, input: input)
+                call.title = ClaudeSubagentTracker.clip(call.title, ClaudeSubagentTracker.textLimit)
+                call.content = call.content.map(Self.bounded)
+                append(.init(id: id, kind: .tool, text: ClaudeSubagentTracker.toolLine(name, input: input), toolCall: call))
+                if !pending.contains(where: { $0.id == id }) {
+                    pending.append(.init(id: id, name: name, timeout: ClaudeSubagentTracker.timeout(input)))
+                }
+            default: break
+            }
+        }
+    }
+
+    /// Returns true when `content` held a tool result.
+    mutating func observeResults(_ content: [JSONValue]) -> Bool {
+        var changed = false
+        for part in content where part["type"].string == "tool_result" {
+            let id = part["tool_use_id"].string ?? UUID().uuidString, isError = part["is_error"].bool == true
+            if let index = steps.firstIndex(where: { $0.id == id }) {
+                steps[index].toolCall?.status = isError ? .failed : .completed
+            }
+            append(.init(id: id + ":result", kind: .result,
+                         text: Self.clean(ClaudeIntegration.toolResultText(part["content"]), limit: ClaudeSubagentTracker.resultLimit),
+                         isError: isError))
+            pending.removeAll { $0.id == id }
+            changed = true
+        }
+        return changed
+    }
+
+    private mutating func append(_ step: AgentSubagent.Step) {
+        if let existing = steps.firstIndex(where: { $0.id == step.id }) { steps[existing] = step; return }
+        steps.append(step)
+        let overflow = steps.count - ClaudeSubagentTracker.stepLimit
+        if overflow > 0 { steps.removeFirst(overflow); dropped += overflow }
+    }
+
+    private static func clean(_ text: String, limit: Int) -> String {
+        ClaudeSubagentTracker.clip(CodingWorkerRedaction.redact(String(text.prefix(scanLimit))), limit)
+    }
+    private static func redacted(_ value: JSONValue) -> JSONValue {
+        switch value {
+        case .string(let text): .string(CodingWorkerRedaction.redact(String(text.prefix(scanLimit))))
+        case .array(let values): .array(values.map(redacted))
+        case .object(let fields): .object(Dictionary(uniqueKeysWithValues: fields.map { key, value in
+            if case .string = value, CodingWorkerRedaction.isSensitiveKey(key) { return (key, .string(CodingWorkerRedaction.placeholder)) }
+            return (key, redacted(value))
+        }))
+        case .number, .bool, .null: value
+        }
+    }
+    private static func bounded(_ content: AgentToolCall.Content) -> AgentToolCall.Content {
+        func clip(_ text: String) -> String { ClaudeSubagentTracker.clip(text, diffLimit) }
+        return switch content {
+        case .text(let text): .text(clip(text))
+        case .diff(let diff): .diff(.init(path: diff.path, oldText: diff.oldText.map(clip), newText: clip(diff.newText), line: diff.line))
+        case .terminal(let terminal): .terminal(.init(command: terminal.command.map(clip), output: clip(terminal.output), exitCode: terminal.exitCode))
+        }
     }
 }

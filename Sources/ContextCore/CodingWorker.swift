@@ -104,14 +104,64 @@ public enum CodingWorkerStatus: String, Codable, Hashable, Sendable, UnknownTole
     public var isTerminal: Bool { self != .running }
 }
 
+/// Removes credentials from coding worker text (tool inputs and outputs, diffs, activity lines, summaries, errors) before
+/// Switchboard stores or shows it. Redact before shortening: a cut secret no longer matches its pattern.
+public enum CodingWorkerRedaction {
+    public static let placeholder = "[REDACTED]"
+
+    private static let keyword = #"(?:API[_-]?KEY|SECRET(?:[_-]?ACCESS)?(?:[_-]?KEY)?|TOKEN|PASSWORD|PASSWD|PRIVATE[_-]?KEY|ACCESS[_-]?KEY)"#
+    /// Type names, literals and shell references that follow a key in code but hold no secret.
+    private static let notAValue = #"(?!(?:String|Substring|Data|Int|Bool|Any|str|string|bytes|None|nil|null|true|false|undefined)\b|[$<(\[])"#
+    private static let rules: [(regex: NSRegularExpression, template: String)] = [
+        // A key cut off by the end of the text is redacted up to that end.
+        (#"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\z)"#, placeholder),
+        (#"\bsk-[A-Za-z0-9_-]{16,}"#, placeholder),
+        (#"\bgh[pousr]_[A-Za-z0-9]{20,}"#, placeholder),
+        (#"\bgithub_pat_[A-Za-z0-9_]{20,}"#, placeholder),
+        (#"\bxox[baprs]-[A-Za-z0-9-]{10,}"#, placeholder),
+        (#"\bAKIA[0-9A-Z]{16}\b"#, placeholder),
+        (#"\bAIza[0-9A-Za-z_-]{30,}"#, placeholder),
+        (#"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?"#, placeholder),
+        (#"(?i)\b(bearer\s+|authorization["']?\s*[:=]\s*["']?(?:basic|token)\s+)[A-Za-z0-9._~+/=-]{16,}"#, "$1" + placeholder),
+        // https://user:password@host
+        (#"(?<=://)[^\s/@:"']{0,256}:[^\s/@"']{1,512}@"#, placeholder + "@"),
+        // "api_key": "value", let accessToken: String = "value", also with escaped quotes.
+        (#"(?i)("# + keyword + #"(?:\\?["'])?(?:\s*:\s*[A-Z.]{1,40}[?!]?(?=\s*=))?\s*[:=]\s*)(\\?["'])(?:(?!\2)(?:\\.|[^\\\n]))++\2"#,
+         "$1$2" + placeholder + "$2"),
+        // API_KEY=value, export DEPLOY_TOKEN_PROD=value, API_KEY: value
+        ("(" + keyword + #"(?!S)[A-Z0-9_]{0,32}["']?\s*(?:=(?!=)|:)[ \t]*)"# + notAValue + #"[^\s"',;]+"#, "$1" + placeholder),
+        // --password=value, ?token=value
+        ("(?i)(" + keyword + "=(?!=))" + notAValue + #"[^\s"'&,;()]+"#, "$1" + placeholder),
+        // A whole `password: value1` line of a config file; the digit keeps code such as `token: token` readable.
+        (#"(?im)^([ \t]*(?:\d+[→\t:][ \t]*)?[\w-]{0,64}"# + keyword + #":[ \t]+)(?=\S*\d)"# + notAValue + #"[^\s"',;()]{6,}[ \t]*$"#, "$1" + placeholder),
+    ].map { pattern, template in
+        // The patterns are constants; a broken one must fail the tests rather than let secrets through.
+        (try! NSRegularExpression(pattern: pattern), template)
+    }
+    private static let sensitiveKey = try! NSRegularExpression(pattern: "(?i)" + keyword + "$")
+
+    public static func redact(_ text: String) -> String {
+        guard !text.isEmpty else { return text }
+        return rules.reduce(text) { text, rule in
+            rule.regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: rule.template)
+        }
+    }
+
+    /// The name of a field whose whole value is a secret, such as `api_key` or `accessToken`.
+    public static func isSensitiveKey(_ key: String) -> Bool {
+        sensitiveKey.firstMatch(in: key, range: NSRange(key.startIndex..., in: key)) != nil
+    }
+}
+
 /// Durable, bounded per-chat coding worker state stored on `Chat.codingWorker` for live UI status
 /// and idempotent wakeup tracking (Invariant 13).
 public struct CodingWorkerState: Codable, Hashable, Identifiable, Sendable {
     public static let maxGoalChars = 280
     public static let maxActivityChars = 120
-    public static let maxSummaryChars = 420
+    public static let maxSummaryChars = 3000
     public static let maxDiffStatChars = 600
     public static let maxErrorChars = 280
+    public static let maxChangedFiles = 40
     public static let wakeLocalIDPrefix = "coding-worker-wake:"
 
     public var id: String
@@ -128,6 +178,8 @@ public struct CodingWorkerState: Codable, Hashable, Identifiable, Sendable {
     public var finishedAt: Date?
     public var summary: String?
     public var diffStat: String?
+    /// `git status --short` lines of the workspace after the run.
+    public var changedFiles: [String]?
     public var error: String?
     public var rateLimitResetsAt: Date?
     public var wakeDelivered: Bool
@@ -137,26 +189,37 @@ public struct CodingWorkerState: Codable, Hashable, Identifiable, Sendable {
     public init(id: String, goal: String, model: String, effort: String, maxTurns: Int, timeoutSeconds: Int,
                 status: CodingWorkerStatus = .running, currentTurn: Int = 0, activity: String? = nil,
                 startedAt: Date = Date(), updatedAt: Date = Date(), finishedAt: Date? = nil,
-                summary: String? = nil, diffStat: String? = nil, error: String? = nil,
+                summary: String? = nil, diffStat: String? = nil, changedFiles: [String]? = nil, error: String? = nil,
                 rateLimitResetsAt: Date? = nil, wakeDelivered: Bool = false, interruptedByRestart: Bool? = nil) {
         self.id = id
-        self.goal = CrossReviewSummary.clip(goal, limit: Self.maxGoalChars)
+        self.goal = Self.line(goal, limit: Self.maxGoalChars)
         self.model = model
         self.effort = effort
         self.maxTurns = maxTurns
         self.timeoutSeconds = timeoutSeconds
         self.status = status
         self.currentTurn = Swift.min(max(0, currentTurn), maxTurns)
-        self.activity = activity.map { CrossReviewSummary.clip($0, limit: Self.maxActivityChars) }
+        self.activity = activity.map { Self.line($0, limit: Self.maxActivityChars) }
         self.startedAt = startedAt
         self.updatedAt = updatedAt
         self.finishedAt = finishedAt
-        self.summary = summary.map { CrossReviewSummary.clip($0, limit: Self.maxSummaryChars) }
-        self.diffStat = diffStat.map { CrossReviewSummary.clip($0, limit: Self.maxDiffStatChars) }
-        self.error = error.map { CrossReviewSummary.clip($0, limit: Self.maxErrorChars) }
+        self.summary = summary.map { Self.text($0, limit: Self.maxSummaryChars) }
+        self.diffStat = diffStat.map { Self.text($0, limit: Self.maxDiffStatChars) }
+        self.changedFiles = changedFiles.map { Array($0.prefix(Self.maxChangedFiles)) }
+        self.error = error.map { Self.line($0, limit: Self.maxErrorChars) }
         self.rateLimitResetsAt = rateLimitResetsAt
         self.wakeDelivered = wakeDelivered
         self.interruptedByRestart = interruptedByRestart
+    }
+
+    /// One redacted line.
+    private static func line(_ text: String, limit: Int) -> String {
+        CrossReviewSummary.clip(CodingWorkerRedaction.redact(text), limit: limit)
+    }
+    /// Redacted text that keeps its line breaks: Markdown reports and `git diff --stat` need them.
+    private static func text(_ text: String, limit: Int) -> String {
+        let clean = CodingWorkerRedaction.redact(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.count > limit ? String(clean.prefix(limit - 1)) + "…" : clean
     }
 
     public var isActive: Bool { status == .running }
@@ -172,7 +235,7 @@ public struct CodingWorkerState: Codable, Hashable, Identifiable, Sendable {
         guard status == .running else { return }
         if let turn { currentTurn = Swift.min(max(currentTurn, turn), maxTurns) }
         if let activity {
-            let clipped = CrossReviewSummary.clip(activity, limit: Self.maxActivityChars)
+            let clipped = Self.line(activity, limit: Self.maxActivityChars)
             if !clipped.isEmpty { self.activity = clipped }
         }
         updatedAt = now
@@ -182,19 +245,23 @@ public struct CodingWorkerState: Codable, Hashable, Identifiable, Sendable {
         status = result.status
         currentTurn = Swift.min(max(currentTurn, result.turnsUsed), maxTurns)
         if let last = result.lastActivity {
-            let clipped = CrossReviewSummary.clip(last, limit: Self.maxActivityChars)
+            let clipped = Self.line(last, limit: Self.maxActivityChars)
             if !clipped.isEmpty { activity = clipped }
         }
         if !result.summary.isEmpty {
-            summary = CrossReviewSummary.clip(result.summary, limit: Self.maxSummaryChars)
+            summary = Self.text(result.summary, limit: Self.maxSummaryChars)
         }
-        if !result.diffStat.isEmpty {
-            diffStat = CrossReviewSummary.clip(result.diffStat, limit: Self.maxDiffStatChars)
-        }
-        error = result.error.map { CrossReviewSummary.clip($0, limit: Self.maxErrorChars) }
+        recordChanges(of: result)
+        error = result.error.map { Self.line($0, limit: Self.maxErrorChars) }
         rateLimitResetsAt = result.rateLimitResetsAt
         finishedAt = now
         updatedAt = now
+    }
+
+    /// Workspace changes; a worker the user stopped reports them only after its state is settled.
+    public mutating func recordChanges(of result: CodingWorkerResult) {
+        if !result.diffStat.isEmpty { diffStat = Self.text(result.diffStat, limit: Self.maxDiffStatChars) }
+        if !result.changedFiles.isEmpty { changedFiles = Array(result.changedFiles.prefix(Self.maxChangedFiles)) }
     }
 
     public mutating func markInterruptedForRestart(now: Date = Date()) {
@@ -301,10 +368,32 @@ public struct CodingWorkerRequest: Codable, Hashable, Sendable {
 public struct CodingWorkerProgress: Equatable, Sendable {
     public let turn: Int
     public let activity: String?
+    /// Redacted messages, tool calls and results of the run so far, oldest first.
+    public let steps: [AgentSubagent.Step]
+    /// Older steps no longer in `steps`.
+    public let droppedSteps: Int
+    public let pendingTools: [AgentSubagent.PendingTool]
 
-    public init(turn: Int, activity: String?) {
+    public init(turn: Int, activity: String?, steps: [AgentSubagent.Step] = [], droppedSteps: Int = 0,
+                pendingTools: [AgentSubagent.PendingTool] = []) {
         self.turn = turn
         self.activity = activity
+        self.steps = steps
+        self.droppedSteps = droppedSteps
+        self.pendingTools = pendingTools
+    }
+}
+
+/// Detailed steps of one worker run. They live in memory only; `CodingWorkerState` keeps the outcome across restarts.
+public struct CodingWorkerTimeline: Equatable, Sendable {
+    public let steps: [AgentSubagent.Step]
+    public let droppedSteps: Int
+    public let pendingTools: [AgentSubagent.PendingTool]
+
+    public init(_ progress: CodingWorkerProgress) {
+        steps = progress.steps
+        droppedSteps = progress.droppedSteps
+        pendingTools = progress.pendingTools
     }
 }
 
@@ -384,15 +473,16 @@ public struct CodingWorkerResult: Equatable, Sendable {
         self.turnsUsed = Swift.min(max(0, turnsUsed), maxTurns)
         self.maxTurns = maxTurns
         self.elapsedSeconds = max(0, elapsedSeconds)
+        let summary = CodingWorkerRedaction.redact(summary), diffStat = CodingWorkerRedaction.redact(diffStat)
         self.summary = summary.count > Self.maxOutputSummaryChars
             ? String(summary.prefix(Self.maxOutputSummaryChars - 1)) + "…"
             : summary
-        self.changedFiles = Array(changedFiles.prefix(Self.maxChangedFiles))
+        self.changedFiles = changedFiles.prefix(Self.maxChangedFiles).map(CodingWorkerRedaction.redact)
         self.diffStat = diffStat.count > Self.maxDiffStatChars
             ? String(diffStat.prefix(Self.maxDiffStatChars - 1)) + "…"
             : diffStat
-        self.lastActivity = lastActivity
-        self.error = error
+        self.lastActivity = lastActivity.map(CodingWorkerRedaction.redact)
+        self.error = error.map(CodingWorkerRedaction.redact)
         self.rateLimitResetsAt = rateLimitResetsAt
     }
 

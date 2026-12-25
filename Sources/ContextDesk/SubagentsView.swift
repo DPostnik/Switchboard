@@ -15,18 +15,21 @@ struct SubagentsBar: View {
         let agents = model.subagents[chatID] ?? []
         let tasks = model.backgroundTasks[chatID] ?? []
         let stalled = model.stalledSubagents[chatID] ?? []
-        if !agents.isEmpty || !tasks.isEmpty {
-            let summary = Self.summary(agents, stalled: stalled, tasks: tasks)
+        let workers = model.codingWorkersForDisplay(chatID: chatID)
+        if !agents.isEmpty || !tasks.isEmpty || !workers.isEmpty {
+            let summary = Self.summary(agents, stalled: stalled, tasks: tasks, workers: workers)
+            let hasRunningWorker = workers.contains(where: \.isActive)
             let hasRunningAgents = agents.contains { $0.status == .running }
             let hasRunningTasks = tasks.contains { $0.status == .running }
-            let hasRunning = hasRunningAgents || hasRunningTasks
+            let hasRunning = hasRunningAgents || hasRunningTasks || hasRunningWorker
             let hasStalled = agents.contains { $0.status == .running && stalled.contains($0.id) }
             let hasFailed = agents.contains { $0.status == .failed } || tasks.contains { $0.status == .failed }
-            let chatReady = !model.isBusy(threadID: chatID) && !hasRunningAgents && hasRunningTasks
+                || workers.first?.displayStatus == .failed
+            let chatReady = !model.isBusy(threadID: chatID) && !hasRunningAgents && !hasRunningWorker && hasRunningTasks
             HStack(spacing: .ui(8)) {
                 Button { showing = true } label: {
                     HStack(spacing: .ui(6)) {
-                        leadingIcon(agentsEmpty: agents.isEmpty, runningAgents: hasRunningAgents, runningTasks: hasRunningTasks, stalled: hasStalled, failed: hasFailed)
+                        leadingIcon(agentsEmpty: agents.isEmpty && workers.isEmpty, runningAgents: hasRunningAgents || hasRunningWorker, runningTasks: hasRunningTasks, stalled: hasStalled, failed: hasFailed)
                         Text(summary)
                             .foregroundStyle(hasRunning ? DeskPalette.inkSoft : .secondary)
                             .lineLimit(1).truncationMode(.tail)
@@ -47,6 +50,7 @@ struct SubagentsBar: View {
                                     "A background task is running while the agent is idle — you can send new messages."))
                 }
                 Spacer(minLength: .ui(6))
+                if hasRunningWorker { CodingWorkerStopButton(model: model, chatID: chatID).fixedSize() }
                 Button { showing = true } label: {
                     HStack(spacing: .ui(3)) {
                         Text(L10n.text("Показать", "Show")).fontWeight(.medium)
@@ -60,7 +64,8 @@ struct SubagentsBar: View {
             .padding(.horizontal, .ui(10)).padding(.vertical, .ui(6))
             .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(DeskPalette.border, lineWidth: 1))
-            .help(L10n.text("Посмотреть, чем заняты подагенты и фоновые задачи", "See what the sub-agents and background tasks are doing"))
+            .help(L10n.text("Посмотреть, чем заняты кодеры, подагенты и фоновые задачи",
+                            "See what the coding workers, sub-agents and background tasks are doing"))
             .accessibilityLabel(summary)
             .popover(isPresented: $showing, arrowEdge: .top) {
                 SubagentsPanel(model: model, chatID: chatID)
@@ -90,8 +95,24 @@ struct SubagentsBar: View {
         Set(tasks.filter { $0.status == .running }.compactMap(\.parentID))
     }
 
-    static func summary(_ agents: [AgentSubagent], stalled: Set<String> = [], tasks: [AgentBackgroundTask] = []) -> String {
+    static func summary(_ agents: [AgentSubagent], stalled: Set<String> = [], tasks: [AgentBackgroundTask] = [],
+                        workers: [CodingWorkerState] = []) -> String {
         var groups: [String] = []
+        if !workers.isEmpty {
+            let running = workers.filter(\.isActive)
+            func count(_ status: AgentSubagent.Status) -> Int { workers.filter { $0.displayStatus == status }.count }
+            let done = count(.completed), failed = count(.failed), stopped = count(.stopped)
+            var parts = [L10n.text("Кодеры", "Coding workers") + ":"]
+            if running.count == 1 {
+                parts.append(L10n.text("работает 1 (\(running[0].turnLabel))", "1 running (\(running[0].turnLabel))"))
+            } else if running.count > 1 {
+                parts.append(L10n.text("работают \(running.count)", "\(running.count) running"))
+            }
+            if done > 0 { parts.append(L10n.text("готово \(done)", "\(done) done")) }
+            if failed > 0 { parts.append(L10n.text("не завершено \(failed)", "\(failed) not completed")) }
+            if stopped > 0 { parts.append(L10n.text("остановлено \(stopped)", "\(stopped) stopped")) }
+            groups.append(parts.joined(separator: " "))
+        }
         if !agents.isEmpty {
             let waiting = Self.waiting(tasks)
             let running = agents.filter { $0.status == .running }.count
@@ -173,7 +194,7 @@ struct SubagentStatusIcon: View {
     }
 }
 
-/// Live inspector of sub-agents and background commands with a structured ACP-style activity timeline.
+/// Live inspector of coding workers, sub-agents and background commands with a structured ACP-style activity timeline.
 /// Everything shown is engine/tool output (data).
 struct SubagentsPanel: View {
     @ObservedObject var model: DeskModel
@@ -184,12 +205,21 @@ struct SubagentsPanel: View {
         let agents = model.subagents[chatID] ?? []
         let tasks = model.backgroundTasks[chatID] ?? []
         let stalled = model.stalledSubagents[chatID] ?? []
+        let workers = model.codingWorkersForDisplay(chatID: chatID)
         let waiting = SubagentsBar.waiting(tasks)
-        let selected = selection.flatMap { id in agents.contains { $0.id == id } || tasks.contains { $0.id == id } ? id : nil }
-            ?? agents.first { $0.status == .running }?.id ?? tasks.first { $0.status == .running }?.id ?? agents.first?.id ?? tasks.first?.id
+        let known = selection.flatMap { id in
+            agents.contains { $0.id == id } || tasks.contains { $0.id == id } || workers.contains { $0.panelID == id } ? id : nil
+        }
+        let running = workers.first(where: \.isActive)?.panelID ?? agents.first { $0.status == .running }?.id
+            ?? tasks.first { $0.status == .running }?.id
+        let selected = known ?? running ?? workers.first?.panelID ?? agents.first?.id ?? tasks.first?.id
         HStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
+                    if !workers.isEmpty {
+                        header(L10n.text("Кодеры", "Coding workers"), count: workers.count)
+                        ForEach(workers) { worker in row(worker.panelID, selected: selected) { CodingWorkerRow(worker: worker) } }
+                    }
                     if !agents.isEmpty {
                         header(L10n.text("Подагенты", "Sub-agents"), count: agents.count)
                         ForEach(agents) { agent in
@@ -206,14 +236,17 @@ struct SubagentsPanel: View {
             }.frame(width: 260).background(DeskPalette.sidebar)
             Divider()
             Group {
-                if let agent = agents.first(where: { $0.id == selected }) {
+                if let worker = workers.first(where: { $0.panelID == selected }) {
+                    CodingWorkerDetail(model: model, chatID: chatID, worker: worker,
+                                       timeline: model.activity.codingWorkerTimelines[chatID]?[worker.id]).id(worker.panelID)
+                } else if let agent = agents.first(where: { $0.id == selected }) {
                     SubagentDetail(model: model, chatID: chatID, agent: agent, stalled: stalled.contains(agent.id),
                                    waiting: tasks.filter { $0.parentID == agent.id && $0.status == .running }).id(agent.id)
                 } else if let task = tasks.first(where: { $0.id == selected }) {
                     BackgroundTaskDetail(model: model, chatID: chatID, task: task,
                                          parent: task.parentID.flatMap { id in agents.first { $0.id == id }?.title }).id(task.id)
                 } else {
-                    Text(L10n.text("Подагентов и фоновых задач нет", "No sub-agents or background tasks")).foregroundStyle(.secondary)
+                    Text(L10n.text("Кодеров, подагентов и фоновых задач нет", "No coding workers, sub-agents or background tasks")).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }.background(DeskPalette.canvas)
@@ -446,11 +479,13 @@ private struct SubagentStatusPill: View {
     let stalled: Bool
     let waiting: Bool
     var isBackgroundTask = false
+    /// Replaces the general status name.
+    var title: String?
 
     var body: some View {
         HStack(spacing: 5) {
             SubagentStatusIcon(status: status, stalled: stalled, waiting: waiting, isBackgroundTask: isBackgroundTask)
-            Text(stalled && status == .running ? L10n.text("Нет ответа", "Not responding") : SubagentStatusIcon.title(status, waiting: waiting))
+            Text(title ?? (stalled && status == .running ? L10n.text("Нет ответа", "Not responding") : SubagentStatusIcon.title(status, waiting: waiting)))
                 .font(.ui(.caption).weight(.medium))
         }
         .foregroundStyle(foreground)
@@ -488,18 +523,6 @@ private struct SubagentDetail: View {
     let stalled: Bool
     /// Its own background commands that still run; it resumes when they finish.
     var waiting: [AgentBackgroundTask] = []
-    @State private var showingPrompt = false
-    /// Tool entry IDs whose expanded state the user explicitly toggled.
-    @State private var expandedTools: [String: Bool] = [:]
-    @State private var copiedReport = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// The list follows new steps only while the user is at (or near) its end.
-    @State private var followsEnd = true
-    @State private var viewportHeight: CGFloat = 0
-    /// Content already measured; a geometry change from newer content is not a user scroll.
-    @State private var seenSteps = 0
-    @State private var seenStatus: AgentSubagent.Status?
-    private static let stepsSpace = "subagentSteps"
 
     var body: some View {
         let blocks = SubagentBlockCache.timeline(for: agent)
@@ -507,10 +530,16 @@ private struct SubagentDetail: View {
             headerSection
             statusBanners
             if !agent.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                promptCard
+                SubagentPromptCard(prompt: agent.prompt)
             }
             Divider()
-            timelineSection(blocks: blocks)
+            let report = agent.status == .running ? nil : agent.report
+            SubagentTimelineView(blocks: blocks, droppedSteps: agent.droppedSteps, stepCount: agent.steps.count, status: agent.status,
+                                 hasOutcome: report != nil,
+                                 startingText: L10n.text("Подагент запускается…", "Sub-agent is starting…"),
+                                 emptyText: L10n.text("Шагов нет.", "No steps recorded.")) {
+                if let report { SubagentReportCard(title: L10n.text("Итоговый отчёт", "Final report"), report: report) }
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -588,8 +617,15 @@ private struct SubagentDetail: View {
         if let activity = agent.activity, !activity.isEmpty { return activity }
         return nil
     }
+}
 
-    private var promptCard: some View {
+/// The task text given to a sub-agent or coding worker, folded to one line until opened.
+private struct SubagentPromptCard: View {
+    let prompt: String
+    @State private var showingPrompt = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { showingPrompt.toggle() } } label: {
                 HStack(spacing: 6) {
@@ -597,7 +633,7 @@ private struct SubagentDetail: View {
                         .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).frame(width: 12)
                     Text(L10n.text("Задание", "Task")).font(.ui(.caption).weight(.semibold)).foregroundStyle(.secondary)
                     if !showingPrompt {
-                        Text(ActivityDetail.oneLine(agent.prompt, limit: 120))
+                        Text(ActivityDetail.oneLine(prompt, limit: 120))
                             .font(.ui(.caption)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.tail)
                     }
                     Spacer(minLength: 0)
@@ -607,7 +643,7 @@ private struct SubagentDetail: View {
             if showingPrompt {
                 Divider()
                 ScrollView {
-                    Text(agent.prompt).font(.ui(.caption)).foregroundStyle(DeskPalette.inkSoft)
+                    Text(prompt).font(.ui(.caption)).foregroundStyle(DeskPalette.inkSoft)
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10)
                 }.frame(maxHeight: 140)
             }
@@ -615,29 +651,52 @@ private struct SubagentDetail: View {
         .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(DeskPalette.border, lineWidth: 1))
     }
+}
 
-    private func timelineSection(blocks: [SubagentTimeline.Block]) -> some View {
+/// Steps of a sub-agent or coding worker, then its outcome; follows new steps while the user stays at the end.
+private struct SubagentTimelineView<Outcome: View>: View {
+    let blocks: [SubagentTimeline.Block]
+    let droppedSteps: Int
+    let stepCount: Int
+    let status: AgentSubagent.Status
+    let hasOutcome: Bool
+    let startingText: String
+    /// Shown when an ended run has neither steps nor an outcome; nil shows nothing.
+    let emptyText: String?
+    @ViewBuilder let outcome: Outcome
+    /// Tool entry IDs whose expanded state the user explicitly toggled.
+    @State private var expandedTools: [String: Bool] = [:]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The list follows new steps only while the user is at (or near) its end.
+    @State private var followsEnd = true
+    @State private var viewportHeight: CGFloat = 0
+    /// Content already measured; a geometry change from newer content is not a user scroll.
+    @State private var seenSteps = 0
+    @State private var seenStatus: AgentSubagent.Status?
+    private let stepsSpace = "subagentSteps"
+
+    var body: some View {
         ScrollViewReader { proxy in
             ZStack(alignment: .bottomTrailing) {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        if agent.droppedSteps > 0 {
+                        if droppedSteps > 0 {
                             HStack(spacing: 6) {
                                 Image(systemName: "clock.arrow.circlepath").font(.system(size: 11))
-                                Text(L10n.text("Ранние шаги скрыты: \(agent.droppedSteps)", "Earlier steps hidden: \(agent.droppedSteps)"))
+                                Text(L10n.text("Ранние шаги скрыты: \(droppedSteps)", "Earlier steps hidden: \(droppedSteps)"))
                             }
                             .font(.ui(.caption)).foregroundStyle(.secondary)
                             .padding(.horizontal, 8).padding(.vertical, 4)
                             .background(DeskPalette.subtle, in: Capsule())
                         }
-                        if blocks.isEmpty && agent.report == nil {
+                        if blocks.isEmpty && !hasOutcome {
                             VStack(spacing: 6) {
-                                if agent.status == .running {
+                                if status == .running {
                                     ProgressView().controlSize(.small)
-                                    Text(L10n.text("Подагент запускается…", "Sub-agent is starting…"))
+                                    Text(startingText)
                                         .font(.ui(.callout)).foregroundStyle(.secondary)
-                                } else {
-                                    Text(L10n.text("Шагов нет.", "No steps recorded."))
+                                } else if let emptyText {
+                                    Text(emptyText)
                                         .font(.ui(.callout)).foregroundStyle(.secondary)
                                 }
                             }.frame(maxWidth: .infinity).padding(.vertical, 32)
@@ -652,37 +711,35 @@ private struct SubagentDetail: View {
                                 SubagentOrphanResultCard(text: text, isError: isError).id(block.id)
                             }
                         }
-                        if let report = agent.report, agent.status != .running {
-                            reportCard(report).id("report")
-                        }
+                        outcome
                         Color.clear.frame(height: 1).id("end")
                             .background(GeometryReader { end in
-                                Color.clear.onChange(of: end.frame(in: .named(Self.stepsSpace)).minY) { _, y in
-                                    guard agent.steps.count == seenSteps, agent.status == seenStatus else { return }
+                                Color.clear.onChange(of: end.frame(in: .named(stepsSpace)).minY) { _, y in
+                                    guard stepCount == seenSteps, status == seenStatus else { return }
                                     followsEnd = y - viewportHeight < 80
                                 }
                             })
                     }.padding(.vertical, 4).padding(.trailing, 2)
                 }
-                .coordinateSpace(.named(Self.stepsSpace))
+                .coordinateSpace(.named(stepsSpace))
                 .background(GeometryReader { box in
                     Color.clear.onAppear { viewportHeight = box.size.height }
                         .onChange(of: box.size.height) { _, height in viewportHeight = height }
                 })
                 .onAppear {
-                    seenSteps = agent.steps.count; seenStatus = agent.status
+                    seenSteps = stepCount; seenStatus = status
                     proxy.scrollTo("end", anchor: .bottom)
                 }
-                .onChange(of: agent.steps.count) { _, count in
+                .onChange(of: stepCount) { _, count in
                     if followsEnd { scrollToEnd(proxy) }
                     seenSteps = count
                 }
-                .onChange(of: agent.status) { _, status in
+                .onChange(of: status) { _, status in
                     if followsEnd { scrollToEnd(proxy) }
                     seenStatus = status
                 }
 
-                if !followsEnd && (!blocks.isEmpty || agent.report != nil) {
+                if !followsEnd && (!blocks.isEmpty || hasOutcome) {
                     Button {
                         followsEnd = true
                         scrollToEnd(proxy)
@@ -701,23 +758,34 @@ private struct SubagentDetail: View {
         }
     }
 
-    private func reportCard(_ report: String) -> some View {
+    private func scrollToEnd(_ proxy: ScrollViewProxy) {
+        withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo("end", anchor: .bottom) }
+    }
+}
+
+/// Final Markdown report with a copy button.
+private struct SubagentReportCard: View {
+    let title: String
+    let report: String
+    @State private var copied = false
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "doc.text.fill").font(.system(size: 11)).foregroundStyle(DeskPalette.accentDeep)
-                Text(L10n.text("Итоговый отчёт", "Final report")).font(.ui(.caption).weight(.semibold)).foregroundStyle(DeskPalette.accentDeep)
+                Text(title).font(.ui(.caption).weight(.semibold)).foregroundStyle(DeskPalette.accentDeep)
                 Spacer(minLength: 0)
                 Button {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(report, forType: .string)
-                    copiedReport = true
+                    copied = true
                     Task {
                         try? await Task.sleep(for: .seconds(1.5))
-                        copiedReport = false
+                        copied = false
                     }
                 } label: {
-                    Label(copiedReport ? L10n.text("Скопировано", "Copied") : L10n.text("Копировать", "Copy"),
-                          systemImage: copiedReport ? "checkmark" : "doc.on.doc")
+                    Label(copied ? L10n.text("Скопировано", "Copied") : L10n.text("Копировать", "Copy"),
+                          systemImage: copied ? "checkmark" : "doc.on.doc")
                         .font(.ui(.caption2).weight(.medium)).foregroundStyle(.secondary)
                 }.buttonStyle(PointerButtonStyle(base: .plain))
             }
@@ -727,9 +795,167 @@ private struct SubagentDetail: View {
         .background(DeskPalette.accentWash, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(DeskPalette.border, lineWidth: 1))
     }
+}
 
-    private func scrollToEnd(_ proxy: ScrollViewProxy) {
-        withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo("end", anchor: .bottom) }
+// MARK: - Coding workers
+
+extension CodingWorkerState {
+    /// Selection key in `SubagentsPanel`; the prefix keeps it apart from sub-agent and task IDs.
+    var panelID: String { "worker:" + id }
+    var turnLabel: String {
+        let turn = min(currentTurn, maxTurns)
+        return L10n.text("шаг \(turn)/\(maxTurns)", "turn \(turn)/\(maxTurns)")
+    }
+    var displayStatus: AgentSubagent.Status {
+        switch status {
+        case .running: .running
+        case .completed: .completed
+        case .cancelled: .stopped
+        case .blocked, .maxTurns, .timedOut, .rateLimited, .authError, .failed: .failed
+        }
+    }
+    var statusTitle: String {
+        switch status {
+        case .running, .completed, .cancelled, .failed: SubagentStatusIcon.title(displayStatus)
+        case .blocked: L10n.text("Есть блокер", "Blocked")
+        case .maxTurns: L10n.text("Лимит шагов", "Turn limit reached")
+        case .timedOut: L10n.text("Время вышло", "Timed out")
+        case .rateLimited: L10n.text("Лимит подписки", "Usage limit reached")
+        case .authError: L10n.text("Ошибка входа", "Sign-in error")
+        }
+    }
+    fileprivate var modelLabel: String { effort.isEmpty ? model : "\(model) (\(effort))" }
+    fileprivate var displayEnd: Date? { finishedAt ?? (isActive ? nil : updatedAt) }
+}
+
+private struct CodingWorkerStopButton: View {
+    let model: DeskModel
+    let chatID: String
+    var body: some View {
+        SubagentStopButton(
+            stopping: false,
+            helpText: L10n.text("Остановить кодера. Уже сделанные правки останутся в рабочей папке.",
+                                "Stop the coding worker. Edits it already made stay in the workspace.")
+        ) { model.stopCodingWorker(chatID: chatID) }
+    }
+}
+
+private struct CodingWorkerModelPill: View {
+    let worker: CodingWorkerState
+    var body: some View {
+        Text(worker.modelLabel)
+            .font(.ui(.caption2).weight(.medium)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(DeskPalette.subtle, in: Capsule())
+    }
+}
+
+private struct CodingWorkerRow: View {
+    let worker: CodingWorkerState
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            SubagentStatusIcon(status: worker.displayStatus).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(worker.goal).font(.ui(.callout).weight(.medium)).lineLimit(2)
+                Text((worker.isActive ? worker.activity : worker.error) ?? worker.statusTitle)
+                    .font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(2)
+                CodingWorkerModelPill(worker: worker)
+                ElapsedLine(start: worker.startedAt, end: worker.displayEnd, extra: [worker.turnLabel])
+                    .font(.ui(.caption2)).foregroundStyle(.tertiary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }.padding(8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+    }
+}
+
+/// Read-only view of one coding worker. Without `timeline` (after an app restart) it shows what the chat stored.
+private struct CodingWorkerDetail: View {
+    @ObservedObject var model: DeskModel
+    let chatID: String
+    let worker: CodingWorkerState
+    let timeline: CodingWorkerTimeline?
+
+    var body: some View {
+        let steps = timeline?.steps ?? []
+        let blocks = SubagentTimeline.blocks(steps: steps, isRunning: worker.isActive,
+                                             pendingToolIDs: Set((timeline?.pendingTools ?? []).map(\.id)))
+        let report = worker.isActive ? nil : worker.summary.flatMap { $0.isEmpty ? nil : $0 }
+        let hasChanges = worker.changedFiles?.isEmpty == false || worker.diffStat?.isEmpty == false
+        VStack(alignment: .leading, spacing: 10) {
+            header
+            banner
+            SubagentPromptCard(prompt: worker.goal)
+            Divider()
+            SubagentTimelineView(blocks: blocks, droppedSteps: timeline?.droppedSteps ?? 0, stepCount: steps.count,
+                                 status: worker.displayStatus, hasOutcome: report != nil || hasChanges,
+                                 startingText: L10n.text("Кодер запускается…", "Coding worker is starting…"), emptyText: nil) {
+                if hasChanges { changesCard }
+                if let report { SubagentReportCard(title: L10n.text("Результат", "Result"), report: report) }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(worker.goal).font(.ui(.headline)).lineLimit(2).textSelection(.enabled)
+                Spacer(minLength: 0)
+                SubagentStatusPill(status: worker.displayStatus, stalled: false, waiting: false, title: worker.statusTitle).fixedSize()
+                if worker.isActive { CodingWorkerStopButton(model: model, chatID: chatID).fixedSize() }
+            }
+            HStack(spacing: 8) {
+                CodingWorkerModelPill(worker: worker)
+                ElapsedLine(start: worker.startedAt, end: worker.displayEnd, extra: [worker.turnLabel])
+                    .font(.ui(.caption)).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    @ViewBuilder private var banner: some View {
+        if worker.isActive {
+            if let activity = worker.activity, !activity.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.mini).frame(width: 12, height: 12)
+                    Text(activity).font(.ui(.caption)).foregroundStyle(DeskPalette.inkSoft).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(DeskPalette.border, lineWidth: 1))
+            }
+        } else if let error = worker.error, !error.isEmpty {
+            let failed = worker.displayStatus == .failed
+            HStack(alignment: .top, spacing: 8) {
+                SubagentStatusIcon(status: worker.displayStatus).padding(.top, 1)
+                Text(error).font(.ui(.caption)).foregroundStyle(failed ? DeskPalette.problemInk : .secondary).textSelection(.enabled)
+            }
+            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .background(failed ? DeskPalette.problemWash : DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private var changesCard: some View {
+        let files = worker.changedFiles ?? []
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(L10n.text("Изменённые файлы", "Changed files") + (files.isEmpty ? "" : " · \(files.count)"))
+                .font(.ui(.caption).weight(.semibold)).foregroundStyle(.secondary)
+                .help(L10n.text("Все незакоммиченные изменения рабочей папки после работы кодера.",
+                                "All uncommitted changes in the workspace after the coding worker ended."))
+            ForEach(Array(files.enumerated()), id: \.offset) { _, file in
+                Text(file).lineLimit(1).truncationMode(.middle).help(file)
+            }
+            if let stat = worker.diffStat, !stat.isEmpty {
+                if !files.isEmpty { Divider() }
+                Text(stat).foregroundStyle(.secondary)
+            }
+        }
+        .font(.ui(.caption, design: .monospaced)).foregroundStyle(DeskPalette.inkSoft).textSelection(.enabled)
+        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+        .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(DeskPalette.border, lineWidth: 1))
     }
 }
 

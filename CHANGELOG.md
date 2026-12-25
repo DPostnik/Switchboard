@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Claude coding workers started by Antigravity chats now appear in the sub-agents bar and panel with their task, model, live steps, turn count, elapsed time, changed files and result or error; Stop stays available, earlier workers of the chat remain readable after they finish and after a restart, and secrets are removed from what is shown and stored.
+
 - The Overview coordinator now gets shorter tool outputs by default (a compact `list_backlog` view with `pending_close` markers, one-line inbox notes, single-item full read via `item`, and `limit`/`offset` paging; a 12,000-byte output cap for Claude and Codex coordinators while Antigravity keeps its 9,000-byte cap; explicit truncation markers and recovery hints on every cut response), `inspect_chat` omits `turns`, `app_events`, and `refused_requests` when `kinds` or `query` is set (re-enable with `include_diagnostics: true`), and full tool-call arguments such as `create_handoff_plan` steps can now be read via `tool_chars` (or filtered `message_chars`) up to 50,000 characters instead of being cut at 400.
 
 - Scrolling up slightly in a chat on the mobile web client (for example right after opening it from Overview) no longer jumps to the beginning when older messages finish loading or earlier messages expand above the viewport; opening at the latest or unread reply, streaming updates, and returning from the background keep their expected position.

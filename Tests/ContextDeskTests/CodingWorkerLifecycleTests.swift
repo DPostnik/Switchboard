@@ -567,3 +567,64 @@ private enum RevocationSite: CaseIterable {
     await model.receive(.init(session: session, payload: .background(tasks: 7)), from: session.connection)
     #expect(!model.anyBusy && model.restartBlockers == idleBlockers, "\(model.restartBlockers) \(idleBlockers)")
 }
+
+@Test @MainActor func aWorkerStaysReadableWithItsStepsAfterItEnds() async throws {
+    let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
+    defer { fixture.remove() }
+    fixture.start()
+    let steps: [AgentSubagent.Step] = [.init(id: "t", kind: .text, text: "Reading")]
+    model.updateCodingWorkerProgress(chatID: id, workerID: fixture.workerID, progress: .init(turn: 99, activity: "Running Read…", steps: steps))
+    let live = try #require(model.codingWorkersForDisplay(chatID: id).first)
+    #expect(live.isActive && live.currentTurn == 25 && live.activity == "Running Read…")
+    // The stored state changes only when the run ends.
+    #expect(fixture.chat.codingWorker?.currentTurn == 0)
+    #expect(model.activity.codingWorkerProgress[id]?.steps.isEmpty == true)
+
+    fixture.finish(.failed)
+    #expect(model.activity.codingWorkerProgress[id] == nil)
+    #expect(model.activity.codingWorkerTimelines[id]?[fixture.workerID]?.steps == steps)
+    #expect(model.codingWorkersForDisplay(chatID: id).map(\.displayStatus) == [.failed])
+}
+
+@Test(.tags(.critical)) @MainActor func aStoppedWorkerStillGetsItsChangedFiles() async throws {
+    let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
+    defer { fixture.remove() }
+    fixture.start()
+    model.stopCodingWorker(chatID: id)
+    model.finishCodingWorker(chatID: id, workerID: fixture.workerID, result: CodingWorkerResult(
+        workerID: fixture.workerID, status: .cancelled, model: "", effort: "", turnsUsed: 4, maxTurns: 25, elapsedSeconds: 9,
+        summary: "Late", changedFiles: ["M A.swift"], diffStat: "A.swift | 1 +"))
+    let worker = try #require(fixture.chat.codingWorker)
+    #expect(worker.changedFiles == ["M A.swift"] && worker.diffStat == "A.swift | 1 +")
+    #expect(worker.status == .cancelled && worker.summary == nil && worker.currentTurn == 0 && model.queuedMessages.isEmpty)
+}
+
+@Test(.tags(.critical)) @MainActor func severalWorkersSurviveARestart() async throws {
+    let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
+    defer { fixture.remove() }
+    fixture.isolateInbox()
+    fixture.start()
+    fixture.finish()
+    model.state.chats[0].beginCodingWorker(CodingWorkerState(id: "second", goal: "Second", model: "m", effort: "low", maxTurns: 5, timeoutSeconds: 60))
+    // Records an older build left behind: a running entry in the history and a turn above the limit.
+    model.state.chats[0].codingWorkerHistory?.append(CodingWorkerState(id: "stale", goal: "Stale", model: "m", effort: "low", maxTurns: 5, timeoutSeconds: 60))
+    model.state.chats[0].codingWorkerHistory?[0].currentTurn = 90
+    model.state = try JSONDecoder().decode(SavedState.self, from: JSONEncoder().encode(model.state))
+    model.normalizeInterruptedCodingWorkers()
+    let workers = model.codingWorkersForDisplay(chatID: id)
+    #expect(workers.map(\.id) == ["second", fixture.workerID, "stale"])
+    #expect(workers.map(\.displayStatus) == [.stopped, .completed, .stopped])
+    #expect(workers.allSatisfy { $0.currentTurn <= $0.maxTurns } && workers[1].summary == "COMPLETED")
+}
+
+@Test @MainActor func onlyTheNewestWorkersKeepTheirSteps() {
+    let activity = ChatActivityStore()
+    let ids = (0..<8).map { "w\($0)" }
+    for id in ids {
+        activity.setCodingWorkerTimeline(.init(.init(turn: 1, activity: nil, steps: [.init(id: id, kind: .text, text: id)])), for: "chat", worker: id)
+    }
+    activity.retainCodingWorkerTimelines(ids, for: "chat")
+    #expect(Set(activity.codingWorkerTimelines["chat"]?.keys.map { $0 } ?? []) == Set(ids.prefix(ChatActivityStore.maxCodingWorkerTimelines)))
+    activity.retainCodingWorkerTimelines([], for: "chat")
+    #expect(activity.codingWorkerTimelines["chat"] == nil)
+}

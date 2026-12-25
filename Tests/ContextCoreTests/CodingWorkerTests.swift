@@ -282,7 +282,8 @@ import TestSupport
 }
 
 /// A Claude CLI that answers the handshake and then plays `frames` for the coding prompt.
-private func runFixtureWorker(frames: String, maxTurns: Int, stopFirst: Bool = false) async throws -> (result: CodingWorkerResult, turns: [Int]) {
+private func runFixtureWorker(frames: String, maxTurns: Int, stopFirst: Bool = false) async throws
+    -> (result: CodingWorkerResult, turns: [Int], progress: [CodingWorkerProgress]) {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-run-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -294,7 +295,8 @@ private func runFixtureWorker(frames: String, maxTurns: Int, stopFirst: Bool = f
     def out(value): print(json.dumps(value),flush=True)
     def block(message,content,**extra): out({'type':'assistant','message':{'id':message,'content':[content],**extra}})
     def text(message,value,**extra): block(message,{'type':'text','text':value},**extra)
-    def tool(message,name): block(message,{'type':'tool_use','id':message+name,'name':name,'input':{}})
+    def tool(message,name,input={},**extra): block(message,{'type':'tool_use','id':message+name,'name':name,'input':input},**extra)
+    def done(call,value,error=False): out({'type':'user','message':{'content':[{'type':'tool_result','tool_use_id':call,'content':value,'is_error':error}]}})
     for line in sys.stdin:
         value=json.loads(line)
         if value['type']=='control_request':
@@ -303,7 +305,7 @@ private func runFixtureWorker(frames: String, maxTurns: Int, stopFirst: Bool = f
     \#(frames.split(separator: "\n").map { "        " + $0 }.joined(separator: "\n"))
     """#.utf8).write(to: binary)
     try installFixtureExecutable(at: binary)
-    let seen = TurnLog()
+    let seen = ProgressLog()
     let runner = ClaudeCodingWorkerRunner()
     if stopFirst { await runner.cancel() }
     let result = await runner.run(
@@ -311,15 +313,15 @@ private func runFixtureWorker(frames: String, maxTurns: Int, stopFirst: Bool = f
                                    effort: "medium", maxTurns: maxTurns, timeoutSeconds: 60, cwd: root.path,
                                    profile: AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile, chatID: "chat",
                                    home: root.appendingPathComponent("home"), executableOverride: binary),
-        onProgress: { seen.append($0.turn) })
-    return (result, seen.values)
+        onProgress: { seen.append($0) })
+    return (result, seen.values.map(\.turn), seen.values)
 }
 
-private final class TurnLog: @unchecked Sendable {
+private final class ProgressLog: @unchecked Sendable {
     private let lock = NSLock()
-    private var turns: [Int] = []
-    func append(_ turn: Int) { lock.withLock { turns.append(turn) } }
-    var values: [Int] { lock.withLock { turns } }
+    private var progress: [CodingWorkerProgress] = []
+    func append(_ value: CodingWorkerProgress) { lock.withLock { progress.append(value) } }
+    var values: [CodingWorkerProgress] { lock.withLock { progress } }
 }
 
 @Test func codingWorkerCountsAMultiBlockMessageAsOneTurn() async throws {
@@ -629,4 +631,115 @@ private func runControlFixtureWorker(
     let selected = ProcessSelection.orphanedCodingWorkers(in: table, activeLabels: ["cw:b:2"], instance: "me", selfPID: 100) { $0 == 998 }
     // 11 runs now; 15 belongs to a live Switchboard; 16 is an ordinary chat of a dead one; 22 hangs under a chat's process.
     #expect(selected.map(\.pid) == [10, 14, 20, 21])
+}
+
+private let fakeToken = "ghp_" + String(repeating: "a1B2", count: 9)
+
+@Test func codingWorkerStreamsRedactedStepsWithPairedResults() async throws {
+    let run = try await runFixtureWorker(frames: """
+    text('m1','Using \(fakeToken)')
+    tool('m1','Bash',{'command':'API_KEY=hunter22 make test'})
+    tool('m1','mcp__db__open',{'password':'hunter22'})
+    out({'type':'assistant','parent_tool_use_id':'x','message':{'id':'s','content':[{'type':'text','text':'From a sub-agent'}]}})
+    done('m1Bash','token \(fakeToken) rejected',True)
+    tool('m2','Edit',{'file_path':'/r/.env','old_string':'','new_string':'DB_PASSWORD=hunter22'})
+    done('m2Edit',[{'type':'text','text':'ok'}])
+    out({'type':'result','subtype':'success','is_error':False,'num_turns':2,'result':'COMPLETED with \(fakeToken)'})
+    """, maxTurns: 5)
+    #expect(run.result.status == .completed, "\(run.result.error ?? "")")
+    #expect(run.result.summary == "COMPLETED with [REDACTED]")
+    let last = try #require(run.progress.last)
+    #expect(last.steps.map(\.kind) == [.text, .tool, .tool, .result, .tool, .result])
+    #expect(last.pendingTools.map(\.id) == ["m1mcp__db__open"])
+    #expect(last.steps[1].toolCall?.status == .failed && last.steps[4].toolCall?.status == .completed)
+    #expect(last.steps[1].toolCall?.terminal?.command == "API_KEY=[REDACTED] make test")
+    #expect(last.steps[4].toolCall?.diffs.first?.newText == "DB_PASSWORD=[REDACTED]")
+    #expect(last.steps[3].isError && last.steps[3].text == "token [REDACTED] rejected")
+    for progress in run.progress {
+        let shown = String(describing: progress)
+        #expect(!shown.contains(fakeToken) && !shown.contains("hunter22") && !shown.contains("From a sub-agent"))
+    }
+    #expect(run.turns.allSatisfy { $0 <= 5 })
+}
+
+@Test func codingWorkerBoundsItsStepsAndCountsTheDroppedOnes() async throws {
+    let run = try await runFixtureWorker(frames: """
+    for i in range(160): text('m1','Line %d' % i)
+    out({'type':'result','subtype':'success','is_error':False,'num_turns':1,'result':'COMPLETED'})
+    """, maxTurns: 5)
+    let last = try #require(run.progress.last)
+    #expect(last.steps.count == 150 && last.droppedSteps == 10 && last.steps.last?.text == "Line 159")
+}
+
+@Test(arguments: [
+    ("sk-ant-api03-abcdefghijklmnop", "[REDACTED]"),
+    ("github_pat_11ABCDEFG0123456789_abcdef", "[REDACTED]"),
+    ("xoxb-123456789012-abcdef", "[REDACTED]"),
+    ("AKIAIOSFODNN7EXAMPLE", "[REDACTED]"),
+    ("AIzaSyA1234567890abcdefghijklmnopqrst", "[REDACTED]"),
+    ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl", "[REDACTED]"),
+    ("Authorization: Bearer abcdef0123456789xyz", "Authorization: Bearer [REDACTED]"),
+    ("git clone https://me:pa55@host.example/r.git", "git clone https://[REDACTED]@host.example/r.git"),
+    ("-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\nafter", "[REDACTED]\nafter"),
+    ("-----BEGIN PRIVATE KEY-----\nMIIE", "[REDACTED]"),
+    ("export AWS_SECRET_ACCESS_KEY=abc/def+1 && run", "export AWS_SECRET_ACCESS_KEY=[REDACTED] && run"),
+    ("DEPLOY_TOKEN: abc123", "DEPLOY_TOKEN: [REDACTED]"),
+    (#"{"api_key": "abc", "name": "x"}"#, #"{"api_key": "[REDACTED]", "name": "x"}"#),
+    (#"{\"client_secret\":\"abc\"}"#, #"{\"client_secret\":\"[REDACTED]\"}"#),
+    (#"let accessToken: String = "abc""#, #"let accessToken: String = "[REDACTED]""#),
+    ("curl --password=hunter2 x?token=abc&page=1", "curl --password=[REDACTED] x?token=[REDACTED]&page=1"),
+    ("  password: hunter22", "  password: [REDACTED]"),
+    (#"password = "a\"b\\" + x"#, #"password = "[REDACTED]" + x"#),
+])
+func codingWorkerRedactionRemovesSecrets(_ text: String, _ expected: String) {
+    #expect(CodingWorkerRedaction.redact(text) == expected)
+    #expect(CodingWorkerRedaction.redact(expected) == expected)
+}
+
+@Test(arguments: [
+    "func run(token: String, password: String?) -> Bool", "let token = makeToken()", "    token: token,", "let maxTokens = 4000",
+    "MAX_TOKENS=4096", "static let API_KEY: String", "if token == other { return }", "curl -H $API_KEY", "TOKEN=$(cat file)",
+    // Backtracking traps: an unclosed quote before backslashes, and many blank lines.
+    "password: \"" + String(repeating: "\\", count: 2001), String(repeating: "\n", count: 20_000),
+    "https://host.example:8080/path", "Edit task-list-view-controller.swift", "struct AccessToken: Codable {}",
+])
+func codingWorkerRedactionKeepsCode(_ text: String) {
+    #expect(CodingWorkerRedaction.redact(text) == text)
+}
+
+@Test func codingWorkerStateStoresRedactedOutcomeAndChangedFiles() throws {
+    var state = CodingWorkerState(id: "cw", goal: "Use \(fakeToken)", model: "m", effort: "medium", maxTurns: 5, timeoutSeconds: 60)
+    #expect(state.goal == "Use [REDACTED]")
+    state.updateProgress(turn: 1, activity: "Bash: \(fakeToken)")
+    #expect(state.activity == "Bash: [REDACTED]")
+    state.finish(result: CodingWorkerResult(
+        workerID: "cw", status: .failed, model: "m", effort: "medium", turnsUsed: 9, maxTurns: 5, elapsedSeconds: 1,
+        summary: "# Report\n\n- \(fakeToken)", changedFiles: (0..<60).map { "M File\($0).swift" }, diffStat: " a | 1 +\n b | 2 +",
+        error: "Denied: \(fakeToken)"))
+    #expect(state.summary == "# Report\n\n- [REDACTED]" && state.error == "Denied: [REDACTED]")
+    #expect(state.diffStat == "a | 1 +\n b | 2 +" && state.currentTurn == 5)
+    #expect(state.changedFiles?.count == CodingWorkerState.maxChangedFiles && state.changedFiles?.first == "M File0.swift")
+    #expect(try JSONDecoder().decode(CodingWorkerState.self, from: JSONEncoder().encode(state)).changedFiles == state.changedFiles)
+}
+
+@Test func chatKeepsABoundedHistoryOfCodingWorkers() throws {
+    var chat = Chat(id: "chat", projectID: UUID(), title: "T", model: "m")
+    #expect(chat.allCodingWorkers.isEmpty)
+    for index in 0..<16 {
+        var worker = CodingWorkerState(id: "w\(index)", goal: "Goal \(index)", model: "m", effort: "low", maxTurns: 5, timeoutSeconds: 60)
+        if index < 15 { worker.markStoppedByUser() }
+        chat.beginCodingWorker(worker)
+    }
+    #expect(chat.codingWorker?.id == "w15" && chat.codingWorkerHistory?.map(\.id) == (3...14).reversed().map { "w\($0)" })
+    #expect(chat.allCodingWorkers.count == 13)
+    // The same worker again does not appear twice.
+    chat.beginCodingWorker(try #require(chat.codingWorker))
+    #expect(chat.allCodingWorkers.count == 13)
+    #expect(try JSONDecoder().decode(Chat.self, from: JSONEncoder().encode(chat)) == chat)
+
+    // A chat stored by an older build has neither key.
+    var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(chat)) as? [String: Any])
+    object["codingWorkerHistory"] = nil
+    let old = try JSONDecoder().decode(Chat.self, from: JSONSerialization.data(withJSONObject: object))
+    #expect(old.allCodingWorkers.map(\.id) == ["w15"])
 }

@@ -1,4 +1,3 @@
-import SwiftUI
 import Foundation
 import AgentContract
 import ContextCore
@@ -56,6 +55,15 @@ import ContextTranscript
         return [title, worker.activity].compactMap { $0 }.joined(separator: " · ")
     }
 
+    /// The chat's workers, newest first; the running one shows its live step.
+    func codingWorkersForDisplay(chatID: String) -> [CodingWorkerState] {
+        guard var workers = chat(chatID)?.allCodingWorkers else { return [] }
+        if let progress = activity.codingWorkerProgress[chatID], let index = workers.firstIndex(where: \.isActive) {
+            workers[index].updateProgress(turn: progress.turn, activity: progress.activity)
+        }
+        return workers
+    }
+
     /// Scans per-chat coding-worker inboxes off `@MainActor` and launches valid requests.
     func processCodingWorkerRequestsAsync() async {
         guard !shuttingDown else { return }
@@ -92,12 +100,18 @@ import ContextTranscript
         CodingWorkerInbox.removeStaleArtifacts(root: inboxRoot ?? codingWorkerInboxRoot)
         var changed = false
         for index in state.chats.indices {
-            guard var worker = state.chats[index].codingWorker else { continue }
-            worker.markInterruptedForRestart()
-            // Older builds counted every content block as a turn.
-            worker.currentTurn = min(worker.currentTurn, worker.maxTurns)
-            guard worker != state.chats[index].codingWorker else { continue }
+            func normalized(_ worker: CodingWorkerState) -> CodingWorkerState {
+                var worker = worker
+                worker.markInterruptedForRestart()
+                // Older builds counted every content block as a turn.
+                worker.currentTurn = min(worker.currentTurn, worker.maxTurns)
+                return worker
+            }
+            let chat = state.chats[index]
+            let worker = chat.codingWorker.map(normalized), history = chat.codingWorkerHistory?.map(normalized)
+            guard worker != chat.codingWorker || history != chat.codingWorkerHistory else { continue }
             state.chats[index].codingWorker = worker
+            state.chats[index].codingWorkerHistory = history
             changed = true
         }
         if changed { persist() }
@@ -189,7 +203,8 @@ import ContextTranscript
             status: .running,
             activity: L10n.text("Запускаю кодера Claude…", "Starting Claude coding worker…")
         )
-        state.chats[chatIndex].codingWorker = workerState
+        state.chats[chatIndex].beginCodingWorker(workerState)
+        activity.retainCodingWorkerTimelines(state.chats[chatIndex].allCodingWorkers.map(\.id), for: chatID)
         persist()
 
         let run = CodingWorkerRun(id: request.id, projectID: project.id)
@@ -246,12 +261,17 @@ import ContextTranscript
 
     func updateCodingWorkerProgress(chatID: String, workerID: String, progress: CodingWorkerProgress) {
         guard codingWorkers[chatID]?.id == workerID else { return }
-        activity.setCodingWorkerProgress(progress, for: chatID)
+        // The lists read the progress; without the steps they redraw only when the turn or the activity changes.
+        activity.setCodingWorkerProgress(.init(turn: progress.turn, activity: progress.activity), for: chatID)
+        if !progress.steps.isEmpty { activity.setCodingWorkerTimeline(.init(progress), for: chatID, worker: workerID) }
     }
 
     func finishCodingWorker(chatID: String, workerID: String, result: CodingWorkerResult) {
         // A stop or the app's shutdown already settled a run that is no longer registered.
-        guard codingWorkers[chatID]?.id == workerID else { return }
+        guard codingWorkers[chatID]?.id == workerID else {
+            recordChangesOfStoppedWorker(chatID: chatID, workerID: workerID, result: result)
+            return
+        }
         codingWorkers.removeValue(forKey: chatID)
         CodingWorkerInbox.removeActiveMarker(chatID: chatID, matchingWorkerID: workerID, root: codingWorkerInboxRoot)
         // Messages that waited for the worker go out even when it wakes nobody; a paused queue stays paused.
@@ -271,6 +291,16 @@ import ContextTranscript
         }
         guard !state.chats[index].isArchived else { persist(); return }
         wakeAfterCodingWorker(chatID: chatID, text: CodingWorkerWake.message(for: result))
+    }
+
+    /// A stopped worker reads the workspace changes only after its process ended; the rest of its state stands.
+    private func recordChangesOfStoppedWorker(chatID: String, workerID: String, result: CodingWorkerResult) {
+        guard !shuttingDown, let index = chatIndex(chatID), var worker = state.chats[index].codingWorker,
+              worker.id == workerID, worker.status == .cancelled else { return }
+        worker.recordChanges(of: result)
+        guard worker != state.chats[index].codingWorker else { return }
+        state.chats[index].codingWorker = worker
+        persist()
     }
 
     /// Queues the chat's continuation after its worker ended. The delivery mark is saved before the send
@@ -397,13 +427,6 @@ import ContextTranscript
         codingWorkers.removeAll()
     }
 
-    func dismissCodingWorker(chatID: String) {
-        guard let index = chatIndex(chatID),
-              state.chats[index].codingWorker?.isActive != true else { return }
-        state.chats[index].codingWorker = nil
-        persist()
-    }
-
     /// Resolved target label passed into `<switchboard-current-turn-context>` when `run_coding_worker` is enabled.
     func codingWorkerTargetLabel(chatID: String, connection: AgentConnectionID?, project: Project?,
                                  roleID: String?, useSubagents: Bool?, isInteractive: Bool) -> String? {
@@ -413,125 +436,5 @@ import ContextTranscript
               ChatDirectory.codingWorkerAllowed(roleID: roleID) else { return nil }
         let settings = resolvedCodingWorker(for: project)
         return settings.enabled ? settings.targetLabel : nil
-    }
-}
-
-/// Compact live status bar rendered above the composer while or after a Claude coding worker runs.
-struct CodingWorkerBar: View {
-    @ObservedObject var model: DeskModel
-    let chatID: String
-    let columnWidth: CGFloat
-
-    private var worker: CodingWorkerState? {
-        var worker = model.chat(chatID)?.codingWorker
-        if let progress = model.activity.codingWorkerProgress[chatID] {
-            worker?.updateProgress(turn: progress.turn, activity: progress.activity)
-        }
-        return worker
-    }
-
-    var body: some View {
-        if let worker {
-            TimelineView(.periodic(from: .now, by: worker.isActive ? 1 : 60)) { context in
-                let elapsed = worker.elapsedSeconds(now: context.date)
-                HStack(spacing: .ui(10)) {
-                    statusIcon(worker.status)
-                    VStack(alignment: .leading, spacing: .ui(2)) {
-                        HStack(spacing: .ui(6)) {
-                            Text(title(for: worker))
-                                .font(.ui(.callout).weight(.medium))
-                                .lineLimit(1)
-                            Text("· \(worker.model) (\(worker.effort))")
-                                .font(.ui(.caption))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            if worker.currentTurn > 0 || worker.isActive {
-                                Text("· \(L10n.text("шаг", "turn")) \(worker.currentTurn)/\(worker.maxTurns)")
-                                    .font(.ui(.caption).monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                            Text("· \(Self.formatElapsed(elapsed))")
-                                .font(.ui(.caption).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        if let subtitle = subtitle(for: worker), !subtitle.isEmpty {
-                            Text(subtitle)
-                                .font(.ui(.caption))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    if worker.isActive {
-                        Button {
-                            model.stopCodingWorker(chatID: chatID)
-                        } label: {
-                            Label(L10n.text("Остановить", "Stop"), systemImage: "stop.circle")
-                        }
-                        .controlSize(.small)
-                        .buttonStyle(DeskButtonStyle(compact: true))
-                    } else {
-                        Button {
-                            model.dismissCodingWorker(chatID: chatID)
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.ui(size: 11, weight: .semibold))
-                        }
-                        .buttonStyle(PointerButtonStyle(base: .plain))
-                        .foregroundStyle(.secondary)
-                        .help(L10n.text("Скрыть статус кодера", "Dismiss coding worker status"))
-                    }
-                }
-                .padding(.horizontal, .ui(12))
-                .padding(.vertical, .ui(8))
-                .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DeskPalette.border, lineWidth: 1))
-                .frame(minWidth: 0, maxWidth: columnWidth)
-                .padding(.horizontal, .ui(24))
-                .padding(.bottom, .ui(4))
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func statusIcon(_ status: CodingWorkerStatus) -> some View {
-        switch status {
-        case .running:
-            ProgressView().controlSize(.small)
-        case .completed:
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-        case .blocked, .timedOut, .maxTurns, .rateLimited:
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-        case .cancelled:
-            Image(systemName: "stop.circle.fill").foregroundStyle(.secondary)
-        case .authError, .failed:
-            Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
-        }
-    }
-
-    private func title(for worker: CodingWorkerState) -> String {
-        switch worker.status {
-        case .running: return L10n.text("Кодер Claude работает", "Claude coding worker running")
-        case .completed: return L10n.text("Кодер Claude завершил", "Claude coding worker completed")
-        case .blocked: return L10n.text("Кодер остановился (блокер)", "Coding worker blocked")
-        case .maxTurns: return L10n.text("Кодер достиг лимита шагов", "Coding worker hit max turns")
-        case .timedOut: return L10n.text("Кодер остановлен по таймауту", "Coding worker timed out")
-        case .cancelled: return L10n.text("Кодер остановлен", "Coding worker stopped")
-        case .rateLimited: return L10n.text("Лимит подписки Claude", "Claude usage limit reached")
-        case .authError: return L10n.text("Ошибка входа Claude", "Claude authentication error")
-        case .failed: return L10n.text("Ошибка кодера Claude", "Claude coding worker failed")
-        }
-    }
-
-    private func subtitle(for worker: CodingWorkerState) -> String? {
-        if worker.isActive { return worker.activity ?? worker.goal }
-        return worker.error ?? worker.summary ?? worker.goal
-    }
-
-    private static func formatElapsed(_ seconds: Int) -> String {
-        let mins = seconds / 60
-        let secs = seconds % 60
-        return mins > 0 ? String(format: "%d:%02d", mins, secs) : "\(secs)s"
     }
 }

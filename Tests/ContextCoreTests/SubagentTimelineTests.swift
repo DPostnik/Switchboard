@@ -43,6 +43,18 @@ struct SubagentTimelineTests {
         #expect(secondGroup[0].kind == .edit && secondGroup[0].status == .running && secondGroup[0].diffs.count == 1)
     }
 
+    @Test func stepsOfAnEndedRunShowNoRunningTool() {
+        let steps: [AgentSubagent.Step] = [.init(id: "t1", kind: .tool, text: "Bash: make", toolCall: AgentToolCall(
+            id: "t1", kind: .execute, status: .inProgress, title: "make"))]
+        func status(_ isRunning: Bool) -> SubagentTimeline.ToolStatus? {
+            guard case .toolGroup(_, let calls)? = SubagentTimeline.blocks(steps: steps, isRunning: isRunning, pendingToolIDs: ["t1"]).first
+            else { return nil }
+            return calls.first?.status
+        }
+        #expect(status(true) == .running && status(false) == .completed)
+        #expect(SubagentTimeline.blocks(steps: [], isRunning: false, pendingToolIDs: []).isEmpty)
+    }
+
     @Test func legacyPlainToolStepsInferKindAndPreserveOrphanResults() {
         let agent = AgentSubagent(
             id: "sub-2", title: "Legacy", type: nil, prompt: "", background: false, depth: 1,
