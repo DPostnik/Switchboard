@@ -51,11 +51,11 @@ struct ResolvedHandoffStepConfig: Equatable {
     let skipVerifyBuild: Bool
     let hasManualModelOverride: Bool
     let hasManualEffortOverride: Bool
-    /// Why the step's suggested model or effort cannot run; nil after an approval or a manual choice.
+    /// Why the step's default provider, suggested model or effort cannot run; nil after an approval or a manual choice.
     var issue: HandoffSuggestedSelectionIssue? = nil
 }
 
-/// Why the model or effort an agent suggested for a handoff cannot run. The card shows it and blocks Launch.
+/// Why a handoff's default provider, or the model or effort an agent suggested for it, cannot run. The card shows it and blocks Launch.
 enum HandoffSuggestedSelectionIssue: Equatable {
     case unknownModel(model: String)
     case providerNotInstalled(agentName: String)
@@ -391,10 +391,10 @@ enum HandoffModelValidationOutcome: Equatable {
                                           fallbackAgent: AgentConnectionID? = nil, contextModel: String? = nil,
                                           allowsConnectOnLaunch: Bool = false) -> ResolvedHandoffSelection {
         let (token, effort) = Self.normalizedHandoffSuggestion(model: rawModel, effort: rawEffort)
-        let fallback = fallbackAgent ?? defaultHandoffAgent()
+        let fallback = fallbackAgent ?? defaultHandoffAgent(for: project)
         guard let token else {
-            let issue = effort == nil ? nil : handoffSelectionIssue(agent: fallback, model: nil, effort: effort, project: project,
-                                                                    contextModel: contextModel, allowsConnectOnLaunch: allowsConnectOnLaunch)
+            let issue = handoffSelectionIssue(agent: fallback, model: nil, effort: effort, project: project,
+                                              contextModel: contextModel, allowsConnectOnLaunch: allowsConnectOnLaunch)
             return ResolvedHandoffSelection(agent: fallback, model: nil, effort: effort, issue: issue, isSuggested: effort != nil)
         }
         let directory = AgentIntegrationFactory.planReview
@@ -424,12 +424,24 @@ enum HandoffModelValidationOutcome: Equatable {
         return ResolvedHandoffSelection(agent: fallback, model: token, effort: effort, issue: .unknownModel(model: token), isSuggested: true)
     }
 
+    /// Model and effort an unnamed handoff keeps from its source chat when that chat runs on `agent`. The Overview
+    /// coordinator's own settings say nothing about the task, so they are never kept.
+    func rememberedHandoffSelection(from sourceChat: Chat?, agent: AgentConnectionID, project: UUID?) -> (model: String?, effort: String?) {
+        guard let sourceChat, !sourceChat.isCoordinator, sourceChat.nativeSession?.connection == agent else { return (nil, nil) }
+        let model = HandoffPlanAutoAdvance.normalizedSelection(sourceChat.model).flatMap { candidate in
+            handoffModelOptions(for: agent).contains(where: { $0.id == candidate }) ? candidate : nil
+        }
+        let efforts = allowedHandoffEfforts(for: agent, modelID: model ?? resolvedDefaultModel(agent, project: project))
+        let effort = HandoffPlanAutoAdvance.normalizedSelection(sourceChat.effort).flatMap { efforts.contains($0) ? $0 : nil }
+        return (model, effort)
+    }
+
     /// Selection a handoff card starts with: approval or manual override of the plan step, then the named model or effort,
-    /// then the source chat's own model when it runs on the same agent.
+    /// then the default provider with `rememberedHandoffSelection`.
     func resolvedHandoffProposalSelection(for proposal: HandoffProposal, project: UUID? = nil,
                                           fallbackAgent: AgentConnectionID? = nil) -> ResolvedHandoffSelection {
         let projectID = project ?? proposal.targetProjectID
-        var agent = fallbackAgent ?? defaultHandoffAgent()
+        var agent = fallbackAgent ?? defaultHandoffAgent(for: projectID)
         if let planID = proposal.planID, let stepID = proposal.stepID {
             let control = handoffPlanControl(for: planID), stepKey = stepID.lowercased()
             // The card can load before its plan; the proposal carries the same suggestion.
@@ -439,7 +451,9 @@ enum HandoffModelValidationOutcome: Equatable {
                                    model: proposal.model, effort: proposal.effort)
             step.targetProjectID = projectID
             let resolved = resolvedHandoffStepConfig(for: step, control: control, fallbackAgent: agent)
-            if resolved.model != nil || resolved.effort != nil || resolved.issue != nil
+            let namesSelection = HandoffPlanAutoAdvance.normalizedSelection(step.model) != nil
+                || HandoffPlanAutoAdvance.normalizedSelection(step.effort) != nil
+            if resolved.model != nil || resolved.effort != nil || (resolved.issue != nil && namesSelection)
                 || resolved.hasManualModelOverride || resolved.hasManualEffortOverride
                 || (control.approvedSteps[stepKey] ?? control.approvedSteps[stepID]) != nil {
                 return ResolvedHandoffSelection(agent: resolved.agent, model: resolved.model, effort: resolved.effort,
@@ -449,15 +463,12 @@ enum HandoffModelValidationOutcome: Equatable {
         } else if HandoffPlanAutoAdvance.normalizedSelection(proposal.model) != nil {
             return resolveSuggestedHandoffSelection(model: proposal.model, effort: proposal.effort, project: projectID, fallbackAgent: agent)
         }
-        var remembered = ResolvedHandoffSelection(agent: agent, model: nil, effort: nil, issue: nil, isSuggested: false)
-        if let sourceChat = chat(proposal.sourceChatID), sourceChat.nativeSession?.connection == agent {
-            remembered.model = HandoffPlanAutoAdvance.normalizedSelection(sourceChat.model).flatMap { candidate in
-                handoffModelOptions(for: agent).contains(where: { $0.id == candidate }) ? candidate : nil
-            }
-            let efforts = allowedHandoffEfforts(for: agent, modelID: remembered.model ?? resolvedDefaultModel(agent, project: projectID))
-            remembered.effort = HandoffPlanAutoAdvance.normalizedSelection(sourceChat.effort).flatMap { efforts.contains($0) ? $0 : nil }
+        let remembered = rememberedHandoffSelection(from: chat(proposal.sourceChatID), agent: agent, project: projectID)
+        guard !proposal.isPlanStep, HandoffPlanAutoAdvance.normalizedSelection(proposal.effort) != nil else {
+            return ResolvedHandoffSelection(agent: agent, model: remembered.model, effort: remembered.effort,
+                                            issue: handoffSelectionIssue(agent: agent, model: nil, effort: nil, project: projectID),
+                                            isSuggested: false)
         }
-        guard !proposal.isPlanStep, HandoffPlanAutoAdvance.normalizedSelection(proposal.effort) != nil else { return remembered }
         var suggested = resolveSuggestedHandoffSelection(model: nil, effort: proposal.effort, project: projectID,
                                                          fallbackAgent: agent, contextModel: remembered.model)
         suggested.model = remembered.model
@@ -637,7 +648,7 @@ enum HandoffModelValidationOutcome: Equatable {
         if !keepsSuggestion || hasModelOverride {
             issue = nil
         } else if hasEffortOverride {
-            issue = suggestion.model == nil ? nil : resolveSuggestedHandoffSelection(
+            issue = resolveSuggestedHandoffSelection(
                 model: Self.normalizedHandoffSuggestion(model: step.model, effort: nil).model, effort: override?.effort,
                 project: step.targetProjectID, fallbackAgent: fallbackAgent, allowsConnectOnLaunch: allowsConnectOnLaunch).issue
         } else {
@@ -1753,7 +1764,7 @@ enum HandoffModelValidationOutcome: Equatable {
                 nextRoleIsUnrestricted = resolvedNextRole.profile.effective.isUnrestricted
                 nextRoleProfileDigest = HandoffPlanAutoAdvance.roleProfileDigest(for: resolvedNextRole)
 
-                let targetAgent = approved?.agent ?? defaultHandoffAgent()
+                let targetAgent = approved?.agent ?? defaultHandoffAgent(for: targetProject.id)
                 let agentStateValue = agentState(targetAgent)
                 let agentReachable = (agentStateValue.connected && agentStateValue.authenticated)
                     || (!traits(targetAgent).contains(.connectsAtLaunch) && client(targetAgent) != nil)
@@ -2042,11 +2053,12 @@ enum HandoffModelValidationOutcome: Equatable {
             )
         }
 
-        let firstRemainingApproved: HandoffPlanApprovedStep? = remainingStepsForAutoAdvanceReview(plan: plan).first.flatMap { step in
+        let firstRemaining = remainingStepsForAutoAdvanceReview(plan: plan).first
+        let firstRemainingApproved: HandoffPlanApprovedStep? = firstRemaining.flatMap { step in
             control.approvedSteps[step.id.lowercased()] ?? control.approvedSteps[step.id]
         }
         let autoAgentTag = firstRemainingApproved.flatMap { profile($0.agent)?.remoteAgent }
-            ?? profile(defaultHandoffAgent())?.remoteAgent
+            ?? profile(defaultHandoffAgent(for: firstRemaining?.targetProjectID))?.remoteAgent
         return RemoteHandoffPlan(
             id: planKey,
             title: plan.title,

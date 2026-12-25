@@ -53,7 +53,6 @@ struct RemoteChatCacheKey: Equatable {
         let roles = remoteRoles()
         let allowedAddOnsByProject = Dictionary(uniqueKeysWithValues: selected.map { ($0.id, remoteAllowedAddOns(project: $0)) })
         let handoffsByChat = handoffProposalsByChat
-        let defaultHandoffAgentTag = profile(defaultHandoffAgent())?.remoteAgent
         let awaitingApproval = Set(pendingByChat.keys).union(projectApprovals.keys).union(handoffsByChat.keys)
         let phoneChats = enabled.sorted(by: {
             if awaitingApproval.contains($0.id) != awaitingApproval.contains($1.id) { return awaitingApproval.contains($0.id) }
@@ -133,7 +132,7 @@ struct RemoteChatCacheKey: Equatable {
                 }()
                 let selection = resolvedHandoffProposalSelection(for: proposal)
                 let suggested = selection.isSuggested ? selection : nil
-                let proposalDefaultAgent = profile(selection.agent)?.remoteAgent ?? defaultHandoffAgentTag
+                let proposalDefaultAgent = profile(selection.agent)?.remoteAgent ?? profile(defaultHandoffAgent(for: proposal.targetProjectID))?.remoteAgent
                 let proposalSupportsVerify = projectSupportsVerifyBuild(proposal.targetProjectID)
                 return RemoteHandoffProposal(
                     id: proposal.id,
@@ -156,7 +155,7 @@ struct RemoteChatCacheKey: Equatable {
                     totalSteps: proposal.totalSteps,
                     countdownSeconds: countdown?.remainingSeconds,
                     countdownFireAt: countdown.map { Self.remoteTimestampFormatter.string(from: $0.fireAt) },
-                    selectionIssue: suggested?.issue?.code,
+                    selectionIssue: selection.issue?.code,
                     hasSuggestedSelection: suggested == nil ? nil : true
                 )
             }
@@ -197,6 +196,7 @@ struct RemoteChatCacheKey: Equatable {
                 }, approvals: allApprovals, turn: run?.turnID)
             if isWebVisible { remote.web = true }
             if chat.chatSearch == true { remote.chatSearch = true }
+            if chat.isCoordinator { remote.coordinator = true }
             remote.pinned = chat.isPinned
             remote.keepActive = chat.isProtectedFromAutoArchive
             if chat.skipVerifyBuild == true { remote.skipVerifyBuild = true }

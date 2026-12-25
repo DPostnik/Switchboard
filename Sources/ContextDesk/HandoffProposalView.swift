@@ -165,6 +165,15 @@ struct HandoffProposalCard: View {
             && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private func headerBadge(_ text: String) -> some View {
+        Text(text)
+            .font(.ui(.caption).weight(.medium))
+            .foregroundStyle(DeskPalette.accentDeep)
+            .padding(.horizontal, .ui(7))
+            .padding(.vertical, .ui(2))
+            .background(DeskPalette.accentWash, in: Capsule())
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: .ui(10)) {
             HStack(alignment: .firstTextBaseline, spacing: .ui(8)) {
@@ -179,20 +188,12 @@ struct HandoffProposalCard: View {
                 }
                 .font(.ui(.headline))
                 if let pos = proposal.stepPosition, let total = proposal.totalSteps {
-                    Text(L10n.text("Шаг \(pos) из \(total)", "Step \(pos) of \(total)"))
-                        .font(.ui(.caption).weight(.medium))
-                        .foregroundStyle(DeskPalette.accentDeep)
-                        .padding(.horizontal, .ui(7))
-                        .padding(.vertical, .ui(2))
-                        .background(DeskPalette.accentWash, in: Capsule())
+                    headerBadge(L10n.text("Шаг \(pos) из \(total)", "Step \(pos) of \(total)"))
                 } else if remainingCount > 1 {
-                    Text(L10n.text("1 из \(remainingCount)", "1 of \(remainingCount)"))
-                        .font(.ui(.caption).weight(.medium))
-                        .foregroundStyle(DeskPalette.accentDeep)
-                        .padding(.horizontal, .ui(7))
-                        .padding(.vertical, .ui(2))
-                        .background(DeskPalette.accentWash, in: Capsule())
+                    headerBadge(L10n.text("1 из \(remainingCount)", "1 of \(remainingCount)"))
                 }
+                headerBadge(model.handoffProviderName(agent))
+                    .accessibilityLabel(L10n.text("Агент: ", "Agent: ") + model.handoffProviderName(agent))
                 Spacer(minLength: 0)
             }
 

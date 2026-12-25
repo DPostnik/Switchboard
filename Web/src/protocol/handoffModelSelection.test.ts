@@ -129,6 +129,26 @@ describe('handoffModelSelection', () => {
     })).toEqual({ agent: 'antigravity', model: '', effort: '' })
   })
 
+  it.each(['claude', 'codex', 'antigravity'])('never keeps the own model of a coordinator on %s', (agent) => {
+    const model = { ...neonModel, id: `${agent}-model`, agent }
+    const targetProject: RemoteProject = { ...projectA, newChatModels: [model] }
+    const chat: Pick<RemoteChat, 'agent' | 'settings' | 'coordinator'> = {
+      agent,
+      settings: { options: { model: model.id, effort: 'high' }, projectAccess: 'standard', canEdit: true },
+    }
+    const params = { targetProject, fallbackProject: targetProject, savedAgent: agent }
+    expect(initialHandoffSelection({ ...params, chat })).toEqual({ agent, model: model.id, effort: 'high' })
+    expect(initialHandoffSelection({ ...params, chat: { ...chat, coordinator: true } })).toEqual({ agent, model: '', effort: '' })
+  })
+
+  it('keeps an unavailable default agent and a named model from the coordinator', () => {
+    const chat = { agent: 'claude', settings: projectB.settings, coordinator: true }
+    const params = { targetProject: projectA, fallbackProject: projectA, chat }
+    expect(initialHandoffSelection({ ...params, savedAgent: 'codex' })).toEqual({ agent: 'codex', model: '', effort: '' })
+    expect(initialHandoffSelection({ ...params, savedAgent: 'antigravity', savedModel: 'gemini-4-neon', savedEffort: 'high', hasSuggestedSelection: true }))
+      .toEqual({ agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' })
+  })
+
   it('localizes every handoff selection issue code', () => {
     for (const code of ['unknownModel', 'providerNotInstalled', 'providerNotConnected', 'modelUnavailable', 'unsupportedEffort', 'futureCode']) {
       expect(handoffSelectionIssueText(code).trim().length).toBeGreaterThan(0)

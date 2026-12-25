@@ -146,9 +146,9 @@ export function handoffSelectionIssueText(code: string): string {
     case 'unknownModel':
       return t('Запрошенная модель не найдена. Выбери модель вручную.', 'Requested model is unknown. Choose a model manually.')
     case 'providerNotInstalled':
-      return t('Провайдер для запрошенной модели не установлен на этом Mac. Выбери другого агента.', 'The provider for the requested model is not installed on this Mac. Choose another agent.')
+      return t('Провайдер хендоффа не установлен на этом Mac. Выбери другого агента.', 'The handoff provider is not installed on this Mac. Choose another agent.')
     case 'providerNotConnected':
-      return t('Провайдер для запрошенной модели не подключён или не выполнен вход. Подключи его на Mac или выбери другого агента.', 'The provider for the requested model is not connected or not signed in. Connect it on the Mac or choose another agent.')
+      return t('Провайдер хендоффа не подключён или не выполнен вход. Подключи его на Mac или выбери другого агента.', 'The handoff provider is not connected or not signed in. Connect it on the Mac or choose another agent.')
     case 'modelUnavailable':
       return t('Запрошенная модель недоступна у выбранного агента. Выбери другую модель.', 'The requested model is not available for this agent. Choose another model.')
     case 'unsupportedEffort':
@@ -158,11 +158,11 @@ export function handoffSelectionIssueText(code: string): string {
   }
 }
 
-/** Computes initial `(agent, model, effort)`: saved/approved selection -> current chat (same agent) -> project default. */
+/** Computes initial `(agent, model, effort)`: saved/approved selection -> current chat (same agent, never the coordinator) -> project default. */
 export function initialHandoffSelection(params: {
   targetProject: RemoteProject | undefined
   fallbackProject: RemoteProject | undefined
-  chat?: Pick<RemoteChat, 'agent' | 'settings'>
+  chat?: Pick<RemoteChat, 'agent' | 'settings' | 'coordinator'>
   savedAgent?: string | null
   savedModel?: string | null
   savedEffort?: string | null
@@ -187,7 +187,7 @@ export function initialHandoffSelection(params: {
   }
 
   const chatAgent = normalizeSelection(chat?.agent).toLowerCase()
-  if (chatAgent && chatAgent === agent && chat?.settings?.options) {
+  if (chatAgent && chatAgent === agent && chat?.settings?.options && !chat.coordinator) {
     const chatModel = normalizeSelection(chat.settings.options.model)
     const validChatModel = chatModel && agentModels.some((item) => item.id === chatModel) ? chatModel : ''
     const { efforts } = effortsForHandoffModel(targetProject, agentModels, validChatModel)

@@ -520,6 +520,8 @@ export interface RemoteChat {
   web?: boolean | null
   webMessages?: number | null
   chatSearch?: boolean | null
+  /** The Overview coordinator: its handoffs never keep its own model. */
+  coordinator?: boolean | null
   pinned?: boolean | null
   keepActive?: boolean | null
   updated?: string | null

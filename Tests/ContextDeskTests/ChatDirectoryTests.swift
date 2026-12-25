@@ -1792,6 +1792,59 @@ private actor HandoffTestAgent: AgentIntegration {
     let loadedProposals = HandoffProposalInbox.load(state: state, directory: inbox)
     let step1Prop = try #require(loadedProposals.first { $0.id == step1PropID })
     #expect(step1Prop.model == "neon" && step1Prop.effort == "high")
+
+    // Unnamed handoffs: a normal chat on the default provider is remembered; the coordinator's own model never is.
+    #expect(r2["selection_source"] as? String == "source_chat")
+    func unnamed(_ extra: [String] = [], coordinator: Bool = false, projectDefault: String? = nil) async throws -> [String: Any] {
+        var state = state, snapshot = snapshot
+        state.chats[0].coordinator = coordinator ? true : nil
+        state.chats[0].effort = "high"
+        try await store.save(state)
+        snapshot.projects?[0].defaultProvider = projectDefault
+        snapshot.projects?[0].defaultModels?["codex"] = "gpt-6.2-sol"
+        try ChatDirectory.write(snapshot, to: snapshotFile)
+        let arguments = ["project": project.name, "title": "Unnamed", "prompt": "Do it"]
+        return text(try serve([["jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                "params": ["name": "prepare_handoff", "arguments": arguments]]], arguments: args + extra)[1])
+    }
+    for reply in [try await unnamed(coordinator: true), try await unnamed(["--coordinator"])] {
+        #expect(reply["provider_id"] as? String == "claude-code")
+        #expect(reply["effort"] as? String == "medium")
+        #expect(reply["selection_source"] as? String == "app_default")
+    }
+    let projectReply = try await unnamed(coordinator: true, projectDefault: "antigravity")
+    #expect(projectReply["provider_id"] as? String == "antigravity")
+    #expect(projectReply["model"] as? String == "gemini-4-neon")
+    #expect(projectReply["selection_source"] as? String == "project_default")
+    #expect(projectReply["selection_issue"] == nil)
+    // A disconnected default keeps its place and reports why it cannot run.
+    let offline = try await unnamed(coordinator: true, projectDefault: "codex")
+    #expect(offline["provider_id"] as? String == "codex")
+    #expect(offline["model"] as? String == "gpt-6.2-sol")
+    #expect(offline["selection_issue_code"] as? String == "providerNotConnected")
+}
+
+@MainActor
+@Test func theSnapshotNamesProjectAndAppDefaultProvidersWhateverChatIsOpen() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
+    let plain = Project(path: root.appendingPathComponent("plain").path)
+    var saved = Project(path: root.appendingPathComponent("saved").path)
+    saved.chatModels = [AgentID.claudeCode.rawValue: ModelChoice(model: "claude-opus-5-6")]
+    let open = Chat(session: .init(connection: .appClaude, nativeID: "open"), projectID: plain.id, title: "Open", model: "")
+    model.state.projects = [plain, saved]
+    model.state.chats = [open]
+    model.state.defaultConnection = .originalCodex
+    model.chatID = open.id
+    let file = root.appendingPathComponent(ChatDirectory.fileName)
+    await model.refreshChatDirectory(file: file)
+    let snapshot = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    #expect(snapshot["defaultHandoffProvider"] as? String == AgentID.codex.rawValue)
+    let projects = try #require(snapshot["projects"] as? [[String: Any]])
+    #expect(projects.first { $0["id"] as? String == plain.id.uuidString }?["defaultProvider"] == nil)
+    #expect(projects.first { $0["id"] as? String == saved.id.uuidString }?["defaultProvider"] as? String == AgentID.claudeCode.rawValue)
 }
 
 @Test(arguments: [AgentConnectionID.appClaude, .originalCodex, AgentIntegrationFactory.antigravityProfile.connection]) @MainActor

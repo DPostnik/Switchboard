@@ -15,7 +15,7 @@ import {
   type HandoffModelSelection,
 } from '../protocol/handoffModelSelection'
 import { chatKey } from '../protocol/receipts'
-import { findProject } from '../protocol/snapshot'
+import { agentTitle, findProject } from '../protocol/snapshot'
 import type { RemoteChat, RemoteDevice, RemoteHandoffProposal } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { ChoiceMenu, type ChoiceOption } from './ComposerMenus'
@@ -194,6 +194,7 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
             {t(`Шаг ${proposal.stepPosition}/${proposal.totalSteps}`, `Step ${proposal.stepPosition}/${proposal.totalSteps}`)}
           </span>
         )}
+        <span className="handoff-plan-step-badge" title={s('agent')}>{agentTitle(reconciledSelection)}</span>
         {total > 1 && <span className="card-counter">{t(`${position} из ${total}`, `${position} of ${total}`)}</span>}
       </div>
 

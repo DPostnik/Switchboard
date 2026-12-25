@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Handoff cards and plan steps without a named model now start with the target project's default provider and model (then the app default) instead of the Overview coordinator's or the open chat's, show the provider in the header, and report a default provider that is not installed or not connected instead of silently switching to another one.
+
 - Overview now shows each project's latest completed handoff plan with its steps, lets you close and restore unfinished plans (one by one or from a list), and folds plans that never started or have been idle for a week into "Old plans"; closed plans no longer look active on the Mac or in the web client.
 
 - The web client now shows the same per-commit version as the Mac app (for example `1.2.179` instead of `1.2.0`); a web deploy that cannot compute its version stops instead of publishing the wrong one.

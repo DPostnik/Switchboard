@@ -17,10 +17,14 @@ public enum ChatDirectory {
         /// Default model and effort of the project's new chats, by `HandoffProvider.id`.
         public var defaultModels: [String: String]?
         public var defaultEfforts: [String: String]?
+        /// `HandoffProvider.id` of the project's own default provider; nil when it follows the app default.
+        public var defaultProvider: String?
         public init(id: String, name: String, hidden: Bool? = nil,
-                    defaultModels: [String: String]? = nil, defaultEfforts: [String: String]? = nil) {
+                    defaultModels: [String: String]? = nil, defaultEfforts: [String: String]? = nil,
+                    defaultProvider: String? = nil) {
             self.id = id; self.name = name; self.hidden = hidden
             self.defaultModels = defaultModels; self.defaultEfforts = defaultEfforts
+            self.defaultProvider = defaultProvider
         }
     }
 
@@ -55,7 +59,7 @@ public enum ChatDirectory {
         public var chats: [Entry]
         public var projects: [ProjectEntry]?
         public var handoffProviders: [HandoffProvider]?
-        /// Provider a handoff card starts with when no model is named.
+        /// App default provider of a handoff that names no model; `ProjectEntry.defaultProvider` wins.
         public var defaultHandoffProvider: String?
         public init(generatedAt: Date, chats: [Entry], projects: [ProjectEntry]? = nil,
                     handoffProviders: [HandoffProvider]? = nil, defaultHandoffProvider: String? = nil) {

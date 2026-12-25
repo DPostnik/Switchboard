@@ -490,13 +490,13 @@ struct HandoffPlanPopover: View {
                                         .padding(.vertical, .ui(1))
                                         .background(DeskPalette.accentWash, in: Capsule())
                                 }
+                                Text([model.handoffProviderName(resolvedConfig.agent),
+                                      stepEffortLabel.map { "\(stepModelLabel) (\($0))" } ?? stepModelLabel]
+                                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                                    .font(.ui(.caption2))
+                                    .foregroundStyle(DeskPalette.muted)
+                                    .lineLimit(1)
                                 if status != .pending || withdrawn {
-                                    if !stepModelLabel.isEmpty {
-                                        Text(stepEffortLabel.map { "\(stepModelLabel) (\($0))" } ?? stepModelLabel)
-                                            .font(.ui(.caption2))
-                                            .foregroundStyle(DeskPalette.muted)
-                                            .lineLimit(1)
-                                    }
                                     ForEach(RoleAddOn.allCases.filter { resolvedConfig.effectiveRoleAddOns.contains($0) }) { addOn in
                                         Label(addOn.title, systemImage: addOn.symbol)
                                             .font(.ui(.caption2))
@@ -867,41 +867,33 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
         let remaining = model.remainingStepsForAutoAdvanceReview(plan: plan)
         let firstProjectID = remaining.first?.targetProjectID ?? chat.projectID
         let firstResolved = remaining.first.map { model.resolvedHandoffStepConfig(for: $0, control: control) }
-        let initialAgent = firstResolved?.agent ?? model.defaultHandoffAgent()
+        let initialAgent = firstResolved?.agent ?? model.defaultHandoffAgent(for: firstProjectID)
 
         let fallbackModel: String
         let fallbackEffort: String
         if let firstResolved, (firstResolved.model != nil || firstResolved.effort != nil || firstResolved.hasManualModelOverride || firstResolved.hasManualEffortOverride) {
             fallbackModel = firstResolved.model ?? ""
             fallbackEffort = firstResolved.effort ?? ""
-        } else if chat.nativeSession?.connection == initialAgent {
-            let modelOpts = model.handoffModelOptions(for: initialAgent)
-            let chatModel = HandoffPlanAutoAdvance.normalizedSelection(chat.model)
-            let validChatModel = chatModel.flatMap { candidate in modelOpts.contains(where: { $0.id == candidate }) ? candidate : nil }
-            fallbackModel = validChatModel ?? ""
-            let effectiveModel = validChatModel ?? model.resolvedDefaultModel(initialAgent, project: firstProjectID)
-            let allowedEfforts = model.allowedHandoffEfforts(for: initialAgent, modelID: effectiveModel)
-            let chatEffort = HandoffPlanAutoAdvance.normalizedSelection(chat.effort)
-            fallbackEffort = chatEffort.flatMap { allowedEfforts.contains($0) ? $0 : nil } ?? ""
         } else {
-            fallbackModel = ""
-            fallbackEffort = ""
+            let remembered = model.rememberedHandoffSelection(from: chat, agent: initialAgent, project: firstProjectID)
+            fallbackModel = remembered.model ?? ""
+            fallbackEffort = remembered.effort ?? ""
         }
 
         var drafts: [String: HandoffPlanStepReviewDraft] = [:]
         for step in remaining {
             let key = step.id.lowercased()
-            let resolved = model.resolvedHandoffStepConfig(for: step, control: control, fallbackAgent: initialAgent)
+            let resolved = model.resolvedHandoffStepConfig(for: step, control: control)
             let hasStepPreference = resolved.hasManualModelOverride
                 || resolved.hasManualEffortOverride
                 || control.approvedSteps[key] != nil
                 || step.model != nil
                 || step.effort != nil
-                || resolved.agent != initialAgent
+            let remembered = model.rememberedHandoffSelection(from: chat, agent: resolved.agent, project: step.targetProjectID)
             drafts[key] = HandoffPlanStepReviewDraft(
                 agent: resolved.agent,
-                model: hasStepPreference ? (resolved.model ?? "") : fallbackModel,
-                effort: hasStepPreference ? (resolved.effort ?? "") : fallbackEffort,
+                model: (hasStepPreference ? resolved.model : remembered.model) ?? "",
+                effort: (hasStepPreference ? resolved.effort : remembered.effort) ?? "",
                 roleAddOns: resolved.effectiveRoleAddOns,
                 hasExplicitAddOns: resolved.roleAddOns != nil,
                 skipVerifyBuild: resolved.skipVerifyBuild
@@ -997,7 +989,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
 
     private func stepIssue(for step: HandoffPlanStep, draft: HandoffPlanStepReviewDraft, control: HandoffPlanControl) -> HandoffSuggestedSelectionIssue? {
         if !draft.userEditedModel {
-            let resolved = model.resolvedHandoffStepConfig(for: step, control: control, fallbackAgent: selectedAgent)
+            let resolved = model.resolvedHandoffStepConfig(for: step, control: control)
             if let issue = resolved.issue { return issue }
         }
         guard !draft.model.isEmpty || !draft.effort.isEmpty else {

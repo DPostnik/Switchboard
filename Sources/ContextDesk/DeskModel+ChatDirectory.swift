@@ -168,7 +168,7 @@ import AgentContract
             handoffProjectEntry($0)
         }
         let providers = handoffDirectoryProviders()
-        let defaultProvider = defaultHandoffAgent().agent.rawValue
+        let defaultProvider = appDefaultHandoffAgent().agent.rawValue
         if let last = lastChatDirectoryContent,
            last.file == file, last.chats == entries, last.projects == projectEntries,
            last.providers == providers, last.defaultProvider == defaultProvider {
@@ -184,7 +184,7 @@ import AgentContract
     /// Updates an already written snapshot after an agent connects, signs in or lists its models.
     func republishChatDirectoryProviders() {
         guard let last = lastChatDirectoryContent,
-              last.providers != handoffDirectoryProviders() || last.defaultProvider != defaultHandoffAgent().agent.rawValue else { return }
+              last.providers != handoffDirectoryProviders() || last.defaultProvider != appDefaultHandoffAgent().agent.rawValue else { return }
         Task { [weak self] in await self?.refreshChatDirectory(file: last.file) }
     }
     private func handoffProjectEntry(_ project: Project) -> ChatDirectory.ProjectEntry {
@@ -195,7 +195,8 @@ import AgentContract
             if !effort.isEmpty { efforts[agent.agent.rawValue] = effort }
         }
         return .init(id: project.id.uuidString, name: project.name, hidden: project.isHidden ? true : nil,
-                     defaultModels: models.isEmpty ? nil : models, defaultEfforts: efforts.isEmpty ? nil : efforts)
+                     defaultModels: models.isEmpty ? nil : models, defaultEfforts: efforts.isEmpty ? nil : efforts,
+                     defaultProvider: projectDefaultHandoffAgent(for: project.id)?.agent.rawValue)
     }
     /// Providers, aliases and models the handoff tools resolve a named model against.
     func handoffDirectoryProviders() -> [ChatDirectory.HandoffProvider] {

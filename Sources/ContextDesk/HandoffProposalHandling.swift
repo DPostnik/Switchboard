@@ -75,10 +75,28 @@ import ContextCore
         return self.chat(parentID)
     }
 
-    func defaultHandoffAgent() -> AgentConnectionID {
-        if agentState(currentAgent).connected && agentState(currentAgent).authenticated { return currentAgent }
-        if let ready = selectableAgentIDs.first(where: { agentState($0).connected && agentState($0).authenticated }) { return ready }
-        return currentAgent
+    /// Provider of a handoff that names no model: the target project's default, then the app's. It stays selected when it
+    /// cannot run; the card then shows the problem instead of switching to another provider.
+    func defaultHandoffAgent(for project: UUID?) -> AgentConnectionID {
+        projectDefaultHandoffAgent(for: project) ?? appDefaultHandoffAgent()
+    }
+
+    func appDefaultHandoffAgent() -> AgentConnectionID {
+        if let standard = state.defaultConnection, isRegistered(standard) { return standard }
+        return agentIDs.first ?? .unregistered
+    }
+
+    /// Provider of the project's saved `chatModels`; nil without one. Several saved providers: those with a model win over
+    /// effort-only ones, then the app default if it is among them, then the first in registration order.
+    func projectDefaultHandoffAgent(for project: UUID?) -> AgentConnectionID? {
+        guard let choices = project.flatMap({ self.project($0) })?.chatModels else { return nil }
+        func saved(_ field: KeyPath<ModelChoice, String?>) -> [AgentConnectionID] {
+            agentIDs.filter { HandoffPlanAutoAdvance.normalizedSelection(choices[$0.agent.rawValue]?[keyPath: field]) != nil }
+        }
+        let withModel = saved(\.model)
+        let matches = withModel.isEmpty ? saved(\.effort) : withModel
+        let standard = appDefaultHandoffAgent()
+        return matches.contains(standard) ? standard : matches.first
     }
 
     func dismissHandoffProposal(_ id: String) {

@@ -432,6 +432,8 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var webMessages: Int?
     /// An archive-search chat; its answers carry `switchboard-chat:<id>` links the web can restore.
     public var chatSearch: Bool?
+    /// True for the Overview coordinator, whose handoffs never keep its own model; nil otherwise and on older hosts.
+    public var coordinator: Bool?
     /// True when pinned to favorites on the Mac; nil on older hosts.
     public var pinned: Bool?
     /// True when protected from hourly auto-archiving on the Mac; nil on older hosts.
@@ -906,7 +908,7 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
     public var useWorktree: Bool?
     /// ISO 8601 timestamp.
     public var createdAt: String
-    /// Default agent tag (`codex`, `claude`, `antigravity`) matching desktop `defaultHandoffAgent()`.
+    /// Default agent tag (`codex`, `claude`, `antigravity`) matching desktop `defaultHandoffAgent(for:)`.
     public var defaultAgent: String?
     /// Optional default model ID (e.g. approved plan step model) for pre-filling Web handoff cards.
     public var defaultModel: String?
@@ -928,7 +930,7 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
     /// Active 5-second auto-advance countdown remaining seconds and ISO 8601 fire timestamp; nil when no countdown is active.
     public var countdownSeconds: Int?
     public var countdownFireAt: String?
-    /// Code of the problem with the suggested model (`HandoffSuggestedSelectionIssue.code`); launching needs another choice.
+    /// Code of the problem with the default provider or suggested model (`HandoffSuggestedSelectionIssue.code`); launching needs another choice.
     public var selectionIssue: String?
     /// True when the defaults come from a named model or effort, an approval or a manual override, not from remembered settings.
     public var hasSuggestedSelection: Bool?
@@ -1091,7 +1093,7 @@ public struct RemoteHandoffPlanStep: Codable, Identifiable, Sendable, Equatable 
     public var skipVerifyBuild: Bool?
     /// True when the step's target project supports verify-build toggling.
     public var supportsVerifyBuild: Bool?
-    /// Code of the problem with the step's suggested model (`HandoffSuggestedSelectionIssue.code`).
+    /// Code of the problem with the step's default provider or suggested model (`HandoffSuggestedSelectionIssue.code`).
     public var selectionIssue: String?
     public init(
         id: String,

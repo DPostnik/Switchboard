@@ -1392,9 +1392,12 @@ actor PlanModelTestAgent: AgentIntegration {
     await agAgent.setModels([neon])
     await model.refreshModels(agConn)
 
-    // 3. No model given -> remembered defaults apply (source chat's model/effort on default agent).
+    // 3. No model given -> a normal chat on the default agent is remembered; the coordinator's own model never is.
+    var normalChat = Chat(session: .init(connection: claudeConn, nativeID: "normal-1"), projectID: project.id, title: "Normal", model: "claude-opus-5-6")
+    normalChat.effort = "medium"
+    model.state.chats.append(normalChat)
     let noModelProposal = HandoffProposal(
-        id: "prop-default", sourceChatID: coordinatorChat.id, targetProjectID: project.id, targetProjectName: project.name,
+        id: "prop-default", sourceChatID: normalChat.id, targetProjectID: project.id, targetProjectName: project.name,
         title: "Default task", prompt: "Do default"
     )
     let defaultSel = model.resolvedHandoffProposalSelection(for: noModelProposal)
@@ -1403,6 +1406,10 @@ actor PlanModelTestAgent: AgentIntegration {
     #expect(defaultSel.effort == "medium")
     #expect(defaultSel.isSuggested == false)
     #expect(defaultSel.issue == nil)
+    var coordinatorProposal = noModelProposal
+    coordinatorProposal.sourceChatID = coordinatorChat.id
+    #expect(model.resolvedHandoffProposalSelection(for: coordinatorProposal)
+            == ResolvedHandoffSelection(agent: claudeConn, model: nil, effort: nil, issue: nil, isSuggested: false))
 
     // 4. Plan-step card before `handoffPlans` loads still resolves `model`/`effort` from the proposal (fixes 2026-12-24 race).
     let unloadedPlanProposal = HandoffProposal(
@@ -1517,6 +1524,229 @@ actor PlanModelTestAgent: AgentIntegration {
     #expect(detail.contains("gemini-4-neon"))
     #expect(model.handoffPlanCountdowns[multiPlan.id] == nil)
     #expect(model.remoteHandoffPlan(for: step1Chat)?.pausedDetail == detail)
+}
+
+/// Claude, Codex and Antigravity connected, with the Overview coordinator on `coordinatorAgent` as the open chat.
+@MainActor private struct HandoffDefaultsFixture {
+    nonisolated static let claude = AgentIntegrationFactory.claudeProfile.connection
+    nonisolated static let codex = AgentIntegrationFactory.codexProfile.connection
+    nonisolated static let antigravity = AgentIntegrationFactory.antigravityProfile.connection
+    static let coordinatorModels = [claude: "claude-opus-5-6", codex: "gpt-6.2-sol", antigravity: "gemini-4-neon"]
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("hp-defaults-\(UUID().uuidString)", isDirectory: true)
+    let model: DeskModel, project: Project, coordinator: Chat
+
+    init(coordinatorAgent: AgentConnectionID, appDefault: AgentConnectionID, chatModels: [String: ModelChoice]? = nil) async throws {
+        let repo = root.appendingPathComponent("Repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        model = Self.makeModel(root: root)
+        var project = Project(path: repo.path)
+        project.chatRoleID = AgentRoleID.developer
+        project.chatModels = chatModels
+        var coordinator = Chat(session: .init(connection: coordinatorAgent, nativeID: "coord"), projectID: project.id, title: "Coordinator",
+                               model: Self.coordinatorModels[coordinatorAgent] ?? "")
+        coordinator.effort = "high"
+        coordinator.coordinator = true
+        self.project = project; self.coordinator = coordinator
+        model.state.projects = [project]
+        model.state.chats = [coordinator]
+        model.state.defaultConnection = appDefault
+        model.chatID = coordinator.id
+        for agent in model.agentIDs { await model.connect(agent) }
+    }
+    /// A second call on the same root is the app after a restart.
+    static func makeModel(root: URL) -> DeskModel {
+        let efforts = ["low", "medium", "high"]
+        let models = [codex: AgentModelInfo(id: "gpt-6.2-sol", displayName: "GPT-6.2 Sol", defaultEffort: "medium", efforts: efforts),
+                      antigravity: AgentModelInfo(id: "gemini-4-neon", displayName: "Gemini 4 Neon", defaultEffort: "medium", efforts: efforts)]
+        let profiles = [AgentIntegrationFactory.claudeProfile, AgentIntegrationFactory.codexProfile, AgentIntegrationFactory.antigravityProfile]
+        let model = DeskModel(
+            agents: profiles.map { original in
+                var profile = original
+                profile.installation = nil
+                let home = root.appendingPathComponent(profile.connection.agent.rawValue)
+                return AgentRegistration(profile: profile,
+                                         integration: PlanModelTestAgent(connection: profile.connection, models: models[profile.connection].map { [$0] } ?? []),
+                                         home: home, generationHome: home, generationExecutable: nil)
+            },
+            store: AppStore(file: root.appendingPathComponent("meta.sqlite")),
+            capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+            summaryResources: nil, summaryHome: root.appendingPathComponent("claude"),
+            jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
+        )
+        model.handoffPlansDirectory = root.appendingPathComponent("plans", isDirectory: true)
+        model.handoffProposalDirectory = root.appendingPathComponent("inbox", isDirectory: true)
+        return model
+    }
+    func card(model named: String? = nil, effort: String? = nil) -> HandoffProposal {
+        HandoffProposal(id: "card", sourceChatID: coordinator.id, targetProjectID: project.id, targetProjectName: project.name,
+                        title: "Task", prompt: "Do it", model: named, effort: effort)
+    }
+    func step(_ title: String, status: HandoffPlanStepStatus, model named: String? = nil) -> HandoffPlanStep {
+        HandoffPlanStep(title: title, targetProjectID: project.id, targetProjectName: project.name, prompt: title, model: named, status: status)
+    }
+    func write(_ plan: HandoffPlan) throws {
+        try FileManager.default.createDirectory(at: model.handoffPlansDirectory, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: model.handoffPlansDirectory))
+        model.refreshHandoffPlans()
+    }
+    func stage(_ plan: HandoffPlan, step index: Int, from chat: String) throws -> HandoffProposal {
+        let step = plan.steps[index]
+        let proposal = HandoffProposal(id: HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step.id), sourceChatID: chat,
+                                       targetProjectID: project.id, targetProjectName: project.name, title: step.title, prompt: step.prompt,
+                                       planID: plan.id, stepID: step.id, stepPosition: index + 1, totalSteps: plan.steps.count,
+                                       model: step.model, effort: step.effort)
+        try write(proposal)
+        return proposal
+    }
+    func write(_ proposal: HandoffProposal) throws {
+        try FileManager.default.createDirectory(at: model.handoffProposalDirectory, withIntermediateDirectories: true)
+        try HandoffProposalInbox.write(proposal, directory: model.handoffProposalDirectory)
+        model.refreshHandoffProposals()
+    }
+    func remove() { try? FileManager.default.removeItem(at: root) }
+}
+
+@MainActor
+@Test(arguments: [HandoffDefaultsFixture.claude, HandoffDefaultsFixture.codex, HandoffDefaultsFixture.antigravity])
+func coordinatorHandoffsStartWithTheTargetProjectsDefault(coordinatorAgent: AgentConnectionID) async throws {
+    typealias F = HandoffDefaultsFixture
+    // The project and the app each default to a provider the coordinator does not run on.
+    let others = [F.claude, F.codex, F.antigravity].filter { $0 != coordinatorAgent }
+    let choice = ModelChoice(model: F.coordinatorModels[others[0]], effort: "low")
+    let fixture = try await F(coordinatorAgent: coordinatorAgent, appDefault: others[1], chatModels: [others[0].agent.rawValue: choice])
+    defer { fixture.remove() }
+    let model = fixture.model
+    #expect(model.currentAgent == coordinatorAgent)
+
+    func unnamed(_ agent: AgentConnectionID) -> ResolvedHandoffSelection { .init(agent: agent, model: nil, effort: nil, issue: nil, isSuggested: false) }
+    #expect(model.resolvedHandoffProposalSelection(for: fixture.card()) == unnamed(others[0]))
+    #expect(model.resolvedDefaultModel(others[0], project: fixture.project.id) == choice.model)
+
+    // Every plan step follows the same rule, and a named model still picks its own provider.
+    let named = try #require(F.coordinatorModels[coordinatorAgent])
+    let plan = HandoffPlan(sourceChatID: fixture.coordinator.id, title: "Plan", steps: [
+        fixture.step("One", status: .staged), fixture.step("Two", status: .pending), fixture.step("Three", status: .pending, model: named),
+    ])
+    try fixture.write(plan)
+    let card = try fixture.stage(plan, step: 0, from: fixture.coordinator.id)
+    #expect(model.resolvedHandoffProposalSelection(for: card) == unnamed(others[0]))
+    let steps = plan.steps.map { model.resolvedHandoffStepConfig(for: $0, control: model.handoffPlanControl(for: plan.id)) }
+    #expect(steps.map(\.agent) == [others[0], others[0], coordinatorAgent])
+    #expect(steps.map(\.model) == [nil, nil, named])
+    #expect(steps.allSatisfy { $0.issue == nil })
+    let namedCard = model.resolvedHandoffProposalSelection(for: fixture.card(model: named, effort: "low"))
+    #expect(namedCard == .init(agent: coordinatorAgent, model: named, effort: "low", issue: nil, isSuggested: true))
+
+    // Without a saved project model the app default applies, even when it is the coordinator's provider.
+    model.state.projects[0].chatModels = nil
+    #expect(model.resolvedHandoffProposalSelection(for: fixture.card()) == unnamed(others[1]))
+    model.state.defaultConnection = coordinatorAgent
+    #expect(model.resolvedHandoffProposalSelection(for: fixture.card()) == unnamed(coordinatorAgent))
+}
+
+@MainActor
+@Test func projectDefaultHandoffAgentPrefersModelsThenTheAppDefaultThenRegistrationOrder() async throws {
+    typealias F = HandoffDefaultsFixture
+    let fixture = try await F(coordinatorAgent: F.claude, appDefault: F.codex)
+    defer { fixture.remove() }
+    let model = fixture.model
+    let claude = F.claude.agent.rawValue, codex = F.codex.agent.rawValue, antigravity = F.antigravity.agent.rawValue
+    func projectDefault(_ choices: [String: ModelChoice]?) -> AgentConnectionID? {
+        model.state.projects[0].chatModels = choices
+        return model.projectDefaultHandoffAgent(for: fixture.project.id)
+    }
+    #expect(projectDefault(nil) == nil)
+    #expect(projectDefault(["unregistered": .init(model: "x"), codex: .init()]) == nil)
+    #expect(projectDefault([codex: .init(effort: "high"), antigravity: .init(model: "gemini-4-neon")]) == F.antigravity)
+    #expect(projectDefault([claude: .init(model: "a"), codex: .init(model: "b")]) == F.codex)
+    #expect(projectDefault([claude: .init(model: "a"), antigravity: .init(model: "b")]) == F.claude)
+    #expect(projectDefault([claude: .init(effort: "low"), codex: .init(effort: "low")]) == F.codex)
+}
+
+@MainActor
+@Test func aDefaultProviderThatCannotRunStaysSelectedWithItsIssue() async throws {
+    typealias F = HandoffDefaultsFixture
+    let fixture = try await F(coordinatorAgent: F.claude, appDefault: F.claude, chatModels: [F.codex.agent.rawValue: .init(model: "gpt-6.2-sol")])
+    defer { fixture.remove() }
+    let model = fixture.model
+    let plan = HandoffPlan(sourceChatID: fixture.coordinator.id, title: "Plan", steps: [fixture.step("One", status: .staged)])
+    try fixture.write(plan)
+    let planCard = try fixture.stage(plan, step: 0, from: fixture.coordinator.id)
+    try fixture.write(fixture.card())
+    let name = model.handoffProviderName(F.codex)
+
+    model.agentStates[F.codex]?.connected = false
+    for card in [fixture.card(), planCard] {
+        let selection = model.resolvedHandoffProposalSelection(for: card)
+        #expect(selection == .init(agent: F.codex, model: nil, effort: nil, issue: .providerNotConnected(agentName: name), isSuggested: false))
+    }
+    let remote = try #require(await model.remoteSnapshot(projects: [fixture.project.id.uuidString]).chats.first { $0.id == fixture.coordinator.id })
+    #expect(remote.coordinator == true)
+    #expect(remote.handoffs?.count == 2)
+    #expect(remote.handoffs?.allSatisfy { $0.defaultAgent == "codex" && $0.selectionIssue == "providerNotConnected" && $0.hasSuggestedSelection == nil } == true)
+    #expect(remote.handoffPlan?.steps.first?.selectionIssue == "providerNotConnected")
+
+    model.agentStates[F.codex]?.installed = false
+    #expect(model.resolvedHandoffProposalSelection(for: fixture.card()).issue == .providerNotInstalled(agentName: name))
+    #expect(model.resolvedHandoffProposalSelection(for: fixture.card()).agent == F.codex)
+
+    model.agentStates[F.codex]?.installed = true
+    model.agentStates[F.codex]?.connected = true
+    #expect(model.resolvedHandoffProposalSelection(for: fixture.card()).issue == nil)
+}
+
+@MainActor
+@Test func unnamedPlanStepsAutoAdvanceOnTheProjectDefaultAndKeepOverridesAfterRestart() async throws {
+    typealias F = HandoffDefaultsFixture
+    let fixture = try await F(coordinatorAgent: F.claude, appDefault: F.claude, chatModels: [F.codex.agent.rawValue: .init(model: "gpt-6.2-sol", effort: "low")])
+    defer { fixture.remove() }
+    let model = fixture.model
+    var plan = HandoffPlan(sourceChatID: fixture.coordinator.id, title: "Plan", steps: [
+        fixture.step("One", status: .staged), fixture.step("Two", status: .pending), fixture.step("Three", status: .pending),
+    ])
+    try fixture.write(plan)
+    let card = try fixture.stage(plan, step: 0, from: fixture.coordinator.id)
+    #expect(model.updatePendingHandoffPlanStepConfig(planID: plan.id, stepID: plan.steps[2].id, agent: F.antigravity,
+                                                     model: "gemini-4-neon", updateModel: true))
+    // The same selections the review sheet submits.
+    let selections = Dictionary(uniqueKeysWithValues: plan.steps.map { step in
+        let resolved = model.resolvedHandoffStepConfig(for: step, control: model.handoffPlanControl(for: plan.id))
+        return (step.id, HandoffPlanStepSelectionInput(agent: resolved.agent, model: resolved.model, effort: resolved.effort))
+    })
+    #expect(model.enableHandoffPlanAutoAdvance(planID: plan.id, agent: F.codex, model: nil, effort: nil, stepSelections: selections,
+                                               openChat: false, currentChatID: fixture.coordinator.id) == nil)
+    let approved = plan.steps.map { model.handoffPlanControl(for: plan.id).approvedSteps[$0.id] }
+    #expect(approved.map { $0?.agent } == [F.codex, F.codex, F.antigravity])
+    #expect(approved.map { $0?.model } == [nil, nil, "gemini-4-neon"])
+
+    let selection = model.resolvedHandoffProposalSelection(for: card)
+    let first = try #require(await model.launchHandoffProposal(card.id, projectID: fixture.project.id, agent: selection.agent, model: selection.model,
+                                                              effort: selection.effort, title: card.title, prompt: card.prompt,
+                                                              useWorktree: false, openAfterLaunch: false))
+    #expect(first.nativeSession?.connection == F.codex && first.model == "gpt-6.2-sol" && first.effort == "low")
+    plan.steps[0].status = .completed
+    plan.steps[0].completedByChatID = first.id
+    plan.steps[1].status = .staged
+    try fixture.write(plan)
+    let second = try fixture.stage(plan, step: 1, from: first.id)
+    model.runs.removeValue(forKey: first.id)
+    await model.evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: first.id, status: .completed, hasError: false, wasStopped: false)
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == nil)
+    #expect(model.handoffPlanCountdowns[plan.id] != nil)
+    model.cancelHandoffPlanCountdown(planID: plan.id)
+
+    try await model.store.save(model.state)
+    let restarted = F.makeModel(root: fixture.root)
+    restarted.state = try await restarted.store.load()
+    for agent in restarted.agentIDs { await restarted.connect(agent) }
+    restarted.refreshHandoffPlans()
+    restarted.refreshHandoffProposals()
+    #expect(restarted.resolvedHandoffProposalSelection(for: second).agent == F.codex)
+    let third = restarted.resolvedHandoffStepConfig(for: plan.steps[2], control: restarted.handoffPlanControl(for: plan.id))
+    #expect(third.agent == F.antigravity && third.model == "gemini-4-neon" && third.issue == nil)
+    #expect(restarted.resolvedHandoffProposalSelection(for: fixture.card()).agent == F.codex)
 }
 
 /// A saved plan in a model without connected agents; its project can carry `scripts/verify-project.py`.
