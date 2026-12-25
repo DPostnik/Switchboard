@@ -303,6 +303,115 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     #expect(tiles().map(\.id) == [fixture.project.id])
 }
 
+@Test @MainActor func aPlanShowsItsCurrentStepAndWhyItDoesNotMove() throws {
+    let project = UUID()
+    let steps = (1...4).map { HandoffPlanStep(id: "s\($0)", title: "Step \($0)", targetProjectID: project, targetProjectName: "app", prompt: "p", status: $0 == 1 ? .completed : .pending) }
+    let plan = HandoffPlan(id: "plan", sourceChatID: "source", title: "Review", steps: steps)
+    func progress(_ state: ChatState? = nil, _ change: (inout HandoffPlanControl) -> Void = { _ in }) -> OverviewPlanProgress? {
+        var control = HandoffPlanControl(stepChatIDs: ["s2": "chat"])
+        change(&control)
+        return .make(plan, control: control, chatStates: state.map { ["chat": $0] } ?? [:], hasChat: { $0 == "chat" })
+    }
+    let running = try #require(progress(.inProgress(.running)))
+    #expect(running.currentStepNumber == 2 && running.totalSteps == 4 && running.completedSteps == 1 && running.currentStepTitle == "Step 2")
+    #expect(running.health == .running && running.mode == .manual && running.detail == nil && running.nextStep?.number == 3)
+    #expect(running.steps.map(\.status) == [.completed, .open(.running), .open(.waiting), .open(.waiting)] && running.steps.map(\.chatID) == [nil, "chat", nil, nil])
+    #expect(running.stepLabel == L10n.text("Шаг 2 из 4", "Step 2 of 4"))
+
+    // The chat is active in each of these, which alone does not mean that the step works.
+    #expect(progress(.done)?.health == .stopped && progress(.waiting(.reply))?.health == .stopped)
+    #expect(progress(.waiting(.failed))?.health == .failed && progress(.inProgress(.limit))?.health == .running)
+    #expect(progress()?.health == .waiting)
+    #expect(progress { $0.stepLaunchStates["s2"] = .uncertain }?.health == .failed)
+    #expect(progress { $0.stepLaunchStates["s2"] = .launching }?.health == .running)
+
+    let automatic = progress(.inProgress(.running)) { $0.autoAdvanceEnabled = true }
+    #expect(automatic?.mode == .auto)
+    func paused(_ reason: HandoffPlanPauseReason, _ state: ChatState?) -> OverviewPlanProgress? {
+        progress(state) { $0.autoAdvanceEnabled = true; $0.pausedReason = reason }
+    }
+    let byUser = HandoffPlanPauseReason.userPaused.localizedDescription()
+    #expect(paused(.userPaused, .done)?.health == .stopped && paused(.userPaused, .done)?.detail == byUser)
+    #expect(paused(.userPaused, nil)?.health == .waiting && paused(.userPaused, nil)?.mode == .paused(reason: byUser))
+    #expect(paused(.turnFailed, .done)?.health == .failed)
+    // The user continued the step by hand.
+    #expect(paused(.turnFailed, .inProgress(.running))?.health == .running && paused(.turnFailed, .inProgress(.running))?.detail == nil)
+
+    let skipped = progress { $0.skippedStepIDs = ["s2", "s4"] }
+    #expect(skipped?.currentStepNumber == 3 && skipped?.nextStep == nil && skipped?.steps[1].status == .skipped)
+    #expect(progress { $0.finishedAt = Date() } == nil && progress { $0.cancelledAt = Date() } == nil)
+    #expect(progress { $0.skippedStepIDs = ["s2", "s3", "s4"] } == nil)
+
+    #expect(OverviewPlanProgress.tabLink([], projectName: { _ in "app" }) == nil)
+    #expect(OverviewPlanProgress.tabLink([running], projectName: { _ in "app" }) == L10n.text("План: шаг 2 из 4 · app", "Plan: step 2 of 4 · app"))
+    #expect(OverviewPlanProgress.tabLink([running, running, running], projectName: { _ in "app" })?.hasSuffix(" · app +2") == true)
+}
+
+@Test @MainActor func aProjectWithPlansKeepsItsTileAndPlansFollowTheirCurrentStep() throws {
+    let fixture = try OverviewFixture(enabled: false), model = fixture.model
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    func step(_ id: String, in project: Project, _ status: HandoffPlanStepStatus = .pending) -> HandoffPlanStep {
+        HandoffPlanStep(id: id, title: id, targetProjectID: project.id, targetProjectName: project.name, prompt: "p", status: status)
+    }
+    model.handoffPlans = [
+        HandoffPlan(id: "one", sourceChatID: "x", title: "One", steps: [step("a", in: fixture.project), step("b", in: fixture.other)]),
+        HandoffPlan(id: "two", sourceChatID: "x", title: "Two", steps: [step("c", in: fixture.project)]),
+        HandoffPlan(id: "moved", sourceChatID: "x", title: "Moved", steps: [step("d", in: fixture.project, .completed), step("e", in: fixture.other)]),
+        HandoffPlan(id: "finished", sourceChatID: "x", title: "Finished", steps: [step("f", in: fixture.other, .completed)]),
+    ]
+    func tiles() -> [OverviewTile] { model.overviewTiles(model.overviewWaiting) }
+    #expect(tiles().map { $0.plans.map(\.id) } == [["one", "two"], ["moved"]])
+    #expect(tiles().allSatisfy { !$0.isQuiet && $0.allRows.isEmpty })
+    model.mutateHandoffPlanControl(for: "one") { $0.skippedStepIDs = ["a"] }
+    #expect(tiles().map { $0.plans.map(\.id) } == [["two"], ["one", "moved"]])
+
+    let tile = tiles()[0]
+    #expect(OverviewTileView(tile: tile, isExpanded: false, model: model) != OverviewTileView(tile: tile, isExpanded: false, expandedPlanIDs: ["two"], model: model))
+    #expect(DeskAttentionStore().expandedOverviewPlanIDs.isEmpty && DeskAttentionStore().overviewProjectFilter == .visible)
+
+    // A plan waiting to start is not work; a running step is, and its chat decides.
+    #expect(model.overviewProjectStatuses.allSatisfy { !$0.isActive })
+    model.state.chats = [fixture.chat("run")]
+    model.mutateHandoffPlanControl(for: "two") { $0.stepChatIDs = ["c": "run"] }
+    #expect(tiles()[0].plans[0].health == .stopped)
+    model.runs["run", default: ChatRunState()].running = true
+    #expect(tiles()[0].plans[0].health == .running && model.overviewProjectStatuses.first { $0.isActive }?.id == fixture.project.id)
+}
+
+@Test @MainActor func projectStatusNamesTheLatestChatAndOpensHiddenProjects() throws {
+    let fixture = try OverviewFixture(enabled: false), model = fixture.model, now = Date()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    model.claudeConnected = true
+    let empty = Project(path: fixture.root.appendingPathComponent("empty").path)
+    var removed = Project(path: fixture.root.appendingPathComponent("removed").path)
+    removed.hidden = true; removed.removed = true
+    model.state.projects += [empty, removed]
+    model.state.chats = [
+        fixture.chat("Old work") { $0.updated = now.addingTimeInterval(-300) },
+        fixture.chat("Archived work") { $0.archived = true; $0.updated = now.addingTimeInterval(-200) },
+        fixture.chat("Coordinator") { $0.updated = now; $0.coordinator = true },
+        fixture.chat("Fix the header", in: fixture.other) { $0.updated = now.addingTimeInterval(-100) },
+    ]
+    _ = model.state.hideProject(fixture.other.id)
+    let statuses = model.overviewProjectStatuses
+    #expect(statuses.map(\.id) == [fixture.other.id, fixture.project.id, empty.id])
+    #expect(statuses.map(\.lastWork) == ["Fix the header", "Archived work", nil] && statuses.map(\.isHidden) == [true, false, false])
+    #expect(statuses[1].when(now: now) == L10n.shortDate(now.addingTimeInterval(-200), now: now) && statuses[2].when() == nil)
+    func filtered(_ filter: OverviewProjectFilter, _ query: String = "") -> [UUID] { OverviewProjectStatus.filtered(statuses, by: filter, query: query).map(\.id) }
+    #expect(filtered(.visible) == [fixture.project.id, empty.id] && filtered(.hidden) == [fixture.other.id] && filtered(.all).count == 3)
+    #expect(filtered(.all, " HEADER ") == [fixture.other.id] && filtered(.all, "empty") == [empty.id] && filtered(.visible, "header").isEmpty)
+
+    // A hidden project has a page with its chats, but no tile.
+    model.openAttention(); model.attentionState.overviewProjectID = fixture.other.id
+    #expect(model.overviewProject?.id == fixture.other.id && model.overviewBack == .overview)
+    #expect(model.overviewChats(for: fixture.other).map(\.id) == ["Fix the header"] && model.overviewChats.map(\.id) == ["Old work"])
+    #expect(model.archivableDoneChats(["Fix the header"]) == ["Fix the header"])
+    model.runs["Fix the header", default: ChatRunState()].running = true
+    #expect(model.overviewProjectStatuses.first?.when() == L10n.text("сейчас", "now") && model.archivableDoneChats(["Fix the header"]).isEmpty)
+    model.attentionState.overviewProjectID = removed.id
+    #expect(model.overviewProject == nil)
+}
+
 @Test @MainActor func theCoordinatorStaysBetweenPagesAndLeavesTheNeedsYouTab() async throws {
     let fixture = try OverviewFixture(enabled: false), model = fixture.model
     defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -477,13 +586,25 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     }
     for id in ["Coordinator design with a long title that does not fit", "Fix the header"] { model.runs[id, default: ChatRunState()].running = true }
     model.activity.setTurnProgress(TurnProgressState(turnID: "t", steps: (1...5).map { .init(title: "Step \($0)", status: $0 <= 3 ? .completed : $0 == 4 ? .inProgress : .pending) }), for: "Fix the header")
+    let titles = ["Fix the review findings", "Long threads", "Check the queue after a restart", "Publish"]
+    model.handoffPlans = [("p1", 0), ("p2", 2)].map { id, target in
+        HandoffPlan(id: id, sourceChatID: "x", title: "Review findings and follow-up work", steps: titles.enumerated().map { index, title in
+            HandoffPlanStep(id: "\(id)-\(index)", title: title, targetProjectID: projects[target].id, targetProjectName: index == 3 ? "super-wiki" : names[target], prompt: "p",
+                            status: index == 0 ? .completed : .pending)
+        })
+    }
+    model.mutateHandoffPlanControl(for: "p1") { $0.stepChatIDs = ["p1-1": "Fix the header"]; $0.autoAdvanceEnabled = true }
+    model.mutateHandoffPlanControl(for: "p2") { $0.stepChatIDs = ["p2-1": "Where the project goes next"]; $0.autoAdvanceEnabled = true; $0.pausedReason = .turnFailed }
+    _ = model.state.hideProject(projects[5].id)
     defer { InterfaceZoom.shared.set(1) }
     for (theme, zoom) in [(AppTheme.swissZinc, 1), (.midnightSlate, 1), (.swissZinc, 1.4)] as [(AppTheme, Double)] {
         AppThemeStore.shared.set(theme); InterfaceZoom.shared.set(zoom)
         for (name, project, tab) in [("tiles", nil, .projects), ("tiles-expanded", nil, .projects), ("needs-you", nil, .needsYou), ("project", projects[0].id, .projects)] as [(String, UUID?, OverviewTab)] {
             model.attentionState.overviewProjectID = project; model.attentionState.overviewTab = tab
             model.attentionState.expandedOverviewTileIDs = name == "tiles-expanded" ? [projects[0].id] : []
-            try capture(OverviewView(model: model), size: NSSize(width: 995, height: 748), theme,
+            model.attentionState.expandedOverviewPlanIDs = name == "tiles-expanded" ? ["p1", "p2"] : []
+            model.attentionState.overviewProjectFilter = name == "tiles-expanded" ? .all : .visible
+            try capture(OverviewView(model: model), size: NSSize(width: 995, height: name == "tiles-expanded" ? 1500 : 748), theme,
                         to: folder.appendingPathComponent("\(name)-\(theme.isDark ? "dark" : "light")-\(zoom)-\(language).png"))
         }
     }

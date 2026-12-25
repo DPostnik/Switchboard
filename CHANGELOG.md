@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Overview's `Projects` tab now shows active projects under `In progress` with expandable handoff plan progress (current step out of total, next step, auto/manual/paused mode, stopped or failed state, and multiple plans per project), links back to active plans from `Needs you`, and replaces `No changes` with a searchable `Project status` list (`Main`, `All`, `Hidden`) showing each project's latest work and date (including archived chats) so every registered project opens its project page.
+
 - Overview project tiles now say whether a chat only needs reading (`Read`, with an outline bubble) or an action, and list unread answers above running chats; `N more` expands the tile in place, an arrow after the project name marks the way to the project page, and a right-click on a chat row copies its reference.
 
 - Overview now has two tabs: `Projects` with the project tiles and the coordinator below them, and `Needs you` with everything that waits for you; tiles no longer repeat waiting chats and link to that tab instead, project pages are as wide as the main page, the coordinator's unsent message survives an app restart, and the coordinator always opens in its Overview panel, never as an ordinary chat.

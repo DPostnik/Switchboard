@@ -12,6 +12,7 @@ struct OverviewView: View {
     @State private var showingAllDone = false
     @State private var archiving = false
     @State private var height: CGFloat = 0
+    @State private var projectSearch = ""
     private static let doneLimit = 10
     /// Both tabs, a project's page and the coordinator share their edges.
     static var contentWidth: CGFloat { .ui(1080) }
@@ -25,7 +26,8 @@ struct OverviewView: View {
         let tab = project == nil ? model.attentionState.overviewTab : nil
         VStack(spacing: 0) {
             if let tab {
-                OverviewTabBar(selected: tab, working: model.overviewChats.count { $0.state == .inProgress(.running) }, waiting: everything.count) {
+                OverviewTabBar(selected: tab, working: model.overviewChats.count { $0.state == .inProgress(.running) }, waiting: everything.count,
+                              planLink: tab == .needsYou ? planLink : nil) {
                     model.attentionState.overviewTab = $0
                 }
             }
@@ -48,41 +50,85 @@ struct OverviewView: View {
         .onChange(of: project?.id) { showingAllDone = false }
     }
 
+    private var planLink: String? {
+        let visible = Set(model.state.visibleProjects.map(\.id))
+        return OverviewPlanProgress.tabLink(model.overviewPlans.filter { visible.contains($0.targetProjectID) }) { model.project($0)?.name }
+    }
+
     private func openProject(_ id: UUID) { model.attentionState.overviewProjectID = id }
 
     // MARK: Projects tab
 
     private func projectsTab(_ waiting: [(project: UUID?, item: OverviewWaitingItem)]) -> some View {
-        let tiles = model.overviewTiles(waiting), quiet = tiles.filter(\.isQuiet)
+        let tiles = model.overviewTiles(waiting).filter { !$0.isQuiet }, running = model.overviewChats.count { $0.state == .inProgress(.running) }
         return VStack(alignment: .leading, spacing: .ui(22)) {
             moduleNotices(nil)
             VStack(alignment: .leading, spacing: .ui(8)) {
-                if quiet.count < tiles.count {
+                pageHeader(L10n.text("Сейчас в работе", "In progress"),
+                           note: tiles.isEmpty ? nil : L10n.text("проектов: \(tiles.count) · чатов: \(running)", "projects: \(tiles.count) · chats: \(running)"))
+                if tiles.isEmpty {
+                    Text(L10n.text("Прямо сейчас фоновые задачи не идут.", "No background tasks are running right now."))
+                        .font(.ui(.callout)).foregroundStyle(DeskPalette.muted)
+                } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: .ui(290)), spacing: .ui(10), alignment: .top)], spacing: .ui(10)) {
-                        ForEach(tiles.filter { !$0.isQuiet }) {
-                            OverviewTileView(tile: $0, isExpanded: model.attentionState.expandedOverviewTileIDs.contains($0.id), model: model).equatable()
+                        ForEach(tiles) {
+                            OverviewTileView(tile: $0, isExpanded: model.attentionState.expandedOverviewTileIDs.contains($0.id),
+                                             expandedPlanIDs: model.attentionState.expandedOverviewPlanIDs.intersection($0.plans.map(\.id)), model: model).equatable()
                         }
                     }
                 }
-                if !quiet.isEmpty { quietLine(quiet.map(\.project)) }
             }
+            projectStatus(model.overviewProjectStatuses)
         }
     }
 
-    private func quietLine(_ projects: [Project]) -> some View {
-        WrapLayout(spacing: .ui(2)) {
-            Text(L10n.text("Без изменений:", "No changes:")).font(.ui(.callout)).foregroundStyle(DeskPalette.muted).padding(.vertical, .ui(6))
-            ForEach(projects) { project in
-                Button { openProject(project.id) } label: { Text(verbatim: project.name).lineLimit(1) }
-                    .buttonStyle(DeskButtonStyle(kind: .text, compact: true)).help(project.path)
+    private func projectStatus(_ statuses: [OverviewProjectStatus]) -> some View {
+        let shown = OverviewProjectStatus.filtered(statuses, by: model.attentionState.overviewProjectFilter, query: projectSearch)
+        return VStack(alignment: .leading, spacing: .ui(8)) {
+            WrapLayout(spacing: .ui(10)) {
+                pageHeader(L10n.text("Статус по проектам", "Project status"), note: L10n.text("последняя работа", "latest work")).frame(minHeight: .ui(36))
+                DeskSegmentedControl(
+                    title: L10n.text("Какие проекты показать", "Projects to show"),
+                    selection: Binding(get: { model.attentionState.overviewProjectFilter }, set: { model.attentionState.overviewProjectFilter = $0 }),
+                    options: OverviewProjectFilter.allCases.map { filter in
+                        DeskSelectOption(value: filter, title: "\(filter.title) (\(statuses.count(where: filter.includes)))")
+                    }
+                ).fixedSize().frame(minHeight: .ui(36))
+                DeskSearchField(prompt: L10n.text("Найти проект или работу", "Find a project or work"), text: $projectSearch, clearable: true).frame(width: .ui(240))
             }
+            if shown.isEmpty {
+                Text(L10n.text("Проекты не найдены.", "No projects found.")).font(.ui(.callout)).foregroundStyle(DeskPalette.muted)
+            }
+            VStack(alignment: .leading, spacing: 0) { ForEach(shown) { statusRow($0) } }.padding(.horizontal, .ui(-8))
         }
+    }
+
+    private func statusRow(_ status: OverviewProjectStatus) -> some View {
+        Button { openProject(status.id) } label: {
+            HStack(spacing: .ui(12)) {
+                HStack(spacing: .ui(6)) {
+                    Circle().fill(status.isActive ? DeskPalette.accent : .clear).frame(width: .ui(6), height: .ui(6)).accessibilityHidden(true)
+                    Text(verbatim: status.project.name).font(.ui(.body).weight(.medium)).foregroundStyle(DeskPalette.ink).lineLimit(1)
+                    if status.isHidden {
+                        Text(L10n.text("скрыт", "hidden")).font(.ui(.caption)).foregroundStyle(DeskPalette.muted).fixedSize()
+                    }
+                }.frame(width: .ui(220), alignment: .leading)
+                Text(verbatim: status.lastWork ?? L10n.text("Нет чатов", "No chats")).font(.ui(.callout))
+                    .foregroundStyle(status.lastWork == nil ? DeskPalette.muted : DeskPalette.inkSoft).lineLimit(1)
+                Spacer(minLength: 0)
+                if let when = status.when() {
+                    Text(when).font(.ui(.caption)).monospacedDigit().foregroundStyle(DeskPalette.muted).fixedSize()
+                }
+            }.accessibilityElement(children: .combine)
+        }
+        .buttonStyle(OverviewCardStyle(wash: .clear, compact: true)).help(status.tooltip)
+        .accessibilityHint(L10n.text("Открыть страницу проекта", "Open the project page"))
     }
 
     // MARK: Project page
 
     private func projectPage(_ project: Project, waiting: [(project: UUID?, item: OverviewWaitingItem)]) -> some View {
-        let chats = OverviewChat.ordered(model.overviewChats.filter { $0.chat.projectID == project.id })
+        let chats = OverviewChat.ordered(model.overviewChats(for: project))
         // The list below names the waiting chats, so the section keeps only the cards.
         let cards = waiting.filter { if case .chat = $0.item { false } else { true } }
         return VStack(alignment: .leading, spacing: .ui(24)) {
@@ -230,10 +276,12 @@ struct OverviewView: View {
             .help(L10n.text("Открыть чат", "Open chat"))
     }
 
-    private func pageHeader(_ title: String, count: Int) -> some View {
+    private func pageHeader(_ title: String, count: Int) -> some View { pageHeader(title, note: "\(count)") }
+
+    private func pageHeader(_ title: String, note: String?) -> some View {
         HStack(spacing: 8) {
             Text(title).font(.ui(.title3).weight(.semibold)).foregroundStyle(DeskPalette.ink)
-            Text("\(count)").font(.ui(.callout)).foregroundStyle(.secondary).monospacedDigit()
+            if let note { Text(note).font(.ui(.callout)).foregroundStyle(.secondary).monospacedDigit() }
         }
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
     }
@@ -417,9 +465,33 @@ private struct OverviewTabBar: View {
     let selected: OverviewTab
     let working: Int
     let waiting: Int
+    /// The unfinished plan, for the "Needs you" tab; opens the projects.
+    let planLink: String?
     let select: (OverviewTab) -> Void
 
     var body: some View {
+        Group {
+            if let planLink {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: .ui(12)) { tabs; Spacer(minLength: 0); link(planLink) }
+                    VStack(alignment: .leading, spacing: .ui(2)) { link(planLink).frame(maxWidth: .infinity, alignment: .trailing); tabs }
+                }
+            } else { tabs }
+        }
+        .frame(maxWidth: OverviewView.contentWidth, alignment: .leading)
+        .padding(.horizontal, .ui(24)).padding(.top, .ui(8)).frame(maxWidth: .infinity)
+        .background(alignment: .bottom) { DeskPalette.border.frame(height: 1) }
+        .accessibilityElement(children: .contain).accessibilityLabel(L10n.text("Разделы Обзора", "Overview sections"))
+    }
+
+    private func link(_ text: String) -> some View {
+        Button { select(.projects) } label: {
+            Text(verbatim: text).font(.ui(.caption).weight(.medium)).monospacedDigit().foregroundStyle(DeskPalette.muted).lineLimit(1).contentShape(Rectangle())
+        }
+        .buttonStyle(PointerButtonStyle(base: .plain)).help(L10n.text("Открыть вкладку «Проекты»", "Open the Projects tab"))
+    }
+
+    private var tabs: some View {
         HStack(spacing: .ui(4)) {
             tab(.projects, L10n.text("Проекты", "Projects"),
                 label: working > 0 ? L10n.text("Проекты, чатов в работе: \(working)", "Projects, chats working: \(working)") : nil) {
@@ -430,10 +502,6 @@ private struct OverviewTabBar: View {
                 if waiting > 0 { pill("\(waiting)", ink: DeskPalette.attentionBadgeText, fill: DeskPalette.attention) }
             }
         }
-        .frame(maxWidth: OverviewView.contentWidth, alignment: .leading)
-        .padding(.horizontal, .ui(24)).padding(.top, .ui(8)).frame(maxWidth: .infinity)
-        .background(alignment: .bottom) { DeskPalette.border.frame(height: 1) }
-        .accessibilityElement(children: .contain).accessibilityLabel(L10n.text("Разделы Обзора", "Overview sections"))
     }
 
     private func tab(_ value: OverviewTab, _ title: String, label: String?, @ViewBuilder badge: () -> some View) -> some View {
@@ -461,11 +529,14 @@ private struct OverviewTabBar: View {
 struct OverviewTileView: View, Equatable {
     let tile: OverviewTile
     let isExpanded: Bool
+    /// The tile's plans that list their steps.
+    var expandedPlanIDs: Set<String> = []
     let model: DeskModel
     /// The row that shows "Copied" for a moment.
     @State private var copiedChatID: String?
     @State private var copyReset: Task<Void, Never>?
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.tile == rhs.tile && lhs.isExpanded == rhs.isExpanded && lhs.model === rhs.model }
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.tile == rhs.tile && lhs.isExpanded == rhs.isExpanded
+        && lhs.expandedPlanIDs == rhs.expandedPlanIDs && lhs.model === rhs.model }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -489,8 +560,12 @@ struct OverviewTileView: View, Equatable {
                     .accessibilityLabel(L10n.text("\(tile.project.name), ждёт тебя: \(tile.waiting)", "\(tile.project.name), needs you: \(tile.waiting)"))
                 }
             }.padding(.horizontal, .ui(8)).padding(.top, .ui(3)).padding(.bottom, .ui(5))
+            ForEach(tile.plans) { plan in
+                OverviewPlanBox(plan: plan, projectName: tile.project.name, isExpanded: expandedPlanIDs.contains(plan.id), model: model)
+                    .padding(.horizontal, .ui(2)).padding(.bottom, .ui(6))
+            }
             ForEach(isExpanded ? tile.allRows : tile.rows) { row($0) }
-            if tile.rows.isEmpty, tile.waiting > 0 {
+            if tile.rows.isEmpty, tile.plans.isEmpty, tile.waiting > 0 {
                 Text(L10n.text("Вопросы и сообщения — на вкладке «Ждёт тебя».", "Questions and messages are on the Needs you tab."))
                     .font(.ui(.caption)).foregroundStyle(DeskPalette.muted).padding(.horizontal, .ui(8)).padding(.bottom, .ui(5))
             }
@@ -545,6 +620,97 @@ struct OverviewTileView: View, Equatable {
             try? await Task.sleep(for: .seconds(1.5))
             if !Task.isCancelled { copiedChatID = nil }
         }
+    }
+}
+
+/// A handoff plan in a project's tile: where it stands, and on a click all its steps.
+private struct OverviewPlanBox: View {
+    let plan: OverviewPlanProgress
+    let projectName: String
+    let isExpanded: Bool
+    let model: DeskModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: .ui(5)) {
+            Button { model.attentionState.expandedOverviewPlanIDs.formSymmetricDifference([plan.id]) } label: {
+                HStack(alignment: .firstTextBaseline, spacing: .ui(6)) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right").font(.ui(size: 9, weight: .semibold))
+                        .foregroundStyle(DeskPalette.muted).frame(width: .ui(10)).accessibilityHidden(true)
+                    Text(L10n.text("План: \(plan.title)", "Plan: \(plan.title)")).font(.ui(.callout).weight(.medium)).foregroundStyle(DeskPalette.ink)
+                        .lineLimit(2).multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                    badge(plan.stepLabel, ink: DeskPalette.accentDeep, fill: DeskPalette.accentWash)
+                }.contentShape(Rectangle()).accessibilityElement(children: .combine)
+            }
+            .buttonStyle(PointerButtonStyle(base: .plain)).help("\(plan.title)\n\(plan.currentStepNumber). \(plan.currentStepTitle)")
+            .accessibilityValue(isExpanded ? L10n.text("Развёрнуто", "Expanded") : L10n.text("Свёрнуто", "Collapsed"))
+            ProgressView(value: Double(plan.completedSteps), total: Double(plan.totalSteps)).tint(DeskPalette.accent)
+                .accessibilityLabel(L10n.text("Готово шагов: \(plan.completedSteps) из \(plan.totalSteps)", "Steps done: \(plan.completedSteps) of \(plan.totalSteps)"))
+            WrapLayout(spacing: .ui(4)) {
+                switch plan.health {
+                case .running, .waiting: badge(plan.health.title, ink: DeskPalette.muted, fill: DeskPalette.subtle)
+                case .stopped: badge(plan.health.title, ink: DeskPalette.attentionInk, fill: DeskPalette.attentionWash)
+                case .failed: badge(plan.health.title, ink: DeskPalette.problemInk, fill: DeskPalette.subtle)
+                }
+                if case .paused(let reason) = plan.mode {
+                    badge(plan.mode.title, ink: DeskPalette.attentionInk, fill: DeskPalette.attentionWash).help(reason)
+                } else {
+                    badge(plan.mode.title, ink: DeskPalette.muted, fill: DeskPalette.subtle)
+                        .help(L10n.text("Как запускается следующий шаг", "How the next step starts"))
+                }
+            }
+            if let detail = plan.detail {
+                Text(verbatim: detail).font(.ui(.caption)).foregroundStyle(plan.health == .failed ? DeskPalette.problemInk : DeskPalette.inkSoft)
+                    .lineLimit(3).fixedSize(horizontal: false, vertical: true).help(detail)
+            }
+            if let next = plan.nextStep {
+                Text(L10n.text("Дальше: \(next.number). \(next.title)", "Next: \(next.number). \(next.title)"))
+                    .font(.ui(.caption)).foregroundStyle(DeskPalette.muted).lineLimit(1).help(next.title)
+            }
+            if isExpanded { VStack(alignment: .leading, spacing: 0) { ForEach(plan.steps) { step($0) } } }
+        }
+        .padding(.ui(8)).frame(maxWidth: .infinity, alignment: .leading)
+        .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder private func step(_ step: OverviewPlanStep) -> some View {
+        if let id = step.chatID {
+            Button { if let chat = model.chat(id) { Task { await model.openChat(chat) } } } label: { stepLabel(step) }
+                .buttonStyle(OverviewCardStyle(wash: .clear, compact: true)).help("\(step.title)\n\(L10n.text("Открыть чат шага", "Open the step's chat"))")
+        } else {
+            stepLabel(step).padding(.horizontal, .ui(8)).padding(.vertical, .ui(5)).help(step.title)
+        }
+    }
+
+    private func stepLabel(_ step: OverviewPlanStep) -> some View {
+        let isCurrent = step.number == plan.currentStepNumber
+        return HStack(spacing: .ui(6)) {
+            stepIcon(step.status).font(.ui(size: 11, weight: .semibold)).frame(width: .ui(14)).accessibilityHidden(true)
+            Text(verbatim: "\(step.number). \(step.title)").font(.ui(.caption).weight(isCurrent ? .semibold : .regular))
+                .foregroundStyle(isCurrent ? DeskPalette.ink : DeskPalette.inkSoft).lineLimit(1)
+            Spacer(minLength: 0)
+            if step.projectName != projectName {
+                Text(verbatim: step.projectName).font(.ui(.caption)).foregroundStyle(DeskPalette.muted).lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .combine).accessibilityValue(step.status.title)
+    }
+
+    private func stepIcon(_ status: OverviewPlanStep.Status) -> some View {
+        switch status {
+        case .completed: Image(systemName: "checkmark").foregroundStyle(DeskPalette.positive)
+        case .skipped: Image(systemName: "forward").foregroundStyle(DeskPalette.muted)
+        case .open(.running): Image(systemName: "circle.fill").foregroundStyle(DeskPalette.accent)
+        case .open(.waiting): Image(systemName: "circle").foregroundStyle(DeskPalette.muted)
+        case .open(.stopped): Image(systemName: "pause.circle.fill").foregroundStyle(DeskPalette.attention)
+        case .open(.failed): Image(systemName: "xmark.octagon.fill").foregroundStyle(DeskPalette.problem)
+        }
+    }
+
+    private func badge(_ text: String, ink: Color, fill: Color) -> some View {
+        Text(text).font(.ui(.caption).weight(.medium)).monospacedDigit().foregroundStyle(ink).lineLimit(1).fixedSize()
+            .padding(.horizontal, .ui(6)).padding(.vertical, .ui(1)).background(fill, in: Capsule())
     }
 }
 

@@ -71,6 +71,171 @@ struct OverviewChat: Identifiable, Equatable {
     }
 }
 
+/// Where an unfinished step stands: its chat works, it has not started, its chat ended or asks, or something went wrong.
+enum OverviewPlanHealth: Equatable {
+    case running, waiting, stopped, failed
+
+    var title: String {
+        switch self {
+        case .running: L10n.text("Работает", "Running")
+        case .waiting: L10n.text("Ждёт запуска", "Waiting to start")
+        case .stopped: L10n.text("Остановлен", "Stopped")
+        case .failed: L10n.text("Ошибка", "Failed")
+        }
+    }
+}
+
+struct OverviewPlanStep: Identifiable, Equatable {
+    enum Status: Equatable {
+        case completed, skipped, open(OverviewPlanHealth)
+
+        var title: String {
+            switch self {
+            case .completed: L10n.text("Готово", "Done")
+            case .skipped: L10n.text("Пропущен", "Skipped")
+            case .open(let health): health.title
+            }
+        }
+    }
+    let id: String
+    let number: Int
+    let title: String
+    let projectName: String
+    var status: Status
+    /// The step's chat, when it still exists.
+    let chatID: String?
+}
+
+/// An unfinished handoff plan in the tile of the project its current step works in.
+struct OverviewPlanProgress: Identifiable, Equatable {
+    enum Mode: Equatable {
+        case manual, auto, paused(reason: String)
+
+        var title: String {
+            switch self {
+            case .manual: L10n.text("Вручную", "Manual")
+            case .auto: L10n.text("Авто", "Auto")
+            case .paused: L10n.text("Пауза", "Paused")
+            }
+        }
+    }
+    let id: String
+    let title: String
+    var targetProjectID: UUID
+    let currentStepNumber: Int
+    let totalSteps: Int
+    let completedSteps: Int
+    let currentStepTitle: String
+    let nextStep: OverviewPlanStep?
+    let mode: Mode
+    let health: OverviewPlanHealth
+    /// Why the current step does not move.
+    let detail: String?
+    let steps: [OverviewPlanStep]
+
+    var stepLabel: String { L10n.text("Шаг \(currentStepNumber) из \(totalSteps)", "Step \(currentStepNumber) of \(totalSteps)") }
+
+    /// Nil for a finished plan. `chatStates` has the active chats only; `hasChat` also knows the archived ones.
+    static func make(_ plan: HandoffPlan, control: HandoffPlanControl, chatStates: [String: ChatState], hasChat: (String) -> Bool) -> OverviewPlanProgress? {
+        guard control.finishedAt == nil, !plan.isFinished(control: control) else { return nil }
+        let active = Set(chatStates.keys)
+        var details: [String?] = []
+        var steps = plan.steps.enumerated().map { index, step in
+            let chatID = control.stepChatIDs[step.id.lowercased()] ?? control.stepChatIDs[step.id] ?? step.completedByChatID
+            let (status, detail) = status(plan.effectiveStatus(for: step, control: control, activeChatIDs: active), chat: chatID.flatMap { chatStates[$0] })
+            details.append(detail)
+            return OverviewPlanStep(id: step.id, number: index + 1, title: step.title, projectName: step.targetProjectName,
+                                    status: status, chatID: chatID.flatMap { hasChat($0) ? $0 : nil })
+        }
+        // A step that has started wins over an earlier one that has not.
+        let started = steps.firstIndex { if case .open(let health) = $0.status { health != .waiting } else { false } }
+        guard let index = started ?? steps.firstIndex(where: { if case .open = $0.status { true } else { false } }),
+              case .open(var health) = steps[index].status else { return nil }
+        var detail = details[index], mode = control.autoAdvanceEnabled ? Mode.auto : .manual
+        if control.autoAdvanceEnabled, let reason = control.pausedReason {
+            let text = control.pausedDetail ?? reason.localizedDescription()
+            mode = .paused(reason: text)
+            // A chat that works again outlives the pause of the automatic start.
+            if health != .running, health != .failed {
+                if [.turnFailed, .uncertainLaunch, .interruptedLaunch].contains(reason) { health = .failed }
+                detail = text
+            }
+        }
+        steps[index].status = .open(health)
+        let next = plan.nextPendingStep(after: steps[index].id, control: control).flatMap { next in steps.first { $0.id == next.id } }
+        return OverviewPlanProgress(id: plan.id, title: plan.title, targetProjectID: plan.steps[index].targetProjectID,
+                                    currentStepNumber: index + 1, totalSteps: steps.count, completedSteps: plan.completedCount(control: control),
+                                    currentStepTitle: steps[index].title, nextStep: next, mode: mode, health: health, detail: detail, steps: steps)
+    }
+
+    /// `HandoffPlan.effectiveStatus` calls a step running while its chat is active, so the chat's state decides.
+    private static func status(_ status: HandoffPlanEffectiveStepStatus, chat: ChatState?) -> (OverviewPlanStep.Status, detail: String?) {
+        switch status {
+        case .completed: (.completed, nil)
+        case .skipped, .cancelled: (.skipped, nil)
+        case .uncertain: (.open(.failed), L10n.text("Запуск шага не подтверждён.", "The step launch is not confirmed."))
+        case .launching, .preparing: (.open(.running), nil)
+        case .staged, .pending: (.open(.waiting), nil)
+        case .running:
+            switch chat {
+            case .inProgress(let progress): (.open(.running), progress == .running ? nil : progress.title)
+            case .waiting(let waiting): (.open(waiting == .failed ? .failed : .stopped), waiting.title)
+            case .done, nil: (.open(.stopped), L10n.text("Чат закончил ход, но шаг не завершён.", "The chat ended its turn, but the step is not complete."))
+            }
+        }
+    }
+
+    /// The quiet link on the "Needs you" tab.
+    static func tabLink(_ plans: [OverviewPlanProgress], projectName: (UUID) -> String?) -> String? {
+        guard let plan = plans.first else { return nil }
+        let step = L10n.text("План: шаг \(plan.currentStepNumber) из \(plan.totalSteps)", "Plan: step \(plan.currentStepNumber) of \(plan.totalSteps)")
+        return [step, projectName(plan.targetProjectID)].compactMap(\.self).joined(separator: " · ") + (plans.count > 1 ? " +\(plans.count - 1)" : "")
+    }
+}
+
+enum OverviewProjectFilter: CaseIterable, Hashable {
+    case visible, all, hidden
+
+    var title: String {
+        switch self {
+        case .visible: L10n.text("Основные", "Main")
+        case .all: L10n.text("Все", "All")
+        case .hidden: L10n.text("Скрытые", "Hidden")
+        }
+    }
+    func includes(_ status: OverviewProjectStatus) -> Bool {
+        switch self {
+        case .visible: !status.isHidden
+        case .all: true
+        case .hidden: status.isHidden
+        }
+    }
+}
+
+/// A row of "Project status": the project's latest chat, archived ones included.
+struct OverviewProjectStatus: Identifiable, Equatable {
+    let project: Project
+    let isHidden: Bool
+    let isActive: Bool
+    /// The title of the latest chat; nil without chats.
+    let lastWork: String?
+    let lastActivity: Date?
+    var id: UUID { project.id }
+    var tooltip: String { [project.path, lastWork].compactMap(\.self).joined(separator: "\n") }
+
+    func when(now: Date = Date()) -> String? {
+        isActive ? L10n.text("сейчас", "now") : lastActivity.map { L10n.shortDate($0, now: now) }
+    }
+
+    static func filtered(_ statuses: [OverviewProjectStatus], by filter: OverviewProjectFilter, query: String) -> [OverviewProjectStatus] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return statuses.filter {
+            filter.includes($0) && (query.isEmpty || $0.project.name.localizedCaseInsensitiveContains(query)
+                                    || $0.lastWork?.localizedCaseInsensitiveContains(query) == true)
+        }
+    }
+}
+
 /// A project on the "Projects" tab: its most urgent chats and what is left out. What waits for the user is only counted,
 /// because the "Needs you" tab lists it.
 struct OverviewTile: Identifiable, Equatable {
@@ -84,15 +249,17 @@ struct OverviewTile: Identifiable, Equatable {
     var more: Int { max(0, allRows.count - Self.rowLimit) }
     /// Chats that wait for the user, and the project's cards and messages that no such chat stands for.
     let waiting: Int
+    /// Unfinished handoff plans whose current step works in the project.
+    var plans: [OverviewPlanProgress] = []
     var id: UUID { project.id }
-    /// The project goes to the "No changes" line.
-    var isQuiet: Bool { allRows.isEmpty && waiting == 0 }
+    /// The project has no tile, only its row in "Project status".
+    var isQuiet: Bool { allRows.isEmpty && waiting == 0 && plans.isEmpty }
 
     /// A done chat stays only until the user has read its answer.
-    static func make(_ project: Project, chats: [OverviewChat], entries: Int = 0) -> OverviewTile {
+    static func make(_ project: Project, chats: [OverviewChat], entries: Int = 0, plans: [OverviewPlanProgress] = []) -> OverviewTile {
         let waiting = chats.count(where: \.isWaiting)
         let listed = OverviewChat.tileOrdered(chats.filter { !$0.isWaiting && ($0.state != .done || $0.chat.hasUnreadResponse) })
-        return OverviewTile(project: project, allRows: listed, waiting: waiting + entries)
+        return OverviewTile(project: project, allRows: listed, waiting: waiting + entries, plans: plans)
     }
 }
 
@@ -147,24 +314,68 @@ extension DeskModel {
 
     /// The tiles of the common page in sidebar order, quiet projects included.
     func overviewTiles(_ waiting: [(project: UUID?, item: OverviewWaitingItem)]) -> [OverviewTile] {
-        let chats = Dictionary(grouping: overviewChats, by: \.chat.projectID)
-        let rows = Set(overviewChats.lazy.filter(\.isWaiting).map(\.id))
+        let listed = overviewChats, chats = Dictionary(grouping: listed, by: \.chat.projectID)
+        let plans = Dictionary(grouping: overviewPlans, by: \.targetProjectID)
+        let rows = Set(listed.lazy.filter(\.isWaiting).map(\.id))
         let entries = waiting.reduce(into: [UUID: Int]()) { counts, entry in
             guard let project = entry.project, entry.item.chatID.map(rows.contains) != true else { return }
             counts[project, default: 0] += 1
         }
-        return state.visibleProjects.map { .make($0, chats: chats[$0.id] ?? [], entries: entries[$0.id] ?? 0) }
+        return state.visibleProjects.map { .make($0, chats: chats[$0.id] ?? [], entries: entries[$0.id] ?? 0, plans: plans[$0.id] ?? []) }
     }
 
-    /// Active chats of visible projects, newest first. Finished routine chats the sidebar hides stay in their routines block.
+    /// Unfinished handoff plans, the newest first.
+    var overviewPlans: [OverviewPlanProgress] {
+        let plans = handoffPlans
+        guard !plans.isEmpty else { return [] }
+        let listed = Dictionary(allOverviewChats.map { ($0.id, $0.state) }) { first, _ in first }
+        // A finished routine chat is active but not listed.
+        let states = Dictionary(activeChats.lazy.filter { !$0.isScheduledRecord }.map { ($0.id, listed[$0.id] ?? .done) }) { first, _ in first }
+        return plans.compactMap { plan in
+            var progress = OverviewPlanProgress.make(plan, control: handoffPlanControl(for: plan.id), chatStates: states, hasChat: hasChat)
+            if let target = progress?.targetProjectID, project(target) == nil, let first = plan.steps.first { progress?.targetProjectID = first.targetProjectID }
+            return progress
+        }
+    }
+
+    /// Every project but the deleted ones: those with work first, then by the latest chat. Uses only saved chats, no model.
+    var overviewProjectStatuses: [OverviewProjectStatus] {
+        let chats = state.chats
+        var latest: [UUID: Int] = [:]
+        for index in chats.indices where !chats[index].isCoordinator {
+            if let known = latest[chats[index].projectID], chats[known].updated >= chats[index].updated { continue }
+            latest[chats[index].projectID] = index
+        }
+        var active = Set(allOverviewChats.lazy.filter { if case .inProgress = $0.state { true } else { false } }.map(\.chat.projectID))
+        active.formUnion(overviewPlans.lazy.filter { $0.health == .running }.map(\.targetProjectID))
+        return state.projects.filter { !$0.isRemoved }.map { project in
+            let chat = latest[project.id].map { chats[$0] }
+            return OverviewProjectStatus(project: project, isHidden: project.isHidden, isActive: active.contains(project.id),
+                                         lastWork: chat?.title, lastActivity: chat?.updated)
+        }.sorted {
+            if $0.isActive != $1.isActive { return $0.isActive }
+            return ($0.lastActivity ?? .distantPast) > ($1.lastActivity ?? .distantPast)
+        }
+    }
+
+    /// Active chats of visible projects, newest first.
     var overviewChats: [OverviewChat] {
+        let hidden = Set(state.projects.filter(\.isHidden).map(\.id))
+        return allOverviewChats.filter { !hidden.contains($0.chat.projectID) }
+    }
+
+    /// The chats of a project's page, which a hidden project has too.
+    func overviewChats(for project: Project) -> [OverviewChat] { allOverviewChats.filter { $0.chat.projectID == project.id } }
+
+    /// Active chats of all projects, newest first. Finished routine chats the sidebar hides stay in their routines block.
+    private var allOverviewChats: [OverviewChat] {
         let key = OverviewChatsMemoKey(chats: AttentionChatsMemoKey(
             stateRevision: stateRevision, pendingRevision: pendingRevision, runsRevision: runsRevision,
             proposalsRevision: proposalsStore.attentionInputsRevision, signals: chatStateSignals), background: chatStateBackground)
         if let cached = overviewChatsCache, cached.key == key { return cached.value }
-        let hidden = Set(state.projects.filter(\.isHidden).map(\.id)), context = chatStateContext()
+        let context = chatStateContext()
         let computed = activeChats.compactMap { chat -> OverviewChat? in
-            guard !hidden.contains(chat.projectID), !chat.isCoordinator else { return nil }
+            guard !chat.isCoordinator else { return nil }
             let current = chatState(chat, context)
             return current == .done && state.sidebarHides(chat) ? nil : OverviewChat(chat: chat, state: current)
         }.sorted { $0.chat.updated > $1.chat.updated }
@@ -176,7 +387,7 @@ extension DeskModel {
     /// has checked for a question yet.
     func archivableDoneChats(_ ids: [String]) -> [String] {
         let wanted = Set(ids)
-        return overviewChats.compactMap { entry in
+        return allOverviewChats.compactMap { entry in
             let chat = entry.chat
             guard wanted.contains(chat.id), entry.state == .done,
                   !chat.isPinned, !chat.isProtectedFromAutoArchive, chat.job?.isActive != true,

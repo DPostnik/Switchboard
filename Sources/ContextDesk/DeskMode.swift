@@ -21,8 +21,8 @@ enum OverviewBack: Equatable {
 
 extension DeskModel {
     var mode: DeskMode { attentionState.mode }
-    /// The project whose page Overview shows or goes back to.
-    var overviewProject: Project? { state.visibleProjects.first { $0.id == attentionState.overviewProjectID } }
+    /// The project whose page Overview shows or goes back to. "Project status" opens hidden projects too.
+    var overviewProject: Project? { state.projects.first { !$0.isRemoved && $0.id == attentionState.overviewProjectID } }
 
     /// Chats keeps the open chat; Overview always opens the tiles of all projects. Returning to the chat that was open in
     /// Overview before looked as if Overview had stopped working.
