@@ -47,6 +47,8 @@ struct OverviewView: View {
                 OverviewCoordinatorView(model: model, coordinator: model.coordinator, pageHeight: height, contentWidth: Self.contentWidth)
             }
         }
+        // The room the window gives, not the content's own height: the panel is a share of it and would grow with itself.
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .background(AppPalette.canvas)
         .onChange(of: project?.id) { showingAllDone = false }

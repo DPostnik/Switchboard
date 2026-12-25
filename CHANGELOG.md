@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- A card or a long warning can no longer stretch the page beyond the window: the Overview coordinator, the message field, the sidebar and scrolling stay in place whatever a page shows; activity spinners in the sidebar keep turning after you return from Overview.
+
 - Large text pastes (>15 KB) in the Mac and Web composers now auto-attach as `.txt` files (`dropped-files/` on Mac, `remote-inbox/` on Web) with localized RU/EN chips so agents can read or move the file directly instead of re-emitting long text; static Overview coordinator instructions moved from per-turn messages into the system prompt (leaving only the 1-line open project page note per turn); `usage_summary` omits `top_subagents` on paginated calls (`offset > 0`), `inspect_chat` accepts unambiguous 8+ character chat UUID prefixes, and `complete_handoff_step` automatically records and forwards `changed_files` to the next plan step.
 
 - Agent-invoked zsh shells now run with `NULL_GLOB`, `PIPE_FAIL`, and `NO_BG_NICE` via a read-only Switchboard-managed `ZDOTDIR` (eliminating `no matches found`, `| tail` exit-code masking, and `nice(5) EPERM` noise without modifying `~/.zshrc`), Antigravity boundary path checks decode `%20` and `file://` paths safely so granted folders with spaces are not falsely rejected, and mediated `git` fails fast with file-route instructions on `--pathspec-from-file=-` and `hash-object --stdin-paths` to prevent `nono` pipe hangs.

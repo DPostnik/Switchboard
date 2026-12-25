@@ -210,11 +210,11 @@ public struct AppSpinnerProgressViewStyle: ProgressViewStyle {
     }
 }
 
-/// Observes enclosing scroll-view viewport and document-frame changes so visibility-gated
-/// CoreAnimation indicators resume when scrolled or laid out into view and pause offscreen.
+/// Observes the scroll viewport and the frames of every outer view, so visibility-gated CoreAnimation indicators resume when they
+/// are scrolled or laid out into view and pause offscreen. A sidebar that comes back moves only an outer view.
 @MainActor final class ScrollVisibilityObserver {
-    private weak var clipView: NSClipView?
-    private weak var documentView: NSView?
+    private struct Ancestor { weak var view: NSView? }
+    private var ancestors: [Ancestor] = []
     private let onChange: @MainActor () -> Void
 
     init(onChange: @escaping @MainActor () -> Void) {
@@ -226,27 +226,21 @@ public struct AppSpinnerProgressViewStyle: ProgressViewStyle {
     }
 
     func attach(to view: NSView) {
-        let nextClip = view.enclosingScrollView?.contentView
-        let nextDocument = view.enclosingScrollView?.documentView
-        guard nextClip !== clipView || nextDocument !== documentView else { return }
+        let next = Array(sequence(first: view, next: \.superview).dropFirst())
+        guard next.count != ancestors.count || zip(next, ancestors).contains(where: { $0 !== $1.view }) else { return }
         NotificationCenter.default.removeObserver(self)
-        clipView = nextClip
-        documentView = nextDocument
-        if let nextClip {
-            nextClip.postsBoundsChangedNotifications = true
+        ancestors = next.map(Ancestor.init)
+        for ancestor in next {
+            ancestor.postsFrameChangedNotifications = true
             NotificationCenter.default.addObserver(
                 self, selector: #selector(handleChange),
-                name: NSView.boundsDidChangeNotification, object: nextClip
+                name: NSView.frameDidChangeNotification, object: ancestor
             )
+            guard ancestor is NSClipView else { continue }
+            ancestor.postsBoundsChangedNotifications = true
             NotificationCenter.default.addObserver(
                 self, selector: #selector(handleChange),
-                name: NSView.frameDidChangeNotification, object: nextClip
-            )
-        }
-        if let nextDocument {
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(handleChange),
-                name: NSView.frameDidChangeNotification, object: nextDocument
+                name: NSView.boundsDidChangeNotification, object: ancestor
             )
         }
     }

@@ -1357,3 +1357,38 @@ private extension CoordinatorFixture {
     covered = true
     #expect(!delegate.isEnabled())
 }
+
+/// The split view measures a column at zero width, where an unbounded text is thousands of points tall. The panel takes 80% of the
+/// page, so a page that followed that height pushed the panel's field and the page's top out of the window (Daniil, 2026-12-25).
+@Test @MainActor func aCardWithAWarningKeepsThePageInsideTheWindow() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    model.handoffProposalDirectory = fixture.root.appendingPathComponent("proposals")
+    await fixture.say("One")
+    let chat = try #require(coordinator.chat)
+    try fixture.endTurn()
+    let other = Chat(id: "other", projectID: fixture.project.id, title: "Coordinator chat management design", model: "")
+    model.state.chats.append(other)
+    model.runs[other.id] = ChatRunState(running: true)
+    try HandoffProposalInbox.write(HandoffProposal(id: "card", sourceChatID: chat.id, targetProjectID: fixture.project.id, targetProjectName: "Shop",
+                                                   title: "Next", prompt: "Do it"), directory: model.handoffProposalDirectory)
+    await model.refreshHandoffProposalsAsync()
+    #expect(model.handoffParallelEditConflict(projectID: fixture.project.id, sourceChatID: chat.id, useWorktree: false) != nil)
+    coordinator.isExpanded = true
+
+    _ = NSApplication.shared
+    var pageHeight: CGFloat = 0
+    let host = NSHostingView(rootView: NavigationSplitView { Color.clear } detail: {
+        SplitColumn { OverviewView(model: model).onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pageHeight = $0 } }
+    })
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1300, height: 850), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false; window.contentView = host
+    window.orderBack(nil); defer { window.orderOut(nil) }
+    func field(_ view: NSView) -> ComposerTextView? { (view as? ComposerTextView) ?? view.subviews.lazy.compactMap(field).first }
+    #expect(await fixture.eventually { host.layoutSubtreeIfNeeded(); return pageHeight > 0 && field(host) != nil })
+    // A growing page takes several layouts to show.
+    for _ in 0..<30 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(10)) }
+    // The split view adds the title bar to the content.
+    #expect(host.frame.height < 900 && pageHeight <= host.frame.height, "window \(host.frame.height), page \(pageHeight)")
+    let composer = try #require(field(host))
+    #expect(host.bounds.contains(composer.convert(composer.bounds, to: host)))
+}

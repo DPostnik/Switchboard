@@ -66,7 +66,7 @@ struct WorkspaceView: View {
             // sidebar is hidden); removing it only on the split view left it next to our own button.
             sidebar.toolbar(removing: .sidebarToggle)
         } detail: {
-            detail
+            SplitColumn { detail }
                 .background(AppPalette.canvas)
                 .background(WorkspacePageMotion(page: page, sidebar: sidebarVisibility.wrappedValue != .detailOnly, reduceMotion: reduceMotion))
         }
@@ -1101,5 +1101,18 @@ private struct SidebarDisclosureLayout: Layout {
         // Always lay out at natural height; only the enclosing viewport shrinks.
         subviews.first?.place(at: bounds.origin, anchor: .topLeading,
                               proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+}
+
+/// Keeps a column's content from setting the window's height. The split view also measures a column at zero width, where any wrapped
+/// text is thousands of points tall; taking that height moved the sidebar, the message field and the scroll edges out of the window.
+struct SplitColumn: Layout {
+    /// The lowest window.
+    private static let minimumHeight: CGFloat = 320
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: subviews[0].sizeThatFits(proposal).width, height: max(proposal.height ?? 0, Self.minimumHeight))
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }

@@ -393,6 +393,45 @@ import Testing
         }
     }
 
+    /// The sidebar comes back from Overview by a change of an outer view's frame; the spinner's own frame stays the same.
+    @Test func appSpinnerFollowsTheFramesOfItsOuterViews() {
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 200, height: 100),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        content.clipsToBounds = true
+        let column = NSView(frame: NSRect(x: -100, y: 0, width: 100, height: 100))
+        let scrollView = NSScrollView(frame: column.bounds)
+        let document = NSView(frame: column.bounds)
+        let spinner = AppSpinnerView(diameter: 14)
+        spinner.frame = NSRect(x: 10, y: 10, width: 14, height: 14)
+        document.addSubview(spinner)
+        scrollView.documentView = document
+        column.addSubview(scrollView)
+        content.addSubview(column)
+        window.contentView = content
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        #expect(!spinner.isAnimating)
+        // A window the system reports as covered never animates, so the observer is also checked by itself.
+        var seen: [Bool] = []
+        let observer = ScrollVisibilityObserver { seen.append(!spinner.visibleRect.intersection(spinner.bounds).isEmpty) }
+        observer.attach(to: spinner)
+
+        column.setFrameOrigin(.zero)
+        #expect(seen.last == true)
+        #expect(!spinner.visibleRect.intersection(spinner.bounds).isEmpty)
+        if window.occlusionState.contains(.visible) && !spinner.reduceMotion && !NSApp.isHidden {
+            #expect(spinner.isAnimating)
+        }
+        column.setFrameOrigin(NSPoint(x: -100, y: 0))
+        #expect(seen.last == false)
+        #expect(!spinner.isAnimating)
+    }
+
     @Test func bundleAccentAssetProvidesCurrentLightAndDarkColors() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

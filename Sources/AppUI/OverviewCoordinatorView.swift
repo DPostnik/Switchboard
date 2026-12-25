@@ -16,6 +16,7 @@ struct OverviewCoordinatorView: View {
     @State private var fileDropTargeted = false
     @StateObject private var dropWatchdog = DropTargetWatchdog()
     @State private var fieldHeight: CGFloat = 0
+    @State private var cardHeight: CGFloat = 0
     @State private var dictation = DictationController()
     /// Without an engine it never opens its list.
     @State private var skills = SkillSuggestionController()
@@ -29,12 +30,13 @@ struct OverviewCoordinatorView: View {
         let cards = chat.flatMap { model.handoffProposalsByChat[$0.id] } ?? []
         let decides = action != nil || access != nil || !cards.isEmpty
         // The open panel takes 80% of the page (Daniil, 2026-12-24); a longer message takes its lines from the conversation.
-        // A card needs about 480 points with the field; in a low window it takes the conversation's place.
+        // A card needs about 480 points with the field, more with a warning; in a low window it takes the conversation's place.
+        let cardRoom = max(.ui(520), .ui(126) + shownFieldHeight + cardHeight)
         let queueHeight = QueuePanel.estimatedHeight(count: chat.map { model.queue(for: $0.id).count } ?? 0)
-        let conversation = max(0, (decides ? max(min(pageHeight * 0.3, pageHeight - .ui(600)), pageHeight * 0.8 - .ui(520))
+        let conversation = max(0, (decides ? max(min(pageHeight * 0.3, pageHeight - cardRoom - .ui(80)), pageHeight * 0.8 - cardRoom)
             : pageHeight * 0.8 - .ui(118) - shownFieldHeight) - queueHeight)
         // The stack would shrink the queue's list to nothing before anything else; a low window still shows one row.
-        let queueRoom = max(QueuePanel.estimatedHeight(count: 1), pageHeight - (decides ? .ui(520) : .ui(118) + shownFieldHeight))
+        let queueRoom = max(QueuePanel.estimatedHeight(count: 1), pageHeight - (decides ? cardRoom : .ui(118) + shownFieldHeight))
         let expanded = coordinator.isExpanded
         VStack(spacing: .ui(8)) {
             if chat != nil || coordinator.starting {
@@ -50,12 +52,17 @@ struct OverviewCoordinatorView: View {
                         .allowsHitTesting(expanded).accessibilityHidden(!expanded)
                 }
             }
-            if let action {
-                ActionView(action: action, model: model).id(action.id)
-            } else if let access {
-                SettingsProposalCard(model: model, review: access).id(access.id)
-            } else if let card = cards.first {
-                HandoffProposalCard(model: model, proposal: card, remainingCount: cards.count, opensChat: false).id(card.id)
+            // An empty group would still take the stack's spacing.
+            if decides {
+                Group {
+                    if let action {
+                        ActionView(action: action, model: model).id(action.id)
+                    } else if let access {
+                        SettingsProposalCard(model: model, review: access).id(access.id)
+                    } else if let card = cards.first {
+                        HandoffProposalCard(model: model, proposal: card, remainingCount: cards.count, opensChat: false).id(card.id)
+                    }
+                }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
             }
             // Outside the conversation, so a waiting message stays visible in a closed panel and under a card.
             if let chat, queueHeight > 0 {
