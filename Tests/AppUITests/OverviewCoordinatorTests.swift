@@ -1360,7 +1360,9 @@ private extension CoordinatorFixture {
 
 /// The split view measures a column at zero width, where an unbounded text is thousands of points tall. The panel takes 80% of the
 /// page, so a page that followed that height pushed the panel's field and the page's top out of the window (Daniil, 2026-12-25).
-@Test(arguments: [850, 620] as [CGFloat]) @MainActor func aCardWithAWarningKeepsThePageInsideTheWindow(height: CGFloat) async throws {
+/// The card's bounded scroll must also stay inflexible in `OverviewView`'s `VStack`, or the top `ScrollView` splits the window 50/50
+/// and crushes the card to zero height (Daniil, 2026-12-25).
+@Test(arguments: [1000, 850, 620] as [CGFloat]) @MainActor func aCardWithAWarningKeepsThePageInsideTheWindow(height: CGFloat) async throws {
     let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
     model.handoffProposalDirectory = fixture.root.appendingPathComponent("proposals")
     await fixture.say("One")
@@ -1384,13 +1386,26 @@ private extension CoordinatorFixture {
     window.isReleasedWhenClosed = false; window.contentView = host
     window.orderBack(nil); defer { window.orderOut(nil) }
     func field(_ view: NSView) -> ComposerTextView? { (view as? ComposerTextView) ?? view.subviews.lazy.compactMap(field).first }
-    #expect(await fixture.eventually { host.layoutSubtreeIfNeeded(); return pageHeight > 0 && field(host) != nil })
-    // A growing page takes several layouts to show.
-    for _ in 0..<30 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(10)) }
-    // The split view adds the title bar to the content.
-    #expect(host.frame.height < height + 50 && pageHeight <= host.frame.height, "window \(host.frame.height), page \(pageHeight)")
-    let composer = try #require(field(host))
-    #expect(host.bounds.contains(composer.convert(composer.bounds, to: host)))
+    func promptEditor(_ view: NSView) -> NSTextView? {
+        if let tv = view as? NSTextView, !(tv is ComposerTextView), tv.isEditable, tv.string == "Do it" { return tv }
+        for child in view.subviews { if let found = promptEditor(child) { return found } }
+        return nil
+    }
+    #expect(await fixture.eventually { host.layoutSubtreeIfNeeded(); return pageHeight > 0 && field(host) != nil && promptEditor(host) != nil })
+    for expanded in [true, false] {
+        coordinator.isExpanded = expanded
+        // A growing page takes several layouts to show.
+        for _ in 0..<30 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(10)) }
+        // The split view adds the title bar to the content.
+        #expect(host.frame.height < height + 50 && pageHeight <= host.frame.height, "height \(height) expanded \(expanded): window \(host.frame.height), page \(pageHeight)")
+        let composer = try #require(field(host))
+        #expect(host.bounds.contains(composer.convert(composer.bounds, to: host)), "height \(height) expanded \(expanded): composer outside \(host.bounds)")
+        // The card's prompt editor must be genuinely visible inside the window, not crushed to ~0 pt by the top ScrollView.
+        let prompt = try #require(promptEditor(host))
+        let promptFrame = prompt.convert(prompt.visibleRect, to: host)
+        #expect(promptFrame.height >= 40, "height \(height) expanded \(expanded): card prompt was crushed: \(promptFrame)")
+        #expect(host.bounds.contains(promptFrame), "height \(height) expanded \(expanded): card prompt \(promptFrame) outside \(host.bounds)")
+    }
 }
 
 @Test func handoffCardOpenAfterLaunchDecision() {

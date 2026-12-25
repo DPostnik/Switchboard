@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fix decision cards in the Overview coordinator being collapsed or squeezed to half the window height by the page's outer scroll view.
+
 - Messages sent by the Overview coordinator now carry a persistent `origin` (restored across reloads via `CoordinatorMessageNote` and `coordinatorSent:` records), display a visible RU/EN "Координатор" / "Coordinator" badge in Mac and Web transcripts and queues without mutating message text, preserve attribution on copy, search, triage, stall retry, and `ChatDirectoryRuntime` reads, never merge in the queue, flip to user origin if edited in the queue, and track fail-closed `turnInFlightID`, `lastTurnOutcome`, and `queuePauseOwner`.
 
 - Cards, bars, and long error or warning banners now always leave room for the conversation and the message field, even in a low window or with the files panel open: a tall card or banner scrolls inside its own area.

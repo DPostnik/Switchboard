@@ -197,7 +197,9 @@ private let wrappingText = String(repeating: "A long line that wraps at every le
         probe(capped) { view in
             for proposal in zeroWidth { #expect(view.sizeThatFits(proposal).height == 0) }
             #expect(view.sizeThatFits(offer).height == 150)
-            #expect(view.sizeThatFits(ProposedViewSize(width: 400, height: 80)).height == 80)
+            // Must stay inflexible under a VStack's zero/small height probe so a sibling ScrollView cannot crush it.
+            #expect(view.sizeThatFits(ProposedViewSize(width: 400, height: 0)).height == 150)
+            #expect(view.sizeThatFits(ProposedViewSize(width: 400, height: 80)).height == 150)
         }
         probe(short) { #expect($0.sizeThatFits(offer).height == 40) }
     }

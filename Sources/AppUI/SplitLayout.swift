@@ -18,8 +18,11 @@ struct CappedHeightLayout: Layout {
     let maxHeight: CGFloat
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let child = subviews.first, proposal.width.map({ $0 > 0 }) ?? true else { return .zero }
-        let cap = max(0, min(proposal.height ?? maxHeight, maxHeight))
+        let cap = max(0, maxHeight)
         // The child gets the cap itself, so a `ViewThatFits` inside chooses by it.
+        // Keep the reported height independent of `proposal.height` so an outer `VStack` with a sibling
+        // `ScrollView` (such as `OverviewView`) treats this view as fixed-size up to `maxHeight` instead of
+        // splitting space 50/50 and crushing it on its zero-height flexibility probe.
         let size = child.sizeThatFits(ProposedViewSize(width: proposal.width, height: cap))
         return CGSize(width: size.width, height: min(size.height, cap))
     }
@@ -46,8 +49,11 @@ private struct CappedScrollHeightLayout: Layout {
     let maxHeight: CGFloat
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let scroll = subviews.first, proposal.width.map({ $0 > 0 }) ?? true else { return .zero }
-        let cap = max(0, min(proposal.height ?? maxHeight, maxHeight))
+        let cap = max(0, maxHeight)
         // A scroll view takes any height it is offered; only without an offer does it report its content's.
+        // Keep the reported height independent of `proposal.height` so an outer `VStack` with a sibling
+        // `ScrollView` (such as `OverviewView`) treats the bounded card as fixed-size up to `maxHeight`
+        // instead of splitting space 50/50 and crushing the card to zero height.
         let natural = scroll.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
         return CGSize(width: natural.width, height: min(natural.height, cap))
     }
