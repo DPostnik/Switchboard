@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The Overview coordinator now adds one final `feature-video-guide` walkthrough step to handoff plans that ship a notable UI feature (one video per plan, skipping bug fixes, single-control tweaks, and non-UI work).
+
 - At your request the Overview coordinator can now write to other chats, stop and continue them, change their model or reasoning effort, and list what waits for your approval; every action appears in a new Actions list in its panel, with Undo for model changes, archiving and messages that are still queued. Turns that the app started itself (after a limit reset or a restart) cannot change other chats, archive them or prepare handoff cards.
 
 - Fix decision cards in the Overview coordinator being collapsed or squeezed to half the window height by the page's outer scroll view.
