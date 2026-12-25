@@ -13,6 +13,8 @@ struct OverviewCoordinatorView: View {
     @AppStorage(DictationController.enabledKey) private var dictationEnabled = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var focused = false
+    @State private var fileDropTargeted = false
+    @StateObject private var dropWatchdog = DropTargetWatchdog()
     @State private var fieldHeight: CGFloat = 0
     @State private var dictation = DictationController()
     /// Without an engine it never opens its list.
@@ -28,8 +30,11 @@ struct OverviewCoordinatorView: View {
         let decides = action != nil || access != nil || !cards.isEmpty
         // The open panel takes 80% of the page (Daniil, 2026-12-24); a longer message takes its lines from the conversation.
         // A card needs about 480 points with the field; in a low window it takes the conversation's place.
-        let conversation = decides ? max(min(pageHeight * 0.3, pageHeight - .ui(600)), pageHeight * 0.8 - .ui(520))
-            : max(0, pageHeight * 0.8 - .ui(118) - shownFieldHeight)
+        let queueHeight = QueuePanel.estimatedHeight(count: chat.map { model.queue(for: $0.id).count } ?? 0)
+        let conversation = max(0, (decides ? max(min(pageHeight * 0.3, pageHeight - .ui(600)), pageHeight * 0.8 - .ui(520))
+            : pageHeight * 0.8 - .ui(118) - shownFieldHeight) - queueHeight)
+        // The stack would shrink the queue's list to nothing before anything else; a low window still shows one row.
+        let queueRoom = max(QueuePanel.estimatedHeight(count: 1), pageHeight - (decides ? .ui(520) : .ui(118) + shownFieldHeight))
         let expanded = coordinator.isExpanded
         VStack(spacing: .ui(8)) {
             if chat != nil || coordinator.starting {
@@ -52,6 +57,12 @@ struct OverviewCoordinatorView: View {
             } else if let card = cards.first {
                 HandoffProposalCard(model: model, proposal: card, remainingCount: cards.count, opensChat: false).id(card.id)
             }
+            // Outside the conversation, so a waiting message stays visible in a closed panel and under a card.
+            if let chat, queueHeight > 0 {
+                QueuePanel(model: model, columnWidth: contentWidth, fileDrop: fileDrop, threadID: chat.id, horizontalPadding: 0,
+                           onFocusComposer: coordinator.focusComposer)
+                    .frame(minHeight: min(queueHeight, queueRoom), alignment: .top)
+            }
             field(chat)
         }
         .frame(maxWidth: contentWidth)
@@ -69,6 +80,10 @@ struct OverviewCoordinatorView: View {
                                            setExpanded: { coordinator.isExpanded = $0 }, openings: { coordinator.openings },
                                            escapeCollapses: { coordinator.isExpanded && !dictation.isActive && !skills.isActive }))
         .background(DeskPalette.sidebar)
+        .onDrop(of: [.fileURL], delegate: fileDrop)
+        .overlay { FileDropHighlight(shown: fileDropTargeted) }
+        .modifier(DropTargetRecovery(targeted: $fileDropTargeted, watchdog: dropWatchdog) { coordinator.focusComposer() })
+        .onDisappear { coordinator.dropFocusRequest() }
         .onChange(of: focused) { if focused { coordinator.isExpanded = true } }
         .onChange(of: expanded) {
             // Focus the user has already moved elsewhere stays there.
@@ -77,6 +92,8 @@ struct OverviewCoordinatorView: View {
         }
         .task(id: chat?.id) { await coordinator.load() }
     }
+
+    private var fileDrop: ChatFileDrop { ChatFileDrop(enabled: true, targeted: $fileDropTargeted) { coordinator.addDroppedFiles($0) } }
 
     private func header(_ chat: Chat?, decides: Bool) -> some View {
         let open = coordinator.isExpanded
@@ -120,7 +137,7 @@ struct OverviewCoordinatorView: View {
         return VStack(spacing: 0) {
             ComposerEditor(composer: coordinator.composer,
                            placeholder: page.map { L10n.text("Новая задача в \($0.name)…", "New task in \($0.name)…") } ?? L10n.text("Что сделать или что узнать?", "What should be done, or what do you want to know?"),
-                           focused: $focused, focusRequest: nil,
+                           focused: $focused, focusRequest: coordinator.composerFocusRequest,
                            height: shownFieldHeight, onContentHeight: { fieldHeight = $0 },
                            completion: skills, dictation: dictation,
                            onCancel: {

@@ -5,9 +5,14 @@ import AgentContract
 
 @MainActor extension DeskModel {
     var queuedMessages: [QueuedMessage] { state.queuedMessages ?? [] }
-    var visibleQueue: [QueuedMessage] { queuedMessages.filter { $0.threadID == chatID } }
+    var visibleQueue: [QueuedMessage] { queue(for: chatID) }
+    func queue(for threadID: String?) -> [QueuedMessage] { queuedMessages.filter { $0.threadID == threadID } }
+    func isQueuePaused(threadID: String) -> Bool { runs[threadID]?.queuePaused ?? true }
+    func priorityMessageID(for threadID: String) -> String? { runs[threadID]?.priorityMessageID }
     func removeQueuedMessage(_ id: String) {
         guard !runs.values.contains(where: { $0.priorityMessageID == id }) else { return }
+        if queueEdit?.id == id { queueEdit = nil }
+        coordinator.forgetPage(for: id)
         state.queuedMessages = queuedMessages.filter { $0.id != id }
         persist()
     }
@@ -66,12 +71,15 @@ import AgentContract
         refuseQueueEdit(edit.draft.text, threadID: edit.threadID, notice: L10n.text("Сообщение ушло агенту до сохранения правки, отправлен прежний текст.",
                                                                                      "The message went to the agent before the edit was saved; the earlier text was sent."))
     }
-    /// A refused edit keeps the user's text: it goes into the open chat's empty composer and the notice says so.
+    /// A refused edit keeps the user's text: it goes into the empty composer of the open chat or the coordinator, and the notice says so.
     private func refuseQueueEdit(_ text: String, threadID: String, notice: String) {
         guard hasChat(threadID) else { return } // The chat itself was deleted.
         AppLog.delivery.notice("Queued message edit refused in chat \(threadID, privacy: .public): it is no longer waiting")
-        if threadID == chatID, !isArchived(threadID), !composer.hasText {
-            composer.text = text
+        let onCoordinator = threadID == coordinator.chat?.id
+        let field = onCoordinator ? coordinator.composer : threadID == chatID && !isArchived(threadID) ? composer : nil
+        if let field, !field.hasText {
+            field.text = text
+            if onCoordinator { coordinator.flushDraft() }
             error = notice + L10n.text(" Исправленный текст в поле ввода.", " The edited text is in the composer.")
         } else {
             error = notice
@@ -145,6 +153,7 @@ import AgentContract
     func holdForRestart(_ message: QueuedMessage, first: Bool) {
         var held = message; held.heldForRestart = true
         items.removeAll { $0.id == message.id }
+        coordinator.remove(message.id)
         let others = queuedMessages.filter { $0.id != message.id }
         state.queuedMessages = first ? [held] + others : others + [held]
         runs[message.threadID, default: ChatRunState()].queuePaused = true
@@ -226,10 +235,11 @@ import AgentContract
         }
         return reasons.sorted()
     }
-    func resumeQueue() {
-        guard let thread = chatID, chatIsAvailable(thread), !isChangingChat(thread), !isArchived(thread) else { return }
-        runs[thread, default: ChatRunState()].queuePaused = false
-        scheduleQueue(threadID: thread)
+    func resumeQueue() { if let chatID { resumeQueue(threadID: chatID) } }
+    func resumeQueue(threadID: String) {
+        guard canChangeQueue(threadID) else { return }
+        runs[threadID, default: ChatRunState()].queuePaused = false
+        scheduleQueue(threadID: threadID)
     }
     private func drainQueue(threadID: String) async {
         let run = runs[threadID] ?? ChatRunState()
@@ -266,6 +276,8 @@ import AgentContract
             self.error = error.localizedDescription
             return
         }
+        // The batch goes out under the first message's ID, with its page.
+        for item in batch.dropFirst() { coordinator.forgetPage(for: item.id) }
         let combinedText = batch.map(\.text).joined(separator: "\n\n")
         _ = await deliver(text: combinedText, project: project, threadID: threadID, localID: next.id,
                       selectedModel: next.model, selectedEffort: next.effort, afterInterrupt: afterInterrupt)

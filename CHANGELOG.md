@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Messages sent to the Overview coordinator while it is replying now appear at once in a queue panel above its composer (even when the panel is collapsed, under a handoff card, or after switching Overview tabs), where they can be edited, reordered, sent now, resumed, or removed; messages sent to an existing coordinator during an app restart are held for the next launch without leaving a stale sending bubble, refused queue edits return to the coordinator's field, and files can be dropped onto the coordinator panel.
+
 - Everything that used to scroll sideways behind a hidden scrollbar is now reachable with a normal mouse: the archive filters by project from a dropdown with a separate `Auto-archived` toggle, the sub-agents bar keeps only its summary and `Show`, servers, routine badges and composer attachments wrap onto more lines, code and diffs in the sub-agents panel wrap, a zoomed image can be dragged, and the web composer's chips wrap in a narrow window with a mouse.
 
 - Handoff plans at the top of a chat now use one compact non-scrolling line (plan title, progress, auto-advance state, and current step) with a separate `Parent chat` block above the steps in the plan popover, while standalone handoff links no longer scroll sideways (multiple children collapse into a `Handoffs (N)` menu); the chat window header breadcrumb now uses the available toolbar space, prioritizes the chat title with ellipsis and a full `project / title` tooltip, and no longer collapses to one letter next to free space.

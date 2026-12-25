@@ -3,6 +3,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import Testing
+import TestSupport
 @testable import ContextCore
 @testable import ContextDesk
 @testable import ContextTranscript
@@ -731,6 +732,191 @@ private extension CoordinatorFixture {
     #expect(await fixture.eventually { exists("now.response.json") })
     let reply = try JSONDecoder().decode(ChatArchiveReply.self, from: Data(contentsOf: folder.appendingPathComponent("now.response.json")))
     #expect(reply.status == .done && model.isArchived(chat.id) && !exists("now.request.json"))
+}
+
+// MARK: Queue
+
+@Test(.tags(.critical)) @MainActor func messagesToABusyCoordinatorGoOutOnceInOrder() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
+    await fixture.say("One")
+    let chat = try #require(fixture.coordinator.chat)
+    model.attentionState.overviewProjectID = fixture.project.id
+    for text in ["Two", "Three", "Four", "Five"] { await fixture.say(text) }
+    #expect(model.queue(for: chat.id).map(\.text) == ["Two", "Three", "Four", "Five"])
+    #expect(!model.isQueuePaused(threadID: chat.id) && model.visibleQueue.isEmpty)
+    let ids = model.queue(for: chat.id).map(\.id)
+
+    #expect(model.beginQueueEdit(ids[1]))
+    model.queueEdit?.draft.text = "Three, edited"
+    #expect(model.saveQueueEdit() == .applied)
+    // Removing a message closes its editor and says nothing.
+    #expect(model.beginQueueEdit(ids[2]))
+    model.queueEdit?.draft.text = "Four, edited"
+    model.removeQueuedMessage(ids[2])
+    #expect(model.queueEdit == nil && model.error == nil && fixture.coordinator.composer.text.isEmpty)
+    #expect(!fixture.coordinator.note(for: ids[2]).contains("Shop"))
+    #expect(model.moveQueuedMessage(ids[3], by: -1) == .applied)
+
+    try fixture.endTurn()
+    #expect(await fixture.eventually { await fixture.agent.submitted.count == 2 })
+    #expect(await fixture.agent.submitted.last?.prompt.hasPrefix("Two\n\nFive\n\nThree, edited\n\n[Switchboard:") == true)
+    #expect(await fixture.eventually { !model.isSending(threadID: chat.id) })
+    #expect(model.queue(for: chat.id).isEmpty && ids.allSatisfy { !fixture.coordinator.note(for: $0).contains("Shop") })
+    #expect(fixture.coordinator.transcript.items.filter { $0.kind == "user" }.map(\.text) == ["One", "Two\n\nFive\n\nThree, edited"])
+    try fixture.endTurn()
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(await fixture.agent.submitted.count == 2)
+}
+
+@Test(.tags(.critical)) @MainActor func aRefusedEditReturnsToTheCoordinatorsField() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    await fixture.say("One")
+    await fixture.say("Two")
+    let chat = try #require(coordinator.chat), id = try #require(model.queuedMessages.first).id
+    #expect(model.beginQueueEdit(id))
+    model.queueEdit?.draft.text = "Two, edited"
+    try fixture.endTurn()
+    #expect(await fixture.eventually { await fixture.agent.submitted.count == 2 })
+    #expect(await fixture.agent.submitted.last?.prompt.hasPrefix("Two\n\n[") == true)
+    #expect(model.queueEdit == nil && model.error != nil && model.composer.text.isEmpty)
+    #expect(coordinator.composer.text == "Two, edited" && model.state.coordinatorDraft == "Two, edited")
+    // A draft in the field is never replaced.
+    #expect(model.editQueuedMessage(id, text: "Late", threadID: chat.id) == .gone)
+    #expect(coordinator.composer.text == "Two, edited")
+}
+
+@Test(.tags(.critical)) @MainActor func aMessageToTheCoordinatorDuringAQuitGoesOutAfterTheRestart() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    // A new conversation cannot be created during the quit.
+    model.shuttingDown = true
+    await fixture.say("Early")
+    #expect(coordinator.chat == nil && coordinator.composer.text == "Early" && model.error == nil)
+    model.shuttingDown = false
+    await fixture.say("One")
+    try fixture.endTurn()
+    let chat = try #require(coordinator.chat)
+
+    model.shuttingDown = true
+    // The agent may be closed already.
+    model.agentStates[fixture.connection]?.connected = false
+    // A send that was in flight leaves the conversation and goes first.
+    let inFlight = QueuedMessage(id: "local-user:flight", threadID: chat.id, projectID: chat.projectID, text: "Two",
+                                 model: model.dispatchModel(chat), effort: model.dispatchEffort(chat))
+    coordinator.transcript.merge(TranscriptItem(id: inFlight.id, kind: "user", text: inFlight.text))
+    await fixture.say("Three")
+    model.holdForRestart(inFlight, first: true)
+    #expect(coordinator.composer.text.isEmpty && model.error == nil)
+    #expect(coordinator.transcript.items.filter { $0.kind == "user" }.map(\.text) == ["One"])
+    #expect(model.queue(for: chat.id).map(\.text) == ["Two", "Three"] && model.isQueuePaused(threadID: chat.id))
+    #expect(model.queue(for: chat.id).allSatisfy { $0.heldForRestart == true })
+    await model.flushPersist()
+    let saved = try await AppStore(file: fixture.root.appendingPathComponent("meta.sqlite")).load()
+    #expect(saved.queuedMessages?.map(\.text) == ["Two", "Three"])
+    #expect(await fixture.agent.submitted.count == 1)
+
+    // The next launch.
+    model.state = saved
+    model.runs = [:]
+    model.shuttingDown = false
+    model.agentStates[fixture.connection]?.connected = true
+    model.releaseQueueHeldForRestart()
+    #expect(await fixture.eventually { await fixture.agent.submitted.count == 2 && !model.isSending(threadID: chat.id) })
+    #expect(await fixture.agent.submitted.last?.prompt.hasPrefix("Two\n\nThree\n\n[") == true)
+    #expect(model.queuedMessages.isEmpty)
+}
+
+@Test @MainActor func aPausedCoordinatorQueueResumesFromItsPanel() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
+    await fixture.say("One")
+    await fixture.say("Two")
+    let chat = try #require(fixture.coordinator.chat), turn = try #require(model.runs[chat.id]?.turnID)
+    model.finishActiveTurn(threadID: chat.id, turnID: turn, status: .failed, hasError: true)
+    #expect(model.isQueuePaused(threadID: chat.id) && model.queue(for: chat.id).map(\.text) == ["Two"])
+    model.resumeQueue(threadID: chat.id)
+    #expect(await fixture.eventually { await fixture.agent.submitted.count == 2 })
+    #expect(model.queue(for: chat.id).isEmpty)
+}
+
+@Test @MainActor func filesDroppedOnThePanelGoOutWithTheQueuedMessage() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    await fixture.say("One")
+    // Not a temporary file, so the drop makes no copy.
+    let image = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Web/public/icon-192.png").standardizedFileURL
+    coordinator.composer.text = "Look at"
+    coordinator.addDroppedFiles([image])
+    #expect(coordinator.composer.text == "Look at [\(image.path)]" && coordinator.composer.images == [image])
+    #expect(coordinator.composerFocusRequest != nil && model.composer.text.isEmpty)
+    await coordinator.send()
+    #expect(coordinator.composer.images.isEmpty && model.queuedMessages.map(\.text) == ["Look at [\(image.path)]"])
+    try fixture.endTurn()
+    #expect(await fixture.eventually { await fixture.agent.submitted.count == 2 })
+    #expect(await fixture.agent.submitted.last?.prompt.hasPrefix("Look at [\(image.path)]") == true)
+}
+
+@Test @MainActor func theQueueShowsInAClosedPanelUnderACardAndAfterATabSwitch() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    model.handoffProposalDirectory = fixture.root.appendingPathComponent("proposals")
+    await fixture.say("One")
+    let chat = try #require(coordinator.chat)
+    coordinator.isExpanded = false
+    _ = NSApplication.shared
+    struct Tabs: View {
+        @ObservedObject var model: DeskModel
+        let panelHeight: (CGFloat) -> Void
+        var body: some View {
+            VStack(spacing: 0) {
+                Color.clear
+                if model.attentionState.overviewTab != .needsYou {
+                    OverviewCoordinatorView(model: model, coordinator: model.coordinator, pageHeight: 900, contentWidth: 760)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight($0) }
+                }
+            }
+        }
+    }
+    var height: CGFloat = 0
+    let host = NSHostingView(rootView: Tabs(model: model) { height = $0 })
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false; window.contentView = host
+    window.orderBack(nil); defer { window.orderOut(nil) }
+    func fields(_ view: NSView) -> [ComposerTextView] { ((view as? ComposerTextView).map { [$0] } ?? []) + view.subviews.flatMap(fields) }
+    func shows(_ texts: [String]) async -> Bool {
+        await fixture.eventually { host.layoutSubtreeIfNeeded(); return fields(host).map(\.string).sorted() == texts.sorted() }
+    }
+    #expect(await shows([""]))
+    #expect(await fixture.eventually { host.layoutSubtreeIfNeeded(); return height > 0 })
+    let empty = height
+
+    await fixture.say("Two")
+    await fixture.say("Three")
+    coordinator.isExpanded = false
+    // The rows take their place in the closed panel.
+    #expect(await fixture.eventually { host.layoutSubtreeIfNeeded(); return height >= empty + 80 && height <= empty + 220 })
+
+    // The row's editor is an AppKit view, so it shows where the queue is rendered.
+    #expect(model.beginQueueEdit(try #require(model.queue(for: chat.id).first).id))
+    #expect(await shows(["", "Two"]))
+    func showsQueue() async -> Bool {
+        await fixture.eventually { host.layoutSubtreeIfNeeded(); return fields(host).contains { $0.string == "Two" && !$0.visibleRect.isEmpty } }
+    }
+    for expanded in [true, false] {
+        coordinator.isExpanded = expanded
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await showsQueue())
+    }
+    try HandoffProposalInbox.write(HandoffProposal(id: "card", sourceChatID: chat.id, targetProjectID: fixture.project.id, targetProjectName: "Shop",
+                                                   title: "Next", prompt: "Do it"), directory: model.handoffProposalDirectory)
+    await model.refreshHandoffProposalsAsync()
+    #expect(model.handoffProposalsByChat[chat.id]?.count == 1)
+    let withQueue = height
+    #expect(await fixture.eventually { host.layoutSubtreeIfNeeded(); return height > withQueue })
+    #expect(await showsQueue())
+
+    model.attentionState.overviewTab = .needsYou
+    #expect(await shows([]))
+    #expect(model.queue(for: chat.id).map(\.text) == ["Two", "Three"])
+    model.attentionState.overviewTab = .projects
+    #expect(await showsQueue())
 }
 
 // MARK: Panel

@@ -3,13 +3,18 @@ import SwiftUI
 import ContextCore
 import ContextTranscript
 
-/// The open chat's queue above the composer: send now, edit in place, reorder (menu, drag, VoiceOver) and remove.
+/// A chat's queue above its composer: send now, edit in place, reorder (menu, drag, VoiceOver) and remove.
 /// Edits and moves go through the model, which refuses them once the drain has claimed the message.
 struct QueuePanel: View {
     @ObservedObject var model: DeskModel
     let columnWidth: CGFloat
     /// Files dropped on a row still go to the draft, as anywhere else in the chat.
     let fileDrop: ChatFileDrop
+    /// Nil follows the open chat.
+    var threadID: String? = nil
+    var horizontalPadding: CGFloat = .ui(24)
+    /// Nil focuses the open chat's composer.
+    var onFocusComposer: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var editorHeight: CGFloat = 22
     @State private var editorFocused = false
@@ -17,16 +22,23 @@ struct QueuePanel: View {
     @State private var dragging: String?
     @State private var dropTarget: String?
 
+    private static let rowHeight: CGFloat = 78, listCap: CGFloat = 180
+    /// The panel's height with its header and the gap above it, for a layout that makes room for it; an open editor may take more.
+    static func estimatedHeight(count: Int) -> CGFloat {
+        count == 0 ? 0 : min(CGFloat(count) * rowHeight, listCap) + .ui(38)
+    }
+
     var body: some View {
-        let queue = model.visibleQueue
-        if !queue.isEmpty {
+        if let thread = threadID ?? model.chatID, case let queue = model.queue(for: thread), !queue.isEmpty {
+            let paused = model.isQueuePaused(threadID: thread)
             VStack(alignment: .leading, spacing: .ui(6)) {
                 HStack {
-                    Text(model.queuePaused ? L10n.text("Очередь приостановлена", "Queue paused") : L10n.text("В очереди · \(queue.count)", "Queued · \(queue.count)"))
+                    Text(paused ? L10n.text("Очередь приостановлена", "Queue paused") : L10n.text("В очереди · \(queue.count)", "Queued · \(queue.count)"))
                         .foregroundStyle(.secondary)
                     Spacer()
-                    if model.queuePaused && model.priorityMessageID == nil {
-                        Button(L10n.text("Продолжить", "Resume")) { model.resumeQueue() }.disabled(model.busy || !model.currentAgentConnected || model.selectedChatIsArchived || model.selectedChat.map { model.isChangingChat($0.id) } == true)
+                    if paused && model.priorityMessageID(for: thread) == nil {
+                        Button(L10n.text("Продолжить", "Resume")) { model.resumeQueue(threadID: thread) }
+                            .disabled(model.isBusy(threadID: thread) || !model.chatConnected(thread) || !model.canChangeQueue(thread))
                     }
                 }.font(.ui(.caption))
                 ScrollView {
@@ -41,14 +53,14 @@ struct QueuePanel: View {
                         }
                     }
                 }.frame(maxHeight: maxHeight(queue))
-            }.frame(maxWidth: columnWidth).padding(.horizontal, .ui(24)).padding(.top, .ui(8))
+            }.frame(maxWidth: columnWidth).padding(.horizontal, horizontalPadding).padding(.top, .ui(8))
         }
     }
 
     /// Room for every row up to a cap; an open editor adds its own height and raises the cap.
     private func maxHeight(_ queue: [QueuedMessage]) -> CGFloat {
-        let rows = CGFloat(queue.count) * 78
-        guard let id = model.queueEdit?.id, queue.contains(where: { $0.id == id }) else { return min(rows, 180) }
+        let rows = CGFloat(queue.count) * Self.rowHeight
+        guard let id = model.queueEdit?.id, queue.contains(where: { $0.id == id }) else { return min(rows, Self.listCap) }
         return min(rows + max(0, min(editorHeight, 140) - 22), 300)
     }
 
@@ -64,7 +76,7 @@ struct QueuePanel: View {
     }
 
     private func row(_ message: QueuedMessage, reorders: Bool) -> some View {
-        let locked = lockReason(message)
+        let locked = lockReason(message), thread = message.threadID, priority = model.priorityMessageID(for: thread)
         let up = model.canMoveQueuedMessage(message.id, by: -1), down = model.canMoveQueuedMessage(message.id, by: 1)
         return HStack(alignment: .center, spacing: .ui(12)) {
             if reorders {
@@ -80,8 +92,8 @@ struct QueuePanel: View {
             Button {
                 Task { await model.sendQueuedMessageNow(message.id) }
             } label: {
-                Label(model.priorityMessageID == message.id ? L10n.text("Останавливаю…", "Stopping…") : model.busy ? L10n.text("Прервать и отправить", "Interrupt and send") : L10n.text("Отправить сейчас", "Send now"), systemImage: "arrow.up")
-            }.disabled(model.sending || !model.currentAgentConnected || model.priorityMessageID != nil || model.selectedChatIsArchived || model.selectedChat.map { model.isChangingChat($0.id) } == true)
+                Label(priority == message.id ? L10n.text("Останавливаю…", "Stopping…") : model.isBusy(threadID: thread) ? L10n.text("Прервать и отправить", "Interrupt and send") : L10n.text("Отправить сейчас", "Send now"), systemImage: "arrow.up")
+            }.disabled(model.isSending(threadID: thread) || !model.chatConnected(thread) || priority != nil || !model.canChangeQueue(thread))
             Button { model.beginQueueEdit(message.id) } label: {
                 Label(L10n.text("Изменить", "Edit"), systemImage: "pencil").labelStyle(.iconOnly)
             }
@@ -92,7 +104,7 @@ struct QueuePanel: View {
                 Label(L10n.text("Убрать из очереди", "Remove from queue"), systemImage: "xmark").labelStyle(.iconOnly)
             }
             .buttonStyle(PointerButtonStyle(base: .plain)).help(L10n.text("Убрать из очереди", "Remove from queue"))
-            .disabled(model.priorityMessageID == message.id)
+            .disabled(priority == message.id)
         }
         .padding(.ui(10))
         .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 12))
@@ -104,7 +116,7 @@ struct QueuePanel: View {
             Button(L10n.text("Переместить ниже", "Move down")) { move(message.id, by: 1) }.disabled(!down)
             Divider()
             Button(L10n.text("Убрать из очереди", "Remove from queue")) { model.removeQueuedMessage(message.id) }
-                .disabled(model.priorityMessageID == message.id)
+                .disabled(priority == message.id)
         }
         .accessibilityElement(children: .contain)
         .accessibilityActions {
@@ -122,11 +134,14 @@ struct QueuePanel: View {
     }
     private func save() {
         model.saveQueueEdit()
-        if model.queueEdit == nil { model.focusComposer() }
+        if model.queueEdit == nil { focusComposer() }
     }
     private func cancel() {
         model.cancelQueueEdit()
-        model.focusComposer()
+        focusComposer()
+    }
+    private func focusComposer() {
+        if let onFocusComposer { onFocusComposer() } else { model.focusComposer() }
     }
 }
 

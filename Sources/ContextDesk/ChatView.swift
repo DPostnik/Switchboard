@@ -73,7 +73,7 @@ final class DropTargetWatchdog: ObservableObject {
 }
 
 /// Runs the watchdog while the drop highlight is on; kept out of the chat body so the type checker stays fast.
-private struct DropTargetRecovery: ViewModifier {
+struct DropTargetRecovery: ViewModifier {
     @Binding var targeted: Bool
     let watchdog: DropTargetWatchdog
     let recovered: () -> Void
@@ -88,6 +88,23 @@ private struct DropTargetRecovery: ViewModifier {
                 }
             }
             .onDisappear { watchdog.stop() }
+    }
+}
+
+/// Says that the area under the drag takes the files.
+struct FileDropHighlight: View {
+    let shown: Bool
+    var body: some View {
+        ZStack {
+            if shown {
+                RoundedRectangle(cornerRadius: 16).fill(DeskPalette.subtle.opacity(0.6))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(DeskPalette.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6])))
+                    .overlay(Label(L10n.text("Отпусти, чтобы добавить путь к файлу в сообщение", "Drop to add the file path to the message"), systemImage: "photo.badge.plus")
+                        .font(.ui(.title3).weight(.medium)).foregroundStyle(.secondary))
+                    .padding(12).allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }.animation(.snappy(duration: 0.15), value: shown)
     }
 }
 
@@ -434,18 +451,7 @@ struct ChatView: View {
         .background(DeskPalette.canvas)
         // The whole chat accepts dropped files, such as a screenshot thumbnail, and adds their paths to the draft.
         .onDrop(of: [.fileURL], delegate: ChatFileDrop(enabled: !covered && !model.selectedChatIsArchived, targeted: $fileDropTargeted) { model.addDroppedFiles($0) })
-        .overlay {
-            ZStack {
-            if fileDropTargeted && !model.selectedChatIsArchived {
-                RoundedRectangle(cornerRadius: 16).fill(DeskPalette.subtle.opacity(0.6))
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(DeskPalette.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6])))
-                    .overlay(Label(L10n.text("Отпусти, чтобы добавить путь к файлу в сообщение", "Drop to add the file path to the message"), systemImage: "photo.badge.plus")
-                        .font(.ui(.title3).weight(.medium)).foregroundStyle(.secondary))
-                    .padding(12).allowsHitTesting(false)
-                    .transition(.opacity)
-            }
-            }.animation(.snappy(duration: 0.15), value: fileDropTargeted)
-        }
+        .overlay { FileDropHighlight(shown: fileDropTargeted && !model.selectedChatIsArchived) }
         .modifier(DropTargetRecovery(targeted: $fileDropTargeted, watchdog: dropWatchdog) { model.focusComposer() })
         .onReceive(model.navigation.filesToggle) { if !covered { toggleFiles() } }
         // Expanding moves the preview out of the inspector, so hiding the inspector then must not close it.

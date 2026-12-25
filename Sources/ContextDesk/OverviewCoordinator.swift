@@ -17,6 +17,8 @@ import Foundation
     @Published private(set) var changingAgent = false
     /// The panel shows its conversation. Only the user's focus, clicks and messages open it, never a reply.
     @Published var isExpanded = false
+    /// Moves keyboard focus into the message field.
+    @Published private(set) var composerFocusRequest: UUID?
     /// Counts `open()`, so the click that asked for the panel does not close it (`CoordinatorPanelEvents`).
     private(set) var openings = 0
     /// The chat whose messages `transcript` holds.
@@ -33,6 +35,16 @@ import Foundation
     }
 
     func open() { openings += 1; isExpanded = true }
+    func focusComposer() { composerFocusRequest = UUID() }
+    /// The panel left the screen: a new one must not take the focus for an old request.
+    func dropFocusRequest() { composerFocusRequest = nil }
+    /// `DeskModel.addDroppedFiles` for the coordinator's draft.
+    func addDroppedFiles(_ urls: [URL]) {
+        let updated = DroppedFiles.appending(DroppedFiles.preserving(urls, in: DroppedFiles.directory), to: composer.text)
+        guard updated != composer.text else { return }
+        composer.text = updated
+        focusComposer()
+    }
 
     var chat: Chat? {
         model.activeChats.filter { chat in chat.isCoordinator && model.state.visibleProjects.contains { $0.id == chat.projectID } }.max { $0.updated < $1.updated }
@@ -179,6 +191,9 @@ import Foundation
         CoordinatorNote.text(project: pages.removeValue(forKey: message))
     }
 
+    /// The message will not go out under its own ID.
+    func forgetPage(for message: String) { pages[message] = nil }
+
     // MARK: Draft
 
     /// `DeskModel.state` changes only after a pause: each change of it renders the window again.
@@ -205,11 +220,15 @@ import Foundation
 
     // MARK: Actions
 
-    var canSend: Bool { composer.hasMessage && !starting && !changingAgent && !model.shuttingDown && home != nil && chat.map { !model.isChangingChat($0.id) } != false }
+    /// While the app quits, an existing chat holds the message for the next launch; a new chat cannot be created.
+    var canSend: Bool {
+        composer.hasMessage && !starting && !changingAgent && home != nil && (chat.map { !model.isChangingChat($0.id) } ?? !model.shuttingDown)
+    }
 
     func send() async {
-        guard canSend else { return }
+        // Loading suspends: the quit may start, or another send may take the text.
         await load()
+        guard canSend else { return }
         let text = composer.text, id = "local-user:" + UUID().uuidString
         composer.text = ""
         flushDraft()
@@ -217,7 +236,7 @@ import Foundation
         do {
             let chat = if let chat { chat } else { try await create(showing: text, id) }
             guard let project = model.project(chat.projectID), let agent = chat.nativeSession?.connection else { throw ConversationIdentity.unavailable }
-            try await model.requireReadyAgent(agent)
+            if !model.shuttingDown { try await model.requireReadyAgent(agent) }
             let outcome = await model.sendOrQueue(text, project: project, threadID: chat.id, localID: id, model: model.dispatchModel(chat), effort: model.dispatchEffort(chat))
             // `deliver` has shown the reason. Nothing was sent, so the text returns to the field.
             if case .rejected = outcome { takeBack(id, text) }
