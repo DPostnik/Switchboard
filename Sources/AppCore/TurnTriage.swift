@@ -53,10 +53,13 @@ public enum TurnTriage {
     public struct Message: Codable, Equatable, Sendable {
         public let role: String
         public let text: String
+        /// Who wrote a user message; nil means the user.
+        public let origin: MessageOrigin?
 
-        public init(role: String, text: String) {
+        public init(role: String, text: String, origin: MessageOrigin? = nil) {
             self.role = role
             self.text = text
+            self.origin = origin
         }
     }
 
@@ -119,6 +122,7 @@ public enum TurnTriage {
     Choose "done" when the user's request or question was resolved and concluded, or the chat is a completed task or status report with no blocking user decision — even if the assistant adds passive, optional, or conditional closing notes (for example: "if X fails later, let me know", "CI is still running in the background", "check it when convenient", "not yet tested live — send the error if it breaks", or "let me know if you need anything else").
     An assistant that will continue by itself (after its own command, build, timer, restart, or another chat) does not wait for the user: choose "done" and say what it is waiting for. The same holds when "backgroundWork" is true, because its own tasks are still running. Only a direct question or request to the user in the final message makes such a chat "waiting".
     Messages with the role "event" at the end are facts recorded by the app; the assistant's final message is the one before them. When an event says that the user marked a question as resolved, that question needs no reply: a final message that only repeats or rewords it is "done", and the summary does not present it as open. Choose "waiting" only when the final message also asks something else that blocks the chat, and then "question" is that other question. When an event says that the user launched the prepared chat, every request in the final message to launch, start, confirm or check that card or its first step is already done, and the work goes on in the other chat: choose "done", and say in the summary that it was launched. Offers of optional extra work do not change this. Choose "waiting" only when the final message also asks a separate question that blocks this chat.
+    A user message with "origin" "coordinator" was sent by the Switchboard Overview coordinator on the user's behalf. It sets the task like any user message, but the user did not write it: do not say that the user wrote, confirmed or approved it.
     Write a summary of one or two short sentences, under 200 characters in total, no Markdown. When waiting, say what the user must decide or do. When done, say what was achieved or what still runs.
     When waiting, also fill "question", "context" and "options" for a person who does not remember this chat and will not open it:
     - "question": the one thing to decide or do, as one direct question under 100 characters. Name the subject, not "this" or "the plan".
@@ -152,7 +156,7 @@ public enum TurnTriage {
             for item in turn.items where item.kind == "user" || item.kind == "assistant" {
                 let trimmed = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { continue }
-                collected.append(Message(role: item.kind, text: trimmed))
+                collected.append(Message(role: item.kind, text: trimmed, origin: item.kind == "user" ? item.origin : nil))
             }
         }
         let recent = collected.suffix(maximumMessages).map { message -> Message in
@@ -161,7 +165,7 @@ public enum TurnTriage {
             let clipped = message.role == "assistant"
                 ? String(message.text.prefix(answerHeadChars)) + "\n…\n" + String(message.text.suffix(maximumMessageChars - answerHeadChars - 3))
                 : String(message.text.prefix(maximumMessageChars - 1)) + "…"
-            return Message(role: message.role, text: clipped)
+            return Message(role: message.role, text: clipped, origin: message.origin)
         }
         return Excerpt(title: title, messages: recent, backgroundWork: backgroundWork, launchedHandoff: launchedHandoff, resolvedQuestion: resolvedQuestion)
     }

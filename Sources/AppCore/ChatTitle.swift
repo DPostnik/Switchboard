@@ -1,4 +1,5 @@
 import Foundation
+import AgentContract
 
 public enum ChatTitle {
     public static let instructions = """
@@ -24,7 +25,7 @@ public enum ChatTitle {
     }
 
     public static func fallback(from firstMessage: String) -> String? {
-        let sanitized = String(String.UnicodeScalarView(firstMessage.unicodeScalars.map {
+        let sanitized = String(String.UnicodeScalarView(SwitchboardNotes.stripped(firstMessage).unicodeScalars.map {
             CharacterSet.controlCharacters.contains($0) ? " " : $0
         }))
         let title = sanitized.split(whereSeparator: \.isWhitespace).joined(separator: " ")

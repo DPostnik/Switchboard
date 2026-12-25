@@ -315,6 +315,11 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     public func resolvedAccessMode(in project: Project, catalog: AgentRoleCatalog = AgentRoleCatalog()) -> AccessMode {
         resolvedRole(in: project, catalog: catalog).legacyAccessMode
     }
+    /// The turn that was sent and has not finished: its turn ID, or the message's local ID until the engine names the turn.
+    /// After a restart a value left here means that the turn's outcome is unknown.
+    public var turnInFlightID: String?
+    /// How the latest turn ended; nil is unknown.
+    public var lastTurnOutcome: AgentExecutionOutcome?
     public var updated: Date
     public init(id: String, projectID: UUID, title: String, model: String) {
         self.id = id; self.projectID = projectID; self.title = title; self.model = model; updated = Date()
@@ -336,9 +341,46 @@ public struct QueuedMessage: Codable, Identifiable, Sendable, Equatable {
     public var effort: String
     /// Sent while the app was quitting, so nothing reached the agent; the next launch delivers it once the chat's agent is connected.
     public var heldForRestart: Bool?
-    public init(id: String, threadID: String, projectID: UUID, text: String, model: String, effort: String) {
+    /// Who wrote the message; nil means the user.
+    public var origin: MessageOrigin?
+    /// The coordinator action that queued it.
+    public var coordinatorActionID: String?
+    public init(id: String, threadID: String, projectID: UUID, text: String, model: String, effort: String,
+                origin: MessageOrigin? = nil, coordinatorActionID: String? = nil) {
         self.id = id; self.threadID = threadID; self.projectID = projectID
         self.text = text; self.model = model; self.effort = effort
+        self.origin = origin; self.coordinatorActionID = coordinatorActionID
+    }
+}
+/// Who paused a chat's queue. Only the owner's own pause may be lifted without the user.
+public enum QueuePauseOwner: String, Codable, Hashable, Sendable, UnknownTolerantEnum {
+    case user, coordinator, appError
+    public static var unknownFallback: Self { .user }
+}
+/// A message the coordinator sent to a chat, saved before it goes out (`AppStore.recordCoordinatorSent`), so the chat's
+/// history can be attributed even when the engine returns the message without its note.
+public struct CoordinatorSentMessageRecord: Codable, Hashable, Sendable {
+    /// Newest records kept per chat.
+    public static let chatLimit = 2_000
+    public var localID: String
+    public var turnID: String?
+    /// Of the message as transcripts show it, without Switchboard's notes.
+    public var textSHA256: String
+    public var sentAt: Date
+    public var coordinatorActionID: String?
+    public init(localID: String, turnID: String? = nil, textSHA256: String, sentAt: Date = Date(), coordinatorActionID: String? = nil) {
+        self.localID = localID; self.turnID = turnID; self.textSHA256 = textSHA256
+        self.sentAt = sentAt; self.coordinatorActionID = coordinatorActionID
+    }
+}
+/// An event the app reports to the coordinator.
+public struct CoordinatorSystemEventRecord: Codable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var kind: String
+    public var text: String
+    public var createdAt: Date
+    public init(id: String, kind: String, text: String, createdAt: Date = Date()) {
+        self.id = id; self.kind = kind; self.text = text; self.createdAt = createdAt
     }
 }
 public extension Array where Element == QueuedMessage {
@@ -451,6 +493,8 @@ public struct SavedState: Codable, Sendable {
     public var mailAccount: MailAccountConfig?
     public var defaultRoute: RequestRoute?
     public var queuedMessages: [QueuedMessage]?
+    /// Chat ID -> who paused its queue; a paused queue without an entry is the user's.
+    public var queuePauseOwners: [String: QueuePauseOwner]?
     /// Custom roles; presets always exist.
     public var roles: AgentRoleCatalog?
     /// Set once the legacy access modes were mapped to roles.

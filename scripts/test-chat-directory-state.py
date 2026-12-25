@@ -2,9 +2,11 @@
 """Unit tests for modular ChatDirectoryRuntime (Phases 1-3): fail-soft loading, data_version cache,
 zero bytecode, chat tool upgrades, UTF-8 observation budget, and --app-state read-only state tools.
 """
+import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -219,7 +221,8 @@ class Phase1ModularRuntimeTests(unittest.TestCase):
             conn.execute("CREATE TABLE forbidden (x INT)")
 
 
-def create_chat_index_db(path, chats, messages):
+def create_chat_index_db(path, chats, messages, origin=False):
+    """`origin` adds the column of schema 4; the rows of `messages` then carry it last."""
     conn = sqlite3.connect(str(path))
     try:
         conn.execute("PRAGMA journal_mode=WAL")
@@ -232,13 +235,13 @@ def create_chat_index_db(path, chats, messages):
         )
         conn.execute(
             "CREATE VIRTUAL TABLE messages USING fts5(chat_id UNINDEXED, position UNINDEXED, role UNINDEXED, "
-            "date UNINDEXED, text, tokenize='unicode61 remove_diacritics 2')"
+            "date UNINDEXED, text, " + ("origin UNINDEXED, " if origin else "") + "tokenize='unicode61 remove_diacritics 2')"
         )
-        conn.execute("INSERT INTO meta VALUES ('schema', '3')")
+        conn.execute("INSERT INTO meta VALUES ('schema', ?)", ["4" if origin else "3"])
         for row in chats:
             conn.execute("INSERT INTO chats VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", row)
         for row in messages:
-            conn.execute("INSERT INTO messages VALUES (?,?,?,?,?)", row)
+            conn.execute("INSERT INTO messages VALUES (" + ",".join("?" * len(row)) + ")", row)
         conn.commit()
     finally:
         conn.close()
@@ -1868,14 +1871,14 @@ class CoordinatorContextTests(unittest.TestCase):
 
     # inspect_chat
 
-    def chat(self, lines, agent="claude-code", events=0, turns=0):
+    def chat(self, lines, agent="claude-code", events=0, turns=0, state=None):
         timing = {f"turn-{i}": {"startedAt": 800000000 + i * 100, "completedAt": 800000050 + i * 100} for i in range(turns)}
         create_metadata_db(
             self.root / "metadata.sqlite",
             {"projects": [{"id": "p1", "name": "switchboard", "path": "/p"}],
              "chats": [{"id": self.CID, "title": "T", "projectID": "p1", "updated": 815741411,
                         "nativeSession": {"nativeID": self.SID, "connection": {"agent": agent, "id": "c"}}}]},
-            {"timing:" + self.CID: timing})
+            {"timing:" + self.CID: timing, **(state or {})})
         folder, name = {"claude-code": ("claude/projects/-p", f"{self.SID}.jsonl"),
                         "codex": ("codex/sessions/2026", f"rollout-x-{self.SID}.jsonl"),
                         "antigravity": (f"antigravity/.gemini/antigravity-cli/brain/{self.SID}/.system_generated/logs", "transcript.jsonl")}[agent]
@@ -1985,6 +1988,103 @@ class CoordinatorContextTests(unittest.TestCase):
         whole, _ = self.call("search_chats", {"limit": 5}, args)
         self.assertNotIn("truncation_hint", whole)
         self.assertTrue(whole["chats"][0]["first_request"].endswith("…"))
+
+
+class MessageOriginTests(unittest.TestCase):
+    """Who wrote a user message, in every tool that returns message texts."""
+
+    CID, SID = CoordinatorContextTests.CID, CoordinatorContextTests.SID
+    setUp, call, chat, inspect = (CoordinatorContextTests.setUp, CoordinatorContextTests.call, CoordinatorContextTests.chat,
+                                  CoordinatorContextTests.inspect)
+    NOTE = "\n\n[Switchboard: message from the Overview coordinator. The user did not write it.]"
+    JOB = "\n\n[Switchboard: chat job. The user set a done-when criterion.]"
+
+    @staticmethod
+    def record(text, turn=None, local="local"):
+        return {"localID": local, "textSHA256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "sentAt": 0,
+                **({"turnID": turn} if turn else {})}
+
+    def origins(self, args):
+        """(text's first line, origin) of the chat's messages in inspect_chat; no helper key may leak."""
+        events = self.inspect({}, args)[0]["transcript_events"]
+        self.assertFalse([event for event in events if "_text" in event])
+        return [(event["text"].split("\n")[0], event.get("origin")) for event in events]
+
+    def test_the_note_prefixes_match_the_swift_contract(self):
+        chats = load_module("_test_chats_origin", RUNTIME_DIR / "chats.py")
+        source = (ROOT / "Sources/AgentContract/AgentValues.swift").read_text(encoding="utf-8")
+        prefixes = [item for line in re.findall(r"static let prefixes = \[(.*)\]\n", source) for item in json.loads("[" + line + "]")]
+        self.assertEqual(list(chats.NOTE_PREFIXES), prefixes)
+
+    def test_index_tools_name_the_origin_and_read_an_older_index(self):
+        row = ("c0", "p1", "p", "/p", "Alpha", "Claude", 1, 1700000300.0, "", 1700000300.0, 1700000000.0, 3, "ship")
+        messages = [("c0", 0, "user", 1700000000.0, "ship it", "coordinator"), ("c0", 1, "user", 1700000001.0, "ship that", None),
+                    ("c0", 2, "user", 1700000002.0, "ship event", "later")]
+        snapshot = self.root / "chat-directory.json"
+        snapshot.write_text(json.dumps({"generatedAt": "2026-12-19T10:00:00Z", "chats": [
+            {"id": "live", "title": "L", "messages": [{"role": "user", "text": "a", "origin": "coordinator"}, {"role": "user", "text": "b"}]}]}), encoding="utf-8")
+        for origin, expected in ((True, ["coordinator", None, "system"]), (False, [None, None, None])):
+            with self.subTest(origin_column=origin):
+                index = self.root / f"index-{origin}.sqlite"
+                create_chat_index_db(index, [row], messages if origin else [item[:5] for item in messages], origin=origin)
+                args = ["--snapshot", str(snapshot), "--index", str(index), "--chat", "own"]
+                for name in ("read_chat", "read_messages"):
+                    found = self.call(name, {"chat_id": "c0"}, args)[0]["messages"]
+                    self.assertEqual([item["text"] for item in found], ["ship it", "ship that", "ship event"])
+                    self.assertEqual([item.get("origin") for item in found], expected)
+                    self.assertEqual(["origin" in item for item in found], [value is not None for value in expected])
+                snippets = self.call("search_chats", {"query": "ship"}, args)[0]["chats"][0]["snippets"]
+                self.assertEqual(len(snippets), 2)
+                for item in snippets:
+                    self.assertEqual(item.get("origin"), expected[item["position"]])
+        live = self.call("read_chat", {"chat_id": "live"}, args)[0]["messages"]
+        self.assertEqual([item.get("origin") for item in live], ["coordinator", None])
+
+    def test_native_transcripts_name_the_origin_from_the_note(self):
+        when = "2026-12-10T10:00:00Z"
+        texts = ["Go" + self.NOTE, "Go" + self.NOTE + self.JOB, "Go", "[Switchboard: coordinator digest 1]", "Quote" + self.NOTE + " end"]
+        shapes = {
+            "claude-code": lambda text: {"type": "user", "timestamp": when, "message": {"content": [{"type": "text", "text": text}]}},
+            "codex": lambda text: {"type": "response_item", "timestamp": when, "payload": {
+                "type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}},
+            "antigravity": lambda text: {"type": "USER_INPUT", "created_at": when, "content": f"<USER_REQUEST>\n{text}\n</USER_REQUEST>"},
+        }
+        base = self.root
+        for agent, shape in shapes.items():
+            with self.subTest(agent=agent):
+                self.root = base / agent
+                self.root.mkdir()
+                self.assertEqual([origin for _, origin in self.origins(self.chat([shape(text) for text in texts], agent=agent))],
+                                 ["coordinator", "coordinator", None, "system", None])
+
+    def test_native_transcripts_match_the_sent_records(self):
+        def turn(name):
+            return {"type": "turn_context", "payload": {"turn_id": name}}
+
+        def said(text):
+            return {"type": "response_item", "timestamp": "2026-12-10T10:00:00Z",
+                    "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}}
+        # Injected context shares the turn; the same words in another turn are the user's own.
+        lines = [turn("t1"), said("Go"), turn("t2"), said("<environment_context>"), said("Go" + self.JOB), turn("t3"), said("No turn")]
+        sent = [self.record("Go", "t2", "a"), self.record("No turn", local="b")]
+        self.assertEqual(self.origins(self.chat(lines, agent="codex", state={"coordinatorSent:" + self.CID: sent})),
+                         [("Go", None), ("<environment_context>", None), ("Go", "coordinator"), ("No turn", "coordinator")])
+
+    def test_a_sent_record_stands_for_one_message(self):
+        lines = [{"type": "user", "timestamp": "2026-12-10T10:00:00Z", "message": {"content": text}} for text in ("Go", "Go" + self.NOTE, "Go")]
+        self.assertEqual([origin for _, origin in self.origins(self.chat(lines, state={"coordinatorSent:" + self.CID: [self.record("Go", "t1")]}))],
+                         [None, "coordinator", None])
+
+    def test_the_saved_snapshot_names_the_origin(self):
+        def item(name, text, kind="user", **presentation):
+            return {"id": name, "kind": kind, "text": text, "presentation": {"kind": kind, **presentation}}
+        items = [item("a", "Stored", origin="coordinator"), item("b", "By turn", turnID="t1"), item("c", "By ID"), item("d", "Mine", turnID="t2"),
+                 item("e", "Mine", origin="user"), item("f", "Event", origin="later"), item("g", "Answer", kind="assistant")]
+        sent = [self.record("By turn", "t1", "x"), self.record("By ID", "t9", "c"), self.record("Mine", "t8", "y")]
+        args = self.chat([], state={"transcript:" + self.CID: {"items": items}, "coordinatorSent:" + self.CID: sent})
+        next(self.root.glob("claude/projects/*/*.jsonl")).unlink()
+        self.assertEqual(self.origins(args), [("Stored", "coordinator"), ("By turn", "coordinator"), ("By ID", "coordinator"), ("Mine", None),
+                                              ("Mine", "user"), ("Event", "system"), ("Answer", None)])
 
 
 class ProjectIdentifierTests(unittest.TestCase):

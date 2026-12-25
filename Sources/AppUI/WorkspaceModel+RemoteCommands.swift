@@ -647,7 +647,7 @@ import AgentContract
             let prompt = try command.photoPrompt(directory: Locations.root.appendingPathComponent("mobile-photos", isDirectory: true))
             noteUserJoined(chat.id)
             // As on the desktop: a message joining a waiting (paused) queue waits too; an empty queue starts moving.
-            if !queuedMessages.contains(where: { $0.threadID == chat.id }) { runs[chat.id, default: ChatRunState()].queuePaused = false }
+            if !queuedMessages.contains(where: { $0.threadID == chat.id }) { releaseQueue(chat.id) }
             state.queuedMessages = queuedMessages + [QueuedMessage(id: id, threadID: chat.id, projectID: chat.projectID, text: prompt,
                                                                    model: dispatchModel(chat), effort: dispatchEffort(chat))]
             // Saved before the phone is told "submitted": an acknowledged message survives a quit or crash.
@@ -682,14 +682,14 @@ import AgentContract
             }
             // Claimed before the save suspends, so a turn that ends meanwhile releases the message as "Interrupt and send" would.
             runs[chat.id, default: ChatRunState()].priorityMessageID = id
-            runs[chat.id, default: ChatRunState()].queuePaused = true
+            pauseQueue(chat.id, owner: .user)
             do {
                 if promotedExisting { try await store.save(state) } else { try await saveRemoteQueued(id) }
             } catch {
                 if promotedExisting { state.queuedMessages = previousQueue }
                 if runs[chat.id]?.priorityMessageID == id {
                     runs[chat.id, default: ChatRunState()].priorityMessageID = nil
-                    runs[chat.id, default: ChatRunState()].queuePaused = wasPaused
+                    if wasPaused { pauseQueue(chat.id, owner: .user) } else { releaseQueue(chat.id) }
                 }
                 if runs[chat.id]?.interruptedFor == id { runs[chat.id, default: ChatRunState()].interruptedFor = nil }
                 throw error
@@ -705,7 +705,7 @@ import AgentContract
                 // The message stays in the paused queue for the user on the Mac; it is never sent on its own.
                 if runs[chat.id]?.priorityMessageID == id {
                     runs[chat.id, default: ChatRunState()].priorityMessageID = nil
-                    runs[chat.id, default: ChatRunState()].queuePaused = true
+                    pauseQueue(chat.id, owner: .appError)
                 }
                 throw error
             }
@@ -721,7 +721,7 @@ import AgentContract
             return "submitted"
         case "stop":
             guard let turn = runs[chat.id]?.turnID, command.turn == turn else { throw RemoteFailure.invalidCommand }
-            runs[chat.id, default: ChatRunState()].queuePaused = true
+            pauseQueue(chat.id, owner: .user)
             runs[chat.id, default: ChatRunState()].stopRequested = true
             try await clientForChat(chat.id).interrupt(sessionForChat(chat.id), turn: turn)
             return "stop_requested"

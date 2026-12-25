@@ -225,3 +225,27 @@ import AgentContract
     model.crossReviews[reviewed.id] = nil
     #expect(await model.checkTurn(reviewed.id)?.waits == true)
 }
+
+@Test func turnCheckExcerptNamesTheCoordinator() throws {
+    let turn = AgentHistoryTurn(id: "1", items: [
+        TranscriptItem(id: "u", kind: "user", text: CoordinatorMessageNote.applying(CoordinatorMessageNote.text, to: String(repeating: "x", count: 3_000))),
+        TranscriptItem(id: "a", kind: "assistant", text: "Done.")
+    ], startedAt: nil, completedAt: nil, duration: nil, isComplete: true)
+    let excerpt = TurnTriage.excerpt(title: "Chat", turns: [turn])
+    #expect(excerpt.messages.map(\.origin) == [.coordinator, nil])
+    #expect(!excerpt.messages[0].text.contains("[Switchboard:"))
+    #expect(try TurnTriage.encode(excerpt).contains(#""origin":"coordinator""#))
+    #expect(TurnTriage.instructions(language: .english).contains("coordinator"))
+    #expect(ChatTitle.fallback(from: CoordinatorMessageNote.applying(CoordinatorMessageNote.text, to: "Fix the build")) == "Fix the build")
+}
+
+@Test @MainActor func retryKeepsTheCoordinatorAsAuthor() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = try turnCheckModel(root, chats: ["a"]), id = model.state.chats[0].id
+    model.beginTurnStallWatch(chatID: id, turnID: "1")
+    defer { model.stopAllTurnStallWatches() }
+    var item = TranscriptItem(id: "u", kind: "user", text: "Fix it", origin: .coordinator); item.turnID = "1"
+    model.observeTurnActivityItem(item, chatID: id)
+    #expect(model.turnStallClock.prompts[id]?.origin == .coordinator)
+}

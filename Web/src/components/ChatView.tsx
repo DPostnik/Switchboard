@@ -963,6 +963,7 @@ function areMessagePropsEqual(prev: MessageProps, next: MessageProps): boolean {
     prev.message.id === next.message.id &&
     prev.message.role === next.message.role &&
     prev.message.text === next.message.text &&
+    prev.message.origin === next.message.origin &&
     prev.message.truncated === next.message.truncated &&
     prev.message.full === next.message.full &&
     prev.message.imageError === next.message.imageError &&
@@ -984,6 +985,7 @@ function userText(text: string, links: ChatLinkRender | null): ReactNode {
 
 const Message = memo(function Message({ message, links: allLinks = null, author = null, authorProvider = 'openai', onImageLoad, original, lang: langProp, delivery }: MessageProps) {
   const user = message.role === 'user'
+  const fromCoordinator = user && message.origin === 'coordinator'
   // Messages without chat links keep the cached block render.
   const links = allLinks && /switchboard-chat:/i.test(message.text) ? allLinks : null
   // Link and copy labels change with the restore state and the language; the HTML is rebuilt when they do.
@@ -992,20 +994,21 @@ const Message = memo(function Message({ message, links: allLinks = null, author 
   const html = useMemo(() => (user ? '' : renderMarkdown(message.text, links)), [user, message.text, labels, links === null, lang])
   const [copied, setCopied] = useState(false)
   const copy = () => {
-    void navigator.clipboard?.writeText(message.text).then(() => {
+    void navigator.clipboard?.writeText(fromCoordinator ? `${s('coordinator')}: ${message.text}` : message.text).then(() => {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     }, () => {})
   }
   return (
     <article className={'message ' + (user ? 'user' : 'assistant')} data-message-id={message.id}>
-      <h3 className="sr-only">{user ? s('you') : author ?? s('agent')}</h3>
+      <h3 className="sr-only">{fromCoordinator ? s('coordinator') : user ? s('you') : author ?? s('agent')}</h3>
       {author && (
         <div className="author" aria-hidden="true">
           <span className="author-badge"><ProviderIcon provider={authorProvider} size={12} tinted /></span>
           <span className="author-name">{author}</span>
         </div>
       )}
+      {fromCoordinator && <span className="tag message-origin" title={s('fromCoordinator')} aria-hidden="true">{s('coordinator')}</span>}
       {user ? <div className="bubble">{userText(message.text, links)}</div> : <div className="markdown" dangerouslySetInnerHTML={{ __html: html }} />}
       <MessageImages original={original} images={message.images} imageError={message.imageError} onLoad={onImageLoad} />
       {message.truncated && <div className="message-note">{s('messageTruncated')}</div>}

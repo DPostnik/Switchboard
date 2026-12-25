@@ -89,8 +89,10 @@ public enum ChatDirectory {
     public struct Message: Codable, Equatable, Sendable {
         public var role: String
         public var text: String
-        public init(role: String, text: String) {
-            self.role = role
+        /// Who wrote a user message; nil means the user.
+        public var origin: MessageOrigin?
+        public init(role: String, text: String, origin: MessageOrigin? = nil) {
+            self.role = role; self.origin = origin
             self.text = text.count > ChatDirectory.messageLimit ? String(text.prefix(ChatDirectory.messageLimit)) + "…" : text
         }
     }

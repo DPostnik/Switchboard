@@ -163,7 +163,7 @@ import AgentContract
                                  agent: agentName(chat.nativeSession?.connection),
                                  state: ChatDirectory.state(chatState(chat, context), unread: chat.hasUnreadResponse), detail: attentionDetail(chat),
                                  activity: running ? runActivity(threadID: chat.id).status : nil, updated: chat.updated,
-                                 messages: messages.map { .init(role: $0.kind, text: $0.text) }))
+                                 messages: messages.map { .init(role: $0.kind, text: $0.text, origin: $0.origin) }))
         }
         let projectEntries = state.projects.filter { !$0.isRemoved }.map {
             handoffProjectEntry($0)

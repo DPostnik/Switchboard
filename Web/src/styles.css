@@ -578,6 +578,7 @@ button:disabled { cursor: default; }
 
 .message { position: relative; display: flex; flex-direction: column; font-size: var(--fs-text); line-height: 1.6; content-visibility: auto; contain-intrinsic-size: auto 120px; }
 .message.user { align-items: flex-end; }
+.message-origin { margin-bottom: 4px; }
 .bubble {
   max-width: min(80%, 620px); padding: 9px 15px; background: var(--bubble);
   border: 1px solid var(--bubble-border); border-radius: 18px 18px 5px 18px;

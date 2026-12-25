@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
 import { s } from '../i18n/strings'
+import { mergeTranscript } from '../protocol/messages'
 import type { RemoteChat, RemoteCommand, RemoteDevice } from '../protocol/types'
 import { Engine } from '../sync/engine'
 import { ChatView } from './ChatView'
@@ -16,6 +17,21 @@ const archived = '44444444-4444-4444-8444-444444444444'
 
 const chat = (id: string, text: string, chatSearch = false): RemoteChat =>
   ({ id, project, title: id, running: false, chatSearch, messages: [{ id: id + '-a', role: 'assistant', text }], approvals: [] })
+/** An engine that reads `chats()` and keeps submitted commands in `stored`. */
+const testEngine = (chats: () => RemoteChat[], stored: Map<string, RemoteCommand>) => {
+  const engine = new Engine({} as SupabaseClient, owner)
+  Object.assign(engine, { stopped: false, requestUpdates() {}, loadWeb() {}, watch() {} })
+  Object.assign(engine.api, {
+    checkRealtimeSchema: async () => {},
+    devices: async (): Promise<RemoteDevice[]> => [{ id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project],
+      snapshot: { version: 1, projects: [{ id: project, name: 'p' }], chats: chats() } }],
+    webChats: async () => ({}),
+    commands: async () => [...stored.values()],
+    command: async (id: string) => stored.get(id) ?? null,
+    submit: async (command: RemoteCommand) => { stored.set(command.id, command) },
+  })
+  return engine
+}
 const found = `[Old chat](switchboard-chat:${archived})`
 
 describe('restoring a chat from an archive-search answer', () => {
@@ -40,17 +56,7 @@ describe('restoring a chat from an archive-search answer', () => {
     onOpen.mockReset()
     stored = new Map()
     chats = [chat('search', found, true), chat('other', 'Something else')]
-    engine = new Engine({} as SupabaseClient, owner)
-    Object.assign(engine, { stopped: false, requestUpdates() {}, loadWeb() {}, watch() {} })
-    Object.assign(engine.api, {
-      checkRealtimeSchema: async () => {},
-      devices: async (): Promise<RemoteDevice[]> => [{ id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project],
-        snapshot: { version: 1, projects: [{ id: project, name: 'p' }], chats } }],
-      webChats: async () => ({}),
-      commands: async () => [...stored.values()],
-      command: async (id: string) => stored.get(id) ?? null,
-      submit: async (command: RemoteCommand) => { stored.set(command.id, command) },
-    })
+    engine = testEngine(() => chats, stored)
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
@@ -121,5 +127,82 @@ describe('restoring a chat from an archive-search answer', () => {
     await press()
     expect([...stored.values()].map((command) => [command.kind, command.chat])).toEqual([['restore', prefix + archived]])
     expect(button().textContent).toBe(s('opening'))
+  })
+})
+
+describe('messages from the coordinator', () => {
+  let chats: RemoteChat[], engine: Engine, root: Root, container: HTMLElement
+
+  const refresh = () => act(async () => {
+    await (engine as unknown as { synchronize(): Promise<void> }).synchronize()
+    root.render(<ChatView engine={engine} device={engine.getState().devices[0]} chatID="c" onOpen={() => {}} />)
+  })
+  const message = (id: string) => container.querySelector(`[data-message-id="${id}"]`)!
+  const queueRow = (index: number) => container.querySelectorAll('.queue-row')[index]
+  const copied = async (id: string) => {
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    await act(async () => message(id).querySelector<HTMLButtonElement>('.message-tools button')!.click())
+    const text = write.mock.calls[0][0]
+    write.mockRestore()
+    return text
+  }
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    localStorage.clear()
+    chats = [{
+      ...chat('c', 'Done'), queue: [{ id: 'q1', text: 'Next', origin: 'coordinator' }, { id: 'q2', text: 'Mine' }], queueCount: 2,
+      messages: [{ id: 'sent', role: 'user', text: 'Go', origin: 'coordinator' }, { id: 'own', role: 'user', text: 'Go' },
+        { id: 'answer', role: 'assistant', text: 'Done', origin: 'coordinator' }],
+    }]
+    engine = testEngine(() => chats, new Map())
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove(); setLanguage('en') })
+
+  it.each([['en', 'Coordinator', 'You'], ['ru', 'Координатор', 'Ты']] as const)('names the coordinator in the transcript, queue and copies (%s)', async (language, name, you) => {
+    setLanguage(language)
+    await refresh()
+    expect(message('sent').querySelector('.message-origin')?.textContent).toBe(name)
+    expect(message('sent').querySelector('h3')?.textContent).toBe(name)
+    expect(message('sent').querySelector('.bubble')?.textContent).toBe('Go')
+    expect(message('own').querySelector('h3')?.textContent).toBe(you)
+    for (const id of ['own', 'answer']) expect(message(id).querySelector('.message-origin')).toBeNull()
+
+    expect(queueRow(0).querySelector('.tag')?.textContent).toBe(name)
+    expect(queueRow(0).querySelector('.queue-text')?.textContent).toBe('Next')
+    expect(queueRow(1).querySelector('.tag')).toBeNull()
+
+    expect(await copied('sent')).toBe(`${name}: Go`)
+    expect(await copied('own')).toBe('Go')
+    expect(await copied('answer')).toBe('Done')
+  })
+
+  it('shows the badge when only the origin of a shown message changes', async () => {
+    const [current] = chats
+    chats = [{ ...current, messages: current.messages.map((row) => ({ ...row, origin: null })) }]
+    await refresh()
+    expect(container.querySelector('.message-origin')).toBeNull()
+    chats = [current]
+    await refresh()
+    expect(message('sent').querySelector('.message-origin')).not.toBeNull()
+  })
+
+  it('keeps the origin when the full transcript and the snapshot are merged', () => {
+    const row = { id: 'm', seq: 1, role: 'user', text: 'Go' }
+    const sent = { id: 'm', role: 'user', text: 'Go', origin: 'coordinator' as const }
+    const merged = [
+      mergeTranscript(null, [sent]),
+      mergeTranscript([{ ...row, origin: 'coordinator' }], []),
+      mergeTranscript([{ ...row, origin: null }], [sent]),
+      // The longer live text wins, whichever side knows the origin.
+      mergeTranscript([{ ...row, origin: 'coordinator' }], [{ id: 'm', role: 'user', text: 'Go on' }]),
+      mergeTranscript([row], [{ ...sent, text: 'Go on' }]),
+    ]
+    expect(merged.map(([message]) => [message.text, message.origin])).toEqual(
+      [['Go', 'coordinator'], ['Go', 'coordinator'], ['Go', 'coordinator'], ['Go on', 'coordinator'], ['Go on', 'coordinator']])
+    expect(mergeTranscript([row], [])[0]).not.toHaveProperty('origin')
   })
 })

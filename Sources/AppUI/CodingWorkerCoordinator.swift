@@ -337,7 +337,7 @@ import AppTranscript
         if chatConnected(chatID), chatAuthenticated(chatID) {
             scheduleQueue(threadID: chatID)
         } else {
-            runs[chatID, default: ChatRunState()].queuePaused = true
+            pauseQueue(chatID, owner: .appError)
             noteCodingWorkerWakeFailed(chatID: chatID, worker: worker)
             refreshDockBadge()
         }

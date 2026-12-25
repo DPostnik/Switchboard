@@ -8,6 +8,28 @@ import AgentContract
     var visibleQueue: [QueuedMessage] { queue(for: chatID) }
     func queue(for threadID: String?) -> [QueuedMessage] { queuedMessages.filter { $0.threadID == threadID } }
     func isQueuePaused(threadID: String) -> Bool { runs[threadID]?.queuePaused ?? true }
+    /// Who paused the queue; nil while it is not paused. A pause nobody is recorded for is the user's.
+    func queuePauseOwner(threadID: String) -> QueuePauseOwner? {
+        isQueuePaused(threadID: threadID) ? state.queuePauseOwners?[threadID] ?? .user : nil
+    }
+    /// An automatic pause never takes over one the user made for messages that still wait.
+    func pauseQueue(_ threadID: String, owner: QueuePauseOwner) {
+        let keepsUserPause = owner != .user && isQueuePaused(threadID: threadID)
+            && state.queuePauseOwners?[threadID] == .user && queuedMessages.contains { $0.threadID == threadID }
+        runs[threadID, default: ChatRunState()].queuePaused = true
+        if !keepsUserPause, hasChat(threadID) { setQueuePauseOwner(owner, for: threadID) }
+    }
+    func releaseQueue(_ threadID: String) {
+        runs[threadID, default: ChatRunState()].queuePaused = false
+        setQueuePauseOwner(nil, for: threadID)
+    }
+    func setQueuePauseOwner(_ owner: QueuePauseOwner?, for threadID: String) {
+        guard state.queuePauseOwners?[threadID] != owner else { return }
+        var owners = state.queuePauseOwners ?? [:]
+        owners[threadID] = owner
+        state.queuePauseOwners = owners.isEmpty ? nil : owners
+        persist()
+    }
     func priorityMessageID(for threadID: String) -> String? { runs[threadID]?.priorityMessageID }
     func removeQueuedMessage(_ id: String) {
         guard !runs.values.contains(where: { $0.priorityMessageID == id }) else { return }
@@ -44,6 +66,11 @@ import AgentContract
         }
         guard queuedMessages[index].text != text else { return .unchanged }
         state.queuedMessages?[index].text = text
+        // The user's wording is the user's message; the coordinator can no longer take it back.
+        if let origin = queuedMessages[index].origin, origin != .user {
+            state.queuedMessages?[index].origin = .user
+            state.queuedMessages?[index].coordinatorActionID = nil
+        }
         persist()
         AppLog.delivery.notice("Queued message edited in chat \(threadID, privacy: .public)")
         return .applied
@@ -128,20 +155,20 @@ import AgentContract
         state.queuedMessages = [message] + queuedMessages.filter { $0.id != id }
         persist()
         if !run.running {
-            runs[thread, default: ChatRunState()].queuePaused = false
+            releaseQueue(thread)
             scheduleQueue(threadID: thread)
             return
         }
         guard let turn = run.turnID else { return }
         runs[thread, default: ChatRunState()].priorityMessageID = id
-        runs[thread, default: ChatRunState()].queuePaused = true
+        pauseQueue(thread, owner: .user)
         do {
             try await clientForChat(thread).interrupt(sessionForChat(thread), turn: turn)
             // Only matching turn/completed releases this chat's next message.
         } catch {
             if runs[thread]?.priorityMessageID == id {
                 runs[thread, default: ChatRunState()].priorityMessageID = nil
-                runs[thread, default: ChatRunState()].queuePaused = true
+                pauseQueue(thread, owner: .appError)
                 self.error = error.localizedDescription
             }
         }
@@ -156,7 +183,7 @@ import AgentContract
         coordinator.remove(message.id)
         let others = queuedMessages.filter { $0.id != message.id }
         state.queuedMessages = first ? [held] + others : others + [held]
-        runs[message.threadID, default: ChatRunState()].queuePaused = true
+        pauseQueue(message.threadID, owner: .appError)
         AppLog.delivery.notice("Message for chat \(message.threadID, privacy: .public) held for the next launch: the app is quitting; nothing was delivered")
         persist()
     }
@@ -169,7 +196,7 @@ import AgentContract
             cleared = true
             let id = message.threadID
             guard chatIsAvailable(id), chatConnected(id), chatAuthenticated(id), !isArchived(id), !isChangingChat(id) else { continue }
-            runs[id, default: ChatRunState()].queuePaused = false
+            releaseQueue(id)
             released.insert(id)
         }
         guard cleared else { return }
@@ -193,7 +220,7 @@ import AgentContract
         if removingLimitResume { state.chats[index].limitResume = nil }
         state.queuedMessages = queuedMessages + [QueuedMessage(id: localID, threadID: id,
             projectID: chat.projectID, text: text, model: model ?? dispatchModel(chat), effort: effort ?? dispatchEffort(chat))]
-        runs[id, default: ChatRunState()].queuePaused = false
+        releaseQueue(id)
         persist()
         scheduleQueue(threadID: id)
         return true
@@ -238,7 +265,7 @@ import AgentContract
     func resumeQueue() { if let chatID { resumeQueue(threadID: chatID) } }
     func resumeQueue(threadID: String) {
         guard canChangeQueue(threadID) else { return }
-        runs[threadID, default: ChatRunState()].queuePaused = false
+        releaseQueue(threadID)
         scheduleQueue(threadID: threadID)
     }
     private func drainQueue(threadID: String) async {
@@ -257,10 +284,12 @@ import AgentContract
         let afterInterrupt = run.interruptedFor == next.id
         runs[threadID, default: ChatRunState()].interruptedFor = nil
         var batch: [QueuedMessage] = [next]
-        if !afterInterrupt && !next.id.hasPrefix(CrossReviewRequest.queueLocalIDPrefix) {
+        // Only the user's own messages are joined: a joined message has one author and one coordinator action.
+        func joins(_ message: QueuedMessage) -> Bool { (message.origin ?? .user) == .user }
+        if !afterInterrupt && joins(next) && !next.id.hasPrefix(CrossReviewRequest.queueLocalIDPrefix) {
             let threadQueue = queuedMessages.filter { $0.threadID == threadID }
             for item in threadQueue.dropFirst() {
-                guard !item.id.hasPrefix(CrossReviewRequest.queueLocalIDPrefix),
+                guard joins(item), !item.id.hasPrefix(CrossReviewRequest.queueLocalIDPrefix),
                       item.projectID == next.projectID, item.model == next.model, item.effort == next.effort else { break }
                 batch.append(item)
             }
@@ -272,7 +301,7 @@ import AgentContract
         do { try await store.save(state) }
         catch {
             state.queuedMessages = previousQueue
-            runs[threadID, default: ChatRunState()].queuePaused = true
+            pauseQueue(threadID, owner: .appError)
             self.error = error.localizedDescription
             return
         }
@@ -280,7 +309,8 @@ import AgentContract
         for item in batch.dropFirst() { coordinator.forgetPage(for: item.id) }
         let combinedText = batch.map(\.text).joined(separator: "\n\n")
         _ = await deliver(text: combinedText, project: project, threadID: threadID, localID: next.id,
-                      selectedModel: next.model, selectedEffort: next.effort, afterInterrupt: afterInterrupt)
+                      selectedModel: next.model, selectedEffort: next.effort, afterInterrupt: afterInterrupt,
+                      origin: next.origin ?? .user, coordinatorActionID: next.coordinatorActionID)
     }
     func scheduleQueue(threadID: String) {
         let run = runs[threadID] ?? ChatRunState()

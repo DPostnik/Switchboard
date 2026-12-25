@@ -8,6 +8,7 @@ struct RemoteChatCacheKey: Equatable {
         var id: String
         var kind: String
         var text: String
+        var origin: MessageOrigin?
     }
     var chat: Chat
     var isWebVisible: Bool
@@ -97,7 +98,7 @@ struct RemoteChatCacheKey: Equatable {
             let allApprovals = (projectApprovals[chat.id] ?? []) + approvals
             let shown = phoneIDs.contains(chat.id) ? 20 : WebChats.snapshotMessages
             let visibleMessages = messages.filter { ["user", "assistant"].contains($0.kind) }.suffix(shown)
-            let messageInputs = visibleMessages.map { RemoteChatCacheKey.MessageInput(id: $0.id, kind: $0.kind, text: $0.text) }
+            let messageInputs = visibleMessages.map { RemoteChatCacheKey.MessageInput(id: $0.id, kind: $0.kind, text: $0.text, origin: $0.origin) }
             let running = isChatWorking(chat.id)
             let run = runs[chat.id]
             let isWebVisible = chat.isWebVisible
@@ -192,7 +193,7 @@ struct RemoteChatCacheKey: Equatable {
             }
             var remote = RemoteChat(id: chat.id, project: chat.projectID.uuidString, title: chat.title,
                 running: running, messages: messageInputs.map {
-                    RemoteMessage(id: $0.id, role: $0.kind, fullText: $0.text)
+                    RemoteMessage(id: $0.id, role: $0.kind, fullText: $0.text, origin: $0.origin)
                 }, approvals: allApprovals, turn: run?.turnID)
             if isWebVisible { remote.web = true }
             if chat.chatSearch == true { remote.chatSearch = true }
@@ -411,7 +412,7 @@ struct RemoteChatCacheKey: Equatable {
             queue = queued.prefix(RemoteQueuedMessage.chatLimit).map { message in
                 RemoteQueuedMessage(id: message.id, text: message.text,
                                     command: message.id.hasPrefix(Self.phoneQueuePrefix) ? String(message.id.dropFirst(Self.phoneQueuePrefix.count)) : nil,
-                                    claimed: claimed.contains(message.id) ? true : nil)
+                                    claimed: claimed.contains(message.id) ? true : nil, origin: message.origin)
             }
             if queued.count > RemoteQueuedMessage.chatLimit { queueCount = queued.count }
             // A priority message pauses the queue only until its interruption completes.

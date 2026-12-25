@@ -140,6 +140,8 @@ export const strings = {
   chatMissing: ['Чат не найден. Возможно, он истёк в облаке или закрыт на Mac.', 'Chat not found. It may have expired in the cloud or been closed on the Mac.'],
   chatStarting: ['Чат запускается на Mac. Он появится здесь через несколько секунд.', 'The chat is starting on the Mac. It will appear here in a few seconds.'],
   you: ['Ты', 'You'],
+  coordinator: ['Координатор', 'Coordinator'],
+  fromCoordinator: ['От координатора', 'From coordinator'],
   agent: ['Агент', 'Agent'],
   agentWorking: ['Агент работает…', 'Agent is working…'],
   messageTruncated: ['Сообщение сокращено. Полный текст — на Mac.', 'Message shortened. The full text is on the Mac.'],

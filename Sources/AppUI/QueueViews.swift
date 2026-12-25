@@ -85,7 +85,14 @@ struct QueuePanel: View {
                     .help(locked ?? L10n.text("Перетащи, чтобы изменить порядок отправки", "Drag to change the sending order"))
                     .accessibilityHidden(true)
             }
-            Text(message.text).font(.ui(.callout)).lineLimit(3)
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                if let author = message.origin?.label() {
+                    Text(author).font(.ui(.caption)).foregroundStyle(AppPalette.accentDeep)
+                        .padding(.horizontal, .ui(6)).padding(.vertical, .ui(1))
+                        .background(AppPalette.accentWash, in: Capsule())
+                }
+                Text(message.text).font(.ui(.callout)).lineLimit(3)
+            }
                 .frame(maxWidth: .infinity, alignment: .leading).help(message.text)
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) { if locked == nil { model.beginQueueEdit(message.id) } }

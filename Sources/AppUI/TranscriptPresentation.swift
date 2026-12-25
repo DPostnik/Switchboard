@@ -59,6 +59,7 @@ import AppCore
             var updated = item
             updated.timing = item.timing ?? items[index].timing
             updated.turnID = item.turnID ?? items[index].turnID
+            updated.origin = item.origin ?? items[index].origin
             guard items[index] != updated else { return }
             if index < split || updated.kind == "user" { prefixVersion &+= 1 }
             if updated.kind == "user", updated.text.contains("/remote-inbox/") { hasRemoteReceipts = true }
@@ -66,10 +67,12 @@ import AppCore
         } else if item.kind == "user", let index = items.firstIndex(where: {
             $0.kind == "user" && $0.id.hasPrefix("local-user:") && $0.text == item.text
         }) {
-            guard items[index] != item else { return }
+            var updated = item
+            updated.origin = item.origin ?? items[index].origin
+            guard items[index] != updated else { return }
             prefixVersion &+= 1
             if item.text.contains("/remote-inbox/") { hasRemoteReceipts = true }
-            items[index] = item
+            items[index] = updated
         } else {
             if item.kind == "user" {
                 prefixVersion &+= 1

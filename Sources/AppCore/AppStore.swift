@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import CSQLite
 import AgentContract
 import os
@@ -420,7 +421,7 @@ public actor AppStore {
             do {
                 try putApp(conn, bytes: bytes, state: migrated)
                 let stmt = try conn.statement(
-                    "DELETE FROM state WHERE key=? OR key=? OR key=? OR key=? OR key=? OR key=? OR key=?",
+                    "DELETE FROM state WHERE key=? OR key=? OR key=? OR key=? OR key=? OR key=? OR key=? OR key=?",
                     failure: ClientFailure(L10n.text("Не удалось удалить метрики чата", "Could not delete chat metrics"))
                 )
                 defer { sqlite3_reset(stmt); sqlite3_clear_bindings(stmt) }
@@ -431,6 +432,7 @@ public actor AppStore {
                 _ = ("transcript:" + threadID).withCString { sqlite3_bind_text(stmt, 4, $0, -1, Self.sqliteTransient) }
                 _ = ("transcript-revision:" + threadID).withCString { sqlite3_bind_text(stmt, 5, $0, -1, Self.sqliteTransient) }
                 _ = ("turnChanges:" + threadID).withCString { sqlite3_bind_text(stmt, 6, $0, -1, Self.sqliteTransient) }
+                _ = ("coordinatorSent:" + threadID).withCString { sqlite3_bind_text(stmt, 8, $0, -1, Self.sqliteTransient) }
                 if let dropHandoff {
                     _ = dropHandoff.withCString { sqlite3_bind_text(stmt, 7, $0, -1, Self.sqliteTransient) }
                 } else {
@@ -599,6 +601,43 @@ public actor AppStore {
         return (try? JSONDecoder().decode([String: TurnChanges].self, from: data)) ?? [:]
     }
 
+    // MARK: Coordinator messages
+
+    /// Messages the coordinator sent to the chat, oldest first.
+    public func loadCoordinatorSent(threadID: String) throws -> [CoordinatorSentMessageRecord] {
+        try withDatabase { conn in try coordinatorSent(conn, threadID) }
+    }
+    /// Adds the record, or replaces the one of the same message.
+    public func recordCoordinatorSent(_ record: CoordinatorSentMessageRecord, threadID: String) throws {
+        try withDatabase { conn in
+            var all = try coordinatorSent(conn, threadID).filter { $0.localID != record.localID }
+            all.append(record)
+            try putCoordinatorSent(conn, all.suffix(CoordinatorSentMessageRecord.chatLimit), threadID)
+        }
+    }
+    public func patchCoordinatorSentTurnID(threadID: String, localID: String, turnID: String) throws {
+        try withDatabase { conn in
+            var all = try coordinatorSent(conn, threadID)
+            guard let index = all.lastIndex(where: { $0.localID == localID }), all[index].turnID != turnID else { return }
+            all[index].turnID = turnID
+            try putCoordinatorSent(conn, all[...], threadID)
+        }
+    }
+    /// Forgets a message that was definitely not sent; the user's own message with the same text must not match it.
+    public func removeCoordinatorSent(threadID: String, localID: String) throws {
+        try withDatabase { conn in
+            let all = try coordinatorSent(conn, threadID), kept = all.filter { $0.localID != localID }
+            if kept.count != all.count { try putCoordinatorSent(conn, kept[...], threadID) }
+        }
+    }
+    private func coordinatorSent(_ conn: Connection, _ threadID: String) throws -> [CoordinatorSentMessageRecord] {
+        guard let data = try bytes(conn: conn, key: "coordinatorSent:" + threadID) else { return [] }
+        return try JSONDecoder().decode([CoordinatorSentMessageRecord].self, from: data)
+    }
+    private func putCoordinatorSent(_ conn: Connection, _ records: ArraySlice<CoordinatorSentMessageRecord>, _ threadID: String) throws {
+        try putRaw(conn, key: "coordinatorSent:" + threadID, bytes: JSONEncoder().encode(Array(records)))
+    }
+
     // MARK: Transcripts
 
     /// A late backfill must not overwrite a newer captured revision. Identical content (same revision and
@@ -640,27 +679,28 @@ public actor AppStore {
     /// neither keeps their transcripts nor evicts the open chat's.
     public func recentMessages(conversationID id: String, limit: Int) throws -> [TranscriptItem] {
         try withDatabase { conn in
-            let messages: [(id: String, kind: String, text: String, turn: String?)]
+            let messages: [(id: String, kind: String, text: String, turn: String?, origin: MessageOrigin?)]
             if let entry = transcripts[id] {
                 try checkIdentity(conn, conversationID: id, source: entry.snapshot.source)
-                messages = entry.items?.map { ($0.id, $0.kind, $0.text, $0.turnID) } ?? entry.snapshot.items.map { ($0.id, $0.presentation?.kind ?? $0.kind.rawValue, $0.text, $0.presentation?.turnID) }
+                messages = entry.items?.map { ($0.id, $0.kind, $0.text, $0.turnID, $0.origin) }
+                    ?? entry.snapshot.items.map { ($0.id, $0.presentation?.kind ?? $0.kind.rawValue, $0.text, $0.presentation?.turnID, $0.presentation?.origin) }
             } else {
                 guard let data = try bytes(conn: conn, key: "transcript:" + id) else { return [] }
                 let light = try JSONDecoder().decode(MessagesOnly.self, from: data)
                 guard light.version == AgentTranscriptSnapshot.schemaVersion, light.conversation.value == id else { throw ConversationIdentity.invalidStorage }
                 try checkIdentity(conn, conversationID: id, source: light.source)
-                messages = light.items.map { ($0.id, $0.presentation?.kind ?? $0.kind, $0.text, $0.presentation?.turnID) }
+                messages = light.items.map { ($0.id, $0.presentation?.kind ?? $0.kind, $0.text, $0.presentation?.turnID, $0.presentation?.origin) }
             }
             return messages.filter { $0.kind == "user" || $0.kind == "assistant" }.suffix(limit).map { message in
                 // Stored text as it is (the initializer would strip an interrupted-turn note from user text).
-                var item = TranscriptItem(id: message.id, kind: message.kind, text: ""); item.text = message.text; item.turnID = message.turn
+                var item = TranscriptItem(id: message.id, kind: message.kind, text: "", origin: message.origin); item.text = message.text; item.turnID = message.turn
                 return item
             }
         }
     }
     private struct MessagesOnly: Decodable {
         struct Item: Decodable {
-            struct Presentation: Decodable { let kind: String; let turnID: String? }
+            struct Presentation: Decodable { let kind: String; let turnID: String?; let origin: MessageOrigin? }
             let id: String
             let kind: String
             let text: String
@@ -942,5 +982,11 @@ public actor AppStore {
         _ = bytes.withUnsafeBytes { sqlite3_bind_blob(stmt, 2, $0.baseAddress, Int32($0.count), Self.sqliteTransient) }
         guard sqlite3_step(stmt) == SQLITE_DONE else { throw ClientFailure(L10n.text("Не удалось сохранить состояние", "Could not save state")) }
         markWALDirty()
+    }
+}
+
+extension CoordinatorSentMessageRecord {
+    public static func sha256(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }

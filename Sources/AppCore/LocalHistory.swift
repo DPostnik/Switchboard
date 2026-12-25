@@ -87,6 +87,77 @@ public enum LocalHistory {
         }
     }
 
+    /// Restores who wrote each user message: from the transcript shown or stored so far (`previous`), then from the
+    /// messages the coordinator is known to have sent. The app's own marker messages are left out.
+    public static func applyOrigin(to items: inout [TranscriptItem], records: [CoordinatorSentMessageRecord],
+                                   previous: [TranscriptItem] = []) {
+        restoreOrigin(in: &items, records: records, previous: previous)
+        items.removeAll(where: isBareMarker)
+    }
+
+    /// The same for an engine's history, whose items may lack their turn IDs.
+    public static func applyOrigin(to turns: [AgentHistoryTurn], records: [CoordinatorSentMessageRecord],
+                                   previous: [TranscriptItem] = []) -> [AgentHistoryTurn] {
+        var all = turns.flatMap { turn in
+            turn.items.map { item in
+                var item = item
+                item.turnID = item.turnID ?? turn.id
+                return item
+            }
+        }
+        let engine = all
+        restoreOrigin(in: &all, records: records, previous: previous)
+        guard all != engine || all.contains(where: isBareMarker) else { return turns }
+        var start = 0
+        return turns.map { turn in
+            defer { start += turn.items.count }
+            return turn.replacingItems(all[start..<start + turn.items.count].filter { !isBareMarker($0) })
+        }
+    }
+
+    private static func isBareMarker(_ item: TranscriptItem) -> Bool {
+        item.kind == "user" && item.origin == .system && item.text.isEmpty
+    }
+
+    private static func restoreOrigin(in items: inout [TranscriptItem], records: [CoordinatorSentMessageRecord], previous: [TranscriptItem]) {
+        struct TurnText: Hashable { let turn: String; let text: String }
+        var known: [String: MessageOrigin] = [:], knownTexts: [TurnText: MessageOrigin] = [:]
+        for item in previous where item.kind == "user" {
+            guard let origin = item.origin else { continue }
+            known[item.id] = origin
+            if let turn = item.turnID { knownTexts[TurnText(turn: turn, text: item.text)] = origin }
+        }
+        // Each record stands for one message, so the user's own message with the same text stays the user's.
+        var open = Set(records.indices)
+        let byID = Dictionary(records.indices.map { (records[$0].localID, $0) }, uniquingKeysWith: { _, last in last })
+        let byTurn = Dictionary(records.indices.compactMap { index in records[index].turnID.map { ($0, index) } }, uniquingKeysWith: { _, last in last })
+        let byText = Dictionary(grouping: records.indices, by: { records[$0].textSHA256 })
+        func sameText(_ item: TranscriptItem) -> Int? {
+            guard !open.isEmpty else { return nil }
+            return byText[CoordinatorSentMessageRecord.sha256(item.text)]?.first {
+                // Two different known turns are two different messages.
+                open.contains($0) && (records[$0].turnID == nil || item.turnID == nil)
+            }
+        }
+        for index in items.indices where items[index].kind == "user" {
+            let item = items[index]
+            if item.origin == nil {
+                items[index].origin = known[item.id] ?? item.turnID.flatMap { knownTexts[TurnText(turn: $0, text: item.text)] }
+            }
+            if let record = [byID[item.id], item.turnID.flatMap { byTurn[$0] }].compactMap({ $0 }).first(where: open.contains) {
+                open.remove(record)
+                items[index].origin = items[index].origin ?? .coordinator
+            } else if items[index].origin == .coordinator, let record = sameText(item) {
+                open.remove(record)
+            }
+        }
+        for index in items.indices where items[index].kind == "user" && items[index].origin == nil {
+            guard let record = sameText(items[index]) else { continue }
+            open.remove(record)
+            items[index].origin = .coordinator
+        }
+    }
+
     public static func items(_ snapshot: AgentTranscriptSnapshot) -> [TranscriptItem] {
         snapshot.items.map { entry in
             var item = entry.presentation ?? TranscriptItem(id: entry.id, kind: entry.kind.rawValue, text: entry.text)
@@ -117,7 +188,19 @@ public enum LocalHistory {
     }
 }
 
+extension MessageOrigin {
+    /// Shown on a message that the user did not write; nil for the user's own.
+    public func label(language: AppLanguage = L10n.language) -> String? {
+        self == .coordinator ? L10n.text("Координатор", "Coordinator", language: language) : nil
+    }
+}
+
 extension TranscriptItem {
+    /// The message as it is copied out of the app, with its author when the user did not write it.
+    public func copyText(language: AppLanguage = L10n.language) -> String {
+        guard kind == "user", let author = origin?.label(language: language) else { return text }
+        return author + ": " + text
+    }
     /// Agent items recorded before agent names were stored come from the original Codex connection; non-Codex history
     /// is named when it is read (`LocalHistory.items`). Newer items always carry their agent's name.
     public static let legacyAgentName = "Codex"

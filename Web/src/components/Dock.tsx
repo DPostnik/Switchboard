@@ -251,9 +251,9 @@ function QueueList({ engine, state, device, chat }: { engine: EngineLike; state:
   const shown = 3
   const rows = [
     ...queued.slice(0, Math.max(1, shown - sending.length)).map((item) => ({
-      id: item.id, queuedID: item.id, text: item.text, note: item.claimed ? s('queuedSending') : null, remote: Boolean(item.command), claimed: Boolean(item.claimed),
+      id: item.id, queuedID: item.id, text: item.text, note: item.claimed ? s('queuedSending') : null, remote: Boolean(item.command), claimed: Boolean(item.claimed), origin: item.origin,
     })),
-    ...sending.map(({ command, note }) => ({ id: 'command:' + command.id, queuedID: null as string | null, text: displayPastedTexts(command.text), note, remote: true, claimed: true })),
+    ...sending.map(({ command, note }) => ({ id: 'command:' + command.id, queuedID: null as string | null, text: displayPastedTexts(command.text), note, remote: true, claimed: true, origin: null })),
   ]
   const title = chat.queuePaused ? s('queuePaused') : t(`В очереди · ${total}`, `Queued · ${total}`)
 
@@ -312,6 +312,7 @@ function QueueList({ engine, state, device, chat }: { engine: EngineLike; state:
                   <span className="queue-origin" title={row.remote ? s('fromBrowser') : s('fromMac')}>
                     <Icon name={row.remote ? 'phone' : 'desktop'} size={14} label={row.remote ? s('fromBrowser') : s('fromMac')} />
                   </span>
+                  {row.origin === 'coordinator' && <span className="tag" title={s('fromCoordinator')}>{s('coordinator')}</span>}
                   <span className="queue-text" title={row.text.trim()}>{row.text.trim()}</span>
                   {row.note ? (
                     <span className="queue-note">{row.note}</span>

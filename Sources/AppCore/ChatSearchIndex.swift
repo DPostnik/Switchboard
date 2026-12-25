@@ -9,7 +9,7 @@ import os
 public actor ChatSearchIndex {
     public static let fileName = "chat-index.sqlite"
     /// Bump to rebuild every chat after a schema or extraction change.
-    static let schemaVersion = "3"
+    static let schemaVersion = "4"
     /// Longer messages (pasted logs) are cut; the start carries the meaning.
     public static let messageLimit = 20_000
 
@@ -400,7 +400,7 @@ public actor ChatSearchIndex {
     /// Only the fields the index needs; decoding skips presentation detail and tool output.
     private struct LightSnapshot: Decodable {
         struct Item: Decodable {
-            struct Presentation: Decodable { let timing: ResponseTiming? }
+            struct Presentation: Decodable { let timing: ResponseTiming?; let origin: MessageOrigin? }
             let kind: AgentTranscriptItem.Kind
             let text: String
             let presentation: Presentation?
@@ -411,7 +411,7 @@ public actor ChatSearchIndex {
         let items: [Item]
     }
 
-    struct Message: Equatable { var role: String; var text: String; var date: Date? }
+    struct Message: Equatable { var role: String; var text: String; var date: Date?; var origin: MessageOrigin? = nil }
 
     static func messages(_ data: Data?, info: ChatInfo, decoder: JSONDecoder) -> [Message] {
         guard let data, let snapshot = try? decoder.decode(LightSnapshot.self, from: data),
@@ -422,14 +422,14 @@ public actor ChatSearchIndex {
             let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }
             return Message(role: item.kind.rawValue, text: text.count > messageLimit ? String(text.prefix(messageLimit)) : text,
-                           date: item.presentation?.timing?.completedAt)
+                           date: item.presentation?.timing?.completedAt, origin: item.presentation?.origin)
         }
     }
 
     // MARK: Storage
 
     /// One searchable row of `messages`; header rows carry negative positions.
-    private struct MessageRow { var position: Int; var role: String; var date: Double?; var text: String }
+    private struct MessageRow { var position: Int; var role: String; var date: Double?; var text: String; var origin: String? = nil }
 
     /// `chat_id` is unindexed in the FTS5 table, so deletes go through the rowids recorded in `message_rows`
     /// instead of scanning every message. Positions below `?` select the rows: 0 for the header only.
@@ -447,7 +447,8 @@ public actor ChatSearchIndex {
             """, [info.id, info.projectID, info.project, info.projectPath, info.title, info.agent, info.archived ? 1 : 0,
                   info.updated.timeIntervalSince1970, info.summary, info.updated.timeIntervalSince1970, started, messages.count, first])
         let rows = messages.enumerated().dropFirst(from).map { position, message in
-            MessageRow(position: position, role: message.role, date: message.date?.timeIntervalSince1970, text: message.text)
+            MessageRow(position: position, role: message.role, date: message.date?.timeIntervalSince1970, text: message.text,
+                       origin: message.origin?.rawValue)
         }
         try insertMessages(conn, chatID: info.id, headerRows(info) + rows)
     }
@@ -461,14 +462,14 @@ public actor ChatSearchIndex {
 
     /// Every inserted message records its rowid, which later deletes look up by chat.
     private static func insertMessages(_ conn: Connection, chatID: String, _ rows: [MessageRow]) throws {
-        let insert = try conn.statement("INSERT INTO messages (chat_id, position, role, date, text) VALUES (?,?,?,?,?)")
+        let insert = try conn.statement("INSERT INTO messages (chat_id, position, role, date, text, origin) VALUES (?,?,?,?,?,?)")
         let record = try conn.statement("INSERT INTO message_rows (chat_id, row, position) VALUES (?,?,?)")
         defer {
             sqlite3_reset(insert); sqlite3_clear_bindings(insert)
             sqlite3_reset(record); sqlite3_clear_bindings(record)
         }
         for row in rows {
-            try step(insert, [chatID, row.position, row.role, row.date, row.text])
+            try step(insert, [chatID, row.position, row.role, row.date, row.text, row.origin])
             try step(record, [chatID, Int(sqlite3_last_insert_rowid(conn.db)), row.position])
         }
     }
@@ -484,7 +485,7 @@ public actor ChatSearchIndex {
         try cachedStep(conn, "DELETE FROM message_digests WHERE chat_id=?", [id])
     }
 
-    /// FNV-1a over role, text and time of the first `prefix` messages and of all of them: an equal prefix digest
+    /// FNV-1a over role, origin, text and time of the first `prefix` messages and of all of them: an equal prefix digest
     /// means the stored messages are still the transcript's first ones.
     static func digests(_ messages: [Message], prefix: Int) -> (prefix: String, all: String) {
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
@@ -492,6 +493,8 @@ public actor ChatSearchIndex {
         var atPrefix = prefix == 0 ? String(hash, radix: 16) : ""
         for (offset, message) in messages.enumerated() {
             for byte in message.role.utf8 { mix(byte) }
+            mix(0x1f)
+            for byte in (message.origin?.rawValue ?? "").utf8 { mix(byte) }
             mix(0x1f)
             for byte in message.text.utf8 { mix(byte) }
             mix(0x1f)
@@ -562,7 +565,7 @@ public actor ChatSearchIndex {
                 CREATE TABLE chats (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, project TEXT NOT NULL, project_path TEXT NOT NULL,
                     title TEXT NOT NULL, agent TEXT NOT NULL, archived INTEGER NOT NULL, updated REAL NOT NULL, summary TEXT NOT NULL,
                     content_updated REAL NOT NULL, started REAL NOT NULL, message_count INTEGER NOT NULL, first_request TEXT NOT NULL);
-                CREATE VIRTUAL TABLE messages USING fts5(chat_id UNINDEXED, position UNINDEXED, role UNINDEXED, date UNINDEXED, text,
+                CREATE VIRTUAL TABLE messages USING fts5(chat_id UNINDEXED, position UNINDEXED, role UNINDEXED, date UNINDEXED, text, origin UNINDEXED,
                     tokenize='unicode61 remove_diacritics 2');
                 CREATE TABLE message_rows (chat_id TEXT NOT NULL, row INTEGER NOT NULL, position INTEGER NOT NULL);
                 CREATE INDEX message_rows_chat ON message_rows (chat_id);

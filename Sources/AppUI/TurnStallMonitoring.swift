@@ -10,8 +10,8 @@ import AppCore
     var awakeSince: Date?
     /// Chat ID -> activity of its running turn.
     var turns: [String: TurnActivityTracker] = [:]
-    /// Chat ID -> the running turn's request as the user wrote it, for Retry.
-    var prompts: [String: (turnID: String, text: String)] = [:]
+    /// Chat ID -> the running turn's request without Switchboard's notes and who wrote it, for Retry.
+    var prompts: [String: (turnID: String, text: String, origin: MessageOrigin?)] = [:]
     /// Chat ID -> turn the app already stopped at a runaway limit.
     var autoStopped: [String: String] = [:]
     /// Chats whose Retry waits for the interruption to be accepted.
@@ -37,15 +37,15 @@ import AppCore
         }
     }
 
-    func noteTurnPrompt(_ text: String, chatID: String, turnID: String) {
-        turnStallClock.prompts[chatID] = (turnID, text)
+    func noteTurnPrompt(_ text: String, chatID: String, turnID: String, origin: MessageOrigin? = nil) {
+        turnStallClock.prompts[chatID] = (turnID, text, origin)
     }
 
     func observeTurnActivityItem(_ item: TranscriptItem, chatID: String, now: Date = Date()) {
         updateTurnActivity(chatID, turnID: item.turnID) { $0.observe(item, at: now) }
         if item.kind == "user", let turn = item.turnID, turnStallClock.turns[chatID]?.turnID == turn,
            turnStallClock.prompts[chatID]?.turnID != turn {
-            noteTurnPrompt(item.text, chatID: chatID, turnID: turn)
+            noteTurnPrompt(item.text, chatID: chatID, turnID: turn, origin: item.origin)
         }
     }
     func observeTurnActivityDelta(turnID: String?, chatID: String, now: Date = Date()) {
@@ -103,7 +103,7 @@ import AppCore
             turnStallClock.autoStopped[chatID] = turn.turnID
             warning = stall.autoStopNotice()
             ChatEventLog.append(chat: chatID, kind: "turn", text: "Turn \(turn.turnID) stopped by the app: " + stall.autoStopNotice(language: .english))
-            Task { await interruptThread(chatID) }
+            Task { await interruptThread(chatID, pauseOwner: .appError) }
         }
         return !turnStallClock.turns.isEmpty
     }
@@ -134,14 +134,14 @@ import AppCore
         // An unconfirmed interruption must not leave a claim that repeats the request when the turn completes later.
         guard await interruptThread(chatID), hasChat(chatID), !isChangingChat(chatID) else { return }
         let message = QueuedMessage(id: "local-user:" + UUID().uuidString, threadID: chatID, projectID: chat.projectID,
-                                    text: prompt.text, model: dispatchModel(chat), effort: dispatchEffort(chat))
+                                    text: prompt.text, model: dispatchModel(chat), effort: dispatchEffort(chat), origin: prompt.origin)
         state.queuedMessages = [message] + queuedMessages
         if runs[chatID]?.turnID == turn {
             runs[chatID, default: ChatRunState()].priorityMessageID = message.id
         } else if let end = completedTurns[chatID + ":" + turn], end.status == .cancelled || end.status == .completed, !end.hasError,
                   !isBusy(threadID: chatID) {
             // The turn ended before the interrupt call returned.
-            runs[chatID, default: ChatRunState()].queuePaused = false
+            releaseQueue(chatID)
             runs[chatID, default: ChatRunState()].interruptedFor = end.status == .cancelled ? message.id : nil
             scheduleQueue(threadID: chatID)
         }

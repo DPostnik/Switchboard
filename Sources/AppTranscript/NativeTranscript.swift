@@ -1744,12 +1744,15 @@ public struct NativeTranscript: NSViewRepresentable {
         } else if item.kind == AgentPlan.itemKind, let plan = item.plan {
             renderPlan(plan, id: item.id, into: result)
         } else {
-            if item.kind == "user", let phase = item.phase {
-                let header = NSMutableAttributedString(string: phase + "\n", attributes: [
+            if item.kind == "user", let title = Self.outgoingHeader(item) {
+                let header = NSMutableAttributedString(string: title + "\n", attributes: [
                     .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
                     .foregroundColor: AppPalette.ns.muted,
                     .responseHeader: true
                 ])
+                if let author = item.origin?.label() {
+                    header.addAttribute(.foregroundColor, value: AppPalette.ns.accentDeep, range: NSRange(location: 0, length: (author as NSString).length))
+                }
                 result.append(header)
             }
             if item.showsAuthor, let timing = item.timing {
@@ -2127,13 +2130,19 @@ public struct NativeTranscript: NSViewRepresentable {
         if outgoing { text.addAttribute(.outgoingBubble, value: inset, range: bubble) }
     }
 
-    private struct InsetKey: Hashable { var text: String; var phase: String?; var width: CGFloat }
+    private struct InsetKey: Hashable { var text: String; var header: String?; var width: CGFloat }
     /// Measured bubble insets: a user message is measured once per column width, not on every restyle and reopen.
     private static var insets: [InsetKey: CGFloat] = [:]
 
+    /// The line over a user message: its author when that is not the user, and its delivery state.
+    static func outgoingHeader(_ item: TranscriptItem) -> String? {
+        let parts = [item.origin?.label(), item.phase].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     /// Left edge of a user bubble that hugs its text, up to 78% of the column.
     static func outgoingInset(_ item: TranscriptItem, width: CGFloat) -> CGFloat {
-        let key = InsetKey(text: item.text, phase: item.phase, width: width)
+        let key = InsetKey(text: item.text, header: outgoingHeader(item), width: width)
         if let known = insets[key] { return known }
         let inset = measureOutgoingInset(item, width: width)
         if insets.count >= 4_096 { insets.removeAll() }
@@ -2151,8 +2160,8 @@ public struct NativeTranscript: NSViewRepresentable {
         if body.length > 2_000 { return max(0, width - maxText - 32) }
         var textWidth = body.boundingRect(with: NSSize(width: maxText, height: .greatestFiniteMagnitude),
                                           options: [.usesLineFragmentOrigin, .usesFontLeading]).width
-        if let phase = item.phase {
-            let header = NSAttributedString(string: phase, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold)])
+        if let title = outgoingHeader(item) {
+            let header = NSAttributedString(string: title, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold)])
             textWidth = max(textWidth, header.size().width)
         }
         // Line fragment padding and rounding must not wrap the last word of a hugging bubble.
@@ -2270,9 +2279,9 @@ public struct NativeTranscript: NSViewRepresentable {
             let id = String(value.dropFirst("app-copy:".count))
             guard let item = previous.first(where: { $0.id == id && ($0.kind == "user" || $0.kind == "assistant") }),
                   item.showsCopyControl, !item.text.isEmpty else { return true }
-            // Copy the source body only, never rendered headers, disclosures or adjacent messages.
+            // Copy the source body and, when the user did not write it, its author; never rendered headers, disclosures or adjacent messages.
             pasteboard.clearContents()
-            let succeeded = pasteboard.setString(item.text, forType: .string)
+            let succeeded = pasteboard.setString(item.copyText(), forType: .string)
             showCopyFeedback(id: id, succeeded: succeeded, block: nil)
             return true
         }

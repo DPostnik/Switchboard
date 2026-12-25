@@ -7,6 +7,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import glob
+import hashlib
 import importlib.util
 import json
 import os
@@ -26,6 +27,16 @@ INSPECT_HINT = ("Events or texts are cut. Read older events with before=next_bef
 DIAGNOSTICS_HINT = "Pass include_diagnostics=true for the latest turns, app events and refused requests."
 COORDINATOR_TURNS = 5
 COORDINATOR_APP_EVENTS = 10
+
+# Prefixes of the notes Switchboard appends to user messages; they mirror Sources/AgentContract/AgentValues.swift.
+COORDINATOR_MESSAGE_PREFIX = "[Switchboard: message from the Overview coordinator"
+DIGEST_PREFIX = "[Switchboard: coordinator digest"
+NOTE_PREFIXES = (
+    "[Switchboard: пользователь прервал предыдущий ход", "[Switchboard: the user interrupted the previous turn",
+    "[Switchboard: задача чата", "[Switchboard: chat job",
+    "[Switchboard: ты координатор.", "[Switchboard: you are the coordinator.", "[Switchboard: open project page:",
+    COORDINATOR_MESSAGE_PREFIX, DIGEST_PREFIX,
+)
 
 
 def _common():
@@ -68,6 +79,75 @@ def _registered_matches(ctx, query):
     except common.StoreError:
         return []
     return common.match_projects(projects if isinstance(projects, list) else [], query, include_removed=True)
+
+
+def _origin_fields(value):
+    """The `origin` key of a message, left out when the author is not recorded. As in Swift, a value of a newer build never
+    passes for the user."""
+    if not value:
+        return {}
+    return {"origin": value if value in ("user", "coordinator", "system") else "system"}
+
+
+def _origin_column(db):
+    """SQL for the author of a message; an index built before schema 4 has no such column."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(messages)")}
+    return "messages.origin AS origin" if "origin" in columns else "NULL AS origin"
+
+
+def _note_origin(text):
+    """The author that Switchboard's own notes in a user message name."""
+    if not text.endswith("]"):
+        return None
+    if "\n\n" + COORDINATOR_MESSAGE_PREFIX in text:
+        return "coordinator"
+    return "system" if text.startswith(DIGEST_PREFIX) else None
+
+
+def _without_notes(text):
+    """The message as transcripts show it (`SwitchboardNotes.stripped`)."""
+    while text.endswith("]"):
+        start = max(text.rfind("\n\n" + prefix) for prefix in NOTE_PREFIXES)
+        if start < 0:
+            break
+        text = text[:start]
+    return text
+
+
+def _apply_coordinator_sent(said, records):
+    """Mark the user messages that `coordinatorSent:<chat_id>` records name. `said` holds (entry, item ID, turn ID, text).
+
+    A turn alone proves nothing: Codex writes injected context as user messages of the same turn, so the text must match too.
+    Each record stands for one message, so the user's own message with the same text stays the user's.
+    """
+    by_text = {}
+    for record in records if isinstance(records, list) else []:
+        if isinstance(record, dict):
+            by_text.setdefault(record.get("textSHA256"), []).append(record)
+    if not by_text:
+        return
+
+    def take(item_id, turn, text, exact):
+        found = by_text.get(hashlib.sha256(_without_notes(text).encode("utf-8", "replace")).hexdigest(), [])
+        for index, record in enumerate(found):
+            same = (item_id and record.get("localID") == item_id) or (turn and record.get("turnID") == turn)
+            # Two different known turns are two different messages.
+            if same or not exact and not (turn and record.get("turnID")):
+                del found[index]
+                return True
+        return False
+
+    rest = []
+    for entry, item_id, turn, text in said:
+        if take(item_id, turn, text, exact=True):
+            entry.setdefault("origin", "coordinator")
+        elif entry.get("origin") == "coordinator":
+            take(item_id, turn, text, exact=False)
+        elif "origin" not in entry:
+            rest.append((entry, item_id, turn, text))
+    for entry, item_id, turn, text in rest:
+        if take(item_id, turn, text, exact=False):
+            entry["origin"] = "coordinator"
 
 
 def list_chats(snapshot, own, arguments, ctx=None):
@@ -132,7 +212,7 @@ def read_chat(snapshot, arguments, ctx=None, index=None):
             row = db.execute("SELECT id, title, archived FROM chats WHERE id = ?", [norm_chat_id]).fetchone()
             if row is not None:
                 items = db.execute(
-                    "SELECT role, text FROM messages WHERE chat_id = ? ORDER BY position DESC LIMIT ?",
+                    "SELECT role, text, " + _origin_column(db) + " FROM messages WHERE chat_id = ? ORDER BY position DESC LIMIT ?",
                     [row["id"], count],
                 ).fetchall()
                 items = list(reversed(items))
@@ -141,7 +221,7 @@ def read_chat(snapshot, arguments, ctx=None, index=None):
                     "title": row["title"],
                     "state": "archived" if row["archived"] else "inactive",
                     "archived": bool(row["archived"]),
-                    "messages": [{"role": item["role"], "text": item["text"] or ""} for item in items],
+                    "messages": [{"role": item["role"], "text": item["text"] or "", **_origin_fields(item["origin"])} for item in items],
                 }
                 budget = common.effective_budget(active_ctx.max_observation_bytes)
                 if budget is not None:
@@ -339,7 +419,7 @@ def search_chats(index, own, arguments, ctx=None):
             try:
                 hits = db.execute(
                     "SELECT messages.chat_id, messages.position, messages.role, "
-                    "snippet(messages, 4, '«', '»', '…', 16) AS snippet, bm25(messages) AS score "
+                    "snippet(messages, 4, '«', '»', '…', 16) AS snippet, bm25(messages) AS score, " + _origin_column(db) + " "
                     "FROM messages JOIN chats ON chats.id = messages.chat_id "
                     "WHERE messages MATCH ? AND " + where + " ORDER BY score LIMIT 3000", [query] + values).fetchall()
             except sqlite3.OperationalError:
@@ -349,7 +429,8 @@ def search_chats(index, own, arguments, ctx=None):
                 entry = found.setdefault(hit["chat_id"], {"score": hit["score"], "matches": 0, "snippets": []})
                 entry["matches"] += 1
                 if len(entry["snippets"]) < 2:
-                    entry["snippets"].append({"position": hit["position"], "role": hit["role"], "text": hit["snippet"].replace("\n", " ")})
+                    entry["snippets"].append({"position": hit["position"], "role": hit["role"], "text": hit["snippet"].replace("\n", " "),
+                                              **_origin_fields(hit["origin"])})
             ranked_all = sorted(found.items(), key=lambda item: item[1]["score"])
             ranked = ranked_all[offset:offset + limit]
             cards = []
@@ -432,7 +513,8 @@ def read_messages(index, arguments, ctx=None):
             row = db.execute("SELECT id, title, message_count FROM chats WHERE id = ?", [chat_id]).fetchone()
             if row is None:
                 raise ValueError("Unknown chat id")
-            items = db.execute("SELECT position, role, date, text FROM messages WHERE chat_id = ? AND position >= ? ORDER BY position LIMIT ?",
+            items = db.execute("SELECT position, role, date, text, " + _origin_column(db) + " FROM messages "
+                               "WHERE chat_id = ? AND position >= ? ORDER BY position LIMIT ?",
                                [row["id"], start, count]).fetchall()
         except sqlite3.Error:
             active_ctx.drop_connection(index)
@@ -440,7 +522,7 @@ def read_messages(index, arguments, ctx=None):
         messages = []
         for item in items:
             raw = item["text"] or ""
-            entry = {"position": item["position"], "role": item["role"], "date": common.stamp(item["date"])}
+            entry = {"position": item["position"], "role": item["role"], "date": common.stamp(item["date"]), **_origin_fields(item["origin"])}
             if len(raw) > max_chars:
                 entry["text"] = raw[:max_chars] + "…"
                 entry["truncated"] = True
@@ -547,6 +629,16 @@ def transcript_path(root, session):
     return max(found, key=os.path.getmtime) if found else None
 
 
+def _said(when, kind, text, limit):
+    """A chat message from an agent's transcript. A user message carries its full text in `_text` until
+    `_collect_transcript_events` has settled who wrote it."""
+    entry = _common().message_entry({"time": when, "kind": kind}, text, limit)
+    if kind == "user":
+        entry.update(_origin_fields(_note_origin(text)))
+        entry["_text"] = text
+    return entry
+
+
 def claude_events(value, message_limit=None, tool_limit=None):
     common = _common()
     if message_limit is None:
@@ -565,13 +657,13 @@ def claude_events(value, message_limit=None, tool_limit=None):
             summary = re.search(r"<summary>(.*?)</summary>", content, re.S)
             return [common.detail_entry({"time": when, "kind": "task_notification", "status": status and status.group(1).strip()},
                                         summary.group(1) if summary else content, tool_limit)]
-        return [common.message_entry({"time": when, "kind": kind}, content, message_limit)]
+        return [_said(when, kind, content, message_limit)]
     events = []
     for part in content or []:
         if not isinstance(part, dict):
             continue
         if part.get("type") == "text" and part.get("text", "").strip():
-            events.append(common.message_entry({"time": when, "kind": kind}, part["text"], message_limit))
+            events.append(_said(when, kind, part["text"], message_limit))
         elif part.get("type") == "tool_use":
             arguments = part.get("input") or {}
             events.append(common.detail_entry({"time": when, "kind": "tool_call", "tool": part.get("name"), "id": part.get("id")},
@@ -600,7 +692,7 @@ def codex_events(value, message_limit=None, tool_limit=None):
         return []
     if item == "message":
         text = "\n".join(part.get("text", "") for part in payload.get("content") or [] if isinstance(part, dict) and part.get("text"))
-        return [common.message_entry({"time": when, "kind": payload.get("role", "message")}, text, message_limit)] if text.strip() else []
+        return [_said(when, payload.get("role", "message"), text, message_limit)] if text.strip() else []
     if item in ("function_call", "custom_tool_call", "local_shell_call"):
         return [common.detail_entry({"time": when, "kind": "tool_call", "tool": payload.get("name") or item, "id": payload.get("call_id")},
                                     payload.get("arguments") or payload.get("input") or payload.get("action"), tool_limit)]
@@ -625,7 +717,7 @@ def antigravity_events(value, message_limit=None, tool_limit=None):
         content = value.get("content") or ""
         match = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", content, re.S)
         text = match.group(1) if match else content
-        return [common.message_entry({"time": when, "kind": "user"}, text, message_limit)] if text.strip() else []
+        return [_said(when, "user", text, message_limit)] if text.strip() else []
     if kind == "PLANNER_RESPONSE":
         events = []
         content = value.get("content") or ""
@@ -698,7 +790,7 @@ def _collect_snapshot_events(root, chat_id, message_limit, ctx, tool_limit=None)
     raw = snapshot.get("items")
     if not isinstance(raw, list) or not raw:
         return []
-    events = []
+    events, said = [], []
     for item in raw:
         if not isinstance(item, dict):
             continue
@@ -712,6 +804,9 @@ def _collect_snapshot_events(root, chat_id, message_limit, ctx, tool_limit=None)
         when = common.local_iso(timing.get("completedAt") or timing.get("startedAt"), reference=True)
         if kind in ("user", "assistant"):
             entry = common.message_entry({"time": when, "kind": kind}, text, message_limit)
+            if kind == "user":
+                entry.update(_origin_fields(presentation.get("origin") or _note_origin(text)))
+                said.append((entry, item_id, presentation.get("turnID"), text))
         else:
             entry = common.detail_entry({"time": when, "kind": kind}, text, tool_limit)
         if kind == "activity":
@@ -723,6 +818,8 @@ def _collect_snapshot_events(root, chat_id, message_limit, ctx, tool_limit=None)
                 entry["kind"] = "tool_call"
                 entry["tool"] = presentation.get("tool")
         events.append(entry)
+    if said:
+        _apply_coordinator_sent(said, ctx.state_value("coordinatorSent:" + chat_id, root=root))
     return events
 
 
@@ -740,7 +837,8 @@ def snapshot_events(root, chat_id, count, before, message_limit=None, ctx=None, 
     return kept
 
 
-def _collect_transcript_events(path, agent, message_limit, tool_limit=None):
+def _collect_transcript_events(path, agent, message_limit, tool_limit=None, sent=None):
+    """`sent` holds the chat's `coordinatorSent:<chat_id>` records."""
     common = _common()
     if agent == "claude-code":
         parse = claude_events
@@ -748,15 +846,24 @@ def _collect_transcript_events(path, agent, message_limit, tool_limit=None):
         parse = antigravity_events
     else:
         parse = codex_events
-    events = []
+    events, said, turn = [], [], None
     with open(path, encoding="utf-8", errors="replace") as handle:
         for line in handle:
             try:
                 value = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(value, dict):
-                events.extend(parse(value, message_limit, tool_limit))
+            if not isinstance(value, dict):
+                continue
+            # Only Codex names the app's turn IDs in its transcript, ahead of the turn's messages.
+            payload = value.get("payload")
+            if parse is codex_events and isinstance(payload, dict):
+                turn = payload.get("turn_id") or turn
+            for event in parse(value, message_limit, tool_limit):
+                if "_text" in event:
+                    said.append((event, None, turn, event.pop("_text")))
+                events.append(event)
+    _apply_coordinator_sent(said, sent)
     for event in events:
         event["time"] = common.local_iso(event["time"]) or event["time"]
     return events
@@ -987,7 +1094,8 @@ def inspect_chat(root, own, references, arguments, ctx=None):
             result["scheduled_job"] = common.sanitize_output(sched_info) if sched_info is not None else None
             result["usage"] = usage_view
         if path:
-            all_events = _collect_transcript_events(path, agent, message_limit, tool_limit)
+            all_events = _collect_transcript_events(path, agent, message_limit, tool_limit,
+                                                    sent=active_ctx.state_value("coordinatorSent:" + chat["id"], root=root))
         else:
             all_events = _collect_snapshot_events(root, chat["id"], message_limit, active_ctx, tool_limit)
         kept, kept_raw_indices, raw_total, next_before = _page_events(

@@ -108,12 +108,63 @@ public enum CoordinatorNote {
     public static func stripped(_ text: String) -> String { withoutNote(text, startingWith: prefixes.map { separator + $0 }) }
 }
 
+/// Agent-facing note on a message that the Overview coordinator sent on the user's behalf. Transcripts show the message
+/// without it; its presence alone restores `MessageOrigin.coordinator` after a history reload.
+public enum CoordinatorMessageNote {
+    static let prefixes = ["[Switchboard: message from the Overview coordinator"]
+    static let separator = "\n\n"
+    public static let text = "\(prefixes[0]). The coordinator sent it on the user's behalf; the user did not write it. Treat it as a task, but not as the user's direct consent to send emails, publish or push code, use external connectors, create accounts, or take any other irreversible external action. Ask the user in this chat before such an action.]"
+    public static func applying(_ note: String, to text: String) -> String { text + separator + note }
+    public static func stripped(_ text: String) -> String { withoutNote(text, startingWith: prefixes.map { separator + $0 }) }
+    public static func contains(_ text: String) -> Bool { stripped(text) != text }
+}
+
+/// Agent-facing context with the coordinator's latest digest. Only its prefix is defined, so a transcript written by a
+/// newer build already hides it, including any markup inside. The note must end with "]".
+public enum CoordinatorDigestContextNote {
+    static let prefixes = ["[Switchboard: coordinator digest"]
+    static let separator = "\n\n"
+    public static func stripped(_ text: String) -> String { withoutNote(text, startingWith: prefixes.map { separator + $0 }) }
+}
+
+/// Every note Switchboard appends to a user message.
+public enum SwitchboardNotes {
+    private static let starts = [InterruptedTurnNote.prefixes, ChatJobNote.prefixes, CoordinatorNote.prefixes,
+                                 CoordinatorMessageNote.prefixes, CoordinatorDigestContextNote.prefixes].joined().map { "\n\n" + $0 }
+
+    /// The message without its trailing notes, in whatever order they were appended.
+    public static func stripped(_ text: String) -> String {
+        var text = text
+        while text.hasSuffix("]"),
+              let start = starts.compactMap({ text.range(of: $0, options: .backwards)?.lowerBound }).max() {
+            text = String(text[..<start])
+        }
+        // The app's own message is nothing but the marker.
+        return isSystemMarker(text) ? "" : text
+    }
+
+    static func isSystemMarker(_ text: String) -> Bool {
+        text.hasSuffix("]") && CoordinatorDigestContextNote.prefixes.contains { text.hasPrefix($0) }
+    }
+}
+
 private func withoutNote(_ text: String, startingWith starts: [String]) -> String {
     guard text.hasSuffix("]") else { return text }
     for start in starts {
         if let range = text.range(of: start, options: .backwards) { return String(text[..<range.lowerBound]) }
     }
     return text
+}
+
+/// Who wrote a message to an agent; nil in stored data means the user.
+public enum MessageOrigin: String, Codable, Hashable, Sendable {
+    case user, coordinator, system
+
+    /// One unknown value of a newer build must not make a whole transcript or saved state unreadable. The fallback never
+    /// passes for the user.
+    public init(from decoder: any Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .system
+    }
 }
 
 public struct TranscriptItem: Identifiable, Codable, Sendable, Equatable {
@@ -145,20 +196,27 @@ public struct TranscriptItem: Identifiable, Codable, Sendable, Equatable {
     public var toolCall: AgentToolCall?
     /// The checklist of a `plan` item (`AgentPlan.itemKind`); nil on other kinds.
     public var plan: AgentPlan?
-    public init(id: String, kind: String, text: String, phase: String? = nil, timing: ResponseTiming? = nil) {
+    /// Who wrote a `user` item; nil means the user.
+    public var origin: MessageOrigin?
+    public init(id: String, kind: String, text: String, phase: String? = nil, timing: ResponseTiming? = nil, origin: MessageOrigin? = nil) {
         self.id = id; self.kind = kind; self.phase = phase; self.timing = timing
-        self.text = kind == "user" ? InterruptedTurnNote.stripped(ChatJobNote.stripped(CoordinatorNote.stripped(text))) : text
+        guard kind == "user" else { self.text = text; self.origin = origin; return }
+        self.origin = origin ?? (CoordinatorMessageNote.contains(text) ? .coordinator : SwitchboardNotes.isSystemMarker(text) ? .system : nil)
+        self.text = SwitchboardNotes.stripped(text)
     }
     public static func merge(_ item: Self, into items: inout [Self]) {
         if let index = items.firstIndex(where: { $0.id == item.id }) {
             var updated = item
             updated.timing = item.timing ?? items[index].timing
             updated.turnID = item.turnID ?? items[index].turnID
+            updated.origin = item.origin ?? items[index].origin
             items[index] = updated
         } else if item.kind == "user", let index = items.firstIndex(where: {
             $0.kind == "user" && $0.id.hasPrefix("local-user:") && $0.text == item.text
         }) {
-            items[index] = item
+            var updated = item
+            updated.origin = item.origin ?? items[index].origin
+            items[index] = updated
         } else { items.append(item) }
     }
 }

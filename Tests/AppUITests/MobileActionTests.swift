@@ -418,3 +418,32 @@ import TestSupport
         #expect(!FileManager.default.fileExists(atPath: inbox.appendingPathComponent(refused.id.lowercased()).path))
     }
 }
+
+@Test @MainActor func remoteMessagesNameTheCoordinatorWithoutChangingTheText() async throws {
+    try await withMobileActionFixture { model, _, _, project in
+        model.state.chats = [Chat(id: "existing", projectID: project.id, title: "Chat", model: "fixture-model")]
+        model.chatID = "existing"
+        model.items = [TranscriptItem(id: "u", kind: "user", text: "Fix it")]
+        model.state.queuedMessages = [
+            QueuedMessage(id: "q1", threadID: "existing", projectID: project.id, text: "Next", model: "", effort: "", origin: .coordinator),
+            QueuedMessage(id: "q2", threadID: "existing", projectID: project.id, text: "Mine", model: "", effort: "")]
+        func published() async throws -> RemoteChat {
+            try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first)
+        }
+        #expect(try await published().messages.first?.origin == nil)
+        // The snapshot cache must notice a change of the author alone.
+        model.items = [TranscriptItem(id: "u", kind: "user", text: "Fix it", origin: .coordinator)]
+        let chat = try await published()
+        #expect(chat.messages.first?.origin == .coordinator && chat.messages.first?.text == "Fix it")
+        #expect(chat.queue?.map(\.origin) == [.coordinator, nil] && chat.queue?.first?.text == "Next")
+        // The cloud table may lack the author; the snapshot then supplies it.
+        #expect(chat.transcript(full: [RemoteWebMessage(id: "u", seq: 0, role: "user", fullText: "Fix it")]).first?.origin == .coordinator)
+        #expect(chat.transcript(full: [RemoteWebMessage(id: "o", seq: 0, role: "user", fullText: "Old", origin: .coordinator)]).first?.origin == .coordinator)
+    }
+    let web = await MobileRemoteHost.prepareWebMessages(stored: [.init(id: "u", role: "user", text: "Fix it", turnID: nil, origin: .coordinator)],
+                                                        live: [], limit: 5, previousSeqs: [:])
+    #expect(web.messages.map(\.origin) == [.coordinator])
+    let old = try JSONDecoder().decode(RemoteMessage.self, from: Data(#"{"id":"u","role":"user","text":"Hi"}"#.utf8))
+    #expect(old.origin == nil)
+    #expect(try !String(decoding: JSONEncoder().encode(old), as: UTF8.self).contains("origin"))
+}

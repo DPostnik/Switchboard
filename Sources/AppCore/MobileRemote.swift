@@ -1,4 +1,5 @@
 import Foundation
+import AgentContract
 import Security
 import ImageIO
 
@@ -485,6 +486,7 @@ extension RemoteChat {
             if let live, live.truncated != true, live.text.count > row.text.count { return live }
             var message = RemoteMessage(id: row.id, role: row.role, text: row.text)
             message.truncated = row.truncated
+            message.origin = row.origin ?? live?.origin
             message.images = row.images ?? live?.images
             message.imageError = live?.imageError ?? row.imageError
             return message
@@ -695,10 +697,14 @@ public struct RemoteMessage: Codable, Identifiable, Sendable, Equatable {
     public var truncated: Bool?
     public var images: [RemoteMessageImage]?
     public var imageError: Bool?
-    public init(id: String, role: String, text: String) { self.id = id; self.role = role; self.text = text }
+    /// Who wrote a user message; nil means the user or an older host.
+    public var origin: MessageOrigin?
+    public init(id: String, role: String, text: String, origin: MessageOrigin? = nil) {
+        self.id = id; self.role = role; self.text = text; self.origin = origin
+    }
     /// Clips the full message text to the phone limit and records whether anything was cut.
-    public init(id: String, role: String, fullText: String) {
-        self.init(id: id, role: role, text: Self.clip(fullText))
+    public init(id: String, role: String, fullText: String, origin: MessageOrigin? = nil) {
+        self.init(id: id, role: role, text: Self.clip(fullText), origin: origin)
         if fullText.count > Self.textLimit { truncated = true }
     }
     /// Appends streamed text within the limit.
@@ -1531,8 +1537,10 @@ public struct RemoteQueuedMessage: Codable, Identifiable, Sendable, Equatable {
     public var command: String?
     /// The Mac is sending it now or chose it for "Interrupt and send"; it can no longer change.
     public var claimed: Bool?
-    public init(id: String, text: String, command: String? = nil, claimed: Bool? = nil) {
-        self.id = id; self.command = command; self.claimed = claimed
+    /// Who wrote it; nil means the user or an older host.
+    public var origin: MessageOrigin?
+    public init(id: String, text: String, command: String? = nil, claimed: Bool? = nil, origin: MessageOrigin? = nil) {
+        self.id = id; self.command = command; self.claimed = claimed; self.origin = origin
         self.text = String(text.prefix(Self.textLimit))
         if text.count > Self.textLimit { truncated = true }
     }
@@ -1601,8 +1609,10 @@ public struct RemoteWebMessage: Codable, Sendable, Hashable {
     /// The row's last change, set by the cloud; the Mac never sends it. A reader passes the latest one it saw
     /// to `RemoteAPI.webMessages(device:chat:after:)` and gets only later changes.
     public var updated: String?
-    public init(id: String, seq: Int, role: String, fullText: String) {
-        self.id = id; self.seq = seq; self.role = role
+    /// Who wrote a user message; nil means the user or an older host.
+    public var origin: MessageOrigin?
+    public init(id: String, seq: Int, role: String, fullText: String, origin: MessageOrigin? = nil) {
+        self.id = id; self.seq = seq; self.role = role; self.origin = origin
         if fullText.count > Self.textLimit { text = RemoteMessage.clip(fullText, limit: Self.textLimit); truncated = true }
         else { text = fullText }
     }

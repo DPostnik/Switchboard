@@ -1446,8 +1446,10 @@ struct ChatRunState: Equatable {
         if recentOpenTranscripts[chat.id] == nil {
             do {
                 let saved = try await store.loadTranscript(conversationID: chat.id)
+                let sent = await coordinatorSent(chat.id)
                 guard selectionGeneration == generation else { return }
-                let loadedItems = saved.map(LocalHistory.items) ?? []
+                var loadedItems = saved.map(LocalHistory.items) ?? []
+                LocalHistory.applyOrigin(to: &loadedItems, records: sent)
                 items = loadedItems
                 localHistoryNotice = LocalHistory.notice(saved)
                 savedCompleteness = saved?.completeness
@@ -1476,9 +1478,11 @@ struct ChatRunState: Equatable {
                 let history = try await self.clientForChat(chat.id).history(session)
                 guard !Task.isCancelled, self.selectionGeneration == generation else { return }
                 // Engine histories have no plans; the stored transcript shown so far keeps each turn's latest one.
-                let turns = AgentPlan.carry(from: self.items, into: history)
+                let planned = AgentPlan.carry(from: self.items, into: history)
                 let timings = try await self.store.loadTimings(threadID: chat.id)
+                let sent = await self.coordinatorSent(chat.id)
                 guard !Task.isCancelled, self.selectionGeneration == generation else { return }
+                let turns = LocalHistory.applyOrigin(to: planned, records: sent, previous: self.items)
                 guard self.historyEventRevisions[chat.id, default: 0] == eventRevision else { return }
                 let speaker = self.agentName(session.connection)
                 var loaded = turns.flatMap { turn in
@@ -1517,6 +1521,20 @@ struct ChatRunState: Equatable {
         if selectionGeneration == generation { loadingChat = false }
     }
 
+    /// Messages the coordinator sent to the chat. A failed read costs a label at most, never the history.
+    private func coordinatorSent(_ id: String) async -> [CoordinatorSentMessageRecord] {
+        do { return try await store.loadCoordinatorSent(threadID: id) }
+        catch {
+            AppLog.delivery.error("Coordinator message records of chat \(id, privacy: .public) are unreadable: \(error.localizedDescription, privacy: .public)")
+            return []
+        }
+    }
+    private func setTurnInFlight(_ turn: String?, chatID: String) {
+        guard let index = chatIndex(chatID), state.chats[index].turnInFlightID != turn else { return }
+        state.chats[index].turnInFlightID = turn
+        persist()
+    }
+
     /// Read-only backfill: never resumes sessions, dispatches work or changes the selected chat.
     /// Archived chats are skipped: reading every one at connect loaded hundreds of megabytes of agent history
     /// into memory and rewrote every stored transcript (performance audit 2026-10-31, item 3). An archived chat
@@ -1539,7 +1557,8 @@ struct ChatRunState: Equatable {
                 guard !Task.isCancelled else { return }
                 // Plans live only in the stored transcript; keep them when it is rewritten from the engine's history.
                 let stored = (try? await store.loadTranscript(conversationID: chat.id)).flatMap { $0 }.map(LocalHistory.items) ?? []
-                let turns = AgentPlan.carry(from: stored, into: history)
+                let turns = LocalHistory.applyOrigin(to: AgentPlan.carry(from: stored, into: history),
+                                                     records: await coordinatorSent(chat.id), previous: stored)
                 let timings = try await store.loadTimings(threadID: chat.id)
                 // Encoding a long transcript takes tens of milliseconds; on the main actor it made scrolling stutter.
                 let conversation = ConversationID(chat.id)
@@ -1620,7 +1639,7 @@ struct ChatRunState: Equatable {
         }
         let targetIDs = Set(targets.map(\.id))
         archivingChatIDs.formUnion(targetIDs)
-        for id in targetIDs { runs[id, default: ChatRunState()].queuePaused = true }
+        for id in targetIDs { pauseQueue(id, owner: .user) }
         defer { archivingChatIDs.subtract(targetIDs) }
         let results = await withTaskGroup(of: (String, String?).self) { group in
             for target in targets {
@@ -1665,7 +1684,7 @@ struct ChatRunState: Equatable {
         if archived, let reason = archiveBlockReason(id) { error = reason; return false }
         if !archived, let refusal = coordinatorRestoreRefusal(id) { error = refusal; return false }
         archivingChatIDs.insert(id)
-        runs[id, default: ChatRunState()].queuePaused = true
+        pauseQueue(id, owner: .user)
         defer { archivingChatIDs.remove(id) }
         do {
             if !isScheduledRecord(id) { try await clientForChat(id).setArchived(archived, session: sessionForChat(id)) }
@@ -1719,7 +1738,8 @@ struct ChatRunState: Equatable {
             state.chats[index].restoredAt = archived ? nil : Date()
             ChatEventLog.append(chat: id, kind: "archive", text: "\(archived ? "Archived" : "Unarchived") (source: \(source.rawValue))")
             AppLog.lifecycle.notice("Chat \(id, privacy: .public) \(archived ? "archived" : "unarchived", privacy: .public), source \(source.rawValue, privacy: .public)")
-            if archived { state.chats[index].limitResume = nil }
+            // An archived chat's pause is the user's, which needs no entry.
+            if archived { state.chats[index].limitResume = nil; setQueuePauseOwner(nil, for: id) }
             // Further turns add bodies to the history file; the next archive pass reads it again.
             if !archived { state.chats[index].historyReduced = nil }
             // A restored chat of a hidden or deleted project brings the project back to the sidebar.
@@ -1769,13 +1789,13 @@ struct ChatRunState: Equatable {
         cancelTurnCheck(id)
         await cancelChatTitle(id)
         let wasPaused = runs[id]?.queuePaused ?? true
-        runs[id, default: ChatRunState()].queuePaused = true
+        pauseQueue(id, owner: .user)
         defer { deletingChatIDs.remove(id) }
         do {
             if !isScheduledRecord(id) { try await clientForChat(id).delete(sessionForChat(id)) }
         } catch {
             // Keep the chat and queue on any unconfirmed server result. Never retry deletion.
-            runs[id, default: ChatRunState()].queuePaused = true
+            pauseQueue(id, owner: .user)
             self.error = L10n.text("Не удалось подтвердить удаление чата: ", "Could not confirm chat deletion: ") + error.localizedDescription +
                 (wasPaused ? "" : L10n.text(" Очередь этого чата приостановлена.", " This chat’s queue is paused."))
             return
@@ -1799,6 +1819,7 @@ struct ChatRunState: Equatable {
             offerWorktreeRemoval(removed)
         }
         state.queuedMessages = queuedMessages.filter { $0.threadID != id }
+        setQueuePauseOwner(nil, for: id)
         usage.removeValue(forKey: id)
         archiveSummaries.removeValue(forKey: id)
         chatDrafts.removeValue(forKey: id)
@@ -1992,7 +2013,7 @@ struct ChatRunState: Equatable {
         let heldByWorker = codingWorkerHoldsChat(threadID)
         if isChatWorking(threadID) || heldByWorker || waiting {
             if heldByWorker { noteMessageWaitsForCodingWorker() }
-            if !waiting { runs[threadID, default: ChatRunState()].queuePaused = false }
+            if !waiting { releaseQueue(threadID) }
             state.queuedMessages = queuedMessages + [message]
             persist()
             scheduleQueue(threadID: threadID)
@@ -2044,7 +2065,8 @@ struct ChatRunState: Equatable {
                          selectedModel: String, selectedEffort: String, scheduledRun: UUID? = nil, scheduledRoute: RequestRoute? = nil, scheduledBrowserImport: ChromeSessionImportPolicy? = nil,
                          scheduledAgent: AgentConnectionID? = nil, scheduledRole: AgentRole? = nil, scheduledAllowRemoteConnectors: Bool = false, afterInterrupt: Bool = false,
                          worktree: ChatWorktree? = nil, handoffContext: AgentContext? = nil,
-                         handoffPermissions: AgentPermissionProfile? = nil) async -> DeliveryOutcome {
+                         handoffPermissions: AgentPermissionProfile? = nil,
+                         origin: MessageOrigin = .user, coordinatorActionID: String? = nil) async -> DeliveryOutcome {
         // What the caller learns if anything below throws; nothing reaches the engine before `client.send`.
         var outcome = DeliveryOutcome.rejected
         var cleanupFence: String?
@@ -2053,6 +2075,9 @@ struct ChatRunState: Equatable {
         var timing = Perf.Phases()
         var checkpointTask: Task<Void, Never>?
         var checkpointChatID: String?
+        var inFlight: (chat: String, previous: String?)?
+        // The user's own messages are stored without an origin, as they were before it existed.
+        let storedOrigin = origin == .user ? nil : origin
         defer {
             if let thread = cleanupFence {
                 runs[thread, default: ChatRunState()].sending = false
@@ -2069,7 +2094,7 @@ struct ChatRunState: Equatable {
         let selection = selectionGeneration
         let visible = scheduledRun == nil && threadID == chatID && project.id == projectID
         if scheduledRun == nil, let threadID, !localID.hasPrefix(LimitResume.messageIDPrefix) { dropLimitResume(threadID) }
-        let sent = TranscriptItem(id: localID, kind: "user", text: text, phase: L10n.text("Отправляется…", "Sending…"))
+        let sent = TranscriptItem(id: localID, kind: "user", text: text, phase: L10n.text("Отправляется…", "Sending…"), origin: storedOrigin)
         if visible { items.append(sent) }
         if let threadID { coordinator.transcript(of: threadID)?.merge(sent) }
         let initialKey = threadID ?? scheduledRun.map { "job:" + $0.uuidString } ?? currentRunKey
@@ -2346,12 +2371,25 @@ struct ChatRunState: Equatable {
             let jobNote = scheduledRun == nil ? chat(id)?.job?.pendingNote : nil
             if let jobNote { outgoing = ChatJobNote.applying(ChatJob.noteText(jobNote), to: outgoing) }
             if chat(id)?.isCoordinator == true, let note = coordinator.note(for: localID) { outgoing = CoordinatorNote.applying(note, to: outgoing) }
+            if origin == .coordinator { outgoing = CoordinatorMessageNote.applying(CoordinatorMessageNote.text, to: outgoing) }
             if mobileRemote.attachmentsEnabled, let chat = chat(id), state.remoteProjectIDs.contains(chat.projectID.uuidString) {
                 await RemoteSlideArchive.shared.begin(chat: id, path: workingDirectory)
             }
             timing.mark("session")
             await checkpointTask?.value
             timing.mark("checkpoint")
+            // Both records are on disk before the message can leave: after a crash the turn reads as unknown, and the
+            // chat's history still shows who wrote the message.
+            if origin == .coordinator {
+                let shown = TranscriptItem(id: localID, kind: "user", text: outgoing).text
+                try await store.recordCoordinatorSent(.init(localID: localID, textSHA256: CoordinatorSentMessageRecord.sha256(shown),
+                                                            coordinatorActionID: coordinatorActionID), threadID: id)
+            }
+            if let i = chatIndex(id) {
+                inFlight = (id, state.chats[i].turnInFlightID)
+                state.chats[i].turnInFlightID = localID
+                try await store.save(state)
+            }
             if let scheduledRun {
                 try Task.checkCancellation()
                 let scheduledConnection = try sessionForChat(id).connection
@@ -2428,7 +2466,8 @@ struct ChatRunState: Equatable {
             setDelivery(localID, phase: L10n.text("Отправлено", "Sent"))
             if let turn = submittedTurn, runs[id]?.running == true {
                 runs[id, default: ChatRunState()].turnID = turn
-                noteTurnPrompt(text, chatID: id, turnID: turn)
+                setTurnInFlight(turn, chatID: id)
+                noteTurnPrompt(text, chatID: id, turnID: turn, origin: storedOrigin)
                 if let completion = completedTurns[id + ":" + turn] {
                     let wasStopped = (completion.status == .cancelled) || (runs[id]?.stopRequested == true)
                     finishActiveTurn(threadID: id, turnID: turn, status: completion.status, hasError: completion.hasError)
@@ -2441,8 +2480,13 @@ struct ChatRunState: Equatable {
                         )
                     }
                 } else if runs[id]?.stopRequested == true {
-                    await interruptThread(id)
+                    await interruptThread(id, pauseOwner: queuePauseOwner(threadID: id) ?? .user)
                 }
+            }
+            if origin == .coordinator, let turn = submittedTurn {
+                // Without its turn the record still matches by text.
+                do { try await store.patchCoordinatorSentTurnID(threadID: id, localID: localID, turnID: turn) }
+                catch { AppLog.delivery.error("Coordinator message record of chat \(id, privacy: .public) has no turn: \(error.localizedDescription, privacy: .public)") }
             }
             if let i = chatIndex(id) {
                 state.chats[i].updated = Date()
@@ -2452,6 +2496,11 @@ struct ChatRunState: Equatable {
         } catch {
             // The engine took the message, but a step after it failed: nobody may read this as a clean send.
             if outcome == .accepted { outcome = .unknown }
+            // Only a definite "not sent" takes the marks back; an unclear outcome stays marked until a later turn ends.
+            if outcome == .rejected, let inFlight {
+                if origin == .coordinator { try? await store.removeCoordinatorSent(threadID: inFlight.chat, localID: localID) }
+                if chat(inFlight.chat)?.turnInFlightID == localID { setTurnInFlight(inFlight.previous, chatID: inFlight.chat) }
+            }
             // The web and a project card tell the user what happened and never repeat a message by themselves.
             let answersCaller = localID.hasPrefix("local-user:remote:") || localID.hasPrefix("local-user:overview:")
             if let reviewChat {
@@ -2465,7 +2514,8 @@ struct ChatRunState: Equatable {
             // queue and goes out on the next launch (the quit itself was judged idle before the send arrived).
             if shuttingDown, let threadID, scheduledRun == nil, handoffContext == nil, reviewChat == nil, !answersCaller {
                 holdForRestart(QueuedMessage(id: localID, threadID: threadID, projectID: project.id, text: text,
-                                             model: selectedModel, effort: selectedEffort), first: true)
+                                             model: selectedModel, effort: selectedEffort,
+                                             origin: storedOrigin, coordinatorActionID: coordinatorActionID), first: true)
                 if engineTurn == nil {
                     runs[runKey, default: ChatRunState()].running = false
                     runs[runKey, default: ChatRunState()].turnID = nil
@@ -2481,8 +2531,9 @@ struct ChatRunState: Equatable {
                 items.removeAll { $0.id == localID }
                 coordinator.remove(localID)
                 state.queuedMessages = [QueuedMessage(id: localID, threadID: threadID, projectID: project.id, text: text,
-                                                      model: selectedModel, effort: selectedEffort)] + queuedMessages
-                runs[threadID, default: ChatRunState()].queuePaused = false
+                                                      model: selectedModel, effort: selectedEffort,
+                                                      origin: storedOrigin, coordinatorActionID: coordinatorActionID)] + queuedMessages
+                releaseQueue(threadID)
                 if afterInterrupt { runs[threadID, default: ChatRunState()].interruptedFor = localID }
                 persist()
                 return .queued
@@ -2497,7 +2548,7 @@ struct ChatRunState: Equatable {
             AppLog.delivery.error("Delivery unconfirmed for chat \(runKey, privacy: .public) (\(String(describing: outcome), privacy: .public)): \(error.localizedDescription, privacy: .public)")
             setDelivery(localID, phase: L10n.text("Доставка не подтверждена", "Delivery unconfirmed"))
             self.error = error.localizedDescription + L10n.text(" Сообщение не отправлено повторно.", " The message was not sent again.")
-            runs[runKey, default: ChatRunState()].queuePaused = true
+            pauseQueue(runKey, owner: .appError)
             // An engine-started turn still runs; only its own completion releases the chat.
             if engineTurn == nil {
                 runs[runKey, default: ChatRunState()].running = false
@@ -2505,7 +2556,7 @@ struct ChatRunState: Equatable {
             }
             if let threadID, handoffContext != nil {
                 updateDraft(chatID: threadID) { $0.isEmpty ? text : $0 }
-            } else if visible && selectionGeneration == selection && !composer.hasText { composer.text = text }
+            } else if visible && origin == .user && selectionGeneration == selection && !composer.hasText { composer.text = text }
         }
         return outcome
     }
@@ -2553,12 +2604,17 @@ struct ChatRunState: Equatable {
         runs[threadID, default: ChatRunState()].stopRequested = false
         if let i = chatIndex(threadID) {
             state.chats[i].updated = Date()
+            state.chats[i].turnInFlightID = nil
+            state.chats[i].lastTurnOutcome = status
+            persist()
         }
         if let priority = runs[threadID]?.priorityMessageID, (status == .cancelled || status == .completed) && !hasError {
-            runs[threadID, default: ChatRunState()].queuePaused = false
+            releaseQueue(threadID)
             runs[threadID, default: ChatRunState()].interruptedFor = status == .cancelled ? priority : nil
         } else if status != .completed || hasError {
-            runs[threadID, default: ChatRunState()].queuePaused = true
+            // A requested stop already named its owner.
+            if wasStopRequested { runs[threadID, default: ChatRunState()].queuePaused = true }
+            else { pauseQueue(threadID, owner: status == .cancelled ? .user : .appError) }
         }
         runs[threadID, default: ChatRunState()].priorityMessageID = nil
         cleanTemporaryPhotos()
@@ -2600,7 +2656,7 @@ struct ChatRunState: Equatable {
     }
     /// Returns whether the engine accepted the interruption of a running turn.
     @discardableResult
-    func interruptThread(_ thread: String) async -> Bool {
+    func interruptThread(_ thread: String, pauseOwner: QueuePauseOwner = .user) async -> Bool {
         // Stopping a scheduled-run record stops its job; no engine turn exists to interrupt.
         if let runID = chat(thread)?.scheduledRecord {
             if let run = jobLedger.runs.first(where: { $0.id == runID && $0.status.active }) { await stopJob(run) }
@@ -2618,13 +2674,15 @@ struct ChatRunState: Equatable {
         stopCodingWorker(chatID: thread)
         runs[thread, default: ChatRunState()].priorityMessageID = nil
         runs[thread, default: ChatRunState()].interruptedFor = nil
-        runs[thread, default: ChatRunState()].queuePaused = true
+        pauseQueue(thread, owner: pauseOwner)
         runs[thread, default: ChatRunState()].stopRequested = true
         guard let turn = runs[thread]?.turnID else { return false }
         do { try await clientForChat(thread).interrupt(sessionForChat(thread), turn: turn); return true }
         catch { self.error = error.localizedDescription; return false }
     }
     func generateChatTitle(_ id: String, firstMessage: String, model: String, route: RequestRoute) {
+        // The title names the task; a note about who sent it is not part of the task.
+        let firstMessage = SwitchboardNotes.stripped(firstMessage)
         let log = AppLog.chatTitle
         let connection = chat(id)?.nativeSession?.connection.agent.rawValue ?? "none"
         let skip: String? = !hasChat(id) ? "chat not found"

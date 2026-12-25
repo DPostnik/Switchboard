@@ -1034,3 +1034,129 @@ private func parallelChatFixture() throws -> (URL, URL) {
     #expect(calls.filter { $0["method"].string == "thread/delete" }.map { $0["params"]["threadId"].string } == ids)
     await wire.stop()
 }
+
+@Test(.tags(.critical)) @MainActor func coordinatorMessagesGoOutAloneAndAttributed() async throws {
+    let (folder, executable) = try parallelChatFixture()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let connection = CodexConnection()
+    let fixtureClient = CodexClient(transport: connection)
+    try await fixtureClient.start(executable: executable, home: folder)
+    let (model, store) = queueModel(folder, executable, fixtureClient)
+    let projectID = try #require(model.state.projects.first?.id)
+    func message(_ id: String, _ origin: MessageOrigin?) -> QueuedMessage {
+        QueuedMessage(id: "local-user:" + id, threadID: "t", projectID: projectID, text: id, model: "", effort: "",
+                      origin: origin, coordinatorActionID: origin == .coordinator ? "action-" + id : nil)
+    }
+    model.state.queuedMessages = [message("U1", nil), message("U2", .user), message("C1", .coordinator), message("C2", .coordinator),
+                                  message("S1", .system), message("S2", .system), message("U3", nil)]
+    model.resumeQueue(threadID: "t")
+    for turn in 1...5 {
+        #expect(try await sentTexts(connection, model, count: turn).count == turn)
+        #expect(model.chat("t")?.turnInFlightID == "t-\(turn)" && model.queuePauseOwner(threadID: "t") == nil)
+        model.finishActiveTurn(threadID: "t", turnID: "t-\(turn)", status: .completed, hasError: false)
+        #expect(model.chat("t")?.turnInFlightID == nil && model.chat("t")?.lastTurnOutcome == .completed)
+    }
+    let sent = try await sentTexts(connection, model, count: 6)
+    #expect(sent.map(SwitchboardNotes.stripped) == ["U1\n\nU2", "C1", "C2", "S1", "S2", "U3"])
+    #expect(sent.map(CoordinatorMessageNote.contains) == [false, true, true, false, false, false])
+    #expect(model.items.map(\.origin) == [nil, .coordinator, .coordinator, .system, .system, nil])
+    let records = try await store.loadCoordinatorSent(threadID: "t")
+    #expect(records.map(\.localID) == ["local-user:C1", "local-user:C2"] && records.map(\.turnID) == ["t-2", "t-3"])
+    #expect(records.map(\.textSHA256) == ["C1", "C2"].map(CoordinatorSentMessageRecord.sha256))
+    #expect(records.map(\.coordinatorActionID) == ["action-C1", "action-C2"])
+    await connection.stop()
+}
+
+@Test(.tags(.critical)) @MainActor func editingACoordinatorMessageMakesItTheUsers() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let model = WorkspaceModel(store: AppStore(file: folder.appendingPathComponent("state.sqlite")), summaryResources: nil)
+    let project = Project(path: folder.path)
+    model.state.projects = [project]
+    model.state.chats = [Chat(id: "t", projectID: project.id, title: "t", model: "")]
+    model.state.queuedMessages = [QueuedMessage(id: "q", threadID: "t", projectID: project.id, text: "Run it", model: "", effort: "",
+                                                origin: .coordinator, coordinatorActionID: "a")]
+    #expect(model.editQueuedMessage("q", text: "Run it", threadID: "t") == .unchanged)
+    #expect(model.queuedMessages.first?.origin == .coordinator)
+    #expect(model.editQueuedMessage("q", text: "Run it now", threadID: "t") == .applied)
+    #expect(model.queuedMessages.first?.origin == .user && model.queuedMessages.first?.coordinatorActionID == nil)
+}
+
+@Test(.tags(.critical)) @MainActor func queuePausesRememberTheirOwner() async throws {
+    let (folder, executable) = try parallelChatFixture()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let connection = CodexConnection()
+    let fixtureClient = CodexClient(transport: connection)
+    try await fixtureClient.start(executable: executable, home: folder)
+    let (model, store) = queueModel(folder, executable, fixtureClient)
+    #expect(model.queuePauseOwner(threadID: "t") == .user) // Nothing recorded, as after a restart of an older build.
+    model.draft = "First"; await model.send()
+    await model.interruptThread("t", pauseOwner: .coordinator)
+    model.finishActiveTurn(threadID: "t", turnID: "t-1", status: .cancelled, hasError: false)
+    #expect(model.queuePauseOwner(threadID: "t") == .coordinator && model.chat("t")?.lastTurnOutcome == .cancelled)
+    await model.flushPersist()
+    #expect(try await store.load().queuePauseOwners == ["t": .coordinator])
+
+    model.draft = "Second"; await model.send()
+    model.draft = "Waiting"; await model.send()
+    #expect(model.queuePauseOwner(threadID: "t") == nil)
+    model.finishActiveTurn(threadID: "t", turnID: "t-2", status: .failed, hasError: true)
+    #expect(model.queuePauseOwner(threadID: "t") == .appError)
+    // The user's pause of waiting messages is never taken over.
+    model.pauseQueue("t", owner: .user)
+    await model.interruptThread("t", pauseOwner: .coordinator)
+    #expect(model.queuePauseOwner(threadID: "t") == .user)
+    model.releaseQueue("t")
+    #expect(model.state.queuePauseOwners == nil)
+    await connection.stop()
+}
+
+@Test(.tags(.critical)) @MainActor func onlyADefiniteRejectionClearsTheTurnInFlight() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let executable = folder.appendingPathComponent("engine.py")
+    // Every turn/start is answered with an error after the engine had the message: its outcome is unknown.
+    try Data(#"""
+    #!\#(fixturePython)
+    import sys, json
+    for line in sys.stdin:
+        m = json.loads(line)
+        if 'id' not in m: continue
+        if m['method'] == 'turn/start':
+            print(json.dumps({'id': m['id'], 'error': {'code': -32000, 'message': 'connection closed'}}), flush=True)
+            continue
+        print(json.dumps({'id': m['id'], 'result': {'userAgent': 'codex/0.160.0 fixture'}}), flush=True)
+    """#.utf8).write(to: executable)
+    try installFixtureExecutable(at: executable)
+    let connection = CodexConnection()
+    let fixtureClient = CodexClient(transport: connection)
+    try await fixtureClient.start(executable: executable, home: folder)
+    let (model, store) = queueModel(folder, executable, fixtureClient)
+    let project = try #require(model.state.projects.first)
+    let outcome = await model.deliver(text: "Try", project: project, threadID: "t", localID: "local-user:x", selectedModel: "", selectedEffort: "",
+                                      origin: .coordinator)
+    let records = try await store.loadCoordinatorSent(threadID: "t")
+    if outcome == .rejected {
+        #expect(model.chat("t")?.turnInFlightID == nil && records.isEmpty)
+    } else {
+        #expect(outcome == .unknown)
+        #expect(model.chat("t")?.turnInFlightID == "local-user:x" && records.map(\.localID) == ["local-user:x"])
+        // The mark was on disk before the send, so a crash here reads as unknown too.
+        #expect(try await store.load().chats.first?.turnInFlightID == "local-user:x")
+    }
+    #expect(model.queuePauseOwner(threadID: "t") == .appError)
+    // The coordinator's text never lands in the user's composer.
+    #expect(!model.composer.hasText)
+
+    // A message that cannot leave the app keeps the earlier unknown turn and forgets its own record.
+    model.state.chats[0].turnInFlightID = "earlier"
+    await connection.stop()
+    model.state.chats[0].worktree = nil
+    let missing = Project(path: folder.appendingPathComponent("gone").path)
+    #expect(await model.deliver(text: "/cross-review --resume", project: missing, threadID: "t", localID: "local-user:y",
+                                selectedModel: "", selectedEffort: "", origin: .coordinator) == .rejected)
+    #expect(model.chat("t")?.turnInFlightID == "earlier")
+    #expect(try await !store.loadCoordinatorSent(threadID: "t").contains { $0.localID == "local-user:y" })
+}

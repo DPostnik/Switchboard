@@ -171,3 +171,31 @@ import Testing
     presentation.merge(TranscriptItem(id: "u3", kind: "user", text: "Third"))
     #expect(presentation.prefixVersion == beforeUser &+ 1)
 }
+
+@Test @MainActor func transcriptMergeKeepsTheCoordinatorAsAuthor() {
+    let presentation = TranscriptPresentation()
+    presentation.merge(TranscriptItem(id: "local-user:1", kind: "user", text: "Fix it", phase: "Sent", origin: .coordinator))
+    // The engine's copy may come back without the note.
+    presentation.merge(TranscriptItem(id: "engine", kind: "user", text: "Fix it"))
+    #expect(presentation.items.map(\.id) == ["engine"] && presentation.items.map(\.origin) == [.coordinator])
+    presentation.merge(TranscriptItem(id: "engine", kind: "user", text: "Fix it", phase: "Done"))
+    #expect(presentation.items.map(\.origin) == [.coordinator])
+}
+
+@Test @MainActor func reopenedChatRestoresTheCoordinatorAsAuthor() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = AppStore(file: root.appendingPathComponent("store.sqlite"))
+    let model = WorkspaceModel(store: store, summaryResources: nil)
+    let project = Project(path: root.path)
+    let chat = Chat(session: .init(connection: .appClaude, nativeID: "native"), projectID: project.id, title: "Chat", model: "claude")
+    model.state.projects = [project]; model.state.chats = [chat]
+    try await store.save(model.state)
+    var sent = TranscriptItem(id: "user:1", kind: "user", text: "Fix it"); sent.turnID = "1"
+    var own = TranscriptItem(id: "user:2", kind: "user", text: "Fix it"); own.turnID = "2"
+    try await store.saveTranscript(LocalHistory.snapshot(conversation: chat.conversationID, source: #require(chat.nativeSession), items: [sent, own]))
+    try await store.recordCoordinatorSent(.init(localID: "local-user:1", turnID: "1", textSHA256: CoordinatorSentMessageRecord.sha256("Fix it")), threadID: chat.id)
+    await model.openChat(chat)
+    #expect(model.items.map(\.origin) == [.coordinator, nil])
+}

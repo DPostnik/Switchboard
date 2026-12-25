@@ -212,6 +212,9 @@ export interface RemoteImage {
   data: string
 }
 
+/** Who wrote a user message; absent means the user or an older Mac app. */
+export type MessageOrigin = 'user' | 'coordinator' | 'system'
+
 export interface RemoteMessage {
   id: string
   role: string
@@ -219,6 +222,7 @@ export interface RemoteMessage {
   truncated?: boolean | null
   images?: RemoteImage[] | null
   imageError?: boolean | null
+  origin?: MessageOrigin | null
 }
 
 export interface RemoteApproval {
@@ -266,6 +270,7 @@ export interface RemoteQueuedMessage {
   truncated?: boolean | null
   command?: string | null
   claimed?: boolean | null
+  origin?: MessageOrigin | null
 }
 
 export interface RemoteTurnProgressStep {
@@ -601,6 +606,7 @@ export interface WebMessage {
   truncated?: boolean | null
   images?: RemoteImage[] | null
   imageError?: boolean | null
+  origin?: MessageOrigin | null
   updated?: string | null
 }
 

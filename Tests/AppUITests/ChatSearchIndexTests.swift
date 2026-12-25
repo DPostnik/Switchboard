@@ -605,10 +605,10 @@ private func call(_ id: Int, _ name: String, _ arguments: [String: Any]) -> [Str
     #expect(try await index.search("beta").isEmpty)
     #expect(try await index.search("old alpha").map(\.chatID) == ["a"])
 
-    // Case 3: v4 -> v3 downgrade recovery (future schema version triggers clean v3 rebuild).
-    _ = try await index.rows("UPDATE meta SET value='4' WHERE key='schema'")
+    // Case 3: downgrade recovery (a future schema version triggers a clean rebuild).
+    _ = try await index.rows("UPDATE meta SET value='999' WHERE key='schema'")
     let reopened = ChatSearchIndex(file: file)
-    #expect(try await reopened.rows("SELECT value FROM meta WHERE key='schema'").first?.first == "3")
+    #expect(try await reopened.rows("SELECT value FROM meta WHERE key='schema'").first?.first == ChatSearchIndex.schemaVersion)
     let rebuildPlan = try await reopened.plan([a1])
     #expect(rebuildPlan.content == ["a"])
     try await reopened.index([(a1, blob(a1, [("user", "rebuilt alpha words")]))])

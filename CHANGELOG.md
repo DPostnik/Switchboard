@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Messages sent by the Overview coordinator now carry a persistent `origin` (restored across reloads via `CoordinatorMessageNote` and `coordinatorSent:` records), display a visible RU/EN "Координатор" / "Coordinator" badge in Mac and Web transcripts and queues without mutating message text, preserve attribution on copy, search, triage, stall retry, and `ChatDirectoryRuntime` reads, never merge in the queue, flip to user origin if edited in the queue, and track fail-closed `turnInFlightID`, `lastTurnOutcome`, and `queuePauseOwner`.
+
 - Cards, bars, and long error or warning banners now always leave room for the conversation and the message field, even in a low window or with the files panel open: a tall card or banner scrolls inside its own area.
 
 - Clicking Launch on a handoff card or plan step 1 in the Overview coordinator now opens the newly created chat immediately (including chats in other projects) while keeping unsent coordinator text and staying in the coordinator on failed launches or when more cards remain in the stack.

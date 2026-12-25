@@ -130,6 +130,7 @@ import UniformTypeIdentifiers
         var role: String
         var text: String
         var turnID: String?
+        var origin: MessageOrigin?
     }
     private struct WebMessageDigest: Equatable, Sendable {
         var seq: Int
@@ -188,7 +189,7 @@ import UniformTypeIdentifiers
     var requestRestart: (() -> Void)?
     private let imagePreviews = RemoteGeneratedImagePreviews()
     /// Chat ID -> full text of messages streamed while the chat is not open on the desktop.
-    private var webLive: [String: [(id: String, role: String, text: String)]] = [:]
+    private var webLive: [String: [(id: String, role: String, text: String, origin: MessageOrigin?)]] = [:]
     /// Chat ID -> what this subscription uploaded: message ID -> order number and content hash, and the last activity.
     private var webPublished: [String: (messages: [String: WebMessageDigest], active: Date)] = [:]
     /// Chat ID -> cached prepared `publishWeb` messages and hashes, invalidated on input or slide-archive changes.
@@ -557,7 +558,7 @@ import UniformTypeIdentifiers
                 }
                 list = Array(list.suffix(limit))
                 let seqs = WebChats.sequence(list.map(\.id), previous: previousSeqs)
-                let messages = zip(list, seqs).map { RemoteWebMessage(id: $0.id, seq: $1, role: $0.role, fullText: $0.text) }
+                let messages = zip(list, seqs).map { RemoteWebMessage(id: $0.id, seq: $1, role: $0.role, fullText: $0.text, origin: $0.origin) }
                 var lastID: [String: String] = [:]
                 for item in stored where item.role == "assistant" {
                     if let turn = item.turnID { lastID[turn] = item.id }
@@ -602,9 +603,9 @@ import UniformTypeIdentifiers
             // An unfinished message the cloud already has keeps its row as it is; a new one gets its row when it ends.
             let writing = unfinished[id], keptRow = writing.flatMap { previous?.messages[$0] }
             let omitted = keptRow == nil ? writing : nil
-            let storedInputs = stored.filter { $0.id != omitted }.map { WebMessageInput(id: $0.id, role: $0.kind, text: $0.text, turnID: $0.turnID) }
+            let storedInputs = stored.filter { $0.id != omitted }.map { WebMessageInput(id: $0.id, role: $0.kind, text: $0.text, turnID: $0.turnID, origin: $0.origin) }
             let liveInputs: [WebMessageInput] = (id != model.chatID ? webLive[id] : nil)?.filter { $0.id != omitted }.map {
-                WebMessageInput(id: $0.id, role: $0.role, text: $0.text, turnID: nil)
+                WebMessageInput(id: $0.id, role: $0.role, text: $0.text, turnID: nil, origin: $0.origin)
             } ?? []
             let cacheKey = WebChatCacheKey(
                 limit: limit,
@@ -752,7 +753,7 @@ import UniformTypeIdentifiers
             liveActivity[thread] = nil
         case .item(let item) where ["user", "assistant"].contains(item.kind):
             if item.kind == "assistant" { liveActivity[thread] = nil }
-            let message = RemoteMessage(id: item.id, role: item.kind, fullText: item.text)
+            let message = RemoteMessage(id: item.id, role: item.kind, fullText: item.text, origin: item.origin)
             var entries = liveMessages[thread] ?? []
             if let i = entries.firstIndex(where: { $0.id == item.id }) { entries[i] = message } else { entries.append(message) }
             liveMessages[thread] = Array(entries.suffix(20))
@@ -872,11 +873,11 @@ import UniformTypeIdentifiers
         var entries = webLive[thread] ?? []
         switch event.payload {
         case .item(let item) where ["user", "assistant"].contains(item.kind):
-            if let i = entries.firstIndex(where: { $0.id == item.id }) { entries[i].text = item.text }
-            else { entries.append((item.id, item.kind, item.text)) }
+            if let i = entries.firstIndex(where: { $0.id == item.id }) { entries[i].text = item.text; entries[i].origin = item.origin ?? entries[i].origin }
+            else { entries.append((item.id, item.kind, item.text, item.origin)) }
         case .delta(_, let id, let text):
             if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].text += text }
-            else { entries.append((id, "assistant", text)) }
+            else { entries.append((id, "assistant", text, nil)) }
         default: return
         }
         webLive[thread] = Array(entries.suffix(20))
