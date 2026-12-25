@@ -191,6 +191,8 @@ enum ClaudeProfile {
         for key in ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"] { result[key] = ProcessInfo.processInfo.environment[key] }
         result["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         result["CLAUDE_CONFIG_DIR"] = home.path; result["DISABLE_AUTOUPDATER"] = "1"
+        try? AgentZshEnvironment.materialize()
+        result.merge(AgentZshEnvironment.environment()) { _, new in new }
         // Instance label for the orphan sweeper; chat launches add the chat label on top.
         result.merge(ProcessLabels.environment()) { _, new in new }
         return result

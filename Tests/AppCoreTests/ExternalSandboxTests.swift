@@ -730,19 +730,78 @@ private let gitFixture = ExternalSandboxPlanner.gitCommand("/opt/homebrew/bin/gi
     let git = gitFixture
     let refused = [
         ["hash-object", "-w", "--stdin"], ["hash-object", "--stdin", "-w"],
+        ["hash-object", "--stdin-paths"], ["hash-object", "-w", "--stdin-paths"],
         ["-C", "/x", "hash-object", "-w", "--stdin"], ["-C", "/shared", "hash-object", "--stdin"],
+        ["-C", "/x", "hash-object", "--stdin-paths"],
     ]
     for argv in refused {
         #expect(select(git, argv) == .refused(ExternalSandboxPlanner.gitHashStdinRefusal), "\(argv)")
+    }
+    let pathspecRefused = [
+        ["add", "--pathspec-from-file=-"],
+        ["checkout", "--pathspec-from-file", "-"],
+        ["-C", "/x", "restore", "--staged", "--pathspec-from-file=-"],
+    ]
+    for argv in pathspecRefused {
+        #expect(select(git, argv) == .refused(ExternalSandboxPlanner.gitPathspecStdinRefusal), "\(argv)")
     }
     let allowed = [
         ["hash-object", "-w", "payload.txt"], ["hash-object", "-w", "--path", "payload.txt", "copy.txt"],
         ["hash-object", "-w", "--", "--stdin"], ["update-ref", "--stdin"],
         ["add", "--", "hash-object", "--stdin"],
+        ["add", "--pathspec-from-file=/tmp/paths.txt"],
+        ["commit", "-m", "fix --pathspec-from-file=-"],
     ]
     for argv in allowed {
         #expect(select(git, argv) == .own, "\(argv)")
     }
+}
+
+@Test(.tags(.critical)) func agentZshEnvironmentEnablesNullGlobPipeFailNoBgNice() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("sb-zdot-\(UUID().uuidString)", isDirectory: true)
+    let zdot = root.appendingPathComponent("agent-zdot", isDirectory: true)
+    let userZdot = root.appendingPathComponent("user-zdot", isDirectory: true)
+    try FileManager.default.createDirectory(at: userZdot, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try "export SWITCHBOARD_USER_ZSHENV_RELAYED=yes\nsetopt NOMATCH\n".write(
+        to: userZdot.appendingPathComponent(".zshenv"), atomically: true, encoding: .utf8
+    )
+    try AgentZshEnvironment.materialize(in: zdot)
+    let env = AgentZshEnvironment.environment(inherited: ["ZDOTDIR": userZdot.path], directory: zdot)
+    #expect(env["ZDOTDIR"] == zdot.path)
+    #expect(env[AgentZshEnvironment.userZdotdirKey] == userZdot.path)
+
+    func runZsh(_ script: String) throws -> (Int32, String) {
+        let process = Process()
+        let out = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-c", script]
+        process.environment = ["PATH": "/usr/bin:/bin", "HOME": root.path].merging(env) { _, new in new }
+        process.standardOutput = out
+        process.standardError = out
+        try process.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    let (optsStatus, optsOut) = try runZsh("print -r -- \"$SWITCHBOARD_USER_ZSHENV_RELAYED|$options[nullglob]|$options[pipefail]|$options[bgnice]\"")
+    #expect(optsStatus == 0 && optsOut == "yes|on|on|off", "unexpected zsh options: \(optsOut)")
+
+    let (globStatus, globOut) = try runZsh("echo /nonexistent-switchboard-glob-check-*")
+    #expect(globStatus == 0 && globOut.isEmpty, "unmatched glob should succeed with empty output: status=\(globStatus) out=\(globOut)")
+
+    let (pipeStatus, _) = try runZsh("false | tail -n 1")
+    #expect(pipeStatus != 0, "PIPE_FAIL must propagate non-zero exit status from failing pipeline stage")
+
+    // Verify ExternalSandboxPlan grants agentZdot read-only (never writable) and exports ZDOTDIR.
+    let fixture = try fixtureProject()
+    defer { try? FileManager.default.removeItem(at: fixture) }
+    let plan = try ExternalSandboxPlanner.plan(claudeInput(fixture, project: Project(path: fixture.appendingPathComponent("project").path), workerID: "z1"),
+                                               helper: .success(try helperFromFixture())).get()
+    #expect(plan.environment["ZDOTDIR"] == AgentZshEnvironment.directory.path)
+    #expect(plan.grants.contains(.init(.read, AgentZshEnvironment.directory.path)))
+    #expect(!plan.grants.contains(.init(.allow, AgentZshEnvironment.directory.path)))
 }
 
 @Test func narrowedGitCompilesToABaseEdgeAndKeychainIntercepts() throws {
@@ -995,7 +1054,11 @@ private func pinnedNonoWhyStatus(_ result: (code: Int32, stdout: String, stderr:
     #expect(try why(document, "git", ["pull"]) == "denied" && why(document, "git", ["credential", "fill"]) == "denied")
     #expect(try why(document, "git", ["push"]) == "allowed" && why(document, "git", ["status"]) == "allowed")
     #expect(try why(document, "git", ["hash-object", "-w", "--stdin"]) == "denied")
+    #expect(try why(document, "git", ["hash-object", "--stdin-paths"]) == "denied")
     #expect(try why(document, "git", ["hash-object", "-w", "payload.txt"]) == "allowed")
+    #expect(try why(document, "git", ["add", "--pathspec-from-file=-"]) == "denied")
+    #expect(try why(document, "git", ["add", "--pathspec-from-file", "-"]) == "denied")
+    #expect(try why(document, "git", ["add", "--pathspec-from-file=paths.txt"]) == "allowed")
     // Routing: nono's `why` does not report intercepts, so each route's matchers are replayed as an allow-list (the same
     // matcher shapes) and compared with the selection the other tests assume.
     let commands = (document["command_policies"] as! [String: Any])["commands"] as! [String: Any]

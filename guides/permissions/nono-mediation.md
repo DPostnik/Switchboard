@@ -28,7 +28,7 @@ Channel 2 commands run by the `nono` broker with their own grants. Shells and in
 | --- | --- | --- |
 | `codesign` | `apple-signing` access set | Mediated signing with Keychain certificates |
 | `security` | `apple-signing` (`find-identity`) or non-empty `Project.keychainItems` | Argument allow-list (`invocation_policy`, default deny): exact `find-identity` or `find-generic-password -s S [-a A] -w` forms; never whole Keychain or `KeychainItemRule.reserved` |
-| `git` | `github` access set (or mediated git policy) | Resolved via `resolveGit` (Homebrew git, else `xcrun --find git`). Local sandbox: no Keychain/network (`GIT_ALLOW_PROTOCOL=file`, `GIT_PAGER=cat`, `PAGER=cat`, `GIT_EDITOR=true\|false\|:`). Keychain + HTTPS only for `push`, `fetch`, `ls-remote` (bare or `-C <granted-root>`), pinned to `credential.https://github.com.helper=osxkeychain`, stripping caller `GIT_*` and disabling hooks/fsmonitor/askPass. `pull`, `credential`, and `hash-object [--stdin \| -w --stdin]` refused with route text. `clone` gets HTTPS without Keychain. Global `~/.gitconfig` stays effective for commit identity. |
+| `git` | `github` access set (or mediated git policy) | Resolved via `resolveGit` (Homebrew git, else `xcrun --find git`). Local sandbox: no Keychain/network (`GIT_ALLOW_PROTOCOL=file`, `GIT_PAGER=cat`, `PAGER=cat`, `GIT_EDITOR=true\|false\|:`). Keychain + HTTPS only for `push`, `fetch`, `ls-remote` (bare or `-C <granted-root>`), pinned to `credential.https://github.com.helper=osxkeychain`, stripping caller `GIT_*` and disabling hooks/fsmonitor/askPass. `pull`, `credential`, `hash-object [--stdin \| -w --stdin \| --stdin-paths \| -w --stdin-paths]`, and `--pathspec-from-file=-` (`--pathspec-from-file -`) refused with route text. `clone` gets HTTPS without Keychain. Global `~/.gitconfig` stays effective for commit identity. |
 | `gh` | `github` access set | Argument allow-list (default deny), strips `GH_*`/`GIT_*`, reads `~/.config/gh` read-only only when `hosts.yml` has no plain-text `oauth_token`, chains `gh -> git` (`from.gh`), may exec `/usr/bin/security` in its own sandbox for go-keyring. `gh auth token`, `gh extension`, `gh alias`, and leading `-R` before subcommand stay refused. |
 | `pgrep` | External boundary | Mediated read-only process lookup inside `nono` |
 
@@ -105,6 +105,12 @@ Retained until 7-day Wave 7 soak completes (Wave 4A-4):
   - `ProjectSkills` links validated project skills (filtered by `ProjectSkills.descriptiveKeys`)
     from an app-owned read-only link folder.
   - Codex under `nono` passes `-c allow_login_shell=false` with clean base PATH so shims stay first.
+  - **Agent zsh startup (`AgentZshEnvironment`, 2026-12-25):** Switchboard materializes a read-only
+    `ZDOTDIR` at `~/Library/Application Support/Switchboard-sandbox/agent-zdot/` (granted `.read`
+    under `nono`, outside every agent-writable root, invariant 4) for Claude, Codex, and
+    Antigravity (both under `nono` and on native/Operator paths). Its startup files relay any
+    readable user dotfiles without modifying `~/.zshenv` or `~/.zshrc` and enable
+    `setopt NULL_GLOB PIPE_FAIL NO_BG_NICE`.
 - **Network allow-list & proxy credentials (`nono 0.83.0`):**
   - `Editor` (without network) is eligible for `nono` whenever the adapter supplies `modelDomains`
     (`api.anthropic.com`; `api.openai.com`/`chatgpt.com`/`auth.openai.com`; `*.googleapis.com`) and

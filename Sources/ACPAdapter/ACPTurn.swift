@@ -433,9 +433,24 @@ struct ACPTurn {
     }
 
     /// Lexical containment of an absolute path in the project; only used for ledger labels and to refuse prompts.
+    /// Decodes `file://` URLs and percent-encoded paths (e.g. `%20` for spaces) before lexical standardization so
+    /// granted paths with spaces are not falsely rejected while `%2e%2e` traversals and NUL bytes stay refused.
     static func isInside(_ path: String, _ root: String) -> Bool {
-        let target = URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: root, isDirectory: true)).standardizedFileURL.path
-        let base = URL(fileURLWithPath: root, isDirectory: true).standardizedFileURL.path
-        return target == base || target.hasPrefix(base.hasSuffix("/") ? base : base + "/")
+        let baseURL = URL(fileURLWithPath: root, isDirectory: true).standardizedFileURL
+        let base = baseURL.path
+        let prefix = base.hasSuffix("/") ? base : base + "/"
+        func contains(_ candidate: String) -> Bool {
+            guard !candidate.contains("\0") else { return false }
+            let target = URL(fileURLWithPath: candidate, relativeTo: baseURL).standardizedFileURL.path
+            return target == base || target.hasPrefix(prefix)
+        }
+        if path.hasPrefix("file://"), let url = URL(string: path), url.isFileURL {
+            return contains(url.path)
+        }
+        if contains(path) { return true }
+        if path.contains("%"), let decoded = path.removingPercentEncoding, decoded != path {
+            return contains(decoded)
+        }
+        return false
     }
 }

@@ -130,7 +130,12 @@ struct CodexReplyTooLarge: LocalizedError, Sendable {
         }
         var environment = ProcessInfo.processInfo.environment
         environment["CODEX_HOME"] = home.path
-        if let boundary { environment.merge(Self.boundaryEnvironment(boundary)) { _, new in new } }
+        if let boundary {
+            environment.merge(Self.boundaryEnvironment(boundary)) { _, new in new }
+        } else {
+            try? AgentZshEnvironment.materialize()
+            environment.merge(AgentZshEnvironment.environment(inherited: environment)) { _, new in new }
+        }
         // Account login belongs to this app, even when started from a configured shell.
         for key in ["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "OPENAI_API_BASE", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"] {
             environment.removeValue(forKey: key)

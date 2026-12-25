@@ -108,6 +108,8 @@ actor ACPConnection {
         } else {
             child.executableURL = executable
             child.arguments = arguments
+            try? AgentZshEnvironment.materialize()
+            launchEnvironment.merge(AgentZshEnvironment.environment(inherited: launchEnvironment)) { _, new in new }
         }
         child.environment = launchEnvironment
         child.currentDirectoryURL = directory

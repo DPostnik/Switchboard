@@ -197,6 +197,7 @@ public enum ExternalSandboxLocations {
     public static var state: URL { root.appendingPathComponent("state", isDirectory: true) }
     public static var config: URL { root.appendingPathComponent("config", isDirectory: true) }
     public static var workers: URL { root.appendingPathComponent("workers", isDirectory: true) }
+    public static var agentZdot: URL { root.appendingPathComponent("agent-zdot", isDirectory: true) }
     /// AF_UNIX paths are limited to 104 bytes; a long data root falls back to a private folder under /tmp.
     public static func socket(worker: URL, id: String) -> URL {
         let preferred = worker.appendingPathComponent("mcp.sock")
@@ -484,13 +485,14 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
             + deniedSecretFiles.map { "closed file " + $0 } + browserMach + network + proxyCreds
     }
 
-    /// Environment the wrapped process receives on top of the provider's: a private temp folder inside the grants and
-    /// nono's own state away from the user's `~/.config`.
+    /// Environment the wrapped process receives on top of the provider's: a private temp folder inside the grants,
+    /// Switchboard's read-only agent `ZDOTDIR`, and nono's own state away from the user's `~/.config`.
     public var environment: [String: String] {
         // The boundary keeps the Keychain (and so the system trust store) closed to the session; a provider that
         // validates TLS through it gets macOS's own CA bundle file instead of a Keychain grant.
         ["TMPDIR": temporary.path, "XDG_STATE_HOME": ExternalSandboxLocations.state.path, "XDG_CONFIG_HOME": ExternalSandboxLocations.config.path,
          "SWITCHBOARD_EXTERNAL_SANDBOX": "1", "SSL_CERT_FILE": "/etc/ssl/cert.pem"]
+            .merging(AgentZshEnvironment.environment()) { _, new in new }
             .merging(dockerConfig ? ["DOCKER_CONFIG": dockerConfigFolder.path] : [:]) { _, new in new }
     }
 
@@ -616,6 +618,7 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
                 + (dockerConfig ? [dockerConfigFolder] : []) {
             try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
+        try AgentZshEnvironment.materialize(fileManager: manager)
         let data = try JSONSerialization.data(withJSONObject: policyDocument(), options: [.sortedKeys, .prettyPrinted])
         try data.write(to: policyFile, options: .atomic)
         if !manager.fileExists(atPath: serversFile.path) { try writeServers([:]) }
@@ -824,6 +827,7 @@ public enum ExternalSandboxPlanner {
         add(.read, input.home.appendingPathComponent(".config/git").path)
         let temporary = worker.appendingPathComponent("tmp", isDirectory: true)
         grants.append(.init(.allow, temporary.path))
+        grants.append(.init(.read, AgentZshEnvironment.directory.path))
         if input.appServers {
             grants.append(.init(.readFile, resources.appendingPathComponent("SandboxRuntime/mcp_relay.py").path))
             grants.append(.init(.unixSocket, socket.path))
@@ -969,13 +973,19 @@ public enum ExternalSandboxPlanner {
                                             "-c", "gpg.format=openpgp", "-c", "gpg.program=gpg"]
     public static let gitPullRefusal = "git pull does not run with the Keychain under the external boundary: it would run the repository's merge drivers and filters with it. Run `git fetch`, then `git merge --ff-only` or `git rebase`. / git pull под внешней границей не получает Связку ключей: он запустил бы с ней драйверы слияния и фильтры репозитория. Выполни `git fetch`, затем `git merge --ff-only` или `git rebase`."
     public static let gitCredentialRefusal = "git credential is not available under the external boundary: credentials stay in the Keychain. `git push`, `git fetch` and `git ls-remote` use them themselves. / git credential под внешней границей недоступен: учётные данные остаются в Связке ключей, их сами берут `git push`, `git fetch` и `git ls-remote`."
-    /// nono 0.81.0 does not mark the stdio descriptors it receives from a shim close-on-exec, so every mediated child started
+    /// nono does not mark the stdio descriptors it receives from a shim close-on-exec, so every mediated child started
     /// meanwhile inherits them: a mediated reader fed by a mediated writer keeps its own pipe's write end and never sees EOF
-    /// (PERMISSIONS.md, known gaps). Only these argv prefixes can be matched; the file route covers them.
+    /// (PERMISSIONS.md, known gaps). Only these argv shapes can be matched; the file route covers them.
     public static var gitHashStdinRefusal: String {
         L10n.text(
-            "git hash-object --stdin под внешней границей отклонён: если вход идёт от другой посредничаемой команды (`git show … | git hash-object --stdin`), nono 0.81.0 оставляет канал открытым и команда зависает. Команда не запущена. Запиши содержимое в файл и выполни `git hash-object -w --path <путь> <файл>`.",
-            "git hash-object --stdin is refused under the external boundary: when its input comes from another mediated command (`git show … | git hash-object --stdin`), nono 0.81.0 keeps the pipe open and the command hangs. The command did not start. Write the content to a file and run `git hash-object -w --path <path> <file>`."
+            "git hash-object --stdin под внешней границей отклонён: если вход идёт от другой посредничаемой команды (`git show … | git hash-object --stdin`), nono оставляет канал открытым и команда зависает. Команда не запущена. Запиши содержимое в файл и выполни `git hash-object -w --path <путь> <файл>`.",
+            "git hash-object --stdin is refused under the external boundary: when its input comes from another mediated command (`git show … | git hash-object --stdin`), nono keeps the pipe open and the command hangs. The command did not start. Write the content to a file and run `git hash-object -w --path <path> <file>`."
+        )
+    }
+    public static var gitPathspecStdinRefusal: String {
+        L10n.text(
+            "git --pathspec-from-file=- под внешней границей отклонён: если вход идёт от другой посредничаемой команды (`git … | git … --pathspec-from-file=-`), nono оставляет канал открытым и команда зависает. Команда не запущена. Запиши пути в файл (например, в `$TMPDIR`) и передай `--pathspec-from-file=<файл>`.",
+            "git --pathspec-from-file=- is refused under the external boundary: when its input comes from another mediated command (`git … | git … --pathspec-from-file=-`), nono keeps the pipe open and the command hangs. The command did not start. Write the paths to a file (for example in `$TMPDIR`) and pass `--pathspec-from-file=<file>`."
         )
     }
 
@@ -1004,10 +1014,13 @@ public enum ExternalSandboxPlanner {
         let refusals = leads.map { ExternalSandboxCommand.Refusal(.prefix($0 + ["pull"]), reason: gitPullRefusal) }
             + leads.map { ExternalSandboxCommand.Refusal(.prefix($0 + ["credential"]), reason: gitCredentialRefusal) }
             + leads.flatMap { lead in
-                [["hash-object", "--stdin"], ["hash-object", "-w", "--stdin"]].map {
+                [["hash-object", "--stdin"], ["hash-object", "-w", "--stdin"],
+                 ["hash-object", "--stdin-paths"], ["hash-object", "-w", "--stdin-paths"]].map {
                     ExternalSandboxCommand.Refusal(.prefix(lead + $0), reason: gitHashStdinRefusal)
                 }
             }
+            + [ExternalSandboxCommand.Refusal(.contains(["--pathspec-from-file=-"]), reason: gitPathspecStdinRefusal),
+               ExternalSandboxCommand.Refusal(.contains(["--pathspec-from-file", "-"]), reason: gitPathspecStdinRefusal)]
         return .init(name: "git", executable: executable, sandbox: local, refusals: refusals,
                      routes: [.init(rules: leads.flatMap { lead in gitKeychainSubcommands.map { .prefix(lead + [$0]) } }, sandbox: keychain),
                               .init(rules: leads.map { .prefix($0 + ["clone"]) }, sandbox: clone)])
@@ -1270,6 +1283,61 @@ public struct ExternalSandboxLaunch: Hashable, Sendable {
 
 public enum ExternalSandboxLog {
     public static let logger = Logger(subsystem: AppIdentity.logSubsystem, category: "externalSandbox")
+}
+
+/// Switchboard-managed read-only `ZDOTDIR` for agent-invoked zsh shells.
+/// Enables `NULL_GLOB` (unmatched globs expand to empty instead of aborting), `PIPE_FAIL` (failing pipeline stages
+/// are never masked by `| tail`/`| head`), and `NO_BG_NICE` (suppresses `nice(5) failed: operation not permitted`
+/// warnings in sandboxed background jobs) without modifying the user's `~/.zshenv` or `~/.zshrc`.
+public enum AgentZshEnvironment {
+    public static var directory: URL { ExternalSandboxLocations.agentZdot }
+    public static let optionsLine = "setopt NULL_GLOB PIPE_FAIL NO_BG_NICE"
+    public static let userZdotdirKey = "SWITCHBOARD_USER_ZDOTDIR"
+
+    public static var files: [String: String] {
+        [
+            ".zshenv": relay(".zshenv", applyOptions: true),
+            ".zprofile": relay(".zprofile", applyOptions: true),
+            ".zshrc": relay(".zshrc", applyOptions: true),
+            ".zlogin": relay(".zlogin", applyOptions: false),
+        ]
+    }
+
+    private static func relay(_ name: String, applyOptions: Bool) -> String {
+        var lines = [
+            "# Switchboard-managed agent zsh startup (read-only).",
+            "if [[ -n \"${\(userZdotdirKey):-}\" && \"${\(userZdotdirKey)}\" != \"${ZDOTDIR:-}\" && -r \"${\(userZdotdirKey)}/\(name)\" ]]; then",
+            "  builtin source \"${\(userZdotdirKey)}/\(name)\"",
+            "elif [[ -z \"${\(userZdotdirKey)+x}\" && -n \"${HOME:-}\" && \"${HOME}\" != \"${ZDOTDIR:-}\" && -r \"${HOME}/\(name)\" ]]; then",
+            "  builtin source \"${HOME}/\(name)\"",
+            "fi",
+        ]
+        if applyOptions { lines.append(optionsLine) }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    public static func materialize(in directory: URL = AgentZshEnvironment.directory,
+                                   fileManager: FileManager = .default) throws {
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true,
+                                        attributes: [.posixPermissions: 0o700])
+        for (name, contents) in files {
+            let target = directory.appendingPathComponent(name)
+            let data = Data(contents.utf8)
+            if (try? Data(contentsOf: target)) != data {
+                try data.write(to: target, options: .atomic)
+                try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+            }
+        }
+    }
+
+    public static func environment(inherited: [String: String] = ProcessInfo.processInfo.environment,
+                                   directory: URL = AgentZshEnvironment.directory) -> [String: String] {
+        var result = ["ZDOTDIR": directory.path]
+        if let existing = inherited["ZDOTDIR"], !existing.isEmpty, existing != directory.path {
+            result[userZdotdirKey] = existing
+        }
+        return result
+    }
 }
 
 /// Signals a worker's process group and any descendants that moved into their own process group (e.g. background Bash

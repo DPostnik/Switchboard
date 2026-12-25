@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Agent-invoked zsh shells now run with `NULL_GLOB`, `PIPE_FAIL`, and `NO_BG_NICE` via a read-only Switchboard-managed `ZDOTDIR` (eliminating `no matches found`, `| tail` exit-code masking, and `nice(5) EPERM` noise without modifying `~/.zshrc`), Antigravity boundary path checks decode `%20` and `file://` paths safely so granted folders with spaces are not falsely rejected, and mediated `git` fails fast with file-route instructions on `--pathspec-from-file=-` and `hash-object --stdin-paths` to prevent `nono` pipe hangs.
+
 - Handoff and handoff plan cards now warn when launching without a worktree into a project where another chat is working or holds the verification release slot (with a one-click "Use worktree" switch), and `scripts/verify-project.py` now reports blocked local branch sync accurately, reclaims expired or orphaned release slots (`--claim-expired`), accepts batch IDs in `cancel` with structured errors, and overwrites `install-attempt.json` atomically on reinstall.
 
 - The agent browser takes screenshots reliably while its window is hidden or covered, and a stalled screenshot now fails after 8 seconds without blocking the session; `browser_input` accepts `action="batch"` with up to 15 form steps in one call, unattended runs end after parking a tab for you instead of waiting up to 10 minutes, `browser_verify` can check that an element is visible without text or URL, short action IDs work, and `navigate_page` can reload the page.

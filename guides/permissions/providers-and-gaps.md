@@ -141,10 +141,11 @@ Check this list before treating a failure as a new defect.
   channels controls them (Operator included); the adapter displays a RU/EN warning notice.
 - **Pipes between two mediated commands hang (`nono 0.81.0`–`0.83.0` defect):** `recv_fd_via_socket`
   on macOS lacks `FD_CLOEXEC`, so concurrent mediated children inherit each other's pipe FDs and hang
-  waiting for EOF (`git diff | git apply`, `git show | git hash-object --stdin`, `gh`/`security`
-  pipes). Mitigation refuses `git hash-object [--stdin | -w --stdin]` with file-route text; other
-  stdin-reading mediated pipelines still hang if fed by another mediated command. Plain-writer to
-  mediated-reader and mediated-writer to plain-reader work.
+  waiting for EOF (`git diff | git apply`, `git show | git hash-object --stdin`, `git ls-files | git
+  add --pathspec-from-file=-`, `gh`/`security` pipes). Mitigation refuses `git hash-object [--stdin |
+  -w --stdin | --stdin-paths | -w --stdin-paths]` and `git ... --pathspec-from-file=-` (`--pathspec-from-file -`)
+  with file-route text; other stdin-reading mediated pipelines still hang if fed by another mediated
+  command. Plain-writer to mediated-reader and mediated-writer to plain-reader work.
 - **`gh` mediated sandbox residual risk (`gh` gap):** `gh`'s sandbox holds Keychain read and may
   exec `/usr/bin/security` for go-keyring, and `gh api`/`release upload` can upload readable files.
   `gh auth token`, `gh extension`, `gh alias`, and leading `-R` before subcommand stay refused.

@@ -789,6 +789,36 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     #expect(decide(command("sudo ls"), operatorProfile, boundary: false) == .allow(reason: "unrestrictedRole"))
 }
 
+@Test func acpBoundaryPathNormalizationHandlesPercentEncodedSpacesAndRejectsTraversal() {
+    let projectRoot = "/Users/example/My Project"
+    let inboxRoot = "/Users/example/Library/Application Support/Switchboard/settings-proposals/chat-1"
+    var project = Project(path: projectRoot)
+    project.extraRoots = [.init(path: "/Users/example/Shared Folder", writable: true)]
+    let developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
+    let turn = ACPTurn(id: "t-pct", cwd: projectRoot, prompt: ACPTurn.userItem(turn: "t-pct", text: "edit"), attended: true)
+    let inboxURL = URL(fileURLWithPath: inboxRoot, isDirectory: true)
+
+    // Percent-encoded spaces and file:// URLs inside granted roots are accepted.
+    #expect(ACPTurn.isInside("/Users/example/My%20Project/src/main.swift", projectRoot))
+    #expect(ACPTurn.isInside("file:///Users/example/My%20Project/src/main.swift", projectRoot))
+    #expect(ACPTurn.isInside("/Users/example/Library/Application%20Support/Switchboard/settings-proposals/chat-1/req.json", inboxRoot))
+
+    // Percent-encoded traversal, NUL bytes, and outside paths remain rejected.
+    #expect(!ACPTurn.isInside("/Users/example/My%20Project/%2e%2e/secret.txt", projectRoot))
+    #expect(!ACPTurn.isInside("file:///Users/example/My%20Project/../secret.txt", projectRoot))
+    #expect(!ACPTurn.isInside("/Users/example/My%20Project/bad%00.txt", projectRoot))
+    #expect(!ACPTurn.isInside("/Users/example/Library/Application%20Support/Switchboard/antigravity/brain/plan.md", projectRoot))
+
+    func edit(_ path: String) -> ACPTurn.ACPToolState {
+        ACPTurn.ACPToolState(title: "Edit", kind: "edit", locations: [.init(path: path)], started: Date())
+    }
+    #expect(ACPIntegration.decide(edit("/Users/example/My%20Project/file.swift"), turn: turn, profile: developer, underBoundary: true, settingsInbox: inboxURL) == .allow(reason: "boundary"))
+    #expect(ACPIntegration.decide(edit("/Users/example/Shared%20Folder/notes.md"), turn: turn, profile: developer, underBoundary: true, settingsInbox: inboxURL) == .allow(reason: "boundary"))
+    #expect(ACPIntegration.decide(edit("/Users/example/Library/Application%20Support/Switchboard/settings-proposals/chat-1/req.json"), turn: turn, profile: developer, underBoundary: true, settingsInbox: inboxURL) == .allow(reason: "boundary"))
+    #expect(ACPIntegration.decide(edit("/Users/example/My%20Project/%2e%2e/outside.txt"), turn: turn, profile: developer, underBoundary: true, settingsInbox: inboxURL) == .deny(reason: "outsideBoundary"))
+    #expect(ACPIntegration.decide(edit("/Users/example/Library/Application%20Support/Switchboard/antigravity/brain/plan.md"), turn: turn, profile: developer, underBoundary: true, settingsInbox: inboxURL) == .deny(reason: "outsideBoundary"))
+}
+
 @Test func acpExternalBoundaryAutoAllowsInsideEnforcesCommandInspectionReplacesOnScopeChangeAndFallsBack() async throws {
     let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]],
                                   "uniqueSessions": true],
