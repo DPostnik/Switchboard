@@ -543,6 +543,10 @@ struct JobsView: View {
         if job.keepsChatsFromAutoArchive {
             badges.append(.init(icon: "eye", text: L10n.text("Архив после прочтения", "Archive after reading")))
         }
+        if job.allowsRemoteConnectors {
+            badges.append(.init(icon: "link", text: L10n.text("Коннекторы", "Connectors"),
+                                help: L10n.text("Почта и коннекторы только на чтение", "Read-only mail and connectors")))
+        }
         if job.schedule.timeZone != TimeZone.current.identifier {
             badges.append(.init(icon: "clock", text: job.schedule.timeZone))
         }

@@ -121,18 +121,18 @@ private actor ScriptedScheduledExecutor: AgentScheduledExecutor {
     try await fixtureClient.start(executable: native, home: root)
     let store = JobStore(file: root.appendingPathComponent("jobs.json"))
     let model = DeskModel(connection: CodexIntegration(client: fixtureClient), store: AppStore(file: root.appendingPathComponent("state.sqlite")), jobStore: store)
-    var project = Project(path: root.path); project.accessMode = .fullAccess
+    var project = Project(path: root.path); project.accessMode = .fullAccess; project.jobRoleID = AgentRoleID.routineOperator
     model.state.projects = [project]; model.schedulerReady = true; model.connected = true; model.authenticated = true
     model.chatID = "visible"; model.draft = "keep draft"
     var job = ManagedJob(); job.name = "test"; job.prompt = "test"; job.engine = .codex; job.projectID = project.id
     job.browserSessionImport = try .init(profile: "Default", site: "linkedin.com")
-    job.enabled = true; job.keepChatsActive = true
+    job.enabled = true; job.keepChatsActive = true; job.allowRemoteConnectors = true
     #expect(await model.saveJob(job))
     let next = try #require(model.jobLedger.jobs.first?.nextRun)
     await model.launchJob(job.id)
     for task in Array(model.jobTasks.values) { await task.value }
     let run = try #require(model.jobLedger.runs.first)
-    #expect(run.status == .running)
+    #expect(run.status == .running && run.executionPermissions?.connectors == .read)
     #expect(model.state.chats.first { $0.id == run.threadID }?.isProtectedFromAutoArchive == false)
     #expect(model.jobExecutors[run.id] != nil)
     model.finishActiveTurn(threadID: run.threadID, turnID: "turn", status: .completed, hasError: false)
@@ -180,7 +180,7 @@ private actor ScriptedScheduledExecutor: AgentScheduledExecutor {
             try? Data().write(to: root.appendingPathComponent("sent"))
         }
     }
-    var project = Project(path: root.path); project.accessMode = .fullAccess
+    var project = Project(path: root.path); project.accessMode = .fullAccess; project.jobRoleID = AgentRoleID.routineOperator
     model.state.projects = [project]; model.schedulerReady = true
     var job = ManagedJob(); job.name = "Morning"; job.prompt = "collect"; job.engine = .claude; job.projectID = project.id
     job.enabled = true
@@ -239,7 +239,7 @@ private actor ScriptedScheduledExecutor: AgentScheduledExecutor {
     model.jobExecutorFactories[.claude] = { _, _, _, _ in
         ScriptedScheduledExecutor(behavior: .complete("Report\n- BLOCKER: Answer Q-1 to unlock applications."))
     }
-    var project = Project(path: root.path); project.accessMode = .fullAccess
+    var project = Project(path: root.path); project.accessMode = .fullAccess; project.jobRoleID = AgentRoleID.routineOperator
     model.state.projects = [project]; model.schedulerReady = true
     var job = ManagedJob(); job.name = "Morning"; job.prompt = "collect"; job.engine = .claude; job.projectID = project.id
     #expect(await model.saveJob(job))

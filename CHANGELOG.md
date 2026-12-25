@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Scheduled runs with the Routine operator role no longer load Gmail, Calendar and other connectors by default, which saves about 95k context tokens per Claude run; turn on "Mail and connectors (read-only)" in a job's advanced settings, or pass `allow_remote_connectors` to the schedule tools, for jobs that need them.
+
 - Mobile web screens now keep empty breathing space at the bottom (the safe area plus a small fixed margin) across the chat composer, Overview, sidebar lists and settings, bottom sheets, sign-in, empty states, and image lightbox, so the last item and controls stay off the screen edge; the space collapses when the on-screen keyboard opens without jumping the chat scroll position, and desktop layout is unchanged.
 
 - Clicking a link to a local HTML file now opens it in the default browser, at its `#anchor`, from chat messages, the Overview coordinator, document previews, project files and the chat's mentioned files; Preview stays in the right-click menu, a missing file shows a message with its path, and links to files with spaces in the path work in more places.

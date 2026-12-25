@@ -10,7 +10,7 @@ All channel 3 servers run outside the external boundary behind the MCP relay (`S
 | --- | --- | --- |
 | `switchboard_browser` | `permissions.effective.browser != .off` | Isolated Switchboard browser (`BrowserRuntime/`) + parked tabs (`browser_assist`) + session import (`browser_import_session`) |
 | `switchboard_user_chrome` | `browser == .appAndUserChrome`, `!scheduled`, valid grant | User's own Chrome via extension (`UserChromeRuntime/`); per-chat tab leases, sensitive-field blocks, chunked upload, ref-only batch |
-| `switchboard_mail` | `connectors != .off` and mail enabled (never coordinator) | Mail broker (`MailRuntime/`); silent reads, interactive `PendingAction` approval card for `mail_draft`/`mail_send` (`--allow-writes`, `connectorWrite`, `audit: false`) |
+| `switchboard_mail` | `connectors != .off` and mail enabled (never coordinator); scheduled `Routine operator` only with the job's `allowRemoteConnectors` | Mail broker (`MailRuntime/`); silent reads, interactive `PendingAction` approval card for `mail_draft`/`mail_send` (`--allow-writes`, `connectorWrite`, `audit: false`) |
 | `switchboard_chats` | Interactive `.chatDirectory` chats or scheduled diagnostics | Cross-chat reading, search, diagnostics, host log/restart, handoffs, handoff plans, cross-review, backlog, app state, schedule control, coding worker, coordinator archive |
 
 ## `switchboard_chats` CLI flags (`ChatDirectory.Flag`)
@@ -37,7 +37,7 @@ All channel 3 servers run outside the external boundary behind the MCP relay (`S
 | `--backlog-hub-inbox` | Optional hub inbox folder | Writes hub items as `mode: send` inbox notes |
 | `--backlog-allow-writes` | Writable roles (`Editor`, `Developer`, `Routine operator`, `Operator`) | `add_backlog_item`, `close_backlog_item` (`Reader` stays read-only) |
 | `--app-state` | Interactive built-in `Developer` and `Operator` (`appStateAllowed`) | `list_scheduled_jobs`, `get_scheduled_job`, `get_project_settings`, `usage_summary`, `query_capability_ledger`, `search_chats.scheduled`, enriched `inspect_chat` (`PRAGMA query_only=ON`) |
-| `--schedule-control` | Interactive built-in `Operator` (`scheduleWriteAllowed`, with `--app-state`) | `create_scheduled_job`, `update_scheduled_job` via `ScheduleControl` atomic mailbox |
+| `--schedule-control` | Interactive built-in `Operator` (`scheduleWriteAllowed`, with `--app-state`) | `create_scheduled_job`, `update_scheduled_job` via `ScheduleControl` atomic mailbox, including the `allow_remote_connectors` opt-in |
 | `--coding-worker` | Interactive Antigravity built-in `Developer`/`Operator` (`codingWorkerAllowed`, enabled in settings, `useSubagents != false`, never coordinator) | `run_coding_worker` (per-chat `coding-workers/<chatID>/` outside sandbox) |
 | `--chat-archive` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`) | `archive_chat`, `unarchive_chat` (`chat-archive-requests/` outside sandbox) |
 | `--coordinator` | Overview coordinator chat | Short defaults in `list_backlog` and `inspect_chat` (`12 000` B ceiling) |

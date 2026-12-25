@@ -180,7 +180,7 @@ import ContextCore
                     await finishJob(id, status: .failed, output: L10n.text("Проект недоступен.", "Project unavailable.")); return
                 }
                 if let original = run.executionPermissions,
-                   original != wait.job.role(project: project, catalog: roleCatalog).profile(for: project, sharedRoots: sharedRoots) {
+                   original != wait.job.executionProfile(project: project, catalog: roleCatalog, sharedRoots: sharedRoots) {
                     await finishJob(id, status: .interrupted, output: L10n.text("Разрешения проекта изменились. Автоматическое продолжение отменено; проверь настройки перед новым запуском.", "Project permissions changed. Automatic continuation was cancelled; review settings before starting again.")); return
                 }
                 // Manual checks may run before the previous due date; admission still needs an atomic claim.
@@ -200,7 +200,8 @@ import ContextCore
                         "Continue this routine run where it stopped. Do not repeat completed actions. Check actions with unknown outcomes before proceeding. If a browser is needed, open a new browser session with the saved profile; previous tab identifiers are invalid."),
                         project: project, threadID: thread, localID: "local-user:quota:" + UUID().uuidString,
                         selectedModel: wait.model, selectedEffort: job.effort, scheduledRun: claimed.id,
-                        scheduledRoute: job.route, scheduledAgent: agent, scheduledRole: job.role(project: project, catalog: self.roleCatalog))
+                        scheduledRoute: job.route, scheduledAgent: agent, scheduledRole: job.role(project: project, catalog: self.roleCatalog),
+                        scheduledAllowRemoteConnectors: job.allowsRemoteConnectors)
                     }
                     jobTasks[id] = task
                     await task.value

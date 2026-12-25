@@ -1156,6 +1156,27 @@ func claudeBashUnderTheSandboxFollowsTheCLIFlag(_ command: String, _ flag: Bool,
     await adapter.disconnect()
 }
 
+@Test(arguments: [false, true]) func claudeScheduledRoutineLoadsConnectorsOnlyWithTheJobsOptIn(allowed: Bool) async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let binary = try interactiveFixture(root), home = root.appendingPathComponent("home")
+    let adapter = ClaudeIntegration(), events = ClaudeEvents()
+    let reader = Task { for await event in adapter.events { await events.append(event) } }
+    defer { reader.cancel() }
+    let descriptor = try await adapter.connect(.init(executable: binary, home: home)).value()
+    var role = AgentRoleCatalog.preset(AgentRoleID.routineOperator).profile(for: Project(path: root.path))
+    role.audit = false
+    role = ManagedJob.applyingRemoteConnectors(allowed, to: role)
+    let session = try await adapter.prepare(interactiveRequest(context: descriptor.context, root: root, kind: .scheduled, role: role)).value()
+    _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: root, session: session, kind: .scheduled, role: role)).value()
+    try await waitFor { await events.completion() != nil }
+    let line = try #require(try String(contentsOf: home.appendingPathComponent("submitted"), encoding: .utf8).split(separator: "\n").first)
+    let record = try #require(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+    #expect(try #require(record["args"] as? [String]).contains("--strict-mcp-config") == !allowed)
+    #expect((record["env"] as? [String: String])?["MCP_CONNECTION_NONBLOCKING"] == (allowed ? "false" : nil))
+    await adapter.disconnect()
+}
+
 @Test func claudeMessageDuringScheduledBackgroundTasksKeepsThem() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

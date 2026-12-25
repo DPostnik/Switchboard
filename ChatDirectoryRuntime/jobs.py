@@ -199,6 +199,7 @@ def _job_summary(job, projects_by_id, catalog, runs_for_job, include_recent_runs
         "has_routine": isinstance(routine, dict),
         "routine_name": routine_def.get("name") if isinstance(routine_def, dict) else None,
         "keep_chats_active": bool(job.get("keepChatsActive")),
+        "allow_remote_connectors": bool(job.get("allowRemoteConnectors")),
         "source": job.get("source"),
         "source_disabled": bool(job.get("sourceDisabled")),
         "total_runs": len(runs_for_job),
@@ -505,7 +506,7 @@ def create_scheduled_job(ctx, control_dir, arguments, timeout=40.0):
     common = _common()
     allowed_keys = {
         "name", "project", "prompt", "rule", "time_zone",
-        "engine", "model", "effort", "enabled", "browser_session_import",
+        "engine", "model", "effort", "enabled", "allow_remote_connectors", "browser_session_import",
     }
     if set(arguments) - allowed_keys:
         raise ValueError("Unexpected arguments")
@@ -519,6 +520,7 @@ def create_scheduled_job(ctx, control_dir, arguments, timeout=40.0):
     model = arguments.get("model")
     effort = arguments.get("effort")
     enabled = arguments.get("enabled", False)
+    allow_remote_connectors = arguments.get("allow_remote_connectors", False)
     browser_import = arguments.get("browser_session_import")
 
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120 or any(ord(c) < 32 for c in name.strip()):
@@ -539,6 +541,8 @@ def create_scheduled_job(ctx, control_dir, arguments, timeout=40.0):
         raise ValueError(f"effort must be one of {', '.join(KNOWN_EFFORTS)}")
     if not isinstance(enabled, bool):
         raise ValueError("enabled must be a boolean")
+    if not isinstance(allow_remote_connectors, bool):
+        raise ValueError("allow_remote_connectors must be a boolean")
     validated_browser_import = _validate_browser_session_import(browser_import) if browser_import is not None else None
 
     _, catalog_reply = _send_schedule_control(control_dir, {"operation": "catalog"}, timeout=timeout)
@@ -557,6 +561,8 @@ def create_scheduled_job(ctx, control_dir, arguments, timeout=40.0):
     }
     if enabled:
         create_request["enabled"] = True
+    if allow_remote_connectors:
+        create_request["allowRemoteConnectors"] = True
 
     request_id, create_reply = _send_schedule_control(
         control_dir,
@@ -614,7 +620,7 @@ def update_scheduled_job(ctx, control_dir, arguments, timeout=40.0):
     common = _common()
     allowed_keys = {
         "id", "name", "prompt", "rule", "time_zone",
-        "engine", "model", "effort", "enabled", "accept_external_policy",
+        "engine", "model", "effort", "enabled", "accept_external_policy", "allow_remote_connectors",
         "browser_session_import", "clear_browser_session_import",
     }
     if set(arguments) - allowed_keys:
@@ -633,6 +639,7 @@ def update_scheduled_job(ctx, control_dir, arguments, timeout=40.0):
     effort = arguments.get("effort")
     enabled = arguments.get("enabled")
     accept_external_policy = arguments.get("accept_external_policy")
+    allow_remote_connectors = arguments.get("allow_remote_connectors")
     browser_import = arguments.get("browser_session_import")
     clear_browser_import = arguments.get("clear_browser_session_import")
 
@@ -667,10 +674,12 @@ def update_scheduled_job(ctx, control_dir, arguments, timeout=40.0):
         raise ValueError("enabled must be a boolean")
     if accept_external_policy is not None and not isinstance(accept_external_policy, bool):
         raise ValueError("accept_external_policy must be a boolean")
+    if allow_remote_connectors is not None and not isinstance(allow_remote_connectors, bool):
+        raise ValueError("allow_remote_connectors must be a boolean")
 
     has_update = any(
         value is not None
-        for value in (name, prompt, rule, time_zone, engine, model, effort, enabled, accept_external_policy)
+        for value in (name, prompt, rule, time_zone, engine, model, effort, enabled, accept_external_policy, allow_remote_connectors)
     )
     has_browser_import = validated_browser_import is not None or clear_browser_import is True
     if not has_update and not has_browser_import:
@@ -705,6 +714,8 @@ def update_scheduled_job(ctx, control_dir, arguments, timeout=40.0):
             req["enabled"] = enabled
         if accept_external_policy is not None:
             req["acceptExternalPolicy"] = accept_external_policy
+        if allow_remote_connectors is not None:
+            req["allowRemoteConnectors"] = allow_remote_connectors
         request_id, update_reply = _send_schedule_control(control_dir, req, timeout=timeout)
         current_job = next(
             (j for j in (update_reply.get("jobs") or []) if isinstance(j, dict) and str(j.get("id", "")).upper() == job_id),

@@ -57,6 +57,12 @@ Injectable OAuth token test seam: `ClaudeBoundaryToken.resolve(_:now:minimumLife
   `enforcesAuditRoles` (when boundary is active), running `Routine operator` as written (`running`)
   and refusing ask-list/unattended actions (`unattended`, never `allow_always`). Scheduled runs
   outside the boundary (and not Operator) refuse every permission request (`unattended`, invariant 9).
+- **Scheduled connectors (2026-12-25):** `Routine operator` has `connectors: .off`, so a Claude run
+  under the boundary passes `--strict-mcp-config`, omits `MCP_CONNECTION_NONBLOCKING=false` and does not
+  load claude.ai connectors (about 95k context tokens); no provider gets `switchboard_mail`.
+  `ManagedJob.allowRemoteConnectors` widens `.off` to `.read` (`ManagedJob.executionProfile`) when the
+  role has network; Codex and Antigravity then get read-only mail only. Without the boundary an audit
+  role still runs unrestricted (`effective`), connectors included.
   Quota admission checks `"Gemini Models"` in `usage --json` (`ScheduledLimitPolicy.antigravity`).
 - **Operator:** accepted on the primary ACP process without `nono`; `ACPIntegration.decide` answers
   `session/request_permission` with `allow_once` (`unrestrictedRole`, never `allow_always`, never

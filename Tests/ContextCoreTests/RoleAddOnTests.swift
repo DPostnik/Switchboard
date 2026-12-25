@@ -19,6 +19,7 @@ private func preset(_ id: String) -> AgentRole { AgentRoleCatalog.preset(id) }
     #expect(preset(AgentRoleID.fullOperator).profile(for: project, addOns: [.mail]).connectors == .all)
     let routineBase = preset(AgentRoleID.routineOperator).profile(for: project)
     let routineWidened = preset(AgentRoleID.routineOperator).profile(for: project, addOns: [.mail, .userChrome])
+    #expect(routineBase.connectors == .off)
     #expect(routineWidened.audit && routineWidened.browser == .appAndUserChrome && routineWidened.connectors == .askWrites)
     var routineRest = routineWidened
     routineRest.browser = routineBase.browser

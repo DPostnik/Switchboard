@@ -349,18 +349,19 @@ BROWSER_SESSION_IMPORT_SCHEMA = {
 
 CREATE_SCHEDULED_JOB_TOOL = {
     "name": "create_scheduled_job",
-    "description": "Create a new recurring Switchboard scheduled job through the running scheduler (Operator role only). "
+    "description": "Create a recurring Switchboard scheduled job (Operator role only). "
                    "Created paused unless enabled=true. Never retry on timeout or uncertain status.",
     "inputSchema": {"type": "object", "properties": {
         "name": {"type": "string", "description": "Task title (<= 120 chars)"},
         "project": {"type": "string", "description": "Registered project UUID or unique project name"},
         "prompt": {"type": "string", "description": "Task instructions"},
-        "rule": {"type": "string", "description": "Recurring RRULE (e.g. FREQ=WEEKLY;BYDAY=WE,SA;BYHOUR=11;BYMINUTE=30;BYSECOND=0)"},
+        "rule": {"type": "string", "description": "Recurring RRULE (e.g. FREQ=WEEKLY;BYDAY=WE,SA;BYHOUR=11;BYMINUTE=30)"},
         "time_zone": {"type": "string", "description": "IANA time zone (e.g. Europe/Warsaw)"},
-        "engine": {"type": "string", "enum": SCHEDULE_ENGINES, "description": "Agent engine (default: codex)"},
-        "model": {"type": "string", "description": "Model ID for the selected engine"},
+        "engine": {"type": "string", "enum": SCHEDULE_ENGINES, "description": "Default: codex"},
+        "model": {"type": "string", "description": "Model ID of the engine"},
         "effort": {"type": "string", "enum": SCHEDULE_EFFORTS, "description": "Reasoning effort"},
-        "enabled": {"type": "boolean", "description": "Enable immediately; defaults to false (paused)"},
+        "enabled": {"type": "boolean", "description": "Enable now; default false"},
+        "allow_remote_connectors": {"type": "boolean", "description": "Read-only mail and connectors for runs; default false (Claude: ~95k tokens)"},
         "browser_session_import": BROWSER_SESSION_IMPORT_SCHEMA},
         "required": ["name", "project", "prompt", "rule", "time_zone", "model", "effort"],
         "additionalProperties": False},
@@ -369,21 +370,22 @@ CREATE_SCHEDULED_JOB_TOOL = {
 
 UPDATE_SCHEDULED_JOB_TOOL = {
     "name": "update_scheduled_job",
-    "description": "Edit an existing Switchboard scheduled job by UUID or unique name (Operator role only). "
+    "description": "Edit a Switchboard scheduled job (Operator role only). "
                    "Preserves project, role, and precondition. Never retry on timeout or uncertain status.",
     "inputSchema": {"type": "object", "properties": {
         "id": {"type": "string", "description": "Job UUID or unique job name"},
-        "name": {"type": "string", "description": "New task title (<= 120 chars)"},
-        "prompt": {"type": "string", "description": "Replacement task instructions"},
-        "rule": {"type": "string", "description": "Replacement recurring RRULE"},
-        "time_zone": {"type": "string", "description": "Replacement IANA time zone"},
-        "engine": {"type": "string", "enum": SCHEDULE_ENGINES, "description": "Move task to another engine (requires model and effort)"},
-        "model": {"type": "string", "description": "Model ID (must be paired with effort)"},
-        "effort": {"type": "string", "enum": SCHEDULE_EFFORTS, "description": "Reasoning effort (must be paired with model)"},
-        "enabled": {"type": "boolean", "description": "Enable (true) or pause (false) the job"},
-        "accept_external_policy": {"type": "boolean", "description": "Per-task Claude external policy consent (Claude engine only)"},
+        "name": {"type": "string", "description": "New title (<= 120 chars)"},
+        "prompt": {"type": "string", "description": "New instructions"},
+        "rule": {"type": "string", "description": "New recurring RRULE"},
+        "time_zone": {"type": "string", "description": "New IANA time zone"},
+        "engine": {"type": "string", "enum": SCHEDULE_ENGINES, "description": "Move to another engine (requires model and effort)"},
+        "model": {"type": "string", "description": "Model ID (requires effort)"},
+        "effort": {"type": "string", "enum": SCHEDULE_EFFORTS, "description": "Reasoning effort (requires model)"},
+        "enabled": {"type": "boolean", "description": "Enable or pause (false)"},
+        "accept_external_policy": {"type": "boolean", "description": "External policy consent (Claude engine only)"},
+        "allow_remote_connectors": {"type": "boolean", "description": "Read-only mail and connectors for runs"},
         "browser_session_import": BROWSER_SESSION_IMPORT_SCHEMA,
-        "clear_browser_session_import": {"type": "boolean", "description": "Remove browser session import permission"}},
+        "clear_browser_session_import": {"type": "boolean", "description": "Remove session import"}},
         "required": ["id"],
         "additionalProperties": False},
     "annotations": {"readOnlyHint": False},

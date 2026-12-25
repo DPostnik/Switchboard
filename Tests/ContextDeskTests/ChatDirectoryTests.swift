@@ -1510,6 +1510,7 @@ private actor HandoffTestAgent: AgentIntegration {
     job.enabled = true
     job.roleID = AgentRoleID.developer // exceeds project.jobRoleID (.editor) -> Swift and Python must both clamp to .editor!
     job.browserSessionImport = try ChromeSessionImportPolicy(profile: "Default", site: "hh.ru")
+    job.allowRemoteConnectors = true
 
     let run = JobRun(
         id: UUID(),
@@ -1561,6 +1562,7 @@ private actor HandoffTestAgent: AgentIntegration {
     let jobObj = try #require(jobResp["job"] as? [String: Any])
     #expect(jobObj["role_id"] as? String == swiftJobRole.id)
     #expect(jobObj["role_clamped"] as? Bool == true)
+    #expect(jobObj["allow_remote_connectors"] as? Bool == true)
     let bsi = try #require(jobObj["browser_session_import"] as? [String: Any])
     #expect(bsi["profile"] as? String == "Default" && bsi["site"] as? String == "hh.ru")
     let runObj = try #require((jobResp["runs"] as? [[String: Any]])?.first)

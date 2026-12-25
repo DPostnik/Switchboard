@@ -192,13 +192,13 @@ public enum AntigravityToolGuidance {
                 tool: "create_scheduled_job",
                 required: ["name", "project", "prompt", "rule", "time_zone", "model", "effort"],
                 enums: scheduleEnums,
-                shape: #"create_scheduled_job: {"name*":"...","project*":"...","prompt*":"...","rule*":"...","time_zone*":"...","engine":"codex|claude|antigravity","model*":"...","effort*":"low|medium|high","enabled":false,"browser_session_import":{"profile":"Default","site":"..."}}"#
+                shape: #"create_scheduled_job: {"name*":"...","project*":"...","prompt*":"...","rule*":"...","time_zone*":"...","engine":"codex|claude|antigravity","model*":"...","effort*":"low|medium|high","enabled":false,"allow_remote_connectors":false,"browser_session_import":{"profile":"Default","site":"..."}}"#
             ))
             specs.append(ToolSpec(
                 tool: "update_scheduled_job",
                 required: ["id"],
                 enums: scheduleEnums,
-                shape: #"update_scheduled_job: {"id*":"...","name":"...","prompt":"...","rule":"...","time_zone":"...","engine":"codex|claude|antigravity","model":"...","effort":"low|medium|high","enabled":true,"accept_external_policy":false,"browser_session_import":{"profile":"Default","site":"..."},"clear_browser_session_import":false}"#
+                shape: #"update_scheduled_job: {"id*":"...","name":"...","prompt":"...","rule":"...","time_zone":"...","engine":"codex|claude|antigravity","model":"...","effort":"low|medium|high","enabled":true,"accept_external_policy":false,"allow_remote_connectors":false,"browser_session_import":{"profile":"Default","site":"..."},"clear_browser_session_import":false}"#
             ))
         }
         if capabilities.codingWorker {

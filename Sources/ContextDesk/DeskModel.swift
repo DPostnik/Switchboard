@@ -2042,7 +2042,7 @@ struct ChatRunState: Equatable {
     /// `worktree` is the new chat's own worktree (only with `threadID == nil`); an existing chat keeps its own folder.
     func deliver(text: String, project: Project, threadID: String?, localID: String,
                          selectedModel: String, selectedEffort: String, scheduledRun: UUID? = nil, scheduledRoute: RequestRoute? = nil, scheduledBrowserImport: ChromeSessionImportPolicy? = nil,
-                         scheduledAgent: AgentConnectionID? = nil, scheduledRole: AgentRole? = nil, afterInterrupt: Bool = false,
+                         scheduledAgent: AgentConnectionID? = nil, scheduledRole: AgentRole? = nil, scheduledAllowRemoteConnectors: Bool = false, afterInterrupt: Bool = false,
                          worktree: ChatWorktree? = nil, handoffContext: AgentContext? = nil,
                          handoffPermissions: AgentPermissionProfile? = nil) async -> DeliveryOutcome {
         // What the caller learns if anything below throws; nothing reaches the engine before `client.send`.
@@ -2089,12 +2089,13 @@ struct ChatRunState: Equatable {
         else { role = newChatRole(for: project) ?? project.chatRole(roleCatalog) }
         // A role picked for this new chat belongs to it; nil keeps the chat following the project default.
         let explicitNewChatRole = scheduledRun == nil && threadID == nil ? newChatRole(for: project) : nil
-        // Add-ons belong to interactive chats; a scheduled run keeps exactly its job role.
+        // Add-ons belong to interactive chats; a scheduled run keeps its job role plus the job's own connector opt-in.
         let addOns: Set<RoleAddOn> = scheduledRun != nil ? [] : threadID.flatMap { id in chat(id)?.resolvedAddOns(in: project) }
             ?? newChatAddOns[project.id] ?? Set((project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:)))
         let explicitNewChatAddOns = scheduledRun == nil && threadID == nil ? newChatAddOns[project.id] : nil
-        let baseAccess = role.profile(for: project, addOns: addOns, sharedRoots: sharedRoots,
+        let roleAccess = role.profile(for: project, addOns: addOns, sharedRoots: sharedRoots,
                                       coordinator: scheduledRun == nil && threadID.flatMap { chat($0) }?.isCoordinator == true)
+        let baseAccess = ManagedJob.applyingRemoteConnectors(scheduledRun != nil && scheduledAllowRemoteConnectors, to: roleAccess)
         let access = RemoteAttachmentInbox.access(baseAccess, project: project.id, projectPath: threadID.flatMap { workingDirectory(forChat: $0) } ?? project.path, chat: scheduledRun == nil ? threadID : nil)
         let useSubagents: Bool?
         if scheduledRun != nil { useSubagents = nil }
@@ -2359,7 +2360,7 @@ struct ChatRunState: Equatable {
                       let definition = bound.quotaWait?.job ?? jobLedger.jobs.first(where: { $0.id == bound.jobID }),
                       let currentProject = state.projects.first(where: { $0.id == project.id }),
                       bound.executionPermissions == access,
-                      definition.role(project: currentProject, catalog: roleCatalog).profile(for: currentProject, sharedRoots: sharedRoots) == access,
+                      definition.executionProfile(project: currentProject, catalog: roleCatalog, sharedRoots: sharedRoots) == access,
                       let admission = scheduledQuota.cached[scheduledConnection],
                       admission.accountID == bound.executionAccountID, admission.accountID != nil,
                       admission.context == agentState(scheduledConnection).descriptor?.context else {
@@ -2516,7 +2517,8 @@ struct ChatRunState: Equatable {
             let prompt = try job.browserExecutionPrompt() + "\n\n" + AttentionMarkers.instructions()
             return await deliver(text: prompt, project: project, threadID: nil, localID: "local-user:" + run.id.uuidString,
                           selectedModel: job.model, selectedEffort: job.effort, scheduledRun: run.id, scheduledRoute: job.route,
-                          scheduledBrowserImport: job.browserSessionImport, scheduledAgent: agent, scheduledRole: job.role(project: project, catalog: roleCatalog))
+                          scheduledBrowserImport: job.browserSessionImport, scheduledAgent: agent, scheduledRole: job.role(project: project, catalog: roleCatalog),
+                          scheduledAllowRemoteConnectors: job.allowsRemoteConnectors)
         } catch {
             await finishJob(run.id, status: .blocked, output: error.localizedDescription)
             return .rejected

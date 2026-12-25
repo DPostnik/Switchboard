@@ -72,6 +72,9 @@ private func skill(_ name: String, in root: URL, header: String) throws {
     let full = AgentRoleCatalog.preset(AgentRoleID.routineOperator).profile
     let connectors = try ClaudeIntegration.arguments(id: "s", resumed: false, permissions: full, model: "", effort: nil, skills: "/tmp/plugins")
     #expect(connectors.contains("--plugin-dir=/tmp/plugins") && !connectors.contains("--disable-slash-commands"))
+    var enforced = full; enforced.audit = false
+    let routine = try ClaudeIntegration.arguments(id: "s", resumed: false, permissions: enforced, model: "", effort: nil, scheduled: true, skills: "/tmp/plugins")
+    #expect(routine.contains("--plugin-dir=/tmp/plugins") && routine.contains("--strict-mcp-config"))
 }
 
 @Test func skillLoadsShowAsSkillRows() throws {

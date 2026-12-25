@@ -315,6 +315,7 @@ struct JobEditor: View {
         if job.precondition != nil { tags.append(L10n.text("проверка", "pre-run check")) }
         if job.browserSessionImport != nil { tags.append(L10n.text("авто-вход", "sign-in")) }
         if job.keepsChatsFromAutoArchive { tags.append(L10n.text("до прочтения", "until read")) }
+        if job.allowsRemoteConnectors { tags.append(L10n.text("коннекторы", "connectors")) }
         if job.schedule.timeZone != TimeZone.current.identifier { tags.append(job.schedule.timeZone) }
         if job.route != .direct { tags.append(L10n.text("маршрут", "route")) }
         if tags.isEmpty {
@@ -427,6 +428,15 @@ struct JobEditor: View {
         .toggleStyle(.switch).pointingHandCursor()
         Text(L10n.text("Чаты этого задания не архивируются, пока ты их не прочитаешь. После прочтения они архивируются, если от тебя ничего не нужно. Чаты с BLOCKER и ошибками не архивируются в любом случае.",
                        "Run chats stay active until you read them. Once read, they auto-archive if nothing is needed from you. Chats with BLOCKER items or run errors are never auto-archived anyway."))
+            .font(.ui(.caption)).foregroundStyle(DeskPalette.muted)
+            .fixedSize(horizontal: false, vertical: true)
+        Toggle(
+            L10n.text("Почта и коннекторы (только чтение)", "Mail and connectors (read-only)"),
+            isOn: Binding(get: { job.allowsRemoteConnectors }, set: { job.allowRemoteConnectors = $0 ? true : nil })
+        )
+        .toggleStyle(.switch).pointingHandCursor()
+        Text(L10n.text("Открывает запускам чтение Gmail, Календаря и других коннекторов, если у роли есть сеть. Включай, только если они нужны заданию: у Claude они добавляют в контекст запуска около 95 тыс. токенов.",
+                       "Lets runs read Gmail, Calendar and other connectors if the role has network access. Turn on only if the task needs them: with Claude they add about 95k tokens to the run's context."))
             .font(.ui(.caption)).foregroundStyle(DeskPalette.muted)
             .fixedSize(horizontal: false, vertical: true)
     }

@@ -8,7 +8,8 @@ import Testing
 
 /// Golden tests locking down generated app-owned MCP descriptors across all 3 adapters
 /// (Claude `--mcp-config`, Codex thread config overrides, ACP `mcpServers`) and all 4 restricted roles
-/// (`reader`, `editor`, `developer`, `routine-operator`), plus `developer` with `userChrome` + `mail` add-ons.
+/// (`reader`, `editor`, `developer`, `routine-operator`), plus `developer` with `userChrome` + `mail` add-ons
+/// and `routine-operator` with the job's connector opt-in.
 private struct MCPGoldenFixture {
     let root: URL
     let resources: URL
@@ -78,7 +79,8 @@ private struct MCPGoldenFixture {
             ("editor+browser-off", editorNoBrowser, false),
             ("developer", developer, false),
             ("developer+addons", developerAddOns, false),
-            ("routine-operator", routine, true)
+            ("routine-operator", routine, true),
+            ("routine-operator+connectors", ManagedJob.applyingRemoteConnectors(true, to: routine), true)
         ]
     }
 }
@@ -139,6 +141,9 @@ private func parseClaudeMCP(_ args: [String]) throws -> (servers: [String: JSONV
             expectedNames = ["switchboard_browser", "switchboard_chats", "switchboard_user_chrome", "switchboard_mail"]
             expectedAllowed = ["mcp__switchboard_browser", "mcp__switchboard_chats"]
         case "routine-operator":
+            expectedNames = ["switchboard_browser"]
+            expectedAllowed = ["mcp__switchboard_browser"]
+        case "routine-operator+connectors":
             expectedNames = ["switchboard_browser", "switchboard_mail"]
             expectedAllowed = ["mcp__switchboard_browser"]
         default:
@@ -207,7 +212,7 @@ private func parseClaudeMCP(_ args: [String]) throws -> (servers: [String: JSONV
         let browserEnabled = entry.name != "editor+browser-off"
         let chatsEnabled = !entry.scheduled
         let chromeEnabled = entry.name == "developer+addons"
-        let mailEnabled = ["reader", "developer+addons", "routine-operator"].contains(entry.name)
+        let mailEnabled = ["reader", "developer+addons", "routine-operator+connectors"].contains(entry.name)
 
         let browser = try #require(merged["mcp_servers.switchboard_browser"])
         #expect(browser["enabled"] == .bool(browserEnabled), "Codex browser enabled for \(entry.name)")
@@ -314,6 +319,8 @@ private func parseClaudeMCP(_ args: [String]) throws -> (servers: [String: JSONV
         case "developer+addons":
             expectedNames = ["switchboard_browser", "switchboard_chats", "switchboard_mail", "switchboard_user_chrome"]
         case "routine-operator":
+            expectedNames = ["switchboard_browser"]
+        case "routine-operator+connectors":
             expectedNames = ["switchboard_browser", "switchboard_mail"]
         default:
             Issue.record("Unexpected role \(entry.name)"); continue

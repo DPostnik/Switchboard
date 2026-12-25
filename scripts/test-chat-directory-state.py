@@ -1328,6 +1328,7 @@ class Phase3AppStateToolsTests(unittest.TestCase):
                             "route": "direct",
                             "schedule": cr["schedule"],
                             "enabled": cr.get("enabled", False),
+                            "allowRemoteConnectors": cr.get("allowRemoteConnectors"),
                             "sourceDisabled": False,
                         }
                         fake_jobs.append(new_job)
@@ -1341,6 +1342,8 @@ class Phase3AppStateToolsTests(unittest.TestCase):
                             target["prompt"] = req["prompt"]
                         if "enabled" in req:
                             target["enabled"] = req["enabled"]
+                        if "allowRemoteConnectors" in req:
+                            target["allowRemoteConnectors"] = req["allowRemoteConnectors"]
                         reply["jobs"] = list(fake_jobs)
                     elif op == "browser-import":
                         exp = req["expected"]
@@ -1371,6 +1374,7 @@ class Phase3AppStateToolsTests(unittest.TestCase):
                         "model": "gemini-4-neon",
                         "effort": "medium",
                         "enabled": True,
+                        "allow_remote_connectors": True,
                         "browser_session_import": {"profile": "Default", "site": "linkedin.com"},
                     },
                 }},
@@ -1390,6 +1394,14 @@ class Phase3AppStateToolsTests(unittest.TestCase):
                         "clear_browser_session_import": True,
                     },
                 }},
+                {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {
+                    "name": "update_scheduled_job",
+                    "arguments": {"id": "LinkedIn Cleanup", "allow_remote_connectors": False},
+                }},
+                {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {
+                    "name": "update_scheduled_job",
+                    "arguments": {"id": "LinkedIn Cleanup", "allow_remote_connectors": "yes"},
+                }},
             ])
         finally:
             stop.set()
@@ -1403,6 +1415,7 @@ class Phase3AppStateToolsTests(unittest.TestCase):
         self.assertEqual(created["status"], "created")
         self.assertEqual(created["job"]["name"], "LinkedIn Cleanup")
         self.assertEqual(created["job"]["engine"], "antigravity")
+        self.assertIs(created["job"]["allow_remote_connectors"], True)
         self.assertEqual(created["job"]["browser_session_import"], {"profile": "Default", "site": "linkedin.com"})
 
         updated = json.loads(replies_rw[3]["result"]["content"][0]["text"])
@@ -1413,7 +1426,12 @@ class Phase3AppStateToolsTests(unittest.TestCase):
         cleared = json.loads(replies_rw[4]["result"]["content"][0]["text"])
         self.assertEqual(cleared["status"], "updated")
         self.assertIsNone(cleared["job"]["browser_session_import"])
-        self.assertEqual(seen_ops, ["catalog", "create", "browser-import", "list", "update", "browser-import", "list", "browser-import"])
+        self.assertIs(cleared["job"]["allow_remote_connectors"], False)
+
+        closed = json.loads(replies_rw[5]["result"]["content"][0]["text"])
+        self.assertIs(closed["job"]["allow_remote_connectors"], False)
+        self.assertIn("allow_remote_connectors must be a boolean", json.dumps(replies_rw[6]))
+        self.assertEqual(seen_ops, ["catalog", "create", "browser-import", "list", "update", "browser-import", "list", "browser-import", "list", "update"])
 
 
 class SavedStateFixtureTests(unittest.TestCase):

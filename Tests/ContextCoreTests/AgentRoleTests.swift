@@ -186,9 +186,14 @@ private func settings(_ args: [String]) throws -> JSONValue {
     #expect(developerSettings["ask"] == .null)
     #expect(value(after: "--agents", in: developer) == #"{"w":{"description":"d","disallowedTools":[],"prompt":"p","tools":["Read","Bash","Write"]}}"#)
     var routine = preset(AgentRoleID.routineOperator).profile; routine.audit = false
+    let closed = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, permissions: routine, model: "", effort: nil, scheduled: true)
+    #expect(closed.contains("--strict-mcp-config"))
+    let closedSettings = try settings(closed)["permissions"]
+    #expect(!(closedSettings["allow"].array + closedSettings["deny"].array).contains { ($0.string ?? "").hasPrefix("mcp__claude_ai_") })
+    routine = ManagedJob.applyingRemoteConnectors(true, to: routine)
     let enforced = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, permissions: routine, model: "", effort: nil, scheduled: true,
                                                    projectAgents: #"{"w":{"description":"d","prompt":"p","tools":["Read","Bash","Write"]}}"#, userChrome: true)
-    #expect(!enforced.contains("--chrome") && value(after: "--permission-mode", in: enforced) == "acceptEdits")
+    #expect(!enforced.contains("--strict-mcp-config") && !enforced.contains("--chrome") && value(after: "--permission-mode", in: enforced) == "acceptEdits")
     let routineSettings = try settings(enforced)["permissions"]
     #expect(routineSettings["ask"] == .null && routineSettings["deny"].array.contains { ($0.string ?? "").hasPrefix("mcp__claude_ai_*__*send") })
     // The worker is capped to the reader role whatever its file says.
@@ -631,6 +636,32 @@ private func fallbackPolicy(_ profile: AgentPermissionProfile) -> ClaudeLaunchPo
     #expect(request.permissions == .profile(preset(AgentRoleID.routineOperator).profile(for: own, sharedRoots: shared), root: own.path))
     guard case .profile(let profile, _) = request.permissions else { Issue.record("expected a role profile"); return }
     #expect(profile.extraRoots == shared)
+}
+
+@Test func scheduledConnectorsNeedTheJobsOptInAndARoleWithNetwork() throws {
+    var own = project(); own.jobRoleID = AgentRoleID.routineOperator
+    var job = ManagedJob()
+    let closed = job.executionProfile(project: own, catalog: catalog, sharedRoots: [])
+    #expect(closed.connectors == .off && closed == preset(AgentRoleID.routineOperator).profile(for: own))
+    job.allowRemoteConnectors = true
+    var expected = closed; expected.connectors = .read
+    #expect(job.executionProfile(project: own, catalog: catalog, sharedRoots: []) == expected)
+    let descriptor = AgentDescriptor(context: .init(connection: .originalCodex, accountRevision: UUID()), identityMode: .appOwnedHome,
+                                     capabilities: [.scheduledExecution], permissions: .codexProjectPolicy, routes: [.direct])
+    #expect(job.executionRequest(runID: UUID(), project: own, descriptor: descriptor).permissions == .profile(expected, root: own.path))
+    // The editor has no network, so the opt-in opens nothing; wider connectors are never narrowed.
+    job.roleID = AgentRoleID.editor
+    #expect(job.executionProfile(project: own, catalog: catalog, sharedRoots: []).connectors == .off)
+    #expect(ManagedJob.applyingRemoteConnectors(true, to: .unrestricted) == .unrestricted)
+}
+
+@Test func jobConnectorOptInPersistsAndOldJobsDecodeWithoutIt() throws {
+    var job = ManagedJob(); job.allowRemoteConnectors = true
+    #expect(try JSONDecoder().decode(ManagedJob.self, from: JSONEncoder().encode(job)).allowsRemoteConnectors)
+    var old = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(job)) as? [String: Any])
+    old.removeValue(forKey: "allowRemoteConnectors")
+    let legacy = try JSONDecoder().decode(ManagedJob.self, from: JSONSerialization.data(withJSONObject: old))
+    #expect(legacy.allowRemoteConnectors == nil && !legacy.allowsRemoteConnectors)
 }
 
 @Test func claudeFileToolsReadOnlyTheProjectsDevelopmentEnvFilesUnderTheBoundary() throws {

@@ -139,7 +139,7 @@ import ContextCore
             await finishJob(run.id, status: .blocked, output: L10n.text("Исполнитель недоступен", "The agent is unavailable")); return
         }
         guard !schedulerStopping else { await finishJob(run.id, status: .interrupted); return }
-        let permissions = job.role(project: project, catalog: roleCatalog).profile(for: project, sharedRoots: sharedRoots)
+        let permissions = job.executionProfile(project: project, catalog: roleCatalog, sharedRoots: sharedRoots)
         do {
             jobLedger = try await jobStore.bindExecution(run.id, model: job.model,
                 permissions: permissions)

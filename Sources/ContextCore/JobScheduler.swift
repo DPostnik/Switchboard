@@ -181,9 +181,12 @@ public struct ManagedJob: Identifiable, Codable, Equatable, Sendable {
     public var precondition: JobPrecondition?
     /// When true, run chats stay active while unread and auto-archive after reading when nothing is needed from the user.
     public var keepChatsActive: Bool?
+    /// Explicit per-task opt-in to read-only connectors and mail; missing on older jobs and off by default.
+    public var allowRemoteConnectors: Bool?
     /// It has no schedule and starts only by hand.
     public var isManual: Bool { schedule.rule.isEmpty && schedule.once == nil }
     public var keepsChatsFromAutoArchive: Bool { keepChatsActive == true }
+    public var allowsRemoteConnectors: Bool { allowRemoteConnectors == true }
     public init() {}
     public func validate() throws {
         try validateBrowserSessionImport()

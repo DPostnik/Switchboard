@@ -11,10 +11,12 @@ public struct ScheduleCreate: Codable, Sendable {
     public var model: String
     public var effort: String
     public var enabled: Bool?
+    public var allowRemoteConnectors: Bool?
     public init(name: String, prompt: String, engine: JobEngine, projectID: UUID, schedule: JobSchedule,
-                model: String, effort: String, enabled: Bool? = nil) {
+                model: String, effort: String, enabled: Bool? = nil, allowRemoteConnectors: Bool? = nil) {
         self.name = name; self.prompt = prompt; self.engine = engine; self.projectID = projectID
         self.schedule = schedule; self.model = model; self.effort = effort; self.enabled = enabled
+        self.allowRemoteConnectors = allowRemoteConnectors
     }
 }
 
@@ -55,6 +57,8 @@ public struct ScheduleControlRequest: Codable, Sendable {
     public var acceptExternalPolicy: Bool?
     public var browserSessionImport: ChromeSessionImportPolicy?
     public var clearBrowserSessionImport: Bool?
+    /// Per-task opt-in to read-only connectors (`ManagedJob.allowRemoteConnectors`); only `update` may change it.
+    public var allowRemoteConnectors: Bool?
 }
 
 public struct ScheduleControlReply: Codable, Sendable {
@@ -86,7 +90,7 @@ public enum ScheduleControl {
     public static let efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 
     /// Build a new task from an agent request. The agent chooses only name, instructions, engine,
-    /// recurring schedule, model/effort, project and enablement; everything else stays at the owner's defaults.
+    /// recurring schedule, model/effort, project, enablement and the connector opt-in; everything else stays at the owner's defaults.
     public static func created(_ input: ScheduleCreate, project: ScheduleProject, now: Date = Date()) throws -> ManagedJob {
         let name = input.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 120,
@@ -104,6 +108,7 @@ public enum ScheduleControl {
         job.projectID = project.id; job.model = input.model; job.effort = input.effort
         job.schedule = JobSchedule(rule: input.schedule.rule, timeZone: input.schedule.timeZone)
         job.enabled = input.enabled ?? false
+        job.allowRemoteConnectors = input.allowRemoteConnectors == true ? true : nil
         try job.validate()
         return job
     }
@@ -136,6 +141,10 @@ public enum ScheduleControl {
         if let accepted = request.acceptExternalPolicy {
             guard request.operation == "update", job.engine == .claude else { throw invalid }
             job.acceptsExternalPolicy = accepted
+        }
+        if let allowed = request.allowRemoteConnectors {
+            guard request.operation == "update" else { throw invalid }
+            job.allowRemoteConnectors = allowed ? true : nil
         }
         if let schedule = request.schedule {
             guard request.operation == "update", schedule.once == nil, !schedule.rule.isEmpty,
@@ -215,7 +224,7 @@ public enum ScheduleControl {
             do {
                 let data = try Data(contentsOf: claim)
                 guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      Set(object.keys).isSubset(of: ["version", "id", "expires", "operation", "browserSessionImport", "clearBrowserSessionImport", "expected", "name", "prompt", "schedule", "enabled", "confirmSourceDisabled", "acceptExternalPolicy", "createRequest", "model", "effort", "engine"]) else { throw invalid }
+                      Set(object.keys).isSubset(of: ["version", "id", "expires", "operation", "browserSessionImport", "clearBrowserSessionImport", "expected", "name", "prompt", "schedule", "enabled", "confirmSourceDisabled", "acceptExternalPolicy", "createRequest", "model", "effort", "engine", "allowRemoteConnectors"]) else { throw invalid }
                 let request = try JSONDecoder().decode(ScheduleControlRequest.self, from: data)
                 guard request.version == 1, request.id == id, request.expires > now,
                       request.expires.timeIntervalSince(now) <= 600,
@@ -223,7 +232,7 @@ public enum ScheduleControl {
                 if request.operation == "create" {
                     guard Set(object.keys) == Set(["version", "id", "expires", "operation", "createRequest"]),
                           let created = object["createRequest"] as? [String: Any],
-                          Set(created.keys).isSubset(of: ["name", "prompt", "engine", "projectID", "schedule", "model", "effort", "enabled"]),
+                          Set(created.keys).isSubset(of: ["name", "prompt", "engine", "projectID", "schedule", "model", "effort", "enabled", "allowRemoteConnectors"]),
                           let schedule = created["schedule"] as? [String: Any], Set(schedule.keys) == Set(["rule", "timeZone"]),
                           request.createRequest != nil else { throw invalid }
                 } else if request.createRequest != nil { throw invalid }
@@ -238,7 +247,7 @@ public enum ScheduleControl {
                     guard request.expected == nil, request.name == nil, request.prompt == nil, request.schedule == nil, request.enabled == nil,
                           request.confirmSourceDisabled == nil,
                           request.acceptExternalPolicy == nil, request.model == nil, request.effort == nil,
-                          request.engine == nil else { throw invalid }
+                          request.engine == nil, request.allowRemoteConnectors == nil else { throw invalid }
                 }
                 var completed = ScheduleControlReply(id: id, status: "completed", jobs: try await handle(request))
                 if request.operation == "catalog" { completed.catalog = try catalog() }

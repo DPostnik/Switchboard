@@ -8,11 +8,20 @@ extension ManagedJob {
         guard let own = catalog.role(roleID), own.rank <= projectRole.rank else { return projectRole }
         return own
     }
+    /// Opens read-only connectors for a run whose job opted in; a role without network keeps them off.
+    public static func applyingRemoteConnectors(_ allow: Bool, to profile: AgentPermissionProfile) -> AgentPermissionProfile {
+        guard allow, profile.network, profile.connectors == .off else { return profile }
+        var result = profile; result.connectors = .read
+        return result
+    }
+    /// The permissions this job's runs start with.
     /// `sharedRoots` are the folders for every project as the user set them (`SavedState.sharedRoots`).
+    public func executionProfile(project: Project, catalog: AgentRoleCatalog, sharedRoots: [AgentPermissionProfile.Root]) -> AgentPermissionProfile {
+        Self.applyingRemoteConnectors(allowsRemoteConnectors, to: role(project: project, catalog: catalog).profile(for: project, sharedRoots: sharedRoots))
+    }
     public func executionRequest(runID: UUID, project: Project, descriptor: AgentDescriptor, catalog: AgentRoleCatalog = AgentRoleCatalog(),
                                  sharedRoots: [AgentPermissionProfile.Root] = []) -> AgentExecutionRequest {
-        let role = role(project: project, catalog: catalog)
-        let permissions: AgentPermissionIntent = .profile(role.profile(for: project, sharedRoots: sharedRoots), root: project.path)
+        let permissions: AgentPermissionIntent = .profile(executionProfile(project: project, catalog: catalog, sharedRoots: sharedRoots), root: project.path)
         // Legacy direct means no app optimizer. External CLI routing is explicitly disclosed.
         let route: AgentRoute = descriptor.identityMode == .externalCLI && self.route == .direct
             ? .externalConfiguration : self.route.agentRoute

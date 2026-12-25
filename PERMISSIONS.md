@@ -167,6 +167,8 @@ Do not reopen these without the user. Full specifications live in the topic guid
   under `nono` with `denyRootRemoval` (replaces `rm -rf /` prefix; custom roles keep user prefixes).
 - **Scheduled runs (2026-12-25):** no cross-chat read tools, no add-ons, no `request_app_restart`
   (`--no-restart`); only `project_diagnostics` (and `app_log` in Switchboard's own project).
+  `Routine operator` has connectors and mail off; a job's `allowRemoteConnectors` opt-in (job editor
+  or Operator schedule tools) widens `off` to `read` on every provider, only for a role with network.
 - **Secrets, `.env*`, Docker, Keychain:** shared roots opt-in; named Keychain items via mediated
   `security`; Docker via `docker` set socket only; `.env*` closed globally except templates and
   Developer read-only project dev `.env*` (Claude `Read` aligned 2026-12-25); Hugging Face token

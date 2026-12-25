@@ -197,6 +197,9 @@ private func importFixture(_ root: URL, rule: String = "FREQ=DAILY;BYHOUR=9;BYMI
     #expect(job.schedule == JobSchedule(rule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=0", timeZone: "Europe/Warsaw"))
     input.enabled = true
     #expect(try ScheduleControl.created(input, project: project).enabled)
+    #expect(job.allowRemoteConnectors == nil)
+    input.allowRemoteConnectors = true
+    #expect(try ScheduleControl.created(input, project: project).allowsRemoteConnectors)
     for broken in [{ $0.name = " " }, { $0.prompt = "\n" }, { $0.model = "" }, { $0.effort = "turbo" },
                    { $0.projectID = UUID() }, { $0.schedule = JobSchedule(rule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=0", timeZone: "Mars/Base") },
                    { $0.schedule = JobSchedule(rule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=0;COUNT=2", timeZone: "UTC") },
@@ -229,12 +232,13 @@ private func importFixture(_ root: URL, rule: String = "FREQ=DAILY;BYHOUR=9;BYMI
         try JSONDecoder().decode(ScheduleControlReply.self, from: Data(contentsOf: inbox.appendingPathComponent(id.uuidString + ".response.json")))
     }
     let created: [String: Any] = ["name": "Digest", "prompt": "Read, never send.", "engine": "codex", "projectID": project.id.uuidString,
-                                  "schedule": ["rule": "FREQ=HOURLY;INTERVAL=2", "timeZone": "Europe/Warsaw"], "model": "test-model", "effort": "medium", "enabled": true]
+                                  "schedule": ["rule": "FREQ=HOURLY;INTERVAL=2", "timeZone": "Europe/Warsaw"], "model": "test-model", "effort": "medium", "enabled": true, "allowRemoteConnectors": true]
     let ok = try post(["operation": "create", "createRequest": created])
     await model.processScheduleControl(directory: inbox, originals: originals)
     let job = try #require(model.jobLedger.jobs.first)
     #expect(try reply(ok).status == "completed" && model.jobLedger.jobs.count == 1 && model.jobLedger.runs.isEmpty)
     #expect(job.enabled && job.nextRun != nil && job.projectID == project.id && job.source == nil && job.roleID == nil)
+    #expect(job.allowsRemoteConnectors)
     #expect(try await store.load().jobs == model.jobLedger.jobs)
     // Fields the owner decides are rejected before any write; so is a one-time schedule and a foreign project.
     var leaked = created; leaked["roleID"] = "operator"
@@ -389,6 +393,30 @@ private func importFixture(_ root: URL, rule: String = "FREQ=DAILY;BYHOUR=9;BYMI
         #expect(reply.status == (operation == "update" ? "completed" : "rejected"), "\(operation)")
         if operation == "update" { #expect(reply.jobs?.first?.engine == .claude) }
     }
+}
+
+@Test @MainActor func scheduleControlChangesConnectorOptInOnlyOnUpdate() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    var job = ManagedJob(); job.name = "Digest"; job.prompt = "run"; job.projectID = UUID()
+    for operation in ["update", "list", "catalog", "browser-import"] {
+        var request = try controlRequest(job: ["update", "browser-import"].contains(operation) ? job : nil)
+        request.operation = operation; request.allowRemoteConnectors = true
+        if operation == "browser-import" { request.clearBrowserSessionImport = true }
+        let path = root.appendingPathComponent(request.id.uuidString + ".request.json")
+        try JSONEncoder().encode(request).write(to: path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
+        try await ScheduleControl.drain(directory: root) { [try ScheduleControl.updated($0, originalPaused: false)] }
+        let reply = try JSONDecoder().decode(ScheduleControlReply.self, from: Data(contentsOf: root.appendingPathComponent(request.id.uuidString + ".response.json")))
+        #expect(reply.status == (operation == "update" ? "completed" : "rejected"), "\(operation)")
+        if operation == "update" { #expect(reply.jobs?.first?.allowsRemoteConnectors == true) }
+    }
+    job.allowRemoteConnectors = true
+    var request = try controlRequest(job: job); request.prompt = "new"
+    #expect(try ScheduleControl.updated(request, originalPaused: false).allowsRemoteConnectors)
+    request.allowRemoteConnectors = false
+    #expect(try ScheduleControl.updated(request, originalPaused: false).allowRemoteConnectors == nil)
 }
 
 @Test func scheduleControlRenamesJobOnlyOnValidUpdate() throws {
