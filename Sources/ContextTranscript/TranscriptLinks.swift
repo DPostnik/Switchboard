@@ -46,9 +46,13 @@ extension NSAttributedString.Key {
 
     public static func destination(_ value: String) -> URL? {
         if value.hasPrefix("/") {
-            // Source references may include a line and optional column suffix.
-            let path = value.replacingOccurrences(of: #":\d+(?::\d+)?$"#, with: "", options: .regularExpression)
-            return URL(fileURLWithPath: path)
+            // Source references may include a line and optional column suffix, then a `#anchor`.
+            let path = withoutLineSuffix(value)
+            // `#` is also legal in names: `/src/C#/a.swift` has no anchor, nor does an existing `/notes/a#1.md`.
+            guard let hash = value.lastIndex(of: "#"), !value[hash...].contains("/"), !cachedFileExists(path) else {
+                return URL(fileURLWithPath: path)
+            }
+            return withAnchor(URL(fileURLWithPath: withoutLineSuffix(String(value[..<hash]))), String(value[value.index(after: hash)...]))
         }
         guard let url = URL(string: value), let scheme = url.scheme?.lowercased() else { return nil }
         switch scheme {
@@ -60,6 +64,10 @@ extension NSAttributedString.Key {
         }
     }
 
+    private static func withoutLineSuffix(_ value: String) -> String {
+        String(value.dropLast(lineSuffix(value)?.count ?? 0))
+    }
+
     /// `:line` or `:line:column` of a source reference, if present.
     static func lineSuffix(_ value: String) -> String? {
         value.range(of: #":\d+(?::\d+)?$"#, options: .regularExpression).map { String(value[$0]) }
@@ -69,7 +77,7 @@ extension NSAttributedString.Key {
     /// `explicit` marks a Markdown link target, where a bare file name is clearly meant as a path.
     static func fileReference(_ text: String, options: Options, explicit: Bool = false) -> (url: URL, line: String?)? {
         var path = text.trimmingCharacters(in: .whitespaces)
-        guard !path.isEmpty, !path.contains(" ") || path.hasPrefix("/"), !path.contains("://") else { return nil }
+        guard !path.isEmpty, !path.contains(" ") || explicit || path.hasPrefix("/") || path.hasPrefix("~/"), !path.contains("://") else { return nil }
         var anchor: String?
         if let hash = path.firstIndex(of: "#"), hash != path.startIndex {
             anchor = String(path[path.index(after: hash)...])
@@ -289,7 +297,7 @@ extension NSAttributedString.Key {
             if !keepText, text.hasPrefix("/") || text == url.path || text.hasSuffix(url.lastPathComponent + (line ?? "")) && text.contains("/") {
                 title = url.lastPathComponent
             }
-            if let line, !title.hasSuffix(line) { title += line }
+            if let line, !title.hasSuffix(line), !title.contains(line + "#") { title += line }
             result.append(iconChip(attachment, title: title, style: style))
         } else {
             style[.underlineStyle] = NSUnderlineStyle.single.rawValue
@@ -326,7 +334,7 @@ extension NSAttributedString.Key {
 
     /// Plain-text paths such as `Sources/App/View.swift:42` become file links when the file exists.
     private static func linkPlainPaths(in chunk: NSMutableAttributedString, options: Options) {
-        let pattern = #"(?<![\w/.@:-])(?:~?/)?(?:[\w.@-]+/)+[\w@-][\w.@-]*\.[A-Za-z0-9]{1,10}(?::\d+(?::\d+)?)?"#
+        let pattern = #"(?<![\w/.@:-])(?:~?/)?(?:[\w.@-]+/)+[\w@-][\w.@-]*\.[A-Za-z0-9]{1,10}(?::\d+(?::\d+)?)?(?:#[\w%-]+(?:\.[\w%-]+)*)?"#
         guard let expression = Self.plainPath(pattern) else { return }
         let string = chunk.string
         for match in expression.matches(in: string, range: NSRange(location: 0, length: chunk.length)).reversed() {

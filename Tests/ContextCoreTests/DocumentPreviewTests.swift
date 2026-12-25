@@ -158,6 +158,72 @@ private func temporaryDirectory() throws -> URL {
     #expect(opened.count == 2 && opened.last?.1 == 12)
 }
 
+@Test @MainActor func htmlLinksOpenInTheDefaultBrowser() throws {
+    let locate = EditorLauncher.locateApp, launch = EditorLauncher.launchPage, present = EditorLauncher.presentMissingFile
+    defer { EditorLauncher.locateApp = locate; EditorLauncher.launchPage = launch; EditorLauncher.presentMissingFile = present }
+    let browser = URL(fileURLWithPath: "/Applications/Browser.app")
+    var pages: [(page: URL, app: URL?)] = [], missing: [String] = [], previewed: [URL] = []
+    EditorLauncher.locateApp = { _ in browser }
+    EditorLauncher.launchPage = { pages.append(($0, $1)) }
+    EditorLauncher.presentMissingFile = { missing.append($0) }
+
+    let root = try temporaryDirectory().resolvingSymlinksInPath()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let project = root.appendingPathComponent("project")
+    let inside = project.appendingPathComponent("docs/page.html")
+    let worktree = project.appendingPathComponent(".worktrees/feature/index.htm")
+    let outside = root.appendingPathComponent("Мои отчёты/Итог года.xhtml")
+    let folder = project.appendingPathComponent("site.html"), gone = project.appendingPathComponent("gone.html")
+    for file in [inside, worktree, outside] {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("<p>".utf8).write(to: file)
+    }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+    // The coordinator panel has no preview; the click is the same there.
+    for canPreview in [true, false] {
+        for file in [inside, worktree, outside, gone] {
+            #expect(TranscriptScrollView.fileClickAction([], url: file, canPreview: canPreview) == .browser)
+        }
+        #expect(TranscriptScrollView.fileClickAction([.command], url: inside, canPreview: canPreview) == .open)
+        #expect(TranscriptScrollView.fileClickAction([.option], url: inside, canPreview: canPreview) == .reveal)
+        #expect(TranscriptScrollView.fileClickAction([], url: folder, canPreview: canPreview) == .open)
+    }
+
+    let view = TranscriptScrollView()
+    view.frame = NSRect(x: 0, y: 0, width: 700, height: 400)
+    view.onOpenFile = { url, _ in previewed.append(url) }
+    let text = "[one](docs/page.html:12#part), [two](\(worktree.path)), [three](<\(outside.path):3#раздел>), [four](\(gone.path))"
+    view.update(items: [TranscriptItem(id: "a", kind: "assistant", text: text)], conversationID: "c", followOutput: false,
+                projectPath: project.path)
+    let storage = try #require(view.transcript.textStorage)
+    func click(_ title: String) throws -> Int {
+        let index = (storage.string as NSString).range(of: title).location
+        try #require(index != NSNotFound)
+        _ = view.textView(view.transcript, clickedOnLink: try #require(storage.attribute(.link, at: index, effectiveRange: nil)), at: index)
+        return index
+    }
+    let first = try click("one")
+    _ = try click("two"); _ = try click("three")
+    #expect(pages.map { $0.page.resolvingSymlinksInPath().path } == [inside, worktree, outside].map(\.path))
+    #expect(pages.map { $0.page.fragment(percentEncoded: false) } == ["part", nil, "раздел"])
+    #expect(pages.allSatisfy { $0.app == browser })
+    #expect(missing.isEmpty)
+    _ = try click("four")
+    #expect(pages.count == 3 && missing == [gone.path])
+    EditorLauncher.openInDefaultBrowser(folder)
+    #expect(pages.count == 3 && missing.last == folder.path)
+
+    #expect(previewed.isEmpty)
+    let event = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    let menu = try #require(view.textView(view.transcript, menu: NSMenu(), for: event, at: first))
+    let preview = try #require(menu.items.first)
+    #expect(preview.title == L10n.text("Предпросмотр", "Preview"))
+    _ = (preview.target as AnyObject?)?.perform(preview.action, with: preview)
+    #expect(previewed.map(\.fragment) == ["part"])
+}
+
 @Test @MainActor func previewPaneRendersMarkdownDocument() async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }

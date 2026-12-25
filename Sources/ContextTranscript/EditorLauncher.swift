@@ -53,10 +53,58 @@ import os
         }
     }
 
-    /// "Open in Google Chrome", "Open in Safari" for AppKit menus.
-    public static func browserItems(_ path: String) -> [NSMenuItem] {
-        browsers(for: path).map { found in
-            EditorMenuItem(title: openTitle(found.browser.title)) { openInBrowser(path, browser: found.browser, app: found.app) }
+    /// Replaced in tests, which must not start a browser or show an alert.
+    static var locateApp: @MainActor (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
+    static var launchPage: @MainActor (_ page: URL, _ app: URL?) -> Void = launchPageInWorkspace
+    static var presentMissingFile: @MainActor (_ path: String) -> Void = showMissingFileAlert
+
+    /// Opens a local web page in the macOS default browser, keeping its `#anchor`. The app that handles web addresses
+    /// is asked for by name because the default app for `.html` files may be an editor.
+    /// A missing file or a folder shows an alert instead.
+    public static func openInDefaultBrowser(_ url: URL) {
+        var directory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &directory), !directory.boolValue else {
+            log.error("Page not opened: no file at the path")
+            presentMissingFile(url.path); return
+        }
+        launchPage(url, defaultBrowser(fallback: installedBrowsers.first?.app))
+    }
+
+    static func defaultBrowser(fallback: URL?) -> URL? {
+        ["https://", "http://"].lazy.compactMap { URL(string: $0).flatMap(locateApp) }.first ?? fallback
+    }
+
+    private static func launchPageInWorkspace(_ page: URL, app: URL?) {
+        guard let app else {
+            if !NSWorkspace.shared.open(page) { log.error("The default app did not open a page") }
+            return
+        }
+        NSWorkspace.shared.open([page], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            let log = Logger(subsystem: "local.daniil.switchboard", category: "editor")
+            if let error { log.error("The default browser did not open a page: \(error.localizedDescription, privacy: .public)") }
+            else { log.info("Opened a page in the default browser") }
+        }
+    }
+
+    static func missingFileText(_ path: String, language: AppLanguage = L10n.language) -> (title: String, message: String) {
+        (L10n.text("Файл не найден", "File Not Found", language: language),
+         L10n.text("По этому пути нет файла. Возможно, его переместили, переименовали или удалили.\n\n\(path)",
+                   "There is no file at this path. It may have been moved, renamed or deleted.\n\n\(path)", language: language))
+    }
+
+    private static func showMissingFileAlert(_ path: String) {
+        let text = missingFileText(path)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = text.title
+        alert.informativeText = text.message
+        if let window = NSApp.keyWindow ?? NSApp.mainWindow { alert.beginSheetModal(for: window) } else { alert.runModal() }
+    }
+
+    /// "Open in Google Chrome", "Open in Safari" for AppKit menus; the page keeps its `#anchor`.
+    public static func browserItems(_ url: URL) -> [NSMenuItem] {
+        browsers(for: url.path).map { found in
+            EditorMenuItem(title: openTitle(found.browser.title)) { openInBrowser(url, browser: found.browser, app: found.app) }
         }
     }
 

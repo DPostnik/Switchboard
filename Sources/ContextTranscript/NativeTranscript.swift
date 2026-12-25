@@ -2326,6 +2326,7 @@ public struct NativeTranscript: NSViewRepresentable {
             }
             switch Self.fileClickAction(NSApp.currentEvent?.modifierFlags ?? [], url: url, canPreview: onOpenFile != nil) {
             case .preview: onOpenFile?(url, line)
+            case .browser: EditorLauncher.openInDefaultBrowser(url)
             case .reveal: NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: url.path)])
             case .open:
                 var directory: ObjCBool = false
@@ -2338,16 +2339,19 @@ public struct NativeTranscript: NSViewRepresentable {
         NSWorkspace.shared.open(url); return true
     }
 
-    public enum FileClickAction: Equatable { case preview, reveal, open }
+    public enum FileClickAction: Equatable { case preview, browser, reveal, open }
 
-    /// Click previews a file in the app, Option-click reveals it in Finder, Command-click opens it in the code editor
+    /// Click previews a file in the app, or opens an HTML file in the default browser (a missing one is reported there).
+    /// Option-click reveals it in Finder, Command-click opens it in the code editor
     /// (folders in Finder).
     /// Folders and missing files are never previewed.
     public static func fileClickAction(_ flags: NSEvent.ModifierFlags, url: URL, canPreview: Bool) -> FileClickAction {
         if flags.contains(.option) { return .reveal }
         var directory: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &directory)
-        if flags.contains(.command) || !canPreview || !exists || directory.boolValue { return .open }
+        if flags.contains(.command) { return .open }
+        if ExternalEditors.isWebPage(url.path), !(exists && directory.boolValue) { return .browser }
+        if !canPreview || !exists || directory.boolValue { return .open }
         return .preview
     }
 
@@ -2389,16 +2393,13 @@ public struct NativeTranscript: NSViewRepresentable {
             items.append(.separator())
         }
         if url.isFileURL {
-            if let onOpenFile, Self.fileClickAction([], url: url, canPreview: true) == .preview {
-                let line = storage.attribute(.fileLine, at: charIndex, effectiveRange: nil) as? Int
-                add(L10n.text("Предпросмотр", "Preview")) { onOpenFile(url, line) }
-            }
             let file = URL(fileURLWithPath: url.path)
             var directory: ObjCBool = false
             if FileManager.default.fileExists(atPath: file.path, isDirectory: &directory), !directory.boolValue {
                 let line = storage.attribute(.fileLine, at: charIndex, effectiveRange: nil) as? Int
+                if let onOpenFile { add(L10n.text("Предпросмотр", "Preview")) { onOpenFile(url, line) } }
                 add(EditorLauncher.openTitle) { EditorLauncher.open(file.path, line: line) }
-                items.append(contentsOf: EditorLauncher.browserItems(file.path))
+                items.append(contentsOf: EditorLauncher.browserItems(url))
                 items.append(EditorLauncher.submenu(file.path, line: line))
             } else {
                 add(L10n.text("Открыть в программе по умолчанию", "Open in Default App")) { NSWorkspace.shared.open(file) }

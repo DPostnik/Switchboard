@@ -255,9 +255,12 @@ struct ProjectFilesView: View {
             toggle(path); return
         }
         var directory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &directory), !directory.boolValue else { return }
-        if searching { files.reveal(path) }
-        open(url)
+        let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &directory)
+        let page = ExternalEditors.isWebPage(path)
+        // A page deleted since the listing still goes to the launcher, which reports it.
+        guard !directory.boolValue, exists || page else { return }
+        if searching, exists { files.reveal(path) }
+        if page { EditorLauncher.openInDefaultBrowser(url) } else { open(url) }
     }
 }
 

@@ -190,7 +190,8 @@ public enum ChatFiles {
     }
 
     private static let fence = try? NSRegularExpression(pattern: #"(?ms)^[ \t]*(`{3,}|~{3,}).*?^[ \t]*\1[ \t]*$"#)
-    private static let markdownLink = try? NSRegularExpression(pattern: #"\[[^\]\n]*\]\(([^)\s]+)(?:\s+"[^"\n]*")?\)"#)
+    /// A target with spaces is written in angle brackets: `[page](<my docs/page.html>)`.
+    private static let markdownLink = try? NSRegularExpression(pattern: #"\[[^\]\n]*\]\(<?((?<=<)[^<>\n]+(?=>)|[^)\s<]+)>?(?:\s+"[^"\n]*")?\)"#)
     private static let codeSpan = try? NSRegularExpression(pattern: #"`([^`\n]+)`"#)
     private static let plainPath = try? NSRegularExpression(
         pattern: #"(?<![\w/.@:-])(?:~?/)?(?:[\w.@-]+/)+[\w@-][\w.@-]*\.[A-Za-z0-9]{1,10}(?::\d+(?::\d+)?)?"#)
@@ -211,7 +212,7 @@ public enum ChatFiles {
                 var raw = remaining.substring(with: match.range(at: group))
                 if explicit {
                     if raw.hasPrefix("file://"), let url = URL(string: raw) { raw = url.path }
-                    else if raw.contains(":"), !raw.hasPrefix("/"), lineSuffix(raw) == nil { continue }
+                    else if raw.contains(":"), !raw.hasPrefix("/"), lineSuffix(String(raw.prefix { $0 != "#" })) == nil { continue }
                     raw = raw.removingPercentEncoding ?? raw
                 }
                 guard let reference = fileReference(raw, baseDirectory: baseDirectory, explicit: explicit, isFile: isFile) else { continue }
@@ -231,7 +232,7 @@ public enum ChatFiles {
     /// a Markdown link or with a line), without its main-actor options.
     static func fileReference(_ text: String, baseDirectory: URL?, explicit: Bool, isFile: FileCheck) -> (path: String, line: Int?)? {
         var path = text.trimmingCharacters(in: .whitespaces)
-        guard !path.isEmpty, !path.contains(" ") || path.hasPrefix("/"), !path.contains("://") else { return nil }
+        guard !path.isEmpty, !path.contains(" ") || explicit || path.hasPrefix("/") || path.hasPrefix("~/"), !path.contains("://") else { return nil }
         if let hash = path.firstIndex(of: "#"), hash != path.startIndex { path = String(path[..<hash]) }
         let suffix = lineSuffix(path)
         if let suffix { path.removeLast(suffix.count) }

@@ -1,6 +1,6 @@
 import AppKit
 import Testing
-import ContextTranscript
+@testable import ContextTranscript
 
 @Test @MainActor func transcriptMarkdownLinksRenderTitlesAndPreserveCode() {
     let result = TranscriptLinks.render("[Сайт](https://example.com/a?q=a%26b)\n[Файл](</tmp/My File.swift:12>)\n`[код](https://example.com)`", attributes: [:])
@@ -96,6 +96,42 @@ import ContextTranscript
     #expect(TranscriptLinks.destination("/tmp/test.swift:10:2")?.path == "/tmp/test.swift")
     let rendered = TranscriptLinks.render("Открой https://example.com", attributes: [:])
     #expect(rendered.attribute(.link, at: 7, effectiveRange: nil) as? URL == URL(string: "https://example.com"))
+}
+
+@Test @MainActor func absolutePathsKeepTheirAnchorAndDropTheLine() throws {
+    let anchored = try #require(TranscriptLinks.destination("/tmp/Мой отчёт.html:12:3#раздел 2"))
+    #expect(anchored.path == "/tmp/Мой отчёт.html")
+    #expect(anchored.fragment(percentEncoded: false) == "раздел 2")
+    // The link survives the round trip a click makes through its string form.
+    #expect(TranscriptLinks.destination(anchored.absoluteString) == anchored)
+    // `#` inside a folder or an existing file's name is not an anchor.
+    #expect(TranscriptLinks.destination("/src/C#/page.html:4")?.path == "/src/C#/page.html")
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("note-\(UUID().uuidString)#1.md")
+    try Data().write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    #expect(TranscriptLinks.destination(file.path)?.path == file.path)
+}
+
+@Test @MainActor func pathsWithSpacesAndAnchorsBecomeFileLinks() throws {
+    let base = URL(fileURLWithPath: "/repo", isDirectory: true)
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    let existing: Set<String> = ["/repo/my docs/page.html", home + "/my page.html", "/repo/docs/page.html"]
+    var options = TranscriptLinks.Options(chips: true, baseDirectory: base)
+    options.fileExists = { existing.contains($0) }
+    #expect(TranscriptLinks.fileReference("my docs/page.html:3#top", options: options, explicit: true)?.url.path == "/repo/my docs/page.html")
+    #expect(TranscriptLinks.fileReference("my docs/page.html", options: options) == nil)
+    #expect(TranscriptLinks.fileReference("~/my page.html", options: options)?.url.path == home + "/my page.html")
+
+    let plain = TranscriptLinks.render("See docs/page.html:7#part-2.", attributes: [:], options: options)
+    #expect(plain.string.hasSuffix("docs/page.html:7#part-2."))
+    let index = (plain.string as NSString).range(of: "page.html").location
+    #expect((plain.attribute(.link, at: index, effectiveRange: nil) as? URL)?.fragment == "part-2")
+
+    // The chat's file list finds the same files.
+    let cited = ChatFiles.textReferences("[a](<my docs/page.html:3#top>) and [b](docs/page.html:7#part-2)", baseDirectory: base,
+                                         isFile: { existing.contains($0) })
+    #expect(cited.map(\.path) == ["/repo/my docs/page.html", "/repo/docs/page.html"])
+    #expect(cited.map(\.line) == [3, 7])
 }
 
 @Test @MainActor func longBareURLsRenderInFullWithChips() throws {

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import ContextCore
+@testable import ContextTranscript
 
 private func editor(_ id: String) -> ExternalEditor { ExternalEditors.known.first { $0.id == id }! }
 
@@ -51,6 +52,27 @@ private func editor(_ id: String) -> ExternalEditor { ExternalEditors.known.firs
     #expect(found.map(\.browser.id) == ["safari"])
     #expect(found[0].app.path == "/Applications/Safari.app")
     #expect(ExternalEditors.browsers.map(\.id) == ["chrome", "safari"])
+}
+
+@Test @MainActor func defaultBrowserIsTheAppForWebAddresses() {
+    let locate = EditorLauncher.locateApp
+    defer { EditorLauncher.locateApp = locate }
+    let firefox = URL(fileURLWithPath: "/Applications/Firefox.app"), safari = URL(fileURLWithPath: "/Applications/Safari.app")
+    EditorLauncher.locateApp = { $0.scheme == "https" ? firefox : safari }
+    #expect(EditorLauncher.defaultBrowser(fallback: nil) == firefox)
+    EditorLauncher.locateApp = { $0.scheme == "http" ? firefox : nil }
+    #expect(EditorLauncher.defaultBrowser(fallback: safari) == firefox)
+    EditorLauncher.locateApp = { _ in nil }
+    #expect(EditorLauncher.defaultBrowser(fallback: safari) == safari)
+    #expect(EditorLauncher.defaultBrowser(fallback: nil) == nil)
+}
+
+@Test @MainActor func missingPageTextNamesThePathInBothLanguages() {
+    let path = "/tmp/Мой отчёт.html"
+    let russian = EditorLauncher.missingFileText(path, language: .russian)
+    let english = EditorLauncher.missingFileText(path, language: .english)
+    #expect(russian.title == "Файл не найден" && russian.message.contains("нет файла") && russian.message.contains(path))
+    #expect(english.title == "File Not Found" && english.message.contains("no file") && english.message.contains(path))
 }
 
 @Test func terminalPreferenceFallsBackToTheFirstInstalledTerminal() {

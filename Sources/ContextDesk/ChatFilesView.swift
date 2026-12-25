@@ -495,9 +495,13 @@ struct ChatFilesSidebar: View {
         Button(L10n.text("Скопировать абсолютный путь", "Copy Absolute Path")) { copy(file.path) }
     }
 
-    /// A click previews the file; a file that no longer exists jumps to where it was mentioned instead.
+    /// A click previews the file, or opens an HTML file in the default browser. A file that no longer exists jumps to
+    /// where it was mentioned instead; an HTML file the chat did not delete itself is reported as missing.
     private func activate(_ file: ChatFile) {
-        if ChatFiles.cachedIsFile(file.path) { open(URL(fileURLWithPath: file.path), file.line) } else { jump(file) }
+        let url = URL(fileURLWithPath: file.path), isFile = ChatFiles.cachedIsFile(file.path)
+        if ExternalEditors.isWebPage(file.path), isFile || !file.deleted && !EditorLauncher.exists(file.path) {
+            EditorLauncher.openInDefaultBrowser(url)
+        } else if isFile { open(url, file.line) } else { jump(file) }
     }
 
     private func jump(_ file: ChatFile) {

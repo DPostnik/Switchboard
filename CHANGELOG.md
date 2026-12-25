@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Clicking a link to a local HTML file now opens it in the default browser, at its `#anchor`, from chat messages, the Overview coordinator, document previews, project files and the chat's mentioned files; Preview stays in the right-click menu, a missing file shows a message with its path, and links to files with spaces in the path work in more places.
+
 - `prepare_handoff` and `create_handoff_plan` can now replace an earlier unlaunched card or plan of the same chat via `replaces`, withdrawing the old card, marking replaced plans as closed (`Replaced`) in Overview and the plan bar (while keeping finished steps of a partly run plan in history and refusing launched, running, or other chats' cards), and listing remaining `open_cards` in the result.
 
 - Dragging files onto the Overview coordinator panel now ignores drops while the command palette or image viewer covers the panel, keeps the drop highlight non-interactive so clicks and text selection never block, and is verified across the full expanded panel, handoff cards, and collapsed bar.
