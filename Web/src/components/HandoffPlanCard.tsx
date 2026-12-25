@@ -60,9 +60,13 @@ function localizedPauseReason(reason: string): string {
   return key ? s(key) : reason
 }
 
-function localizedStepStatus(status: string): string {
-  switch (status) {
-    case 'completed': return s('handoffPlanStatusDone')
+function isNotDone(step: RemoteHandoffPlanStep): boolean {
+  return step.status === 'completed' && step.result === 'not_done'
+}
+
+function localizedStepStatus(step: RemoteHandoffPlanStep): string {
+  switch (step.status) {
+    case 'completed': return s(isNotDone(step) ? 'handoffPlanStatusNotDone' : 'handoffPlanStatusDone')
     case 'running': return s('handoffPlanStatusRunning')
     case 'launching': return s('handoffPlanStatusLaunching')
     case 'preparing': return s('handoffPlanStatusPreparing')
@@ -779,7 +783,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                 <div key={step.id} className={'handoff-plan-step status-' + step.status}>
                   <div className="handoff-plan-step-head">
                     <strong>{step.position}. {step.title}</strong>
-                    <span className="handoff-plan-step-status">{localizedStepStatus(step.status)}</span>
+                    <span className={'handoff-plan-step-status' + (isNotDone(step) ? ' not-done' : '')}>{localizedStepStatus(step)}</span>
                   </div>
                   <div className="handoff-plan-step-meta">
                     <span>{step.targetProjectName}</span>

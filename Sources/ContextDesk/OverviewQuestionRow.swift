@@ -114,17 +114,19 @@ extension View {
 }
 
 /// A row that opens its chat. Under the pointer its status gives way to the copy button, which lies over the row's button.
+/// The row always keeps room for that button, so the pointer changes no size or position.
 struct OverviewChatRowButton<Content: View, Status: View>: View {
     let chat: Chat
     let style: OverviewCardStyle
     var alignment = VerticalAlignment.center
     /// Room at the right edge for another button that lies over the row.
     var trailing: CGFloat = 0
+    /// Not private, so a test can compare the row under the pointer with the row at rest.
+    @State var hovering = false
     let help: String
     let open: () -> Void
     @ViewBuilder let content: Content
     @ViewBuilder let status: Status
-    @State private var hovering = false
 
     var body: some View {
         let isCopied = OverviewCopyFeedback.shared.copiedChatID == chat.id, showsCopy = hovering || isCopied
@@ -133,15 +135,17 @@ struct OverviewChatRowButton<Content: View, Status: View>: View {
                 content
                 Spacer(minLength: 0)
                 ZStack(alignment: .trailing) {
-                    status.opacity(showsCopy ? 0 : 1)
-                    if showsCopy { OverviewCopyLabel(isCopied: isCopied).hidden() }
+                    HStack(spacing: .ui(8)) { status }.opacity(showsCopy ? 0 : 1)
+                    OverviewCopyLabel(isCopied: false).hidden()
+                    if isCopied { OverviewCopyLabel(isCopied: true).hidden() }
                 }
             }.padding(.trailing, trailing).accessibilityElement(children: .combine)
         }
         .buttonStyle(style).help(help)
         .accessibilityAction(named: OverviewCopyLabel.action) { OverviewCopyFeedback.shared.copy(chat) }
         .overlay(alignment: .trailing) {
-            if showsCopy { OverviewCopyReferenceButton(chat: chat).padding(.trailing, trailing + .ui(style.compact ? 8 : 14)) }
+            OverviewCopyReferenceButton(chat: chat).padding(.trailing, trailing + .ui(style.compact ? 8 : 14))
+                .opacity(showsCopy ? 1 : 0).allowsHitTesting(showsCopy).disabled(!showsCopy).accessibilityHidden(!showsCopy)
         }
         .onHover { hovering = $0 }
     }

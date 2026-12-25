@@ -807,12 +807,18 @@ def create_handoff_plan(options, arguments):
     }
 
 
+HANDOFF_PLAN_STEP_RESULTS = ("done", "not_done")
+
+
 def complete_handoff_step(options, arguments):
     if not handoff_plans_available(options):
         raise ValueError("Handoff plans are unavailable in this chat")
-    if arguments.keys() - {"summary", "commit_sha", "next_step_notes", "plan_id"}:
+    if arguments.keys() - {"summary", "result", "commit_sha", "next_step_notes", "plan_id"}:
         raise ValueError("Unexpected arguments")
     summary = _sanitize_multi_line(arguments.get("summary"), HANDOFF_PLAN_MAX_SUMMARY_BYTES, "summary", required=True)
+    result = arguments.get("result", "done")
+    if result not in HANDOFF_PLAN_STEP_RESULTS:
+        raise ValueError("result must be \"done\" or \"not_done\"")
     commit_sha = _sanitize_commit_sha(arguments.get("commit_sha"))
     next_step_notes = _sanitize_multi_line(arguments.get("next_step_notes"), HANDOFF_PLAN_MAX_NOTES_BYTES, "next_step_notes", required=False)
     requested_plan_id = None
@@ -910,6 +916,7 @@ def complete_handoff_step(options, arguments):
             return {
                 "completed": True,
                 "already_completed": True,
+                "result": current_step.get("result", "done"),
                 "plan_id": plan_id,
                 "step_id": step_id,
                 "next_step_id": next_step_id,
@@ -927,6 +934,7 @@ def complete_handoff_step(options, arguments):
                 raise ValueError(f"Too many pending handoffs for this chat (max {HANDOFF_MAX_PENDING_PER_CHAT})")
 
         current_step["status"] = "completed"
+        current_step["result"] = result
         current_step["summary"] = summary
         if commit_sha is not None:
             current_step["commitSHA"] = commit_sha
@@ -952,6 +960,7 @@ def complete_handoff_step(options, arguments):
     return {
         "completed": True,
         "already_completed": False,
+        "result": result,
         "plan_id": plan_id,
         "step_id": step_id,
         "next_step_id": next_step_id,

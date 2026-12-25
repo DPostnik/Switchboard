@@ -9,6 +9,12 @@ public enum HandoffPlanStepStatus: String, Codable, Equatable, Sendable {
     case completed
 }
 
+/// What the agent reported in `complete_handoff_step`: whether the step's task was carried out.
+public enum HandoffPlanStepResult: String, Codable, Equatable, Sendable {
+    case done
+    case notDone = "not_done"
+}
+
 /// Effective step status resolved by combining `plan.json` with app-owned `SavedState.handoffPlanControls`
 /// and live chats, ordered from highest to lowest priority.
 public enum HandoffPlanEffectiveStepStatus: String, Codable, Equatable, Sendable {
@@ -216,6 +222,8 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
     public var skipVerifyBuild: Bool?
     public var status: HandoffPlanStepStatus
     public var proposalID: String?
+    /// Nil for an unfinished step and for steps completed before results existed.
+    public var result: HandoffPlanStepResult?
     public var summary: String?
     public var commitSHA: String?
     public var nextStepNotes: String?
@@ -235,6 +243,7 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
         skipVerifyBuild: Bool? = nil,
         status: HandoffPlanStepStatus = .pending,
         proposalID: String? = nil,
+        result: HandoffPlanStepResult? = nil,
         summary: String? = nil,
         commitSHA: String? = nil,
         nextStepNotes: String? = nil,
@@ -253,6 +262,7 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
         self.skipVerifyBuild = skipVerifyBuild == true ? true : nil
         self.status = status
         self.proposalID = proposalID
+        self.result = result
         self.summary = summary
         self.commitSHA = commitSHA
         self.nextStepNotes = nextStepNotes
@@ -402,8 +412,10 @@ public struct HandoffPlan: Codable, Identifiable, Equatable, Sendable {
         }
     }
 
+    /// Steps to show as done; a step reported as not done is finished but does not count.
     public func completedCount(control: HandoffPlanControl?) -> Int {
         steps.filter { step in
+            if step.result == .notDone { return false }
             let key = step.id.lowercased()
             return step.status == .completed
                 || control?.manualStepCompletions[key] != nil

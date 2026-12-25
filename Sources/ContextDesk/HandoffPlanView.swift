@@ -142,9 +142,9 @@ private struct HandoffPlanRow: View {
                     isPopoverPresented.toggle()
                 } label: {
                     HStack(spacing: .ui(4)) {
-                        Image(systemName: stepIcon(status))
+                        Image(systemName: stepIcon(status, step.result))
                             .font(.ui(.caption2))
-                            .foregroundStyle(stepColor(status))
+                            .foregroundStyle(stepColor(status, step.result))
                         Text(L10n.text("Шаг \(index + 1): \(step.title)", "Step \(index + 1): \(step.title)"))
                             .font(.ui(.caption).weight(.medium))
                             .foregroundStyle(DeskPalette.ink)
@@ -157,15 +157,15 @@ private struct HandoffPlanRow: View {
                 }
                 .buttonStyle(.plain)
                 .pointingHandCursor()
-                .help("\(index + 1). \(step.title) (\(step.targetProjectName)) · \(HandoffPlanPopover.statusLabel(status))")
+                .help("\(index + 1). \(step.title) (\(step.targetProjectName)) · \(HandoffPlanPopover.statusLabel(status, step.result))")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func stepIcon(_ status: HandoffPlanEffectiveStepStatus) -> String {
+    private func stepIcon(_ status: HandoffPlanEffectiveStepStatus, _ result: HandoffPlanStepResult?) -> String {
         switch status {
-        case .completed: "checkmark.circle.fill"
+        case .completed: result == .notDone ? "exclamationmark.circle" : "checkmark.circle.fill"
         case .running, .launching, .preparing: "play.circle.fill"
         case .staged: "arrow.up.right.circle.fill"
         case .uncertain: "exclamationmark.triangle.fill"
@@ -175,9 +175,9 @@ private struct HandoffPlanRow: View {
         }
     }
 
-    private func stepColor(_ status: HandoffPlanEffectiveStepStatus) -> Color {
+    private func stepColor(_ status: HandoffPlanEffectiveStepStatus, _ result: HandoffPlanStepResult?) -> Color {
         switch status {
-        case .completed: DeskPalette.positive
+        case .completed: result == .notDone ? DeskPalette.attention : DeskPalette.positive
         case .running, .launching, .preparing: DeskPalette.accent
         case .staged: DeskPalette.accentDeep
         case .uncertain: DeskPalette.attention
@@ -473,9 +473,9 @@ struct HandoffPlanPopover: View {
                                     .foregroundStyle(DeskPalette.ink)
                                     .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 0)
-                                Text(Self.statusLabel(status))
+                                Text(Self.statusLabel(status, step.result))
                                     .font(.ui(.caption2).weight(.medium))
-                                    .foregroundStyle(DeskPalette.muted)
+                                    .foregroundStyle(status == .completed && step.result == .notDone ? DeskPalette.attentionInk : DeskPalette.muted)
                                     .fixedSize()
                             }
                             WrapLayout(spacing: .ui(6)) {
@@ -669,9 +669,9 @@ struct HandoffPlanPopover: View {
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DeskPalette.border, lineWidth: 1))
     }
 
-    fileprivate static func statusLabel(_ status: HandoffPlanEffectiveStepStatus) -> String {
+    static func statusLabel(_ status: HandoffPlanEffectiveStepStatus, _ result: HandoffPlanStepResult?) -> String {
         switch status {
-        case .completed: L10n.text("Готов", "Done")
+        case .completed: result == .notDone ? L10n.text("Не выполнен", "Not done") : L10n.text("Готов", "Done")
         case .running: L10n.text("В работе", "Running")
         case .launching: L10n.text("Запускается", "Launching")
         case .preparing: L10n.text("Подготовка", "Preparing")

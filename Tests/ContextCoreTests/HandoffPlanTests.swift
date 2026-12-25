@@ -128,8 +128,22 @@ import Testing
     #expect(prompt.components(separatedBy: closeTag).count == 2)
     #expect(prompt.contains("switchboard/step-2"))
     #expect(prompt.contains("complete_handoff_step"))
+    #expect(prompt.contains(#"result: "not_done""#))
     #expect(!prompt.contains("git push"))
     #expect(prompt.utf8.count <= HandoffProposal.maximumPromptBytes)
+}
+
+@Test func handoffPlanStepResultDecodesAndStaysNilForOlderSteps() throws {
+    func step(_ extra: String) throws -> HandoffPlanStep {
+        try JSONDecoder().decode(HandoffPlanStep.self, from: Data("""
+        {"id":"s","title":"S","targetProjectID":"\(UUID().uuidString)","targetProjectName":"p","prompt":"p","useWorktree":false,"status":"completed"\(extra)}
+        """.utf8))
+    }
+    #expect(try step("").result == nil)
+    #expect(try step(#","result":"done""#).result == .done)
+    let notDone = try step(#","result":"not_done""#)
+    #expect(notDone.result == .notDone)
+    #expect(try JSONDecoder().decode(HandoffPlanStep.self, from: JSONEncoder().encode(notDone)) == notDone)
 }
 
 @Test func handoffPlanBackwardCompatibilityForSavedStateAndProposal() throws {

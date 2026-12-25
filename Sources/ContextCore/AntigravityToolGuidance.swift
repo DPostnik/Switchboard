@@ -52,7 +52,7 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "search_chats",
                 enums: searchEnums,
-                shape: #"search_chats: {"query":"","match":"all|any","agent":"","project":"","project_id":"","archived":"all|archived|active"\#(scheduledField),"since":"YYYY-MM-DD","until":"YYYY-MM-DD","limit":20,"offset":0}"#
+                shape: #"search_chats: {"query":"","match":"all|any","agent":"","project":"","project_id":"","archived":"all|archived|active"\#(scheduledField),"since":"YYYY-MM-DD","until":"","limit":20,"offset":0}"#
             ))
             specs.append(ToolSpec(
                 tool: "chat_outline",
@@ -62,7 +62,7 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "read_messages",
                 required: ["chat_id"],
-                shape: #"read_messages: {"chat_id*":"...","start":0,"count":20,"max_chars":50000}"#
+                shape: #"read_messages: {"chat_id*":"","start":0,"count":20,"max_chars":50000}"#
             ))
         }
         if capabilities.inspect {
@@ -113,7 +113,8 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "complete_handoff_step",
                 required: ["summary"],
-                shape: #"complete_handoff_step: {"summary*":"","commit_sha":"","next_step_notes":"","plan_id":""}"#
+                enums: ["result": ["done", "not_done"]],
+                shape: #"complete_handoff_step: {"summary*":"","result":"done|not_done","commit_sha":"","next_step_notes":"","plan_id":""}"#
             ))
         }
         if capabilities.crossReviewStart {

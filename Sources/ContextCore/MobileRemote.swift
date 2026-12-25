@@ -1063,6 +1063,8 @@ public struct RemoteHandoffPlanStep: Codable, Identifiable, Sendable, Equatable 
     public var useWorktree: Bool?
     /// Effective status (`pending | staged | running | preparing | launching | uncertain | completed | skipped | cancelled`).
     public var status: String
+    /// What the agent reported for a completed step (`done | not_done`); nil when it reported nothing.
+    public var result: String?
     public var chatID: String?
     public var summary: String?
     public var commitSHA: String?
@@ -1105,6 +1107,7 @@ public struct RemoteHandoffPlanStep: Codable, Identifiable, Sendable, Equatable 
         acceptanceCriteria: String? = nil,
         useWorktree: Bool? = nil,
         status: String,
+        result: String? = nil,
         chatID: String? = nil,
         summary: String? = nil,
         commitSHA: String? = nil,
@@ -1136,6 +1139,7 @@ public struct RemoteHandoffPlanStep: Codable, Identifiable, Sendable, Equatable 
         self.acceptanceCriteria = acceptanceCriteria
         self.useWorktree = useWorktree
         self.status = status
+        self.result = result
         self.chatID = chatID
         self.summary = summary
         self.commitSHA = commitSHA

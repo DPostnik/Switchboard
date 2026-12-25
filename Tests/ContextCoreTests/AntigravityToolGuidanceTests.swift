@@ -249,6 +249,10 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
         let props = try #require(schema["properties"] as? [String: Any])
         #expect(props["auto_advance"] == nil)
         #expect(props["autoAdvance"] == nil)
+        if toolName == "complete_handoff_step" {
+            #expect((props["result"] as? [String: Any])?["enum"] as? [String] == ["done", "not_done"])
+            #expect(schema["required"] as? [String] == ["summary"])
+        }
     }
 
     // Also verify runtime rejection of `auto_advance` on both tools.

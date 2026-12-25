@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Handoff plan steps now show "Not done" only when the agent reports it explicitly (or the step's chat failed), never because of words in the summary, on the Mac and in the web client; Overview rows no longer change size or move their text under the pointer.
+
 - Fixed chat input and clicks stopping across all chats after collapsing an expanded document or video preview, caused by SwiftUI's animated removal transition leaving the preview's transparent `NSViewRepresentable` host over the chat.
 
 - Handoff cards and plan steps without a named model now start with the target project's default provider and model (then the app default) instead of the Overview coordinator's or the open chat's, show the provider in the header, and report a default provider that is not installed or not connected instead of silently switching to another one.

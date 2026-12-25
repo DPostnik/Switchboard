@@ -374,6 +374,7 @@ export interface RemoteHandoffPlanStep {
   acceptanceCriteria?: string | null
   useWorktree?: boolean | null
   status: 'pending' | 'staged' | 'running' | 'preparing' | 'launching' | 'uncertain' | 'completed' | 'skipped' | 'cancelled' | string
+  result?: 'done' | 'not_done' | string | null
   chatID?: string | null
   summary?: string | null
   commitSHA?: string | null

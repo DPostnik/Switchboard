@@ -224,6 +224,7 @@ public struct HandoffProposal: Codable, Identifiable, Equatable, Sendable {
             ## Контракт выполнения шага
             - Выполни только этот шаг (\(stepPosition) из \(total)). Не переходи к следующим шагам плана.
             - Когда шаг завершён и проверки пройдены, вызови `complete_handoff_step` с краткой сводкой (`summary`), опционально `commit_sha` и `next_step_notes`.
+            - Если шаг закрывается, но его задача не выполнена, передай `result: "not_done"` и укажи причину в `summary`. Одна непроверенная деталь не делает шаг невыполненным.
             - При блокере, вопросе к пользователю или падении проверок остановись и сообщи о проблеме **без** вызова `complete_handoff_step`.
             - Правила коммитов, слияния и отправки в удалённый репозиторий определяются только `AGENTS.md` и инструкциями текущего проекта.
             """,
@@ -231,6 +232,7 @@ public struct HandoffProposal: Codable, Identifiable, Equatable, Sendable {
             ## Step Execution Contract
             - Execute only this step (\(stepPosition) of \(total)). Do not start subsequent steps of the plan.
             - When this step is finished and checks pass, call `complete_handoff_step` with a concise `summary`, and optional `commit_sha` and `next_step_notes`.
+            - If the step is being closed but its task was not carried out, pass `result: "not_done"` and give the reason in `summary`. An unverified detail alone does not make the step not_done.
             - On any blocker, user question, or failing check, stop and report the issue **without** calling `complete_handoff_step`.
             - Commit, merge, and push rules are governed solely by the current project's `AGENTS.md` and instructions.
             """,

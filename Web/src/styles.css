@@ -1885,6 +1885,10 @@ button:disabled { cursor: default; }
   color: var(--ink-soft);
 }
 
+.handoff-plan-step-status.not-done {
+  color: var(--attention-ink);
+}
+
 .handoff-plan-step-summary {
   margin: 2px 0 0;
   font-size: 12px;

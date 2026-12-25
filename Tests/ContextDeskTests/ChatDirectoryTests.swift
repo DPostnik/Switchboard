@@ -887,6 +887,15 @@ private actor HandoffTestAgent: AgentIntegration {
     ], arguments: ["--root", root.path, "--chat", step1Chat.id, "--handoff-inbox", inbox.path, "--handoff-plans", plansDir.path])
     #expect((wrongPlanReply[1]?["result"] as? [String: Any])?["isError"] as? Bool == true)
 
+    // An unknown result is refused and leaves the step open.
+    for result: Any in ["failed", "", true, NSNull(), ["done"]] {
+        let reply = try serve([
+            ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "complete_handoff_step", "arguments": ["summary": "Done", "result": result]]],
+        ], arguments: ["--root", root.path, "--chat", step1Chat.id, "--handoff-inbox", inbox.path, "--handoff-plans", plansDir.path])
+        #expect((reply[1]?["result"] as? [String: Any])?["isError"] as? Bool == true)
+    }
+    #expect(HandoffPlanStore.load(id: planID, projects: [pA, pB], directory: plansDir)?.steps[0].status == .staged)
+
     // Complete step 1 -> stages step 2 card.
     let completeReplies = try serve([
         ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "complete_handoff_step", "arguments": [
@@ -896,6 +905,8 @@ private actor HandoffTestAgent: AgentIntegration {
     let comp = text(completeReplies[1])
     #expect(comp["completed"] as? Bool == true)
     #expect(comp["next_step_staged"] as? Bool == true)
+    #expect(comp["result"] as? String == "done")
+    #expect(HandoffPlanStore.load(id: planID, projects: [pA, pB], directory: plansDir)?.steps[0].result == .done)
     let det2 = HandoffPlan.deterministicProposalID(planID: planID, stepID: step2ID)
     #expect(comp["next_proposal_id"] as? String == det2)
     #expect(FileManager.default.fileExists(atPath: inbox.appendingPathComponent("\(det2).json").path))
@@ -924,6 +935,19 @@ private actor HandoffTestAgent: AgentIntegration {
     #expect(text(dismissedReplies[1])["next_step_dismissed"] as? Bool == true)
     #expect(text(dismissedReplies[1])["next_step_staged"] as? Bool == false)
     #expect(!FileManager.default.fileExists(atPath: inbox.appendingPathComponent("\(det2).json").path))
+
+    // An explicit result is stored, and a repeat call reports the stored one.
+    var step2Chat = Chat(id: "step2-chat", projectID: pB.id, title: "Step 2", model: "m")
+    step2Chat.handoffPlanRef = HandoffPlanRef(planID: planID, stepID: step2ID)
+    state.chats.append(step2Chat)
+    try await store.save(state)
+    for result in ["not_done", "done"] {
+        let replies = try serve([
+            ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "complete_handoff_step", "arguments": ["summary": "No access", "result": result]]],
+        ], arguments: ["--root", root.path, "--chat", step2Chat.id, "--handoff-inbox", inbox.path, "--handoff-plans", plansDir.path])
+        #expect(text(replies[1])["completed"] as? Bool == true && text(replies[1])["result"] as? String == "not_done")
+        #expect(HandoffPlanStore.load(id: planID, projects: [pA, pB], directory: plansDir)?.steps[1].result == .notDone)
+    }
 
     // 6. Cancelled plan fails closed on complete_handoff_step.
     state.handoffPlanControls?[planID]?.cancelledAt = Date()

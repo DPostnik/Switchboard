@@ -792,12 +792,15 @@ CREATE_HANDOFF_PLAN_TOOL = {
 COMPLETE_HANDOFF_STEP_TOOL = {
     "name": "complete_handoff_step",
     "description": "Mark the current handoff plan step completed and stage the confirmation card for the next pending step (if any). "
+                   "Pass `result: \"not_done\"` when the step's task was not carried out; an unverified detail alone does not make it not_done. "
                    "Idempotent; fails closed if this chat is not a plan step or the plan was cancelled. "
                    "Reports the next step's provider, model, effort and any `selection_issue`.",
     "inputSchema": {
         "type": "object",
         "properties": {
             "summary": {"type": "string", "minLength": 1, "description": "Concise summary of what was completed (<= 2 KiB)"},
+            "result": {"type": "string", "enum": ["done", "not_done"], "default": "done",
+                       "description": "done (default): the task was carried out; not_done: it was not, and `summary` says why"},
             "commit_sha": {"type": "string", "description": "Optional git commit SHA or branch ref"},
             "next_step_notes": {"type": "string", "description": "Optional notes for the next step (<= 4 KiB)"},
             "plan_id": {"type": "string", "description": "Optional plan UUID to cross-check against this chat's plan"},

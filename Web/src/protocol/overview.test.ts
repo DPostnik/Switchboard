@@ -107,3 +107,20 @@ it('shows a closed handoff plan as closed, not as active', () => {
   expect(closed).toContain('>closed</span>')
   expect(closed).not.toMatch(/Auto|1\/3/)
 })
+
+it('shows a step as not done only when the agent reported it', () => {
+  const engine = { owner: 'o', isBlocked: () => false } as unknown as EngineLike
+  const step = (id: string, result?: string) => ({
+    id, position: 1, title: id, targetProjectID: 'p', targetProjectName: 'p', prompt: 'p', status: 'completed', summary: 'not done', result,
+  })
+  const plan: RemoteHandoffPlan = {
+    id: 'plan', title: 'Review', sourceChatID: 'done-old', completedCount: 2, totalSteps: 3, planImmutableDigest: 'd',
+    autoAdvanceEnabled: true, pausedReason: 'userPaused', steps: [step('old'), step('done', 'done'), step('refused', 'not_done')],
+  }
+  for (const [language, done, notDone] of [['en', 'Done', 'Not done'], ['ru', 'Готов', 'Не выполнен']] as const) {
+    setLanguage(language)
+    const html = renderToStaticMarkup(createElement(HandoffPlanCard, { engine, device, chat: chat('done-old'), plan }))
+    const labels = [...html.matchAll(/<span class="(handoff-plan-step-status[^"]*)">([^<]*)</g)].map((match) => [match[1], match[2]])
+    expect(labels).toEqual([['handoff-plan-step-status', done], ['handoff-plan-step-status', done], ['handoff-plan-step-status not-done', notDone]])
+  }
+})

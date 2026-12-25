@@ -103,12 +103,6 @@ struct OverviewPlanStep: Identifiable, Equatable {
     var status: Status
     /// The step's chat, when it still exists.
     let chatID: String?
-
-    private static let notDone = try? NSRegularExpression(pattern: #"\bnot done\b|\bне (выполнен|сделан)о?\b"#, options: .caseInsensitive)
-    static func saysNotDone(_ summary: String?) -> Bool {
-        guard let summary, let notDone else { return false }
-        return notDone.firstMatch(in: summary, range: NSRange(summary.startIndex..., in: summary)) != nil
-    }
 }
 
 /// Why an unfinished plan is folded into "Old plans".
@@ -180,7 +174,7 @@ struct OverviewPlanProgress: Identifiable, Equatable {
         return plan.steps.enumerated().map { index, step in
             let chatID = chatID(of: step, control), stepChat = chatID.flatMap(chat)
             var (status, detail) = status(plan.effectiveStatus(for: step, control: control, activeChatIDs: active), chat: chatID.flatMap { chatStates[$0] })
-            if status == .completed, stepChat?.lastTurnFailed == true || OverviewPlanStep.saysNotDone(step.summary ?? manualCompletion(of: step, control)?.summary) {
+            if status == .completed, step.result == .notDone || stepChat?.lastTurnFailed == true {
                 status = .completedNotDone
             }
             return (OverviewPlanStep(id: step.id, number: index + 1, title: step.title, projectName: step.targetProjectName,
@@ -231,7 +225,7 @@ struct OverviewPlanProgress: Identifiable, Equatable {
         }
         let lastActivity = dates.reduce(max(plan.createdAt, plan.updatedAt), max)
         return OverviewPlanProgress(id: plan.id, title: plan.title, targetProjectID: plan.steps[index].targetProjectID,
-                                    currentStepNumber: index + 1, totalSteps: steps.count, completedSteps: plan.completedCount(control: control),
+                                    currentStepNumber: index + 1, totalSteps: steps.count, completedSteps: steps.count { $0.status == .completed },
                                     currentStepTitle: steps[index].title, nextStep: next, mode: mode, health: health, detail: detail, steps: steps, lastActivity: lastActivity,
                                     staleReason: staleReason(plan, control: control, steps: steps, lastActivity: lastActivity, chat: chat, now: now),
                                     closedAt: control.closedAt)

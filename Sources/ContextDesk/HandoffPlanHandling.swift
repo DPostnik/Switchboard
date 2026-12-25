@@ -2030,6 +2030,7 @@ enum HandoffModelValidationOutcome: Equatable {
                 acceptanceCriteria: step.acceptanceCriteria,
                 useWorktree: step.useWorktree ? true : nil,
                 status: status.rawValue,
+                result: status == .completed ? step.result?.rawValue : nil,
                 chatID: stepChatID,
                 summary: summary,
                 commitSHA: step.commitSHA,

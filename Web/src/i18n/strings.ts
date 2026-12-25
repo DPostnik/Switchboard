@@ -458,6 +458,7 @@ export const strings = {
   handoffPlanCancelBack: ['Назад', 'Back'],
   handoffPlanCriteria: ['Критерии приёмки', 'Acceptance criteria'],
   handoffPlanStatusDone: ['Готов', 'Done'],
+  handoffPlanStatusNotDone: ['Не выполнен', 'Not done'],
   handoffPlanStatusRunning: ['В работе', 'Running'],
   handoffPlanStatusLaunching: ['Запускается', 'Launching'],
   handoffPlanStatusPreparing: ['Подготовка', 'Preparing'],

@@ -520,6 +520,54 @@ private actor RunCounter {
     #expect(tiles()[0].plans[0].health == .running && model.overviewProjectStatuses.first { $0.isActive }?.id == fixture.project.id)
 }
 
+@Test @MainActor func aStepReportedAsNotDoneIsNotProgress() throws {
+    let project = UUID()
+    let results: [HandoffPlanStepResult?] = [.notDone, .done, nil]
+    let steps = results.enumerated().map { index, result in
+        HandoffPlanStep(id: "s\(index)", title: "S", targetProjectID: project, targetProjectName: "app", prompt: "p", status: result == nil ? .pending : .completed, result: result)
+    }
+    let plan = HandoffPlan(id: "plan", sourceChatID: "source", title: "Review", steps: steps)
+    let progress = try #require(OverviewPlanProgress.make(plan, control: HandoffPlanControl(), chatStates: [:], chat: { _ in nil }))
+    #expect(progress.completedSteps == 1 && progress.currentStepNumber == 3)
+    #expect(progress.steps.map(\.status) == [.completedNotDone, .completed, .open(.waiting)])
+}
+
+@Test @MainActor func thePointerMovesNothingInARow() throws {
+    let fixture = try OverviewFixture(enabled: false)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    _ = NSApplication.shared
+    let chat = fixture.chat("row")
+    func frames(hovering: Bool, compact: Bool, status: [String], trailing: CGFloat, width: CGFloat) -> [String: CGRect] {
+        var frames: [String: CGRect] = [:]
+        func measured(_ name: String, _ view: some View) -> some View {
+            view.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames[name] = $0 }
+        }
+        let host = NSHostingView(rootView: VStack(alignment: .leading, spacing: 0) {
+            measured("row", OverviewChatRowButton(chat: chat, style: OverviewCardStyle(wash: .clear, compact: compact), alignment: compact ? .center : .top,
+                                                  trailing: trailing, hovering: hovering, help: "") {} content: {
+                measured("title", Text(verbatim: String(repeating: "A long title of a step ", count: 8)).font(.ui(.caption)).lineLimit(compact ? 1 : 2))
+            } status: {
+                ForEach(status, id: \.self) { text in measured(text, Text(verbatim: text).font(.ui(.caption)).lineLimit(1).fixedSize()) }
+            })
+            measured("neighbor", Text(verbatim: "Next"))
+        }.frame(width: width))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        return frames
+    }
+    // A step's row without a status, with a short one, with two, and a project page's row with room for the archive button.
+    for (compact, status, trailing) in [(true, [], 0), (true, ["1m"], 0), (true, ["Not done", "another-project"], 0), (false, ["Done yesterday"], 34)] as [(Bool, [String], CGFloat)] {
+        for width: CGFloat in [260, 700] {
+            let rest = frames(hovering: false, compact: compact, status: status, trailing: trailing, width: width)
+            #expect(rest.count == 3 + status.count)
+            #expect(frames(hovering: true, compact: compact, status: status, trailing: trailing, width: width) == rest)
+            if status.count == 2, let first = rest[status[0]], let second = rest[status[1]] { #expect(first.maxX <= second.minX) }
+        }
+    }
+}
+
 /// Plans in the fixture's own folders, so closing touches no real cards.
 @MainActor private func planFixture(_ plans: [HandoffPlan], chats: [Chat] = [], in fixture: OverviewFixture) throws -> DeskModel {
     let model = fixture.model, encoder = JSONEncoder()
@@ -536,17 +584,19 @@ private actor RunCounter {
 @Test @MainActor func completedPlansStayWithTheirProjectAndNameUnfinishedWork() throws {
     let fixture = try OverviewFixture(enabled: false), now = Date(timeIntervalSince1970: 1_798_000_000)
     defer { try? FileManager.default.removeItem(at: fixture.root) }
-    func plan(_ title: String, _ projects: [Project], daysAgo: Double = 0, summaries: [String?] = []) -> HandoffPlan {
+    func plan(_ title: String, _ projects: [Project], daysAgo: Double = 0, summaries: [String?] = [], results: [HandoffPlanStepResult?] = []) -> HandoffPlan {
         let date = now.addingTimeInterval(-daysAgo * 86_400)
         let steps = projects.enumerated().map { index, project in
             HandoffPlanStep(title: "S\(index + 1)", targetProjectID: project.id, targetProjectName: project.name, prompt: "p", status: .completed,
-                            summary: index < summaries.count ? summaries[index] : nil, completedAt: date)
+                            result: index < results.count ? results[index] : nil, summary: index < summaries.count ? summaries[index] : nil, completedAt: date)
         }
         return HandoffPlan(sourceChatID: "x", title: title, steps: steps, createdAt: date, updatedAt: date)
     }
     let app = fixture.project, other = fixture.other, gone = Project(path: fixture.root.appendingPathComponent("gone").path)
     let clean = plan("Clean", [app, other, app]), older = plan("Older", [app], daysAgo: 2), tie = plan("Tie", [app, other], daysAgo: 1)
-    let notDone = plan("Not done", [app, app, app], daysAgo: 3, summaries: ["Ready", "Шаг не выполнен: нет доступа", "NOT DONE"])
+    // Only the reported result counts; the words of a summary never do.
+    let notDone = plan("Not done", [app, app, app], daysAgo: 3, summaries: ["The live check is not done", "Шаг не выполнен: старая запись", "Ready"],
+                       results: [.done, nil, .notDone])
     let failed = plan("Failed", [app], daysAgo: 4), skipped = plan("Skipped", [app, app], daysAgo: 5), cancelled = plan("Cancelled", [app])
     let deleted = plan("Deleted", [gone], daysAgo: 6)
     let model = try planFixture([clean, older, tie, notDone, failed, skipped, cancelled, deleted],
@@ -560,11 +610,17 @@ private actor RunCounter {
     #expect(completed.map(\.projectID) == [app.id, other.id, app.id, app.id, app.id, app.id, gone.id])
     #expect(completed.map(\.hasIssues) == [false, false, false, true, true, true, false])
     #expect(completed[0].finishedAt == now && completed[0].statusLabel == L10n.text("Выполнен, 3 из 3", "Completed, 3 of 3"))
-    #expect(completed[3].steps.map(\.status) == [.completed, .completedNotDone, .completedNotDone])
-    #expect(completed[3].statusLabel == L10n.text("Завершён не полностью, 1 из 3", "Finished with issues, 1 of 3"))
+    #expect(completed[3].steps.map(\.status) == [.completed, .completed, .completedNotDone])
+    #expect(completed[3].statusLabel == L10n.text("Завершён не полностью, 2 из 3", "Finished with issues, 2 of 3"))
     #expect(completed[4].steps.map(\.status) == [.completedNotDone] && completed[4].steps[0].chatID == "broken")
     #expect(completed[5].steps.map(\.status) == [.completed, .skipped])
-    #expect(!OverviewPlanStep.saysNotDone("Done, nothing left") && !OverviewPlanStep.saysNotDone("Шаг выполнен") && !OverviewPlanStep.saysNotDone(nil))
+    #expect(notDone.completedCount(control: nil) == 2 && notDone.isFinished(control: nil))
+    #expect(HandoffPlanPopover.statusLabel(.completed, .notDone) == L10n.text("Не выполнен", "Not done"))
+    #expect([nil, .done].allSatisfy { HandoffPlanPopover.statusLabel(.completed, $0) == L10n.text("Готов", "Done") })
+    var member = fixture.chat("member")
+    member.handoffPlanRef = HandoffPlanRef(planID: notDone.id, stepID: notDone.steps[2].id)
+    let remote = try #require(model.remoteHandoffPlan(for: member))
+    #expect(remote.steps.map(\.result) == ["done", nil, "not_done"] && remote.completedCount == 2)
 
     // The status row names only the latest plan, and a completed plan is no work in progress.
     let statuses = Dictionary(uniqueKeysWithValues: model.overviewProjectStatuses.map { ($0.id, $0) })
