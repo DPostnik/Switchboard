@@ -97,12 +97,11 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         if let level = ClaudeEffort.accepted(effort) { args += ["--effort", level.rawValue] }
 
         let shellEnabled = policy.profile.shell == .on
-        let sandboxRules = policy.boundary
-            ? ClaudeIntegration.boundaryCommandInstructions()
-            : policy.sandbox != nil
-                ? ClaudeIntegration.sandboxCommandInstructions(trusted: AgentCommandPolicy(policy.profile).trustedPrefixes.map(\.command))
-                : nil
         let chatCaps = diagnosticsServerArguments.map { ChatDirectory.Capabilities.from(serverArguments: $0) }.flatMap { $0.isEmpty ? nil : $0 }
+        let sandboxRules = !policy.boundary && policy.sandbox != nil
+            ? ClaudeIntegration.sandboxCommandInstructions(trusted: AgentCommandPolicy(policy.profile).trustedPrefixes.map(\.command),
+                                                           hostLog: chatCaps?.hostLog ?? false, hostRestart: chatCaps?.hostRestart ?? false)
+            : nil
         let autonomy = AgentAutonomy.instructions(.init(
             shellEnabled: shellEnabled,
             externalBoundary: policy.boundary,
@@ -110,7 +109,11 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             browserAttached: false,
             userChromeAttached: false,
             chatDirectory: chatCaps,
-            compactToolGuidance: false
+            compactToolGuidance: false,
+            hostLog: chatCaps?.hostLog ?? false,
+            hostRestart: chatCaps?.hostRestart ?? false,
+            hasSettingsProposalInbox: false,
+            claudeBoundary: policy.boundary
         ))
         let systemPrompt = [
             CodingWorkerPrompt.systemInstructions(maxTurns: maxTurns),
@@ -629,13 +632,13 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 return
             }
             let command = request["input"]["tool_input"]["command"].string ?? ""
-            let inspection = policy.inspection(command: command, cwd: cwd, temporaryRoot: boundaryTemporary)
+            let inspection = policy.inspection(command: command, cwd: cwd, temporaryRoot: boundaryTemporary, allowSettingsProposal: false)
             switch inspection.decision {
             case .allow:
                 await sendControlResponse(.object([:]))
             case .ask:
                 onCapability(.init(tool: "Bash", capability: .shell, target: command, decision: .hookDenied, reason: inspection.reason))
-                let reason = policy.boundary ? ClaudeIntegration.unattendedAskListRefusal() : ClaudeIntegration.unattendedRefusal()
+                let reason = policy.boundary ? ClaudeIntegration.unattendedAskListRefusal() : ClaudeIntegration.unattendedRefusal(allowSettingsProposal: false)
                 await sendControlResponse(.object([
                     "hookSpecificOutput": .object([
                         "hookEventName": .string("PreToolUse"),
@@ -702,9 +705,10 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 guard inside else {
                     if policy.boundary {
                         await deny(ClaudeIntegration.outsideBoundaryRefusal(
-                            path, writing: writing, temporaryDirectory: boundaryTemporary, writableRoots: policy.writableRoots), reason: "outsideBoundary")
+                            path, writing: writing, temporaryDirectory: boundaryTemporary, writableRoots: policy.writableRoots,
+                            allowSettingsProposal: false), reason: "outsideBoundary")
                     } else {
-                        await deny(ClaudeIntegration.unattendedRefusal(), reason: "outsideRoots")
+                        await deny(ClaudeIntegration.unattendedRefusal(allowSettingsProposal: false), reason: "outsideRoots")
                     }
                     return
                 }
@@ -716,11 +720,11 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                     await allow(policy.boundary ? "boundary" : temporary ? "sandboxed" : "roleAllows")
                     return
                 }
-                await deny(ClaudeIntegration.unattendedRefusal(), reason: "unattended")
+                await deny(ClaudeIntegration.unattendedRefusal(allowSettingsProposal: false), reason: "unattended")
             } else if profile.filesystem == .unrestricted {
                 await allow("unrestricted")
             } else {
-                await deny(ClaudeIntegration.unattendedRefusal(), reason: "unattended")
+                await deny(ClaudeIntegration.unattendedRefusal(allowSettingsProposal: false), reason: "unattended")
             }
         case "Bash":
             guard profile.shell == .on || profile.filesystem == .unrestricted else {
@@ -733,7 +737,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             }
             if policy.boundary {
                 let command = input["command"].string ?? ""
-                let inspection = policy.inspection(command: command, cwd: cwd, temporaryRoot: boundaryTemporary)
+                let inspection = policy.inspection(command: command, cwd: cwd, temporaryRoot: boundaryTemporary, allowSettingsProposal: false)
                 switch inspection.decision {
                 case .allow: await allow("boundary")
                 case .deny(let message): await deny(message, reason: inspection.reason ?? "denyList")
@@ -752,15 +756,15 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                     return
                 }
                 let reason = "disableSandboxRequested:" + (policy.trustRejection(command, cwd: cwd) ?? "untrusted")
-                await deny(ClaudeIntegration.unattendedRefusal(outsideSandbox: true), reason: reason)
+                await deny(ClaudeIntegration.unattendedRefusal(outsideSandbox: true, allowSettingsProposal: false), reason: reason)
                 return
             }
-            await deny(ClaudeIntegration.unattendedRefusal(), reason: "unattended")
+            await deny(ClaudeIntegration.unattendedRefusal(allowSettingsProposal: false), reason: "unattended")
         case "WebFetch", "WebSearch":
             if profile.network || (name == "WebSearch" && profile.webSearch) {
                 await allow("roleAllows")
             } else {
-                await deny(ClaudeIntegration.unattendedRefusal(), reason: "network")
+                await deny(ClaudeIntegration.unattendedRefusal(allowSettingsProposal: false), reason: "network")
             }
         case "SendMessage":
             if profile.filesystem == .unrestricted {
@@ -776,7 +780,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             } else if profile.filesystem == .unrestricted {
                 await allow("unrestricted")
             } else {
-                await deny(ClaudeIntegration.unattendedRefusal(), reason: "unattended")
+                await deny(ClaudeIntegration.unattendedRefusal(allowSettingsProposal: false), reason: "unattended")
             }
         }
     }

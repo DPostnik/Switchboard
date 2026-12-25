@@ -129,7 +129,8 @@ private func commandFixture() throws -> (URL, URL) {
     #expect(starts.count == 2)
     let expectedGuidance = AgentAutonomy.instructions(.init(
         shellEnabled: false, externalBoundary: false, scheduled: false,
-        browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: false
+        browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: false,
+        hasSettingsProposalInbox: false
     ))
     for (index, expected) in ["literal user input", "resumed input"].enumerated() {
         #expect(starts[index]["params"]["input"].array.first?["text"].string == expected)
@@ -175,7 +176,8 @@ private func commandFixture() throws -> (URL, URL) {
     #expect(calls.first { $0["method"].string == "thread/start" }?["params"]["modelProvider"].string == "openai")
     let expectedGuidance = AgentAutonomy.instructions(.init(
         shellEnabled: false, externalBoundary: false, scheduled: false,
-        browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: false
+        browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: false,
+        hasSettingsProposalInbox: false
     ))
     for method in ["thread/start", "thread/resume"] {
         #expect(calls.first { $0["method"].string == method }?["params"]["developerInstructions"].string == expectedGuidance)

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Agents are now told only about tools and access requests that exist in their chat (no app log, restart or settings-proposal hints where they are missing), and Claude, Codex and Antigravity share one rule for choosing between the main browser and the agent browser.
+
 - Claude chats inside the external boundary now show an approval card for each command on the role's ask list (such as `git reset --hard`), scheduled runs refuse such commands with a clear reason, and removing a folder inside the chat's own temporary folder with `rm -r "$TMPDIR/..."` no longer asks.
 
 - Routines may now delete folders in `/tmp` and other working places; only recursive removal of the root, home or top system folders is refused, in every spelling.

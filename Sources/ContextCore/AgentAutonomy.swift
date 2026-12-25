@@ -13,6 +13,14 @@ public enum AgentAutonomy {
         public var chatDirectory: ChatDirectory.Capabilities?
         /// When true (Antigravity), omit tool-name lists already provided by `AntigravityToolGuidance`.
         public var compactToolGuidance: Bool
+        /// `app_log` is attached.
+        public var hostLog: Bool
+        /// `request_app_restart` is attached: an interactive chat in the running app's own project.
+        public var hostRestart: Bool
+        /// The chat has its own `$SWITCHBOARD_SETTINGS_PROPOSALS` folder.
+        public var hasSettingsProposalInbox: Bool
+        /// Claude Code under the external boundary, where the CLI's `dangerouslyDisableSandbox` has no effect.
+        public var claudeBoundary: Bool
 
         public init(
             shellEnabled: Bool = true,
@@ -21,7 +29,11 @@ public enum AgentAutonomy {
             browserAttached: Bool = true,
             userChromeAttached: Bool = false,
             chatDirectory: ChatDirectory.Capabilities? = .all,
-            compactToolGuidance: Bool = false
+            compactToolGuidance: Bool = false,
+            hostLog: Bool? = nil,
+            hostRestart: Bool? = nil,
+            hasSettingsProposalInbox: Bool = true,
+            claudeBoundary: Bool = false
         ) {
             self.shellEnabled = shellEnabled
             self.externalBoundary = externalBoundary
@@ -30,6 +42,10 @@ public enum AgentAutonomy {
             self.userChromeAttached = userChromeAttached
             self.chatDirectory = chatDirectory
             self.compactToolGuidance = compactToolGuidance
+            self.hostLog = hostLog ?? chatDirectory?.hostLog ?? false
+            self.hostRestart = hostRestart ?? chatDirectory?.hostRestart ?? false
+            self.hasSettingsProposalInbox = hasSettingsProposalInbox
+            self.claudeBoundary = claudeBoundary
         }
 
         /// Full capability context (default for backward-compatible callers).
@@ -39,13 +55,13 @@ public enum AgentAutonomy {
     public static func instructions(_ context: Context = .full) -> String {
         var sections: [String] = [
             coreAutonomy(),
-            coreRefusal(externalBoundary: context.externalBoundary, shellEnabled: context.shellEnabled),
+            coreRefusal(context),
         ]
         if (context.browserAttached || context.userChromeAttached) && (!context.scheduled || context.userChromeAttached) {
-            sections.append(browsers())
+            sections.append(browsers(userChromeAttached: context.userChromeAttached))
         }
         if context.shellEnabled {
-            sections.append(heavyWork())
+            sections.append(heavyWork(diagnostics: context.chatDirectory?.diagnostics == true, hostRestart: context.hostRestart))
         }
         if !context.scheduled {
             sections.append(copyableFormatting())
@@ -70,42 +86,76 @@ public enum AgentAutonomy {
             """
     }
 
-    /// Refusal handling core (~0.85 KB EN) plus 2-line SwiftPM/Postgres/rm hint when `externalBoundary && shellEnabled`.
-    private static func coreRefusal(externalBoundary: Bool, shellEnabled: Bool) -> String {
-        let base = """
+    /// Refusal handling core plus 2-line SwiftPM/Postgres/rm hint when `externalBoundary && shellEnabled`.
+    /// Names only the tools attached to this chat, and settings proposals only when the chat has an inbox.
+    private static func coreRefusal(_ context: Context) -> String {
+        var tools: [String] = []
+        if context.chatDirectory?.diagnostics == true { tools.append("`project_diagnostics`") }
+        if context.chatDirectory?.inspect == true { tools.append("`inspect_chat`") }
+        if context.browserAttached || context.userChromeAttached { tools.append("browser tools") }
+        if context.hostLog { tools.append("`app_log`") }
+        if context.hostRestart { tools.append("`request_app_restart`") }
+        let toolRoute = tools.isEmpty ? "" : "Use an attached app-owned tool (\(tools.joined(separator: ", "))). "
+        let accessRoute = context.hasSettingsProposalInbox
+            ? (tools.isEmpty ? "Only" : "Otherwise, only") + " when a specific missing grant is identified and `$SWITCHBOARD_SETTINGS_PROPOSALS` is set, write one access request (settings proposal) with the exact folder, access set or command and reason; without it, tell the user which access is missing. If settings cannot resolve the failure, report the blocker without a request."
+            : (tools.isEmpty ? "Report" : "Otherwise, report") + " the blocker and the exact missing access."
+        let continuation = context.hasSettingsProposalInbox
+            ? "name the open request in the final message. When the user decides, the app messages this chat; then continue."
+            : "name the blocker in the final message."
+        var lines = ["""
             After a refusal in Switchboard:
             - First classify the exact error: command-policy denial, unavailable resource, or nested-sandbox startup failure. `Operation not permitted` alone does not prove a missing folder or access set. Do not look for another command, interpreter, path or flag: a workaround breaks the boundary.
-            - Use an attached app-owned tool (`project_diagnostics`, `inspect_chat`, browser tools, `app_log`, `request_app_restart`). Otherwise, only when a specific missing grant is identified and `$SWITCHBOARD_SETTINGS_PROPOSALS` is set, write one access request (settings proposal) with the exact folder, access set or command and reason; without it, tell the user which access is missing. If settings cannot resolve the failure, report the blocker without a request.
-            - Continue independent work and name the open request in the final message. When the user decides, the app messages this chat; then continue.
-            """
-        guard externalBoundary && shellEnabled else { return base }
-        let shellHint = """
-            - Narrow SwiftPM exception: only with confirmed `SWITCHBOARD_EXTERNAL_SANDBOX=1`, use `swift build --disable-sandbox` / `swift test --disable-sandbox` (or the project wrapper), preserving nono and all external grants; on `sandbox-exec: sandbox_apply: Operation not permitted`, apply only when build, test and plugin execution have not started (does not authorize repeating an action with an uncertain outcome; without a confirmed external boundary, do not disable the sandbox).
-            - On PostgreSQL `shmget` refusal, use a separately available isolated test database or report the blocker (never widen grants or use the user's database). When `rm -rf` is denied, use an explicit approved route or report the blocker; another interpreter for deletion is forbidden.
-            """
-        return base + "\n" + shellHint
+            - \(toolRoute)\(accessRoute)
+            - Continue independent work and \(continuation)
+            """]
+        if context.claudeBoundary && context.externalBoundary {
+            lines.append("- Bash, files and sub-agents run inside the project's external boundary; the `dangerouslyDisableSandbox` flag changes nothing there.")
+        }
+        if context.externalBoundary && context.shellEnabled {
+            lines.append("""
+                - Narrow SwiftPM exception: only with confirmed `SWITCHBOARD_EXTERNAL_SANDBOX=1`, use `swift build --disable-sandbox` / `swift test --disable-sandbox` (or the project wrapper), preserving nono and all external grants; on `sandbox-exec: sandbox_apply: Operation not permitted`, apply only when build, test and plugin execution have not started (does not authorize repeating an action with an uncertain outcome; without a confirmed external boundary, do not disable the sandbox).
+                - On PostgreSQL `shmget` refusal, use a separately available isolated test database or report the blocker (never widen grants or use the user's database). When `rm -rf` is denied, use an explicit approved route or report the blocker; another interpreter for deletion is forbidden.
+                """)
+        }
+        return lines.joined(separator: "\n")
     }
 
-    /// Main browser vs agent browser rule (~0.78 KB EN). Included only when a browser is attached.
-    private static func browsers() -> String {
-        """
+    /// Main browser vs agent browser rule. Included only when a browser is attached; `switchboard_user_chrome` is named
+    /// only when it is attached.
+    private static func browsers(userChromeAttached: Bool) -> String {
+        let rules = userChromeAttached
+            ? """
+                - \(BrowserGuidance.browserPriorityRule)
+                - If main-browser tools fail or are unconfigured, report the blocker without workarounds. Honor an explicit request for the agent browser or session import within scope.
+                """
+            : "- Main-browser tools are not attached here: when the user asks for the main browser, report the blocker; never substitute the agent browser or import cookies, Local Storage or a session. Honor an explicit request for the agent browser or session import within scope."
+        return """
             Browsers in Switchboard:
             - “Main browser” (“primary browser”, “my browser”, “regular Chrome”, «основной браузер») is the user's everyday browser with their tabs and sign-ins. “Agent browser” («агентный браузер») is Switchboard's isolated browser.
-            - When the user requests or grants access to the main browser, control it directly via its tools; never substitute the agent browser or import cookies, Local Storage or a session (takes priority over the agent-browser default and standing import permission).
-            - If main-browser tools are unavailable or unconfigured, report the blocker without workarounds. Honor an explicit request for the agent browser or session import within scope.
+            \(rules)
             """
     }
 
-    /// Shared-Mac heavy-work rules (~1.42 KB EN). Included only when `shellEnabled == true`.
-    private static func heavyWork() -> String {
-        """
-            Heavy work in Switchboard (all chats and projects share this Mac's CPU, memory and SSD):
-            - Before heavy work call `project_diagnostics` (`preflight` = `load` + `heavy_tasks`; if `"complete": false`, re-check the failed section; `app` checks the project build, `all` checks all three); without it, `sysctl -n vm.loadavg hw.ncpu`. For app checks use `verify-app` when available.
-            - Heavy: build, test run, install, benchmark/probe, first build in a new worktree/scratch dir, or work keeping the Mac busy >2 min. Reading, search, audits, planning and edits without builds are light.
-            - At most 2 heavy steps run at once on this Mac across all chats. Follow `canStartHeavy` from `preflight`: wait if 2+ heavy jobs run or live CPU is busy, but do not `schedule`-poll on decaying 1-minute load when 0 heavy tasks run.
-            - With a shared verification queue, submit only explicit changes of your task and its dependencies; join identical inputs, do not build alongside the queue, and exclude other chats' edits. Queue status does not replace behavior checks or publication authorization.
-            - Batch edits and compile once per hypothesis; fix all errors before the next cycle; pass probe params via args/env; build the app once at the end; after ~5 cycles without progress change approach and say why. Wait for long commands in the background with notification; no foreground polling >2 min.
-            """
+    /// Shared-Mac heavy-work rules. Included only when `shellEnabled == true`. `verify-app` and the verification queue
+    /// exist only in the running app's own project (`hostRestart`).
+    private static func heavyWork(diagnostics: Bool, hostRestart: Bool) -> String {
+        let check = diagnostics
+            ? "- Before heavy work call `project_diagnostics` (`preflight` = `load` + `heavy_tasks`; if `\"complete\": false`, re-check the failed section; `app` checks the project build, `all` checks all three); without it, `sysctl -n vm.loadavg hw.ncpu`."
+            : "- Before heavy work check the load with `sysctl -n vm.loadavg hw.ncpu`."
+        let limit = diagnostics
+            ? "Follow `canStartHeavy` from `preflight`: wait if 2+ heavy jobs run or live CPU is busy, but do not poll on a timer on decaying 1-minute load when 0 heavy tasks run."
+            : "Wait if 2+ heavy jobs run or live CPU is busy."
+        var lines = [
+            "Heavy work in Switchboard (all chats and projects share this Mac's CPU, memory and SSD):",
+            check + (hostRestart ? " For app checks use `verify-app` when available." : ""),
+            "- Heavy: build, test run, install, benchmark/probe, first build in a new worktree/scratch dir, or work keeping the Mac busy >2 min. Reading, search, audits, planning and edits without builds are light.",
+            "- At most 2 heavy steps run at once on this Mac across all chats. " + limit,
+        ]
+        if hostRestart {
+            lines.append("- With a shared verification queue, submit only explicit changes of your task and its dependencies; join identical inputs, do not build alongside the queue, and exclude other chats' edits. Queue status does not replace behavior checks or publication authorization.")
+        }
+        lines.append("- Batch edits and compile once per hypothesis; fix all errors before the next cycle; pass probe params via args/env; build the app once at the end; after ~5 cycles without progress change approach and say why. Wait for long commands in the background with notification; no foreground polling >2 min.")
+        return lines.joined(separator: "\n")
     }
 
     /// Copyable blockquote rule (~0.40 KB EN). Included only in interactive chats (`!scheduled`).
@@ -125,7 +175,10 @@ public enum AgentAutonomy {
             if compact {
                 sections.append("Switchboard chat references:\n- `switchboard-chat:<UUID>` is another chat's ID; read via `switchboard_chats` (`message_chars`/`max_chars` up to 50000 for full replies) instead of transcript files.")
             } else {
-                sections.append("Switchboard chat references:\n- `switchboard-chat:<UUID>` is another chat's ID. Use the built-in chat tools (`inspect_chat`, `list_chats`, `search_chats`, `chat_outline`, `read_messages`) without upgrading to Operator; pass `message_chars`/`max_chars` up to 50000 for full replies instead of opening transcript files.")
+                let names = (capabilities.inspect ? ["`inspect_chat`"] : [])
+                    + (capabilities.coreChats ? ["`list_chats`"] : [])
+                    + (capabilities.search ? ["`search_chats`", "`chat_outline`", "`read_messages`"] : [])
+                sections.append("Switchboard chat references:\n- `switchboard-chat:<UUID>` is another chat's ID. Use the built-in chat tools (\(names.joined(separator: ", "))) without upgrading to Operator; pass `message_chars`/`max_chars` up to 50000 for full replies instead of opening transcript files.")
             }
         }
         if capabilities.appState {
@@ -140,11 +193,21 @@ public enum AgentAutonomy {
             }
         }
         if capabilities.handoff || capabilities.handoffPlan {
-            if compact {
-                sections.append("Handoff to a new chat:\n- When asked to prepare a handoff, call `list_projects` and `prepare_handoff` (default `worktree: false`; set `worktree: true` only when the user asks for a separate branch or parallel edits in the same repo). For `/handoff-plan` use `create_handoff_plan` (up to 15 steps) and `complete_handoff_step`; agents never enable auto-advance. When the user names a model or effort, pass `model` (aliases like `neon`, `opus`, `sol` work) and `effort`; otherwise leave them empty and do not choose a model for the user. Both show a confirmation card and launch nothing on their own; a `switchboard-chat:<UUID>` link is attached automatically.")
-            } else {
-                sections.append("Handoff to a new chat (`list_projects`, `prepare_handoff`, `create_handoff_plan`, `complete_handoff_step`):\n- When asked to prepare a handoff or split work to another project/branch, call `list_projects` then `prepare_handoff` with a registered project (arbitrary paths are refused), short title and self-contained prompt (default `worktree: false`; set `worktree: true` only when the user explicitly asks for a separate branch/worktree or parallel edits in the same repo).\n- For `/handoff-plan` use `create_handoff_plan` (up to 15 steps) and `complete_handoff_step`; agents never enable auto-advance. When the user names a model or effort, pass `model` (aliases like `neon`, `opus`, `sol` work) and `effort`; otherwise leave them empty and do not choose a model for the user. Both display a confirmation card and launch nothing on their own; a `switchboard-chat:<UUID>` link is attached automatically for `inspect_chat`.")
+            let names = (capabilities.handoff ? ["`list_projects`", "`prepare_handoff`"] : [])
+                + (capabilities.handoffPlan ? ["`create_handoff_plan`", "`complete_handoff_step`"] : [])
+            var rules: [String] = []
+            if capabilities.handoff {
+                rules.append(compact
+                    ? "When asked to prepare a handoff, call `list_projects` and `prepare_handoff` (default `worktree: false`; set `worktree: true` only when the user asks for a separate branch or parallel edits in the same repo)."
+                    : "When asked to prepare a handoff or split work to another project/branch, call `list_projects` then `prepare_handoff` with a registered project (arbitrary paths are refused), short title and self-contained prompt (default `worktree: false`; set `worktree: true` only when the user explicitly asks for a separate branch/worktree or parallel edits in the same repo).")
             }
+            if capabilities.handoffPlan {
+                rules.append("For `/handoff-plan` use `create_handoff_plan` (up to 15 steps) and `complete_handoff_step`; agents never enable auto-advance.")
+            }
+            let reader = !compact && capabilities.inspect ? " for `inspect_chat`" : ""
+            rules.append("When the user names a model or effort, pass `model` (aliases like `neon`, `opus`, `sol` work) and `effort`; otherwise leave them empty and do not choose a model for the user. Handoffs and plans show a confirmation card and launch nothing on their own; a `switchboard-chat:<UUID>` link is attached automatically\(reader).")
+            let header = compact ? "Handoff to a new chat:" : "Handoff to a new chat (\(names.joined(separator: ", "))):"
+            sections.append(header + "\n- " + rules.joined(separator: compact ? " " : "\n- "))
         }
         if capabilities.crossReviewStart {
             sections.append("Plan cross-review (`start_cross_review`):\n- When the user explicitly asks to run or resume a cross-review (in chat or instructions), call `start_cross_review` and end your turn immediately — Switchboard automatically starts the cross-review and attaches `review_plan`. Never call without an explicit user request.")

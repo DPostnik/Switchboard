@@ -491,10 +491,12 @@ private func isError(_ reply: [String: Any]?) -> Bool { (reply?["result"] as? [S
     #expect(python == swift)
 }
 
-@Test func claudeCommandInstructionsNameTheHostTools() {
-    for text in [ClaudeIntegration.boundaryCommandInstructions(),
-                 ClaudeIntegration.sandboxCommandInstructions(trusted: ["swift build"])] {
-        #expect(text.contains("`app_log`") && text.contains("`request_app_restart`"))
+@Test func claudeCommandInstructionsNameOnlyTheAttachedHostTools() {
+    for (log, restart) in [(true, true), (true, false), (false, false)] {
+        let text = ClaudeIntegration.sandboxCommandInstructions(trusted: ["swift build"], hostLog: log, hostRestart: restart)
+        #expect(text.contains("`app_log`") == log && text.contains("log show") == log)
+        #expect(text.contains("`request_app_restart`") == restart && text.contains("request-app-restart.sh") == restart)
+        #expect(text.contains("running Switchboard app") == (log || restart) && !text.hasSuffix("\n"))
     }
 }
 

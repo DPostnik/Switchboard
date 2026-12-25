@@ -7,6 +7,9 @@ public enum BrowserGuidance {
     /// 9,000 UTF-8 bytes keeps 1,240 B headroom so compact observations stay inline.
     public static let antigravityObservationBudgetBytes = 9000
 
+    /// The only wording of which browser to use (user decision 2026-12-24), shared by `AgentAutonomy` and `userChrome`.
+    public static let browserPriorityRule = "If the user explicitly asks for the main browser, use `switchboard_user_chrome` directly; never substitute the agent browser or import a session. Otherwise start with `switchboard_browser`, then switch to `switchboard_user_chrome` (say why) on missing sign-in, a block or an error."
+
     public struct ToolSpec: Equatable, Sendable {
         public let tool: String
         public let topLevelKeys: [String]
@@ -85,9 +88,9 @@ public enum BrowserGuidance {
     public static func userChrome(style: UserChromeStyle = .standard) -> String {
         let core = """
             User's Chrome (`switchboard_user_chrome`):
-            - Priority: when asked for the user's browser/Chrome, work here. Otherwise start with `switchboard_browser` and switch here (briefly state why) if sign-in is missing, the site blocks it, or an action/upload fails.
-            - Tabs: call `switchboard_user_chrome_list` first; open own tab (`open` -> `leaseId`), `select` (`userSelected: true`) only if asked; close only own tabs (`release`). If Chrome/extension is disconnected, report briefly and continue without restarting or retrying.
-            - Safety: read first and pass exact `expectedURL` and `documentToken`; omit `actionId` (server UUID). After an unknown outcome, observe first (`read`/`find`/`screenshot`/`verify`). Never parallelize mutations; reuse one tab per site. Sign-in does not authorize sends, applications, purchases, or posts.
+            - \(browserPriorityRule)
+            - Tabs: call `switchboard_user_chrome_list` first; open own tab (`open` -> `leaseId`), `select` (`userSelected: true`) only if asked; close only own tabs (`release`). If Chrome/extension is disconnected, report briefly and continue; no restart or retry.
+            - Safety: read first and pass exact `expectedURL` and `documentToken`; omit `actionId`. After an unknown outcome, observe first (`read`/`find`/`screenshot`/`verify`). Never parallelize mutations; reuse one tab per site. Sign-in does not authorize sends, applications, purchases, or posts.
             - DOM first: `find` and `read` (`mode="controls"|"text"|"full"`, `controlsOffset`/`textOffset`, `waitSeconds`, `frameId`). `ref` auto-scrolls; `set_value` is for `<select>`/checkboxes/radios (`type` for text, `key` accepts `cmd+a`/`shift+Tab`). Batch fields via `input(action="batch", steps=[...])` (up to 15 `ref`); on comboboxes use `options` from `input`.
             - Clicks & uploads: `click`/`double_click`/`triple_click`/`right_click` by `ref` or `x,y` of latest screenshot (`clip` zooms). Upload only via `switchboard_user_chrome_upload` (project paths, `ref` of field/button e.g. "Upload resume" or `x,y`, verify filename; never click file inputs).
             """

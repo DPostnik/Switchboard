@@ -1441,7 +1441,11 @@ public actor ACPIntegration: AgentIntegration {
             browserAttached: context.browserAttached,
             userChromeAttached: context.userChromeAttached,
             chatDirectory: context.chatDirectory,
-            compactToolGuidance: true
+            compactToolGuidance: true,
+            hostLog: context.chatDirectory?.hostLog ?? false,
+            hostRestart: context.chatDirectory?.hostRestart ?? false,
+            hasSettingsProposalInbox: context.boundary,
+            claudeBoundary: false
         )
         var parts = [AgentAutonomy.instructions(autonomyContext)]
         if context.boundary { parts.append(SettingsProposalInbox.instructions(shellEnabled: context.shellEnabled)) }

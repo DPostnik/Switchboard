@@ -685,9 +685,10 @@ public actor ClaudeIntegration: AgentIntegration {
         let delegation = policy.delegation ? delegationInstructions() : nil
         let shellEnabled = policy.profile.shell == .on
         let proposals = policy.sandbox != nil || policy.boundary ? settingsProposalInstructions(shellEnabled: shellEnabled) : nil
-        let sandboxRules = policy.boundary ? boundaryCommandInstructions() : policy.sandbox != nil
-            ? sandboxCommandInstructions(trusted: AgentCommandPolicy(policy.profile).trustedPrefixes.map(\.command)) : nil
         let chatCaps = chatDirectory.map { ChatDirectory.Capabilities.from(serverArguments: $0) }.flatMap { $0.isEmpty ? nil : $0 }
+        let sandboxRules = !policy.boundary && policy.sandbox != nil
+            ? sandboxCommandInstructions(trusted: AgentCommandPolicy(policy.profile).trustedPrefixes.map(\.command),
+                                         hostLog: chatCaps?.hostLog ?? false, hostRestart: chatCaps?.hostRestart ?? false) : nil
         let autonomy = AgentAutonomy.instructions(.init(
             shellEnabled: shellEnabled,
             externalBoundary: policy.boundary,
@@ -695,7 +696,11 @@ public actor ClaudeIntegration: AgentIntegration {
             browserAttached: browser != nil,
             userChromeAttached: appChrome != nil,
             chatDirectory: chatCaps,
-            compactToolGuidance: false
+            compactToolGuidance: false,
+            hostLog: chatCaps?.hostLog ?? false,
+            hostRestart: chatCaps?.hostRestart ?? false,
+            hasSettingsProposalInbox: proposals != nil,
+            claudeBoundary: policy.boundary
         ))
         args += ["--append-system-prompt", ([autonomy, delegation, appChrome != nil ? BrowserGuidance.userChrome(style: .standard) : nil, sandboxRules, proposals,
                                              home.flatMap { ClaudeProfile.instructions(home: $0) },
@@ -705,13 +710,15 @@ public actor ClaudeIntegration: AgentIntegration {
     }
     /// How Bash leaves the command sandbox. The launch passes no `excludedCommands`, so only the call's
     /// `dangerouslyDisableSandbox` takes a command out, and the app then runs only trusted commands unasked.
-    static func sandboxCommandInstructions(trusted: [String]) -> String {
+    static func sandboxCommandInstructions(trusted: [String], hostLog: Bool, hostRestart: Bool) -> String {
         let list = trusted.isEmpty ? "none" : trusted.map { "`\($0)`" }.joined(separator: ", ")
+        let hostTools = (hostLog ? ["read the app's log with `app_log` instead of the `log show` command"] : [])
+            + (hostRestart ? ["request a restart once with `request_app_restart` instead of `scripts/request-app-restart.sh`"] : [])
+        let hostRule = hostTools.isEmpty ? "" : "\n- In this project of the running Switchboard app, " + hostTools.joined(separator: " and ") + "."
         return """
         Command sandbox in this chat:
         - Every Bash command runs inside the sandbox unless the call sets `dangerouslyDisableSandbox: true`. Outside the sandbox only the project's trusted commands run without asking the user; any other command with that flag waits for the user.
-        - Project trusted commands (\(list)) leave the CLI sandbox only with `dangerouslyDisableSandbox: true`; run them that way on the first attempt, on their own or followed only by reads of their output.
-        - When the `app_log` and `request_app_restart` tools are attached (the project of the running Switchboard app), read the app's log with `app_log` and request a restart once with `request_app_restart` instead of the `log show` and `scripts/request-app-restart.sh` commands.
+        - Project trusted commands (\(list)) leave the CLI sandbox only with `dangerouslyDisableSandbox: true`; run them that way on the first attempt, on their own or followed only by reads of their output.\(hostRule)
         """
     }
     /// How a sandboxed chat proposes project settings; only the user applies them in the app.

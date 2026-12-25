@@ -822,6 +822,6 @@ Removals go out as settings proposals (`removePresets`, `removeFolders`, `remove
 | Settings proposals | `Sources/ContextCore/SettingsProposals.swift` (inbox, shared instructions, `SettingsProposalOutcome`), `Sources/ContextCore/SettingsProposalBoundary.swift`, `Sources/ContextDesk/SettingsProposalView.swift`, `Sources/ContextDesk/DeskModel+SettingsProposals.swift` |
 | Settings UI | `Sources/ContextDesk/ProjectSettingsView.swift`, `ProjectPermissionsView.swift`, `SharedRootsSettings.swift` |
 | Ledger and review | `Sources/ContextCore/CapabilityLedger.swift`, `Sources/AgentContract/AgentRuntimeEvents.swift`, `.agents/skills/access-review/` |
-| Agent-facing instructions and refusal texts | `Sources/ContextCore/AgentAutonomy.swift`, `Sources/ContextCore/BrowserGuidance.swift`, `sandboxCommandInstructions` in `ClaudeIntegration.swift`, `boundaryCommandInstructions` and refusal texts in `ClaudeBoundary.swift` |
+| Agent-facing instructions and refusal texts | `Sources/ContextCore/AgentAutonomy.swift`, `Sources/ContextCore/BrowserGuidance.swift`, `sandboxCommandInstructions` in `ClaudeIntegration.swift`, refusal texts in `ClaudeBoundary.swift` |
 | Build under the boundary | `scripts/swift-task.py` (`SWITCHBOARD_EXTERNAL_SANDBOX`) |
 | Skills in chats (user and project) | `Sources/ContextCore/ProjectSkills.swift`, `Sources/ClaudeAdapter/ClaudeSkills.swift`, `CodexClient.swift` (`refreshProjectSkills`) |

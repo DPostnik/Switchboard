@@ -28,7 +28,8 @@ import Testing
     let prompt = args[args.firstIndex(of: "--append-system-prompt")! + 1]
     let expectedAutonomy = AgentAutonomy.instructions(.init(
         shellEnabled: false, externalBoundary: false, scheduled: false,
-        browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: false
+        browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: false,
+        hasSettingsProposalInbox: false
     ))
     #expect(prompt.hasPrefix(expectedAutonomy) && prompt.hasSuffix(rules))
 }

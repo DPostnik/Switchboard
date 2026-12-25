@@ -705,7 +705,6 @@ private func keychainReview(_ project: Project, add: [AgentPermissionProfile.Key
 @Test func agentInstructionsSayATrustedCommandDoesNotLeaveTheBoundary() throws {
     let rule = SettingsProposalInbox.boundaryCommandRule()
     #expect(SettingsProposalInbox.instructions().contains(rule))
-    #expect(!ClaudeIntegration.boundaryCommandInstructions().contains(rule))
     #expect(CodexClient.settingsProposalInstructions(boundary: true)?.contains(rule) == true)
     // Every Claude boundary session still receives the rule once via SettingsProposalInbox.instructions.
     let profile = AgentRoleCatalog.preset(AgentRoleID.developer).profile

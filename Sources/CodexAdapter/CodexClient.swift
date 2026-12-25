@@ -388,18 +388,28 @@ public actor CodexClient {
         let shellEnabled = permissions.effective.shell == .on
         let browserAttached = browserResources != nil && permissions.effective.browser != .off
         let chatCaps = chatDirectory.map { ChatDirectory.Capabilities.from(serverArguments: $0) }.flatMap { $0.isEmpty ? nil : $0 }
+        return Self.developerGuidance(boundary: boundary != nil, shellEnabled: shellEnabled, scheduled: scheduled,
+                                      browserAttached: browserAttached, userChromeAttached: userChromeAttached, chatDirectory: chatCaps)
+    }
+
+    static func developerGuidance(boundary: Bool, shellEnabled: Bool, scheduled: Bool, browserAttached: Bool,
+                                  userChromeAttached: Bool, chatDirectory chatCaps: ChatDirectory.Capabilities?) -> String {
         let autonomyContext = AgentAutonomy.Context(
             shellEnabled: shellEnabled,
-            externalBoundary: boundary != nil,
+            externalBoundary: boundary,
             scheduled: scheduled,
             browserAttached: browserAttached,
             userChromeAttached: userChromeAttached,
             chatDirectory: chatCaps,
-            compactToolGuidance: false
+            compactToolGuidance: false,
+            hostLog: chatCaps?.hostLog ?? false,
+            hostRestart: chatCaps?.hostRestart ?? false,
+            hasSettingsProposalInbox: boundary,
+            claudeBoundary: false
         )
         return AgentAutonomy.instructions(autonomyContext)
             + (userChromeAttached ? "\n" + BrowserGuidance.userChrome(style: .standard) : "")
-            + (Self.settingsProposalInstructions(boundary: boundary != nil, shellEnabled: shellEnabled).map { "\n" + $0 } ?? "")
+            + (settingsProposalInstructions(boundary: boundary, shellEnabled: shellEnabled).map { "\n" + $0 } ?? "")
     }
 
     /// 0.167 keeps the old developer bundle on resume. Application context is a developer fragment,

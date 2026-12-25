@@ -16,7 +16,8 @@ private func section(_ heading: String, in text: String) -> String {
     let promptIndex = try #require(arguments.firstIndex(of: "--append-system-prompt"))
     let expected = AgentAutonomy.instructions(.init(
         shellEnabled: true, externalBoundary: false, scheduled: true,
-        browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: false
+        browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: false,
+        hasSettingsProposalInbox: false
     ))
     #expect(arguments[promptIndex + 1].contains(expected))
 }
@@ -33,12 +34,22 @@ private func section(_ heading: String, in text: String) -> String {
 }
 
 @Test func refusalRuleReachesEveryChat() {
-    // Even the smallest chat gets the rule.
-    for context in [AgentAutonomy.Context.full, .init(shellEnabled: false, externalBoundary: false, scheduled: true, browserAttached: false, chatDirectory: nil)] {
+    // Even the smallest chat gets the rule; only attached tools are named.
+    let tools = ["project_diagnostics", "inspect_chat", "browser tools", "app_log", "request_app_restart"]
+    let smallest = AgentAutonomy.Context(shellEnabled: false, externalBoundary: false, scheduled: true, browserAttached: false, chatDirectory: nil)
+    for (context, attached) in [(AgentAutonomy.Context.full, true), (smallest, false)] {
         let text = section("After a refusal in Switchboard", in: AgentAutonomy.instructions(context))
-        for token in ["Operation not permitted", "$SWITCHBOARD_SETTINGS_PROPOSALS", "project_diagnostics", "inspect_chat", "app_log", "request_app_restart"] {
-            #expect(text.contains(token), "\(token)")
-        }
+        #expect(text.contains("Operation not permitted") && text.contains("$SWITCHBOARD_SETTINGS_PROPOSALS"))
+        for tool in tools { #expect(text.contains(tool) == attached, "\(tool)") }
+        #expect(text.contains("app-owned tool") == attached)
+    }
+    var noInbox = smallest; noInbox.hasSettingsProposalInbox = false
+    let blocked = section("After a refusal in Switchboard", in: AgentAutonomy.instructions(noInbox))
+    #expect(!blocked.lowercased().contains("proposal") && blocked.contains("exact missing access"))
+    // The CLI flag is named only for Claude under the external boundary.
+    for (boundary, claude) in [(true, true), (true, false), (false, true)] {
+        let text = AgentAutonomy.instructions(.init(externalBoundary: boundary, claudeBoundary: claude))
+        #expect(text.contains("dangerouslyDisableSandbox") == (boundary && claude))
     }
     // After autonomy, before browsers.
     let text = AgentAutonomy.instructions()
@@ -134,6 +145,25 @@ private func section(_ heading: String, in text: String) -> String {
 @Test func verificationQueueGuidancePreservesTaskOwnershipAndPublicationGates() {
     let heavy = section("Heavy work in Switchboard", in: AgentAutonomy.instructions())
     #expect(heavy.contains("queue") && heavy.contains("publication"))
+}
+
+@Test func heavyWorkNamesOnlyWhatTheChatHas() {
+    let bare = section("Heavy work in Switchboard", in: AgentAutonomy.instructions(.init(chatDirectory: nil)))
+    #expect(bare.contains("sysctl -n vm.loadavg hw.ncpu"))
+    for name in ["project_diagnostics", "preflight", "canStartHeavy", "verify-app", "verification queue"] { #expect(!bare.contains(name), "\(name)") }
+    let scheduled = section("Heavy work in Switchboard", in: AgentAutonomy.instructions(.init(scheduled: true, chatDirectory: .init(diagnostics: true, hostLog: true))))
+    #expect(scheduled.contains("project_diagnostics") && !scheduled.contains("verify-app") && !scheduled.contains("verification queue"))
+}
+
+@Test func chatAndHandoffGuidanceNamesOnlyEnabledTools() {
+    let inspectOnly = AgentAutonomy.instructions(.init(chatDirectory: .init(inspect: true)))
+    #expect(inspectOnly.contains("`inspect_chat`"))
+    for tool in ["list_chats", "search_chats", "chat_outline", "read_messages", "prepare_handoff"] { #expect(!inspectOnly.contains(tool), "\(tool)") }
+    for compact in [false, true] {
+        let text = AgentAutonomy.instructions(.init(chatDirectory: .init(handoff: true), compactToolGuidance: compact))
+        #expect(text.contains("prepare_handoff"))
+        for tool in ["create_handoff_plan", "complete_handoff_step", "inspect_chat"] { #expect(!text.contains(tool), "\(tool), compact: \(compact)") }
+    }
 }
 
 @Test func clarifyingQuestionsPreferPlainChatTextOverQuestionCards() {

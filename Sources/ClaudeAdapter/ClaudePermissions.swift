@@ -187,14 +187,16 @@ struct ClaudeLaunchPolicy: Equatable {
     func inspect(command: String, cwd: String? = nil) -> CommandDecision { inspection(command: command, cwd: cwd).decision }
     /// `inspect` with the ledger reason of a non-allow answer: `denyList`, `network`, `askList`, or `roleAsk` for an ask-list
     /// hit under the external boundary (asked, or refused in an unattended run). `temporaryRoot` is the worker's own `TMPDIR`.
-    func inspection(command: String, cwd: String? = nil, temporaryRoot: String? = nil) -> (decision: CommandDecision, reason: String?) {
+    /// `allowSettingsProposal` is false for an agent without a proposal folder (the coding worker).
+    func inspection(command: String, cwd: String? = nil, temporaryRoot: String? = nil, allowSettingsProposal: Bool = true) -> (decision: CommandDecision, reason: String?) {
         switch AgentCommandPolicy.inspectRestriction(command: command, profile: profile, cwd: cwd, boundary: boundary,
                                                      temporaryRoot: boundary ? temporaryRoot : nil) {
         case .allow: return (.allow, nil)
-        case .deny(let hit): return (.deny(ClaudeIntegration.roleDenyRefusal(hit)), "denyList")
+        case .deny(let hit): return (.deny(ClaudeIntegration.roleDenyRefusal(hit, allowSettingsProposal: allowSettingsProposal)), "denyList")
         case .network(let hit): return (.deny(L10n.text("Роль без сети: \(hit)", "The role has no network: \(hit)")), "network")
         case .ask:
-            let refusal = boundary ? ClaudeIntegration.unattendedAskListRefusal() : ClaudeIntegration.unattendedRefusal()
+            let refusal = boundary ? ClaudeIntegration.unattendedAskListRefusal()
+                : ClaudeIntegration.unattendedRefusal(allowSettingsProposal: allowSettingsProposal)
             return (profile.approvals == .ask && !scheduled ? .ask : .deny(refusal), boundary ? "roleAsk" : "askList")
         }
     }

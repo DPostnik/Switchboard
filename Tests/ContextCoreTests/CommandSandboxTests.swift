@@ -84,11 +84,11 @@ private func sandboxSettings(_ profile: AgentPermissionProfile, cwd: String) thr
     project.sandboxCommands = ["zsh scripts/test.sh"]
     let args = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, permissions: developer(project), model: "", effort: nil, cwd: "/Users/me/app")
     let prompt = try #require(args.firstIndex(of: "--append-system-prompt").map { args[$0 + 1] })
-    #expect(prompt.contains(ClaudeIntegration.sandboxCommandInstructions(trusted: AgentCommandPolicy(developer(project)).trustedPrefixes.map(\.command))))
+    #expect(prompt.contains(ClaudeIntegration.sandboxCommandInstructions(trusted: AgentCommandPolicy(developer(project)).trustedPrefixes.map(\.command), hostLog: false, hostRestart: false)))
     #expect(prompt.contains("`zsh scripts/test.sh`") && prompt.contains("dangerouslyDisableSandbox: true"))
-    let text = ClaudeIntegration.sandboxCommandInstructions(trusted: ["swift build"])
+    let text = ClaudeIntegration.sandboxCommandInstructions(trusted: ["swift build"], hostLog: false, hostRestart: false)
     #expect(text.contains("`swift build`") && text.contains("dangerouslyDisableSandbox: true"))
-    #expect(ClaudeIntegration.sandboxCommandInstructions(trusted: []).contains("(none)"))
+    #expect(ClaudeIntegration.sandboxCommandInstructions(trusted: [], hostLog: false, hostRestart: false).contains("(none)"))
     // Without a command sandbox there is nothing to leave.
     project.commandSandbox = false
     let open = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, permissions: developer(project), model: "", effort: nil, cwd: "/Users/me/app")

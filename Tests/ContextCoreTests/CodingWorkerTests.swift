@@ -501,6 +501,23 @@ private func runControlFixtureWorker(
     #expect(devRun.capabilities.contains { $0.tool == "mcp__approved-srv-evil__ping" && $0.decision == .unsupportedTool && $0.reason == "unsupportedTool" })
     #expect(devRun.capabilities.contains { $0.tool == "mcp__switchboard_browser__browser_open" && $0.decision == .denied && $0.reason == "unattended" })
 
+    // The worker has no proposal folder: no refusal, from a tool request or the Bash hook, suggests a proposal.
+    let refusedRun = try await runControlFixtureWorker(profile: AgentRoleCatalog.preset(AgentRoleID.developer).profile, script: """
+    recorded['outside'] = ask_control('p1', {'subtype': 'can_use_tool', 'tool_name': 'Write', 'input': {'file_path': '/outside-project/a', 'content': 'x'}})
+    recorded['unsandboxed'] = ask_control('p2', {'subtype': 'can_use_tool', 'tool_name': 'Bash', 'input': {'command': 'make x', 'dangerouslyDisableSandbox': True}})
+    recorded['ask'] = ask_control('p3', {'subtype': 'hook_callback', 'callback_id': 'switchboard-bash', 'input': {'hook_event_name': 'PreToolUse', 'tool_input': {'command': 'git reset --hard'}}})
+    recorded['security'] = ask_control('p4', {'subtype': 'hook_callback', 'callback_id': 'switchboard-bash', 'input': {'hook_event_name': 'PreToolUse', 'tool_input': {'command': 'security find-generic-password -s api -w'}}})
+    """)
+    #expect(refusedRun.result.status == .completed, "\(refusedRun.result.error ?? "")")
+    for key in ["outside", "unsandboxed", "ask", "security"] {
+        let reply = try #require(refusedRun.log[key], "\(key)")
+        let message = reply["message"].string ?? reply["hookSpecificOutput"]["permissionDecisionReason"].string ?? ""
+        #expect(!message.isEmpty, "\(key)")
+        for hint in ["SWITCHBOARD_SETTINGS_PROPOSALS", "settings proposal", "предложение настроек", "addFolders", "addKeychainItems"] {
+            #expect(!message.contains(hint), "\(key): \(hint)")
+        }
+    }
+
     // 3. Operator profile (`unrestricted`): initialize hooks are null, AskUserQuestion is STILL denied before unrestricted.
     let opProfile = AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile
     let opRun = try await runControlFixtureWorker(profile: opProfile, script: """

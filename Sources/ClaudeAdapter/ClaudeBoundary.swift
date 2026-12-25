@@ -208,15 +208,6 @@ struct ClaudeBoundaryLaunch: Sendable {
 }
 
 extension ClaudeIntegration {
-    /// Boundary instructions defer failure classification and the narrow SwiftPM exception to shared guidance.
-    static func boundaryCommandInstructions() -> String {
-        """
-        External boundary in this chat:
-        - Bash, files and sub-agents run inside the project's boundary (the project's folders and settings). Nothing inside is asked; the `dangerouslyDisableSandbox` flag changes nothing.
-        - A path or action outside the boundary fails (often `Operation not permitted`). First classify the error under the shared 'After a refusal in Switchboard' rule, including the narrow SwiftPM exception. Do not bypass a denial: use the app's tool or request a specific missing grant when it resolves the failure; otherwise report the blocker. Continue independent work.
-        - In the project of the running Switchboard app, read the app's log with the `app_log` tool (not `log show`) and request a restart after a successful build and tests once with the `request_app_restart` tool (not `scripts/request-app-restart.sh`); then end the turn and wait.
-        """
-    }
     /// The app's own server for the user's Chrome (channel 3).
     public static let userChromeServerName = SwitchboardMCPServers.userChrome
     /// The command line (after `/usr/bin/python3`) of the app's user Chrome adapter for one chat, from the grant the app
@@ -255,12 +246,16 @@ extension ClaudeIntegration {
     }
     /// The refusal of a role deny-list command (`denyList`). It stays denied; the text names the app's tool where one
     /// covers the usual purpose, and rules out a workaround.
-    static func roleDenyRefusal(_ command: String, language: AppLanguage = L10n.language) -> String {
+    /// `allowSettingsProposal` is false where the agent has no proposal folder.
+    static func roleDenyRefusal(_ command: String, allowSettingsProposal: Bool = true, language: AppLanguage = L10n.language) -> String {
         let hint: (ru: String, en: String)
         switch command {
         case "osascript": hint = (" Для браузера используй инструменты браузера Switchboard.", " For a browser, use Switchboard's browser tools.")
         case "launchctl": hint = (" Перезапуск Switchboard запрашивай инструментом `request_app_restart`, если он подключён.",
                                   " To restart Switchboard, use the `request_app_restart` tool when it is attached.")
+        case "security" where !allowSettingsProposal:
+            hint = (" Скрипты проекта читают записи Связки ключей, перечисленные в настройках проекта.",
+                    " Project scripts read the Keychain items listed in the project settings.")
         case "security": hint = (" Для подписи Apple нужен набор доступа `apple-signing` (предложение настроек с `addPresets: [\"apple-signing\"]`). Скрипты проекта читают записи Связки ключей, перечисленные в настройках проекта; если нужна другая запись, запиши одно предложение настроек с `addKeychainItems`.",
                                  " For Apple code signing, enable the `apple-signing` access set (settings proposal with `addPresets: [\"apple-signing\"]`). Project scripts read the Keychain items listed in the project settings; if another item is needed, write one settings proposal with `addKeychainItems`.")
         default: hint = ("", "")
@@ -270,12 +265,18 @@ extension ClaudeIntegration {
                          language: language)
     }
     /// The refusal in a run that cannot ask (`unattended`, and an unattended ask-list hit): no wait, the standard route.
-    static func unattendedRefusal(outsideSandbox: Bool = false, language: AppLanguage = L10n.language) -> String {
+    /// `allowSettingsProposal` is false where the agent has no proposal folder.
+    static func unattendedRefusal(outsideSandbox: Bool = false, allowSettingsProposal: Bool = true, language: AppLanguage = L10n.language) -> String {
         let inbox = "`$" + SettingsProposalInbox.environmentKey + "`"
+        let route = allowSettingsProposal
+            ? (ru: "Если доступ нужен задаче, запиши одно предложение настроек с точным доступом и причиной (если задан \(inbox)) и назови блокер в итоговом сообщении.",
+               en: "If the task needs this access, write one settings proposal with the exact access and the reason (when \(inbox) is set) and name the blocker in the final message.")
+            : (ru: "Если без этого доступа задача не решается, назови точный доступ и блокер в итоговом сообщении.",
+               en: "If the task cannot be done without this access, name the exact access and the blocker in the final message.")
         return L10n.text((outsideSandbox ? "Команда вне песочницы; запуск без присмотра её не выполняет." : "Действие вне роли; запуск без присмотра не ждёт подтверждения.")
-                         + " Не ищи обход. Если доступ нужен задаче, запиши одно предложение настроек с точным доступом и причиной (если задан \(inbox)) и назови блокер в итоговом сообщении.",
+                         + " Не ищи обход. " + route.ru,
                          (outsideSandbox ? "A command outside the sandbox; an unattended run does not run it." : "Outside the role; an unattended run does not wait for approval.")
-                         + " Do not look for a workaround. If the task needs this access, write one settings proposal with the exact access and the reason (when \(inbox) is set) and name the blocker in the final message.",
+                         + " Do not look for a workaround. " + route.en,
                          language: language)
     }
     /// The refusal of a command on the role's ask list in a run that cannot ask, under the external boundary. No setting

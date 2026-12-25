@@ -1906,7 +1906,8 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
         AgentAutonomy.instructions(.init(shellEnabled: true, externalBoundary: true, scheduled: false, browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: true)),
         SettingsProposalInbox.instructions(shellEnabled: true),
     ].joined(separator: "\n\n")
-    let expectedOutsideBoundary = AgentAutonomy.instructions(.init(shellEnabled: true, externalBoundary: false, scheduled: false, browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: true))
+    let expectedOutsideBoundary = AgentAutonomy.instructions(.init(shellEnabled: true, externalBoundary: false, scheduled: false, browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: true,
+                                                                   hasSettingsProposalInbox: false))
     #expect(SummarySource.hash(Data(plainUnderBoundary.utf8)) == SummarySource.hash(Data(expectedUnderBoundary.utf8)))
     #expect(SummarySource.hash(Data(plainOutsideBoundary.utf8)) == SummarySource.hash(Data(expectedOutsideBoundary.utf8)))
     #expect(plainUnderBoundary == expectedUnderBoundary)

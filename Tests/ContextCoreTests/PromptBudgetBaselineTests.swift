@@ -56,7 +56,6 @@ private enum PromptBudgetMeasurement {
         let shellEnabled = policy.profile.shell == .on
         let delegation = policy.delegation ? ClaudeIntegration.delegationInstructions() : nil
         let proposals = policy.sandbox != nil || policy.boundary ? ClaudeIntegration.settingsProposalInstructions(shellEnabled: shellEnabled) : nil
-        let sandboxRules = policy.boundary ? ClaudeIntegration.boundaryCommandInstructions() : nil
         let chromeText = (userChrome && !scheduled) ? BrowserGuidance.userChrome(style: .standard) : nil
         let skillsText = projectSkills ? ClaudeSkills.projectInstructions() : nil
         let autonomy = AgentAutonomy.instructions(.init(
@@ -66,27 +65,18 @@ private enum PromptBudgetMeasurement {
             browserAttached: policy.profile.browser != .off,
             userChromeAttached: chromeText != nil,
             chatDirectory: chatCaps,
-            compactToolGuidance: false
+            hasSettingsProposalInbox: proposals != nil,
+            claudeBoundary: policy.boundary
         ))
-        return [autonomy, delegation, chromeText, sandboxRules, proposals, skillsText]
+        return [autonomy, delegation, chromeText, proposals, skillsText]
             .compactMap { $0 }
             .joined(separator: "\n\n")
     }
 
     static func codexRawGuidance(boundary: Bool, shellEnabled: Bool, scheduled: Bool, browserAttached: Bool,
                                  userChrome: Bool, chatCaps: ChatDirectory.Capabilities?) -> String {
-        let autonomy = AgentAutonomy.instructions(.init(
-            shellEnabled: shellEnabled,
-            externalBoundary: boundary,
-            scheduled: scheduled,
-            browserAttached: browserAttached,
-            userChromeAttached: userChrome,
-            chatDirectory: chatCaps,
-            compactToolGuidance: false
-        ))
-        return autonomy
-            + (userChrome ? "\n" + BrowserGuidance.userChrome(style: .standard) : "")
-            + (CodexClient.settingsProposalInstructions(boundary: boundary, shellEnabled: shellEnabled).map { "\n" + $0 } ?? "")
+        CodexClient.developerGuidance(boundary: boundary, shellEnabled: shellEnabled, scheduled: scheduled, browserAttached: browserAttached,
+                                      userChromeAttached: userChrome, chatDirectory: chatCaps)
     }
 
     static func codexChunkedStats(_ guidance: String) throws -> (chunks: Int, valuesBytes: Int, jsonBytes: Int) {
@@ -114,8 +104,7 @@ private enum PromptBudgetMeasurement {
     log("AGENTS.md: \(agentsBytes) B / \(PromptBudgetMeasurement.tokens(agentsBytes)) tok")
     #expect(agentsBytes <= 23_842, "AGENTS.md grew past Wave 0 baseline (23,842 B): \(agentsBytes) B")
 
-    // Exact Wave 0 baseline upper bounds (tightened in Waves 1 and 3 as reductions land).
-    let expectedCeilings: [AppLanguage: (
+    typealias Sizes = (
         autonomy: Int,
         proposals: Int,
         agyDev: Int,
@@ -133,7 +122,30 @@ private enum PromptBudgetMeasurement {
         codexMinRaw: Int,
         codexMinChunks: Int,
         codexMinChunkedValues: Int
-    )] = [
+    )
+    // Current upper bounds: sizes measured on 2026-12-25 with `PRINT_PROMPT_BUDGET=1` plus about 2%. Agent instructions are
+    // English-only, so they do not depend on the app language.
+    let ceiling: Sizes = (
+        autonomy: 8_700,
+        proposals: 3_480,
+        agyDev: 19_050,
+        agyDevAll: 20_700,
+        agyReaderNoMail: 9_700,
+        agyRoutineNoMail: 10_450,
+        agyEditor: 8_000,
+        claudeDev: 14_800,
+        claudeReader: 8_560,
+        claudeRoutine: 9_540,
+        claudeEditor: 7_700,
+        codexDevRaw: 13_400,
+        codexDevChunks: 8,
+        codexDevChunkedValues: 14_450,
+        codexMinRaw: 8_300,
+        codexMinChunks: 5,
+        codexMinChunkedValues: 9_050
+    )
+    // Wave 0 sizes: the reference for the required reductions below.
+    let waveZero: [AppLanguage: Sizes] = [
         .english: (
             autonomy: 11_661,
             proposals: 3_410,
@@ -175,7 +187,7 @@ private enum PromptBudgetMeasurement {
     ]
 
     for lang in [AppLanguage.english, .russian] {
-        let ceiling = try #require(expectedCeilings[lang])
+        let baseline = try #require(waveZero[lang])
         let tag = lang == .english ? "EN" : "RU"
 
         let autonomyBytes = PromptBudgetMeasurement.bytes(AgentAutonomy.instructions())
@@ -269,27 +281,28 @@ private enum PromptBudgetMeasurement {
             let drop = (1.0 - Double(actual) / Double(baseline)) * 100.0
             #expect(drop >= minPercent, "\(label) [\(tag)]: \(actual) B vs \(baseline) B (drop \(String(format: "%.1f", drop))% < \(minPercent)%)")
         }
-        expectDrop(agyReader, baseline: ceiling.agyReaderNoMail, minPercent: 35.0, label: "Antigravity Reader")
-        expectDrop(agyRoutine, baseline: ceiling.agyRoutineNoMail, minPercent: 35.0, label: "Antigravity RoutineOp")
-        expectDrop(agyEditor, baseline: ceiling.agyEditor, minPercent: 35.0, label: "Antigravity Editor")
-        expectDrop(claudeReader, baseline: ceiling.claudeReader, minPercent: 35.0, label: "Claude Reader")
-        expectDrop(claudeRoutine, baseline: ceiling.claudeRoutine, minPercent: 35.0, label: "Claude RoutineOp")
-        expectDrop(claudeEditor, baseline: ceiling.claudeEditor, minPercent: 35.0, label: "Claude Editor")
-        expectDrop(codexReaderChunk.valuesBytes, baseline: ceiling.codexMinChunkedValues, minPercent: 35.0, label: "Codex Reader")
-        expectDrop(codexRoutineChunk.valuesBytes, baseline: ceiling.codexMinChunkedValues, minPercent: 35.0, label: "Codex RoutineOp")
-        expectDrop(codexEditorChunk.valuesBytes, baseline: ceiling.codexMinChunkedValues, minPercent: 35.0, label: "Codex Editor")
+        expectDrop(agyReader, baseline: baseline.agyReaderNoMail, minPercent: 35.0, label: "Antigravity Reader")
+        expectDrop(agyRoutine, baseline: baseline.agyRoutineNoMail, minPercent: 35.0, label: "Antigravity RoutineOp")
+        expectDrop(agyEditor, baseline: baseline.agyEditor, minPercent: 35.0, label: "Antigravity Editor")
+        expectDrop(claudeReader, baseline: baseline.claudeReader, minPercent: 35.0, label: "Claude Reader")
+        expectDrop(claudeRoutine, baseline: baseline.claudeRoutine, minPercent: 35.0, label: "Claude RoutineOp")
+        expectDrop(claudeEditor, baseline: baseline.claudeEditor, minPercent: 35.0, label: "Claude Editor")
+        expectDrop(codexReaderChunk.valuesBytes, baseline: baseline.codexMinChunkedValues, minPercent: 35.0, label: "Codex Reader")
+        expectDrop(codexRoutineChunk.valuesBytes, baseline: baseline.codexMinChunkedValues, minPercent: 35.0, label: "Codex RoutineOp")
+        expectDrop(codexEditorChunk.valuesBytes, baseline: baseline.codexMinChunkedValues, minPercent: 35.0, label: "Codex Editor")
 
         // Wave 3A-2 + 3B Criterion 3: max-config (All-On Developer) drops >= 15% app-injection, >= 20% with AGENTS.md.
         if lang == .english {
             let agentsBaseline = 23_842
-            expectDrop(agyDev, baseline: ceiling.agyDev, minPercent: 15.0, label: "Antigravity Dev")
-            expectDrop(claudeDev, baseline: ceiling.claudeDev, minPercent: 15.0, label: "Claude Dev")
-            expectDrop(codexDevChunk.valuesBytes, baseline: ceiling.codexDevChunkedValues, minPercent: 15.0, label: "Codex Dev")
-            expectDrop(agyDev + agentsBytes, baseline: ceiling.agyDev + agentsBaseline, minPercent: 20.0, label: "Antigravity Dev + AGENTS.md")
-            expectDrop(claudeDev + agentsBytes, baseline: ceiling.claudeDev + agentsBaseline, minPercent: 20.0, label: "Claude Dev + AGENTS.md")
-            expectDrop(codexDevChunk.valuesBytes + agentsBytes, baseline: ceiling.codexDevChunkedValues + agentsBaseline, minPercent: 20.0, label: "Codex Dev + AGENTS.md")
+            expectDrop(agyDev, baseline: baseline.agyDev, minPercent: 15.0, label: "Antigravity Dev")
+            expectDrop(claudeDev, baseline: baseline.claudeDev, minPercent: 15.0, label: "Claude Dev")
+            expectDrop(codexDevChunk.valuesBytes, baseline: baseline.codexDevChunkedValues, minPercent: 15.0, label: "Codex Dev")
+            expectDrop(agyDev + agentsBytes, baseline: baseline.agyDev + agentsBaseline, minPercent: 20.0, label: "Antigravity Dev + AGENTS.md")
+            expectDrop(claudeDev + agentsBytes, baseline: baseline.claudeDev + agentsBaseline, minPercent: 20.0, label: "Claude Dev + AGENTS.md")
+            expectDrop(codexDevChunk.valuesBytes + agentsBytes, baseline: baseline.codexDevChunkedValues + agentsBaseline, minPercent: 20.0, label: "Codex Dev + AGENTS.md")
         }
 
+        log("[\(tag)] autonomy=\(autonomyBytes) proposals=\(proposalsBytes) agyDevAll=\(agyDevAll) codexDevRaw=\(PromptBudgetMeasurement.bytes(codexDevRaw)) codexMinRaw=\([codexReaderRaw, codexRoutineRaw, codexEditorRaw].map(PromptBudgetMeasurement.bytes).max() ?? 0)")
         log("[\(tag)] AGY dev=\(agyDev) reader=\(agyReader) routine=\(agyRoutine) editor=\(agyEditor) | Claude dev=\(claudeDev) reader=\(claudeReader) routine=\(claudeRoutine) editor=\(claudeEditor) | Codex dev=\(codexDevChunk.valuesBytes)(\(codexDevChunk.chunks)ch) reader=\(codexReaderChunk.valuesBytes)(\(codexReaderChunk.chunks)ch) routine=\(codexRoutineChunk.valuesBytes)(\(codexRoutineChunk.chunks)ch) editor=\(codexEditorChunk.valuesBytes)(\(codexEditorChunk.chunks)ch)")
     }
 }
@@ -362,4 +375,91 @@ private enum PromptBudgetMeasurement {
         chatCaps: nil
     )
     #expect(actualPrompt == expectedPrompt)
+}
+
+
+private enum PromptLeak {
+    /// Every app-owned tool a prompt can name, plus the project-only names of the running app's own project.
+    static let chatTools = AntigravityToolGuidance.chatDirectorySpecs(for: .all).map(\.tool)
+    static let hostOnly = ["verify-app", "verification queue"]
+
+    static func capabilities(host: Bool, noRestart: Bool = false, chats: Bool = false) -> ChatDirectory.Capabilities {
+        .from(serverArguments: serverArguments(host: host, noRestart: noRestart, chats: chats))
+    }
+    static func serverArguments(host: Bool, noRestart: Bool = false, chats: Bool = false) -> [String] {
+        ChatDirectory.serverArguments(
+            script: "/server.py", snapshot: chats ? "/snapshot" : nil, chat: "c", index: chats ? "/index" : nil, root: chats ? "/root" : nil,
+            diagnosticsProject: "/project", host: host ? .init(executable: "/app", subsystem: ChatDirectory.logSubsystem) : nil,
+            noRestart: noRestart, handoffInbox: chats ? "/handoff" : nil)
+    }
+
+    /// Names in `prompt` that do not exist in a chat with `capabilities`.
+    static func leaks(_ prompt: String, _ capabilities: ChatDirectory.Capabilities?, proposals: Bool, userChrome: Bool = false) -> [String] {
+        let enabled = Set(AntigravityToolGuidance.chatDirectorySpecs(for: capabilities ?? .init()).map(\.tool))
+        var absent = chatTools.filter { !enabled.contains($0) }
+        if capabilities?.hostRestart != true { absent += hostOnly }
+        if !proposals { absent += ["SWITCHBOARD_SETTINGS_PROPOSALS", "settings proposal", "addFolders"] }
+        if !userChrome { absent.append("switchboard_user_chrome") }
+        return absent.filter(prompt.contains)
+    }
+
+    static func claude(_ role: String, scheduled: Bool, arguments: [String]?, boundary: Bool) throws -> String {
+        try prompt(ClaudeIntegration.arguments(id: "leak", resumed: false, permissions: profile(role), model: "", effort: nil,
+                                               chatDirectory: arguments, scheduled: scheduled, cwd: "/tmp", boundary: boundary))
+    }
+    static func worker(_ role: String, arguments: [String]?, boundary: Bool) throws -> String {
+        try prompt(ClaudeCodingWorkerRunner.arguments(profile: profile(role), model: "", effort: nil, maxTurns: 10,
+                                                      cwd: "/tmp", diagnosticsServerArguments: arguments, boundary: boundary))
+    }
+    /// A project's Developer has the CLI command sandbox; Operator has none.
+    private static func profile(_ role: String) -> AgentPermissionProfile { AgentRoleCatalog.preset(role).profile(for: Project(path: "/tmp")) }
+    private static func prompt(_ arguments: [String]) throws -> String {
+        arguments[try #require(arguments.firstIndex(of: "--append-system-prompt")) + 1]
+    }
+}
+
+@Test func promptsNameOnlyToolsOfTheirChatInEveryAdapter() throws {
+    // A scheduled run in Switchboard's own project, a third-party project, and an interactive chat of the running app.
+    let cases: [(name: String, scheduled: Bool, arguments: [String], log: Bool, restart: Bool)] = [
+        ("scheduled Switchboard", true, PromptLeak.serverArguments(host: true, noRestart: true), true, false),
+        ("third-party", false, PromptLeak.serverArguments(host: false, chats: true), false, false),
+        ("interactive Switchboard", false, PromptLeak.serverArguments(host: true, chats: true), true, true),
+    ]
+    for item in cases {
+        let caps = ChatDirectory.Capabilities.from(serverArguments: item.arguments)
+        #expect(caps.hostLog == item.log && caps.hostRestart == item.restart, "\(item.name)")
+        for boundary in [true, false] {
+            // Claude's Developer keeps the CLI sandbox, and with it the proposal folder, outside the boundary.
+            let prompts: [(adapter: String, text: String, proposals: Bool)] = [
+                ("Claude", try PromptLeak.claude(AgentRoleID.developer, scheduled: item.scheduled, arguments: item.arguments, boundary: boundary), true),
+                ("Codex", CodexClient.developerGuidance(boundary: boundary, shellEnabled: true, scheduled: item.scheduled, browserAttached: true,
+                                                        userChromeAttached: false, chatDirectory: caps), boundary),
+                ("Antigravity", ACPIntegration.systemPromptAppend(.init(boundary: boundary, shellEnabled: true, scheduled: item.scheduled,
+                                                                        browserAttached: true, userChromeAttached: false, chatDirectory: caps)), boundary),
+                ("Worker", try PromptLeak.worker(AgentRoleID.developer, arguments: item.arguments, boundary: boundary), false),
+            ]
+            for prompt in prompts {
+                let label = "\(item.name), \(prompt.adapter), boundary: \(boundary)"
+                #expect(PromptLeak.leaks(prompt.text, caps, proposals: prompt.proposals) == [], "\(label)")
+                #expect(prompt.text.contains("project_diagnostics"), "\(label)")
+                #expect(prompt.text.contains("app_log") == item.log && prompt.text.contains("request_app_restart") == item.restart, "\(label)")
+                #expect(prompt.text.contains("verify-app") == item.restart, "\(label)")
+                #expect(prompt.text.contains("SWITCHBOARD_SETTINGS_PROPOSALS") == prompt.proposals, "\(label)")
+            }
+        }
+    }
+}
+
+@Test func promptsWithoutAProposalFolderNeverSuggestAProposal() throws {
+    let prompts = [
+        try PromptLeak.claude(AgentRoleID.fullOperator, scheduled: false, arguments: nil, boundary: false),
+        CodexClient.developerGuidance(boundary: false, shellEnabled: true, scheduled: false, browserAttached: false, userChromeAttached: false, chatDirectory: nil),
+        ACPIntegration.systemPromptAppend(.init(boundary: false, browserAttached: false, userChromeAttached: false)),
+        try PromptLeak.worker(AgentRoleID.developer, arguments: nil, boundary: true),
+        try PromptLeak.worker(AgentRoleID.fullOperator, arguments: nil, boundary: false),
+    ]
+    for (index, prompt) in prompts.enumerated() {
+        #expect(PromptLeak.leaks(prompt, nil, proposals: false) == [], "prompt \(index)")
+        #expect(prompt.contains("report the blocker") || prompt.contains("Report the blocker"), "prompt \(index)")
+    }
 }

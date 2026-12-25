@@ -104,7 +104,7 @@ private func preset(_ id: String) -> AgentRole { AgentRoleCatalog.preset(id) }
     #expect(!plain.permits(tool: "mcp__switchboard_user_chrome__switchboard_user_chrome_open"))
     #expect(ClaudeIntegration.capability(tool: "mcp__switchboard_user_chrome__switchboard_user_chrome_read", input: .null, cwd: nil) == .browser)
     let text = BrowserGuidance.userChrome(style: .standard)
-    #expect(text.contains("switchboard_user_chrome_list") && text.contains("leaseId") && text.contains("switchboard_browser"))
+    #expect(text.contains("switchboard_user_chrome_list") && text.contains("leaseId") && text.contains(BrowserGuidance.browserPriorityRule))
     // The extension's newer tools: coordinate clicks, zoom, focused typing, form values, frames, button/coordinate uploads, compact modes.
     #expect(["triple_click", "x,y", "clip", "set_value", "waitSeconds", "frameId", "cmd+a", "switchboard_user_chrome_upload", "Upload resume", "controlsOffset", "actionId"].allSatisfy { text.contains($0) })
     #expect(!text.contains("media_"))

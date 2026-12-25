@@ -334,6 +334,29 @@ import TestSupport
     #expect(!text.contains("media_"))
 }
 
+@Test func browserPriorityHasOneSourceAndNoConflictingToolDescription() throws {
+    let rule = BrowserGuidance.browserPriorityRule
+    for text in [BrowserGuidance.userChrome(style: .standard), BrowserGuidance.userChrome(style: .antigravity),
+                 AgentAutonomy.instructions(.init(userChromeAttached: true))] {
+        #expect(text.components(separatedBy: rule).count == 2)
+    }
+    let withoutChrome = AgentAutonomy.instructions(.init(userChromeAttached: false))
+    #expect(withoutChrome.contains("Browsers in Switchboard") && !withoutChrome.contains("switchboard_user_chrome"))
+
+    let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let files = try #require(FileManager.default.enumerator(at: repoRoot.appendingPathComponent("Sources"), includingPropertiesForKeys: nil))
+    let copies = try files.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+        .filter { try String(contentsOf: $0, encoding: .utf8).contains("start with `switchboard_browser`") }
+    #expect(copies.map(\.lastPathComponent) == ["BrowserGuidance.swift"])
+    // The servers describe their own tools only: neither names the other browser or ranks the two.
+    for (runtime, other) in [("BrowserRuntime", "switchboard_user_chrome"), ("UserChromeRuntime", "switchboard_browser")] {
+        let source = try String(contentsOf: repoRoot.appendingPathComponent(runtime + "/server.py"), encoding: .utf8).lowercased()
+        for phrase in [other, "main browser", "primary browser", "agent browser", "основной браузер", "агентный браузер"] {
+            #expect(!source.contains(phrase), "\(runtime): \(phrase)")
+        }
+    }
+}
+
 @Test func browserGuidanceToolSpecsMatchLivePythonSchemas() throws {
     let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let script = """

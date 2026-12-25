@@ -3156,6 +3156,12 @@ func claudeBoundaryStartupFailsBeforeInitialize(_ mode: String) async throws {
         #expect(!refusal("/tmpx/a", language).contains(folder) && !refusal("/outside/a", proposal: false, language).contains("addFolders"))
     }
     #expect(refusal("/tmp/a", .russian) != refusal("/tmp/a", .english))
+    for outsideSandbox in [false, true] {
+        let ru = ClaudeIntegration.unattendedRefusal(outsideSandbox: outsideSandbox, allowSettingsProposal: false, language: .russian)
+        let en = ClaudeIntegration.unattendedRefusal(outsideSandbox: outsideSandbox, allowSettingsProposal: false, language: .english)
+        #expect(ru.contains("Не ищи обход") && ru.contains("блокер") && !ru.contains("предложение настроек") && !ru.contains("SWITCHBOARD_SETTINGS_PROPOSALS"))
+        #expect(en.contains("workaround") && en.contains("blocker") && !en.contains("settings proposal") && !en.contains("SWITCHBOARD_SETTINGS_PROPOSALS"))
+    }
 
     let fixture = try boundaryFixture()
     defer { try? FileManager.default.removeItem(at: fixture.root) }
