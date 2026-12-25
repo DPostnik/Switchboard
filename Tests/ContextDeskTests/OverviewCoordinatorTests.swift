@@ -1237,3 +1237,118 @@ private extension CoordinatorFixture {
         return abs(scroll.frame.width - (640 - 48 - 22)) <= 6
     })
 }
+
+@Test @MainActor func theExpandedCoordinatorPanelAcceptsDropsAcrossItsFullAreaWithoutBlockingClicks() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    model.handoffProposalDirectory = fixture.root.appendingPathComponent("proposals")
+    await fixture.say("One")
+    let chat = try #require(coordinator.chat)
+    try HandoffProposalInbox.write(HandoffProposal(id: "card", sourceChatID: chat.id, targetProjectID: fixture.project.id, targetProjectName: "Shop",
+                                                   title: "Next", prompt: "Do it"), directory: model.handoffProposalDirectory)
+    await model.refreshHandoffProposalsAsync()
+    coordinator.isExpanded = true
+    _ = NSApplication.shared
+
+    let host = NSHostingView(rootView: VStack(spacing: 0) {
+        Spacer(minLength: 0)
+        OverviewCoordinatorView(model: model, coordinator: coordinator, pageHeight: 900, contentWidth: 760)
+    })
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false; window.contentView = host
+    window.orderBack(nil); defer { window.orderOut(nil) }
+
+    func allViews(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(allViews) }
+    func find<V: NSView>(_ type: V.Type) -> V? { allViews(host).compactMap { $0 as? V }.first }
+    func panelDropTargets() -> [NSView] {
+        allViews(host).filter { !$0.registeredDraggedTypes.isEmpty && !($0 is ComposerTextView) }
+    }
+
+    #expect(await fixture.eventually {
+        host.layoutSubtreeIfNeeded()
+        guard let transcript = find(TranscriptScrollView.self), let composer = find(ComposerTextView.self) else { return false }
+        let transcriptFrame = transcript.convert(transcript.bounds, to: host)
+        let composerFrame = composer.convert(composer.bounds, to: host)
+        return transcriptFrame.height > 100 && composerFrame.height > 10 && !panelDropTargets().isEmpty
+    })
+
+    let transcript = try #require(find(TranscriptScrollView.self))
+    let composer = try #require(find(ComposerTextView.self))
+    let dropTarget = try #require(panelDropTargets().max { $0.bounds.height < $1.bounds.height })
+    let dropFrame = dropTarget.convert(dropTarget.bounds, to: host)
+    let transcriptFrame = transcript.convert(transcript.bounds, to: host)
+    let composerFrame = composer.convert(composer.bounds, to: host)
+
+    // The panel's drop target covers top (above transcript/header), middle (transcript & handoff card), and bottom (composer).
+    #expect(dropFrame.contains(NSPoint(x: dropFrame.midX, y: dropFrame.maxY - 12)))
+    #expect(dropFrame.contains(NSPoint(x: transcriptFrame.midX, y: transcriptFrame.midY)))
+    #expect(dropFrame.contains(NSPoint(x: composerFrame.midX, y: composerFrame.midY)))
+    #expect(dropFrame.height >= transcriptFrame.height + composerFrame.height)
+
+    // Read-only transcript must not register for dragged types (otherwise AppKit stops drags before the panel target).
+    #expect(transcript.registeredDraggedTypes.isEmpty && transcript.transcript.registeredDraggedTypes.isEmpty)
+    // Selection, clicks and scrolling remain active; no invisible overlay blocks hit-testing.
+    #expect(transcript.transcript.isSelectable && transcript.hasVerticalScroller)
+    func hit(atCenterOf view: NSView) -> NSView? {
+        host.hitTest(view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: host.superview))
+    }
+    let transcriptHit = hit(atCenterOf: transcript)
+    #expect(transcriptHit != nil && (transcriptHit === transcript || transcriptHit?.isDescendant(of: transcript) == true))
+    let composerHit = hit(atCenterOf: composer)
+    #expect(composerHit != nil && (composerHit === composer || composerHit?.isDescendant(of: composer) == true))
+
+    // Collapsed panel keeps its visible bar as a drop target and leaves the composer clickable.
+    coordinator.isExpanded = false
+    #expect(await fixture.eventually {
+        host.layoutSubtreeIfNeeded()
+        return dropTarget.convert(dropTarget.bounds, to: host).height < dropFrame.height - 80
+    })
+    let collapsedDropFrame = dropTarget.convert(dropTarget.bounds, to: host)
+    let collapsedComposerFrame = composer.convert(composer.bounds, to: host)
+    #expect(collapsedDropFrame.contains(NSPoint(x: collapsedComposerFrame.midX, y: collapsedComposerFrame.midY)))
+    let collapsedComposerHit = hit(atCenterOf: composer)
+    #expect(collapsedComposerHit != nil && (collapsedComposerHit === composer || collapsedComposerHit?.isDescendant(of: composer) == true))
+}
+
+@Test @MainActor func coordinatorPanelDropHandlesMultipleUnsupportedTemporaryAndCoveredStates() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    await fixture.say("Working")
+    let chat = try #require(coordinator.chat)
+    #expect(model.isBusy(threadID: chat.id))
+    let sentBefore = await fixture.agent.submitted.count
+
+    // Use non-temporary repo files so `DroppedFiles.preserving` keeps their original paths.
+    let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let existingImage = repo.appendingPathComponent("Web/public/icon-192.png").standardizedFileURL
+    let secondImage = repo.appendingPathComponent("Web/public/icon-512.png").standardizedFileURL
+    let unsupported = repo.appendingPathComponent("Web/public/manifest.webmanifest").standardizedFileURL
+
+    // Existing text and attachment stay when more files (including non-image files) are dropped while working.
+    coordinator.composer.text = "Keep this [\(existingImage.path)]"
+    coordinator.addDroppedFiles([secondImage, unsupported])
+    #expect(coordinator.composer.text == "Keep this [\(existingImage.path)] [\(secondImage.path)]\n\(unsupported.path)")
+    #expect(coordinator.composer.images == [existingImage, secondImage])
+    #expect(coordinator.composerFocusRequest != nil)
+    #expect(await fixture.agent.submitted.count == sentBefore)
+
+    // Non-file URLs are ignored without touching the draft.
+    let beforeIgnored = coordinator.composer.text
+    coordinator.addDroppedFiles([try #require(URL(string: "https://example.com/image.png"))])
+    #expect(coordinator.composer.text == beforeIgnored)
+
+    // Temporary screenshot thumbnail is copied before the source deletes it.
+    let tempShot = FileManager.default.temporaryDirectory.appendingPathComponent("NSIRD_screencaptureui_\(UUID().uuidString).png")
+    try Data([0x89, 0x50, 0x4E, 0x47]).write(to: tempShot)
+    coordinator.addDroppedFiles([tempShot])
+    try? FileManager.default.removeItem(at: tempShot)
+    let preserved = try #require(coordinator.composer.images.last)
+    defer { try? FileManager.default.removeItem(at: preserved.deletingLastPathComponent()) }
+    #expect(preserved != tempShot.standardizedFileURL && FileManager.default.fileExists(atPath: preserved.path))
+
+    // ChatFileDrop evaluates its covered guard live.
+    var covered = false
+    var targeted = false
+    let delegate = ChatFileDrop(enabled: !covered, targeted: Binding(get: { targeted }, set: { targeted = $0 })) { _ in }
+    #expect(delegate.isEnabled())
+    covered = true
+    #expect(!delegate.isEnabled())
+}

@@ -7,20 +7,30 @@ import ContextTranscript
 /// Reads the dropped file URLs from the drag pasteboard while the drop is still on. Item providers resolve
 /// after the drag ends, and a screenshot thumbnail deletes its temporary file by then, so the first drop was lost.
 struct ChatFileDrop: DropDelegate {
-    let enabled: Bool
+    let isEnabled: () -> Bool
     @Binding var targeted: Bool
     let add: ([URL]) -> Void
-    func validateDrop(info: DropInfo) -> Bool { enabled && info.hasItemsConforming(to: [.fileURL]) }
-    func dropEntered(info: DropInfo) { targeted = true }
+    init(enabled: @autoclosure @escaping () -> Bool, targeted: Binding<Bool>, add: @escaping ([URL]) -> Void) {
+        isEnabled = enabled; _targeted = targeted; self.add = add
+    }
+    func validateDrop(info: DropInfo) -> Bool { isEnabled() && info.hasItemsConforming(to: [.fileURL]) }
+    func dropEntered(info: DropInfo) {
+        guard isEnabled() else { return }
+        targeted = true
+    }
     func dropExited(info: DropInfo) { targeted = false }
     func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard isEnabled() else {
+            if targeted { targeted = false }
+            return DropProposal(operation: .forbidden)
+        }
         // Re-arm the highlight: the watchdog may have cleared it while the drag is still on.
         if !targeted { targeted = true }
-        return DropProposal(operation: enabled ? .copy : .forbidden)
+        return DropProposal(operation: .copy)
     }
     func performDrop(info: DropInfo) -> Bool {
         targeted = false
-        guard enabled else { return false }
+        guard isEnabled() else { return false }
         let pasteboard = NSPasteboard(name: .drag)
         if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
             add(urls)
@@ -104,7 +114,9 @@ struct FileDropHighlight: View {
                     .padding(12).allowsHitTesting(false)
                     .transition(.opacity)
             }
-        }.animation(.snappy(duration: 0.15), value: shown)
+        }
+        .allowsHitTesting(false)
+        .animation(.snappy(duration: 0.15), value: shown)
     }
 }
 

@@ -76,7 +76,7 @@ struct OverviewCoordinatorView: View {
                            startPoint: .top, endPoint: .bottom)
                 .frame(height: .ui(18)).offset(y: -.ui(18)).allowsHitTesting(false).accessibilityHidden(true)
         }
-        .background(CoordinatorPanelEvents(panel: panelArea, toggle: toggleArea, covered: { model.navigation.paletteShown || ImageViewerState.shared.current != nil },
+        .background(CoordinatorPanelEvents(panel: panelArea, toggle: toggleArea, covered: { isCovered },
                                            setExpanded: { coordinator.isExpanded = $0 }, openings: { coordinator.openings },
                                            escapeCollapses: { coordinator.isExpanded && !dictation.isActive && !skills.isActive }))
         .background(DeskPalette.sidebar)
@@ -93,7 +93,8 @@ struct OverviewCoordinatorView: View {
         .task(id: chat?.id) { await coordinator.load() }
     }
 
-    private var fileDrop: ChatFileDrop { ChatFileDrop(enabled: true, targeted: $fileDropTargeted) { coordinator.addDroppedFiles($0) } }
+    private var isCovered: Bool { model.navigation.paletteShown || ImageViewerState.shared.current != nil }
+    private var fileDrop: ChatFileDrop { ChatFileDrop(enabled: !isCovered, targeted: $fileDropTargeted) { coordinator.addDroppedFiles($0) } }
 
     private func header(_ chat: Chat?, decides: Bool) -> some View {
         let open = coordinator.isExpanded

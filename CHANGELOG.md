@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Dragging files onto the Overview coordinator panel now ignores drops while the command palette or image viewer covers the panel, keeps the drop highlight non-interactive so clicks and text selection never block, and is verified across the full expanded panel, handoff cards, and collapsed bar.
+
 - Chat links with `mobile:` and `web:` IDs now open active and archived chats from plain text, inline code and Markdown links across the Mac app (including the Overview coordinator) and the web client, ignore trailing punctuation, and show a short reason when a chat cannot be opened.
 
 - Restoring a chat from the archive now opens it with the cursor in the message field, on the Mac and in the web client's archive search; you can write in an archived chat, and sending restores it first (the text stays in the field if the restore fails), a restored chat is no longer auto-archived right away, and the chat's event log names what archived or restored it.
