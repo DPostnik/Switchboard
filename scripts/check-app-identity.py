@@ -121,8 +121,7 @@ ALLOWED_TOKENS = {
     # Documents that describe the aliases.
     'AGENTS.md': {DATA_FOLDER, KEYCHAIN, DOMAIN},
     'guides/permissions/nono-mediation.md': {KEYCHAIN},
-    'guides/renaming.md': {DATA_FOLDER, KEYCHAIN, DOMAIN, RESTART, SESSIONS, CODEX_CLIENT, 'codex-headroom-client'},
-    'Skills/verify-app/references/projects.md': {'codex-headroom-client'},  # Step 3 renames the repository folder.
+    'guides/renaming.md': {DATA_FOLDER, KEYCHAIN, DOMAIN, RESTART, SESSIONS, CODEX_CLIENT},
     # The ordinary English word.
     'ChatDirectoryRuntime/_common.py': {WORD},
     'Sources/AppCore/BrowserGuidance.swift': {WORD},

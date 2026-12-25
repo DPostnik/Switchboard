@@ -4,7 +4,7 @@ These are entry points verified from repository files on 2026-11-09, not permiss
 
 ## Switchboard - pilot
 
-- Repository name: `codex-headroom-client`; bundle: `build/Switchboard.app`; executable: `Contents/MacOS/Switchboard`.
+- Repository name: `switchboard`; bundle: `build/Switchboard.app`; executable: `Contents/MacOS/Switchboard`.
 - Build: `zsh scripts/build-app.sh`. Required for app changes; run before the final verification/tests under the current project instructions.
 - Tests: `zsh scripts/test.sh --changed`; targeted alternatives use repeatable `--filter Name`. For committed changes use `--base REV`. Use the full suite only for build/toolchain or broad cross-module changes.
 - Existing coordinator: `scripts/swift-task.py` owns `~/Library/Caches/Switchboard/build.lock` behind both scripts. Do not wrap them in another acquisition of that lock.

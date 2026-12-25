@@ -94,7 +94,6 @@ The check allows an old name only in these places:
 - **Active aliases:** `Context Desk` (data and cache folders), `ContextDesk.MobileRemote.v1` (Keychain),
   `local.daniil.contextdesk` (preferences), `local.daniil.contextdesk.restart-when-idle.v1` (restart request),
   `contextdesk-sessions` (Claude session records) and `context_desk` (Codex client name).
-- **Repository folder:** `codex-headroom-client` in `Skills/verify-app/references/projects.md`, until the folder is renamed.
 - **Tests** of the aliases and of old stored data.
 
 `WHOLE_FILES` and `ALLOWED_TOKENS` in `scripts/check-app-identity.py` hold the exact list. In a file with allowed tokens any
