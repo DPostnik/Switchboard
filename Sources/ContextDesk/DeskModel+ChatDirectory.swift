@@ -39,6 +39,7 @@ import AgentContract
             useSubagents: chat.useSubagents,
             isInteractive: isInteractive && !chat.isCoordinator
         )
+        let isCoordinator = isInteractive && chat.isCoordinator
         return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
                                              recipe: chat.chatSearch == true ? chatSearchRecipe.path : nil, root: root, diagnosticsProject: diagnostics, host: host,
                                              handoffInbox: isInteractive ? handoffProposalDirectory.path : nil,
@@ -48,7 +49,9 @@ import AgentContract
                                              appState: appState,
                                              scheduleControl: scheduleControl,
                                              codingWorkerDir: codingWorkerDir,
-                                             chatArchiveDir: isInteractive && id == coordinator.chat?.id ? chatArchiveDirectory.path : nil) + review
+                                             chatArchiveDir: isInteractive && id == coordinator.chat?.id ? chatArchiveDirectory.path : nil,
+                                             coordinator: isCoordinator,
+                                             maxObservationBytes: coordinatorObservationBytes(isCoordinator, agent: chat.nativeSession?.connection)) + review
     }
     /// Reserve the final tool scope before Codex creates an in-memory-only empty thread.
     /// `projectPath` is the chat's folder; in a worktree it differs from the project's own path, so `projectID` names the project.
@@ -91,7 +94,13 @@ import AgentContract
                                              appState: appState,
                                              scheduleControl: scheduleControl,
                                              codingWorkerDir: codingWorkerDir,
-                                             chatArchiveDir: coordinator && !scheduled ? chatArchiveDirectory.path : nil) + (crossReviews[id]?.arguments ?? [])
+                                             chatArchiveDir: coordinator && !scheduled ? chatArchiveDirectory.path : nil,
+                                             coordinator: coordinator && !scheduled,
+                                             maxObservationBytes: coordinatorObservationBytes(coordinator && !scheduled, agent: agent)) + (crossReviews[id]?.arguments ?? [])
+    }
+    /// Antigravity adds its own lower ceiling to every chat (`SwitchboardMCPServers.chatDirectoryArguments`).
+    private func coordinatorObservationBytes(_ isCoordinator: Bool, agent: AgentConnectionID?) -> Int? {
+        isCoordinator && agent?.agent != .antigravity ? ChatDirectory.coordinatorObservationBudgetBytes : nil
     }
 
     func codingWorkerDirectoryPath(chatID: String, connection: AgentConnectionID?, project: Project?,

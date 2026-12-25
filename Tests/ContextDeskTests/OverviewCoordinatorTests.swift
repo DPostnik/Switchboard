@@ -277,7 +277,7 @@ import TestSupport
         #expect(TranscriptItem(id: "1", kind: "user", text: both).text == "Fix it")
         #expect(note.contains("Shop") == (project != nil))
         for token in ["add_backlog_item", "list_backlog", "list_projects", "list_chats", "prepare_handoff", "create_handoff_plan",
-                      "inspect_chat", "model", "effort", "neon", "selection_issue", "sleep",
+                      "inspect_chat", "include_diagnostics", "tool_chars", "truncation_hint", "pending_close", "model", "effort", "neon", "selection_issue", "sleep",
                       "archive_chat", "allow_unfinished_plan_step", "unarchive_chat", "search_chats", "switchboard-chat:"] {
             #expect(note.contains(token), "missing \(token)")
         }
@@ -602,6 +602,10 @@ private extension CoordinatorFixture {
     }
     #expect(initial(coordinator: true) == model.chatDirectoryArguments(for: own.id, script: script))
     #expect(initial(coordinator: false)?.contains(ChatDirectory.Flag.chatArchive) == false)
+    // Antigravity adds its own, lower byte ceiling when it starts the server.
+    #expect(initial(coordinator: true)?.contains(ChatDirectory.Flag.coordinator) == true)
+    #expect(initial(coordinator: true)?.contains(ChatDirectory.Flag.maxObservationBytes) == false)
+    #expect(initial(coordinator: false)?.contains(ChatDirectory.Flag.coordinator) == false)
 }
 
 private extension CoordinatorFixture {

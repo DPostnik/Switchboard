@@ -167,6 +167,10 @@ public enum ChatDirectory {
         }
     }
 
+    /// Ceiling for one chat, backlog or state tool result in the Overview coordinator's long conversation.
+    /// Antigravity keeps its lower inline ceiling (`BrowserGuidance.antigravityObservationBudgetBytes`).
+    public static let coordinatorObservationBudgetBytes = 12_000
+
     /// CLI flags shared between `serverArguments(...)` and `Capabilities.from(serverArguments:)` so
     /// the spawned MCP server and Antigravity's system-prompt cheat sheet stay in lockstep.
     public enum Flag {
@@ -195,6 +199,7 @@ public enum ChatDirectory {
         public static let codingWorker = "--coding-worker"
         public static let chatArchive = "--chat-archive"
         public static let maxObservationBytes = "--max-observation-bytes"
+        public static let coordinator = "--coordinator"
     }
 
     /// Cross-agent coding worker (`--coding-worker`) is limited to interactive Antigravity chats in writable
@@ -345,7 +350,8 @@ public enum ChatDirectory {
     /// full-text search tools; `recipe` makes the server hand its search instructions to a chat-search chat; `root`
     /// (the app's data folder) adds `inspect_chat`, limited to the chats in `references` when that file is given;
     /// `handoffInbox` adds `list_projects` and `prepare_handoff` (confirmation card only, never auto-launches);
-    /// `chatArchiveDir` adds `archive_chat` and `unarchive_chat` and is given only to the Overview coordinator.
+    /// `chatArchiveDir` adds `archive_chat` and `unarchive_chat` and is given only to the Overview coordinator;
+    /// `coordinator` gives that chat short defaults in `list_backlog` and `inspect_chat`.
     public static func serverArguments(script: String, snapshot: String?, chat: String, index: String? = nil, recipe: String? = nil,
                                        root: String? = nil, references: String? = nil, diagnosticsProject: String? = nil,
                                        host: HostApplication? = nil, handoffInbox: String? = nil,
@@ -354,6 +360,7 @@ public enum ChatDirectory {
                                        appState: Bool = false, scheduleControl: String? = nil,
                                        codingWorkerDir: String? = nil,
                                        chatArchiveDir: String? = nil,
+                                       coordinator: Bool = false,
                                        maxObservationBytes: Int? = nil) -> [String] {
         var diagnostics: [String] = []
         if let diagnosticsProject {
@@ -371,6 +378,7 @@ public enum ChatDirectory {
             + (includeScheduleControl.map { [Flag.scheduleControl, $0] } ?? [])
             + (codingWorkerDir.map { [Flag.codingWorker, $0] } ?? [])
             + (chatArchiveDir.map { [Flag.chatArchive, $0] } ?? [])
+            + (coordinator ? [Flag.coordinator] : [])
             + (maxObservationBytes.map { [Flag.maxObservationBytes, String($0)] } ?? [])
     }
 

@@ -69,7 +69,7 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
 @Test func antigravityToolGuidanceMeetsLengthBudgetsAndOptionalParameterCoverage() throws {
     let requiredOptionals = [
         "limit", "since", "until", "project", "project_id", "agent", "offset", "archived", "scheduled",
-        "events", "before", "kinds", "query", "message_chars",
+        "events", "before", "kinds", "query", "message_chars", "tool_chars", "include_diagnostics", "view", "item",
         "start", "count", "max_chars", "category", "level", "minutes", "worktree", "steps_json", "reviewer", "effort",
         "source", "status", "details", "resolution",
         "include_recent_runs", "prompt_max_chars", "include_hidden", "include_origins",

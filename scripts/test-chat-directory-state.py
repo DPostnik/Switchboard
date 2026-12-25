@@ -1621,5 +1621,260 @@ class CodingWorkerRequestSizeTests(unittest.TestCase):
         self.assertEqual(list(folder.glob("*")) if folder.exists() else [], [])
 
 
+class CoordinatorContextTests(unittest.TestCase):
+    """Short results for the Overview coordinator, and a marker plus a way to the rest wherever a result is cut."""
+
+    CID = "6E6702AA-4510-4252-88FF-DCC353C5E4E8"
+    SID = "12345678-1234-1234-1234-1234567890ab"
+    COORDINATOR = ["--coordinator", "--max-observation-bytes", "12000"]
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def call(self, name, arguments, args, error=False):
+        replies, _ = run_mcp(RUNTIME_DIR / "server.py", args, [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}])
+        reply = replies[1]["result"]
+        text = reply["content"][0]["text"]
+        self.assertEqual(bool(reply.get("isError")), error, text)
+        return text if error else (json.loads(text), len(text.encode("utf-8")))
+
+    # list_backlog
+
+    def backlog(self, hub_lines, notes=(), local_lines=()):
+        project, hub = self.root / "proj", self.root / "hub"
+        project.mkdir()
+        (hub / "inbox/hub").mkdir(parents=True)
+        if local_lines:
+            (project / "BACKLOG.md").write_text("\n".join(local_lines), encoding="utf-8")
+        (hub / "BACKLOG.md").write_text("## Projects\n### demo\n" + "\n".join(hub_lines), encoding="utf-8")
+        for name, heading, body in notes:
+            (hub / "inbox/hub" / name).write_text(
+                f"---\nfrom: demo\nto: hub\nkind: task\ncreated: 2026-12-25\nstatus: open\n---\n\n# {heading}\n\n{body}\n", encoding="utf-8")
+        return ["--chat", "c", "--backlog-project", str(project), "--backlog-project-name", "demo", "--backlog-hub", str(hub),
+                "--backlog-hub-file", "BACKLOG.md", "--backlog-hub-inbox", "inbox"]
+
+    def test_short_backlog_is_the_coordinators_default_and_full_the_default_elsewhere(self):
+        details = "Подробности " * 40
+        args = self.backlog(
+            [f"- [ ] **Long item** [ready] [heavy] — {details} _(added 2026-12-20)_", "- [ ] **Bare item** [raw]"],
+            notes=[("2026-12-25-note.md", "Remark about backlog.md " + "x" * 200, "Body")],
+            local_lines=["- [ ] **Local item** [ready] — short text"])
+        full, _ = self.call("list_backlog", {}, args)
+        self.assertEqual(full["hub"]["items"][0]["details"], details.strip())
+        self.assertEqual(full["hub"]["pending_inbox_notes"][0]["excerpt"], "Body")
+        self.assertNotIn("next_offset", full)
+
+        short, _ = self.call("list_backlog", {}, args + self.COORDINATOR)
+        row = short["hub"]["items"][0]
+        self.assertEqual((row["title"], row["readiness"], row["effort"], row["added"], row["section"], row["line"]),
+                         ("Long item", "ready", "heavy", "2026-12-20", "demo", 3))
+        self.assertNotIn("details", row)
+        self.assertLessEqual(len(row["excerpt"]), 120)
+        self.assertTrue(row["excerpt"].endswith("…") and row["details_truncated"])
+        self.assertEqual(row["details_chars"], len(details.strip()))
+        self.assertNotIn("excerpt", short["hub"]["items"][1])
+        local = short["local"]["items"][0]
+        self.assertEqual((local["excerpt"], local["file"]), ("short text", "BACKLOG.md"))
+        self.assertNotIn("details_truncated", local)
+        note = short["hub"]["pending_inbox_notes"][0]
+        self.assertEqual(set(note), {"file", "action", "created", "heading"})
+        self.assertEqual((note["action"], len(note["heading"])), ("note", 120))
+        # Either view can be asked for in either chat.
+        self.assertIn("details", self.call("list_backlog", {"view": "full"}, args + self.COORDINATOR)[0]["hub"]["items"][0])
+        self.assertIn("excerpt", self.call("list_backlog", {"view": "short"}, args)[0]["hub"]["items"][0])
+
+    def test_one_backlog_item_is_read_in_full(self):
+        details = "Ж" * 9000 + " END"
+        args = self.backlog(
+            [f"- [ ] **Audit** [ready] — {details}", "- [ ] **Audit the sidebar** [ready] — contrast", "- [ ] **Web polish** [raw] — sidebar pass"],
+            notes=[("2026-12-25-backlog-new-task.md", "Добавить в `BACKLOG.md` задачу: New task", "- " + "y" * 900)]) + self.COORDINATOR
+        # An exact title wins over parts of other titles, and the byte ceiling does not cut it.
+        one, size = self.call("list_backlog", {"item": "audit"}, args)
+        self.assertEqual([item["details"] for item in one["hub"]["items"]], [details])
+        self.assertGreater(size, 12000)
+        self.assertNotIn("truncated", one)
+        # Several matches: short rows and a hint; the details on request.
+        many, _ = self.call("list_backlog", {"item": "sidebar"}, args)
+        self.assertEqual([item["title"] for item in many["hub"]["items"]], ["Audit the sidebar", "Web polish"])
+        self.assertIn("exact title", many["item_hint"])
+        self.assertNotIn("details", many["hub"]["items"][0])
+        # A task that is still an inbox note is readable too, also by the heading the short view shows.
+        for query in ("New task", "2026-12-25-backlog-new-task.md"):
+            note = self.call("list_backlog", {"item": query}, args)[0]["hub"]["pending_inbox_notes"]
+            self.assertEqual([n["text"] for n in note], ["- " + "y" * 900])
+        none, _ = self.call("list_backlog", {"item": "nothing like this"}, args)
+        self.assertEqual((none["matches"], none["hub"]["items"]), (0, []))
+        self.assertIn("No open item", none["item_hint"])
+
+    def test_close_notes_mark_only_their_item(self):
+        section = "в секции `### {}` файла `BACKLOG.md`"
+        args = self.backlog(
+            ["- [ ] **Fix login** [ready]", "- [ ] **Fix login page** [ready]", "- [ ] **Handwritten** [ready]", "- [ ] **Same name** [ready]",
+             "- [ ] **Added only** [ready]"],
+            notes=[("a-backlog-close-1.md", "Закрыть задачу в `BACKLOG.md`: Fix login", "закрыть пункт «Fix login» " + section.format("demo")),
+                   ("b-backlog-close-2.md", "Close backlog.md entries", "Remove «Handwritten»"),
+                   ("c-backlog-close-3.md", "Закрыть задачу в `BACKLOG.md`: Same name", "пункт «Same name» " + section.format("other")),
+                   ("d-backlog-add.md", "Добавить в `BACKLOG.md` задачу: Added only", "text")])
+        for extra in ([], self.COORDINATOR):
+            data, _ = self.call("list_backlog", {}, args + extra)
+            self.assertEqual([i["title"] for i in data["hub"]["items"] if i.get("pending_close")], ["Fix login", "Handwritten"])
+        self.assertEqual([(n["action"], n["heading"]) for n in data["hub"]["pending_inbox_notes"]],
+                         [("close", "Fix login"), ("close", "Close backlog.md entries"), ("close", "Same name"), ("add", "Added only")])
+
+    def test_backlog_pages_reach_every_row_under_the_byte_ceiling(self):
+        args = self.backlog([f"- [ ] **Задача {i}** [ready] — {'Описание ' * 60}" for i in range(60)],
+                            notes=[(f"{i:02d}-backlog.md", f"Заметка {i} " + "ж" * 200, "text") for i in range(50)],
+                            local_lines=[f"- [ ] **Local {i}** [ready]" for i in range(5)])
+        for extra, ceiling in ((self.COORDINATOR, 12000), (["--max-observation-bytes", "9000"], 9000)):
+            seen, offset = [], 0
+            while offset is not None:
+                page, size = self.call("list_backlog", {"offset": offset}, args + extra)
+                self.assertLessEqual(size, ceiling)
+                self.assertEqual((page["local"]["open_count"], page["hub"]["open_count"]), (5, 60))
+                rows = [i["title"] for i in page["local"]["items"] + page["hub"]["items"]] + [n["file"] for n in page["hub"]["pending_inbox_notes"]]
+                self.assertEqual(page["omitted_items"], 115 - offset - len(rows))
+                seen += rows
+                offset = page["next_offset"]
+                self.assertEqual("truncation_hint" in page, offset is not None)
+            self.assertEqual(len(seen), 115)
+            self.assertEqual(len(set(seen)), 115)
+        limited, _ = self.call("list_backlog", {"limit": 3, "offset": 4}, args)
+        self.assertEqual([i["title"] for i in limited["local"]["items"] + limited["hub"]["items"]], ["Local 4", "Задача 0", "Задача 1"])
+        self.assertEqual((limited["next_offset"], limited["omitted_items"]), (7, 108))
+        # The unpaged full list still shows 40 notes and now says how many it leaves out.
+        full, _ = self.call("list_backlog", {}, args)
+        self.assertEqual((len(full["hub"]["pending_inbox_notes"]), full["hub"]["omitted_inbox_notes"]), (40, 10))
+        self.assertIn("offset", full["truncation_hint"])
+
+    def test_backlog_refuses_invalid_paging_and_views(self):
+        args = self.backlog(["- [ ] **A** [ready]"])
+        for bad in ({"view": "tiny"}, {"limit": 0}, {"limit": 201}, {"limit": True}, {"offset": -1}, {"item": ""}, {"path": "/etc"}):
+            with self.subTest(bad=bad):
+                self.call("list_backlog", bad, args, error=True)
+
+    # inspect_chat
+
+    def chat(self, lines, agent="claude-code", events=0, turns=0):
+        timing = {f"turn-{i}": {"startedAt": 800000000 + i * 100, "completedAt": 800000050 + i * 100} for i in range(turns)}
+        create_metadata_db(
+            self.root / "metadata.sqlite",
+            {"projects": [{"id": "p1", "name": "switchboard", "path": "/p"}],
+             "chats": [{"id": self.CID, "title": "T", "projectID": "p1", "updated": 815741411,
+                        "nativeSession": {"nativeID": self.SID, "connection": {"agent": agent, "id": "c"}}}]},
+            {"timing:" + self.CID: timing})
+        folder, name = {"claude-code": ("claude/projects/-p", f"{self.SID}.jsonl"),
+                        "codex": ("codex/sessions/2026", f"rollout-x-{self.SID}.jsonl"),
+                        "antigravity": (f"antigravity/.gemini/antigravity-cli/brain/{self.SID}/.system_generated/logs", "transcript.jsonl")}[agent]
+        (self.root / folder).mkdir(parents=True)
+        (self.root / folder / name).write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in lines), encoding="utf-8")
+        (self.root / "chat-events").mkdir()
+        (self.root / "chat-events" / f"{self.CID}.jsonl").write_text(
+            "\n".join(json.dumps({"date": f"2026-12-10T10:{i:02d}:00Z", "kind": "note", "text": f"event {i} " + "e" * 250}) for i in range(events)),
+            encoding="utf-8")
+        return ["--root", str(self.root), "--chat", "own"]
+
+    def inspect(self, arguments, args):
+        return self.call("inspect_chat", {"id": self.CID, **arguments}, args)
+
+    @staticmethod
+    def said(text, minute=0):
+        return {"type": "assistant", "timestamp": f"2026-12-10T10:{minute:02d}:00Z", "message": {"content": [{"type": "text", "text": text}]}}
+
+    def test_the_full_arguments_of_a_plan_are_readable_for_every_agent(self):
+        plan = {"title": "План", "steps": [{"project": "p", "title": f"Step {i}", "prompt": f"Do  {i}\n" + "Подробно, \"так\" " * 300} for i in range(3)]}
+        raw = json.dumps(plan, ensure_ascii=False)
+        when = "2026-12-10T10:00:00Z"
+        transcripts = {
+            "claude-code": [{"type": "assistant", "timestamp": when, "message": {"content": [
+                {"type": "tool_use", "id": "t", "name": "mcp__switchboard_chats__create_handoff_plan", "input": plan}]}}],
+            "codex": [{"type": "response_item", "timestamp": when, "payload": {
+                "type": "function_call", "name": "create_handoff_plan", "call_id": "t", "arguments": raw}}],
+            "antigravity": [{"type": "PLANNER_RESPONSE", "created_at": when, "tool_calls": [{"name": "create_handoff_plan", "args": plan}]}],
+        }
+        base = self.root
+        for agent, lines in transcripts.items():
+            with self.subTest(agent=agent):
+                self.root = base / agent
+                self.root.mkdir()
+                args = self.chat(lines, agent=agent) + self.COORDINATOR
+                cut, _ = self.inspect({"query": "create_handoff_plan"}, args)
+                event = cut["transcript_events"][0]
+                self.assertEqual((len(event["text"]), event["truncated"], event["total_chars"]), (401, True, len(raw)))
+                self.assertIn("tool_chars", cut["truncation_hint"])
+                for ask in ({"query": "create_handoff_plan", "tool_chars": 50000}, {"kinds": ["tool_call"], "message_chars": 50000},
+                            {"query": "create_handoff_plan", "message_chars": 50000}, {"tool_chars": 50000}):
+                    data, size = self.inspect(ask, args)
+                    event = data["transcript_events"][0]
+                    self.assertEqual(json.loads(event["text"]), plan)
+                    self.assertNotIn("truncated", event)
+                    self.assertNotIn("truncation_hint", data)
+                    self.assertGreater(size, 12000)
+                # message_chars without a filter for tools keeps them short, as before.
+                self.assertEqual(len(self.inspect({"message_chars": 50000}, args)[0]["transcript_events"][0]["text"]), 401)
+        self.call("inspect_chat", {"id": self.CID, "tool_chars": 99}, args, error=True)
+        self.call("inspect_chat", {"id": self.CID, "tool_chars": True}, args, error=True)
+
+    def test_a_filter_leaves_the_diagnostics_out_unless_asked(self):
+        args = self.chat([self.said("hello")], events=40, turns=12)
+        lists = ("turns", "app_events", "refused_requests", "denied_then_retried")
+        for ask in ({"query": "hello"}, {"kinds": ["assistant"]}, {"include_diagnostics": False}):
+            data, _ = self.inspect(ask, args)
+            self.assertTrue(data["diagnostics_omitted"])
+            self.assertIn("include_diagnostics", data["diagnostics_hint"])
+            self.assertFalse(set(lists) & set(data))
+        for ask in ({}, {"query": "hello", "include_diagnostics": True}):
+            data, _ = self.inspect(ask, args)
+            self.assertEqual((len(data["turns"]), len(data["app_events"])), (10, 30))
+            self.assertEqual((data["omitted_turns"], data["omitted_app_events"]), (2, 10))
+            self.assertNotIn("diagnostics_omitted", data)
+        brief, _ = self.inspect({}, args + ["--coordinator"])
+        self.assertEqual((len(brief["turns"]), len(brief["app_events"])), (5, 10))
+        self.assertEqual((brief["omitted_turns"], brief["omitted_app_events"]), (7, 30))
+        self.assertEqual(brief["app_events"][-1]["text"][:8], "event 39")
+        self.assertIn("include_diagnostics", brief["diagnostics_hint"])
+        self.call("inspect_chat", {"id": self.CID, "include_diagnostics": "yes"}, args, error=True)
+
+    def test_matching_events_outlive_the_diagnostics_under_the_byte_ceiling(self):
+        args = self.chat([self.said(f"match {i} " + "m" * 900, minute=i) for i in range(10)], events=30, turns=10) + self.COORDINATOR
+        filtered, size = self.inspect({"query": "match", "include_diagnostics": True}, args)
+        self.assertLessEqual(size, 12000)
+        self.assertEqual(len(filtered["transcript_events"]), 10)
+        self.assertGreater(filtered["omitted_app_events"], 0)
+        self.assertEqual(filtered["omitted_app_events"] + len(filtered["app_events"]), 30)
+        self.assertTrue(filtered["truncated"] and filtered["truncation_hint"])
+        plain, size = self.inspect({"include_diagnostics": True}, args)
+        self.assertLessEqual(size, 12000)
+        self.assertLess(len(plain["transcript_events"]), 10)
+        self.assertIsNotNone(plain["next_before"])
+
+    def test_every_chat_tool_says_how_to_read_what_the_ceiling_cut(self):
+        snap, index = self.root / "chat-directory.json", self.root / "chat-index.sqlite"
+        snap.write_text(json.dumps({"generatedAt": "2026-12-19T10:00:00Z", "chats": [
+            {"id": f"c{i}", "title": "t" * 200, "project": "p", "state": "unread", "updated": f"2026-12-19T10:{i:02d}:00Z",
+             "messages": [{"role": "user", "text": "m" * 3000}] * 8} for i in range(60)]}), encoding="utf-8")
+        create_chat_index_db(
+            index,
+            [(f"c{i}", "p1", "p", "/p", f"Chat {i}", "Claude", 0, 1700000000.0 + i, "s", 1700000000.0, 1700000000.0, 160, "word " * 80) for i in range(30)],
+            [("c0", pos, "user", 1700000000.0, "word " * 700) for pos in range(160)])
+        args = ["--snapshot", str(snap), "--index", str(index), "--chat", "own"]
+        calls = [("list_chats", {"filter": "all"}, "filter"), ("read_chat", {"chat_id": "c0"}, "message_chars"),
+                 ("search_chats", {"limit": 30}, "next_offset"), ("chat_outline", {"chat_id": "c0"}, "read_messages"),
+                 ("read_messages", {"chat_id": "c0", "count": 20}, "max_chars")]
+        for name, arguments, way in calls:
+            with self.subTest(tool=name):
+                data, size = self.call(name, arguments, args + self.COORDINATOR)
+                self.assertLessEqual(size, 12000)
+                self.assertTrue(data["truncated"])
+                self.assertIn(way, data["truncation_hint"])
+        read, _ = self.call("read_chat", {"chat_id": "c0"}, args + self.COORDINATOR)
+        self.assertEqual(read["omitted_messages"], 8 - len(read["messages"]))
+        whole, _ = self.call("search_chats", {"limit": 5}, args)
+        self.assertNotIn("truncation_hint", whole)
+        self.assertTrue(whole["chats"][0]["first_request"].endswith("…"))
+
+
 if __name__ == "__main__":
     unittest.main()

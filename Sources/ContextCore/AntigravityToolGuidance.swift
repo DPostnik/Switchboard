@@ -35,12 +35,12 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "list_chats",
                 enums: ["filter": ["waiting", "working", "all"]],
-                shape: #"list_chats: {"filter":"waiting|working|all","project":"..."}"#
+                shape: #"list_chats: {"filter":"waiting|working|all","project":""}"#
             ))
             specs.append(ToolSpec(
                 tool: "read_chat",
                 required: ["chat_id"],
-                shape: #"read_chat: {"chat_id*":"...","last_n":8}"#
+                shape: #"read_chat: {"chat_id*":"","last_n":8}"#
             ))
         }
         if capabilities.search {
@@ -52,12 +52,12 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "search_chats",
                 enums: searchEnums,
-                shape: #"search_chats: {"query":"...","match":"all|any","agent":"...","project":"...","project_id":"...","archived":"all|archived|active"\#(scheduledField),"since":"YYYY-MM-DD","until":"YYYY-MM-DD","limit":20,"offset":0}"#
+                shape: #"search_chats: {"query":"","match":"all|any","agent":"","project":"","project_id":"","archived":"all|archived|active"\#(scheduledField),"since":"YYYY-MM-DD","until":"YYYY-MM-DD","limit":20,"offset":0}"#
             ))
             specs.append(ToolSpec(
                 tool: "chat_outline",
                 required: ["chat_id"],
-                shape: #"chat_outline: {"chat_id*":"..."}"#
+                shape: #"chat_outline: {"chat_id*":""}"#
             ))
             specs.append(ToolSpec(
                 tool: "read_messages",
@@ -69,7 +69,7 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "inspect_chat",
                 required: ["id"],
-                shape: #"inspect_chat: {"id*":"switchboard-chat:<UUID>","events":40,"before":0,"kinds":["user","assistant"],"query":"...","message_chars":50000}"#
+                shape: #"inspect_chat: {"id*":"switchboard-chat:<UUID>","events":40,"before":0,"kinds":["user","tool_call"],"query":"","message_chars":50000,"tool_chars":50000,"include_diagnostics":false}"#
             ))
         }
         if capabilities.diagnostics {
@@ -84,7 +84,7 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "app_log",
                 enums: ["category": appLogCategories, "level": ["default", "info", "debug"]],
-                shape: #"app_log: {"minutes":"5 (1..60, <=15)","category":"...","level":"default|info|debug","limit":100}"#
+                shape: #"app_log: {"minutes":"5 (1..60, <=15)","category":"","level":"default|info|debug","limit":100}"#
             ))
             specs.append(ToolSpec(
                 tool: "request_app_restart",
@@ -121,7 +121,7 @@ public enum AntigravityToolGuidance {
                     "reviewer_effort": PlanReview.supportedEfforts,
                     "author_effort": PlanReview.supportedEfforts,
                 ],
-                shape: #"start_cross_review: {"task":"...","rounds":2,"reviewer":"...","reviewer_effort":"low|medium|high|xhigh|max","author":"...","author_effort":"...","resume":false}"#
+                shape: #"start_cross_review: {"task":"","rounds":2,"reviewer":"","reviewer_effort":"low|medium|high|xhigh|max","author":"","author_effort":"","resume":false}"#
             ))
         }
         if capabilities.planReview {
@@ -134,8 +134,8 @@ public enum AntigravityToolGuidance {
         if capabilities.backlogRead {
             specs.append(ToolSpec(
                 tool: "list_backlog",
-                enums: ["source": ["all", "local", "hub"], "status": ["all", "ready", "raw"]],
-                shape: #"list_backlog: {"source":"all|local|hub","project":"...","status":"all|ready|raw"}"#
+                enums: ["source": ["all", "local", "hub"], "status": ["all", "ready", "raw"], "view": ["short", "full"]],
+                shape: #"list_backlog: {"source":"all|local|hub","project":"","status":"all|ready|raw","view":"short|full","item":"","limit":50,"offset":0}"#
             ))
         }
         if capabilities.backlogWrite {
@@ -143,28 +143,28 @@ public enum AntigravityToolGuidance {
                 tool: "add_backlog_item",
                 required: ["title"],
                 enums: ["status": ["ready", "raw"], "effort": ["light", "heavy"], "source": ["auto", "local", "hub"]],
-                shape: #"add_backlog_item: {"title*":"...","details":"...","status":"ready|raw","effort":"light|heavy","source":"auto|local|hub","project":"..."}"#
+                shape: #"add_backlog_item: {"title*":"","details":"","status":"ready|raw","effort":"light|heavy","source":"auto|local|hub","project":""}"#
             ))
             specs.append(ToolSpec(
                 tool: "close_backlog_item",
                 required: ["item"],
                 enums: ["source": ["auto", "local", "hub"]],
-                shape: #"close_backlog_item: {"item*":"...","resolution":"...","source":"auto|local|hub","project":"..."}"#
+                shape: #"close_backlog_item: {"item*":"","resolution":"","source":"auto|local|hub","project":""}"#
             ))
         }
         if capabilities.appState {
             specs.append(ToolSpec(
                 tool: "list_scheduled_jobs",
-                shape: #"list_scheduled_jobs: {"project":"...","enabled":true,"engine":"...","include_recent_runs":3,"limit":20,"offset":0}"#
+                shape: #"list_scheduled_jobs: {"project":"","enabled":true,"engine":"","include_recent_runs":3,"limit":20,"offset":0}"#
             ))
             specs.append(ToolSpec(
                 tool: "get_scheduled_job",
                 required: ["id"],
-                shape: #"get_scheduled_job: {"id*":"...","runs_limit":5,"include_prompt":true,"prompt_max_chars":2000}"#
+                shape: #"get_scheduled_job: {"id*":"","runs_limit":5,"include_prompt":true,"prompt_max_chars":2000}"#
             ))
             specs.append(ToolSpec(
                 tool: "get_project_settings",
-                shape: #"get_project_settings: {"project":"...","include_hidden":true,"include_origins":false,"limit":20,"offset":0}"#
+                shape: #"get_project_settings: {"project":"","include_hidden":true,"include_origins":false,"limit":20,"offset":0}"#
             ))
             specs.append(ToolSpec(
                 tool: "usage_summary",
@@ -177,7 +177,7 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "query_capability_ledger",
                 enums: ["mode": ["events", "summary", "daily"]],
-                shape: #"query_capability_ledger: {"mode":"events|summary|daily","since":"...","until":"...","project":"...","chat_id":"...","role":"...","agent":"...","tool":"...","capability":"...","decision":"...","only_non_allowed":false,"reason":"...","limit":20,"offset":0}"#
+                shape: #"query_capability_ledger: {"mode":"events|summary|daily","since":"","until":"","project":"","chat_id":"","role":"","agent":"","tool":"","capability":"","decision":"","only_non_allowed":false,"reason":"","limit":20,"offset":0}"#
             ))
         }
         if capabilities.scheduleWrite {
@@ -253,7 +253,7 @@ public enum AntigravityToolGuidance {
         specs.map { "  - \($0.shape)" }.joined(separator: "\n")
     }
 
-    /// Antigravity cheat sheet for `switchboard_chats` (`<= 2,200` chars without `appState`, `<= 3,100` chars with `.all`).
+    /// Antigravity cheat sheet for `switchboard_chats` (`<= 2,200` chars without `appState`, `<= 3,950` chars with `.all`).
     public static func antigravityChatDirectory(_ capabilities: ChatDirectory.Capabilities) -> String? {
         let specs = chatDirectorySpecs(for: capabilities)
         guard !specs.isEmpty else { return nil }
@@ -266,7 +266,7 @@ public enum AntigravityToolGuidance {
             categoriesNote = ""
         }
         return """
-            Cheat-sheet `ServerName="switchboard_chats"` (call directly without reading JSON schemas; `*` = required):
+            Cheat-sheet `ServerName="switchboard_chats"` (skip JSON schemas; `*` = required):
             \(sheet)\(categoriesNote)
             """
     }

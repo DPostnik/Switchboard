@@ -34,6 +34,8 @@ PROTECTED_ID_KEYS = frozenset({
     "link",
     "parent_chat_reference",
 })
+# Reading instructions for the caller: the byte budget never shortens them.
+HINT_KEYS = frozenset({"truncation_hint", "diagnostics_hint", "item_hint"})
 SAFE_ID_RE = re.compile(r"^(?:switchboard-chat:)?(?:web:|mobile:|subagent:)?[A-Za-z0-9][A-Za-z0-9:_./-]{0,160}$")
 REDACTIONS = [
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{12,}"), r"\1 [redacted]"),
@@ -143,11 +145,12 @@ def _is_checkpointed_wal_without_shm(resolved):
 class RuntimeContext:
     """Long-lived read-only SQLite connection cache and data_version-validated state['app'] cache."""
 
-    def __init__(self, root=None, index=None, max_observation_bytes=None, app_state=False):
+    def __init__(self, root=None, index=None, max_observation_bytes=None, app_state=False, coordinator=False):
         self.root = str(root) if root else None
         self.index = str(index) if index else None
         self.max_observation_bytes = max_observation_bytes
         self.app_state = bool(app_state)
+        self.coordinator = bool(coordinator)
         self._conns = {}  # resolved_path -> (sqlite3.Connection, identity_tuple, is_immutable)
         self._app_cache_conn = None
         self._app_cache_version = None
@@ -307,6 +310,16 @@ def message_entry(base, text, limit):
     return {**base, "text": cleaned}
 
 
+def detail_entry(base, value, limit=TEXT_LIMIT):
+    """Event entry for anything but a chat message: one line at the default limit, original formatting above it."""
+    raw = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False) if value else ""
+    raw = raw.strip()
+    entry = message_entry(base, " ".join(raw.split()) if limit <= TEXT_LIMIT else raw, limit)
+    if entry.get("truncated"):
+        entry["total_chars"] = len(raw)
+    return entry
+
+
 def local_iso(value, reference=False):
     """ISO time in the Mac's time zone from Unix seconds, app seconds (since 2001) or an ISO string."""
     try:
@@ -413,7 +426,7 @@ def _find_longest_trimmable_string(obj, preferred_keys, min_bytes=24):
         nonlocal best
         if isinstance(node, dict):
             for k, v in node.items():
-                if k in PROTECTED_ID_KEYS:
+                if k in PROTECTED_ID_KEYS or k in HINT_KEYS:
                     continue
                 if isinstance(v, str):
                     blen = len(v.encode("utf-8"))
@@ -449,6 +462,8 @@ def shape_utf8_budget(
     secondary_lists=(),
     text_fields=("text", "prompt", "output", "target", "first_request", "summary", "snippet"),
     on_drop=None,
+    trim_secondary_first=False,
+    hint=None,
 ):
     """Shape a JSON-serializable response dict to fit within max_bytes UTF-8 bytes.
 
@@ -456,10 +471,26 @@ def shape_utf8_budget(
     - No-op when max_bytes is None or payload already fits.
     - Never drops a non-empty primary list down to 0 items; instead shrinks text fields and sets `truncated: True`.
     - Never truncates protected identifier keys (`id`, `chat_id`, `project_id`, etc.).
+    - `trim_secondary_first` empties `secondary_lists` before any item of the primary list is dropped.
+    - Every item cut from a secondary list is counted in `omitted_<list>`; `hint` tells the caller how to read the rest.
     """
     if max_bytes is None or utf8_json_bytes(result) <= max_bytes:
         return result
+    if hint:
+        result["truncation_hint"] = hint
 
+    def trim_secondary():
+        for sec_key, sec_drop_from in secondary_lists:
+            sec = result.get(sec_key)
+            if not isinstance(sec, list):
+                continue
+            while sec and utf8_json_bytes(result) > max_bytes:
+                sec.pop(0 if sec_drop_from == "front" else -1)
+                result["omitted_" + sec_key] = result.get("omitted_" + sec_key, 0) + 1
+                result["truncated"] = True
+
+    if trim_secondary_first:
+        trim_secondary()
     dropped_count = 0
     if list_key and isinstance(result.get(list_key), list):
         items = result[list_key]
@@ -475,17 +506,8 @@ def shape_utf8_budget(
         if dropped_count > 0 and on_drop is not None:
             on_drop(result, dropped_count)
 
-    # Trim optional secondary lists (e.g. app_events, turns, recent_runs) before cutting the kept primary item's text.
-    for sec_key, sec_drop_from in secondary_lists:
-        sec = result.get(sec_key)
-        if not isinstance(sec, list):
-            continue
-        while sec and utf8_json_bytes(result) > max_bytes:
-            if sec_drop_from == "front":
-                sec.pop(0)
-            else:
-                sec.pop()
-            result["truncated"] = True
+    # Trim optional secondary lists (e.g. app_events, turns) before cutting the kept primary item's text.
+    trim_secondary()
 
     preferred = frozenset(text_fields)
     for _ in range(64):

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The Overview coordinator now gets shorter tool outputs by default (a compact `list_backlog` view with `pending_close` markers, one-line inbox notes, single-item full read via `item`, and `limit`/`offset` paging; a 12,000-byte output cap for Claude and Codex coordinators while Antigravity keeps its 9,000-byte cap; explicit truncation markers and recovery hints on every cut response), `inspect_chat` omits `turns`, `app_events`, and `refused_requests` when `kinds` or `query` is set (re-enable with `include_diagnostics: true`), and full tool-call arguments such as `create_handoff_plan` steps can now be read via `tool_chars` (or filtered `message_chars`) up to 50,000 characters instead of being cut at 400.
+
 - Scrolling up slightly in a chat on the mobile web client (for example right after opening it from Overview) no longer jumps to the beginning when older messages finish loading or earlier messages expand above the viewport; opening at the latest or unread reply, streaming updates, and returning from the background keep their expected position.
 
 - Messages sent to the Overview coordinator while it is replying now appear at once in a queue panel above its composer (even when the panel is collapsed, under a handoff card, or after switching Overview tabs), where they can be edited, reordered, sent now, resumed, or removed; messages sent to an existing coordinator during an app restart are held for the next launch without leaving a stale sending bubble, refused queue edits return to the coordinator's field, and files can be dropped onto the coordinator panel.

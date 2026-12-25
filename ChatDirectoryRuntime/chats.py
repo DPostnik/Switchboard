@@ -16,6 +16,17 @@ import sqlite3
 
 _COMMON_MODULE = None
 
+LIST_CHATS_HINT = "The list is cut to fit. Narrow it with filter or project."
+READ_CHAT_HINT = "Messages are cut to fit. Ask for fewer with last_n, or read them in full with inspect_chat (message_chars) or read_messages (max_chars)."
+SEARCH_HINT = "The list is cut to fit. Continue with offset=next_offset, or narrow the query, project or dates."
+OUTLINE_HINT = "Some user messages are left out. Read any part of the chat with read_messages (start, count, max_chars)."
+READ_MESSAGES_HINT = "Texts or messages are cut. Continue with start=next_start; pass max_chars (up to 50000) to read a long message in full."
+INSPECT_HINT = ("Events or texts are cut. Read older events with before=next_before; narrow with kinds or query; pass message_chars "
+                "for full messages and tool_chars for full tool calls, tool results and other events (each up to 50000).")
+DIAGNOSTICS_HINT = "Pass include_diagnostics=true for the latest turns, app events and refused requests."
+COORDINATOR_TURNS = 5
+COORDINATOR_APP_EVENTS = 10
+
 
 def _common():
     global _COMMON_MODULE
@@ -70,8 +81,16 @@ def list_chats(snapshot, own, arguments, ctx=None):
     if budget is not None:
         def _on_drop(res, _dropped):
             res["omitted_chats"] = total - len(res["chats"])
-        common.shape_utf8_budget(result, budget, list_key="chats", drop_from="end", on_drop=_on_drop)
+        common.shape_utf8_budget(result, budget, list_key="chats", drop_from="end", on_drop=_on_drop, hint=LIST_CHATS_HINT)
     return result
+
+
+def _shape_read_chat(result, budget):
+    total = len(result["messages"])
+
+    def _on_drop(res, _dropped):
+        res["omitted_messages"] = total - len(res["messages"])
+    _common().shape_utf8_budget(result, budget, list_key="messages", drop_from="front", on_drop=_on_drop, hint=READ_CHAT_HINT)
 
 
 def read_chat(snapshot, arguments, ctx=None, index=None):
@@ -89,7 +108,7 @@ def read_chat(snapshot, arguments, ctx=None, index=None):
             }
             budget = common.effective_budget(ctx.max_observation_bytes if ctx is not None else None)
             if budget is not None:
-                common.shape_utf8_budget(result, budget, list_key="messages", drop_from="front")
+                _shape_read_chat(result, budget)
             return result
     if index and norm_chat_id:
         active_ctx, owned = _with_ctx(ctx, index=index)
@@ -111,7 +130,7 @@ def read_chat(snapshot, arguments, ctx=None, index=None):
                 }
                 budget = common.effective_budget(active_ctx.max_observation_bytes)
                 if budget is not None:
-                    common.shape_utf8_budget(result, budget, list_key="messages", drop_from="front")
+                    _shape_read_chat(result, budget)
                 return result
         except (sqlite3.Error, ValueError):
             pass
@@ -157,7 +176,7 @@ def chat_card(row):
     common = _common()
     return {"chat_id": row["id"], "title": row["title"], "project": row["project"], "agent": row["agent"],
             "archived": bool(row["archived"]), "started": common.stamp(row["started"]), "last_activity": common.stamp(row["updated"]),
-            "messages": row["message_count"], "first_request": (row["first_request"] or "")[:200],
+            "messages": row["message_count"], "first_request": common.short(row["first_request"], 200),
             "link": "switchboard-chat:" + row["id"]}
 
 
@@ -298,7 +317,7 @@ def search_chats(index, own, arguments, ctx=None):
                 if budget is not None:
                     def _on_drop_list(res, _dropped):
                         res["next_offset"] = offset + len(res["chats"]) if offset + len(res["chats"]) < total else None
-                    common.shape_utf8_budget(result, budget, list_key="chats", drop_from="end", on_drop=_on_drop_list)
+                    common.shape_utf8_budget(result, budget, list_key="chats", drop_from="end", on_drop=_on_drop_list, hint=SEARCH_HINT)
                 return result
             try:
                 hits = db.execute(
@@ -336,7 +355,7 @@ def search_chats(index, own, arguments, ctx=None):
             if budget is not None:
                 def _on_drop_search(res, _dropped):
                     res["next_offset"] = offset + len(res["chats"]) if offset + len(res["chats"]) < total_matched else None
-                common.shape_utf8_budget(result, budget, list_key="chats", drop_from="end", on_drop=_on_drop_search)
+                common.shape_utf8_budget(result, budget, list_key="chats", drop_from="end", on_drop=_on_drop_search, hint=SEARCH_HINT)
             return result
         except sqlite3.Error:
             active_ctx.drop_connection(index)
@@ -361,7 +380,7 @@ def chat_outline(index, arguments, ctx=None):
         except sqlite3.Error:
             active_ctx.drop_connection(index)
             raise ValueError("The chat index is not available yet. Switchboard builds it in the background; try again in a minute.")
-        lines = [{"position": item["position"], "date": common.stamp(item["date"]), "text": " ".join(item["text"].split())[:200]} for item in requests]
+        lines = [{"position": item["position"], "date": common.stamp(item["date"]), "text": common.short(item["text"], 200)} for item in requests]
         total_user = len(lines)
         omitted = 0
         if len(lines) > 150:
@@ -369,11 +388,13 @@ def chat_outline(index, arguments, ctx=None):
             lines = lines[:50] + lines[-100:]
         result = chat_card(row)
         result.update({"summary": row["summary"] or None, "user_messages": lines, "omitted_user_messages": omitted})
+        if omitted:
+            result["truncation_hint"] = OUTLINE_HINT
         budget = common.effective_budget(active_ctx.max_observation_bytes)
         if budget is not None:
             def _on_drop_outline(res, _dropped):
                 res["omitted_user_messages"] = total_user - len(res["user_messages"])
-            common.shape_utf8_budget(result, budget, list_key="user_messages", drop_from="end", on_drop=_on_drop_outline)
+            common.shape_utf8_budget(result, budget, list_key="user_messages", drop_from="end", on_drop=_on_drop_outline, hint=OUTLINE_HINT)
         return result
     finally:
         if owned:
@@ -413,6 +434,8 @@ def read_messages(index, arguments, ctx=None):
         total_messages = row["message_count"]
         following = start + count if start + count < total_messages else None
         result = {"title": row["title"], "total_messages": total_messages, "messages": messages, "next_start": following}
+        if any(entry.get("truncated") for entry in messages):
+            result["truncation_hint"] = READ_MESSAGES_HINT
         budget = common.effective_budget(
             active_ctx.max_observation_bytes,
             requested_chars=max_chars if explicit_max_chars else None,
@@ -423,7 +446,7 @@ def read_messages(index, arguments, ctx=None):
                 if kept:
                     next_pos = kept[-1]["position"] + 1
                     res["next_start"] = next_pos if next_pos < total_messages else None
-            common.shape_utf8_budget(result, budget, list_key="messages", drop_from="end", on_drop=_on_drop_msgs)
+            common.shape_utf8_budget(result, budget, list_key="messages", drop_from="end", on_drop=_on_drop_msgs, hint=READ_MESSAGES_HINT)
         return result
     finally:
         if owned:
@@ -486,22 +509,24 @@ def transcript_path(root, session):
     return max(found, key=os.path.getmtime) if found else None
 
 
-def claude_events(value, message_limit=None):
+def claude_events(value, message_limit=None, tool_limit=None):
     common = _common()
     if message_limit is None:
         message_limit = common.MESSAGE_LIMIT
+    if tool_limit is None:
+        tool_limit = common.TEXT_LIMIT
     kind, when, message = value.get("type"), value.get("timestamp"), value.get("message") or {}
     if kind not in ("user", "assistant", "system") or value.get("isSidechain"):
         return []
     if kind == "system":
-        return [{"time": when, "kind": "system", "text": common.short(value.get("content") or value.get("subtype"))}]
+        return [common.detail_entry({"time": when, "kind": "system"}, value.get("content") or value.get("subtype"), tool_limit)]
     content = message.get("content")
     if isinstance(content, str):
         if content.lstrip().startswith("<task-notification>"):
             status = re.search(r"<status>(.*?)</status>", content, re.S)
             summary = re.search(r"<summary>(.*?)</summary>", content, re.S)
-            return [{"time": when, "kind": "task_notification", "status": status and status.group(1).strip(),
-                     "text": common.short(summary.group(1) if summary else content)}]
+            return [common.detail_entry({"time": when, "kind": "task_notification", "status": status and status.group(1).strip()},
+                                        summary.group(1) if summary else content, tool_limit)]
         return [common.message_entry({"time": when, "kind": kind}, content, message_limit)]
     events = []
     for part in content or []:
@@ -511,47 +536,52 @@ def claude_events(value, message_limit=None):
             events.append(common.message_entry({"time": when, "kind": kind}, part["text"], message_limit))
         elif part.get("type") == "tool_use":
             arguments = part.get("input") or {}
-            events.append({"time": when, "kind": "tool_call", "tool": part.get("name"), "id": part.get("id"),
-                           "text": common.short(json.dumps(arguments, ensure_ascii=False))})
+            events.append(common.detail_entry({"time": when, "kind": "tool_call", "tool": part.get("name"), "id": part.get("id")},
+                                              json.dumps(arguments, ensure_ascii=False), tool_limit))
         elif part.get("type") == "tool_result":
             result = part.get("content")
             if isinstance(result, list):
                 result = " ".join(item.get("text", "") for item in result if isinstance(item, dict))
-            events.append({"time": when, "kind": "tool_result", "id": part.get("tool_use_id"),
-                           "error": bool(part.get("is_error")), "text": common.short(result)})
+            events.append(common.detail_entry({"time": when, "kind": "tool_result", "id": part.get("tool_use_id"),
+                                               "error": bool(part.get("is_error"))}, result, tool_limit))
     return events
 
 
-def codex_events(value, message_limit=None):
+def codex_events(value, message_limit=None, tool_limit=None):
     common = _common()
     if message_limit is None:
         message_limit = common.MESSAGE_LIMIT
+    if tool_limit is None:
+        tool_limit = common.TEXT_LIMIT
     when, payload = value.get("timestamp"), value.get("payload") or {}
     kind, item = value.get("type"), payload.get("type")
     if kind == "event_msg" and item in ("task_started", "task_complete", "turn_aborted", "error", "stream_error"):
-        return [{"time": when, "kind": item, "text": common.short(payload.get("message") or payload.get("reason") or payload.get("last_agent_message"))}]
+        return [common.detail_entry({"time": when, "kind": item},
+                                    payload.get("message") or payload.get("reason") or payload.get("last_agent_message"), tool_limit)]
     if kind != "response_item":
         return []
     if item == "message":
         text = "\n".join(part.get("text", "") for part in payload.get("content") or [] if isinstance(part, dict) and part.get("text"))
         return [common.message_entry({"time": when, "kind": payload.get("role", "message")}, text, message_limit)] if text.strip() else []
     if item in ("function_call", "custom_tool_call", "local_shell_call"):
-        return [{"time": when, "kind": "tool_call", "tool": payload.get("name") or item, "id": payload.get("call_id"),
-                 "text": common.short(payload.get("arguments") or payload.get("input") or payload.get("action"))}]
+        return [common.detail_entry({"time": when, "kind": "tool_call", "tool": payload.get("name") or item, "id": payload.get("call_id")},
+                                    payload.get("arguments") or payload.get("input") or payload.get("action"), tool_limit)]
     if item in ("function_call_output", "custom_tool_call_output"):
         output = payload.get("output")
         if isinstance(output, dict):
             output = output.get("content") or output
         if isinstance(output, list):
             output = " ".join(part.get("text", "") for part in output if isinstance(part, dict))
-        return [{"time": when, "kind": "tool_result", "id": payload.get("call_id"), "text": common.short(output)}]
+        return [common.detail_entry({"time": when, "kind": "tool_result", "id": payload.get("call_id")}, output, tool_limit)]
     return []
 
 
-def antigravity_events(value, message_limit=None):
+def antigravity_events(value, message_limit=None, tool_limit=None):
     common = _common()
     if message_limit is None:
         message_limit = common.MESSAGE_LIMIT
+    if tool_limit is None:
+        tool_limit = common.TEXT_LIMIT
     kind, when = value.get("type"), value.get("created_at")
     if kind == "USER_INPUT":
         content = value.get("content") or ""
@@ -567,20 +597,20 @@ def antigravity_events(value, message_limit=None):
             if not isinstance(call, dict):
                 continue
             arguments = call.get("args") or {}
-            events.append({"time": when, "kind": "tool_call", "tool": call.get("name"),
-                           "text": common.short(json.dumps(arguments, ensure_ascii=False))})
+            events.append(common.detail_entry({"time": when, "kind": "tool_call", "tool": call.get("name")},
+                                              json.dumps(arguments, ensure_ascii=False), tool_limit))
         return events
     if kind == "GENERIC":
         content = value.get("content") or ""
         if isinstance(content, str) and content.strip():
-            return [{"time": when, "kind": "tool_result", "error": value.get("status") == "ERROR", "text": common.short(content)}]
+            return [common.detail_entry({"time": when, "kind": "tool_result", "error": value.get("status") == "ERROR"}, content, tool_limit)]
         return []
     if kind == "ERROR_MESSAGE":
         text = value.get("error") or value.get("content") or ""
-        return [{"time": when, "kind": "error", "text": common.short(text)}] if str(text).strip() else []
+        return [common.detail_entry({"time": when, "kind": "error"}, text, tool_limit)] if str(text).strip() else []
     if kind in ("SYSTEM_MESSAGE", "CHECKPOINT"):
         content = value.get("content") or ""
-        return [{"time": when, "kind": "system", "text": common.short(content)}] if isinstance(content, str) and content.strip() else []
+        return [common.detail_entry({"time": when, "kind": "system"}, content, tool_limit)] if isinstance(content, str) and content.strip() else []
     return []
 
 
@@ -622,8 +652,10 @@ def _page_events(all_events, count, before, kinds_set=None, query_lower=None):
     return kept_events, kept_raw_indices, raw_total, next_before
 
 
-def _collect_snapshot_events(root, chat_id, message_limit, ctx):
+def _collect_snapshot_events(root, chat_id, message_limit, ctx, tool_limit=None):
     common = _common()
+    if tool_limit is None:
+        tool_limit = common.TEXT_LIMIT
     snapshot = ctx.state_value("transcript:" + chat_id, root=root) or {}
     raw = snapshot.get("items")
     if not isinstance(raw, list) or not raw:
@@ -643,7 +675,7 @@ def _collect_snapshot_events(root, chat_id, message_limit, ctx):
         if kind in ("user", "assistant"):
             entry = common.message_entry({"time": when, "kind": kind}, text, message_limit)
         else:
-            entry = {"time": when, "kind": kind, "text": common.short(text)}
+            entry = common.detail_entry({"time": when, "kind": kind}, text, tool_limit)
         if kind == "activity":
             if item_id.endswith(":result"):
                 entry["kind"] = "tool_result"
@@ -670,7 +702,7 @@ def snapshot_events(root, chat_id, count, before, message_limit=None, ctx=None, 
     return kept
 
 
-def _collect_transcript_events(path, agent, message_limit):
+def _collect_transcript_events(path, agent, message_limit, tool_limit=None):
     common = _common()
     if agent == "claude-code":
         parse = claude_events
@@ -686,7 +718,7 @@ def _collect_transcript_events(path, agent, message_limit):
             except ValueError:
                 continue
             if isinstance(value, dict):
-                events.extend(parse(value, message_limit))
+                events.extend(parse(value, message_limit, tool_limit))
     for event in events:
         event["time"] = common.local_iso(event["time"]) or event["time"]
     return events
@@ -701,8 +733,11 @@ def transcript_events(path, agent, count, before, message_limit=None, kinds_set=
     return kept
 
 
-def app_events(root, names):
+def app_events(root, names, limit=30, text_limit=None):
+    """The latest `limit` events and the number of older ones."""
     common = _common()
+    if text_limit is None:
+        text_limit = common.TEXT_LIMIT
     events = []
     root_str = str(root)
     for name in names:
@@ -715,13 +750,13 @@ def app_events(root, names):
                         value = json.loads(line)
                     except ValueError:
                         continue
-                    events.append({"time": value.get("date"), "kind": value.get("kind"), "text": common.short(value.get("text"))})
+                    events.append(common.detail_entry({"time": value.get("date"), "kind": value.get("kind")}, value.get("text"), text_limit))
         except OSError:
             continue
     events.sort(key=lambda event: event["time"] or "")
     for event in events:
         event["time"] = common.local_iso(event["time"]) or event["time"]
-    return events[-30:]
+    return events[-limit:], max(0, len(events) - limit)
 
 
 def refused_requests(root, chat, ctx=None):
@@ -766,7 +801,8 @@ def denied_then_retried(root, chat, ctx=None):
     return {"denied": row["denied"], "retried": row["retried"]}
 
 
-def turns(root, chat, ctx=None):
+def turns(root, chat, ctx=None, limit=10):
+    """The latest `limit` turns and the number of older ones."""
     common = _common()
     active_ctx, owned = _with_ctx(ctx, root=root)
     try:
@@ -785,7 +821,7 @@ def turns(root, chat, ctx=None):
                      "output_tokens": ((value.get("tokens") or {}).get("counts") or {}).get("output"),
                      "files_changed": changes.get("files"), "_order": completed or started or 0})
     rows.sort(key=lambda row: row.pop("_order"))
-    return rows[-10:]
+    return rows[-limit:], max(0, len(rows) - limit)
 
 
 def allowed_chats(path, own):
@@ -829,6 +865,20 @@ def inspect_chat(root, own, references, arguments, ctx=None):
             if cleaned_q:
                 query_lower = cleaned_q
 
+        raw_tool_chars = arguments.get("tool_chars")
+        if raw_tool_chars is not None and (type(raw_tool_chars) is not int or not 100 <= raw_tool_chars <= common.MAX_MESSAGE_LIMIT):
+            raise ValueError(f"tool_chars must be an integer between 100 and {common.MAX_MESSAGE_LIMIT}")
+        include_diagnostics = arguments.get("include_diagnostics")
+        if include_diagnostics is not None and not isinstance(include_diagnostics, bool):
+            raise ValueError("include_diagnostics must be a boolean")
+        filtered = kinds_set is not None or query_lower is not None
+        if raw_tool_chars is not None:
+            tool_limit = raw_tool_chars
+        elif explicit_message_chars and (query_lower is not None or (kinds_set or set()) & {"tool_call", "tool_result"}):
+            tool_limit = message_limit
+        else:
+            tool_limit = common.TEXT_LIMIT
+
         chat, matched, app = resolve(root, wanted, ctx=active_ctx)
         if chat is None:
             raise ValueError("No Switchboard chat has this ID as its chat, agent session or turn ID")
@@ -847,10 +897,24 @@ def inspect_chat(root, own, references, arguments, ctx=None):
         result = {"chat_id": chat["id"], "link": "switchboard-chat:" + chat["id"], "matched_as": matched, "title": chat.get("title"),
                   "project": project.get("name"), "project_path": folder,
                   "agent": agent, "agent_session_id": session.get("nativeID"), "archived": bool(chat.get("isArchived") or chat.get("archived")),
-                  "last_update": common.local_iso(chat.get("updated"), reference=True), "transcript_file": path,
-                  "turns": turns(root, chat["id"], ctx=active_ctx), "app_events": app_events(root, [chat["id"], session.get("nativeID")]),
-                  "refused_requests": refused_requests(root, chat["id"], ctx=active_ctx),
-                  "denied_then_retried": denied_then_retried(root, chat["id"], ctx=active_ctx)}
+                  "last_update": common.local_iso(chat.get("updated"), reference=True), "transcript_file": path}
+        if include_diagnostics is False or (include_diagnostics is None and filtered):
+            result["diagnostics_omitted"] = True
+            result["diagnostics_hint"] = DIAGNOSTICS_HINT
+        else:
+            # An explicit include_diagnostics=true is the coordinator's way to the longer lists.
+            brief = active_ctx.coordinator and include_diagnostics is None
+            result["turns"], older_turns = turns(root, chat["id"], ctx=active_ctx, limit=COORDINATOR_TURNS if brief else 10)
+            result["app_events"], older_events = app_events(root, [chat["id"], session.get("nativeID")],
+                                                            limit=COORDINATOR_APP_EVENTS if brief else 30, text_limit=tool_limit)
+            if older_turns:
+                result["omitted_turns"] = older_turns
+            if older_events:
+                result["omitted_app_events"] = older_events
+            if brief and (older_turns or older_events):
+                result["diagnostics_hint"] = DIAGNOSTICS_HINT
+            result["refused_requests"] = refused_requests(root, chat["id"], ctx=active_ctx)
+            result["denied_then_retried"] = denied_then_retried(root, chat["id"], ctx=active_ctx)
         # Enriched app-state metadata is strictly gated by `--app-state` (and never enabled with `--references`).
         if active_ctx.app_state and references is None:
             catalog = common.build_role_catalog(app)
@@ -884,15 +948,17 @@ def inspect_chat(root, own, references, arguments, ctx=None):
             result["scheduled_job"] = common.sanitize_output(sched_info) if sched_info is not None else None
             result["usage"] = usage_view
         if path:
-            all_events = _collect_transcript_events(path, agent, message_limit)
+            all_events = _collect_transcript_events(path, agent, message_limit, tool_limit)
         else:
-            all_events = _collect_snapshot_events(root, chat["id"], message_limit, active_ctx)
+            all_events = _collect_snapshot_events(root, chat["id"], message_limit, active_ctx, tool_limit)
         kept, kept_raw_indices, raw_total, next_before = _page_events(
             all_events, count, before, kinds_set=kinds_set, query_lower=query_lower
         )
         result["transcript_events"] = kept
         result["raw_total"] = raw_total
         result["next_before"] = next_before
+        if any(event.get("truncated") for event in kept):
+            result["truncation_hint"] = INSPECT_HINT
         if not path:
             if all_events:
                 result["note"] = "Showing Switchboard's saved transcript snapshot (the agent's own transcript file was not found)."
@@ -901,7 +967,7 @@ def inspect_chat(root, own, references, arguments, ctx=None):
 
         budget = common.effective_budget(
             active_ctx.max_observation_bytes,
-            requested_chars=message_limit if explicit_message_chars else None,
+            requested_chars=max(message_limit if explicit_message_chars else 0, raw_tool_chars or 0) or None,
         )
         if budget is not None:
             def _on_drop_events(res, dropped):
@@ -917,6 +983,8 @@ def inspect_chat(root, own, references, arguments, ctx=None):
                 drop_from="front",
                 secondary_lists=(("app_events", "front"), ("turns", "front"), ("refused_requests", "front")),
                 on_drop=_on_drop_events,
+                trim_secondary_first=filtered,
+                hint=INSPECT_HINT,
             )
         return result
     finally:

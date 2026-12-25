@@ -1,7 +1,7 @@
 """App-owned project backlog tools (`list_backlog`, `add_backlog_item`, `close_backlog_item`).
 
 Sibling module loaded lazily by `ChatDirectoryRuntime/server.py` under `/usr/bin/python3 -I -B`.
-Reuses text sanitization and file locking helpers from `handoff.py` without depending on `_common.py`.
+Reuses text sanitization and file locking helpers from `handoff.py`; loads `_common.py` only to apply a byte budget.
 """
 import sys
 
@@ -18,30 +18,28 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-_HANDOFF_MODULE = None
 
-
-def _handoff():
-    global _HANDOFF_MODULE
-    if _HANDOFF_MODULE is not None:
-        return _HANDOFF_MODULE
-    existing = sys.modules.get("_swb_chatdir_handoff")
+def _sibling(name):
+    key = f"_swb_chatdir_{name}"
+    existing = sys.modules.get(key)
     if existing is not None:
-        _HANDOFF_MODULE = existing
-        return _HANDOFF_MODULE
-    mod_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "handoff.py")
-    spec = importlib.util.spec_from_file_location("_swb_chatdir_handoff", mod_path)
+        return existing
+    mod_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), f"{name}.py")
+    spec = importlib.util.spec_from_file_location(key, mod_path)
     if spec is None or spec.loader is None:
-        raise RuntimeError("Runtime module handoff.py is unavailable")
+        raise RuntimeError(f"Runtime module {name}.py is unavailable")
     module = importlib.util.module_from_spec(spec)
-    sys.modules["_swb_chatdir_handoff"] = module
+    sys.modules[key] = module
     try:
         spec.loader.exec_module(module)
     except Exception as exc:
-        sys.modules.pop("_swb_chatdir_handoff", None)
-        raise RuntimeError(f"Failed to load handoff.py: {exc}") from None
-    _HANDOFF_MODULE = module
-    return _HANDOFF_MODULE
+        sys.modules.pop(key, None)
+        raise RuntimeError(f"Failed to load {name}.py: {exc}") from None
+    return module
+
+
+def _handoff():
+    return _sibling("handoff")
 
 
 def _sanitize_single_line(raw, max_bytes, field_name):
@@ -64,10 +62,15 @@ BACKLOG_MAX_FILE_BYTES = 512 * 1024
 BACKLOG_MAX_TITLE_BYTES = 240
 BACKLOG_MAX_DETAILS_BYTES = 4000
 BACKLOG_MAX_NOTES = 40
+BACKLOG_MAX_QUERY_BYTES = 2000
+BACKLOG_EXCERPT_CHARS = 120
+BACKLOG_NOTE_EXCERPT_CHARS = 400
 BACKLOG_CHECKBOX_RE = re.compile(r"^(\s*[-*]\s+)\[([ xX])\]\s+(.+)$")
 BACKLOG_HEADING_RE = re.compile(r"^(#{2,3})\s+(.+?)\s*$")
 BACKLOG_ADDED_RE = re.compile(r"_\((?:добавлено|added)\s+(\d{4}-\d{2}-\d{2})\)_", re.IGNORECASE)
 BACKLOG_BOLD_RE = re.compile(r"^\*\*(.+?)\*\*(.*)$")
+BACKLOG_NOTE_TARGET_RE = re.compile(r"^(?:закрыть|добавить|close|add)\b[^:]*`[^`]*`[^:]*:\s*(.+)$", re.IGNORECASE)
+BACKLOG_NOTE_SECTION_RE = re.compile(r"`###\s+([^`]+)`")
 BACKLOG_WIKILINK_RE = re.compile(r"\[\[(?:projects/)?([^\]|]+)(?:\|[^\]]+)?\]\]")
 CYRILLIC_TRANSLIT = {
     "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh", "з": "z", "и": "i",
@@ -359,8 +362,6 @@ def _scan_hub_inbox_notes(hub_info, project_keys, list_all):
     notes = []
     for rel_folder, folder_path, is_hub_folder in folders:
         for entry in sorted(folder_path.iterdir()):
-            if len(notes) >= BACKLOG_MAX_NOTES:
-                break
             if entry.name.startswith(".") or entry.suffix.lower() != ".md" or entry.is_symlink() or not entry.is_file():
                 continue
             text = _read_text_bounded(entry)
@@ -397,7 +398,6 @@ def _scan_hub_inbox_notes(hub_info, project_keys, list_all):
                     heading = stripped.lstrip("#").strip()
                 else:
                     excerpt_lines.append(stripped)
-            excerpt = " ".join(excerpt_lines)[:400]
             notes.append({
                 "folder": rel_folder,
                 "file": entry.name,
@@ -408,9 +408,79 @@ def _scan_hub_inbox_notes(hub_info, project_keys, list_all):
                 "status": note_status,
                 "mode": meta.get("mode"),
                 "heading": heading or entry.stem,
-                "excerpt": excerpt,
+                "text": "\n".join(excerpt_lines),
             })
     return notes
+
+
+def _one_line(text, limit):
+    line = " ".join((text or "").split())
+    return line if len(line) <= limit else line[:limit - 1] + "…"
+
+
+def _fold(text):
+    return " ".join((text or "").split()).lower()
+
+
+def _note_action(note):
+    name, heading = note["file"].lower(), note["heading"].lower()
+    if "backlog-close" in name or re.match(r"(?:закрыть|close)\b", heading):
+        return "close"
+    if re.match(r"(?:добавить|add)\b", heading):
+        return "add"
+    return "note"
+
+
+def _note_target(note):
+    match = BACKLOG_NOTE_TARGET_RE.match(note["heading"])
+    return match.group(1).strip() if match else note["heading"]
+
+
+def _mark_pending_close(items, notes):
+    """Set `pending_close` on the parsed hub items that an open inbox close note names."""
+    for note in notes:
+        if _note_action(note) != "close":
+            continue
+        section = BACKLOG_NOTE_SECTION_RE.search(note["text"])
+        section_key = _backlog_normalize_key(section.group(1)) if section else None
+        pool = [item for item in items if not section_key or section_key in item["section_aliases"]]
+        target, quoted = _fold(_note_target(note)), _fold(note["text"])
+        matched = [item for item in pool if _fold(item["title"]) == target or f"«{_fold(item['title'])}»" in quoted]
+        if not matched:
+            # close_backlog_item also accepts a unique part of the title.
+            matched = [item for item in pool if target in _fold(item["title"])]
+            matched = matched if len(matched) == 1 else []
+        for item in matched:
+            item["pending_close"] = True
+
+
+def _full_note(note):
+    """Today's note entry; a longer text is cut and marked."""
+    text = " ".join(note["text"].splitlines())
+    out = {key: value for key, value in note.items() if key != "text"}
+    out["excerpt"] = text[:BACKLOG_NOTE_EXCERPT_CHARS]
+    if len(text) > BACKLOG_NOTE_EXCERPT_CHARS:
+        out["excerpt"] += "…"
+        out["truncated"] = True
+        out["total_chars"] = len(text)
+    return out
+
+
+def _short_note(note):
+    return {"file": note["file"], "action": _note_action(note), "created": note["created"],
+            "heading": _one_line(_note_target(note), BACKLOG_EXCERPT_CHARS)}
+
+
+def _short_backlog_item(item):
+    """One public item as a short row: the empty fields are left out and long details become an excerpt."""
+    out = {key: value for key, value in item.items() if value is not None and key != "details"}
+    details = " ".join((item["details"] or "").split())
+    if details:
+        out["excerpt"] = _one_line(details, BACKLOG_EXCERPT_CHARS)
+        if len(details) > BACKLOG_EXCERPT_CHARS:
+            out["details_truncated"] = True
+            out["details_chars"] = len(item["details"])
+    return out
 
 
 def _public_backlog_item(item, source_file=None):
@@ -426,6 +496,8 @@ def _public_backlog_item(item, source_file=None):
         out["section"] = item["section"]
     if source_file:
         out["file"] = source_file
+    if item.get("pending_close"):
+        out["pending_close"] = True
     return out
 
 
@@ -435,10 +507,41 @@ def _matches_status_filter(item, status_filter):
     return item.get("readiness") == status_filter
 
 
-def list_backlog(options, arguments):
+LIST_BACKLOG_HINT = ("Items, inbox notes or texts are cut. Continue with offset=next_offset, or narrow with source, project or status; "
+                     "read one item or note in full with item=<its title or note file>.")
+
+
+def _page_number(arguments, key, minimum, maximum=None):
+    value = arguments.get(key)
+    if value is None:
+        return None
+    if type(value) is not int or value < minimum or (maximum is not None and value > maximum):
+        raise ValueError(f"Invalid {key} (expected an integer {minimum}..{maximum})" if maximum else f"Invalid {key} (expected an integer >= {minimum})")
+    return value
+
+
+def _select_item(query, rows):
+    """Rows (`(source, entry)`) that `query` names: exact titles first, else a part of a title or details; then the inbox
+    notes about them, or the notes the query itself names when no item matches."""
+    needle = _fold(query)
+    items = [row for row in rows if row[0] != "note"]
+    notes = [row for row in rows if row[0] == "note"]
+    found = [row for row in items if _fold(row[1]["title"]) == needle]
+    if not found:
+        found = [row for row in items if needle in _fold(row[1]["title"]) or needle in _fold(row[1]["details"])]
+    if len(found) == 1:
+        title = _fold(found[0][1]["title"])
+        return found, [row for row in notes if title in _fold(row[1]["heading"] + " " + row[1]["text"])]
+    if found:
+        return found, []
+    named = [row for row in notes if row[1]["file"].lower() == needle or _fold(_note_target(row[1])) == needle]
+    return [], named or [row for row in notes if needle in _fold(row[1]["heading"] + " " + row[1]["text"])]
+
+
+def list_backlog(options, arguments, ctx=None):
     if not backlog_read_available(options):
         raise ValueError("Backlog tools are unavailable in this chat")
-    if arguments.keys() - {"source", "project", "status"}:
+    if arguments.keys() - {"source", "project", "status", "view", "item", "limit", "offset"}:
         raise ValueError("Unexpected arguments")
     source = arguments.get("source") or "all"
     if source not in ("all", "local", "hub"):
@@ -446,6 +549,15 @@ def list_backlog(options, arguments):
     status_filter = arguments.get("status") or "all"
     if status_filter not in ("all", "ready", "raw"):
         raise ValueError("Invalid status (expected all, ready, or raw)")
+    requested_view = arguments.get("view")
+    if requested_view not in (None, "short", "full"):
+        raise ValueError("Invalid view (expected short or full)")
+    view = requested_view or ("short" if ctx is not None and ctx.coordinator else "full")
+    query = arguments.get("item")
+    if query is not None:
+        query = _sanitize_single_line(query, BACKLOG_MAX_QUERY_BYTES, "item")
+    limit = _page_number(arguments, "limit", 1, 200)
+    offset = _page_number(arguments, "offset", 0) or 0
     raw_project = arguments.get("project")
     if raw_project is not None:
         raw_project = _sanitize_single_line(raw_project, 120, "project")
@@ -461,10 +573,11 @@ def list_backlog(options, arguments):
         "untrusted_data": True,
         "project": {"name": project_name, "folder": project_dir.name},
     }
+    # Every row in reading order: local items, hub items, then the inbox notes. `limit` and `offset` count these rows.
+    rows = []
 
     if source in ("all", "local"):
         local_files = _discover_local_backlogs(project_dir)
-        local_items = []
         completed_count = 0
         for rel, path_obj in local_files:
             text = _read_text_bounded(path_obj)
@@ -476,13 +589,13 @@ def list_backlog(options, arguments):
                     completed_count += 1
                     continue
                 if _matches_status_filter(item, status_filter):
-                    local_items.append(_public_backlog_item(item, source_file=rel))
+                    rows.append(("local", _public_backlog_item(item, source_file=rel)))
         result["local"] = {
             "found": bool(local_files),
             "files": [rel for rel, _ in local_files],
-            "open_count": len(local_items),
+            "open_count": len(rows),
             "completed_count": completed_count,
-            "items": local_items,
+            "items": [],
         }
 
     if source in ("all", "hub"):
@@ -515,9 +628,10 @@ def list_backlog(options, arguments):
                     if not list_all_hub:
                         if not (project_keys & set(item["section_aliases"])):
                             continue
-                    if _matches_status_filter(item, status_filter):
-                        hub_items.append(_public_backlog_item(item))
+                    hub_items.append(item)
             notes = _scan_hub_inbox_notes(hub_info, project_keys, list_all_hub)
+            _mark_pending_close(hub_items, notes)
+            hub_items = [item for item in hub_items if _matches_status_filter(item, status_filter)]
             result["hub"] = {
                 "configured": True,
                 "available": True,
@@ -528,9 +642,63 @@ def list_backlog(options, arguments):
                 "available_sections": available_sections,
                 "open_count": len(hub_items),
                 "completed_count": completed_count,
-                "items": hub_items,
-                "pending_inbox_notes": notes,
+                "items": [],
+                "pending_inbox_notes": [],
             }
+            rows += [("hub", _public_backlog_item(item)) for item in hub_items]
+            budgeted = ctx is not None and ctx.max_observation_bytes is not None
+            unpaged = query is None and view == "full" and limit is None and not offset and not budgeted
+            if unpaged and len(notes) > BACKLOG_MAX_NOTES:
+                result["hub"]["omitted_inbox_notes"] = len(notes) - BACKLOG_MAX_NOTES
+                result["truncation_hint"] = "More inbox notes are open. Pass view=short, or limit and offset, to list them all."
+                notes = notes[:BACKLOG_MAX_NOTES]
+            rows += [("note", note) for note in notes]
+
+    single = False
+    if query is not None:
+        items, notes = _select_item(query, rows)
+        rows = items + notes
+        single = len(items) == 1 or (not items and len(notes) == 1)
+        result["matches"] = len(items) or len(notes)
+        if not rows:
+            result["item_hint"] = "No open item or inbox note matches. Try a shorter part of the title, project='all', or list without item."
+        elif single:
+            view = "full"
+        else:
+            view = requested_view or "short"
+            result["item_hint"] = ("Several entries match. Pass the exact title, or source and project, to read one in full; "
+                                   "view='full' returns the details of all.")
+    if view == "short":
+        rows = [(kind, _short_note(entry) if kind == "note" else _short_backlog_item(entry)) for kind, entry in rows]
+    elif not single:
+        rows = [(kind, _full_note(entry) if kind == "note" else entry) for kind, entry in rows]
+
+    page = rows[offset:offset + limit] if limit is not None else rows[offset:]
+
+    def fill(count):
+        for key, kind, field in (("local", "local", "items"), ("hub", "hub", "items"), ("hub", "note", "pending_inbox_notes")):
+            if field in result.get(key, {}):
+                result[key][field] = [entry for row_kind, entry in page[:count] if row_kind == kind]
+        end = offset + count
+        if offset or end < len(rows):
+            result["offset"] = offset
+            result["next_offset"] = end if end < len(rows) else None
+            result["omitted_items"] = len(rows) - end if end < len(rows) else 0
+            if end < len(rows):
+                result["truncation_hint"] = LIST_BACKLOG_HINT
+
+    count = len(page)
+    fill(count)
+    if ctx is not None and ctx.max_observation_bytes is not None:
+        common = _sibling("_common")
+        requested = sum(len(entry.get("details") or entry.get("text") or "") for _, entry in page) if single else None
+        budget = common.effective_budget(ctx.max_observation_bytes, requested_chars=requested)
+        while count > 1 and common.utf8_json_bytes(result) > budget:
+            count -= 1
+            result["truncated"] = True
+            fill(count)
+        # One row alone can still be too large: its text is shortened and marked.
+        common.shape_utf8_budget(result, budget, text_fields=("details", "text", "excerpt", "heading"), hint=LIST_BACKLOG_HINT)
     return result
 
 

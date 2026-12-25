@@ -325,6 +325,21 @@ func reservedChatToolScopeMatchesItsFirstSend(connection: AgentConnectionID) thr
     #expect(initial.contains("--snapshot") && initial.contains("--index") && initial.contains("--root") && !initial.contains("--references"))
     #expect(initial.contains(ChatDirectory.Flag.appState))
 
+    #expect(!initial.contains(ChatDirectory.Flag.coordinator) && !initial.contains(ChatDirectory.Flag.maxObservationBytes))
+
+    // The coordinator gets short defaults and the byte ceiling from the start; a scheduled run never does.
+    var coordinator = Chat(session: .init(connection: connection, nativeID: UUID().uuidString), projectID: project.id, title: "Coordinator", model: "")
+    coordinator.inheritsProjectAccess = true; coordinator.coordinator = true
+    model.state.chats.append(coordinator)
+    let coordinatorArguments = try #require(model.chatDirectoryArguments(for: coordinator.id, script: directoryServer))
+    #expect(Array(coordinatorArguments.suffix(3)) == [ChatDirectory.Flag.coordinator, ChatDirectory.Flag.maxObservationBytes, "12000"])
+    #expect(model.chatDirectoryArguments(for: coordinator.id, scheduled: true, script: directoryServer)?.contains(ChatDirectory.Flag.coordinator) == false)
+    for scheduled in [false, true] {
+        let reserved = try #require(model.initialChatDirectoryArguments(id: coordinator.id, agent: connection, projectPath: root.path, permissions: permissions,
+                                                                        roleID: resolvedRole.id, scheduled: scheduled, coordinator: true, script: directoryServer))
+        #expect(reserved.contains(ChatDirectory.Flag.coordinator) == !scheduled && reserved.contains(ChatDirectory.Flag.maxObservationBytes) == !scheduled)
+    }
+
     // Editor chat also matches initial vs first-send scope and never receives --app-state.
     var editorChat = Chat(session: .init(connection: connection, nativeID: UUID().uuidString), projectID: project.id, title: "Editor", model: "")
     editorChat.roleID = AgentRoleID.editor
@@ -1164,6 +1179,16 @@ private actor HandoffTestAgent: AgentIntegration {
     let fringeHub = try #require(fringeListed["hub"] as? [String: Any])
     #expect(fringeHub["matched_sections"] as? [String] == ["fringe"])
     #expect(fringeHub["open_count"] as? Int == 1)
+
+    // The coordinator lists short rows and reads one item in full.
+    let coordinatorReplies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "list_backlog", "arguments": ["source": "hub"]]],
+        ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "list_backlog", "arguments": ["item": "audit sidebar contrast"]]],
+    ], arguments: baseArgs + [ChatDirectory.Flag.coordinator, ChatDirectory.Flag.maxObservationBytes, String(ChatDirectory.coordinatorObservationBudgetBytes)])
+    let shortItems = try #require((text(coordinatorReplies[1])["hub"] as? [String: Any])?["items"] as? [[String: Any]])
+    #expect(shortItems.map { $0["excerpt"] as? String } == ["dark mode spinner", "overall visual pass"] && shortItems.allSatisfy { $0["details"] == nil })
+    let fullItems = try #require((text(coordinatorReplies[2])["hub"] as? [String: Any])?["items"] as? [[String: Any]])
+    #expect(fullItems.map { $0["details"] as? String } == ["dark mode spinner"])
 
     // 2. Read-write mode: add to local (direct), add & close in hub (inbox notes), close local item (direct).
     let rwArgs = baseArgs + ["--backlog-allow-writes"]
