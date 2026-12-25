@@ -1,0 +1,124 @@
+# External boundary (`nono`), access sets & mediation
+
+Companion guide to [`PERMISSIONS.md`](../../PERMISSIONS.md) (§1, §3, §4, §5). State described: 2026-12-25.
+
+## Access sets (`AccessPresetCatalog.all`)
+
+Access-set paths open inside the command sandbox (channel 1 session union), never for file tools (invariant 6).
+
+| ID | Scope | Notes |
+| --- | --- | --- |
+| `github` | `~/.gitconfig`, `~/.config/git`; mediated `git`/`gh` | Does not open `~/.config/gh` to the session (invariant 12) |
+| `node` | `nvm`, `volta`, `.npmrc` (read-only), npm/yarn/pnpm/bun caches | `.npmrc` stays read-only |
+| `browsers` | Playwright/Puppeteer/Electron caches + Chromium Mach rendezvous | Appends `MachPortRendezvousServer` `mach-register` rule under `nono` |
+| `vercel` | `~/Library/Application Support/com.vercel.cli` | Opens `auth.json` with Vercel token; RU/EN warning in preset description (2026-12-25) |
+| `swift` | SwiftPM caches, DerivedData; `swift build/test/run/package`, `xcodebuild` | Inside `nono`, SwiftPM uses `--disable-sandbox` (invariant 8) |
+| `python` | `uv`, `pyenv`, pip/uv/Hugging Face caches | HF token files remain denied by `protectedHomePaths` / `deniedSecretFiles` (2026-12-25) |
+| `homebrew` | `/opt/homebrew`, Homebrew caches/logs | Software-wide changes; opt-in |
+| `agent-clis` | `~/.local/bin`, Claude/Codex skills and shared rules (read-only) | Excludes agent transcripts |
+| `downloads` | `~/Downloads` (read-only) | Opt-in |
+| `apple-signing` | Provisioning Profiles + mediated `codesign` and `security find-identity` | Uses Keychain certificates through channel 2 |
+| `docker` | Resolved Docker daemon socket only (`/var/run/docker.sock`, `~/.docker/run/docker.sock`) | Opt-in (no markers); `--allow-unix-socket` + `--bypass-protection` on socket file only; `~/.docker` and `config.json` stay closed; `DOCKER_CONFIG` isolated to empty worker temp dir |
+
+## Mediated commands (`ExternalSandboxPlanner.mediatedCommandNames`)
+
+Channel 2 commands run by the `nono` broker with their own grants. Shells and interpreters are never mediated.
+
+| Command | Trigger | Policy |
+| --- | --- | --- |
+| `codesign` | `apple-signing` access set | Mediated signing with Keychain certificates |
+| `security` | `apple-signing` (`find-identity`) or non-empty `Project.keychainItems` | Argument allow-list (`invocation_policy`, default deny): exact `find-identity` or `find-generic-password -s S [-a A] -w` forms; never whole Keychain or `KeychainItemRule.reserved` |
+| `git` | `github` access set (or mediated git policy) | Resolved via `resolveGit` (Homebrew git, else `xcrun --find git`). Local sandbox: no Keychain/network (`GIT_ALLOW_PROTOCOL=file`, `GIT_PAGER=cat`, `PAGER=cat`, `GIT_EDITOR=true\|false\|:`). Keychain + HTTPS only for `push`, `fetch`, `ls-remote` (bare or `-C <granted-root>`), pinned to `credential.https://github.com.helper=osxkeychain`, stripping caller `GIT_*` and disabling hooks/fsmonitor/askPass. `pull`, `credential`, and `hash-object [--stdin \| -w --stdin]` refused with route text. `clone` gets HTTPS without Keychain. Global `~/.gitconfig` stays effective for commit identity. |
+| `gh` | `github` access set | Argument allow-list (default deny), strips `GH_*`/`GIT_*`, reads `~/.config/gh` read-only only when `hosts.yml` has no plain-text `oauth_token`, chains `gh -> git` (`from.gh`), may exec `/usr/bin/security` in its own sandbox for go-keyring. `gh auth token`, `gh extension`, `gh alias`, and leading `-R` before subcommand stay refused. |
+| `pgrep` | External boundary | Mediated read-only process lookup inside `nono` |
+
+## Emergency rollback switches
+
+Retained until 7-day Wave 7 soak completes (Wave 4A-4):
+
+- `defaults write local.daniil.switchboard ClaudeExternalBoundaryOff -bool YES` (+ restart)
+- `defaults write local.daniil.switchboard AntigravityExternalBoundaryOff -bool YES` (+ restart)
+- `defaults write local.daniil.switchboard ExternalBoundaryGitNarrowingOff -bool YES` (next planned process)
+
+## Active boundary & policy details
+
+- **External boundary (`nono`):** pinned, bundled, vendor signature verified before each use. No
+  custom broker, no Docker, no runtime download of the helper.
+- **Boundary eligibility:** a project whose trusted commands `nono` cannot mediate is ineligible for
+  the boundary until those commands are removed, mediated, or replaced by an app-owned tool.
+- **Routine operator & `denyRootRemoval` (2026-12-25):** when `nono` is active (Claude, Codex,
+  Antigravity; `enforcesAuditRoles`), `Routine operator` runs as written (`running`), never
+  unrestricted, with its own roots, command sandbox and deny list; unattended actions outside the
+  boundary or on the ask list are refused. Interactive `Routine operator` chats apply their role
+  add-ons (`My Chrome`, `Mail and connectors`); scheduled runs never receive add-ons. When the
+  boundary is unavailable or rolled back, Claude and Codex fall back to audit mode (`wouldDeny`).
+  Its deny list is `sudo ` plus the structural rule `denyRootRemoval` (2026-12-25), which replaced
+  the text prefix `rm -rf /` (which also refused `rm -rf /tmp/x`). `denyRootRemoval` refuses a
+  recursive `rm` of `/`, the home folder, `/Users`, `/System`, `/Library`, `/Applications`,
+  `/private`, `/etc`, or everything directly inside one (`/*`), in any spelling the parser sees.
+  Custom roles keep the prefixes the user wrote and do not get `denyRootRemoval`.
+- **Developer ask/deny lists & `roleAsk` under boundary (2026-12-25):** Developer asks for `rm -r`,
+  `git reset --hard`, `git clean` and denies `sudo`, `launchctl`, `defaults write`, `diskutil`,
+  `security`, `git push --force`, `osascript` (`osascript` under boundary only as a mediated command
+  enabled in the role, off by default; `pkill` and `screencapture` are neither trusted nor
+  mediated). Under `nono`, a Claude command on the role's ask list opens one confirmation card per
+  command (`roleAsk`), without `Allow for this turn`; an earlier turn grant never covers it. An
+  unattended run refuses it without a settings hint because no project setting changes a role's list.
+- **`rm -r` in the temporary folder (2026-12-25):** under `nono`, Claude may run
+  `rm -r "$TMPDIR/<path>"` (and `"${TMPDIR}/<path>"`) without a prompt. The operand must be one
+  double-quoted word without a trailing `/`, `..`, globs or other variables; the command only reads
+  `TMPDIR` and runs no `eval`, `source` or `sh -c`; the real parent folder lies inside the worker's
+  real temporary folder. Accepted residual risk (TOCTOU): another process of the same chat can swap
+  a folder for a symlink after the check, but `rm` still reaches only what the boundary lets the
+  chat write. ACP passes no temporary folder, so Antigravity keeps asking.
+- **Named Keychain items (2026-11-12):** a project may be granted single generic-password items
+  (service, optional account) via `addKeychainItems`. Enforced by `nono`'s argument allow-list on
+  mediated `/usr/bin/security` (exact `find-generic-password` forms, default deny). The whole
+  Keychain is never granted; Reader and Editor never get it; reserved prefixes
+  (`KeychainItemRule.reserved`, including `Switchboard.APNs` and `Switchboard.Mail.v1`) stay closed.
+  Under `nono`, bare unquoted `security find-identity` and listed item reads pass the role hook so
+  `nono` enforces the exact policy.
+- **Project & development env files (2026-11-21, 2026-11-30, 2026-12-25):** `.env` and
+  `.env.<suffix>` are denied across all granted roots via anchored Seatbelt regexes in
+  `unsafe_macos_seatbelt_rules` (both session and mediated command sandboxes); `.env.example`,
+  `.env.sample`, `.env.template` stay open. Developer reads (never writes) project-local `.env`,
+  `.env.local`, `.env.development*`, `.env.test*` unless disabled in Project Settings (no settings
+  proposal). Since 2026-12-25, Claude's `Read` tool follows the same rule under `nono`: Claude's CLI
+  gets no static `.env` rules in that case because its rules cannot express "only this folder";
+  `permission()` (`closesEnvFile`) and Seatbelt decide. Added folders and `node_modules` stay closed
+  to file tools, and `Write`/`Edit` are refused for every `.env*` file. Seatbelt is the real barrier
+  for CLI `Read` inside the project (Seatbelt does not separate `node_modules` from the project;
+  only file tools close it).
+- **Provider tokens inside access sets (2026-12-25):** `~/.cache/huggingface/token`,
+  `~/.cache/huggingface/stored_tokens`, and `~/.huggingface/token` are in `protectedHomePaths` and
+  closed by literal Seatbelt rules in the session and in every mediated command when a grant
+  contains them (`deniedSecretFiles`, part of `plan.authority`), even when the `python` set opens
+  the cache folder around them.
+- **Attachment read parity, XDG, missing roots, skills, Codex login shell:**
+  - Attachment read parity grants read-only access to `dropped-files` and `mobile-photos` (never app
+    data root).
+  - XDG isolation sets `XDG_CONFIG_HOME`/`XDG_STATE_HOME` for `nono` and unsets them inside the
+    provider via `/usr/bin/env -u ...`.
+  - Missing explicit folders are omitted from `nono` (never widened to parent) and diagnosed in chat.
+  - `ProjectSkills` links validated project skills (filtered by `ProjectSkills.descriptiveKeys`)
+    from an app-owned read-only link folder.
+  - Codex under `nono` passes `-c allow_login_shell=false` with clean base PATH so shims stay first.
+- **Network allow-list & proxy credentials (`nono 0.83.0`):**
+  - `Editor` (without network) is eligible for `nono` whenever the adapter supplies `modelDomains`
+    (`api.anthropic.com`; `api.openai.com`/`chatgpt.com`/`auth.openai.com`; `*.googleapis.com`) and
+    ignores `Project.allowedDomains`.
+  - `Developer`/`Routine operator` with non-empty `Project.allowedDomains` restrict outbound network
+    to `modelDomains + allowedDomains` (and pin mediated `git` intercept to `github.com`). Standalone
+    `!appServers` callers (such as `OverviewActionScript`) apply `AllowedDomainRule.usable(allowedDomains)`
+    directly and fail closed with `.invalidAllowedDomains` if no valid hostnames remain.
+  - `Project.proxyCredentials` injects phantom tokens in `envVar` and real Keychain secrets via
+    `nono`'s host-side proxy (`--trust-proxy-ca` only when configured), never for Reader/Editor.
+- **Grant provenance & teardown:** `GrantOrigin` (`Project.grantOrigins`) records `addedAt`,
+  `source`, optional `chatID` and `reason` (metadata only, invariant 1), shown in Project Settings
+  and audited by `access-review`. `ProcessGroupTerminator` snapshots and terminates both the worker
+  process group and separate-group descendants (verifying start times before `SIGKILL`).
+- **Stored rights of a newer build fail closed (2026-12-24):** `AgentPermissionProfile` stays
+  strictly typed. Only `AgentRole` decoding replaces a profile it cannot read, as a whole, with a
+  read-only one (no network, shell, browser, connectors or cookies; approvals `blocked`), and an
+  unknown legacy `AccessMode` reads as `.standard`. `AppStore` first copies the database to
+  `metadata.sqlite.pre-downgrade-backup`; if the copy fails, the state is not opened.

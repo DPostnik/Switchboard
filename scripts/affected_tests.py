@@ -33,6 +33,13 @@ PATH_TESTS = {
     # profile edit changes it without naming anything the registry tests reference.
     'Sources/ContextDesk/AgentIntegrationFactory.swift': ['AgentRegistryTests'],
     'ChatDirectoryRuntime/': ['ChatDirectoryTests', 'ChatSearchIndexTests', 'AppRestartTests', 'ACPIntegrationTests', 'CodexClientTests', 'ClaudeInteractiveTests', 'AntigravityToolGuidanceTests'],
+    'PERMISSIONS.md': ['PermissionsDocSyncTests'],
+    'guides/permissions/': ['PermissionsDocSyncTests'],
+    'Sources/ContextCore/AgentRoles.swift': ['PermissionsDocSyncTests'],
+    'Sources/ContextCore/AccessPresets.swift': ['PermissionsDocSyncTests'],
+    'Sources/ContextCore/ExternalSandbox.swift': ['PermissionsDocSyncTests'],
+    'Sources/ContextCore/ChatDirectory.swift': ['PermissionsDocSyncTests'],
+    'Sources/ContextCore/SwitchboardMCPServers.swift': ['PermissionsDocSyncTests'],
 }
 COMMON = {'body', 'init', 'main', 'description', 'hash', 'encode', 'decode', 'value', 'state', 'title', 'text', 'name', 'path', 'items', 'error', 'result', 'update', 'start', 'stop', 'reset', 'load', 'save', 'Self'}
 WORD_TOKEN = re.compile(r'\w+')

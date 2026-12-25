@@ -1,0 +1,190 @@
+# Channel 3: App-owned MCP tools, coordinator & Overview
+
+Companion guide to [`PERMISSIONS.md`](../../PERMISSIONS.md) (§1, §4, §5). State described: 2026-12-25.
+
+## App-owned MCP servers (`SwitchboardMCPServers.allAppServers`)
+
+All channel 3 servers run outside the external boundary behind the MCP relay (`SandboxRuntime/`), with per-chat scope and consent.
+
+| Server | Gate | Purpose |
+| --- | --- | --- |
+| `switchboard_browser` | `permissions.effective.browser != .off` | Isolated Switchboard browser (`BrowserRuntime/`) + parked tabs (`browser_assist`) + session import (`browser_import_session`) |
+| `switchboard_user_chrome` | `browser == .appAndUserChrome`, `!scheduled`, valid grant | User's own Chrome via extension (`UserChromeRuntime/`); per-chat tab leases, sensitive-field blocks, chunked upload, ref-only batch |
+| `switchboard_mail` | `connectors != .off` and mail enabled (never coordinator) | Mail broker (`MailRuntime/`); silent reads, interactive `PendingAction` approval card for `mail_draft`/`mail_send` (`--allow-writes`, `connectorWrite`, `audit: false`) |
+| `switchboard_chats` | Interactive `.chatDirectory` chats or scheduled diagnostics | Cross-chat reading, search, diagnostics, host log/restart, handoffs, handoff plans, cross-review, backlog, app state, schedule control, coding worker, coordinator archive |
+
+## `switchboard_chats` CLI flags (`ChatDirectory.Flag`)
+
+| Flag | Gate / scope | Tools / behavior unlocked |
+| --- | --- | --- |
+| `--snapshot` | Interactive chats (omitted when `scheduled == true`) | `list_chats`, `read_chat` |
+| `--index` | Interactive chats (omitted when `scheduled == true`) | `search_chats`, `chat_outline`, `read_messages` |
+| `--recipe` | Chat-search chats only | Search instructions handoff |
+| `--root` | Interactive chats (omitted when `scheduled == true`) | `inspect_chat` (app data folder) |
+| `--references` | Scoped reference-only chats | Limits `inspect_chat` to referenced chats |
+| `--diagnostics-project` | Roles with shell (`Developer`, `Routine operator`, `Operator`) | `project_diagnostics` (`preflight`, `all`, `load`, `heavy_tasks`, `app`, `<= 8 000` B) |
+| `--host-app` | Project containing running app bundle or verified git worktree | Enables host tools (`app_log`; `request_app_restart` unless `--no-restart`) |
+| `--log-subsystem` | Paired with `--host-app` | Unified log subsystem for `app_log` |
+| `--no-restart` | `scheduled == true` (2026-12-25) | Keeps `app_log`, removes and refuses `request_app_restart` |
+| `--handoff-inbox` | Regular interactive chats | `list_projects`, `prepare_handoff` (staging card only) |
+| `--handoff-plans` | Regular interactive chats (with `--handoff-inbox` + `--root`) | `create_handoff_plan`, `complete_handoff_step` |
+| `--cross-review-inbox` | Interactive Antigravity/Claude/Codex chats | `start_cross_review` (queues `/cross-review` on clean turn end) |
+| `--plan-review` | Active `/cross-review` turn only | Ephemeral `review_plan` tool |
+| `--backlog-project` | Regular interactive chats | `list_backlog` (project root) |
+| `--backlog-project-name` | Paired with `--backlog-project` | Project name for backlog matching |
+| `--backlog-hub` | When `SavedState.backlogHub` is configured | Central hub root (validated against `SharedRoots.refusal` and symlinks) |
+| `--backlog-hub-file` | Paired with `--backlog-hub` | Backlog markdown path inside hub |
+| `--backlog-hub-inbox` | Optional hub inbox folder | Writes hub items as `mode: send` inbox notes |
+| `--backlog-allow-writes` | Writable roles (`Editor`, `Developer`, `Routine operator`, `Operator`) | `add_backlog_item`, `close_backlog_item` (`Reader` stays read-only) |
+| `--app-state` | Interactive built-in `Developer` and `Operator` (`appStateAllowed`) | `list_scheduled_jobs`, `get_scheduled_job`, `get_project_settings`, `usage_summary`, `query_capability_ledger`, `search_chats.scheduled`, enriched `inspect_chat` (`PRAGMA query_only=ON`) |
+| `--schedule-control` | Interactive built-in `Operator` (`scheduleWriteAllowed`, with `--app-state`) | `create_scheduled_job`, `update_scheduled_job` via `ScheduleControl` atomic mailbox |
+| `--coding-worker` | Interactive Antigravity built-in `Developer`/`Operator` (`codingWorkerAllowed`, enabled in settings, `useSubagents != false`, never coordinator) | `run_coding_worker` (per-chat `coding-workers/<chatID>/` outside sandbox) |
+| `--chat-archive` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`) | `archive_chat`, `unarchive_chat` (`chat-archive-requests/` outside sandbox) |
+| `--coordinator` | Overview coordinator chat | Short defaults in `list_backlog` and `inspect_chat` (`12 000` B ceiling) |
+
+Transport and formatting flags (excluded from functional gate checks): `--chat`, `--language`, `--max-observation-bytes`.
+
+## Standing rules for channel 3 tools
+
+- **Always-on cross-chat reading & scheduled exclusion (2026-12-11, 2026-12-25):** every interactive
+  chat with `.chatDirectory` (Claude, Codex, Antigravity) gets read-only `list_chats`, `read_chat`,
+  `search_chats`, `chat_outline`, `read_messages`, `inspect_chat` without per-chat permission or
+  Operator upgrade (accepted consequence: cross-chat prompt injection; chat text stays marked as
+  data). Scheduled runs (`scheduled == true`) get NO cross-chat tools and NO `request_app_restart`
+  (`--no-restart`; server refuses the call too), keeping only `project_diagnostics` and (in
+  Switchboard's own project) `app_log`; roles without diagnostics (`Reader`, `Editor`) get no
+  `switchboard_chats` server.
+- **Cross-project / task handoff staging (2026-12-17):** `list_projects` and `prepare_handoff`
+  (`--handoff-inbox`, outside every sandbox) create no chat, execute nothing, and grant no
+  cross-project access (invariants 1 and 5); the user clicks Launch or Dismiss on
+  `HandoffProposalCard`, consuming the staged file once durably saved (invariant 13).
+- **Multi-step handoff plans & opt-in `autoAdvance` (2026-12-19, 2026-12-20):** `create_handoff_plan`
+  and `complete_handoff_step` (`additionalProperties: False` rejects `auto_advance`, add-on/permission
+  grants, or unknown fields; `steps_json` exclusive with `steps`; optional per-step `model`/`effort`
+  sanitized and overridden by manual UI selection). Plan files (`0600` inside `0700`, `<= 1 MiB`)
+  live outside every sandbox under `flock`; app-owned control state (`stepOverrides` for `model`,
+  `effort`, user-chosen `roleAddOns`) stays in `metadata.sqlite`. Previous step reports wrap in
+  `<previous-step-report-<12hex> untrusted-data="true">`. Every step launch passes one `@MainActor`
+  launch gate without auto-retry (invariant 13). Only the user opts into `autoAdvance` or grants
+  per-step `userChrome`/`mail` add-ons (macOS or Web) after read-only review, binding SHA-256
+  `planImmutableDigest`, per-step digests (`v3` with explicit `roleAddOns`), and `roleProfileDigest`
+  (SHA-256 of role ID, `acceptsExtraRoots`, sorted-key profile). `Operator` is blocked from opting
+  in or auto-launching. Security pauses (`planModified`, `proposalMismatch`, `roleChanged`) require
+  re-approval; `boundaryCrossing` pauses for manual launch before resuming in the new
+  `(project, role)` boundary. Editing/skipping a `pending` step writes atomically under `flock` and
+  pauses `autoAdvance` with `planModified`.
+- **Plan cross-review (`start_cross_review` & `review_plan`, 2026-12-21, 2026-12-23):** interactive
+  Antigravity/Claude/Codex chats receive `start_cross_review` (`--cross-review-inbox`, owner-only
+  `cross-review-requests/` outside every sandbox; bounded task, rounds 2–3, at most one pending
+  request per chat). Switchboard consumes the request once (invariant 13) and queues `/cross-review`
+  on clean turn end without an extra click (accepted consequence: prompt-gated, so erroneous calls
+  can spend isolated reviewer tokens). An active `/cross-review` authorizes ephemeral `review_plan`
+  (ephemeral exchange folder outside project grants; bounded text, optional `summary`/
+  `feedback_summary` `<= 600` B, locked CLI flags, unknown targets fail closed; `wakeup: true` with
+  one idempotent wakeup per round into `cross-reviews/<chatID>/<reviewID>` `0700` and
+  `Chat.crossReview`). Reviewers run isolated with tools disabled and no chat/file/credential access;
+  Antigravity reviews run one-shot in `ACPGenerationRunner` inside `nono`, stopping on the first
+  tool call or permission request (unavailable when `AntigravityExternalBoundaryOff`). Stopping,
+  failing, finishing, or resetting immediately revokes `review_plan`. Scheduled turns and
+  chat-search chats stay excluded.
+- **Cross-agent coding worker (`run_coding_worker`, 2026-12-22):** interactive Antigravity chats in
+  built-in `Developer`/`Operator` (when enabled in App/Project Settings, default Claude Opus 5.6
+  medium, `--max-turns 35`, 20-min timeout, `useSubagents != false`, never coordinator). `server.py`
+  validates bounded typed fields (`additionalProperties: False`, `<= 65536` UTF-8 bytes), rejects
+  concurrent runs per chat (`active.json`), writes `<id>.request.json` (`0600`), and returns
+  `wakeup: true`. Switchboard consumes each file once (invariant 13) and runs
+  `ClaudeCodingWorkerRunner` (`--no-session-persistence`, `--max-turns`, timeout,
+  `ProcessGroupTerminator`) with the parent chat's exact `AgentPermissionProfile` and workspace
+  (same `nono` boundary or fail-closed unattended CLI Seatbelt fallback, `policy.hooks` enforcing
+  `Bash` + own-subagent `SendMessage`, approved project MCP servers only, `AskUserQuestion`
+  disallowed and denied before `unrestricted`, ledger attributed to parent `chatID`, minimal
+  diagnostics-only `switchboard_chats` without `run_coding_worker`). Ten changes revoke running
+  workers at once (invariant 10): `updateProjectRoles`, `selectRole`, `toggleAddOn`, mobile
+  `configure` (role/add-on change), applied settings proposal (desktop/phone), `updateSharedRoots`,
+  `updateCodingWorkerSettings`, `updateProjectCodingWorker`, project deletion, chat deletion. While
+  `stoppingWorkers` or running, turns/new workers wait in queue. Boot cleans up orphaned `cw:`
+  workers by PID + start time. Completion/escalation/timeout/cancel/auth-or-rate-limit queues one
+  idempotent wakeup in `<coding-worker-report-<12hex> untrusted-data="true">` (app-exit interruption
+  wakes once on next launch; user stop does not). Scheduled jobs, chat-search, `Reader`, `Editor`,
+  `Routine operator`, coordinator, and non-Antigravity chats stay excluded.
+- **Project backlog (`list_backlog`, `add_backlog_item`, `close_backlog_item`, 2026-12-19):** paths
+  strictly from project root and `SavedState.backlogHub` (validated against `SharedRoots.refusal`
+  and symlinks, invariant 2); returned items marked `untrusted_data: true`.
+- **Switchboard state & schedule control (`--app-state`, `--schedule-control`, 2026-12-19, 2026-12-21):**
+  `--app-state` strictly for interactive built-in `Developer`/`Operator` (all-project read scope,
+  `PRAGMA query_only=ON`, `untrusted_data: true`, redaction, non-secret metadata only, invariant 11;
+  Antigravity gets `--max-observation-bytes 9000`). `--schedule-control` strictly for interactive
+  built-in `Operator` (`ScheduleControl` atomic claim/receipt mailbox; `roleID`, `precondition`,
+  `route`, one-time runs, deletion stay owner-only in UI; no auto-retry, invariant 13).
+- **Overview coordinator & archive (`OverviewCoordinator.swift`, `ChatArchiveHandling.swift`,
+  2026-12-24, 2026-12-25):** ordinary chat of the backlog hub (else first visible project) keeping
+  that project's chat role (`Developer` on `super-wiki`) and Claude/Codex/Antigravity picker, while
+  zeroing `extraRoots`, `keychainItems`, `proxyCredentials`, and `RoleAddOn`
+  (`AgentRole.profile(for:coordinator:)`, `Chat.permissions(in:)`). Accepted residual risk: retains
+  shell and writes inside its project folder while reading other chats (`CoordinatorNote` is
+  instruction-only). Role cannot be changed from composer or phone; picker lists only `.chatDirectory`
+  agents with empty `unmet` (no fallback); new conversation/provider switch refused while undecided
+  cards, queued messages, parked tabs, background work, coding workers, cross-reviews, limit-resume,
+  or restart-wait are open. Never auto-archived, refuses `keepActive` removal and `skipVerifyBuild`,
+  skips `TurnChecks`, deduplicates older active coordinators on boot, refuses unarchiving while an
+  active coordinator exists or its project is hidden, never gets `run_coding_worker`.
+  Coordinator-only `archive_chat`/`unarchive_chat` (`--chat-archive`, `id == coordinator.chat?.id`)
+  removes the request before acting (invariant 13), refuses waiting/running/queued/scheduled-continuation
+  chats and coordinators, requires `allow_unfinished_plan_step` after user confirmation (instruction-gated;
+  nothing deleted, reversible via `unarchive_chat`, event log names coordinator).
+- **Archive and delete with running work (2026-12-24):** archiving never stops work (every archive
+  path checks `archiveBlockReason`; auto-archive also keeps chats with unfinished handoff plans).
+  Confirmed deletion (`canExplicitlyDeleteChat`) stops coding worker and cross-review, terminates the
+  chat's worker process group (<= 4 s wait, invariant 10), ignores further events and rejects
+  approvals (shared-engine chats only lose their session).
+- **Project Overview module, card actions & Overview on the web (2026-12-23):**
+  - Module (`ProjectOverview.swift`): off by default; reads one relative JSON file inside project
+    (no `..`, no symlink, regular file, size limit); text shown as data, links `https` only; grants
+    nothing to agents.
+  - Card actions (`OverviewAction.swift`, `OverviewActionCenter.swift`, `OverviewActionScript.swift`):
+    started only by a human click (Mac or Web), naming card digest; re-reads project file and refuses
+    changed card, unknown action, open action, or truncated text; saved before running and never
+    retried (uncertain outcome -> "not confirmed", user unlocks). Script (channel 1): fixed project
+    file, no shell, JSON stdin, `<= 30 s`, one at a time per project, inside `nono` with project's
+    job role as written (no audit widening, shell-off refused, no boundary = refused, no relay/app
+    servers/provider home/app env, `Project.allowedDomains` enforced directly or fails closed with
+    `.invalidAllowedDomains`, ledger tool `overview_action`, source `overviewMac`/`overviewWeb`,
+    reason `overviewAction`/`overviewActionRefused`; never uses precondition runner). Handler chat:
+    one hidden chat per project with project chat role + add-ons, approvals in "Waiting for you",
+    one message per click with fresh untrusted-data marker, sequential turns; archived handler's
+    browser profile passes to next handler only when Chrome is closed.
+  - Web Overview (`RemoteOverview.swift`, `runRemoteControl`): publishes visible enabled projects
+    (`<= 48 KB` each) as data; owner `control` commands: `run_job` (stored job only, no custom
+    prompt/role/options), `card_action` (same checks, refuses Mac-only or truncated-text actions),
+    `unlock_card`; all others rejected.
+- **Parked browser tabs (`browser_assist`, 2026-12-23, 2026-12-24):** available with
+  `switchboard_browser` to every role and unattended run; grants nothing. "Done" is app-written
+  state (idle ordinary chat gets one fixed continuation). App may close abandoned agent tabs: parked
+  after 10 min idle (30 min max); recorded task tabs 3 min after last browser call (if working) or
+  3 min after turn end; held by pending user requests or user input in that Chrome within 10 min;
+  runs under `operation.lock` with current lease, never during a tool call, never retried, never
+  closes human tabs, user-controlled profiles, or unknown-outcome browsers.
+- **`switchboard_user_chrome` (ext rev 5 / runtime rev 8):** per-chat tab leases, visual indicators,
+  sensitive-field blocks, chunked project-local `upload` (`O_NOFOLLOW`, `<= 15 MiB`), per-chat
+  `actionId` (`act_<32hex>`), `observationRequired` fence after `unknown` outcomes, `controlsOnly`
+  (up to 800 controls), inline combobox options, typed ref-only `batch` (1–15 steps, fail-fast
+  without replay). Shared RU/EN guidance in `BrowserGuidance.userChrome` +
+  `BrowserGuidance.browserPriorityRule`.
+- **`switchboard_mail` (`MailRuntime/server.py`):** `Switchboard.Mail.v1` in Keychain, owner-only
+  `0600` socket + per-chat capability file; silent reads; `mail_draft`/`mail_send` (`--allow-writes`)
+  require interactive `PendingAction` (`connectorWrite`, `audit: false` since 2026-12-25; earlier
+  rows were wrongly marked `audit: true`).
+- **`verify-project.py` & Running build check (`RunningBuild.swift`, 2026-12-23):** `submit-files`
+  runs index-free (`GIT_OPTIONAL_LOCKS=0`), rejects secrets/`docs/`/build artifacts; `confirm-live`
+  auto-assembles `live-evidence.json` via `libproc` and mediated `codesign --verify --deep --strict`,
+  enforcing `restart_pending == false`, matching `install_lease`, and
+  `process_started_at >= install_lease.installed_at`; app writes heavy job count (no commands) to
+  `host-directives.json`. Running build check (channel 3) compares running build with `main` via
+  read-only git in the app's own project and may queue one fixed RU/EN continuation per `main` tip
+  to the chat that moved `main` (never grants tools/rights/approvals, never after stopped/failed
+  turns, never builds/installs/restarts; accepted limits: `status.json` is agent-writable, manual
+  commits while one chat works credit that chat and tell it to do nothing).
+- **Modular prompt delivery (`AgentAutonomy`):** compact core + capability-gated addenda
+  (`heavyWork`, `browsers`, granular `switchboardTools` with split `hostLog`/`hostRestart`,
+  `hasSettingsProposalInbox`, `claudeBoundary`), synced with `AntigravityToolGuidance` and
+  `SettingsProposalInbox.instructions(shellEnabled:)`.

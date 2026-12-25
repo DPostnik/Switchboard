@@ -1,0 +1,212 @@
+# Providers, shell matrix, known gaps & code map
+
+Companion guide to [`PERMISSIONS.md`](../../PERMISSIONS.md) (§4, §5, §8). State described: 2026-12-25.
+
+## Provider comparison
+
+| | Codex | Claude | Antigravity (ACP) |
+| --- | --- | --- | --- |
+| Enforcement for eligible restricted chats | External boundary (`nono`, channel 1+2); native sandbox fallback when ineligible | External boundary (`nono`, channel 1+2) + role command hook; CLI Seatbelt sandbox fallback when ineligible or during 5-min OAuth window | External boundary (`nono`, channel 1+2) in dedicated per-chat worker + `ACPIntegration.decide`; primary ACP process fallback when ineligible |
+| Prompts for commands | None under boundary (`externalSandbox`, `approvalPolicy: never`) | Under boundary: none except role ask list (hook and card, reason `roleAsk`; other commands `boundary`). Fallback: `AgentCommandPolicy.decideBash` (matrix below) | Under boundary: none except role ask list (`askList`); inside-boundary allowed (`boundary`), deny list / outside roots rejected (`denyList` / `outsideBoundary`). Unattended turns refuse ask list (`unattended`) |
+| File tools | Share session union (access-set paths writable to them) | Answered by roots in `permission()` (inner check); outside path denied without prompt (`outsideBoundary`; names settings proposal, or for writes to `/tmp`, `/private/tmp`, `/var/tmp` the real path of the chat's temporary folder); closed `.env*` files denied (`secretEnvFile`); own proposal folder allowed directly | Controlled by `nono` boundary + `ACPIntegration.decide` (`outsideBoundary` for writes outside roots/inbox) |
+| Leaving the sandbox | Not possible; mediated `pgrep`, `codesign`/`security`, `gh`, `git` (by access set) and relay tools only | Under boundary: not possible (`dangerouslyDisableSandbox` changes nothing); same mediated commands. Fallback: flag + trusted command; Keychain items not enforced | Under boundary: not possible; same mediated commands (`security find-identity` reaches `nono` under boundary) and relay tools only |
+| App-owned tools (channel 3, unified via `SwitchboardMCPServers`) | Behind relay under boundary: `switchboard_browser`, `switchboard_user_chrome` (with grant), `switchboard_mail` (with mail add-on), `switchboard_chats` (see [`channel3-tools.md`](channel3-tools.md)) | Same channel 3 servers behind relay under boundary (direct on fallback; legacy `--chrome` / `claude-in-chrome` removed Wave 4A-1). Project `.mcp.json` servers run inside boundary | Same channel 3 servers behind relay under boundary (direct on primary/Operator; `--max-observation-bytes 9000` on chats & user Chrome). Approved project `.mcp.json` servers (`stdio`/`http`) run inside boundary |
+| Access requests (channel 4) | Per-chat `$SWITCHBOARD_SETTINGS_PROPOSALS` folder under boundary (thread ID or `codex-<uuid>` mapped in `settings-proposals-authors.json`); native path has none | Per-chat `$SWITCHBOARD_SETTINGS_PROPOSALS` folder (session ID) under boundary and CLI sandbox | Per-chat `$SWITCHBOARD_SETTINGS_PROPOSALS` folder under boundary (`AgentAutonomy` + `SettingsProposalInbox` via `_meta.antigravity.systemPrompt.append` + resumed `<switchboard-instructions>`) |
+| Request card & continuation | Author comes from folder (`SettingsProposalInbox.load`), never agent-written `chat`. Known author gets in-chat card (Mac & Web); Apply/Reject removes file and queues one fixed continuation. Unusable/no-op files queue `SettingsProposalOutcome.unusable` (rate-limited). `SettingsProposalBoundary` warns on no-effect `addCommands` | Same (`DeskModel+SettingsProposals.swift`) | Same (`DeskModel+SettingsProposals.swift`) |
+| Credentials | `CODEX_HOME/auth.json` inside provider home | Profile Keychain item read by app outside; bare token sent on stdin line 1 to zsh launcher -> fd 3; `CLAUDE_CODE_OAUTH_SCOPES` preserved. Worker replaced when `<10 min` remain; falls back to CLI sandbox within 5 min of expiry so CLI renews Keychain | Dedicated `Switchboard/antigravity/` (`--gemini-dir` + `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`); file token inside provider home; macOS login Keychain and `~/.gemini` untouched |
+| Ineligible cases | Operator, no network without `modelDomains`, command sandbox off, helper unverified, unrunnable trusted command (`ps` and `sysctl -n` exempt): native sandbox + visible RU/EN notice once per worker | Codex's cases + missing/expiring token; command sandbox off shows notice | Command sandbox off, unrunnable trusted command, missing helper, rollback switch: primary ACP process + visible RU/EN notice; Reader & Editor refused (`unsupportedPermissions`) |
+| Revocation | Changed `plan.authority` / scope replaces worker on next send (`ProcessGroupTerminator`) | Changed `plan.authority` / launch replaces process group + separate-group descendants (`ProcessGroupTerminator`, SIGTERM 3 s -> SIGKILL), stops relay, deletes worker folder | Changed `plan.authority` / scope stops worker tree (`ProcessGroupTerminator`), deletes worker folder, starts new worker and resumes session |
+
+## Fail-closed shell decision matrix (`AgentCommandPolicy.decideBash`)
+
+| Mode | Role | Interactive | Headless / unattended (`scheduled` or `approvals == .never`) |
+| --- | --- | --- | --- |
+| `nono` (`externalBoundary`) | Reader, Editor | `deny` (`shellOff`) | `deny` (`shellOff`) |
+| `nono` (`externalBoundary`) | Developer | `allow` (`boundary`), deny-list `deny` (mediated `security` reaches `nono`), ask-list `ask` (Claude `roleAsk`, ACP `askList`; except safe `rm`, for Claude also `"$TMPDIR/<path>"`) | `allow` (`boundary`), deny-list `deny`, ask-list `deny` (Claude `roleAsk`, ACP `askList`) |
+| `nono` (`externalBoundary`) | Routine operator (`enforcesAuditRoles == true`) | `allow` (`boundary`), deny-list and root removal `deny` (`denyList`), ask-list of a custom role `deny` (Claude `roleAsk`, ACP `askList`) | Same |
+| `5-min OAuth fallback` (`oauthFallback`, CLI Seatbelt) | Developer | Sandboxed `allow` (`sandboxed`); unsandboxed trusted `allow` (`trusted`); unsandboxed untrusted `ask`; all `security` `deny` (no `nono` exemption); ask-list `ask` | Sandboxed `allow` (`sandboxed`); unsandboxed trusted `allow` (`trusted`); unsandboxed untrusted `deny` (`disableSandboxRequested:<reason>`); all `security` `deny`; ask-list `deny` — strictly fail-closed |
+| `5-min OAuth fallback` (`oauthFallback`, CLI Seatbelt) | Routine operator (`enforcesAuditRoles == true`) | Same as headless: strictly fail-closed | Same: strictly fail-closed |
+| `noBoundary` (sandbox off) | Developer | Deny-list `deny`, ask-list `ask`, otherwise `ask` (`noSandbox`) | `deny` (`unattended` / `denyList` / `askList`) |
+| `noBoundary` | Operator | `allow` (`unrestricted`) | `allow` (`unrestricted`) |
+
+Without the boundary, a Claude command that asks to leave the sandbox and is also on the ask list
+asks about leaving the sandbox, the wider question, even when a trusted prefix matches
+(`disableSandboxRequested:askList`, no answer for the turn).
+
+`roleAsk` soak cutoff: **2026-12-25**. Before it, ledger rows of ask-list commands under the
+boundary say `boundary` and no card was shown. Count `roleAsk` rows only from that date.
+
+Injectable OAuth token test seam: `ClaudeBoundaryToken.resolve(_:now:minimumLifetime:)` and
+`ClaudeBoundaryToken.source(_:now:minimumLifetime:)` enable deterministic testing of `.valid`,
+`.expiring`, and `.missing` states without touching Keychain.
+
+## ACP agent: Antigravity
+
+- **Dedicated profile (`AntigravityProfile`):** `~/Library/Application Support/Switchboard/antigravity/`
+  via `--gemini-dir <home>/.gemini` + `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`; pinned binary archive
+  verified by SHA-256 (`BinaryArchiveInstaller`); inherited `AGY_*`/`GEMINI_*`/`GOOGLE_*` stripped;
+  self-update off.
+- **External boundary (`nono`):** eligible Developer and Routine operator chats run in dedicated
+  per-chat `nono` workers (same `ExternalSandboxPlanner` policy as Codex and Claude; `--sandbox` not
+  passed inside `nono`, invariant 8). `ACPIntegration.decide` enforces `denyList` (with mediated
+  `security find-identity` and Keychain-item exemptions), `askList`, and `outsideBoundary`, allowing
+  ordinary inside-boundary requests with `allow_once` (`boundary`). On `reject_once`, `ACPIntegration`
+  surfaces Antigravity 1.5.26's silent `end_turn` cancellation as `.failed` (`stopReason: .refusal`)
+  with RU/EN explanation.
+- **Scheduled jobs & Routine operator:** Antigravity declares `scheduledExecution` and
+  `enforcesAuditRoles` (when boundary is active), running `Routine operator` as written (`running`)
+  and refusing ask-list/unattended actions (`unattended`, never `allow_always`). Scheduled runs
+  outside the boundary (and not Operator) refuse every permission request (`unattended`, invariant 9).
+  Quota admission checks `"Gemini Models"` in `usage --json` (`ScheduledLimitPolicy.antigravity`).
+- **Operator:** accepted on the primary ACP process without `nono`; `ACPIntegration.decide` answers
+  `session/request_permission` with `allow_once` (`unrestrictedRole`, never `allow_always`, never
+  `--dangerously-skip-permissions`).
+- **Elicitation & live turn progress:** interactive attended turns answer `elicitation/create`
+  (`.form`/`.link`, failing closed on non-HTTPS/unknown schemas); unattended turns decline
+  (`unattended`). `turnProgressV1` (`ACPGenerationRunner`, shared with `planReviewV1`) summarizes long
+  turns inside a read-only, shell-off, network-restricted `nono` worker (`0o700`
+  `.turn-progress-workspace`) and fails closed on any tool call or permission request.
+- **Roles:** Developer, Routine operator, and Operator are accepted; Reader and Editor stay refused
+  (`unsupportedPermissions`) while fallback paths remain outside the boundary.
+
+## Provider, remote & surface decisions
+
+- **Claude Bash sandbox decision:** the CLI's own `dangerouslyDisableSandbox` flag is the sandbox
+  decision. No text heuristic (`runsSandboxed`) comes back.
+- **Claude `AskUserQuestion` removed from restricted roles (D5, 2026-12-19):**
+  `ClaudeLaunchPolicy.toolList(_:)` omits `AskUserQuestion` for all restricted roles (interactive and
+  headless/scheduled); `can_use_tool` denies it with `unsupportedTool`. Clarifying questions use
+  plain text in chat per `AgentAutonomy`.
+- **Legacy `AccessMode` adapter overloads removed (Wave 4A-3, 2026-12-19):** `AgentClient`,
+  `CodexClient`, and `ClaudeIntegration` accept only resolved `AgentPermissionProfile`; `AccessMode`
+  remains decode-only in `Models.swift`/`AgentRoles.swift`.
+- **Remote role choice & approval scopes (2026-12-01, extended 2026-12-20):** from Switchboard Web
+  (single authenticated owner), the user may assign any desktop composer role (Operator included) to
+  a chat from its next message, and may choose desktop approval scopes (`Allow for this turn`,
+  `Allow in this chat`) only when the provider offered them (re-verified on the Mac). Regular chat
+  composer add-ons stay within project defaults; for `/handoff-plan` steps and staged handoff cards,
+  the authenticated owner on Switchboard Web may freely toggle `My Chrome` (`userChrome`) and
+  `Mail and connectors` (`mail`) just like on macOS (validated against `RoleAddOn.allCases`, unknown
+  IDs fail closed). Scheduled jobs stay within the project's job role; unknown role IDs fail closed.
+- **All projects on the web (2026-12-22):** the Mac publishes active chats of every project except
+  deleted ones to the owner's Supabase and accepts the owner's web commands for them
+  (`SavedState.remoteProjectIDs`); no per-project opt-in. Projects hidden in the Mac sidebar are
+  included in a separate web section. Archived chats stay out until restored.
+- **Voice dictation with Claude sign-in (2026-12-01):** the Mac app may pass its profile's Claude
+  access token in memory only to Anthropic's speech-service upgrade request (`ClaudeDictation`,
+  `User-Agent: Switchboard/<version>`, no `x-app: cli`, never logged/retried/refreshed). App UI
+  only, not an agent tool. Ephemeral remote dictation packets over owner-scoped Supabase Broadcast
+  are accepted for shared writable chats while remote access is enabled; the Claude token stays on
+  the Mac.
+- **Live reply text on the same Broadcast topic (2026-12-24):** the Mac sends text and current
+  action of the published chat shown on a present phone as `live` packets on private
+  `dictation:<owner>` (owner-only RLS unchanged). A phone's only `live` packet names the chat on its
+  screen (`watch`), accepted only for non-archived chats of published projects; it starts, changes
+  and approves nothing. Commands still go only through `remote_commands`.
+- **PsyWiki remote attachments (2026-12-06):** authenticated web clients may stage readable
+  recordings over HTTPS in private owner-scoped Supabase Storage for up to 24 hours. The Mac host
+  validates owner/device/project/chat/command binding, size, signature, and SHA-256 before
+  acknowledging. Interactive project roles receive a read-only grant for their own chat inbox (never
+  shared photo stores; scheduled jobs receive none) and, for projects with the transcript-job entry
+  point, one writable journal directory per verified recording digest (excluding the journal parent
+  and other recordings).
+- **User activity:** the app reads only which app is in front and the time since the last input
+  event (`CGEventSource`); it never reads keys, clicks or page content, and needs no macOS
+  permission.
+- **Retired surfaces (Wave 5A & 5C, 2026-12-20):**
+  - Native iOS app (`Mobile/`), `APNs.swift`, `RemoteFileReader.swift`, `remote_files` methods, iOS
+    scripts, and channel 3 `install_mobile_app` retired (D2). `Switchboard.APNs` stays in
+    `KeychainItemRule.reserved` until post-soak revocation (`5A-SQL`). Switchboard Web, `original:`
+    attachments (`remote_attachments`), and Web Push (VAPID) remain active.
+  - Chrome IndexedDB transfer (`browser_import_indexeddb`, `ChromeIndexedDB*`) removed (D6).
+    `browser_import_session` (cookies + Local Storage), `switchboard_user_chrome`, and
+    `switchboard_mail` remain unaffected.
+
+## Known gaps
+
+Check this list before treating a failure as a new defect.
+
+- **Claude 5-minute OAuth fallback window:** the CLI cannot refresh its fd-3 token inside `nono`;
+  within ~5 minutes of expiry a new launch falls back to the CLI Seatbelt sandbox so the CLI renews
+  the Keychain item itself (CoreSimulator and other Mach services stay closed there, and a boundary
+  turn longer than remaining token lifetime ends with an authentication error).
+- **Claude CLI built-in plugins:** CLI plugins (e.g. `cc-plugin-privacy`) can refuse calls before
+  Switchboard is asked (`Permission to use <tool> denied by plugin <name>`). None of the four
+  channels controls them (Operator included); the adapter displays a RU/EN warning notice.
+- **Pipes between two mediated commands hang (`nono 0.81.0`–`0.83.0` defect):** `recv_fd_via_socket`
+  on macOS lacks `FD_CLOEXEC`, so concurrent mediated children inherit each other's pipe FDs and hang
+  waiting for EOF (`git diff | git apply`, `git show | git hash-object --stdin`, `gh`/`security`
+  pipes). Mitigation refuses `git hash-object [--stdin | -w --stdin]` with file-route text; other
+  stdin-reading mediated pipelines still hang if fed by another mediated command. Plain-writer to
+  mediated-reader and mediated-writer to plain-reader work.
+- **`gh` mediated sandbox residual risk (`gh` gap):** `gh`'s sandbox holds Keychain read and may
+  exec `/usr/bin/security` for go-keyring, and `gh api`/`release upload` can upload readable files.
+  `gh auth token`, `gh extension`, `gh alias`, and leading `-R` before subcommand stay refused.
+  Moving `gh` to a proxy credential requires trusting nono's CA for Go (deferred by user decision).
+- **Mediated `git` residual limitations:** `git -C <path>/ push` (trailing slash), relative `-C`,
+  `git remote update`, `git submodule update`, local `git fetch ../repo` (file transport),
+  `git worktree add ../sibling`, and LFS uploads on push fail or lack network; non-`github.com`
+  remotes receive no Keychain password; `GIT_SEQUENCE_EDITOR=sed` fails (use `:` or `true`).
+  Repository-controlled `http.sslCAInfo`/`http.curloptResolve` residual accepted by user decision.
+- **Env files on fallback paths & git:** Codex's native sandbox (`workspaceWrite`/`readOnly`) cannot
+  deny `.env` inside a root (migrating native Codex to 0.171 experimental `permissions` profiles
+  remains pending). Claude's CLI-sandbox fallback closes `.env*` to Bash (including dev env files).
+  Under `nono`, tracked or untracked unignored `.env` files cause `git add -A` / checkout / stash
+  to fail with EPERM, and tools writing `.env` (`vercel env pull`) fail.
+- **Hugging Face tokens on fallback paths:** the token files are closed only under `nono`, not on
+  Claude's CLI-sandbox and Codex's native fallbacks. A token in another place (`HF_HOME`, `HF_TOKEN`)
+  is not covered.
+- **Ask list on Claude's CLI-sandbox fallback:** a sandboxed ask-list command is asked by the hook,
+  but `permission()` can still answer it as `sandboxed`; the matrix above describes the policy, not
+  this path.
+- **Shell keywords hide a command from the role lists:** `do rm -rf /`, `then sudo ...` inside a
+  loop or a condition do not match the deny list, the ask list or the root removal rule, because the
+  parser keeps the keyword as the command name. The boundary still limits what such a command
+  reaches.
+- **Settings proposals from the coordinator:** an applied proposal (folder, Keychain item) changes
+  the project for its other chats; the coordinator itself does not receive it.
+- **Named Keychain items on fallback paths:** `Project.keychainItems` are enforced only under `nono`
+  (not on Claude CLI-sandbox or Codex native fallbacks); scripts must call `security` by bare name
+  (`/usr/bin/security` exits 127 under `nono`).
+- **Docker `DOCKER_CONFIG` on Claude fallback:** Claude's native CLI sandbox does not set
+  `DOCKER_CONFIG` to an empty temp dir (unlike `nono`).
+- **Under `nono` host commands:** `ps` (setuid) and `log show` cannot run; use `project_diagnostics`
+  and `app_log`. `scripts/request-app-restart.sh` and `scripts/prepare-nono.py` must run outside the
+  boundary. A new Codex thread has no thread ID until resumed, so its first-turn diagnostics-only
+  `request_app_restart` restarts without continuation.
+- **Refusal texts without route hints:** Codex protocol decisions (`decline`/`cancel`), engine
+  refusals under `approvalPolicy: never`, nono OS refusals, and Claude `outsideRoots` (CLI-sandbox),
+  `network`, `connectorScope`, `turnEnded`, `unsupportedTool`, `notOwnSubagent` carry no custom
+  route text (covered by `AgentAutonomy`).
+- **ACP unprompted actions:** outside `nono` (Operator/fallback), an action the ACP agent does not
+  ask about via `session/request_permission` is not seen by Switchboard.
+- **Open live verification items:**
+  - `switchboard_user_chrome` extension rev 5 / runtime rev 8 (`batch`, `controlsOnly`, `upload`
+    with `fileChooserOpened`) live check after reloading extension in `chrome://extensions`.
+  - Scheduled Antigravity run in UI, ACP scope replacement / fallback notice / mediated `git push`
+    & `gh`, and `switchboard_user_chrome` in Antigravity.
+  - Codex live check for an ineligible project's unrunnable-command fallback notice.
+
+## Code map
+
+| Area | Files |
+| --- | --- |
+| Profile and support declarations | `Sources/AgentContract/AgentPermissions.swift` |
+| Roles, add-ons, resolution per chat | `Sources/ContextCore/AgentRoles.swift`, `Sources/ContextDesk/DeskModelPermissions.swift` |
+| Access sets, command sandbox compile | `Sources/ContextCore/AccessPresets.swift` |
+| Named Keychain items: validation, reserved list, argument forms, card lines | `Sources/ContextCore/KeychainItems.swift` |
+| Trusted-command matcher & Bash matrix | `Sources/ContextCore/AgentCommandPolicy.swift` |
+| External boundary: helper check, planner, policy, launch, teardown | `Sources/ContextCore/ExternalSandbox.swift`, `NonoRuntime/`, `scripts/prepare-nono.py` |
+| Relay for app-owned MCP servers | `SandboxRuntime/`, `Sources/ContextCore/SwitchboardMCPServers.swift` |
+| Codex wiring | `Sources/CodexAdapter/CodexIntegration.swift`, `Sources/CodexAdapter/CodexClient.swift`, `Sources/CodexAdapter/CodexConnection.swift`, `Sources/CodexAdapter/CodexConfiguration.swift` |
+| Claude wiring | `Sources/ClaudeAdapter/ClaudePermissions.swift`, `Sources/ClaudeAdapter/ClaudeIntegration.swift`, `Sources/ClaudeAdapter/ClaudeBoundary.swift` |
+| Antigravity (ACP) wiring | `Sources/ACPAdapter/ACPIntegration.swift`, `Sources/ACPAdapter/AntigravityProfile.swift`, `Sources/ACPAdapter/ACPGeneration.swift` |
+| App-owned tools | `ChatDirectoryRuntime/`, `Sources/ContextDesk/AppRestart.swift`, `Sources/ContextCore/AntigravityToolGuidance.swift`, `BrowserRuntime/`, `Sources/ContextCore/BrowserAssist.swift`, `Sources/ContextDesk/BrowserAssistCenter.swift`, `UserChromeRuntime/`, `MailRuntime/` |
+| Project card actions | `Sources/ContextCore/OverviewAction.swift`, `Sources/ContextCore/OverviewActionScript.swift`, `Sources/ContextDesk/OverviewActionCenter.swift`, `Sources/ContextDesk/DeskModel+RemoteCommands.swift` |
+| Overview coordinator | `Sources/ContextDesk/OverviewCoordinator.swift`, `Sources/ContextDesk/DeskModel+BackgroundChats.swift`, `Sources/ContextDesk/ChatArchiveHandling.swift`, `Sources/ContextCore/ChatArchiveRequests.swift`, `ChatDirectoryRuntime/archive.py`, `Sources/AgentContract/AgentValues.swift` |
+| Settings proposals | `Sources/ContextCore/SettingsProposals.swift`, `Sources/ContextCore/SettingsProposalBoundary.swift`, `Sources/ContextDesk/SettingsProposalView.swift`, `Sources/ContextDesk/DeskModel+SettingsProposals.swift` |
+| Settings UI | `Sources/ContextDesk/ProjectSettingsView.swift`, `Sources/ContextDesk/ProjectPermissionsView.swift`, `Sources/ContextDesk/SharedRootsSettings.swift` |
+| Ledger and review | `Sources/ContextCore/CapabilityLedger.swift`, `Sources/AgentContract/AgentRuntimeEvents.swift`, `.agents/skills/access-review/` |
+| Agent-facing instructions and refusal texts | `Sources/ContextCore/AgentAutonomy.swift`, `Sources/ContextCore/BrowserGuidance.swift`, `Sources/ClaudeAdapter/ClaudeIntegration.swift`, `Sources/ClaudeAdapter/ClaudeBoundary.swift` |
+| Build under the boundary | `scripts/swift-task.py` |
+| Skills in chats (user and project) | `Sources/ContextCore/ProjectSkills.swift`, `Sources/ClaudeAdapter/ClaudeSkills.swift`, `Sources/CodexAdapter/CodexClient.swift` |
