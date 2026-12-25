@@ -194,10 +194,10 @@ private struct CoordinatorConversation: View {
 
 /// What a click or Esc does to the panel. Points and areas are in window coordinates.
 enum CoordinatorPanelFocus {
-    /// Nil leaves the panel as it is: the title bar, the panel's own arrow, or something open above the page.
-    static func expanded(afterClickAt point: CGPoint, panel: CGRect, toggle: CGRect?, content: CGRect, covered: Bool) -> Bool? {
+    /// Nil leaves the panel as it is: the title bar, the panel's own arrow, something open above the page, or a context menu of the page.
+    static func expanded(afterClickAt point: CGPoint, panel: CGRect, toggle: CGRect?, content: CGRect, covered: Bool, opensMenu: Bool) -> Bool? {
         guard !covered, content.contains(point), toggle?.contains(point) != true else { return nil }
-        return panel.contains(point)
+        return panel.contains(point) ? true : opensMenu ? nil : false
     }
     /// An edited text and a search bar have their own Esc.
     static func escapeCollapses(expanded: Bool, covered: Bool, editingText: Bool) -> Bool { expanded && !covered && !editingText }
@@ -268,7 +268,8 @@ private struct CoordinatorPanelEvents: NSViewRepresentable {
         private func clicked(_ event: NSEvent, in window: NSWindow) {
             guard let expanded = CoordinatorPanelFocus.expanded(afterClickAt: event.locationInWindow, panel: frameInWindow,
                                                                 toggle: events?.toggle.view.map { $0.convert($0.bounds, to: nil) },
-                                                                content: window.contentLayoutRect, covered: isCovered(window)) else { return }
+                                                                content: window.contentLayoutRect, covered: isCovered(window),
+                                                                opensMenu: event.type == .rightMouseDown || event.modifierFlags.contains(.control)) else { return }
             clickTask?.cancel()
             let openings = events?.openings()
             clickTask = Task { [weak self] in

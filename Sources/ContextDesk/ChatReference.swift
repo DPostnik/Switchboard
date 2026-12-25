@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import AgentContract
 import ContextCore
@@ -8,6 +9,10 @@ import ContextTranscript
 /// transcript on disk.
 @MainActor enum ChatReference {
     static func link(_ chat: Chat) -> String { TranscriptLinks.chatScheme + ":" + chat.id }
+    @discardableResult static func copyLink(_ chat: Chat, to pasteboard: NSPasteboard = .general) -> Bool {
+        pasteboard.clearContents()
+        return pasteboard.setString(link(chat), forType: .string)
+    }
     static func text(_ chat: Chat, projectPath: String?, language: AppLanguage = L10n.language) -> String {
         func text(_ russian: String, _ english: String) -> String { L10n.text(russian, english, language: language) }
         var lines = [text("Чат Switchboard: «\(chat.title)»", "Switchboard chat: \"\(chat.title)\""), text("ID чата: ", "Chat ID: ") + chat.id,

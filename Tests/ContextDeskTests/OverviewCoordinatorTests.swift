@@ -738,10 +738,12 @@ private extension CoordinatorFixture {
 @Test func clicksOpenThePanelInsideAndCloseItOutside() {
     let panel = CGRect(x: 0, y: 0, width: 800, height: 300), toggle = CGRect(x: 24, y: 260, width: 120, height: 20)
     let content = CGRect(x: 0, y: 0, width: 800, height: 700)
-    func click(_ x: CGFloat, _ y: CGFloat, covered: Bool = false, toggle: CGRect? = toggle) -> Bool? {
-        CoordinatorPanelFocus.expanded(afterClickAt: CGPoint(x: x, y: y), panel: panel, toggle: toggle, content: content, covered: covered)
+    func click(_ x: CGFloat, _ y: CGFloat, covered: Bool = false, toggle: CGRect? = toggle, opensMenu: Bool = false) -> Bool? {
+        CoordinatorPanelFocus.expanded(afterClickAt: CGPoint(x: x, y: y), panel: panel, toggle: toggle, content: content, covered: covered, opensMenu: opensMenu)
     }
     #expect(click(400, 40) == true && click(400, 500) == false)
+    // The menu of a chat row leaves the conversation open.
+    #expect(click(400, 500, opensMenu: true) == nil && click(400, 40, opensMenu: true) == true)
     // The arrow toggles by itself; before the first message there is none.
     #expect(click(60, 270) == nil && click(60, 270, toggle: nil) == true)
     // The title bar, and a sheet, popover or palette above the page.

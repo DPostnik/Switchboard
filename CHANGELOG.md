@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Overview project tiles now say whether a chat only needs reading (`Read`, with an outline bubble) or an action, and list unread answers above running chats; `N more` expands the tile in place, an arrow after the project name marks the way to the project page, and a right-click on a chat row copies its reference.
+
 - Overview now has two tabs: `Projects` with the project tiles and the coordinator below them, and `Needs you` with everything that waits for you; tiles no longer repeat waiting chats and link to that tab instead, project pages are as wide as the main page, the coordinator's unsent message survives an app restart, and the coordinator always opens in its Overview panel, never as an ordinary chat.
 
 - The app version now grows by one patch number with every commit since the last release (for example 1.2.165 instead of a constant 1.2.0), so each build is recognizable by its version; a new release such as 2.0.0 starts again at patch 0.

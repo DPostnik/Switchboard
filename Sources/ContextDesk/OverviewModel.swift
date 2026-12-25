@@ -7,6 +7,8 @@ struct OverviewChat: Identifiable, Equatable {
     let state: ChatState
     var id: String { chat.id }
     var isWaiting: Bool { if case .waiting = state { true } else { false } }
+    /// A finished answer the user has not opened yet.
+    var isUnreadDone: Bool { state == .done && chat.hasUnreadResponse }
 
     /// Waits for the user, works, continues by itself later, done.
     private var rank: Int {
@@ -20,15 +22,24 @@ struct OverviewChat: Identifiable, Equatable {
     }
 
     /// Page order: by state, waiting chats by urgency, then the newest first.
-    static func ordered(_ chats: [OverviewChat]) -> [OverviewChat] {
+    static func ordered(_ chats: [OverviewChat]) -> [OverviewChat] { sorted(chats, by: \.rank) }
+
+    /// Tile order: the page order with unread answers right after the waiting chats.
+    static func tileOrdered(_ chats: [OverviewChat]) -> [OverviewChat] {
+        sorted(chats) { $0.isWaiting ? 0 : $0.isUnreadDone ? 1 : $0.rank + 1 }
+    }
+
+    private static func sorted(_ chats: [OverviewChat], by rank: (OverviewChat) -> Int) -> [OverviewChat] {
         chats.sorted {
-            if $0.rank != $1.rank { return $0.rank < $1.rank }
+            let ranks = (rank($0), rank($1))
+            if ranks.0 != ranks.1 { return ranks.0 < ranks.1 }
             if case .waiting(let left) = $0.state, case .waiting(let right) = $1.state, left != right { return left < right }
             return $0.chat.updated > $1.chat.updated
         }
     }
 
     /// The right side of the chat's row: finished steps of a running turn that has a step list, otherwise the state, or the time of a done chat.
+    /// `short` is the tile's wording: what the user has to do.
     func status(_ progress: TurnProgressState?, short: Bool, now: Date = Date()) -> String {
         switch state {
         case .waiting(let waiting): return short ? waiting.shortTitle : waiting.title
@@ -36,8 +47,27 @@ struct OverviewChat: Identifiable, Equatable {
             guard let progress, !progress.steps.isEmpty else { return ChatState.Progress.running.title }
             return L10n.text("\(progress.completedStepCount) из \(progress.steps.count)", "\(progress.completedStepCount) of \(progress.steps.count)")
         case .inProgress(let progress): return short ? progress.shortTitle : progress.title
-        case .done: return L10n.shortDate(chat.updated, now: now)
+        case .done: return short && chat.hasUnreadResponse ? Self.readLabel() : L10n.shortDate(chat.updated, now: now)
         }
+    }
+
+    static func readLabel(language: AppLanguage = L10n.language) -> String { L10n.text("Прочитать", "Read", language: language) }
+    static func unreadLabel(language: AppLanguage = L10n.language) -> String { L10n.text("Непрочитанный ответ", "Unread response", language: language) }
+
+    /// What VoiceOver reads for `status`.
+    func statusAccessibilityLabel(_ progress: TurnProgressState?, short: Bool, now: Date = Date()) -> String {
+        if short, isUnreadDone { return "\(Self.unreadLabel()), \(L10n.shortDate(chat.updated, now: now))" }
+        let text = status(progress, short: short, now: now)
+        if state == .done { return L10n.text("Готово, \(text)", "Done, \(text)") }
+        return state == .inProgress(.running) && text != ChatState.Progress.running.title
+            ? L10n.text("Работает, шаги: \(text)", "Working, steps: \(text)") : text
+    }
+
+    /// The tile row's tooltip: the full title and state, then the summary. It uses only this value, because tiles are compared by value.
+    func tileTooltip(now: Date = Date()) -> String {
+        var lines = [chat.title, isUnreadDone ? "\(Self.unreadLabel()) · \(L10n.shortDate(chat.updated, now: now))" : status(nil, short: false, now: now)]
+        if let summary = chat.currentTurnCheck?.summary ?? chat.recap, !summary.isEmpty { lines.append(summary) }
+        return lines.joined(separator: "\n")
     }
 }
 
@@ -46,21 +76,23 @@ struct OverviewChat: Identifiable, Equatable {
 struct OverviewTile: Identifiable, Equatable {
     static let rowLimit = 3
     let project: Project
-    let rows: [OverviewChat]
+    /// Every listed chat, for the expanded tile.
+    let allRows: [OverviewChat]
+    /// The rows of the collapsed tile.
+    var rows: [OverviewChat] { Array(allRows.prefix(Self.rowLimit)) }
     /// Chats behind "N more".
-    let more: Int
+    var more: Int { max(0, allRows.count - Self.rowLimit) }
     /// Chats that wait for the user, and the project's cards and messages that no such chat stands for.
     let waiting: Int
     var id: UUID { project.id }
     /// The project goes to the "No changes" line.
-    var isQuiet: Bool { rows.isEmpty && waiting == 0 }
+    var isQuiet: Bool { allRows.isEmpty && waiting == 0 }
 
     /// A done chat stays only until the user has read its answer.
     static func make(_ project: Project, chats: [OverviewChat], entries: Int = 0) -> OverviewTile {
         let waiting = chats.count(where: \.isWaiting)
-        let listed = OverviewChat.ordered(chats.filter { !$0.isWaiting && ($0.state != .done || $0.chat.hasUnreadResponse) })
-        return OverviewTile(project: project, rows: Array(listed.prefix(rowLimit)), more: max(0, listed.count - rowLimit),
-                            waiting: waiting + entries)
+        let listed = OverviewChat.tileOrdered(chats.filter { !$0.isWaiting && ($0.state != .done || $0.chat.hasUnreadResponse) })
+        return OverviewTile(project: project, allRows: listed, waiting: waiting + entries)
     }
 }
 
@@ -159,6 +191,12 @@ extension DeskModel {
     func archiveDoneChats(_ ids: [String]) async {
         let ready = archivableDoneChats(ids)
         if !ready.isEmpty { await archiveChats(ready) }
+    }
+
+    /// "Resolved" in the menu of a tile row: only a chat that waits for a reply can be settled this way.
+    func resolveReply(_ entry: OverviewChat) {
+        guard entry.state == .waiting(.reply) else { return }
+        clearChatWaiting(entry.id, resolved: true)
     }
 
     /// The chat of the job's newest run that still has one; the job ID on the chat outlives the run history.

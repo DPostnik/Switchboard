@@ -87,6 +87,8 @@ enum OverviewTab: Hashable { case projects, needsYou }
     private(set) var showingAttention = false
     /// The project whose page Overview shows; nil shows the tiles of all projects.
     var overviewProjectID: UUID?
+    /// Projects whose tile shows all its chats. In memory only, so tiles are collapsed after an app restart.
+    var expandedOverviewTileIDs: Set<UUID> = []
     /// The tab of the common page; a project's page has none.
     var overviewTab = OverviewTab.projects
     @ObservationIgnored let changes = PassthroughSubject<Void, Never>()

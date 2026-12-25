@@ -59,7 +59,9 @@ struct OverviewView: View {
             VStack(alignment: .leading, spacing: .ui(8)) {
                 if quiet.count < tiles.count {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: .ui(290)), spacing: .ui(10), alignment: .top)], spacing: .ui(10)) {
-                        ForEach(tiles.filter { !$0.isQuiet }) { OverviewTileView(tile: $0, model: model).equatable() }
+                        ForEach(tiles.filter { !$0.isQuiet }) {
+                            OverviewTileView(tile: $0, isExpanded: model.attentionState.expandedOverviewTileIDs.contains($0.id), model: model).equatable()
+                        }
                     }
                 }
                 if !quiet.isEmpty { quietLine(quiet.map(\.project)) }
@@ -458,14 +460,21 @@ private struct OverviewTabBar: View {
 /// A project on the "Projects" tab. Compared by value, so publications of the model that do not change the tile skip it.
 struct OverviewTileView: View, Equatable {
     let tile: OverviewTile
+    let isExpanded: Bool
     let model: DeskModel
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.tile == rhs.tile && lhs.model === rhs.model }
+    /// The row that shows "Copied" for a moment.
+    @State private var copiedChatID: String?
+    @State private var copyReset: Task<Void, Never>?
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.tile == rhs.tile && lhs.isExpanded == rhs.isExpanded && lhs.model === rhs.model }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: .ui(8)) {
                 Button(action: openProject) {
-                    Text(verbatim: tile.project.name).font(.ui(.body).weight(.semibold)).foregroundStyle(DeskPalette.ink).lineLimit(1)
+                    HStack(spacing: .ui(4)) {
+                        Text(verbatim: tile.project.name).font(.ui(.body).weight(.semibold)).foregroundStyle(DeskPalette.ink).lineLimit(1)
+                        Image(systemName: "chevron.right").font(.ui(size: 10, weight: .semibold)).foregroundStyle(DeskPalette.muted).accessibilityHidden(true)
+                    }.contentShape(Rectangle())
                 }
                 .buttonStyle(PointerButtonStyle(base: .plain)).help(tile.project.path)
                 .accessibilityHint(L10n.text("Открыть страницу проекта", "Open the project page"))
@@ -480,16 +489,18 @@ struct OverviewTileView: View, Equatable {
                     .accessibilityLabel(L10n.text("\(tile.project.name), ждёт тебя: \(tile.waiting)", "\(tile.project.name), needs you: \(tile.waiting)"))
                 }
             }.padding(.horizontal, .ui(8)).padding(.top, .ui(3)).padding(.bottom, .ui(5))
-            ForEach(tile.rows) { row($0) }
+            ForEach(isExpanded ? tile.allRows : tile.rows) { row($0) }
             if tile.rows.isEmpty, tile.waiting > 0 {
                 Text(L10n.text("Вопросы и сообщения — на вкладке «Ждёт тебя».", "Questions and messages are on the Needs you tab."))
                     .font(.ui(.caption)).foregroundStyle(DeskPalette.muted).padding(.horizontal, .ui(8)).padding(.bottom, .ui(5))
             }
             if tile.more > 0 {
-                Button(L10n.text("Ещё \(tile.more)", "\(tile.more) more"), action: openProject)
+                Button(isExpanded ? L10n.text("Свернуть", "Show less") : L10n.text("Ещё \(tile.more)", "\(tile.more) more")) {
+                    model.attentionState.expandedOverviewTileIDs.formSymmetricDifference([tile.id])
+                }
                     .buttonStyle(PointerButtonStyle(base: .plain)).font(.ui(.caption)).foregroundStyle(DeskPalette.muted)
                     .padding(.leading, .ui(30)).padding(.vertical, .ui(4))
-                    .help(L10n.text("Открыть страницу проекта", "Open the project page"))
+                    .accessibilityValue(isExpanded ? L10n.text("Развёрнуто", "Expanded") : L10n.text("Свёрнуто", "Collapsed"))
             }
         }
         .padding(.ui(6)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -500,29 +511,58 @@ struct OverviewTileView: View, Equatable {
     private func openProject() { model.attentionState.overviewProjectID = tile.id }
 
     private func row(_ entry: OverviewChat) -> some View {
-        let quiet = entry.state == .done || entry.state == .inProgress(.queued)
+        let quiet = (entry.state == .done && !entry.isUnreadDone) || entry.state == .inProgress(.queued)
         return Button { Task { await model.openChat(entry.chat) } } label: {
             HStack(spacing: .ui(8)) {
-                OverviewStateIcon(state: entry.state)
+                OverviewStateIcon(state: entry.state, tile: true, unread: entry.isUnreadDone)
                 Text(entry.chat.title).font(.ui(.body)).foregroundStyle(quiet ? DeskPalette.inkSoft : DeskPalette.ink).lineLimit(1)
                 Spacer(minLength: 0)
-                OverviewChatStatus(entry: entry, activity: model.activity, short: true)
+                if copiedChatID == entry.id {
+                    HStack(spacing: .ui(4)) {
+                        Image(systemName: "checkmark").accessibilityHidden(true)
+                        Text(L10n.text("Скопировано", "Copied"))
+                    }.font(.ui(.caption)).foregroundStyle(DeskPalette.muted).fixedSize()
+                } else {
+                    OverviewChatStatus(entry: entry, activity: model.activity, short: true)
+                }
             }.accessibilityElement(children: .combine)
-        }.buttonStyle(OverviewCardStyle(wash: .clear, compact: true)).help(entry.chat.title)
+        }
+        .buttonStyle(OverviewCardStyle(wash: .clear, compact: true)).help(entry.tileTooltip())
+        .contextMenu {
+            Button(L10n.text("Скопировать ссылку на чат", "Copy chat reference")) { copyReference(entry.chat) }
+            if entry.state == .waiting(.reply) {
+                Button(L10n.text("Решено", "Resolved")) { model.resolveReply(entry) }
+            }
+        }
+    }
+
+    private func copyReference(_ chat: Chat) {
+        guard ChatReference.copyLink(chat) else { return }
+        copiedChatID = chat.id
+        AccessibilityNotification.Announcement(L10n.text("Скопировано", "Copied")).post()
+        copyReset?.cancel()
+        copyReset = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { copiedChatID = nil }
+        }
     }
 }
 
 /// The state's shape; the row's status text names the state for VoiceOver.
 private struct OverviewStateIcon: View {
     let state: ChatState
+    /// A tile has one shape for every action, and its own shape for an answer that only has to be read.
+    var tile = false
+    var unread = false
     var body: some View {
         Group {
             switch state {
-            case .waiting(let waiting): Image(systemName: waiting.symbol).foregroundStyle(waiting.tint)
+            case .waiting(let waiting):
+                Image(systemName: tile && waiting != .failed ? "exclamationmark.circle.fill" : waiting.symbol).foregroundStyle(waiting.tint)
             case .inProgress(.running): ProgressView().progressViewStyle(DeskSpinnerProgressViewStyle(diameter: .ui(12)))
             case .inProgress(.queued): Image(systemName: "clock").foregroundStyle(DeskPalette.muted)
             case .inProgress: Image(systemName: "hourglass").foregroundStyle(DeskPalette.muted)
-            case .done: Image(systemName: "checkmark").foregroundStyle(DeskPalette.muted)
+            case .done: Image(systemName: tile && unread ? "bubble.left" : "checkmark").foregroundStyle(DeskPalette.muted)
             }
         }
         .font(.ui(size: 11, weight: .semibold)).frame(width: .ui(14), height: .ui(16)).accessibilityHidden(true)
@@ -536,11 +576,10 @@ private struct OverviewChatStatus: View {
     let short: Bool
 
     var body: some View {
-        let running = entry.state == .inProgress(.running)
-        let text = entry.status(running ? activity.turnProgress[entry.id] : nil, short: short)
-        Text(text).font(.ui(.caption)).monospacedDigit().foregroundStyle(ink).lineLimit(1).fixedSize()
-            .accessibilityLabel(entry.state == .done ? L10n.text("Готово, \(text)", "Done, \(text)")
-                                : running && text != ChatState.Progress.running.title ? L10n.text("Работает, шаги: \(text)", "Working, steps: \(text)") : text)
+        let progress = entry.state == .inProgress(.running) ? activity.turnProgress[entry.id] : nil
+        Text(entry.status(progress, short: short)).font(.ui(.caption).weight(short && entry.isWaiting ? .semibold : .regular)).monospacedDigit()
+            .foregroundStyle(ink).lineLimit(1).fixedSize()
+            .accessibilityLabel(entry.statusAccessibilityLabel(progress, short: short))
     }
     private var ink: Color { if case .waiting(let waiting) = entry.state { waiting.ink } else { DeskPalette.muted } }
 }

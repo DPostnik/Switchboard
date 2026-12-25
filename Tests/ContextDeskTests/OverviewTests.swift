@@ -159,9 +159,9 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     #expect(OverviewChat.ordered(all).map(\.id) == ["approval", "reply", "run", "old run", "server", "queued", "done", "read"])
     // "N more" leaves out the answer the user has read.
     let tile = OverviewTile.make(fixture.project, chats: all)
-    #expect(tile.rows.map(\.id) == ["run", "old run", "server"] && tile.more == 2 && tile.waiting == 2 && !tile.isQuiet)
+    #expect(tile.rows.map(\.id) == ["done", "run", "old run"] && tile.more == 2 && tile.waiting == 2 && !tile.isQuiet)
     let three = OverviewTile.make(fixture.project, chats: Array(all[1...3]))
-    #expect(three.rows.map(\.id) == ["server", "queued", "done"] && three.more == 0 && three.waiting == 0)
+    #expect(three.rows.map(\.id) == ["done", "server", "queued"] && three.more == 0 && three.waiting == 0)
     #expect(OverviewTile.make(fixture.project, chats: []).isQuiet && OverviewTile.make(fixture.project, chats: [all[0]]).isQuiet)
     let asks = OverviewTile.make(fixture.project, chats: Array(all.suffix(2)), entries: 1)
     #expect(asks.rows.isEmpty && asks.more == 0 && asks.waiting == 3 && !asks.isQuiet)
@@ -180,9 +180,90 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     #expect(running.status(progress, short: true) == ChatState.Progress.running.title && progress.currentAction == "Read file")
     #expect(running.status(nil, short: false) == ChatState.Progress.running.title && TurnProgressState(turnID: "t").currentAction == nil)
     #expect(OverviewChat(chat: chat, state: .inProgress(.limit)).status(nil, short: false) == ChatState.Progress.limit.title)
-    #expect(OverviewChat(chat: chat, state: .waiting(.failed)).status(nil, short: true) == ChatState.Waiting.failed.title)
+    #expect(OverviewChat(chat: chat, state: .waiting(.failed)).status(nil, short: true) == L10n.text("Проверить ошибку", "Check error"))
     let done = OverviewChat(chat: chat, state: .done)
     #expect(done.status(nil, short: true, now: now) != done.status(nil, short: true, now: now.addingTimeInterval(48 * 3600)))
+}
+
+@Test @MainActor func aTileRowSaysWhetherToReadOrToAct() throws {
+    let fixture = try OverviewFixture(enabled: false), now = Date()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let labels: [(ChatState.Waiting, String, String)] = [
+        (.approval, "Подтвердить", "Approve"), (.question, "Ответить", "Answer"), (.reply, "Ответить", "Answer"),
+        (.browser, "Помочь в браузере", "Help in browser"), (.failed, "Проверить ошибку", "Check error"),
+        (.important, "Разобрать", "Look into it"), (.pullRequest, "Посмотреть PR", "Check PR"),
+    ]
+    for (waiting, russian, english) in labels {
+        #expect(waiting.shortTitle(language: .russian) == russian && waiting.shortTitle(language: .english) == english)
+        let entry = OverviewChat(chat: fixture.chat("asks"), state: .waiting(waiting))
+        #expect(entry.status(nil, short: true) == L10n.text(russian, english) && entry.status(nil, short: false) == waiting.title)
+    }
+    #expect(OverviewChat.readLabel(language: .russian) == "Прочитать" && OverviewChat.readLabel(language: .english) == "Read")
+    #expect(OverviewChat.unreadLabel(language: .russian) == "Непрочитанный ответ" && OverviewChat.unreadLabel(language: .english) == "Unread response")
+
+    let time = L10n.shortDate(now, now: now)
+    let unread = OverviewChat(chat: fixture.chat("New answer") { $0.updated = now; $0.unreadCompletionID = "c"; $0.recap = "Tests pass." }, state: .done)
+    #expect(unread.status(nil, short: true, now: now) == OverviewChat.readLabel() && unread.status(nil, short: false, now: now) == time)
+    #expect(unread.statusAccessibilityLabel(nil, short: true, now: now) == "\(OverviewChat.unreadLabel()), \(time)")
+    // The project page has its own unread mark.
+    #expect(unread.statusAccessibilityLabel(nil, short: false, now: now) == L10n.text("Готово, \(time)", "Done, \(time)"))
+    #expect(unread.tileTooltip(now: now) == "New answer\n\(OverviewChat.unreadLabel()) · \(time)\nTests pass.")
+
+    let read = OverviewChat(chat: fixture.chat("Read") { $0.updated = now }, state: .done)
+    #expect(read.status(nil, short: true, now: now) == time && read.statusAccessibilityLabel(nil, short: true, now: now) == L10n.text("Готово, \(time)", "Done, \(time)"))
+    // The check of the latest turn wins over the recap; without either there is no third line.
+    let asks = OverviewChat(chat: fixture.chat("Asks") {
+        $0.recap = "Old"; $0.turnCheck = TurnCheck(checkedUpdatedAt: $0.updated, waits: true, summary: "Which one?")
+    }, state: .waiting(.reply))
+    #expect(asks.tileTooltip() == "Asks\n\(ChatState.Waiting.reply.title)\nWhich one?")
+    #expect(OverviewChat(chat: fixture.chat("Run"), state: .inProgress(.limit)).tileTooltip() == "Run\n\(ChatState.Progress.limit.title)")
+    let progress = TurnProgressState(turnID: "t", steps: [.init(title: "Read", status: .inProgress)])
+    #expect(OverviewChat(chat: fixture.chat("Run"), state: .inProgress(.running)).statusAccessibilityLabel(progress, short: true)
+        == L10n.text("Работает, шаги: 0 из 1", "Working, steps: 0 of 1"))
+}
+
+@Test @MainActor func aTileExpandsInPlaceAndStaysExpandedUntilARestart() throws {
+    let fixture = try OverviewFixture(enabled: false), model = fixture.model, now = Date()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    model.state.chats = (1...5).map { number in
+        fixture.chat("done \(number)") { $0.unreadCompletionID = "c"; $0.updated = now.addingTimeInterval(-Double(number)) }
+    }
+    func tile() throws -> OverviewTile { try #require(model.overviewTiles(model.overviewWaiting).first { $0.id == fixture.project.id }) }
+    let full = try tile()
+    #expect(full.allRows.map(\.id) == (1...5).map { "done \($0)" } && full.rows == Array(full.allRows.prefix(3)) && full.more == 2)
+    #expect(OverviewTileView(tile: full, isExpanded: false, model: model) != OverviewTileView(tile: full, isExpanded: true, model: model))
+
+    #expect(model.attentionState.expandedOverviewTileIDs.isEmpty)
+    model.openAttention()
+    model.attentionState.expandedOverviewTileIDs = [fixture.project.id]
+    #expect(model.attentionState.overviewProjectID == nil)
+    model.attentionState.enterChats(); model.openAttention()
+    #expect(model.attentionState.expandedOverviewTileIDs == [fixture.project.id])
+    #expect(DeskAttentionStore().expandedOverviewTileIDs.isEmpty)
+
+    // Reading chats removes their rows, and with three left there is nothing to expand.
+    for index in 0..<2 { model.state.chats[index].unreadCompletionID = nil }
+    #expect(try tile().allRows.map(\.id) == ["done 3", "done 4", "done 5"] && tile().more == 0)
+}
+
+@Test @MainActor func theTileMenuCopiesTheReferenceAndSettlesOnlyAReply() throws {
+    let fixture = try OverviewFixture(enabled: false), model = fixture.model, pasteboard = NSPasteboard.withUniqueName()
+    defer { try? FileManager.default.removeItem(at: fixture.root); pasteboard.releaseGlobally() }
+    model.state.chats = [
+        fixture.chat("asks") { $0.turnCheck = TurnCheck(checkedUpdatedAt: $0.updated, waits: true, summary: "Which one?") },
+        fixture.chat("failed") { $0.lastTurnFailed = true },
+    ]
+    model.openAttention(); model.coordinator.isExpanded = true
+    let chats = model.state.chats, open = model.chatID
+    pasteboard.setString("before", forType: .string)
+    #expect(ChatReference.copyLink(chats[0], to: pasteboard) && pasteboard.string(forType: .string) == "switchboard-chat:asks")
+    #expect(model.state.chats == chats && model.chatID == open && model.showingAttention && model.coordinator.isExpanded)
+
+    func entry(_ id: String) throws -> OverviewChat { try #require(model.overviewChats.first { $0.id == id }) }
+    try model.resolveReply(entry("failed"))
+    #expect(try entry("failed").state == .waiting(.failed))
+    try model.resolveReply(entry("asks"))
+    #expect(try entry("asks").state == .done && model.chat("asks")?.resolvedQuestion == "Which one?")
 }
 
 @Test @MainActor func aDoneChatLeavesItsTileAfterTheUserReadsIt() async throws {
@@ -195,7 +276,7 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     ]
     model.runs["run", default: ChatRunState()].running = true
     func tiles() -> [OverviewTile] { model.overviewTiles(model.overviewWaiting) }
-    #expect(tiles().map(\.id) == [fixture.project.id, fixture.other.id] && tiles()[1].rows.map(\.id) == ["run", "done"])
+    #expect(tiles().map(\.id) == [fixture.project.id, fixture.other.id] && tiles()[1].rows.map(\.id) == ["done", "run"])
     // The question is counted once and listed only on the other tab.
     #expect(tiles()[0].waiting == 1 && tiles()[0].rows.isEmpty && !tiles()[0].isQuiet)
 
@@ -399,8 +480,9 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     defer { InterfaceZoom.shared.set(1) }
     for (theme, zoom) in [(AppTheme.swissZinc, 1), (.midnightSlate, 1), (.swissZinc, 1.4)] as [(AppTheme, Double)] {
         AppThemeStore.shared.set(theme); InterfaceZoom.shared.set(zoom)
-        for (name, project, tab) in [("tiles", nil, .projects), ("needs-you", nil, .needsYou), ("project", projects[0].id, .projects)] as [(String, UUID?, OverviewTab)] {
+        for (name, project, tab) in [("tiles", nil, .projects), ("tiles-expanded", nil, .projects), ("needs-you", nil, .needsYou), ("project", projects[0].id, .projects)] as [(String, UUID?, OverviewTab)] {
             model.attentionState.overviewProjectID = project; model.attentionState.overviewTab = tab
+            model.attentionState.expandedOverviewTileIDs = name == "tiles-expanded" ? [projects[0].id] : []
             try capture(OverviewView(model: model), size: NSSize(width: 995, height: 748), theme,
                         to: folder.appendingPathComponent("\(name)-\(theme.isDark ? "dark" : "light")-\(zoom)-\(language).png"))
         }
