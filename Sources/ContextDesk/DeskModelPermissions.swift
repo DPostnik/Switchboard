@@ -18,8 +18,7 @@ extension DeskModel {
               let project = state.projects.first(where: { $0.id == chat.projectID }),
               URL(fileURLWithPath: cwd).standardizedFileURL.path == URL(fileURLWithPath: project.path).standardizedFileURL.path,
               let support = agentState(action.interaction.session.connection).descriptor?.permissions else { return nil }
-        let profile = chat.resolvedRole(in: project, catalog: roleCatalog)
-            .profile(for: project, addOns: chat.resolvedAddOns(in: project), sharedRoots: sharedRoots)
+        let profile = chat.permissions(in: project, catalog: roleCatalog, sharedRoots: sharedRoots)
         return AgentCommandPolicy(profile).assessInvocation(command: command, support: support)
     }
 
@@ -28,7 +27,7 @@ extension DeskModel {
            let chat = chat(action.threadID),
            let project = state.projects.first(where: { $0.id == chat.projectID }) {
             let role = chat.resolvedRole(in: project, catalog: roleCatalog)
-            let profile = role.profile(for: project, addOns: chat.resolvedAddOns(in: project), sharedRoots: sharedRoots)
+            let profile = chat.permissions(in: project, catalog: roleCatalog, sharedRoots: sharedRoots)
             if let pattern = AgentCommandPolicy.askListMatch(command: command, profile: profile, cwd: action.interaction.workingDirectory) {
                 let roleTitle = role.title(language: language)
                 return L10n.text(

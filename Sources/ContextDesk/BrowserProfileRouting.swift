@@ -54,7 +54,7 @@ extension DeskModel {
         defer { configuringBrowserChats.remove(chatID) }
         let store = BrowserProfileStore()
         let folder = chat.workingDirectory(in: project)
-        let permissions = chat.resolvedRole(in: project, catalog: roleCatalog).profile(for: project, addOns: chat.resolvedAddOns(in: project), sharedRoots: sharedRoots)
+        let permissions = chat.permissions(in: project, catalog: roleCatalog, sharedRoots: sharedRoots)
         if try store.current(session: session) == nil {
             try await client.resume(session, projectPath: folder, permissions: permissions, route: chat.route ?? .direct)
         }

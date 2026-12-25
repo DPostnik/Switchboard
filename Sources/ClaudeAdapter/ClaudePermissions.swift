@@ -23,9 +23,10 @@ struct ClaudeLaunchPolicy: Equatable {
     static let hookCallback = "switchboard-bash"
     /// `SendMessage` also reaches the user's other Claude sessions; the hook lets it through only to the chat's own sub-agents.
     static let sendCallback = "switchboard-send"
+    static let envDenyRules = ["Read(**/.env)", "Read(**/.env.*)"]
     /// Secrets no restricted role may read even inside its roots.
     static let secretDenyRules = ["Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.gnupg/**)", "Read(~/.config/gh/**)",
-                                  "Read(**/.env)", "Read(**/.env.*)", "Read(~/.codex/auth.json)", "Read(~/.claude/.credentials.json)"]
+                                  "Read(~/.codex/auth.json)", "Read(~/.claude/.credentials.json)"] + envDenyRules
 
     let profile: AgentPermissionProfile
     let scheduled: Bool
@@ -75,9 +76,12 @@ struct ClaudeLaunchPolicy: Equatable {
         if profile.shell == .on, !unrestricted, sandbox == nil { allow.append("Bash") }
         if profile.network, !unrestricted { allow += Self.fetchTools }
         if !unrestricted, profile.network || profile.shell == .on {
-            deny += Self.secretDenyRules
+            // Under the boundary a session that reads the project's development env files gets no rule for env files: a deny
+            // rule cannot except a folder. `closesEnvFile` answers the CLI's requests and Seatbelt holds every read and write.
+            let readsDevelopmentEnv = self.boundary && profile.developmentEnvFiles == true
+            deny += Self.secretDenyRules.filter { !readsDevelopmentEnv || !Self.envDenyRules.contains($0) }
             // Claude supports ordered gitignore negation within one deny list. Under nono the OS still checks reads and writes.
-            if self.boundary { deny += ProjectSecretFiles.templates.map { "Read(!**/\($0))" } }
+            if self.boundary, !readsDevelopmentEnv { deny += ProjectSecretFiles.templates.map { "Read(!**/\($0))" } }
         }
         switch profile.connectors {
         case .off, .all where scheduled: break
@@ -181,15 +185,34 @@ struct ClaudeLaunchPolicy: Equatable {
     /// Inspection of one shell command against the role: deny-list first, then the network list, then the ask-list.
     /// A recursive delete whose every target stays inside the project, a writable root or a temporary folder is not asked.
     func inspect(command: String, cwd: String? = nil) -> CommandDecision { inspection(command: command, cwd: cwd).decision }
-    /// `inspect` with the ledger reason of a non-allow answer: `denyList`, `network` or `askList`
-    /// (an ask-list hit refused in an unattended run keeps `askList`).
-    func inspection(command: String, cwd: String? = nil) -> (decision: CommandDecision, reason: String?) {
-        switch AgentCommandPolicy.inspectRestriction(command: command, profile: profile, cwd: cwd, boundary: boundary) {
+    /// `inspect` with the ledger reason of a non-allow answer: `denyList`, `network`, `askList`, or `roleAsk` for an ask-list
+    /// hit under the external boundary (asked, or refused in an unattended run). `temporaryRoot` is the worker's own `TMPDIR`.
+    func inspection(command: String, cwd: String? = nil, temporaryRoot: String? = nil) -> (decision: CommandDecision, reason: String?) {
+        switch AgentCommandPolicy.inspectRestriction(command: command, profile: profile, cwd: cwd, boundary: boundary,
+                                                     temporaryRoot: boundary ? temporaryRoot : nil) {
         case .allow: return (.allow, nil)
         case .deny(let hit): return (.deny(ClaudeIntegration.roleDenyRefusal(hit)), "denyList")
         case .network(let hit): return (.deny(L10n.text("Роль без сети: \(hit)", "The role has no network: \(hit)")), "network")
-        case .ask: return (profile.approvals == .ask && !scheduled ? .ask : .deny(ClaudeIntegration.unattendedRefusal()), "askList")
+        case .ask:
+            let refusal = boundary ? ClaudeIntegration.unattendedAskListRefusal() : ClaudeIntegration.unattendedRefusal()
+            return (profile.approvals == .ask && !scheduled ? .ask : .deny(refusal), boundary ? "roleAsk" : "askList")
         }
+    }
+
+    /// Whether a file tool must not open `path` because it is a secret env file under the external boundary. Open: templates,
+    /// and reading the project's own development files when the profile has them. Closed: any write, dependencies
+    /// (`node_modules`), the project's extra folders and every other suffix. The names before and after links both count.
+    func closesEnvFile(_ path: String, writing: Bool, cwd: String) -> Bool {
+        guard boundary else { return false }
+        let absolute = path.hasPrefix("/") ? path : cwd + "/" + path
+        let real = ClaudeIntegration.canonicalPath(absolute)
+        let names = [absolute, real ?? absolute].map { ($0 as NSString).lastPathComponent }
+        let secrets = names.filter { ProjectSecretFiles.isSecret($0.lowercased()) }
+        guard !secrets.isEmpty else { return false }
+        guard !writing, profile.developmentEnvFiles == true, secrets.allSatisfy(ProjectSecretFiles.isDevelopment),
+              let real, let project = ClaudeIntegration.canonicalPath(cwd), real.hasPrefix(project + "/"),
+              !real.dropFirst(project.count).lowercased().split(separator: "/").contains("node_modules") else { return true }
+        return readableRoots.compactMap(ClaudeIntegration.canonicalPath).contains { $0.hasPrefix(project + "/") && real.hasPrefix($0 + "/") }
     }
 
     /// Tools the app answers `can_use_tool` for; anything else is unsupported and denied.

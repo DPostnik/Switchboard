@@ -4,6 +4,18 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Claude chats inside the external boundary now show an approval card for each command on the role's ask list (such as `git reset --hard`), scheduled runs refuse such commands with a clear reason, and removing a folder inside the chat's own temporary folder with `rm -r "$TMPDIR/..."` no longer asks.
+
+- Routines may now delete folders in `/tmp` and other working places; only recursive removal of the root, home or top system folders is refused, in every spelling.
+
+- Scheduled runs no longer see other chats and cannot restart the app; they keep project diagnostics and, in Switchboard's own project, the app log.
+
+- Claude can read the project's development `.env` files (`.env`, `.env.local`, `.env.development*`, `.env.test*`) with its file tools when the project allows it; other `.env*` files, added folders and all writes stay closed, and Hugging Face token files stay closed inside the Python access set.
+
+- When Claude tries to write to `/tmp`, the refusal now names the chat's real temporary folder instead of suggesting a new folder permission; the Vercel access set now warns that it opens the Vercel sign-in token.
+
+- The Overview coordinator keeps its project's role and choice of agents but no longer receives added folders, shared folders, Keychain items, proxy credentials or role add-ons; mail approvals are now recorded in the access log as real decisions.
+
 - Fixed `==` comparisons in chat messages (such as `autoAdvanceEnabled==true, approvedSteps[stepKey]==nil`) being parsed as `==highlight==` markup and losing the `==` signs; explicit `==highlight==` now requires clear boundaries around the markers and stays inside user message bubbles on wrapped lines.
 
 - Claude coding workers started by Antigravity chats now appear in the sub-agents bar and panel with their task, model, live steps, turn count, elapsed time, changed files and result or error; Stop stays available, earlier workers of the chat remain readable after they finish and after a restart, and secrets are removed from what is shown and stored.

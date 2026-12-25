@@ -10,10 +10,10 @@ import AgentContract
         let root = Locations.root.path
         let project = state.projects.first { $0.id == chat.projectID }
         let resolvedRole = project.map { chat.resolvedRole(in: $0, catalog: roleCatalog) }
-        let permissions = project.flatMap { proj in
-            resolvedRole?.profile(for: proj, addOns: chat.resolvedAddOns(in: proj), sharedRoots: sharedRoots)
-        }
+        let permissions = project.map { chat.permissions(in: $0, catalog: roleCatalog, sharedRoots: sharedRoots) }
         let diagnostics = permissions?.shell != nil && permissions?.shell != .off ? workingDirectory(forChat: id) : nil
+        // A scheduled run gets only diagnostics and the app's log: no other chats, no app data folder, no restart.
+        if scheduled, diagnostics == nil { return nil }
         // `app_log` and `request_app_restart` only where the running app bundle lies inside the diagnostics project.
         let host = diagnostics.flatMap { ChatDirectory.hostApplication(bundle: hostBundle.bundle, executable: hostBundle.executable, project: $0) }
         if !hasReviewBackgroundWork(id) { revokedReviewArguments[id] = nil }
@@ -40,8 +40,10 @@ import AgentContract
             isInteractive: isInteractive && !chat.isCoordinator
         )
         let isCoordinator = isInteractive && chat.isCoordinator
-        return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
-                                             recipe: chat.chatSearch == true ? chatSearchRecipe.path : nil, root: root, diagnosticsProject: diagnostics, host: host,
+        return ChatDirectory.serverArguments(script: script.path, snapshot: scheduled ? nil : chatDirectoryFile.path, chat: id,
+                                             index: scheduled ? nil : chatSearchIndexFile.path,
+                                             recipe: chat.chatSearch == true ? chatSearchRecipe.path : nil, root: scheduled ? nil : root,
+                                             diagnosticsProject: diagnostics, host: host, noRestart: scheduled,
                                              handoffInbox: isInteractive ? handoffProposalDirectory.path : nil,
                                              handoffPlans: isInteractive ? handoffPlansDirectory.path : nil,
                                              crossReviewInbox: supportsCrossReview ? crossReviewRequestDirectory.path : nil,
@@ -65,6 +67,8 @@ import AgentContract
         guard traits(agent).contains(.chatDirectory), let script,
               FileManager.default.fileExists(atPath: script.path) else { return nil }
         let diagnostics = permissions.shell == .off ? nil : projectPath
+        // The same scheduled scope as `chatDirectoryArguments`.
+        if scheduled, diagnostics == nil { return nil }
         let host = diagnostics.flatMap { ChatDirectory.hostApplication(bundle: hostBundle.bundle, executable: hostBundle.executable, project: $0) }
         let resolvedName = projectName ?? URL(fileURLWithPath: projectPath).lastPathComponent
         let backlog = scheduled ? nil : ChatDirectory.BacklogConfiguration(
@@ -85,8 +89,9 @@ import AgentContract
             useSubagents: project.flatMap { newChatSubagentChoices[$0.id] },
             isInteractive: !scheduled && !coordinator
         )
-        return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
-                                             root: Locations.root.path, diagnosticsProject: diagnostics, host: host,
+        return ChatDirectory.serverArguments(script: script.path, snapshot: scheduled ? nil : chatDirectoryFile.path, chat: id,
+                                             index: scheduled ? nil : chatSearchIndexFile.path, root: scheduled ? nil : Locations.root.path,
+                                             diagnosticsProject: diagnostics, host: host, noRestart: scheduled,
                                              handoffInbox: scheduled ? nil : handoffProposalDirectory.path,
                                              handoffPlans: scheduled ? nil : handoffPlansDirectory.path,
                                              crossReviewInbox: supportsCrossReview ? crossReviewRequestDirectory.path : nil,

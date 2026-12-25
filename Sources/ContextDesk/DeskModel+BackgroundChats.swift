@@ -18,12 +18,13 @@ extension DeskModel {
         }
     }
 
-    /// The chat follows the project's chat role and add-ons like any new chat of the project; it gets nothing more.
+    /// The chat follows the project's chat role and add-ons like any new chat of the project; it gets nothing more, and the
+    /// Overview coordinator gets less (`AgentRole.profile(for:addOns:sharedRoots:coordinator:)`).
     func createBackgroundChat(in project: Project, agent: AgentConnectionID, model: String, effort: String, browserProfile: AgentBrowserProfile? = nil,
                               title: String, coordinator: Bool = false, _ mark: (inout Chat) -> Void) async throws -> (chat: Chat, session: AgentSessionReference) {
         guard let client = client(agent) else { throw ConversationIdentity.unavailable }
         let role = project.chatRole(roleCatalog)
-        let permissions = role.profile(for: project, addOns: Self.projectAddOns(project), sharedRoots: sharedRoots)
+        let permissions = role.profile(for: project, addOns: Self.projectAddOns(project), sharedRoots: sharedRoots, coordinator: coordinator)
         if let support = agentState(agent).descriptor?.permissions, !support.unmet(permissions).isEmpty {
             throw ClientFailure(L10n.text("Агент \(agentName(agent)) не поддерживает роль чатов проекта.", "\(agentName(agent)) does not support the project's chat role."))
         }

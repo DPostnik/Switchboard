@@ -33,8 +33,28 @@ public struct AgentPermissionProfile: Codable, Hashable, Sendable {
     public struct CommandInspection: Codable, Hashable, Sendable {
         public var deny: [String]
         public var ask: [String]
-        public init(deny: [String] = [], ask: [String] = []) { self.deny = deny; self.ask = ask }
-        public var isEmpty: Bool { deny.isEmpty && ask.isEmpty }
+        /// Refuses a recursive `rm` of the root, the home folder or a top system folder, whatever its spelling
+        /// (`AgentCommandPolicy.isRootRemoval`). Roles stored before this field decode it as false and keep their own lists.
+        public var denyRootRemoval: Bool
+        public init(deny: [String] = [], ask: [String] = [], denyRootRemoval: Bool = false) {
+            self.deny = deny; self.ask = ask; self.denyRootRemoval = denyRootRemoval
+        }
+        public var isEmpty: Bool { deny.isEmpty && ask.isEmpty && !denyRootRemoval }
+
+        private enum CodingKeys: String, CodingKey { case deny, ask, denyRootRemoval }
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            deny = try container.decode([String].self, forKey: .deny)
+            ask = try container.decode([String].self, forKey: .ask)
+            denyRootRemoval = try container.decodeIfPresent(Bool.self, forKey: .denyRootRemoval) ?? false
+        }
+        /// Written only when set: the approved digests of handoff plan steps cover the encoded profile.
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(deny, forKey: .deny)
+            try container.encode(ask, forKey: .ask)
+            if denyRootRemoval { try container.encode(true, forKey: .denyRootRemoval) }
+        }
     }
 
     /// What shell commands may touch when the engine confines them in an OS sandbox (Claude `sandbox` settings).

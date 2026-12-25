@@ -80,12 +80,14 @@ public enum AntigravityToolGuidance {
                 shape: #"project_diagnostics: {"operation*":"preflight|load|heavy_tasks|app|all"}"#
             ))
         }
-        if capabilities.hostTools {
+        if capabilities.hostLog {
             specs.append(ToolSpec(
                 tool: "app_log",
                 enums: ["category": appLogCategories, "level": ["default", "info", "debug"]],
                 shape: #"app_log: {"minutes":"5 (1..60, <=15)","category":"","level":"default|info|debug","limit":100}"#
             ))
+        }
+        if capabilities.hostRestart {
             specs.append(ToolSpec(
                 tool: "request_app_restart",
                 shape: "request_app_restart: {}"
@@ -259,7 +261,7 @@ public enum AntigravityToolGuidance {
         guard !specs.isEmpty else { return nil }
         let sheet = render(specs)
         let categoriesNote: String
-        if capabilities.hostTools {
+        if capabilities.hostLog {
             let cats = appLogCategories.joined(separator: "|")
             categoriesNote = "\n- `app_log` categories: `\(cats)`."
         } else {

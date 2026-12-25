@@ -387,6 +387,12 @@ private func isError(_ reply: [String: Any]?) -> Bool { (reply?["result"] as? [S
     // Only the app's arguments carry the host; without a diagnostics project nothing is passed.
     let arguments = ChatDirectory.serverArguments(script: "/s.py", snapshot: nil, chat: "c", diagnosticsProject: project.path, host: host)
     #expect(arguments.suffix(4) == ["--host-app", host.executable, "--log-subsystem", "local.daniil.switchboard"])
+    let scheduled = ChatDirectory.serverArguments(script: "/s.py", snapshot: nil, chat: "c", diagnosticsProject: project.path, host: host, noRestart: true)
+    #expect(scheduled == arguments + ["--no-restart"])
+    let log = ChatDirectory.Capabilities.from(serverArguments: scheduled), both = ChatDirectory.Capabilities.from(serverArguments: arguments)
+    #expect(log.hostLog && !log.hostRestart && !log.hostTools && both.hostLog && both.hostRestart)
+    let sheet = try #require(AntigravityToolGuidance.antigravityChatDirectory(log))
+    #expect(sheet.contains("app_log") && !sheet.contains("request_app_restart"))
     #expect(!ChatDirectory.serverArguments(script: "/s.py", snapshot: nil, chat: "c", root: "/r", host: host).contains("--host-app"))
 }
 
@@ -1784,4 +1790,34 @@ private actor HandoffTestAgent: AgentIntegration {
     let loadedProposals = HandoffProposalInbox.load(state: state, directory: inbox)
     let step1Prop = try #require(loadedProposals.first { $0.id == step1PropID })
     #expect(step1Prop.model == "neon" && step1Prop.effort == "high")
+}
+
+@Test(arguments: [AgentConnectionID.appClaude, .originalCodex, AgentIntegrationFactory.antigravityProfile.connection]) @MainActor
+func scheduledRunsGetDiagnosticsAndTheLogOnly(connection: AgentConnectionID) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
+    let project = Project(path: root.path)
+    var chat = Chat(session: .init(connection: connection, nativeID: UUID().uuidString), projectID: project.id, title: "Job", model: "")
+    chat.roleID = AgentRoleID.routineOperator
+    model.state.projects = [project]; model.state.chats = [chat]
+    let (bundle, executable) = try fakeHostApp(in: root)
+    model.hostBundle = (bundle: bundle, executable: Optional(executable))
+    func initial(_ role: String, scheduled: Bool) -> [String]? {
+        model.initialChatDirectoryArguments(id: chat.id, agent: connection, projectPath: root.path, projectID: project.id, projectName: project.name,
+                                            permissions: AgentRoleCatalog.preset(role).profile(for: project), roleID: role, scheduled: scheduled, script: directoryServer)
+    }
+    let send = try #require(model.chatDirectoryArguments(for: chat.id, scheduled: true, script: directoryServer))
+    #expect(initial(AgentRoleID.routineOperator, scheduled: true) == send)
+    #expect(["--diagnostics-project", "--host-app", "--no-restart"].allSatisfy(send.contains))
+    #expect(!["--snapshot", "--index", "--root"].contains(where: send.contains))
+    #expect(ChatDirectory.Capabilities.from(serverArguments: send) == .init(diagnostics: true, hostLog: true))
+    // The arguments are part of the launch scope, so a change between the two kinds replaces the worker.
+    let interactive = try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer))
+    #expect(interactive != send && !interactive.contains("--no-restart") && ["--snapshot", "--index", "--root"].allSatisfy(interactive.contains))
+    // A role without a shell has no diagnostics, so nothing is left for a scheduled run.
+    model.state.chats[0].roleID = AgentRoleID.reader
+    #expect(model.chatDirectoryArguments(for: chat.id, scheduled: true, script: directoryServer) == nil && initial(AgentRoleID.reader, scheduled: true) == nil)
+    #expect(model.chatDirectoryArguments(for: chat.id, script: directoryServer) != nil)
 }

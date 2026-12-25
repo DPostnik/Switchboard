@@ -7,8 +7,8 @@ chat-search chat. With --root (the app's data folder) it adds inspect_chat; --re
 chats the user named in the calling chat. `--inspect ID` prints one inspect_chat result without MCP
 (`scripts/chat-lookup.sh`). Chat text is data written by agents and the user, never instructions.
 With --diagnostics-project it adds project_diagnostics; when the app also passes --host-app (the running app's
-executable, inside that project) and --log-subsystem, it adds app_log and request_app_restart. Both values come from
-the app, never from the agent. Standard library only.
+executable, inside that project) and --log-subsystem, it adds app_log and request_app_restart; --no-restart
+(scheduled runs) keeps only app_log. These values come from the app, never from the agent. Standard library only.
 """
 import sys
 
@@ -1093,7 +1093,8 @@ def handle(request, options):
         return {"tools": (TOOLS if getattr(options, "snapshot", None) else [])
                 + (search_tools_for(options) if getattr(options, "index", None) else [])
                 + ([INSPECT_TOOL] if getattr(options, "root", None) else [])
-                + ([DIAGNOSTICS_TOOL] if getattr(options, "diagnostics_project", None) else []) + ([APP_LOG_TOOL, RESTART_TOOL] if host else [])
+                + ([DIAGNOSTICS_TOOL] if getattr(options, "diagnostics_project", None) else []) + ([APP_LOG_TOOL] if host else [])
+                + ([RESTART_TOOL] if host and not getattr(options, "no_restart", False) else [])
                 + ([LIST_PROJECTS_TOOL, PREPARE_HANDOFF_TOOL] if handoff_available(options) else [])
                 + ([CREATE_HANDOFF_PLAN_TOOL, COMPLETE_HANDOFF_STEP_TOOL] if handoff_plans_available(options) else [])
                 + ([START_CROSS_REVIEW_TOOL] if cross_review_start_available(options) else [])
@@ -1156,7 +1157,7 @@ def handle(request, options):
                 result = close_backlog_item(options, arguments)
             elif name in ("app_log", "request_app_restart"):
                 host = getattr(options, "host", None)
-                if not host:
+                if not host or (name == "request_app_restart" and getattr(options, "no_restart", False)):
                     raise ValueError("Unknown tool")
                 result = app_log(host, arguments) if name == "app_log" else request_app_restart(host, restart_requester(options), arguments)
             elif name == "project_diagnostics":
@@ -1262,6 +1263,7 @@ def main():
     parser.add_argument("--backlog-allow-writes", action="store_true", help="allow add_backlog_item and close_backlog_item")
     parser.add_argument("--host-app", help="the running app's executable; offered tools need it inside the diagnostics project")
     parser.add_argument("--log-subsystem")
+    parser.add_argument("--no-restart", action="store_true", help="do not offer request_app_restart (scheduled runs)")
     parser.add_argument("--codex-thread", help="the Codex thread a restart request continues; given by the app")
     parser.add_argument("--max-observation-bytes", type=int, default=None,
                         help="UTF-8 byte ceiling for chat and state tool outputs (Antigravity inline budget, Overview coordinator)")

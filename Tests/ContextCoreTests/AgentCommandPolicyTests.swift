@@ -268,11 +268,11 @@ private func projectPolicy() -> AgentCommandPolicy {
     #expect(!routineEnforced.audit)
     for headless in [false, true] {
         #expect(AgentCommandPolicy.decideBash(command: "echo ok", profile: routineEnforced, cwd: cwd, mode: .externalBoundary, headless: headless) == .allow(reason: "boundary"))
-        #expect(AgentCommandPolicy.decideBash(command: "rm -rf /outside", profile: routineEnforced, cwd: cwd, mode: .externalBoundary, headless: headless) == .deny(reason: "denyList"))
+        #expect(AgentCommandPolicy.decideBash(command: "rm -rf /", profile: routineEnforced, cwd: cwd, mode: .externalBoundary, headless: headless) == .deny(reason: "denyList"))
         #expect(AgentCommandPolicy.decideBash(command: "echo ok", profile: routineEnforced, cwd: cwd, mode: .oauthFallback, headless: headless, dangerouslyDisableSandbox: false) == .allow(reason: "sandboxed"))
         #expect(AgentCommandPolicy.decideBash(command: "gh pr list", profile: routineEnforced, cwd: cwd, mode: .oauthFallback, headless: headless, dangerouslyDisableSandbox: true) == .allow(reason: "trusted"))
         #expect(AgentCommandPolicy.decideBash(command: "cat /outside", profile: routineEnforced, cwd: cwd, mode: .oauthFallback, headless: headless, dangerouslyDisableSandbox: true) == .deny(reason: "disableSandboxRequested:unknownFilter"))
-        #expect(AgentCommandPolicy.decideBash(command: "rm -rf /outside", profile: routineEnforced, cwd: cwd, mode: .oauthFallback, headless: headless) == .deny(reason: "denyList"))
+        #expect(AgentCommandPolicy.decideBash(command: "rm -rf /", profile: routineEnforced, cwd: cwd, mode: .oauthFallback, headless: headless) == .deny(reason: "denyList"))
     }
     // Routine operator without boundary enforcement stays in audit fallback (does not touch audit:true catalog flag).
     #expect(routineAudit.audit)
@@ -308,4 +308,67 @@ private func projectPolicy() -> AgentCommandPolicy {
     #expect(missing.token(home: home) == .failure(.missing))
 
     #expect(ClaudeBoundaryToken.resolve(.valid(value: "bad\nline", remainingLifetime: 3600), now: now) == .failure(.missing))
+}
+
+@Test func routineOperatorRefusesOnlyTheRemovalOfRootFolders() throws {
+    let cwd = "/work/app", home = NSHomeDirectory()
+    let routine = AgentPermissionSupport.claudeRestrictedFiles(enforcesAuditRoles: true)
+        .running(AgentRoleCatalog.preset(AgentRoleID.routineOperator).profile(for: Project(path: cwd)))
+    func decide(_ command: String, _ profile: AgentPermissionProfile, mode: AgentCommandPolicy.ExecutionMode = .externalBoundary) -> AgentCommandPolicy.CommandDecision {
+        AgentCommandPolicy.decideBash(command: command, profile: profile, cwd: cwd, mode: mode, headless: true)
+    }
+    for command in ["rm -rf /tmp/vp-tools", "rm -rf /var/folders/ab/cd/T/x", "rm -rf /private/tmp/x", "rm -r \"$TMPDIR/step5\"", "rm -rf build", "rm -rf .",
+                    "rm -rf /Users/someone/project/build", "rm -rf ~/work/build", "rm -f /", "echo rm -rf /", "rm -rf /tmp/*"] {
+        #expect(decide(command, routine) == .allow(reason: "boundary"), "\(command)")
+    }
+    for command in ["rm -rf /", "rm -rf /tmp/..", "rm -rf /./", "rm -rf -- /", "rm -r -f /", "rm --recursive --force /", "rm -Rf \"/\"", "rm -rf //", "rm -fR /",
+                    "rm -rf /tmp/a /", "/bin/rm -rf /", "sudo rm -rf /", "nohup rm -rf /", "bash -c 'rm -rf /'", "true && rm -rf /*", "rm -rf /.*", "rm -rf ~", "rm -rf ~/",
+                    "rm -rf ~/*", "rm -rf $HOME", "rm -rf ${HOME}/", "rm -rf \"$HOME\"/*", "rm -rf ~/..", "rm -rf \(home)", "rm -rf \(home)/.[!.]*", "rm -rf ../..", "rm -rf ../../*",
+                    "rm -rf /Users", "rm -rf /users/", "rm -rf /System", "rm -rf /Library/", "rm -rf /Applications/*", "rm -rf /private", "rm -rf /etc"] {
+        #expect(decide(command, routine) == .deny(reason: "denyList"), "\(command)")
+        #expect(decide(command, routine, mode: .noBoundary) == .deny(reason: "denyList"), "\(command)")
+    }
+    // A stored custom role keeps the literal prefix the user wrote and gets no structural rule.
+    var custom = routine; custom.commandInspection = .init(deny: ["rm -rf /"])
+    #expect(decide("rm -rf /tmp/x", custom) == .deny(reason: "denyList") && decide("rm -r -f /", custom) == .allow(reason: "boundary"))
+    // Older stored profiles decode without the field, and a profile without the rule encodes as before.
+    let old = try JSONDecoder().decode(AgentPermissionProfile.CommandInspection.self, from: Data(#"{"deny":["a"],"ask":[]}"#.utf8))
+    #expect(!old.denyRootRemoval && old.deny == ["a"])
+    #expect(try !String(decoding: JSONEncoder().encode(old), as: UTF8.self).contains("denyRootRemoval"))
+    let rule = AgentPermissionProfile.CommandInspection(denyRootRemoval: true)
+    #expect(try !rule.isEmpty && JSONDecoder().decode(AgentPermissionProfile.CommandInspection.self, from: JSONEncoder().encode(rule)) == rule)
+}
+
+@Test func temporaryVariableRemovalIsSafeOnlyInTheKnownFolder() throws {
+    let manager = FileManager.default
+    let base = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let root = base.appendingPathComponent("Application Support/worker/tmp"), project = base.appendingPathComponent("project")
+    try manager.createDirectory(at: root.appendingPathComponent("sub"), withIntermediateDirectories: true)
+    try manager.createDirectory(at: project, withIntermediateDirectories: true)
+    defer { try? manager.removeItem(at: base) }
+    try manager.createSymbolicLink(at: root.appendingPathComponent("link"), withDestinationURL: project)
+    let developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: Project(path: project.path))
+    func decide(_ command: String, root: String?, mode: AgentCommandPolicy.ExecutionMode = .externalBoundary) -> AgentCommandPolicy.CommandDecision {
+        AgentCommandPolicy.decideBash(command: command, profile: developer, cwd: project.path, mode: mode, headless: false, temporaryRoot: root)
+    }
+    let safe = ["rm -rf \"$TMPDIR/probe\"", "rm -r \"${TMPDIR}/sub/a b\"", "rm -rf \"$TMPDIR/a\" \"$TMPDIR/b\" build", "mkdir -p \"$TMPDIR/x\" && rm -rf \"$TMPDIR/x\"",
+                "rm -rf \"$TMPDIR/link\"", "zsh scripts/test.sh; rm -rf \"$TMPDIR/x\""]
+    for command in safe {
+        #expect(decide(command, root: root.path) == .allow(reason: "boundary"), "\(command)")
+        // Without a folder from the adapter (ACP, the CLI sandbox) nothing changes.
+        #expect(decide(command, root: nil) == .ask(reason: "askList"), "\(command)")
+        #expect(decide(command, root: root.path, mode: .oauthFallback) == .ask(reason: "askList"), "\(command)")
+    }
+    for command in ["rm -rf \"$TMPDIR/link/x\"", "rm -rf \"$TMPDIR/missing/x\"", "rm -rf \"$TMPDIR\"", "rm -rf \"$TMPDIR/\"", "rm -rf \"$TMPDIR/sub/\"", "rm -rf $TMPDIR/x",
+                    "rm -rf '$TMPDIR/x'", "rm -rf $'$TMPDIR/x'", "rm -rf \"$TMPDIR\"/x", "rm -rf \"$TMPDIR/x\"y", "rm -rf \\\"$TMPDIR/x\\\"", "rm -rf \"$TMPDIR/x\ny\"",
+                    "rm -rf \"$TMPDIR/../x\"", "rm -rf \"$TMPDIR/.\"", "rm -rf \"$TMPDIR/*\"", "rm -rf \"$TMPDIR/$X\"", "rm -rf \"$TMPDIR/{a,b}\"", "rm -rf \"$TMPDIRX/x\"",
+                    "rm -rf \"$TMPDIR/x\" /outside",
+                    "TMPDIR=/; rm -rf \"$TMPDIR/x\"", "export TMPDIR=/ && rm -rf \"$TMPDIR/x\"", "unset TMPDIR; rm -rf \"$TMPDIR/x\"", "declare TMPDIR=/; rm -rf \"$TMPDIR/x\"",
+                    "typeset TMPDIR=/; rm -rf \"$TMPDIR/x\"", "read TMPDIR; rm -rf \"$TMPDIR/x\"", "for TMPDIR in /; do true; done; rm -rf \"$TMPDIR/x\"",
+                    "printf -v TMPDIR /; rm -rf \"$TMPDIR/x\"", ": ${TMPDIR:=/}; rm -rf \"$TMPDIR/x\"", "rm -rf \"${TMPDIR:-/}/x\"",
+                    "eval \"TMP\"\"DIR=/\"; rm -rf \"$TMPDIR/x\"", "source ./env.sh; rm -rf \"$TMPDIR/x\"", "bash -c \"rm -rf \"$TMPDIR/x\"\""] {
+        #expect(decide(command, root: root.path) == .ask(reason: "askList"), "\(command)")
+    }
+    // Another command of the same line keeps its own answer.
+    #expect(decide("rm -rf \"$TMPDIR/x\" && git reset --hard", root: root.path) == .ask(reason: "askList"))
 }

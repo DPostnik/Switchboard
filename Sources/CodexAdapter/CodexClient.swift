@@ -194,7 +194,7 @@ public actor CodexClient {
         params["config"] = permissions.codexThreadConfiguration(browser: try BrowserConfiguration.threadConfiguration(resources: browserResources, root: browserRoot, environment: grant?.environment, grant: grant,
                                                                                                                      policy: BrowserLaunchPolicy(permissions, scheduled: scheduled)))
         // A new thread has no ID yet; a chat-directory server (when attached) names the chat itself.
-        params["config"] = diagnosticsConfiguration(params["config"] ?? .object([:]), project: projectPath, permissions: permissions, thread: nil)
+        params["config"] = diagnosticsConfiguration(params["config"] ?? .object([:]), project: projectPath, permissions: permissions, thread: nil, scheduled: scheduled)
         params["config"] = Self.chatDirectoryConfiguration(params["config"] ?? .object([:]), arguments: chatDirectory)
         params["config"] = try userChromeConfiguration(params["config"] ?? .object([:]), permissions: permissions, scheduled: scheduled, grant: userChromeGrant)
         params["config"] = mailConfiguration(params["config"] ?? .object([:]), permissions: permissions, grant: mailGrant)
@@ -227,7 +227,7 @@ public actor CodexClient {
         params["config"] = permissions.codexThreadConfiguration(browser: try BrowserConfiguration.threadConfiguration(resources: browserResources, root: browserRoot, environment: grant?.environment, grant: grant,
                                                                                                                      policy: BrowserLaunchPolicy(permissions, scheduled: scheduled)))
         params["threadId"] = .string(id)
-        params["config"] = diagnosticsConfiguration(params["config"] ?? .object([:]), project: projectPath, permissions: permissions, thread: id)
+        params["config"] = diagnosticsConfiguration(params["config"] ?? .object([:]), project: projectPath, permissions: permissions, thread: id, scheduled: scheduled)
         params["config"] = Self.chatDirectoryConfiguration(params["config"] ?? .object([:]), arguments: chatDirectory)
         params["config"] = try userChromeConfiguration(params["config"] ?? .object([:]), permissions: permissions, scheduled: scheduled, grant: userChromeGrant)
         params["config"] = mailConfiguration(params["config"] ?? .object([:]), permissions: permissions, grant: mailGrant)
@@ -319,7 +319,9 @@ public actor CodexClient {
         SwitchboardMCPServers.codexChatDirectoryConfiguration(base, arguments: arguments)
     }
     /// The diagnostics server for one thread; `thread` names the Codex thread a restart request continues.
-    func diagnosticsConfiguration(_ base: JSONValue, project: String, permissions: AgentPermissionProfile, thread: String?) -> JSONValue {
+    /// A scheduled run reads the app's log but cannot request a restart.
+    func diagnosticsConfiguration(_ base: JSONValue, project: String, permissions: AgentPermissionProfile, thread: String?,
+                                  scheduled: Bool = false) -> JSONValue {
         var config = base.object
         let script = diagnosticsResources?.appendingPathComponent("ChatDirectoryRuntime/server.py")
         let enabled = permissions.shell != .off && script.map { FileManager.default.fileExists(atPath: $0.path) } == true
@@ -329,7 +331,9 @@ public actor CodexClient {
         var arguments: [String] = []
         if enabled, let script {
             arguments = ["-I", script.path, "--diagnostics-project", project, "--language", L10n.language.rawValue]
-            if let host { arguments += host.arguments + (thread.map { ["--codex-thread", $0] } ?? []) }
+            if let host {
+                arguments += host.arguments + (scheduled ? [ChatDirectory.Flag.noRestart] : thread.map { ["--codex-thread", $0] } ?? [])
+            }
         }
         config["mcp_servers.switchboard_diagnostics"] = .object([
             "command": .string(enabled ? "/usr/bin/python3" : "/usr/bin/false"),

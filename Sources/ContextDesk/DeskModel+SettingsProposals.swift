@@ -154,7 +154,7 @@ import AgentContract
         let catalog = roleCatalog, shared = sharedRoots
         let permissions: (Project) -> AgentPermissionProfile = { project in
             if let chat, chat.projectID == project.id {
-                return chat.resolvedRole(in: project, catalog: catalog).profile(for: project, addOns: chat.resolvedAddOns(in: project), sharedRoots: shared)
+                return chat.permissions(in: project, catalog: catalog, sharedRoots: shared)
             }
             let addOns = Set((project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:)))  // `projectAddOns`, outside the main actor
             return project.chatRole(catalog).profile(for: project, addOns: addOns, sharedRoots: shared)

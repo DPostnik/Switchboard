@@ -536,12 +536,13 @@ public struct AgentCommandPolicy: Sendable {
     /// prompt and never widen outside the CLI sandbox or explicit safe trusted minimum during OAuth fallback.
     public static func decideBash(command: String, profile: AgentPermissionProfile, cwd: String?,
                                   mode: ExecutionMode, headless: Bool,
-                                  dangerouslyDisableSandbox: Bool = false) -> CommandDecision {
+                                  dangerouslyDisableSandbox: Bool = false, temporaryRoot: String? = nil) -> CommandDecision {
         let effective = profile.effective
         if effective.filesystem == .unrestricted { return .allow(reason: "unrestricted") }
         guard effective.shell == .on else { return .deny(reason: "shellOff") }
         let attended = !headless && effective.approvals == .ask
-        switch inspectRestriction(command: command, profile: profile, cwd: cwd, boundary: mode == .externalBoundary) {
+        switch inspectRestriction(command: command, profile: profile, cwd: cwd, boundary: mode == .externalBoundary,
+                                   temporaryRoot: mode == .externalBoundary ? temporaryRoot : nil) {
         case .deny: return .deny(reason: "denyList")
         case .network: return .deny(reason: "network")
         case .ask: return attended ? .ask(reason: "askList") : .deny(reason: "askList")
@@ -588,7 +589,10 @@ public struct AgentCommandPolicy: Sendable {
         heads(stripDescriptorCopies(command)).contains(where: isSigningIdentityLookup)
     }
 
-    public static func inspectRestriction(command: String, profile: AgentPermissionProfile, cwd: String?, boundary: Bool) -> CommandRestriction {
+    /// `temporaryRoot` is the folder `TMPDIR` names in the shell that runs the command. Only an adapter that sets that
+    /// variable itself for every command (Claude under the external boundary) passes it; see `safeRemoval`.
+    public static func inspectRestriction(command: String, profile: AgentPermissionProfile, cwd: String?, boundary: Bool,
+                                          temporaryRoot: String? = nil) -> CommandRestriction {
         let effective = profile.effective
         let text = stripDescriptorCopies(command) + " "
         let keychainItems = boundary && effective.shell == .on ? KeychainItemRule.usable(effective.commandSandbox?.keychainItems ?? []) : []
@@ -603,10 +607,14 @@ public struct AgentCommandPolicy: Sendable {
         }) {
             return .deny(hit.trimmingCharacters(in: .whitespaces))
         }
+        if effective.commandInspection.denyRootRemoval, heads.contains(where: { isRootRemoval($0.resolved, cwd: cwd) }) {
+            return .deny("rm -rf /")
+        }
         if !effective.network, let hit = networkCommands.first(where: { pattern in heads.contains { ($0.resolved + " ").hasPrefix(pattern) } }) {
             return .network(hit.trimmingCharacters(in: .whitespaces))
         }
-        if askListPattern(in: heads, effective: effective, cwd: cwd) != nil {
+        let variableRoot = keepsTemporaryVariable(command, heads: heads) ? temporaryRoot : nil
+        if askListPattern(in: heads, effective: effective, cwd: cwd, temporaryRoot: variableRoot) != nil {
             return .ask
         }
         return .allow
@@ -621,21 +629,28 @@ public struct AgentCommandPolicy: Sendable {
     }
 
     private static func askListPattern(in heads: [(written: String, resolved: String)],
-                                       effective: AgentPermissionProfile, cwd: String?) -> String? {
+                                       effective: AgentPermissionProfile, cwd: String?, temporaryRoot: String? = nil) -> String? {
         let writableRoots = effective.extraRoots.filter(\.writable).map(\.path)
         for head in heads {
             guard let pattern = effective.commandInspection.ask.first(where: { (head.resolved + " ").hasPrefix($0) }) else { continue }
-            if pattern.hasPrefix("rm "), head.written.hasPrefix("rm "), let cwd, safeRemoval(head.written, cwd: cwd, writableRoots: writableRoots) { continue }
+            if pattern.hasPrefix("rm "), head.written.hasPrefix("rm "), let cwd, safeRemoval(head.written, cwd: cwd, writableRoots: writableRoots, temporaryRoot: temporaryRoot) { continue }
             return pattern.trimmingCharacters(in: .whitespaces)
         }
         return nil
     }
 
     /// `rm` targets that are plain paths inside the project, a writable extra root or a temporary folder.
-    /// Variables, `~`, globs at the root and `..` are never considered safe.
-    public static func safeRemoval(_ head: String, cwd: String, writableRoots: [String]) -> Bool {
+    /// Variables, `~`, globs at the root and `..` are never considered safe, except `"$TMPDIR/<path>"` when the caller knows
+    /// the variable's value for the whole command (`temporaryRoot`, see `isTemporaryOperand`).
+    public static func safeRemoval(_ head: String, cwd: String, writableRoots: [String], temporaryRoot: String? = nil) -> Bool {
+        var head = head, hasTemporaryOperand = false
+        if let temporaryRoot, let tokens = rawTokens(head) {
+            let others = tokens.filter { !isTemporaryOperand($0, root: temporaryRoot) }
+            hasTemporaryOperand = others.count < tokens.count
+            if hasTemporaryOperand { head = others.joined(separator: " ") }
+        }
         let targets = head.split(separator: " ").dropFirst().map(String.init).filter { !$0.hasPrefix("-") }
-        guard !targets.isEmpty else { return false }
+        guard !targets.isEmpty || hasTemporaryOperand else { return false }
         let temporary = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"] + [ProcessInfo.processInfo.environment["TMPDIR"]].compactMap { $0 }
         let roots = [cwd] + writableRoots + temporary
         return targets.allSatisfy { raw in
@@ -647,6 +662,93 @@ public struct AgentCommandPolicy: Sendable {
                 let base = root.hasSuffix("/") ? String(root.dropLast()) : root
                 return absolute.hasPrefix(base + "/") && absolute.count > base.count + 1
             }
+        }
+    }
+
+    /// Whether `$TMPDIR` in a command still has the value the process started with: every mention only reads it, and nothing
+    /// runs text this parser cannot see as the shell does (`eval`, `source`, `sh -c`).
+    private static func keepsTemporaryVariable(_ command: String, heads: [(written: String, resolved: String)]) -> Bool {
+        guard onlyExpandsTemporaryVariable(command) else { return false }
+        return !heads.contains { head in
+            let words = head.resolved.split(separator: " ")
+            guard let name = words.first.map(String.init) else { return false }
+            return ["eval", "source", "."].contains(name) || (ShellSegments.shells.contains(name)
+                && words.dropFirst().contains { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("c") })
+        }
+    }
+    /// The words of a command as written, quotes included; nil for an unfinished quote.
+    private static func rawTokens(_ text: String) -> [String]? {
+        var result: [String] = [], current = "", escaped = false
+        var quote: Character?
+        for char in text {
+            if escaped { escaped = false }
+            else if char == "\\", quote != "'" { escaped = true }
+            else if let open = quote { if char == open { quote = nil } }
+            else if char == "'" || char == "\"" { quote = char }
+            else if char == " " || char == "\t" {
+                if !current.isEmpty { result.append(current); current = "" }
+                continue
+            }
+            current.append(char)
+        }
+        guard quote == nil, !escaped else { return nil }
+        if !current.isEmpty { result.append(current) }
+        return result
+    }
+    /// `"$TMPDIR/<path>"` or `"${TMPDIR}/<path>"`, one double-quoted word whose parent folder really lies in `root`.
+    /// The links on the way are resolved now, before the command runs: a link that another process puts there afterwards is
+    /// not seen (time of check, time of use). The external boundary still limits what `rm` can then reach.
+    private static func isTemporaryOperand(_ token: String, root: String) -> Bool {
+        guard token.count > 2, token.hasPrefix("\""), token.hasSuffix("\"") else { return false }
+        let text = token.dropFirst().dropLast()
+        guard let prefix = ["$TMPDIR/", "${TMPDIR}/"].first(where: text.hasPrefix) else { return false }
+        let path = String(text.dropFirst(prefix.count))
+        guard !path.isEmpty, !path.hasSuffix("/"),
+              path.rangeOfCharacter(from: CharacterSet(charactersIn: "$`*?[]{}~\\\"'!").union(.controlCharacters).union(.newlines)) == nil,
+              !path.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }),
+              let base = realDirectory(root), base != "/",
+              let parent = realDirectory(((root as NSString).appendingPathComponent(path) as NSString).deletingLastPathComponent) else { return false }
+        return parent == base || parent.hasPrefix(base + "/")
+    }
+    /// `realpath`; nil when any component is missing.
+    private static func realDirectory(_ path: String) -> String? {
+        guard path.hasPrefix("/"), let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
+    private static let systemRoots = ["/", "/Users", "/System", "/Library", "/Applications", "/private", "/etc"]
+    /// A recursive `rm` of the root, the home folder or a top system folder, or of everything directly inside one (`/*`).
+    /// `head` is a `resolvedHead`, so quotes are gone and a target with a space reads as two: that can only refuse more.
+    static func isRootRemoval(_ head: String, cwd: String? = nil) -> Bool {
+        let words = head.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard words.first == "rm" else { return false }
+        var recursive = false, operandsOnly = false, operands: [String] = []
+        for word in words.dropFirst() {
+            if operandsOnly || !word.hasPrefix("-") || word == "-" { operands.append(word) }
+            else if word == "--" { operandsOnly = true }
+            else if word.hasPrefix("--") { recursive = recursive || "--recursive".hasPrefix(word) }
+            else { recursive = recursive || word.contains("r") || word.contains("R") }
+        }
+        guard recursive else { return false }
+        let home = NSHomeDirectory(), roots = Set((systemRoots + [home]).map { $0.lowercased() })
+        return operands.contains { operand in
+            var path = operand
+            for name in ["~" + NSUserName(), "~", "$HOME", "${HOME}"] where path == name || path.hasPrefix(name + "/") {
+                path = home + path.dropFirst(name.count); break
+            }
+            if !path.hasPrefix("/") {
+                guard let cwd, !path.hasPrefix("$"), !path.hasPrefix("~") else { return false }
+                path = cwd + "/" + path
+            }
+            var parts: [Substring] = []
+            for part in path.split(separator: "/") where part != "." {
+                if part == ".." { _ = parts.popLast() } else { parts.append(part) }
+            }
+            // `*`, `.*`, `.[!.]*`: every entry of the folder.
+            if let last = parts.last, last.contains("*"), last.allSatisfy({ "*.?[]!^{},".contains($0) }) { parts.removeLast() }
+            // The startup volume ignores case.
+            return roots.contains(("/" + parts.joined(separator: "/")).lowercased())
         }
     }
 

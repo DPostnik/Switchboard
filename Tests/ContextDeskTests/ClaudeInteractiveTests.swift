@@ -2472,13 +2472,23 @@ private func boundaryFixture(token: Result<ClaudeAccessToken, ClaudeTokenFailure
     def result(): out({'type':'result','session_id':sid,'is_error':False,'usage':{'input_tokens':1,'output_tokens':1}})
     out({'type':'system','subtype':'init','session_id':sid,'model':'claude-test'})
     n=0
+    rest=[]
+    def ask():
+        # `hook <command>` is the PreToolUse callback, `Tool {json}` a permission request.
+        global n
+        n+=1
+        name,inp=rest.pop(0).split(' ',1)
+        request={'subtype':'hook_callback','callback_id':'switchboard-bash','input':{'hook_event_name':'PreToolUse','tool_name':'Bash','tool_input':json.loads(inp)}} if name=='hook' \
+            else {'subtype':'can_use_tool','tool_name':name,'input':json.loads(inp)}
+        out({'type':'control_request','request_id':'q%d-%d'%(os.getpid(),n),'request':request})
     for line in sys.stdin:
         v=json.loads(line)
         if v['type']=='control_request':
             out({'type':'control_response','response':{'subtype':'success','request_id':v['request_id'],'response':{}}})
         elif v['type']=='control_response':
             append('answers',json.dumps(v['response'])+'\n')
-            result()
+            if rest: ask()
+            else: result()
         elif v['type']=='user':
             content=v['message']['content']
             p=content[0]['text'] if isinstance(content,list) else content
@@ -2491,6 +2501,10 @@ private func boundaryFixture(token: Result<ClaudeAccessToken, ClaudeTokenFailure
             if p.startswith('tool:'):
                 name,inp=p[5:].split(' ',1)
                 out({'type':'control_request','request_id':'r%d-%d'%(os.getpid(),n),'request':{'subtype':'can_use_tool','tool_name':name,'input':json.loads(inp)}})
+            elif p.startswith('tools:'):
+                # Several requests inside one turn, one per line.
+                rest=p[6:].split('\n')
+                ask()
             elif p=='refresh':
                 out({'type':'control_request','request_id':'t%d-%d'%(os.getpid(),n),'request':{'subtype':'oauth_token_refresh'}})
             else: result()
@@ -3033,5 +3047,132 @@ func claudeBoundaryStartupFailsBeforeInitialize(_ mode: String) async throws {
     try await waitFor { await events.subagents().last?.isEmpty == true }
     #expect(await events.diagnostics().isEmpty)
     #expect(await adapter.residentSessionCount == 0)
+    await adapter.disconnect()
+}
+
+/// The role's ask list under the external boundary: the hook's `ask` becomes one card per command, whatever was allowed before.
+@Test(.tags(.critical)) func claudeBoundaryAsksForEveryCommandOnTheRolesAskList() async throws {
+    let fixture = try boundaryFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let adapter = ClaudeIntegration(boundary: fixture.runtime), events = ClaudeEvents()
+    let reader = Task { for await event in adapter.events { await events.append(event) } }
+    defer { reader.cancel() }
+    let descriptor = try await adapter.connect(.init(executable: fixture.binary, home: fixture.home, resources: fixture.resources)).value()
+    let role = boundaryDeveloper(fixture.root)
+    let session = try await adapter.prepare(interactiveRequest(context: descriptor.context, root: fixture.root, role: role)).value()
+    let prompt = #"""
+    tools:hook {"command":"git reset --hard"}
+    Bash {"command":"git reset --hard"}
+    Bash {"command":"git clean -n","dangerouslyDisableSandbox":true}
+    hook {"command":"rm -rf \"$TMPDIR/probe\""}
+    Bash {"command":"rm -rf \"$TMPDIR/probe\""}
+    Bash {"command":"sudo ls"}
+    Bash {"command":"ls"}
+    """#
+    _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: fixture.root, session: session, prompt: prompt, role: role)).value()
+    try await waitFor { await events.interactions().count == 1 }
+    let first = try #require(await events.interactions().first)
+    #expect(first.command == "git reset --hard" && !first.canAllowTurn)
+    #expect(first.reason == L10n.text("Команда требует подтверждения по роли", "Command requires role approval"))
+    // Even an answer for the turn covers this command alone: the next one asks again.
+    _ = try await adapter.answer(first.id, session: session, context: descriptor.context, response: .allowTurn).value()
+    try await waitFor { await events.interactions().count == 2 }
+    let second = try #require(await events.interactions().last)
+    #expect(second.command == "git clean -n" && !second.canAllowTurn && second.reason == first.reason)
+    _ = try await adapter.answer(second.id, session: session, context: descriptor.context, response: .deny).value()
+    try await waitFor { await events.completionCount() == 1 }
+    #expect(await events.interactions().count == 2)
+    let answers = fixture.answers().map { $0["response"] }
+    #expect(answers.first?["hookSpecificOutput"]["permissionDecision"].string == "ask")
+    #expect(answers.count == 7 && answers.dropFirst().map { $0["behavior"].string } == ["allow", "deny", nil, "allow", "deny", "allow"])
+    if answers.count == 7 { #expect(answers[3] == .object([:])) }
+    let records = await events.capabilities().filter { $0.tool == "Bash" }
+    #expect(records.map(\.decision) == [.hookAsked, .asked, .asked, .allowed, .denied, .allowed])
+    #expect(records.map(\.reason) == ["roleAsk", "roleAsk", "roleAsk", "boundary", "denyList", "boundary"])
+    let answered = await events.capabilities(includeLifecycle: true).filter { $0.stage == .responded && $0.reason == "roleAsk" }
+    #expect(answered.map(\.decision) == [.allowed, .denied] && answered.allSatisfy { $0.tool == "Bash" })
+    #expect(ClaudeIntegration.roleAskGrant != ClaudeIntegration.unsandboxedGrant)
+    await adapter.disconnect()
+}
+
+@Test func claudeUnattendedBoundaryRunRefusesTheAskListWithoutASettingsHint() async throws {
+    let fixture = try boundaryFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let adapter = ClaudeIntegration(boundary: fixture.runtime), events = ClaudeEvents()
+    let reader = Task { for await event in adapter.events { await events.append(event) } }
+    defer { reader.cancel() }
+    let descriptor = try await adapter.connect(.init(executable: fixture.binary, home: fixture.home, resources: fixture.resources)).value()
+    var role = boundaryDeveloper(fixture.root); role.approvals = .blocked
+    let session = try await adapter.prepare(interactiveRequest(context: descriptor.context, root: fixture.root, role: role)).value()
+    let prompt = #"""
+    tools:hook {"command":"git reset --hard"}
+    Bash {"command":"git reset --hard"}
+    """#
+    _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: fixture.root, session: session, prompt: prompt, role: role)).value()
+    try await waitFor { await events.completionCount() == 1 }
+    #expect(await events.interactions().isEmpty)
+    let answers = fixture.answers().map { $0["response"] }, refusal = ClaudeIntegration.unattendedAskListRefusal()
+    #expect(answers.first?["hookSpecificOutput"]["permissionDecisionReason"].string == refusal && answers.last?["message"].string == refusal)
+    #expect(await events.capabilities().filter { $0.tool == "Bash" }.map(\.reason) == ["roleAsk", "roleAsk"])
+    for language in [AppLanguage.russian, .english] {
+        let text = ClaudeIntegration.unattendedAskListRefusal(language: language)
+        #expect(!text.contains("addFolders") && !text.contains(SettingsProposalInbox.environmentKey) && !text.contains("предложение настроек") && !text.contains("write one settings"))
+    }
+    await adapter.disconnect()
+}
+
+/// Outside the boundary the wider question wins: a trusted prefix does not run a command from the ask list unasked.
+@Test func claudeAsksAboutLeavingTheSandboxForATrustedAskListCommand() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let binary = try interactiveFixture(root)
+    let adapter = ClaudeIntegration(), events = ClaudeEvents()
+    let reader = Task { for await event in adapter.events { await events.append(event) } }
+    defer { reader.cancel() }
+    let descriptor = try await adapter.connect(.init(executable: binary, home: root.appendingPathComponent("home"))).value()
+    var role = boundaryDeveloper(root); role.commandSandbox?.unsandboxed.append("git reset")
+    let session = try await adapter.prepare(interactiveRequest(context: descriptor.context, root: root, role: role)).value()
+    _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: root, session: session, prompt: "bash!:git reset --hard", role: role)).value()
+    try await waitFor { await events.interaction() != nil }
+    let asked = try #require(await events.interaction())
+    #expect(!asked.canAllowTurn && asked.reason == L10n.text("Bash вне песочницы: команда получит доступ ко всему Mac", "Bash outside the sandbox: the command gets access to the whole Mac"))
+    _ = try await adapter.answer(asked.id, session: session, context: descriptor.context, response: .deny).value()
+    try await waitFor { await events.completion() != nil }
+    #expect(await events.capabilities().first?.reason == "disableSandboxRequested:askList")
+    await adapter.disconnect()
+}
+
+@Test func claudeBoundaryNamesTheRealTemporaryFolderAndClosesEnvFiles() async throws {
+    let folder = "/Users/x/Library/Application Support/worker/tmp"
+    func refusal(_ path: String, writing: Bool = true, roots: [String] = [], proposal: Bool = true, _ language: AppLanguage) -> String {
+        ClaudeIntegration.outsideBoundaryRefusal(path, writing: writing, temporaryDirectory: folder, writableRoots: roots, allowSettingsProposal: proposal, language: language)
+    }
+    for language in [AppLanguage.russian, .english] {
+        for path in ["/tmp/a.txt", "/private/tmp/a.txt", "/var/tmp/a.txt"] {
+            #expect(refusal(path, language).contains("`" + folder + "`") && !refusal(path, language).contains("addFolders"), "\(path)")
+        }
+        let old = ClaudeIntegration.outsideBoundaryRefusal("/tmp/a.txt", language: language)
+        #expect(old.contains("addFolders") && refusal("/tmp/a.txt", writing: false, language) == old && refusal("/tmp/a.txt", roots: ["/tmp"], language) == old)
+        #expect(!refusal("/tmpx/a", language).contains(folder) && !refusal("/outside/a", proposal: false, language).contains("addFolders"))
+    }
+    #expect(refusal("/tmp/a", .russian) != refusal("/tmp/a", .english))
+
+    let fixture = try boundaryFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let adapter = ClaudeIntegration(boundary: fixture.runtime), events = ClaudeEvents()
+    let reader = Task { for await event in adapter.events { await events.append(event) } }
+    defer { reader.cancel() }
+    let descriptor = try await adapter.connect(.init(executable: fixture.binary, home: fixture.home, resources: fixture.resources)).value()
+    let role = boundaryDeveloper(fixture.root)
+    let session = try await adapter.prepare(interactiveRequest(context: descriptor.context, root: fixture.root, role: role)).value()
+    let project = fixture.root.path
+    let prompt = "tools:" + ["Write {\"file_path\":\"/tmp/test.txt\"}", "Read {\"file_path\":\"\(project)/.env.local\"}",
+                             "Read {\"file_path\":\"\(project)/.env.production\"}", "Write {\"file_path\":\"\(project)/.env.local\"}"].joined(separator: "\n")
+    _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: fixture.root, session: session, prompt: prompt, role: role)).value()
+    try await waitFor { await events.completionCount() == 1 }
+    let temporary = try #require(fixture.launches().first?["env"]["TMPDIR"].string), answers = fixture.answers().map { $0["response"] }
+    #expect(answers.map { $0["behavior"].string } == ["deny", "allow", "deny", "deny"])
+    #expect(answers.first?["message"].string?.contains("`" + temporary + "`") == true)
+    #expect(await events.capabilities().map(\.reason) == ["outsideBoundary", "boundary", "secretEnvFile", "secretEnvFile"])
     await adapter.disconnect()
 }

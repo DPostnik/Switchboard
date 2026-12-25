@@ -428,6 +428,14 @@ private func commandFixture() throws -> (URL, URL) {
     calls = try await wire.request("test/calls").array
     let resumed = try #require(calls.last { $0["method"].string == "thread/resume" })["params"]["config"]["mcp_servers.switchboard_diagnostics"]["args"].array
     #expect(resumed.contains(.string("--codex-thread")) && resumed.contains(.string(session.nativeID)))
+    // A scheduled run keeps the app's log and loses the restart, on a new thread and on a resumed one.
+    let job = try await client.createSession(projectPath: project.path, permissions: allowed, model: "", route: .direct, scheduled: true)
+    try await client.resume(job, projectPath: project.path, permissions: allowed, route: .direct, scheduled: true)
+    calls = try await wire.request("test/calls").array
+    for method in ["thread/start", "thread/resume"] {
+        let scheduled = try #require(calls.last { $0["method"].string == method })["params"]["config"]["mcp_servers.switchboard_diagnostics"]["args"].array
+        #expect(scheduled.contains(.string("--host-app")) && scheduled.last == .string("--no-restart") && !scheduled.contains(.string("--codex-thread")), "\(method)")
+    }
     // Another project: project_diagnostics stays, the host tools go.
     try await client.resume(session, projectPath: other.path, permissions: allowed, route: .direct)
     calls = try await wire.request("test/calls").array

@@ -67,7 +67,15 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
         return result
     }
     /// The project profile widened by the chat's add-ons; the rest of the role stays as it is.
-    public func profile(for project: Project, addOns: Set<RoleAddOn>, sharedRoots: [AgentPermissionProfile.Root] = []) -> AgentPermissionProfile {
+    /// The Overview coordinator (`coordinator`, user decision 2026-12-25) keeps the project's role, but gets no folder outside
+    /// the project, no Keychain item, no proxy credential and no add-on, whatever the project and the app settings grant.
+    public func profile(for project: Project, addOns: Set<RoleAddOn>, sharedRoots: [AgentPermissionProfile.Root] = [],
+                        coordinator: Bool = false) -> AgentPermissionProfile {
+        if coordinator {
+            var own = project
+            own.extraRoots = nil; own.keychainItems = nil; own.proxyCredentials = nil
+            return profile(for: own)
+        }
         var result = profile(for: project, sharedRoots: sharedRoots)
         for addOn in addOns { addOn.apply(to: &result) }
         return result
@@ -146,7 +154,7 @@ public struct AgentRoleCatalog: Codable, Hashable, Sendable {
                   summaryEN: "For scheduled jobs: app browser, read-only connectors, commands without system changes. Actions outside the role are deferred; a run never waits.",
                   profile: .init(filesystem: .project(extraRoots: []), network: true, webSearch: true, shell: .on, projectWrites: .silent, browser: .app,
                                  connectors: .read, cookieImport: .sites([]), approvals: .blocked,
-                                 commandInspection: .init(deny: ["sudo ", "launchctl ", "defaults write", "security ", "diskutil ", "git push --force", "git push -f", "osascript", "rm -rf /"]),
+                                 commandInspection: .init(deny: ["sudo ", "launchctl ", "defaults write", "security ", "diskutil ", "git push --force", "git push -f", "osascript"], denyRootRemoval: true),
                                  subagentRole: AgentRoleID.reader, audit: true)),
         AgentRole(id: AgentRoleID.fullOperator, titleRU: "Оператор", titleEN: "Operator",
                   summaryRU: "Полный доступ без подтверждений: команды, сеть, коннекторы, Chrome пользователя. Только для этого чата.",
@@ -184,8 +192,14 @@ extension Chat {
         if inheritsProjectAccess == true { return project.chatRole(catalog) }
         return AgentRoleCatalog.preset((accessMode ?? .standard).legacyRoleID)
     }
+    /// The rights of this chat in its project: its role, its add-ons and the limits of the Overview coordinator.
+    public func permissions(in project: Project, catalog: AgentRoleCatalog, sharedRoots: [AgentPermissionProfile.Root]) -> AgentPermissionProfile {
+        resolvedRole(in: project, catalog: catalog)
+            .profile(for: project, addOns: resolvedAddOns(in: project), sharedRoots: sharedRoots, coordinator: isCoordinator)
+    }
     public var inheritsProjectRole: Bool { roleID == nil && inheritsProjectAccess == true }
-    public func resolvedAddOns(in project: Project) -> Set<RoleAddOn> { Set((roleAddOns ?? project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:))) }
+    /// The Overview coordinator has no add-ons (`AgentRole.profile(for:addOns:sharedRoots:coordinator:)`).
+    public func resolvedAddOns(in project: Project) -> Set<RoleAddOn> { isCoordinator ? [] : Set((roleAddOns ?? project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:))) }
 }
 
 /// One-time mapping of stored access modes to explicit roles; reversible while the access fields stay populated.

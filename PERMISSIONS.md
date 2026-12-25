@@ -4,7 +4,7 @@ The single reference for roles, project access settings, the command sandbox, th
 and approvals. Read it before any change in these areas, including a one-line fix. If a change makes
 a statement here false, update this file in the same commit.
 
-State described: 2026-12-24. Sections 1-4 are the model and change rarely. Section 5 is the current
+State described: 2026-12-25. Sections 1-4 are the model and change rarely. Section 5 is the current
 implementation state and changes with every delivered step.
 
 Historical rollout diaries and retired-surface logs (2026-11 – 2026-12) live in
@@ -195,12 +195,30 @@ Do not reopen these without the user.
   are refused. Interactive `Routine operator` chats apply their role add-ons (`My Chrome`,
   `Mail and connectors`), while scheduled runs never receive add-ons. When the boundary is
   unavailable or rolled back, Claude and Codex fall back to audit mode (`wouldDeny`).
+  Its deny list is `sudo ` plus the structural rule `denyRootRemoval` (2026-12-25), which replaced the text prefix
+  `rm -rf /`: that prefix also refused `rm -rf /tmp/x`. The rule refuses a recursive `rm` of `/`, the home folder,
+  `/Users`, `/System`, `/Library`, `/Applications`, `/private`, `/etc`, or of everything directly inside one (`/*`), in any
+  spelling the parser sees. Custom roles keep the prefixes the user wrote and do not get the rule.
+- **Scheduled runs see no other chat (2026-12-25):** a scheduled run gets `switchboard_chats` with
+  `project_diagnostics` and, in the app's own project, `app_log`. It gets no chat list, search, reading or
+  `inspect_chat`, and no `request_app_restart` (`--no-restart`; the server refuses the call too). The rule is the same for
+  Claude, Codex and Antigravity, whatever the role. A role without diagnostics (Reader, Editor) gets no such server.
 
 - **Developer ask/deny lists:** Developer keeps asking for `rm -r`, `git reset --hard`, `git clean`.
   Developer is denied, with a reason and without a prompt: `sudo`, `launchctl`, `defaults write`,
   `diskutil`, `security`, `git push --force`, `osascript`. `osascript` under the boundary only as a
   mediated command enabled in the role (off by default). `pkill` and `screencapture` are not trusted
   and not mediated.
+- **The ask list asks under the boundary too (2026-12-25):** a Claude command on the role's ask list opens one card per
+  command (`roleAsk`), without `Allow for this turn`; an earlier answer of the turn never covers it. An unattended run
+  refuses it without a settings hint, because no project setting changes a role's list. The boundary is the protection;
+  the card is a second question about destructive commands inside it.
+- **`rm -r` in the temporary folder (2026-12-25):** under the boundary Claude may run `rm -r "$TMPDIR/<path>"` (also
+  `"${TMPDIR}/<path>"`) without a question. The operand is one double-quoted word without a trailing `/`, `..`, globs or
+  other variables; the command only reads `TMPDIR` and runs no `eval`, `source` or `sh -c`; the real parent folder lies
+  inside the worker's real temporary folder. Accepted residual risk (time of check, time of use): a process of the same
+  chat can swap a folder for a link after the check. `rm` then still reaches only what the boundary lets the chat write.
+  ACP passes no temporary folder, so Antigravity keeps asking.
 - **Shared roots:** opt-in. Nothing is granted until the user adds a folder.
 - **Named Keychain items (2026-11-12):** a project may be granted single generic-password items
   (service, optional account) via `addKeychainItems`. Enforcement is nono's argument allow-list on
@@ -223,7 +241,12 @@ Do not reopen these without the user.
   closed at the external boundary for all roles and mediated commands (templates `.env.example`,
   `.env.sample`, `.env.template` stay open). Developer reads (never writes) `.env`, `.env.local`,
   `.env.development*`, and `.env.test*` in its own project folder by default unless turned off in
-  Project Settings (no settings proposal).
+  Project Settings (no settings proposal). Since 2026-12-25 Claude's `Read` tool follows the same rule under the boundary;
+  added folders and `node_modules` stay closed to it, and `Write` and `Edit` are refused for every `.env*` file.
+- **Provider tokens inside access sets (2026-12-25):** `~/.cache/huggingface/token`, `~/.cache/huggingface/stored_tokens`
+  and `~/.huggingface/token` are protected home paths and stay closed even when a grant (the `python` set) opens the folder
+  around them. The `vercel` set does open `auth.json` with the Vercel token, because the CLI needs it; its description warns
+  about that in both languages.
 - **Remote role choice & approval scopes (2026-12-01, extended 2026-12-20):** from Switchboard Web
   (single authenticated owner), the user may assign any desktop composer role (Operator included) to
   a chat from its next message, and may choose desktop approval scopes (`Allow for this turn`,
@@ -412,13 +435,18 @@ Do not reopen these without the user.
     the turn, its background work, approvals and parked tabs are over. The browser profile of an archived handler chat
     passes to the next one of the same project and agent, and only when its Chrome is closed.
 - **Overview coordinator (2026-12-24, `OverviewCoordinator.swift`):** the chat at the bottom of Overview is an ordinary chat
-  of one project (the backlog hub, otherwise the first visible project) with that project's chat role and add-ons. It has
+  of one project (the backlog hub, otherwise the first visible project) with that project's chat role and nothing from
+  outside the project (user decision 2026-12-25, option 2): no added folders, shared roots, Keychain items, proxy
+  credentials or role add-ons, whatever the project settings say (`AgentRole.profile(for:coordinator:)`,
+  `Chat.permissions(in:)`). The role is not narrowed to read-only, and Claude, Codex and Antigravity stay selectable. Accepted
+  residual risk: with the Developer role it has a shell and may write inside its project folder (`super-wiki`), and it
+  reads text of other chats, so an instruction injected there could change files of that project. It has
   one right that other chats lack, `archive_chat` and `unarchive_chat` (below). Otherwise it reads chats and projects through
   the app-owned chat tools, and `prepare_handoff` and `create_handoff_plan` only stage cards that the user launches. It has no
   tool that writes to another chat. Its approvals and
   settings proposals appear above the message field. The text the app adds to each message (`CoordinatorNote`) tells it not
-  to do tasks itself; that is an instruction, and the limits stay those of the role.
-  The user may change only its model (decision 2026-12-24): role and add-ons follow the project, and the Mac refuses a change
+  to do tasks itself; that is only an instruction, and the limits stay those of the role.
+  The user may change only its model (decision 2026-12-24): the role follows the project, and the Mac refuses a change
   from the composer and from the phone. The picker offers only agents that have the chat tools (`.chatDirectory`) and can
   enforce the role (`unmet` is empty); when none can, no fallback agent is chosen; another provider starts a new conversation.
   Starting a new conversation or switching provider is refused while undecided cards, queued messages, parked tabs, background
@@ -458,13 +486,13 @@ Do not reopen these without the user.
 - **Boundary eligibility:** a project whose trusted commands nono cannot mediate is ineligible for
   the boundary until those commands are removed, mediated, or replaced by an app-owned tool.
 
-## 5. Current state (2026-12-20)
+## 5. Current state (2026-12-25)
 
 | | Codex | Claude | Antigravity (ACP) |
 | --- | --- | --- | --- |
 | Enforcement for eligible restricted chats | External boundary (`nono`, channel 1+2); native sandbox fallback when ineligible | External boundary (`nono`, channel 1+2) + role command hook; CLI Seatbelt sandbox fallback when ineligible or during 5-min OAuth window | External boundary (`nono`, channel 1+2) in dedicated per-chat worker + `ACPIntegration.decide`; primary ACP process fallback when ineligible |
-| Prompts for commands | None under boundary (`externalSandbox`, `approvalPolicy: never`) | Under boundary: none except role ask list (hook, reason `boundary`). Fallback: `AgentCommandPolicy.decideBash` (matrix below) | Under boundary: none except role ask list (`askList`); inside-boundary allowed (`boundary`), deny list / outside roots rejected (`denyList` / `outsideBoundary`). Unattended turns refuse ask list (`unattended`) |
-| File tools | Share session union (access-set paths writable to them) | Answered by roots in `permission()` (inner check); outside path denied without prompt (`outsideBoundary`, names settings proposal); own proposal folder allowed directly | Controlled by `nono` boundary + `ACPIntegration.decide` (`outsideBoundary` for writes outside roots/inbox) |
+| Prompts for commands | None under boundary (`externalSandbox`, `approvalPolicy: never`) | Under boundary: none except role ask list (hook and card, reason `roleAsk`; other commands `boundary`). Fallback: `AgentCommandPolicy.decideBash` (matrix below) | Under boundary: none except role ask list (`askList`); inside-boundary allowed (`boundary`), deny list / outside roots rejected (`denyList` / `outsideBoundary`). Unattended turns refuse ask list (`unattended`) |
+| File tools | Share session union (access-set paths writable to them) | Answered by roots in `permission()` (inner check); outside path denied without prompt (`outsideBoundary`; names the settings proposal, or for a write to `/tmp`, `/private/tmp` or `/var/tmp` the real path of the chat's temporary folder); closed `.env*` files denied (`secretEnvFile`); own proposal folder allowed directly | Controlled by `nono` boundary + `ACPIntegration.decide` (`outsideBoundary` for writes outside roots/inbox) |
 | Leaving the sandbox | Not possible; mediated `pgrep`, `codesign`/`security`, `gh`, `git` (by access set) and relay tools only | Under boundary: not possible (`dangerouslyDisableSandbox` changes nothing); same mediated commands. Fallback: flag + trusted command; Keychain items not enforced | Under boundary: not possible; same mediated commands (`security find-identity` reaches `nono` under boundary) and relay tools only |
 | App-owned tools (channel 3, unified via `SwitchboardMCPServers`) | Behind relay under boundary: `switchboard_browser`, `switchboard_user_chrome` (with grant), `switchboard_mail` (with mail add-on), `switchboard_chats` (always-on chat/handoff/plan/backlog tools, `Developer`/`Operator`-only `--app-state`, `Operator`-only `--schedule-control` `create_scheduled_job`/`update_scheduled_job`, coordinator-only `--chat-archive` `archive_chat`/`unarchive_chat`, `project_diagnostics`, `app_log`, `request_app_restart`, ephemeral `review_plan`) | Same channel 3 servers behind relay under boundary (direct on fallback; legacy `--chrome` / `claude-in-chrome` removed Wave 4A-1). Project `.mcp.json` servers run inside boundary | Same channel 3 servers behind relay under boundary (direct on primary/Operator; `--max-observation-bytes 9000` on chats & user Chrome). Approved project `.mcp.json` servers (`stdio`/`http`) run inside boundary |
 | Access requests (channel 4) | Per-chat `$SWITCHBOARD_SETTINGS_PROPOSALS` folder under boundary (thread ID or `codex-<uuid>` mapped in `settings-proposals-authors.json`); native path has none | Per-chat `$SWITCHBOARD_SETTINGS_PROPOSALS` folder (session ID) under boundary and CLI sandbox | Per-chat `$SWITCHBOARD_SETTINGS_PROPOSALS` folder under boundary (`AgentAutonomy` + `SettingsProposalInbox` via `_meta.antigravity.systemPrompt.append` + resumed `<switchboard-instructions>`) |
@@ -478,12 +506,18 @@ Do not reopen these without the user.
 | Mode | Role | Interactive | Headless / unattended (`scheduled` or `approvals == .never`) |
 | --- | --- | --- | --- |
 | `nono` (`externalBoundary`) | Reader, Editor | `deny` (`shellOff`) | `deny` (`shellOff`) |
-| `nono` (`externalBoundary`) | Developer | `allow` (`boundary`), deny-list `deny` (mediated `security` reaches `nono`), ask-list `ask` (except safe `rm`) | `allow` (`boundary`), deny-list `deny`, ask-list `deny` (`askList`) |
-| `nono` (`externalBoundary`) | Routine operator (`enforcesAuditRoles == true`) | `allow` (`boundary`), deny-list `deny`, ask-list `deny` (`askList`) | `allow` (`boundary`), deny-list `deny`, ask-list `deny` (`askList`) |
+| `nono` (`externalBoundary`) | Developer | `allow` (`boundary`), deny-list `deny` (mediated `security` reaches `nono`), ask-list `ask` (Claude `roleAsk`, ACP `askList`; except safe `rm`, for Claude also `"$TMPDIR/<path>"`) | `allow` (`boundary`), deny-list `deny`, ask-list `deny` (Claude `roleAsk`, ACP `askList`) |
+| `nono` (`externalBoundary`) | Routine operator (`enforcesAuditRoles == true`) | `allow` (`boundary`), deny-list and root removal `deny` (`denyList`), ask-list of a custom role `deny` (Claude `roleAsk`, ACP `askList`) | Same |
 | `5-min OAuth fallback` (`oauthFallback`, CLI Seatbelt) | Developer | Sandboxed `allow` (`sandboxed`); unsandboxed trusted `allow` (`trusted`); unsandboxed untrusted `ask`; all `security` `deny` (no `nono` exemption); ask-list `ask` | Sandboxed `allow` (`sandboxed`); unsandboxed trusted `allow` (`trusted`); unsandboxed untrusted `deny` (`disableSandboxRequested:<reason>`); all `security` `deny`; ask-list `deny` — strictly fail-closed |
 | `5-min OAuth fallback` (`oauthFallback`, CLI Seatbelt) | Routine operator (`enforcesAuditRoles == true`) | Same as headless: strictly fail-closed | Same: strictly fail-closed |
 | `noBoundary` (sandbox off) | Developer | Deny-list `deny`, ask-list `ask`, otherwise `ask` (`noSandbox`) | `deny` (`unattended` / `denyList` / `askList`) |
 | `noBoundary` | Operator | `allow` (`unrestricted`) | `allow` (`unrestricted`) |
+
+Without the boundary, a Claude command that asks to leave the sandbox and is also on the ask list asks about leaving the
+sandbox, the wider question, even when a trusted prefix matches (`disableSandboxRequested:askList`, no answer for the turn).
+
+`roleAsk` soak cutoff: 2026-12-25. Before it, ledger rows of ask-list commands under the boundary say `boundary` and no card
+was shown. Count `roleAsk` rows only from that date.
 
 Injectable OAuth token test seam: `ClaudeBoundaryToken.resolve(_:now:minimumLifetime:)` and
 `ClaudeBoundaryToken.source(_:now:minimumLifetime:)` enable deterministic testing of `.valid`,
@@ -495,7 +529,8 @@ Injectable OAuth token test seam: `ClaudeBoundaryToken.resolve(_:now:minimumLife
   - `defaults write local.daniil.switchboard ClaudeExternalBoundaryOff -bool YES` (+ restart)
   - `defaults write local.daniil.switchboard AntigravityExternalBoundaryOff -bool YES` (+ restart)
   - `defaults write local.daniil.switchboard ExternalBoundaryGitNarrowingOff -bool YES` (next planned process)
-- **Mediated `git`, `gh`, `security` (channel 2):**
+- **Mediated `git`, `gh`, `security` (channel 2):** the names are listed once, in
+  `ExternalSandboxPlanner.mediatedCommandNames` (`codesign`, `security`, `git`, `gh`, `pgrep`).
   - `git` uses `resolveGit` (Homebrew git, else `xcrun --find git`). Local sandbox has no Keychain or
     network (`GIT_ALLOW_PROTOCOL=file`, `GIT_PAGER=cat`, `PAGER=cat`, `GIT_EDITOR=true|false|:`).
     Keychain + HTTPS network intercept applies only to `push`, `fetch`, `ls-remote` (bare or after
@@ -514,7 +549,12 @@ Injectable OAuth token test seam: `ClaudeBoundaryToken.resolve(_:now:minimumLife
   - `.env` and `.env.<suffix>` are denied across all granted roots via anchored Seatbelt regexes in
     `unsafe_macos_seatbelt_rules` (both session and mediated command sandboxes); `.env.example`,
     `.env.sample`, `.env.template` stay open; Developer reads project-local `.env`, `.env.local`,
-    `.env.development*`, `.env.test*` unless disabled per project.
+    `.env.development*`, `.env.test*` unless disabled per project. Under the boundary Claude's CLI gets no static `.env` rules
+    in that case, because its rules cannot express "only this folder": `permission()` (`closesEnvFile`) and Seatbelt decide.
+    The CLI may allow a `Read` inside the project without asking the app, so Seatbelt is the real barrier. Seatbelt
+    does not tell `node_modules` of the project apart; only the file tools close it.
+  - The Hugging Face token files are closed by literal Seatbelt rules in the session and in every mediated command
+    when a grant contains them (`deniedSecretFiles`, part of `plan.authority`).
   - `docker` access set opens only the resolved daemon socket (`--allow-unix-socket` +
     `--bypass-protection`) and isolates `DOCKER_CONFIG` to an empty worker temp dir.
   - `browsers` access set appends Chromium `MachPortRendezvousServer` `mach-register` rule under `nono`.
@@ -550,9 +590,10 @@ Injectable OAuth token test seam: `ClaudeBoundaryToken.resolve(_:now:minimumLife
     `controlsOnly` (up to 800 controls), inline combobox options, and typed ref-only `batch` (1–15
     steps, fail-fast without replay). Shared RU/EN guidance in `BrowserGuidance.userChrome`.
   - `switchboard_mail` (`MailRuntime/server.py`): attached when `connectors != .off` and mail is
-    enabled (`Switchboard.Mail.v1` in Keychain, served over owner-only `0600` socket + per-chat
+    enabled (never for the coordinator; `Switchboard.Mail.v1` in Keychain, served over owner-only `0600` socket + per-chat
     capability file). Read tools run silently; `mail_draft`/`mail_send` (`--allow-writes`) require
-    an interactive `PendingAction` approval card (`connectorWrite` in ledger).
+    an interactive `PendingAction` approval card (`connectorWrite` in ledger, a real decision; rows until 2026-12-25 were
+    wrongly marked audit).
   - `verify-project.py`: `submit-files` runs index-free (`GIT_OPTIONAL_LOCKS=0`), rejects secrets/
     `docs/`/build artifacts; `confirm-live` auto-assembles `live-evidence.json` via `libproc` and
     mediated `codesign --verify --deep --strict`, enforcing `restart_pending == false`, matching
@@ -655,6 +696,15 @@ Check this list before treating a failure as a new defect.
   remains pending). Claude's CLI-sandbox fallback closes `.env*` to Bash (including dev env files).
   Under `nono`, tracked or untracked unignored `.env` files cause `git add -A` / checkout / stash
   to fail with EPERM, and tools writing `.env` (`vercel env pull`) fail.
+- **Hugging Face tokens on fallback paths:** the token files are closed only under `nono`, not on Claude's CLI-sandbox and
+  Codex's native fallbacks. A token in another place (`HF_HOME`, `HF_TOKEN`) is not covered.
+- **Ask list on Claude's CLI-sandbox fallback:** a sandboxed ask-list command is asked by the hook, but
+  `permission()` can still answer it as `sandboxed`; the matrix above describes the policy, not this path.
+- **Shell keywords hide a command from the role lists:** `do rm -rf /`, `then sudo ...` inside a loop or a condition do not
+  match the deny list, the ask list or the root removal rule, because the parser keeps the keyword as the command name.
+  The boundary still limits what such a command reaches.
+- **Settings proposals from the coordinator:** an applied proposal (folder, Keychain item) changes the project for its other
+  chats; the coordinator itself does not receive it.
 - **Named Keychain items on fallback paths:** `Project.keychainItems` are enforced only under `nono`
   (not on Claude CLI-sandbox or Codex native fallbacks); scripts must call `security` by bare name
   (`/usr/bin/security` exits 127 under `nono`).

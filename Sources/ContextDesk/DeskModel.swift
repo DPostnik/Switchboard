@@ -1829,13 +1829,13 @@ struct ChatRunState: Equatable {
     /// Dimensions the current agent can only approximate for the current role; shown, never silently downgraded.
     var roleApproximations: [AgentPermissionDimension] {
         guard roleRefusal.isEmpty, let project = state.projects.first(where: { $0.id == projectID }) else { return [] }
-        return agentState(currentAgent).descriptor?.permissions.approximations(currentRole.profile(for: project, addOns: currentAddOns, sharedRoots: sharedRoots)) ?? []
+        return agentState(currentAgent).descriptor?.permissions.approximations(currentRole.profile(for: project, addOns: currentAddOns, sharedRoots: sharedRoots, coordinator: selectedChatIsCoordinator)) ?? []
     }
     /// Role properties the current agent needs and the current role lacks; the agent would refuse the turn, so the
     /// composer says so and does not send.
     var roleRefusal: [AgentRoleRequirement] {
         guard let project = state.projects.first(where: { $0.id == projectID }) else { return [] }
-        return agentState(currentAgent).descriptor?.permissions.unmet(currentRole.profile(for: project, addOns: currentAddOns, sharedRoots: sharedRoots)) ?? []
+        return agentState(currentAgent).descriptor?.permissions.unmet(currentRole.profile(for: project, addOns: currentAddOns, sharedRoots: sharedRoots, coordinator: selectedChatIsCoordinator)) ?? []
     }
     var roleRefusalNotice: String {
         let names = roleRefusal.map(Self.requirementTitle).joined(separator: ", ")
@@ -1911,7 +1911,7 @@ struct ChatRunState: Equatable {
     }
     func revokeUserChromeIfNeeded(_ chat: Chat) {
         guard let project = state.projects.first(where: { $0.id == chat.projectID }) else { return }
-        let permissions = chat.resolvedRole(in: project, catalog: roleCatalog).profile(for: project, addOns: chat.resolvedAddOns(in: project), sharedRoots: sharedRoots)
+        let permissions = chat.permissions(in: project, catalog: roleCatalog, sharedRoots: sharedRoots)
         guard permissions.effective.browser != .appAndUserChrome else { return }
         Task {
             do { try await UserChromeControl.shared.revoke(chat: chat.id) }
@@ -1991,9 +1991,8 @@ struct ChatRunState: Equatable {
             let session = try sessionForChat(thread)
             if !loadedThreads.contains(thread) {
                 let workingDirectory = workingDirectory(forChat: thread) ?? project.path
-                let role = chat(thread)?.resolvedRole(in: project, catalog: roleCatalog) ?? project.chatRole(roleCatalog)
-                let addOns = chat(thread)?.resolvedAddOns(in: project) ?? []
-                let baseAccess = role.profile(for: project, addOns: addOns, sharedRoots: sharedRoots)
+                let baseAccess = chat(thread)?.permissions(in: project, catalog: roleCatalog, sharedRoots: sharedRoots)
+                    ?? project.chatRole(roleCatalog).profile(for: project, addOns: [], sharedRoots: sharedRoots)
                 let access = RemoteAttachmentInbox.access(baseAccess, project: project.id, projectPath: workingDirectory, chat: thread)
                 let userChromeGrant = try await UserChromeControl.shared.grant(chat: thread, projectRoot: workingDirectory,
                     allowed: state.userChromeEnabled != false && access.effective.browser == .appAndUserChrome)
@@ -2062,7 +2061,8 @@ struct ChatRunState: Equatable {
         let addOns: Set<RoleAddOn> = scheduledRun != nil ? [] : threadID.flatMap { id in chat(id)?.resolvedAddOns(in: project) }
             ?? newChatAddOns[project.id] ?? Set((project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:)))
         let explicitNewChatAddOns = scheduledRun == nil && threadID == nil ? newChatAddOns[project.id] : nil
-        let baseAccess = role.profile(for: project, addOns: addOns, sharedRoots: sharedRoots)
+        let baseAccess = role.profile(for: project, addOns: addOns, sharedRoots: sharedRoots,
+                                      coordinator: scheduledRun == nil && threadID.flatMap { chat($0) }?.isCoordinator == true)
         let access = RemoteAttachmentInbox.access(baseAccess, project: project.id, projectPath: threadID.flatMap { workingDirectory(forChat: $0) } ?? project.path, chat: scheduledRun == nil ? threadID : nil)
         let useSubagents: Bool?
         if scheduledRun != nil { useSubagents = nil }
@@ -2340,8 +2340,7 @@ struct ChatRunState: Equatable {
                       agentState(chat.nativeSession?.connection).descriptor?.context == handoffContext,
                       loadedThreads.contains(id), project == self.project(project.id),
                       dispatchModel(chat) == selectedModel, dispatchEffort(chat) == selectedEffort,
-                      chat.resolvedRole(in: project, catalog: roleCatalog).profile(for: project,
-                        addOns: chat.resolvedAddOns(in: project), sharedRoots: sharedRoots) == handoffPermissions,
+                      chat.permissions(in: project, catalog: roleCatalog, sharedRoots: sharedRoots) == handoffPermissions,
                       baseAccess == handoffPermissions else { throw ConversationIdentity.unavailable }
             }
             if let reviewChat, let review = crossReviews[reviewChat] {

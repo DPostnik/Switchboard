@@ -197,6 +197,18 @@ class AccessReviewTests(unittest.TestCase):
         self.assertIn('command `legacy-tool`', md)
         self.assertIn('keychain `stale-api (bot)`', md)
 
+    def test_old_mail_approvals_are_not_audit_observations(self):
+        fixed = review.MAIL_AUDIT_FIXED
+        self.assertFalse(review.is_audit({'tool': 'switchboard_mail.mail_send', 'audit': 1, 'date': fixed - 1}))
+        self.assertTrue(review.is_audit({'tool': 'switchboard_mail.mail_send', 'audit': 1, 'date': fixed}))
+        self.assertTrue(review.is_audit({'tool': 'Bash', 'audit': 1, 'date': fixed - 1}))
+        self.assertFalse(review.is_audit({'tool': 'Bash', 'audit': 0, 'date': fixed - 1}))
+        rows = [(fixed - 60, chat, PROJECT, 'developer', 'claude', tool, 'connectorWrite', None, 'denied', 1)
+                for chat in ('C1', 'C2') for tool in ('switchboard_mail.mail_send', 'other_tool')]
+        report = self.run_script(rows, SCHEMA, '--since', '2026-12-01')
+        decisions = {group['target']: group['decisions'] for group in report['groups']}
+        self.assertEqual(decisions, {'switchboard_mail.mail_send': {'denied': 2}, 'other_tool': {'denied (audit)': 2}})
+
     def test_execution_response_and_audit_do_not_invent_user_interruptions(self):
         base = dict(chat='C1', agent='codex', turn='t1', request_id='request-1', audit=0,
                     decision='used', tool='browser_read', run=None)

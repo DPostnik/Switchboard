@@ -629,13 +629,13 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 return
             }
             let command = request["input"]["tool_input"]["command"].string ?? ""
-            let inspection = policy.inspection(command: command, cwd: cwd)
+            let inspection = policy.inspection(command: command, cwd: cwd, temporaryRoot: boundaryTemporary)
             switch inspection.decision {
             case .allow:
                 await sendControlResponse(.object([:]))
             case .ask:
                 onCapability(.init(tool: "Bash", capability: .shell, target: command, decision: .hookDenied, reason: inspection.reason))
-                let reason = ClaudeIntegration.unattendedRefusal()
+                let reason = policy.boundary ? ClaudeIntegration.unattendedAskListRefusal() : ClaudeIntegration.unattendedRefusal()
                 await sendControlResponse(.object([
                     "hookSpecificOutput": .object([
                         "hookEventName": .string("PreToolUse"),
@@ -701,10 +701,15 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 let inside = inProject || roots.contains { ClaudeIntegration.isWithinProject(path, cwd: $0) } || (!writing && ClaudeLaunchPolicy.isAttachment(path)) || temporary
                 guard inside else {
                     if policy.boundary {
-                        await deny(ClaudeIntegration.outsideBoundaryRefusal(path), reason: "outsideBoundary")
+                        await deny(ClaudeIntegration.outsideBoundaryRefusal(
+                            path, writing: writing, temporaryDirectory: boundaryTemporary, writableRoots: policy.writableRoots), reason: "outsideBoundary")
                     } else {
                         await deny(ClaudeIntegration.unattendedRefusal(), reason: "outsideRoots")
                     }
+                    return
+                }
+                if policy.closesEnvFile(path, writing: writing, cwd: cwd) {
+                    await deny(ClaudeIntegration.envFileRefusal(path, writing: writing), reason: "secretEnvFile")
                     return
                 }
                 if profile.projectWrites == .silent || !writing {
@@ -727,7 +732,13 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 return
             }
             if policy.boundary {
-                await allow("boundary")
+                let command = input["command"].string ?? ""
+                let inspection = policy.inspection(command: command, cwd: cwd, temporaryRoot: boundaryTemporary)
+                switch inspection.decision {
+                case .allow: await allow("boundary")
+                case .deny(let message): await deny(message, reason: inspection.reason ?? "denyList")
+                case .ask: await deny(ClaudeIntegration.unattendedAskListRefusal(), reason: "roleAsk")
+                }
                 return
             }
             if policy.sandbox != nil {

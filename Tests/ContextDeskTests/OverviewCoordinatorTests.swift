@@ -489,6 +489,42 @@ private func profileWithoutChatTools() -> AgentProfile {
     #expect(try !codes(chat.id) && codes(ordinary.id))
 }
 
+/// User decision 2026-12-25: the project's role and every provider stay; folders, Keychain, credentials and add-ons go.
+@Test @MainActor func theCoordinatorLaunchesWithoutOutsideGrants() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
+    model.state.projects[0].chatRoleID = AgentRoleID.developer
+    model.state.projects[0].extraRoots = [.init(path: fixture.root.path, writable: true)]
+    model.state.projects[0].keychainItems = [.init(service: "deepgram-api")]
+    model.state.projects[0].proxyCredentials = [.init(name: "api", upstream: "https://api.example.com", keychainService: "example-api", envVar: "EXAMPLE_KEY")]
+    model.state.projects[0].chatRoleAddOns = RoleAddOn.allCases.map(\.rawValue)
+    #expect(Set(fixture.coordinator.agents) == [fixture.connection, .appClaude])
+    await fixture.say("One")
+    let chat = try #require(fixture.coordinator.chat), project = try #require(model.state.projects.first)
+    let profile = chat.permissions(in: project, catalog: model.roleCatalog, sharedRoots: [.init(path: "/work/shared", writable: true)])
+    #expect(chat.resolvedRole(in: project, catalog: model.roleCatalog).id == AgentRoleID.developer)
+    #expect(profile.shell == .on && profile.filesystem == .project(extraRoots: []) && profile.browser == .app && profile.connectors == .off)
+    #expect(profile.commandSandbox?.keychainItems == nil && profile.commandSandbox?.proxyCredentials == nil)
+    // What the provider really received, when the chat was created and with the message.
+    let prepared = await fixture.agent.prepared, submitted = await fixture.agent.submitted
+    let sent = (prepared + submitted).map(\.permissions)
+    #expect(!sent.isEmpty && sent.allSatisfy { $0 == .profile(profile, root: project.path) }, "\(sent.count)")
+    // The tools of every provider, in a model that has all three registered.
+    let all = DeskModel(store: AppStore(file: fixture.root.appendingPathComponent("all.sqlite")), summaryResources: nil)
+    all.state.projects = [project]
+    all.handoffPlansDirectory = fixture.root.appendingPathComponent("plans")
+    all.handoffProposalDirectory = fixture.root.appendingPathComponent("proposals")
+    all.chatArchiveDirectory = fixture.root.appendingPathComponent("archive")
+    let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("ChatDirectoryRuntime/server.py")
+    for connection in [fixture.connection, .appClaude, .originalCodex] {
+        let arguments = try #require(all.initialChatDirectoryArguments(id: chat.id, agent: connection, projectPath: project.path, projectID: project.id,
+            projectName: project.name, permissions: profile, roleID: AgentRoleID.developer, coordinator: true, script: script))
+        let tools = ChatDirectory.Capabilities.from(serverArguments: arguments)
+        #expect(["--snapshot", "--index", "--root"].allSatisfy(arguments.contains), "\(connection)")
+        #expect(tools.coreChats && tools.inspect && tools.backlogRead && tools.backlogWrite && tools.chatArchive && tools.handoff && tools.handoffPlan && !tools.codingWorker, "\(connection)")
+    }
+}
+
 // MARK: Archive on request
 
 private extension CoordinatorFixture {

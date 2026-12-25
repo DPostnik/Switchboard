@@ -36,6 +36,11 @@ public enum ProjectSecretFiles {
         development.compactMap { regex(project, "**/" + $0) }.map { "(allow file-read-data (regex #\"\($0)\"))" }
     }
 
+    /// Whether a file name is one of the `development` files.
+    public static func isDevelopment(_ name: String) -> Bool {
+        development.contains { $0.hasSuffix("*") ? name.hasPrefix(String($0.dropLast())) : name == $0 }
+    }
+
     /// Whether a file name is a secret env file under this rule (templates are not).
     public static func isSecret(_ name: String) -> Bool {
         (name == ".env" || name.hasPrefix(".env.")) && !templates.contains(name)
@@ -386,6 +391,12 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
     /// Explicit saved folder grants inside a path nono denies by its required groups (`ExternalSandboxPlanner.protectedPaths`):
     /// passed to nono, but the deny rule wins, so the folder stays closed.
     public var protectedFolders: [String] = []
+    /// Sign-in files inside a granted folder that stay closed to the session and to every mediated command.
+    public var deniedSecretFiles: [String] = []
+    var deniedSecretFileRules: [String] {
+        deniedSecretFiles.map { $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") }
+            .flatMap { ["(deny file-read-data (literal \"\($0)\"))", "(deny file-write* (literal \"\($0)\"))"] }
+    }
     /// An access set opened a daemon socket (Docker): `DOCKER_CONFIG` points to an empty folder in the worker's temp folder,
     /// because `~/.docker/config.json` stays denied and Testcontainers fails on a config file it sees but cannot read.
     public var dockerConfig = false
@@ -469,7 +480,8 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
         let proxyCreds = proxyCredentials.map {
             "proxy cred \($0.name) \($0.upstream) \(ProxyCredentialRule.keyringURI($0)) \($0.envVar) \($0.injectHeader ?? "Authorization") \($0.credentialFormat ?? "Bearer {}")"
         }
-        return ["project " + project] + paths + mediated + executableDirectories.map { "exec " + $0 } + secrets + development + browserMach + network + proxyCreds
+        return ["project " + project] + paths + mediated + executableDirectories.map { "exec " + $0 } + secrets + development
+            + deniedSecretFiles.map { "closed file " + $0 } + browserMach + network + proxyCreds
     }
 
     /// Environment the wrapped process receives on top of the provider's: a private temp folder inside the grants and
@@ -498,6 +510,7 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
         let writeFiles = grants.filter { $0.mode == .allowFile }.map(\.path)
         // Secret env files: a command sandbox reads the session's folders but not its `filesystem.deny` (ProjectSecretFiles).
         let secretRules = secretFileRoots.isEmpty ? [] : ProjectSecretFiles.commandRules(roots: secretFileRoots, writable: secretFileWritableRoots)
+        let closedFiles = deniedSecretFileRules
         var commands: [String: Any] = [:]
         func compile(_ variant: ExternalSandboxCommand.Sandbox) -> [String: Any] {
             var environment: [String: Any] = ["allow_vars": variant.environment ?? ExternalSandboxCommand.defaultEnvironment]
@@ -516,7 +529,7 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
                 ["(allow process-exec* (subpath \"\(tree)\"))", "(allow file-read* (subpath \"\(tree)\"))", "(allow file-map-executable (subpath \"\(tree)\"))"]
             } + variant.executableFiles.flatMap { file in
                 ["(allow process-exec* (literal \"\(file)\"))", "(allow file-read* (literal \"\(file)\"))", "(allow file-map-executable (literal \"\(file)\"))"]
-            } + secretRules
+            } + closedFiles + secretRules
             if !rules.isEmpty { sandbox["unsafe_macos_seatbelt_rules"] = rules }
             return sandbox
         }
@@ -578,7 +591,7 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
             networkDoc["custom_credentials"] = custom
         }
         if !networkDoc.isEmpty { document["network"] = networkDoc }
-        var sessionSeatbeltRules: [String] = []
+        var sessionSeatbeltRules = closedFiles
         if !secretFileRoots.isEmpty {
             // Emit session secret denies as Seatbelt regexes instead of `filesystem.deny` globs to avoid nono 0.81.0's
             // unpruned `walk_and_match` directory traversal on every cold worker launch (~2.5 s on large checkouts).
@@ -876,6 +889,7 @@ public enum ExternalSandboxPlanner {
             }
             if input.narrowGit { Self.chainGitHub(&commands) }
             if input.mediateProcessList { commands.append(.init(name: "pgrep", executable: "/usr/bin/pgrep", keychain: false, network: false)) }
+            assert(commands.allSatisfy { mediatedCommandNames.contains($0.name) }, "A mediated command is missing from mediatedCommandNames")
             if input.commandInventory,
                let command = unrunnableTrustedCommand(trusted, mediated: Set(commands.map(\.name)), grants: grants, home: input.home) {
                 return .failure(.trustedCommandOutside(command))
@@ -886,6 +900,9 @@ public enum ExternalSandboxPlanner {
                                          relay: resources.appendingPathComponent("SandboxRuntime/mcp_relay.py"), temporary: temporary)
         let denied = protectedPaths(home: input.home)
         result.dockerConfig = grants.contains { $0.mode == .bypassProtection }
+        result.deniedSecretFiles = huggingFaceTokenPaths.map { canonical(input.home.appendingPathComponent($0).path) }.filter { path in
+            grants.contains { path == $0.path || path.hasPrefix($0.path + "/") }
+        }
         // Secret env files close in the folders the user granted (project, its folders, shared roots) and in every folder grant
         // inside them (the scratch folder, access-set paths in the project). A path with `*` would read as a glob to nono.
         let userRoots = [project] + effective.extraRoots.map { canonical(expand($0.path, home: input.home)) }
@@ -910,7 +927,12 @@ public enum ExternalSandboxPlanner {
                                      ".netrc", ".npmrc", ".bunfig.toml", ".config/bun/bunfig.toml", ".vault-token", ".credentials", ".secrets",
                                      ".keys", ".pki", ".terraform.d", ".config/op", "Library/Keychains", ".password-store", ".1password",
                                      "Library/Group Containers/2BUA8C4S2C.com.1password", "Library/Application Support/1Password",
-                                     "Library/Containers/com.1password.1password"]
+                                     "Library/Containers/com.1password.1password"] + huggingFaceTokenPaths
+    /// Hugging Face sign-in files. nono has no rule for them and the `python` access set opens the cache folder around the
+    /// first two, so the plan denies them itself (`ExternalSandboxPlan.deniedSecretFiles`). `HF_HOME` and `HF_TOKEN` are not covered.
+    static let huggingFaceTokenPaths = [".cache/huggingface/token", ".cache/huggingface/stored_tokens", ".huggingface/token"]
+    /// Every command the planner may run outside the session's sandbox (channel 2, PERMISSIONS.md section 5).
+    public static let mediatedCommandNames = ["codesign", "security", "git", "gh", "pgrep"]
     static func protectedPaths(home: URL) -> [String] {
         protectedHomePaths.map { canonical(home.appendingPathComponent($0).path) } + ["/Library/Keychains"]
     }

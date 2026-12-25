@@ -67,7 +67,7 @@ import Foundation
     var agents: [AgentConnectionID] {
         guard let project = chat.flatMap({ model.project($0.projectID) }) ?? home else { return [] }
         let role = chat?.resolvedRole(in: project, catalog: model.roleCatalog) ?? project.chatRole(model.roleCatalog)
-        let permissions = role.profile(for: project, addOns: chat?.resolvedAddOns(in: project) ?? DeskModel.projectAddOns(project), sharedRoots: model.sharedRoots)
+        let permissions = role.profile(for: project, addOns: [], coordinator: true)
         return model.selectableAgentIDs.filter {
             model.traits($0).contains(.chatDirectory) && model.agentState($0).descriptor?.permissions.unmet(permissions).isEmpty != false
         }

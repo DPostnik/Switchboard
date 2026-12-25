@@ -431,7 +431,11 @@ private func fallbackPolicy(_ profile: AgentPermissionProfile) -> ClaudeLaunchPo
 }
 
 @Test func claudeBoundarySettingsCarveOutOnlyTheProjectEnvTemplates() {
-    let profile = preset(AgentRoleID.developer).profile
+    // With development files open the rules leave env files to `closesEnvFile` and Seatbelt; only under the boundary.
+    let open = preset(AgentRoleID.developer).profile
+    #expect(ClaudeLaunchPolicy(open, scheduled: false, userChromeEnabled: false, boundary: true).denyRules.allSatisfy { !$0.contains("/.env") })
+    #expect(fallbackPolicy(open).denyRules.contains("Read(**/.env)") && fallbackPolicy(open).denyRules.contains("Read(**/.env.*)"))
+    var profile = open; profile.developmentEnvFiles = nil
     let boundary = ClaudeLaunchPolicy(profile, scheduled: false, userChromeEnabled: false, boundary: true)
     let fallback = fallbackPolicy(profile)
     let rules = ["Read(**/.env)", "Read(**/.env.*)"]
@@ -627,4 +631,61 @@ private func fallbackPolicy(_ profile: AgentPermissionProfile) -> ClaudeLaunchPo
     #expect(request.permissions == .profile(preset(AgentRoleID.routineOperator).profile(for: own, sharedRoots: shared), root: own.path))
     guard case .profile(let profile, _) = request.permissions else { Issue.record("expected a role profile"); return }
     #expect(profile.extraRoots == shared)
+}
+
+@Test func claudeFileToolsReadOnlyTheProjectsDevelopmentEnvFilesUnderTheBoundary() throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let project = root.appendingPathComponent("project"), shared = root.appendingPathComponent("shared"), nested = project.appendingPathComponent("vendor")
+    for folder in [project.appendingPathComponent("apps/web"), project.appendingPathComponent("node_modules/pkg"), shared, nested] {
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+    defer { try? manager.removeItem(at: root) }
+    try Data().write(to: project.appendingPathComponent(".env.production"))
+    try manager.createSymbolicLink(at: project.appendingPathComponent(".env.test"), withDestinationURL: project.appendingPathComponent(".env.production"))
+    var settings = Project(path: project.path)
+    settings.extraRoots = [.init(path: shared.path, writable: true), .init(path: nested.path, writable: true)]
+    let profile = preset(AgentRoleID.developer).profile(for: settings)
+    let policy = ClaudeLaunchPolicy(profile, scheduled: false, userChromeEnabled: false, boundary: true)
+    func closed(_ path: String, writing: Bool = false, _ policy: ClaudeLaunchPolicy) -> Bool { policy.closesEnvFile(path, writing: writing, cwd: project.path) }
+    for name in [".env", ".env.local", ".env.development.local", "apps/web/.env.local"] {
+        #expect(!closed(project.path + "/" + name, policy) && closed(project.path + "/" + name, writing: true, policy), "\(name)")
+    }
+    #expect(!closed(".env.local", policy))
+    for path in [project.path + "/.env.production", project.path + "/.env.staging", project.path + "/.ENV", project.path + "/.env.test", project.path + "/node_modules/pkg/.env",
+                 shared.path + "/.env", shared.path + "/.env.local", nested.path + "/.env"] {
+        #expect(closed(path, policy) && closed(path, writing: true, policy), "\(path)")
+    }
+    for name in [".env.example", ".envrc", "main.swift"] { #expect(!closed(project.path + "/" + name, writing: true, policy), "\(name)") }
+    settings.developmentEnvFiles = false
+    let off = ClaudeLaunchPolicy(preset(AgentRoleID.developer).profile(for: settings), scheduled: false, userChromeEnabled: false, boundary: true)
+    #expect(closed(project.path + "/.env.local", off))
+    // The project inside a granted parent folder is still the project.
+    settings.developmentEnvFiles = nil; settings.extraRoots = [.init(path: root.path, writable: true)]
+    let parent = ClaudeLaunchPolicy(preset(AgentRoleID.developer).profile(for: settings), scheduled: false, userChromeEnabled: false, boundary: true)
+    #expect(!closed(project.path + "/.env.local", parent) && closed(shared.path + "/.env.local", parent))
+    for writing in [true, false] {
+        #expect(ClaudeIntegration.envFileRefusal("/p/.env", writing: writing, language: .russian) != ClaudeIntegration.envFileRefusal("/p/.env", writing: writing, language: .english))
+    }
+}
+
+@Test func theCoordinatorProfileKeepsTheRoleWithoutOutsideGrants() {
+    var project = Project(path: "/work/wiki")
+    project.accessPresets = ["github"]; project.chatRoleID = AgentRoleID.developer
+    project.extraRoots = [.init(path: "/work/other", writable: true)]
+    project.keychainItems = [.init(service: "deepgram-api")]
+    project.proxyCredentials = [.init(name: "api", upstream: "https://api.example.com", keychainService: "example-api", envVar: "EXAMPLE_KEY")]
+    project.chatRoleAddOns = RoleAddOn.allCases.map(\.rawValue)
+    let shared = [AgentPermissionProfile.Root(path: "/work/shared", writable: true)]
+    var chat = Chat(session: .init(connection: .init(agent: .init(rawValue: "test"), id: UUID()), nativeID: "c"), projectID: project.id, title: "C", model: "")
+    chat.inheritsProjectAccess = true
+    let ordinary = chat.permissions(in: project, catalog: .init(), sharedRoots: shared)
+    chat.coordinator = true
+    let own = chat.permissions(in: project, catalog: .init(), sharedRoots: shared)
+    #expect(ordinary.extraRoots.count == 2 && ordinary.commandSandbox?.keychainItems?.count == 1 && ordinary.browser == .appAndUserChrome && ordinary.connectors == .askWrites)
+    #expect(own.filesystem == .project(extraRoots: []) && own.shell == .on && own.approvals == .ask)
+    #expect(own.commandSandbox?.keychainItems == nil && own.commandSandbox?.proxyCredentials == nil)
+    #expect(own.commandSandbox?.write.contains { $0.hasPrefix("/work/other") || $0.hasPrefix("/work/shared") } == false)
+    #expect(own.browser == .app && own.connectors == .off && chat.resolvedAddOns(in: project).isEmpty)
+    #expect(own.commandSandbox?.unsandboxed == ordinary.commandSandbox?.unsandboxed && own.commandInspection == ordinary.commandInspection)
 }

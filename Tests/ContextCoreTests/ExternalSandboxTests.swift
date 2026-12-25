@@ -1189,9 +1189,13 @@ private extension ExternalSandboxCommand.ArgumentRule {
     // Session denies live in `unsafe_macos_seatbelt_rules` instead of `filesystem.deny` so nono does not walk every root at launch.
     #expect(document["filesystem"] == nil)
     let session = document["unsafe_macos_seatbelt_rules"] as! [String]
-    let sessionDenies = session.filter { $0.hasPrefix("(deny ") }
+    // The fixture's home lies in a granted temporary folder, so the closed sign-in files add their own rules in front.
+    let closedFiles = plan.deniedSecretFileRules
+    #expect(closedFiles.count == 6 && Array(session.prefix(6)) == closedFiles)
+    let envDenies = session.filter { $0.hasPrefix("(deny ") && !closedFiles.contains($0) }
+    let sessionDenies = closedFiles + envDenies
     let sessionAllows = session.filter { $0.hasPrefix("(allow ") }
-    #expect(sessionDenies.count == 12)
+    #expect(envDenies.count == 12)
     #expect(session == sessionDenies + sessionAllows)
     #expect(sessionAllows.allSatisfy { $0.hasPrefix("(allow file-read-data (regex #\"^") || $0.hasPrefix("(allow file-write* (regex #\"^") })
     #expect(sessionAllows.filter { $0.hasPrefix("(allow file-read-data") }.count == 9)
@@ -1210,7 +1214,7 @@ private extension ExternalSandboxCommand.ArgumentRule {
     let codesign = (commands["codesign"] as! [String: Any])["sandbox"] as! [String: Any]
     for sandbox in [security, codesign, (commands["pgrep"] as! [String: Any])["sandbox"] as! [String: Any]] {
         let rules = sandbox["unsafe_macos_seatbelt_rules"] as! [String]
-        let denies = rules.filter { $0.hasPrefix("(deny ") }
+        let denies = rules.filter { $0.hasPrefix("(deny ") && !closedFiles.contains($0) }
         #expect(denies.count == 12)
         // Last in the sandbox, denies before the template allows: Seatbelt's last matching rule decides.
         #expect(Array(rules.suffix(session.count)) == session)
@@ -1570,4 +1574,93 @@ private extension ExternalSandboxCommand.ArgumentRule {
         let (code, stdout, stderr) = try runPinnedNono(nono, ["profile", "validate", "/dev/stdin"], document: claudePlan.policyDocument(), fixture: root)
         #expect(code == 0 && (stdout + stderr).contains("Result: valid"), "\(stdout + stderr)")
     }
+}
+
+/// The first text argument decides like Seatbelt: the last rule for the operation that matches the path wins.
+private func seatbeltAllows(_ operation: String, _ path: String, rules: [String]) throws -> Bool? {
+    var result: Bool?
+    for rule in rules where rule.contains(" \(operation) ") {
+        let matched: Bool
+        if let start = rule.range(of: "(regex #\""), let end = rule.range(of: "\"))", options: .backwards) {
+            let regex = try NSRegularExpression(pattern: String(rule[start.upperBound..<end.lowerBound]))
+            matched = regex.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil
+        } else { matched = rule.contains("(literal \"\(path)\")") }
+        if matched { result = rule.hasPrefix("(allow ") }
+    }
+    return result
+}
+
+@Test(.tags(.critical)) func developmentEnvFilesStayClosedInOtherFoldersAndForWriting() throws {
+    let root = try fixtureProject()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let shared = root.appendingPathComponent("shared")
+    try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+    var project = Project(path: root.appendingPathComponent("project").path)
+    project.extraRoots = [.init(path: shared.path, writable: true)]
+    let plan = try ExternalSandboxPlanner.plan(claudeInput(root, project: project, workerID: "se5"), helper: .success(helperFromFixture())).get()
+    #expect(plan.readsDevelopmentEnv)
+    let rules = plan.policyDocument()["unsafe_macos_seatbelt_rules"] as! [String], other = shared.resolvingSymlinksInPath().path
+    for name in [".env", ".env.local", ".env.development"] {
+        #expect(try seatbeltAllows("file-read-data", plan.project + "/" + name, rules: rules) == true)
+        #expect(try seatbeltAllows("file-write*", plan.project + "/" + name, rules: rules) == false)
+        #expect(try seatbeltAllows("file-read-data", other + "/" + name, rules: rules) == false)
+        #expect(try seatbeltAllows("file-write*", other + "/" + name, rules: rules) == false)
+    }
+    #expect(try seatbeltAllows("file-read-data", plan.project + "/.env.production", rules: rules) == false)
+}
+
+@Test(.tags(.critical)) func huggingFaceTokensStayClosedInsideThePythonSet() throws {
+    let root = try fixtureProject()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let cache = root.appendingPathComponent("home/.cache/huggingface")
+    try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+    var project = Project(path: root.appendingPathComponent("project").path)
+    project.accessPresets = ["python"]
+    var input = claudeInput(root, project: project, workerID: "hf1")
+    // The set names the real home; the fixture has its own.
+    input.profile.commandSandbox?.write.append(cache.path)
+    let helper = try helperFromFixture()
+    let plan = try ExternalSandboxPlanner.plan(input, helper: .success(helper)).get()
+    let folder = cache.resolvingSymlinksInPath().path
+    #expect(plan.grants.contains { $0.mode == .allow && $0.path == folder })
+    #expect(plan.deniedSecretFiles.starts(with: [folder + "/token", folder + "/stored_tokens"]))
+    let document = plan.policyDocument(), session = document["unsafe_macos_seatbelt_rules"] as! [String]
+    let commands = (document["command_policies"] as! [String: Any])["commands"] as! [String: Any]
+    let pgrep = ((commands["pgrep"] as! [String: Any])["sandbox"] as! [String: Any])["unsafe_macos_seatbelt_rules"] as! [String]
+    for rules in [session, pgrep] {
+        for name in ["token", "stored_tokens"] {
+            #expect(try seatbeltAllows("file-read-data", folder + "/" + name, rules: rules) == false)
+            #expect(try seatbeltAllows("file-write*", folder + "/" + name, rules: rules) == false)
+        }
+        #expect(try seatbeltAllows("file-read-data", folder + "/hub/model.bin", rules: rules) == nil)
+    }
+    #expect(plan.authority.contains("closed file " + folder + "/token"))
+    // A direct grant of the older folder is covered too, and without a grant around the files there is no rule.
+    let legacy = root.appendingPathComponent("home/.huggingface")
+    try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+    input.profile.commandSandbox?.write.append(legacy.path)
+    #expect(try ExternalSandboxPlanner.plan(input, helper: .success(helper)).get().deniedSecretFiles.contains(legacy.resolvingSymlinksInPath().path + "/token"))
+    var bare = claudeInput(root, project: project, workerID: "hf2"); bare.home = URL(fileURLWithPath: "/nonexistent-home")
+    #expect(try ExternalSandboxPlanner.plan(bare, helper: .success(helper)).get().deniedSecretFiles.isEmpty)
+    #expect(Set(ExternalSandboxPlanner.huggingFaceTokenPaths).isSubset(of: ExternalSandboxPlanner.protectedHomePaths))
+}
+
+/// A scheduled run has no cross-chat tools, so its own process must not reach their files either.
+@Test(.tags(.critical)) func scheduledWorkerCannotReadTheChatDirectoryFiles() throws {
+    let root = try fixtureProject()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let project = Project(path: root.appendingPathComponent("project").path)
+    for engine in ["claude", "codex"] {
+        let role = AgentRoleCatalog.preset(AgentRoleID.routineOperator).profile(for: project)
+        var input = engine == "claude" ? claudeInput(root, project: project, workerID: "sch")
+            : CodexIntegration.boundaryInput(project: project.path, profile: role, root: root, inbox: root.appendingPathComponent("inbox"))
+        input.home = root.appendingPathComponent("home")
+        input.profile = AgentPermissionSupport.claudeRestrictedFiles(enforcesAuditRoles: true).running(role)
+        let plan = try ExternalSandboxPlanner.plan(input, helper: .success(helperFromFixture())).get()
+        let data = Locations.root.resolvingSymlinksInPath().path
+        for path in [data, data + "/" + ChatDirectory.fileName, data + "/chat-index.sqlite", data + "/metadata.sqlite"] {
+            #expect(!plan.grants.contains { path == $0.path || path.hasPrefix($0.path + "/") }, "\(engine) \(path)")
+        }
+    }
+    #expect(ExternalSandboxPlanner.mediatedCommandNames == ["codesign", "security", "git", "gh", "pgrep"])
 }

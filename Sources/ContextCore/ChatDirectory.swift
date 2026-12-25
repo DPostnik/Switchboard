@@ -184,6 +184,8 @@ public enum ChatDirectory {
         public static let language = "--language"
         public static let hostApp = "--host-app"
         public static let logSubsystem = "--log-subsystem"
+        /// Keeps `app_log` and removes `request_app_restart`: a scheduled run never restarts the app.
+        public static let noRestart = "--no-restart"
         public static let handoffInbox = "--handoff-inbox"
         public static let handoffPlans = "--handoff-plans"
         public static let crossReviewInbox = "--cross-review-inbox"
@@ -259,7 +261,11 @@ public enum ChatDirectory {
         public var search: Bool
         public var inspect: Bool
         public var diagnostics: Bool
-        public var hostTools: Bool
+        /// `app_log`.
+        public var hostLog: Bool
+        /// `request_app_restart`; a scheduled run has only the log.
+        public var hostRestart: Bool
+        public var hostTools: Bool { hostRestart }
         public var handoff: Bool
         public var handoffPlan: Bool
         public var crossReviewStart: Bool
@@ -272,7 +278,7 @@ public enum ChatDirectory {
         public var chatArchive: Bool
 
         public init(coreChats: Bool = false, search: Bool = false, inspect: Bool = false,
-                    diagnostics: Bool = false, hostTools: Bool = false,
+                    diagnostics: Bool = false, hostTools: Bool = false, hostLog: Bool? = nil,
                     handoff: Bool = false, handoffPlan: Bool = false, crossReviewStart: Bool = false,
                     planReview: Bool = false,
                     backlogRead: Bool = false, backlogWrite: Bool = false,
@@ -282,7 +288,8 @@ public enum ChatDirectory {
             self.search = search
             self.inspect = inspect
             self.diagnostics = diagnostics
-            self.hostTools = hostTools
+            self.hostLog = hostLog ?? hostTools
+            self.hostRestart = hostTools
             self.handoff = handoff
             self.handoffPlan = handoffPlan
             self.crossReviewStart = crossReviewStart
@@ -304,7 +311,7 @@ public enum ChatDirectory {
                                              codingWorker: true, chatArchive: true)
 
         public var isEmpty: Bool {
-            !(coreChats || search || inspect || diagnostics || hostTools || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState || scheduleWrite || codingWorker || chatArchive)
+            !(coreChats || search || inspect || diagnostics || hostLog || hostRestart || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState || scheduleWrite || codingWorker || chatArchive)
         }
 
         /// Derives enabled capabilities from `ChatDirectoryRuntime/server.py` argv (including `--plan-review`).
@@ -332,7 +339,8 @@ public enum ChatDirectory {
             let hasCodingWorker = value(after: Flag.codingWorker) != nil && hasChat
             let hasChatArchive = value(after: Flag.chatArchive) != nil && hasChat
             return Capabilities(coreChats: hasSnapshot, search: hasIndex, inspect: hasRoot,
-                                diagnostics: hasDiagnostics, hostTools: hasHost,
+                                diagnostics: hasDiagnostics,
+                                hostTools: hasHost && !args.contains(Flag.noRestart), hostLog: hasHost,
                                 handoff: hasHandoff,
                                 handoffPlan: hasHandoffPlan,
                                 crossReviewStart: hasCrossReviewStart,
@@ -351,10 +359,11 @@ public enum ChatDirectory {
     /// (the app's data folder) adds `inspect_chat`, limited to the chats in `references` when that file is given;
     /// `handoffInbox` adds `list_projects` and `prepare_handoff` (confirmation card only, never auto-launches);
     /// `chatArchiveDir` adds `archive_chat` and `unarchive_chat` and is given only to the Overview coordinator;
+    /// `noRestart` keeps the host's `app_log` without `request_app_restart` (scheduled runs);
     /// `coordinator` gives that chat short defaults in `list_backlog` and `inspect_chat`.
     public static func serverArguments(script: String, snapshot: String?, chat: String, index: String? = nil, recipe: String? = nil,
                                        root: String? = nil, references: String? = nil, diagnosticsProject: String? = nil,
-                                       host: HostApplication? = nil, handoffInbox: String? = nil,
+                                       host: HostApplication? = nil, noRestart: Bool = false, handoffInbox: String? = nil,
                                        handoffPlans: String? = nil, crossReviewInbox: String? = nil,
                                        backlog: BacklogConfiguration? = nil,
                                        appState: Bool = false, scheduleControl: String? = nil,
@@ -364,7 +373,8 @@ public enum ChatDirectory {
                                        maxObservationBytes: Int? = nil) -> [String] {
         var diagnostics: [String] = []
         if let diagnosticsProject {
-            diagnostics = [Flag.diagnosticsProject, diagnosticsProject, Flag.language, L10n.language.rawValue] + (host?.arguments ?? [])
+            diagnostics = [Flag.diagnosticsProject, diagnosticsProject, Flag.language, L10n.language.rawValue] 
+                + (host.map { $0.arguments + (noRestart ? [Flag.noRestart] : []) } ?? [])
         }
         let includeAppState = appState && root != nil && references == nil
         let includeScheduleControl = includeAppState ? scheduleControl : nil

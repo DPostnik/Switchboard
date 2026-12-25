@@ -23,6 +23,8 @@ PATH_CAPABILITIES = {'read', 'writeInProject', 'writeOutside'}
 WRITE_CAPABILITIES = {'writeInProject', 'writeOutside'}
 FILE_TOOLS = {'Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob'}
 LOCAL = zoneinfo.ZoneInfo('Europe/Warsaw')
+# Until 2026-12-25 (that day included) the app marked every mail approval as audit, although the user decided it.
+MAIL_AUDIT_FIXED = datetime.datetime(2026, 12, 26, tzinfo=LOCAL).timestamp()
 HOME = str(Path.home())
 TEMP_ROOTS = ('/tmp', '/private/tmp', '/var/folders', '/private/var/folders')
 ID_COMPONENT = re.compile(r'^([0-9A-Fa-f-]{32,36}|agent-[0-9a-f]{8,}|[0-9a-f]{16,}|tmp\.[A-Za-z0-9]+)$')
@@ -222,7 +224,7 @@ def collect(args):
         group['last'] = max(group['last'], date)
         group['tools'][tool] += 1
         for event in events:
-            group['decisions'][event['decision'] + (' (audit)' if event['audit'] else '')] += 1
+            group['decisions'][event['decision'] + (' (audit)' if is_audit(event) else '')] += 1
             for key, field in [('stages', 'stage'), ('sources', 'source'), ('outcomes', 'outcome'), ('rules', 'rule_id'),
                                ('reasons', 'reason')]:
                 if event[field]:
@@ -376,6 +378,11 @@ def format_origin(origin):
 
 def local(timestamp):
     return datetime.datetime.fromtimestamp(timestamp, LOCAL).strftime('%Y-%m-%d %H:%M')
+
+
+def is_audit(row):
+    """Whether a row only records what a role would have refused; old mail approvals are real decisions."""
+    return bool(row['audit']) and not (row['tool'].startswith('switchboard_mail.mail_') and row['date'] < MAIL_AUDIT_FIXED)
 
 
 def request_lifecycles(rows):

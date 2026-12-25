@@ -588,6 +588,8 @@ public actor ClaudeIntegration: AgentIntegration {
     }
     /// Grant key of a command outside the sandbox (`permission()`); not a tool name, so no turn grant covers it.
     static let unsandboxedGrant = "Bash:unsandboxed"
+    /// The same for a command on the role's ask list: neither grant covers the other or a later command.
+    static let roleAskGrant = "Bash:roleAsk"
     /// Asks the CLI for `tool_use_summary` progress lines (a small extra model call per tool batch).
     static let sessionEnvironment = ["CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES": "1"]
     /// `--safe-mode` would also drop `--mcp-config` servers, so browser chats and chats with project servers spell out its isolation instead.
@@ -822,7 +824,7 @@ public actor ClaudeIntegration: AgentIntegration {
         case .completed, .allowChat: return .rejected(.invalidResponse)
         }
         interactions.removeValue(forKey: id)
-        let tool = interaction.tool == Self.unsandboxedGrant ? "Bash" : interaction.tool
+        let tool = [Self.unsandboxedGrant, Self.roleAskGrant].contains(interaction.tool) ? "Bash" : interaction.tool
         let capability = Self.capability(tool: tool, input: interaction.input, cwd: sessions[interaction.session]?.cwd)
         let decision: AgentCapabilityRecord.Decision
         switch response { case .deny: decision = .denied; case .answers: decision = .answered; default: decision = .allowed }
@@ -1154,7 +1156,7 @@ public actor ClaudeIntegration: AgentIntegration {
             }
             try? await respond(wire, requestID: requestID, response: .object([:])); return
         }
-        let inspection = policy(id).inspection(command: command, cwd: sessions[id]?.cwd)
+        let inspection = policy(id).inspection(command: command, cwd: sessions[id]?.cwd, temporaryRoot: boundaries[id]?.temporary)
         switch inspection.decision {
         case .allow: try? await respond(wire, requestID: requestID, response: .object([:]))
         case .ask:
@@ -1223,6 +1225,8 @@ public actor ClaudeIntegration: AgentIntegration {
         let outside = L10n.text("Действие выходит за разрешённые границы роли", "Outside the role's permitted scope")
         /// A command that leaves the sandbox: asked on its own, never covered by "allow for this turn".
         var unsandboxed = false
+        /// A command on the role's ask list under the boundary: also asked on its own.
+        var roleAskCommand = false
         /// Ledger reason recorded when the request reaches the user.
         var askReason = "roleAsks"
         switch name {
@@ -1251,8 +1255,15 @@ public actor ClaudeIntegration: AgentIntegration {
                 }
                 guard inside else {
                     // Under the boundary a path outside it fails, also in attended chats; the text names the standard route.
-                    if policy.boundary { await deny(Self.outsideBoundaryRefusal(path, inbox: SettingsProposalInbox.directory), reason: "outsideBoundary"); return }
+                    if policy.boundary {
+                        await deny(Self.outsideBoundaryRefusal(path, inbox: SettingsProposalInbox.directory, writing: writing,
+                                                               temporaryDirectory: boundaries[id]?.temporary, writableRoots: policy.writableRoots),
+                                   reason: "outsideBoundary"); return
+                    }
                     if attended && !policy.restricted { askReason = "outsideRoots"; break } else { await deny(outside, reason: "outsideRoots"); return }
+                }
+                if policy.closesEnvFile(path, writing: writing, cwd: cwd) {
+                    await deny(Self.envFileRefusal(path, writing: writing), reason: "secretEnvFile"); return
                 }
                 // Silent inside the role when the role says so; the editor role still asks like the old standard mode.
                 let onlyTemporary = temporary && !inProject && !roots.contains { Self.isWithinProject(path, cwd: $0) }
@@ -1264,9 +1275,20 @@ public actor ClaudeIntegration: AgentIntegration {
             } else if !attended, profile.filesystem != .unrestricted { await deny(Self.unattendedRefusal(), reason: "unattended"); return }
         case "Bash":
             guard profile.shell == .on || profile.filesystem == .unrestricted else { await deny(Self.shellOffRefusal(), reason: "shellOff"); return }
-            // Under the boundary the OS holds the whole process tree; the hook already applied the deny, network and ask lists.
-            // `dangerouslyDisableSandbox` changes nothing there, so it is not a question either.
-            if policy.boundary { await allow("boundary"); return }
+            // Under the boundary the OS holds the whole process tree and `dangerouslyDisableSandbox` changes nothing, so only
+            // the role's lists decide. The hook's `ask` arrives here: the same inspection gives the same answer.
+            if policy.boundary {
+                let inspection = policy.inspection(command: input["command"].string ?? "", cwd: sessions[id]?.cwd, temporaryRoot: boundaries[id]?.temporary)
+                switch inspection.decision {
+                case .allow: await allow("boundary"); return
+                case .deny(let message): await deny(message, reason: inspection.reason); return
+                case .ask:
+                    askReason = "roleAsk"
+                    guard attended else { await deny(Self.unattendedAskListRefusal(), reason: askReason); return }
+                    roleAskCommand = true
+                }
+                break
+            }
             if policy.sandbox != nil {
                 // Without `excludedCommands` the CLI sandboxes every Bash command unless the call sets
                 // `dangerouslyDisableSandbox` (2.1.292 `shouldUseSandbox`): the input field is the CLI's own decision.
@@ -1274,8 +1296,10 @@ public actor ClaudeIntegration: AgentIntegration {
                 // Outside it, only trusted commands run unasked; the rest is the user's call, one command at a time.
                 let command = input["command"].string ?? "", session = sessions[id]?.cwd
                 guard input["dangerouslyDisableSandbox"].bool == true else { await allow("sandboxed"); return }
-                if policy.trusts(command, cwd: session) { await allow("trusted"); return }
-                askReason = "disableSandboxRequested:" + (policy.trustRejection(command, cwd: session) ?? "untrusted")
+                // The role's ask list wins over a trusted prefix; the question is the wider one, about leaving the sandbox.
+                let asked = policy.inspection(command: command, cwd: session).reason == "askList"
+                if !asked, policy.trusts(command, cwd: session) { await allow("trusted"); return }
+                askReason = "disableSandboxRequested:" + (policy.trustRejection(command, cwd: session) ?? (asked ? "askList" : "untrusted"))
                 guard attended else {
                     await deny(Self.unattendedRefusal(outsideSandbox: true), reason: askReason); return
                 }
@@ -1334,19 +1358,20 @@ public actor ClaudeIntegration: AgentIntegration {
             questions = Set(fields.map(\.id)); kind = .questions(fields)
         } else {
             // "Allow for this turn" answered earlier in the same turn covers later requests of the same tool.
-            if !unsandboxed, let grant = turnGrants[id], grant.turn == turn, grant.tools.contains(name) { await allow("turnGrant"); return }
+            if !unsandboxed, !roleAskCommand, let grant = turnGrants[id], grant.turn == turn, grant.tools.contains(name) { await allow("turnGrant"); return }
             kind = .approval(canAllow: true)
             record(.init(tool: name, capability: capability, target: target, decision: .asked, turn: turn,
                          requestID: token.uuidString, source: "can_use_tool", stage: .requested, reason: askReason), session: id)
         }
         // The grant key of a command outside the sandbox never matches a tool name, so it cannot widen later requests.
-        interactions[token] = .init(session: id, requestID: requestID, tool: unsandboxed ? Self.unsandboxedGrant : name, turn: turn, input: input,
+        interactions[token] = .init(session: id, requestID: requestID, tool: unsandboxed ? Self.unsandboxedGrant : roleAskCommand ? Self.roleAskGrant : name, turn: turn, input: input,
                                     questions: questions, epoch: context.accountRevision, toolUseID: toolUseID,
                                     reason: questions == nil ? askReason : nil, wireEpoch: sessionEpochs[id])
         updateCall(toolUseID, session: id, status: .awaitingApproval)
-        let reason = unsandboxed ? L10n.text("Bash вне песочницы: команда получит доступ ко всему Mac", "Bash outside the sandbox: the command gets access to the whole Mac") : name
+        let reason = unsandboxed ? L10n.text("Bash вне песочницы: команда получит доступ ко всему Mac", "Bash outside the sandbox: the command gets access to the whole Mac")
+            : roleAskCommand ? L10n.text("Команда требует подтверждения по роли", "Command requires role approval") : name
         sink.yield(.init(session: reference(id), payload: .interaction(.init(id: token, session: reference(id), turn: turn,
-            kind: kind, reason: reason, details: input.display, canAllowTurn: questions == nil && !unsandboxed,
+            kind: kind, reason: reason, details: input.display, canAllowTurn: questions == nil && !unsandboxed && !roleAskCommand,
             auditSource: "can_use_tool", command: name == "Bash" ? input["command"].string : nil, workingDirectory: cwd))))
     }
     /// Resolve existing ancestors through POSIX, including /var versus /private/var.

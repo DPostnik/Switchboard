@@ -227,11 +227,26 @@ extension ClaudeIntegration {
     /// The refusal of a file tool outside the boundary, naming the standard route. A path inside the settings proposal
     /// `inbox` (its root, another chat's folder, a subfolder) is a misplaced proposal, not a missing folder: the text
     /// names the chat's own folder instead of `addFolders`.
-    static func outsideBoundaryRefusal(_ path: String, inbox: URL? = nil, language: AppLanguage = L10n.language) -> String {
+    /// A write to the shared `/tmp` names the session's own temporary folder, unless a granted folder lies there.
+    /// `allowSettingsProposal` is false where the agent has no proposal folder.
+    static func outsideBoundaryRefusal(_ path: String, inbox: URL? = nil, writing: Bool = false, temporaryDirectory: String? = nil,
+                                       writableRoots: [String] = [], allowSettingsProposal: Bool = true, language: AppLanguage = L10n.language) -> String {
         if let inbox, path.hasPrefix("/"), isWithinProject(path, cwd: inbox.path) {
             let variable = "`$" + SettingsProposalInbox.environmentKey + "`"
             return L10n.text("Путь вне папки предложений этого чата: \(path). Предложения настроек записываются только в собственную папку этого чата, путь к ней - в \(variable): запиши файл прямо туда.",
                              "Outside this chat's settings proposal folder: \(path). Settings proposals go only into this chat's own folder, named by \(variable): write the file directly there.",
+                             language: language)
+        }
+        let shared = ["/tmp", "/private/tmp", "/var/tmp"]
+        if writing, let temporaryDirectory, !temporaryDirectory.isEmpty, shared.contains(where: { path.hasPrefix($0 + "/") }),
+           !writableRoots.contains(where: { root in shared.contains { root == $0 || root.hasPrefix($0 + "/") } }) {
+            return L10n.text("Общая временная папка закрыта: \(path). Временная папка этого чата: `\(temporaryDirectory)`. Запиши файл туда по этому полному пути.",
+                             "The shared temporary folder is closed: \(path). This chat's temporary folder is `\(temporaryDirectory)`. Write the file there, using this full path.",
+                             language: language)
+        }
+        guard allowSettingsProposal else {
+            return L10n.text("Путь вне границы проекта: \(path). Не ищи обход: если без него задача не решается, назови блокер в итоговом сообщении.",
+                             "Outside the project's boundary: \(path). Do not look for a workaround: if the task cannot be done without it, name the blocker in the final message.",
                              language: language)
         }
         return L10n.text("Путь вне границы проекта: \(path). Не ищи обход: если он нужен задаче, запиши одно предложение настроек (addFolders) с точной папкой и причиной.",
@@ -262,6 +277,23 @@ extension ClaudeIntegration {
                          (outsideSandbox ? "A command outside the sandbox; an unattended run does not run it." : "Outside the role; an unattended run does not wait for approval.")
                          + " Do not look for a workaround. If the task needs this access, write one settings proposal with the exact access and the reason (when \(inbox) is set) and name the blocker in the final message.",
                          language: language)
+    }
+    /// The refusal of a command on the role's ask list in a run that cannot ask, under the external boundary. No setting
+    /// removes a command from the role's list, so the text names no settings proposal.
+    static func unattendedAskListRefusal(language: AppLanguage = L10n.language) -> String {
+        L10n.text("Роль требует подтверждения этой команды, а подтвердить её сейчас некому. Не ищи обход. Продолжи независимую часть задачи и назови команду в итоговом сообщении.",
+                  "The role requires approval for this command, and nobody can approve it now. Do not look for a workaround. Continue the independent part of the task and name the command in the final message.",
+                  language: language)
+    }
+    /// The refusal of a file tool for a secret env file (`secretEnvFile`).
+    static func envFileRefusal(_ path: String, writing: Bool, language: AppLanguage = L10n.language) -> String {
+        writing
+            ? L10n.text("Файлы окружения закрыты для записи: \(path). Не ищи обход: опиши нужное изменение пользователю или измени шаблон `.env.example`.",
+                        "Environment files are closed for writing: \(path). Do not look for a workaround: describe the needed change to the user or edit the `.env.example` template.",
+                        language: language)
+            : L10n.text("Файл окружения закрыт: \(path). Открыты только шаблоны и, если это разрешено в настройках проекта, его собственные файлы разработки. Не ищи обход.",
+                        "This environment file is closed: \(path). Only templates and, when the project settings allow it, the project's own development files are open. Do not look for a workaround.",
+                        language: language)
     }
     /// The refusal of a shell command in a role without one (`shellOff`). Only the user changes a chat's role.
     static func shellOffRefusal(language: AppLanguage = L10n.language) -> String {
