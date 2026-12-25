@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Handoff plans at the top of a chat now use one compact non-scrolling line (plan title, progress, auto-advance state, and current step) with a separate `Parent chat` block above the steps in the plan popover, while standalone handoff links no longer scroll sideways (multiple children collapse into a `Handoffs (N)` menu); the chat window header breadcrumb now uses the available toolbar space, prioritizes the chat title with ellipsis and a full `project / title` tooltip, and no longer collapses to one letter next to free space.
+
 - Overview's `Needs you` tab is now a single hairline-separated queue with `Action required` on top and `Read` (unread finished answers with `Open` and `Mark read`) below, reusing the short action tags and removing duplicate unread/notice rows between tabs; copying a chat reference (`switchboard-chat:<ID>`) now works from an inline or hover button and the right-click menu on every chat row, card with a handler chat, plan step, and routine in Overview and on project pages.
 
 - Overview's `Projects` tab now shows active projects under `In progress` with expandable handoff plan progress (current step out of total, next step, auto/manual/paused mode, stopped or failed state, and multiple plans per project), links back to active plans from `Needs you`, and replaces `No changes` with a searchable `Project status` list (`Main`, `All`, `Hidden`) showing each project's latest work and date (including archived chats) so every registered project opens its project page.

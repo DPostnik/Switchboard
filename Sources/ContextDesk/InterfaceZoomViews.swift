@@ -55,7 +55,7 @@ struct ToolbarBreadcrumbTitle: ViewModifier {
     func body(content: Content) -> some View {
         if #available(macOS 26, *) {
             content.toolbar(removing: .title).toolbar {
-                ToolbarItem(placement: .navigation) { label }.sharedBackgroundVisibility(.hidden)
+                ToolbarItem(placement: .navigation) { label }.keptVisible().sharedBackgroundVisibility(.hidden)
                 // The system title stretched across the toolbar; keep the actions at the trailing edge.
                 ToolbarSpacer(.flexible)
             }
@@ -70,16 +70,28 @@ struct ToolbarBreadcrumbTitle: ViewModifier {
         // The toolbar height is fixed, so the title stops growing at 140%.
         let scale = min(InterfaceZoom.shared.scale, 1.4)
         let size = (13 * scale).rounded()
-        return WidthCap(width: maxWidth) { HStack(spacing: (6 * scale).rounded()) {
-            if let project, !project.isEmpty, maxWidth >= 320 {
+        let spacing = (6 * scale).rounded()
+        let noteSize = (11.5 * scale).rounded()
+        let noteText = note.flatMap { $0.isEmpty ? nil : "· " + $0 }
+        let project = project.flatMap { $0.isEmpty ? nil : $0 }
+        func width(_ text: String, _ size: CGFloat, _ weight: NSFont.Weight = .regular) -> CGFloat {
+            ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: weight)]).width) + 1
+        }
+        let widths = ToolbarBreadcrumbLayout.widths(
+            project: project.map { width($0, size) }, title: width(title, size, .semibold),
+            separators: noteSize * 1.6 + width("/", size) + spacing * 3,
+            available: max(maxWidth - (noteText.map { width($0, noteSize) + spacing } ?? 0), maxWidth * ToolbarBreadcrumbLayout.titleShare))
+        return WidthCap(width: maxWidth) { HStack(spacing: spacing) {
+            if let project, let projectWidth = widths.project {
                 Image(systemName: "folder")
-                    .font(.system(size: (11.5 * scale).rounded(), weight: .regular))
+                    .font(.system(size: noteSize, weight: .regular))
                     .foregroundStyle(DeskPalette.muted)
                 Text(project)
                     .font(.system(size: size, weight: .regular))
                     .foregroundStyle(DeskPalette.muted)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .frame(maxWidth: projectWidth, alignment: .leading)
                 Text("/")
                     .font(.system(size: size, weight: .regular))
                     .foregroundStyle(DeskPalette.muted.opacity(0.55))
@@ -89,14 +101,16 @@ struct ToolbarBreadcrumbTitle: ViewModifier {
                 .foregroundStyle(DeskPalette.ink)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            if let note, !note.isEmpty {
-                Text("· " + note)
-                    .font(.system(size: (11.5 * scale).rounded()))
+                .frame(maxWidth: widths.title, alignment: .leading)
+                .layoutPriority(1)
+            if let noteText {
+                Text(noteText)
+                    .font(.system(size: noteSize))
                     .foregroundStyle(DeskPalette.muted)
                     .lineLimit(1)
             }
         } }
-        .help(title)
+        .help(project.map { "\($0) / \(title)" } ?? title)
         .accessibilityElement(children: .combine)
         .accessibilityHidden(title.isEmpty)
     }
@@ -107,17 +121,43 @@ extension ToolbarContent {
     @ToolbarContentBuilder func plainItem() -> some ToolbarContent {
         if #available(macOS 26, *) { self.sharedBackgroundVisibility(.hidden) } else { self }
     }
+    /// The last item to go to the overflow menu. An item there no longer updates, so a title that is too wide for a moment, after
+    /// the window shrinks at once, would never come back.
+    @ToolbarContentBuilder func keptVisible() -> some ToolbarContent {
+        if #available(macOS 26.1, *) { self.visibilityPriority(.high) } else { self }
+    }
     /// Hides the item but keeps it in the toolbar.
     @ToolbarContentBuilder func hiddenItem(_ hidden: Bool) -> some ToolbarContent {
         if #available(macOS 15, *) { self.hidden(hidden) } else if !hidden { self }
     }
 }
 
+/// Splits the breadcrumb's room between the project and the chat title; the title comes first.
+enum ToolbarBreadcrumbLayout {
+    /// The title's part of the room when both names are too long.
+    static let titleShare: CGFloat = 0.62
+    /// A project cut below this width says nothing, so it is hidden.
+    static let minimumProjectWidth: CGFloat = 48
+
+    /// `project` and `title` are full text widths; `separators` is the folder icon, the slash and the gaps, used only with a project.
+    static func widths(project: CGFloat?, title: CGFloat, separators: CGFloat, available: CGFloat) -> (project: CGFloat?, title: CGFloat) {
+        let alone = (project: CGFloat?.none, title: min(title, max(0, available)))
+        guard let project else { return alone }
+        let room = available - separators
+        let titleWidth = min(title, max(room * titleShare, room - project))
+        let projectWidth = min(project, room - titleWidth)
+        guard projectWidth >= min(project, minimumProjectWidth) else { return alone }
+        return (projectWidth, titleWidth)
+    }
+}
+
 /// Its content at its own width, but not wider than `width`; toolbar items ask for the ideal size, which ignores `maxWidth`.
+/// A flexible toolbar spacer takes all the room above an item's minimum size, so the minimum is the same capped ideal size.
 struct WidthCap: Layout {
     let width: CGFloat
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        subviews.first?.sizeThatFits(ProposedViewSize(width: min(proposal.width ?? width, width), height: proposal.height)) ?? .zero
+        let proposed = proposal.width.flatMap { $0 > 1 ? $0 : nil } ?? width
+        return subviews.first?.sizeThatFits(ProposedViewSize(width: min(proposed, width), height: proposal.height)) ?? .zero
     }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))

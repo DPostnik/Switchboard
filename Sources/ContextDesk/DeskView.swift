@@ -456,7 +456,7 @@ struct DeskView: View {
         let leading = model.mode == .chats ? max(switchEnd, .ui(285)) + 60
             : switchEnd + (model.overviewBack.map { 60 + min(Self.backTitleMaxWidth, ($0.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width) } ?? 0)
         let chrome = model.chatID.map { managedChrome.tabsByChat[$0]?.isEmpty == false } ?? false
-        return max(0, windowWidth - leading - 260 * scale - (chrome ? 190 * scale : 0))
+        return max(0, windowWidth - leading - 130 * scale - (DeskToolbarButtons.showsBrowser(model) ? 130 * scale : 0) - (chrome ? 190 * scale : 0))
     }
     private static let backTitleMaxWidth: CGFloat = 160
     private var detailBreadcrumbProject: String? {

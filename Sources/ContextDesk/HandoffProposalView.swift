@@ -476,97 +476,131 @@ extension DeskModel {
     }
 }
 
-/// Unified single-row handoff navigation bar pinned to the top of the chat pane.
-/// Uses identical vertical/horizontal geometry and chip styling for parent and child links
-/// so jumping back and forth between a parent chat and a launched handoff keeps the click target in one place.
+/// Single-row links between a handoff chat and its parent, pinned to the top of the chat pane.
+/// A chat with a plan strip links to its parent and steps from `HandoffPlanPopover` instead.
 struct HandoffNavigationBar: View {
     @ObservedObject var model: DeskModel
     let chat: Chat
 
     var body: some View {
-        let parentID = chat.handoffParentChatID
-        let children = model.handoffChildChats(for: chat.id)
+        let (parentID, children) = Self.links(model: model, chat: chat)
         if parentID != nil || !children.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: .ui(6)) {
-                    Text(L10n.text("Хендофф:", "Handoff:"))
-                        .font(.ui(.caption))
-                        .foregroundStyle(DeskPalette.muted)
+            HStack(spacing: .ui(6)) {
+                Text(L10n.text("Хендофф:", "Handoff:"))
+                    .font(.ui(.caption))
+                    .foregroundStyle(DeskPalette.muted)
+                    .fixedSize()
 
-                    if let parentID {
-                        let parent = model.handoffParentChat(for: chat)
-                        let parentProject = parent.flatMap { model.project($0.projectID)?.name }
-                        if let parent {
-                            Button {
-                                Task { await model.openChat(parent) }
-                            } label: {
-                                let label = parentProject.map { "\($0): \(parent.title)" } ?? parent.title
-                                HStack(spacing: .ui(5)) {
-                                    Image(systemName: "arrow.turn.up.left")
-                                        .font(.ui(.caption2).weight(.semibold))
-                                        .foregroundStyle(DeskPalette.accentDeep)
-                                    Text(label)
-                                        .font(.ui(.caption).weight(.medium))
-                                        .foregroundStyle(DeskPalette.ink)
-                                        .lineLimit(1)
-                                }
-                                .padding(.horizontal, .ui(8))
-                                .padding(.vertical, .ui(3))
-                                .background(DeskPalette.subtle, in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .pointingHandCursor()
-                            .help(L10n.text("Открыть родительский чат", "Open parent chat"))
-                        } else {
-                            HStack(spacing: .ui(5)) {
-                                Image(systemName: "arrow.turn.up.left")
-                                    .font(.ui(.caption2).weight(.semibold))
-                                    .foregroundStyle(DeskPalette.muted)
-                                Text("switchboard-chat:\(parentID)")
-                                    .font(.ui(.caption))
-                                    .foregroundStyle(DeskPalette.muted)
-                                    .textSelection(.enabled)
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, .ui(8))
-                            .padding(.vertical, .ui(3))
-                            .background(DeskPalette.subtle, in: Capsule())
+                if let parentID {
+                    if let parent = model.handoffParentChat(for: chat) {
+                        chatButton(parent, help: L10n.text("Открыть родительский чат", "Open parent chat")) {
+                            Image(systemName: "arrow.turn.up.left")
+                                .font(.ui(.caption2).weight(.semibold))
+                                .foregroundStyle(DeskPalette.accentDeep)
                         }
-                    }
-
-                    if parentID != nil && !children.isEmpty {
-                        Image(systemName: "chevron.right")
-                            .font(.ui(.caption2))
-                            .foregroundStyle(DeskPalette.muted)
-                    }
-
-                    ForEach(children) { child in
-                        let projectName = model.project(child.projectID)?.name
-                        let busy = model.isBusy(threadID: child.id)
-                        Button {
-                            Task { await model.openChat(child) }
-                        } label: {
-                            HStack(spacing: .ui(5)) {
-                                Circle()
-                                    .fill(busy ? DeskPalette.accent : DeskPalette.positive)
-                                    .frame(width: 6, height: 6)
-                                Text(projectName.map { "\($0): \(child.title)" } ?? child.title)
-                                    .font(.ui(.caption).weight(.medium))
-                                    .foregroundStyle(DeskPalette.ink)
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, .ui(8))
-                            .padding(.vertical, .ui(3))
-                            .background(DeskPalette.subtle, in: Capsule())
+                    } else {
+                        HStack(spacing: .ui(5)) {
+                            Image(systemName: "arrow.turn.up.left")
+                                .font(.ui(.caption2).weight(.semibold))
+                                .foregroundStyle(DeskPalette.muted)
+                            Text("switchboard-chat:\(parentID)")
+                                .font(.ui(.caption))
+                                .foregroundStyle(DeskPalette.muted)
+                                .textSelection(.enabled)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                         }
-                        .buttonStyle(.plain)
-                        .pointingHandCursor()
-                        .help(L10n.text("Открыть чат хендоффа", "Open handoff chat"))
+                        .padding(.horizontal, .ui(8))
+                        .padding(.vertical, .ui(3))
+                        .background(DeskPalette.subtle, in: Capsule())
+                        .help("switchboard-chat:\(parentID)")
                     }
                 }
-                .padding(.horizontal, .ui(24))
-                .padding(.vertical, .ui(4))
+
+                if parentID != nil && !children.isEmpty {
+                    Image(systemName: "chevron.right")
+                        .font(.ui(.caption2))
+                        .foregroundStyle(DeskPalette.muted)
+                }
+
+                if children.count == 1, let child = children.first {
+                    chatButton(child, help: L10n.text("Открыть чат хендоффа", "Open handoff chat")) {
+                        Circle()
+                            .fill(model.isBusy(threadID: child.id) ? DeskPalette.accent : DeskPalette.positive)
+                            .frame(width: 6, height: 6)
+                    }
+                } else if !children.isEmpty {
+                    childrenMenu(children)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, .ui(24))
+            .padding(.vertical, .ui(4))
         }
+    }
+
+    /// The links not already in the popover of a plan shown in `chat`.
+    static func links(model: DeskModel, chat: Chat) -> (parentID: String?, children: [Chat]) {
+        let planIDs = Set(model.handoffPlans(forChat: chat).map { $0.id.lowercased() })
+        let children = model.handoffChildChats(for: chat.id).filter { child in
+            child.handoffPlanRef.map { !planIDs.contains($0.planID.lowercased()) } ?? true
+        }
+        return (planIDs.isEmpty ? chat.handoffParentChatID : nil, children)
+    }
+
+    private func chatButton(_ target: Chat, help: String, @ViewBuilder icon: () -> some View) -> some View {
+        let label = model.handoffChatLabel(target)
+        return Button {
+            Task { await model.openChat(target) }
+        } label: {
+            HStack(spacing: .ui(5)) {
+                icon()
+                Text(label)
+                    .font(.ui(.caption).weight(.medium))
+                    .foregroundStyle(DeskPalette.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .padding(.horizontal, .ui(8))
+            .padding(.vertical, .ui(3))
+            .background(DeskPalette.subtle, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .pointingHandCursor()
+        .help("\(help): \(label)")
+    }
+
+    private func childrenMenu(_ children: [Chat]) -> some View {
+        Menu {
+            ForEach(children) { child in
+                Button {
+                    Task { await model.openChat(child) }
+                } label: {
+                    Label(model.handoffChatLabel(child),
+                          systemImage: model.isBusy(threadID: child.id) ? "play.circle.fill" : "bubble.left")
+                }
+            }
+        } label: {
+            HStack(spacing: .ui(5)) {
+                Text(L10n.text("Хендоффы (\(children.count))", "Handoffs (\(children.count))"))
+                    .font(.ui(.caption).weight(.medium))
+                    .foregroundStyle(DeskPalette.ink)
+                Image(systemName: "chevron.down")
+                    .font(.ui(.caption2))
+                    .foregroundStyle(DeskPalette.muted)
+            }
+            .padding(.horizontal, .ui(8))
+            .padding(.vertical, .ui(3))
+            .background(DeskPalette.subtle, in: Capsule())
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().pointingHandCursor()
+        .help(L10n.text("Открыть чат хендоффа", "Open handoff chat"))
+    }
+}
+
+extension DeskModel {
+    /// `project: title`, or the title alone when the project is gone.
+    func handoffChatLabel(_ chat: Chat) -> String {
+        project(chat.projectID).map { "\($0.name): \(chat.title)" } ?? chat.title
     }
 }

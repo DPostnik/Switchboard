@@ -14,6 +14,13 @@ struct DeskToolbarButtons: View {
         model.showingPage ? model.mode == .overview : model.selectedProject != nil
     }
 
+    /// The browser menu of a chat, or the profile picker of a new one.
+    @MainActor static func showsBrowser(_ model: DeskModel) -> Bool {
+        guard !model.showingPage, model.state.browserEnabled == true else { return false }
+        if let chat = model.selectedChat { return chat.nativeSession.map { model.isRegistered($0.connection) } ?? false }
+        return model.isRegistered(model.currentAgent) && model.selectedProject.map { model.newChatWorkspaces[$0.id] == nil } ?? false
+    }
+
     var body: some View {
         HStack(spacing: 4) {
             if model.showingPage { pageButtons } else { chatButtons }
@@ -46,7 +53,7 @@ struct DeskToolbarButtons: View {
             if let managedChrome {
                 ManagedChromeTabButton(model: model, monitor: managedChrome, chatID: chat.id)
             }
-            if model.state.browserEnabled == true, let session = chat.nativeSession, model.isRegistered(session.connection) {
+            if Self.showsBrowser(model), let session = chat.nativeSession {
                 ChatBrowserControls(session: session, project: model.selectedWorkingDirectory ?? "",
                                     busy: model.isBusy(threadID: chat.id) || model.isChangingChat(chat.id),
                                     ownerName: model.browserProfileOwnerName) { action in
@@ -55,8 +62,7 @@ struct DeskToolbarButtons: View {
                 .id(session.nativeID)
             }
             if !chat.isScheduledRecord { more(chat) }
-        } else if model.state.browserEnabled == true, model.isRegistered(model.currentAgent), let project = model.selectedProject,
-                  model.newChatWorkspaces[project.id] == nil { // A worktree chat starts with its own browser profile.
+        } else if Self.showsBrowser(model), let project = model.selectedProject { // A worktree chat starts with its own browser profile.
             NewChatBrowserProfilePicker(project: project.path, connection: model.currentAgent, ownerName: model.browserProfileOwnerName, selection: Binding(
                 get: { model.newChatBrowserProfiles[project.id] },
                 set: { model.newChatBrowserProfiles[project.id] = $0 }))
