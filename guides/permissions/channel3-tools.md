@@ -40,7 +40,7 @@ All channel 3 servers run outside the external boundary behind the MCP relay (`S
 | `--schedule-control` | Interactive built-in `Operator` (`scheduleWriteAllowed`, with `--app-state`) | `create_scheduled_job`, `update_scheduled_job` via `ScheduleControl` atomic mailbox, including the `allow_remote_connectors` opt-in |
 | `--coding-worker` | Interactive Antigravity built-in `Developer`/`Operator` (`codingWorkerAllowed`, enabled in settings, `useSubagents != false`, never coordinator) | `run_coding_worker` (per-chat `coding-workers/<chatID>/` outside sandbox) |
 | `--chat-archive` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`) | `archive_chat`, `unarchive_chat` (`chat-archive-requests/` outside sandbox) |
-| `--chat-control` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`), with `--chat-control-token-file` | `send_chat_message`, `stop_chat`, `continue_chat`, `set_chat_model`, `list_pending_access_requests` (`coordinator-chat-control-requests/` outside sandbox) |
+| `--chat-control` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`), with `--chat-control-token-file` | `send_chat_message`, `stop_chat`, `continue_chat`, `set_chat_model`, `list_pending_access_requests`, `decide_access_request` (`coordinator-chat-control-requests/` outside sandbox) |
 | `--chat-control-token-file` | Paired with `--chat-control` | `0600` file with the token of this launch and coordinator chat; read by the server at each call |
 | `--coordinator` | Overview coordinator chat | Short defaults in `list_backlog` and `inspect_chat` (`12 000` B ceiling) |
 
@@ -166,8 +166,24 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     the user it lifts only a `.coordinator` pause. `set_chat_model` (`.user`, idle chat) checks the
     provider's catalog. All refuse coordinators, archived chats and scheduled records; send and
     continue also refuse a chat that waits for the user.
-  - `list_pending_access_requests` only reads; titles are redacted, `<= 200` B, untrusted data. No tool
-    answers an approval (invariant 5).
+  - `list_pending_access_requests` only reads; titles are redacted, `<= 200` B, untrusted data.
+  - Access triage (`CoordinatorAccessHandling.swift`, `CoordinatorAccessTriage.swift`, 2026-12-26): the
+    exception of invariant 5. It needs autonomy, `SavedState.coordinatorAccessMode` other than `off`
+    and a yellow verdict; red requests, coordinators, archived chats and scheduled records are never
+    checked. The check is `AgentGenerationRunner.coordinatorAccessTriage` without tools (25 s, input in
+    `<pending-approval-<nonce> untrusted-data="true">`), within the `accessTriage` budget (15 an hour,
+    60 a day) and at 20% quota or more. The answer is `allow_once` or `escalate`; `suggestDeny` is only
+    a hint on the card, and the app never sends a denial by itself.
+    - `trial` (default) notifies at once, shows the recommendation and counts the user's answers
+      (`coordinatorAccessTrialStats`: ready at 20 observations and no allowed-but-declined case).
+    - `live` holds the notice and the push for up to 25 s. Before `allowOnce` it classifies again and
+      checks the request, session, rights, mode and autonomy. Doubt, failure, timeout, a mode change or
+      the autonomy switch returns the card and its notification to the user at once. An unconfirmed
+      answer is not repeated (invariant 13).
+    - `decide_access_request` (`.user` turn and `live`, also with autonomy off) sends the user's
+      `allow_once` or `deny` for a yellow request only.
+    - Ledger: `source: coordinator`, reasons `coordinatorAllowOnce`, `coordinatorManualDeny`,
+      `coordinatorEscalated`, `coordinatorTrialAllow`, `coordinatorTrialEscalate`.
   - `SavedState.coordinatorActions` (200 records) feeds the Actions list in Overview with Undo for a
     model change, archive/unarchive and a still queued, unedited message.
 - **Archive and delete with running work (2026-12-24):** archiving never stops work (every archive

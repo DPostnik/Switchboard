@@ -125,6 +125,7 @@ struct OverviewCoordinatorView: View {
                                                                      set: { model.setCoordinatorAutonomyEnabled($0) }))
                 .toggleStyle(.switch).controlSize(.mini).font(.ui(.caption)).foregroundStyle(AppPalette.muted).fixedSize().pointingHandCursor()
                 .help(CoordinatorAutonomySettings.summary)
+            if model.state.isCoordinatorAutonomyEnabled { CoordinatorAccessModeSelect(model: model, showsTitle: true).fixedSize() }
             if let actions = model.state.coordinatorActions, !actions.isEmpty { CoordinatorActionsButton(model: model, actions: actions) }
             if chat != nil {
                 Menu {

@@ -12,8 +12,8 @@ from pathlib import Path
 SERVER = Path(__file__).resolve().parent.parent / "ChatDirectoryRuntime/server.py"
 CROSS_CHAT = ["list_chats", "read_chat", "search_chats", "chat_outline", "read_messages", "inspect_chat"]
 
-# Every tool with all flags on, and the compact UTF-8 JSON size of their `tools/list` (measured 2026-12-25, about 2% spare).
-TOOL_COUNT = 32
+# Every tool with all flags on, and the compact UTF-8 JSON size of their `tools/list` (measured 2026-12-26).
+TOOL_COUNT = 33
 TOOL_LIST_BYTES = 32_500
 
 

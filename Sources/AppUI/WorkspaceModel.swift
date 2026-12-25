@@ -445,6 +445,7 @@ struct ChatRunState: Equatable {
     var turnCheckDelay: Duration = .seconds(120)
     /// Digests and stall recovery (`CoordinatorEventRouter.swift`).
     let coordinatorAutomation = CoordinatorAutomationRuntime()
+    let coordinatorAccess = CoordinatorAccessRuntime()
     var turnTriageOverride: (@MainActor (Chat) async -> TurnTriage.Outcome)?
     var autoArchiveInactivityThreshold: TimeInterval { state.resolvedAutoArchiveTimeout.interval }
     /// One-time launch pass that reduces the tool bodies of archived chats (`ActivityCleanup.swift`).
@@ -511,7 +512,7 @@ struct ChatRunState: Equatable {
         syncedHistoryRevisions.removeValue(forKey: id)
     }
     @Published var pending: [PendingAction] = [] {
-        didSet { pendingRevision &+= 1 }
+        didSet { pendingRevision &+= 1; coordinatorAccess.prune(keeping: pending) }
     }
     var appApprovalContinuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
     /// Chats that asked for the pending restart; mirrored from AppRestartController for the sidebar.
@@ -2972,7 +2973,7 @@ struct ChatRunState: Equatable {
             if !pending.contains(where: { $0.id == action.id }) {
                 pending.append(action)
                 recordPresentedInteraction(action)
-                notify(action)
+                announcePendingAction(action)
             }
         case .interactionsReset:
             clearAgentInteractions(id)

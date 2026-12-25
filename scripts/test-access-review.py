@@ -209,6 +209,28 @@ class AccessReviewTests(unittest.TestCase):
         decisions = {group['target']: group['decisions'] for group in report['groups']}
         self.assertEqual(decisions, {'switchboard_mail.mail_send': {'denied': 2}, 'other_tool': {'denied (audit)': 2}})
 
+    def test_coordinator_decisions_have_their_own_section(self):
+        rows = [self.row('C1', 'shell', 'rm -rf /work/app/.build', decision=decision, age=60 - i)
+                for i, decision in enumerate(['asked', 'allowed', 'asked', 'denied', 'asked', 'asked'])]
+        reasons = [(2, 'coordinatorAllowOnce'), (3, 'coordinatorEscalated'), (4, 'coordinatorManualDeny'), (5, 'coordinatorTrialAllow'),
+                   (6, 'coordinatorTrialEscalate')]
+        extra = [f"UPDATE decisions SET request_id = 'r', turn = 't', source = 'coordinator', reason = '{reason}' WHERE id = {row}" for row, reason in reasons]
+        report = self.run_script(rows, LIFECYCLE, extra=extra)
+        decisions = report['coordinatorDecisions']
+        self.assertEqual(decisions['counts'], {reason: 1 for _, reason in reasons})
+        self.assertEqual(set(review.COORDINATOR_REASONS), set(decisions['counts']))
+        self.assertNotIn('unknownReasons', decisions)
+        self.assertEqual([item['reason'] for item in decisions['items']], [reason for _, reason in reversed(reasons)])
+        # The agent's request is still one request, and the coordinator's rows add none.
+        self.assertEqual((report['requests'], report['records']), (1, 1))
+        markdown = self.run_script(rows, LIFECYCLE, '--format', 'md', extra=extra)
+        self.assertIn('## Coordinator decisions', markdown)
+        self.assertIn('coordinatorAllowOnce (allowed): `rm -rf /work/app/.build`', markdown)
+        self.assertNotIn('Coordinator decisions', self.run_script(rows[:1], SCHEMA, '--format', 'md'))
+        other = self.run_script(rows, LIFECYCLE, '--project', 'demo', extra=extra,
+                                projects=[{'id': 'D', 'name': 'demo', 'path': '/work/demo'}])
+        self.assertNotIn('coordinatorDecisions', other)
+
     def test_execution_response_and_audit_do_not_invent_user_interruptions(self):
         base = dict(chat='C1', agent='codex', turn='t1', request_id='request-1', audit=0,
                     decision='used', tool='browser_read', run=None)

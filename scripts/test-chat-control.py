@@ -13,8 +13,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 RUNTIME = Path(__file__).resolve().parent.parent / "ChatDirectoryRuntime"
-TOOLS = ["send_chat_message", "stop_chat", "continue_chat", "set_chat_model", "list_pending_access_requests"]
+TOOLS = ["send_chat_message", "stop_chat", "continue_chat", "set_chat_model", "list_pending_access_requests", "decide_access_request"]
 TOKEN = "ab" * 32
+REQUEST = "0F0E0D0C-1111-4222-8333-444455556666"
 
 
 def load(name):
@@ -91,6 +92,9 @@ class ChatControlTests(unittest.TestCase):
             ("stop_chat", {"chat_id": "AB-1"}), ("stop_chat", {"chat_id": "a title", "reason": "Asked"}), ("stop_chat", {**chat, "reason": "x" * 501}),
             ("continue_chat", {**chat, "text": 1}), ("set_chat_model", chat), ("set_chat_model", {**chat, "effort": ""}),
             ("list_pending_access_requests", {"chat_id": None}),
+            ("decide_access_request", {**chat, "request_id": "1", "decision": "deny"}),
+            ("decide_access_request", {**chat, "request_id": REQUEST, "decision": "allow_chat"}),
+            ("decide_access_request", {**chat, "request_id": REQUEST}),
         ]:
             with self.subTest(name=name, arguments=str(arguments)[:80]), self.assertRaises(ValueError):
                 self.call(name, arguments)
@@ -108,6 +112,12 @@ class ChatControlTests(unittest.TestCase):
                           "interruptIfBusy": True, "reason": "Asked"})
         self.assertLess(request["createdAt"], request["expiresAt"])
         self.assertEqual([path.name for path in self.inbox.iterdir()], [".token"])
+
+    def test_a_decision_names_its_request(self):
+        taken = self.app(status="done", message="Allowed once")
+        self.call("decide_access_request", {"chat_id": "AB-1", "request_id": REQUEST, "decision": "allow_once", "reason": "Asked"})
+        self.assertEqual({key: taken[0][0][key] for key in ("action", "chatID", "requestID", "decision", "reason")},
+                         {"action": "decide_access_request", "chatID": "AB-1", "requestID": REQUEST, "decision": "allow_once", "reason": "Asked"})
 
     def test_refusals_and_unknown_results_are_errors(self):
         for status in ("refused", "failed", "uncertain"):

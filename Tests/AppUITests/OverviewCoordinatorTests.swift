@@ -287,7 +287,7 @@ import TestSupport
     for token in ["add_backlog_item", "list_backlog", "list_projects", "list_chats", "prepare_handoff", "create_handoff_plan",
                   "inspect_chat", "include_diagnostics", "tool_chars", "truncation_hint", "pending_close", "model", "effort", "neon", "selection_issue", "sleep", "`replaces`", "open_cards",
                   "archive_chat", "allow_unfinished_plan_step", "unarchive_chat", "search_chats", "switchboard-chat:",
-                  "send_chat_message", "interrupt_if_busy", "stop_chat", "continue_chat", "set_chat_model", "list_pending_access_requests",
+                  "send_chat_message", "interrupt_if_busy", "stop_chat", "continue_chat", "set_chat_model", "list_pending_access_requests", "decide_access_request", "allow_once",
                   "feature-video-guide", "one video per plan"] {
         #expect(prompt.contains(token), "missing \(token)")
     }

@@ -178,6 +178,9 @@ struct OverviewQuestionRow: View {
             } else {
                 Text(verbatim: model.attentionDetail(chat) ?? waiting.title).font(.ui(.body)).foregroundStyle(AppPalette.ink).lineLimit(3).fixedSize(horizontal: false, vertical: true)
             }
+            if let action = model.pending.first(where: { $0.threadID == chat.id }), let banner = model.coordinatorAccess.banners[action.id] {
+                Text(verbatim: banner.text()).font(.ui(.callout)).foregroundStyle(AppPalette.attentionInk).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            }
             if let reply = check?.reply {
                 Text(verbatim: L10n.text("Неизвестно, дошёл ли ответ «\(reply)». Открой чат и проверь: Switchboard его не повторит.",
                                          "It is unknown whether the answer “\(reply)” arrived. Open the chat and check: Switchboard will not repeat it."))

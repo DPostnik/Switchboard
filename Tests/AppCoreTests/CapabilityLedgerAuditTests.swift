@@ -166,3 +166,19 @@ private func auditDatabase(_ file: URL, sql: String) throws {
     try auditDatabase(file, sql: "INSERT INTO decisions (\(legacyCols)) VALUES (\(legacyVals));")
     #expect(try await ledger.count() == 2)
 }
+
+@Test func coordinatorDecisionsKeepTheirReasonAndAreNoInterruptions() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let ledger = CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite"))
+    let reasons: [(String, AgentCapabilityRecord.Decision)] = [("coordinatorAllowOnce", .allowed), ("coordinatorManualDeny", .denied), ("coordinatorEscalated", .asked),
+                                                               ("coordinatorTrialAllow", .asked), ("coordinatorTrialEscalate", .asked)]
+    for (reason, decision) in reasons {
+        await ledger.record(.init(chatID: "chat", runID: nil, projectID: nil, roleID: "developer", agent: "claude",
+                                  record: .init(tool: "Bash", capability: .shell, target: "rm -rf /p/.build", decision: decision, requestID: "one",
+                                                source: "coordinator", reason: reason), audit: false))
+    }
+    let rows = try await ledger.recent(days: 1)
+    #expect(Set(rows.compactMap(\.reason)) == Set(reasons.map(\.0)) && rows.allSatisfy { $0.source == "coordinator" && !$0.audit })
+    #expect(try await ledger.interruptions(days: 1) == 0)
+}

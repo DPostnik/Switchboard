@@ -6,7 +6,7 @@ public struct CoordinatorActionRecord: Codable, Hashable, Identifiable, Sendable
     public static let limit = 200
 
     public enum Kind: String, Codable, Hashable, Sendable, UnknownTolerantEnum {
-        case sendMessage, stop, continueChat, setModel, archive, unarchive, other
+        case sendMessage, stop, continueChat, setModel, archive, unarchive, accessAllowOnce, accessManualDeny, other
         public static var unknownFallback: Self { .other }
     }
     /// Derived by the app from what started the coordinator's turn, never from the agent's words.
@@ -72,6 +72,8 @@ public struct CoordinatorActionRecord: Codable, Hashable, Identifiable, Sendable
         case .setModel: L10n.text("Смена модели", "Model change", language: language)
         case .archive: L10n.text("Архивирование", "Archive", language: language)
         case .unarchive: L10n.text("Возврат из архива", "Unarchive", language: language)
+        case .accessAllowOnce: L10n.text("Разрешение один раз", "Allowed once", language: language)
+        case .accessManualDeny: L10n.text("Отказ в разрешении", "Declined request", language: language)
         case .other: L10n.text("Действие", "Action", language: language)
         }
     }

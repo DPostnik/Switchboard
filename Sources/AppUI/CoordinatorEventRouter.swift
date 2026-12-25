@@ -44,6 +44,7 @@ import Foundation
         let runtime = coordinatorAutomation
         state.coordinatorAutonomyEnabled = enabled
         runtime.session = UUID()
+        cancelCoordinatorAccessTriage()
         persist()
         AppLog.lifecycle.notice("Coordinator autonomy \(enabled ? "on" : "off", privacy: .public)")
         if enabled { reconcileCoordinatorDigests(); return }
@@ -70,6 +71,7 @@ import Foundation
         coordinatorAutomation.session = UUID()
         cancelCoordinatorDigestWork()
         await runner?.stop()
+        await stopCoordinatorAccessTriage()
     }
 
     /// Why autonomy does less than usual now; nil while it is off or nothing holds it.
@@ -86,6 +88,9 @@ import Foundation
         }
         if !budget.allows(.digests, now: now) { reasons.append(L10n.text("исчерпан бюджет сводок", "digest budget spent")) }
         if !budget.allows(.stallRecovery, now: now) { reasons.append(L10n.text("исчерпан бюджет восстановлений", "recovery budget spent")) }
+        if state.resolvedCoordinatorAccessMode != .off, !budget.allows(.accessTriage, now: now) {
+            reasons.append(L10n.text("исчерпан бюджет проверок доступа", "access check budget spent"))
+        }
         return reasons.isEmpty ? nil : L10n.text("Пауза: ", "Paused: ") + reasons.joined(separator: ", ")
     }
 
@@ -106,7 +111,7 @@ import Foundation
         persist()
     }
     /// Takes one use, or returns false.
-    private func consumeCoordinatorBudget(_ bucket: CoordinatorWakeupBudget.Bucket, now: Date) -> Bool {
+    func consumeCoordinatorBudget(_ bucket: CoordinatorWakeupBudget.Bucket, now: Date) -> Bool {
         var budget = state.coordinatorWakeupBudget ?? .init()
         guard budget.consume(bucket, now: now) else { return false }
         state.coordinatorWakeupBudget = budget
@@ -135,7 +140,7 @@ import Foundation
         return CoordinatorQuotaFloor.evaluate(agentState(connection).limits, provider: provider, model: modelCatalog(connection)?.resolveModel(model) ?? model, now: now)
     }
     /// Reads missing or old limits once before the decision.
-    private func freshCoordinatorQuota(_ connection: AgentConnectionID, model: String?, now: Date) async -> CoordinatorQuotaFloor.Decision {
+    func freshCoordinatorQuota(_ connection: AgentConnectionID, model: String?, now: Date) async -> CoordinatorQuotaFloor.Decision {
         let known = coordinatorQuota(connection, model: model, now: now)
         guard known == .unknown,
               now.timeIntervalSince(coordinatorAutomation.limitsAskedAt[connection] ?? .distantPast) >= CoordinatorAutomationRuntime.limitsAskInterval else { return known }
@@ -275,19 +280,23 @@ import Foundation
         }
     }
 
-    /// The next target is tried only when nothing was sent to the previous one, as in `runTurnTriageTargets`.
     private func synthesizeCoordinatorDigest(_ record: CoordinatorDigestRecord, targets: [TurnTriageTarget]) async throws -> String {
         let input = try CoordinatorDigest.encode(title: record.title, chats: record.chatIDs.compactMap(chat).map(coordinatorDigestResult))
+        return try await runCoordinatorGeneration(targets) { target in
+            if let write = coordinatorAutomation.digestOverride { return try await write(target, input) }
+            guard let client = client(target.connection) else { return nil }
+            let runner = AgentGenerationRunner(integration: client.integration)
+            coordinatorAutomation.digestRunner = runner
+            return try await runner.coordinatorDigest(input: input, model: target.model, route: target.route,
+                                                      environment: generationEnvironment(connection: target.connection, workspace: ".summary-workspace")).text
+        }
+    }
+    /// The next target is tried only when nothing was sent to the previous one, as in `runTurnTriageTargets`. Nil means that a target has no agent.
+    func runCoordinatorGeneration<Output>(_ targets: [TurnTriageTarget], attempt: (TurnTriageTarget) async throws -> Output?) async throws -> Output {
         var failure: any Error = ClientFailure(L10n.text("Агент недоступен", "Agent unavailable"))
         for target in targets {
-            do {
-                if let write = coordinatorAutomation.digestOverride { return try await write(target, input) }
-                guard let client = client(target.connection) else { continue }
-                let runner = AgentGenerationRunner(integration: client.integration)
-                coordinatorAutomation.digestRunner = runner
-                return try await runner.coordinatorDigest(input: input, model: target.model, route: target.route,
-                                                          environment: generationEnvironment(connection: target.connection, workspace: ".summary-workspace")).text
-            } catch {
+            do { if let output = try await attempt(target) { return output } }
+            catch {
                 failure = error
                 if Task.isCancelled { break }
                 if let delivery = (error as? AgentOperationFailure)?.failure?.delivery, delivery != .notSent { break }

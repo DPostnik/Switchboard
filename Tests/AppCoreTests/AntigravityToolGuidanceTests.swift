@@ -92,7 +92,7 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
 
     let chats = try #require(AntigravityToolGuidance.antigravityChatDirectory(.all))
     // Only the coordinator gets the archive and chat-control tools; every other chat keeps the lower ceiling.
-    #expect(chats.count <= 4300, "switchboard_chats sheet .all length \(chats.count) > 4300")
+    #expect(chats.count <= 4400, "switchboard_chats sheet .all length \(chats.count) > 4400")
     var ordinary = ChatDirectory.Capabilities.all
     ordinary.chatArchive = false
     ordinary.chatControl = false

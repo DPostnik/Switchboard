@@ -23,6 +23,9 @@ struct ActionView: View {
             if let explanation = model.permissionExplanation(for: action) {
                 boundedMessage(explanation, maxHeight: 72, font: .ui(.caption), color: .secondary)
             }
+            if let banner = model.coordinatorAccess.banners[action.id] {
+                boundedMessage(banner.text(), maxHeight: 72, font: .ui(.callout), color: AppPalette.attentionInk)
+            }
             switch action.interaction.kind {
             case .questions(let fields):
                 scrollableBody(maxHeight: 280) { questionFields(fields, onSubmit: { submitAnswers(fields) }) }

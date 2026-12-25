@@ -201,6 +201,7 @@ import AgentContract
     func markActionRead(_ action: PendingAction) {
         guard chatID == action.threadID, !showingJobs, !showingAttention, (!showingArchive || archiveViewingChat), !loadingChat,
               currentAction?.id == action.id else { return }
+        noteAccessCardSeen(action)
         removeActionNotices([action])
     }
     func removeActionNotices(_ actions: [PendingAction]) {
@@ -234,8 +235,10 @@ import AgentContract
         guard chatIsAvailable(action.threadID), chatConnected(action.threadID) else {
             return L10n.text("Чат сейчас не подключён, ответ не отправлен.", "The chat is not connected; the answer was not sent.")
         }
+        let recommendation = userAnswersAccess(action)
         do {
             try await clientForChat(action.threadID).answer(action.interaction.id, session: action.interaction.session, response: result)
+            recordTrialAnswer(recommendation, result)
             pending.removeAll { $0.id == action.id }
             removeActionNotices([action])
             refreshDockBadge()

@@ -99,7 +99,10 @@ Authority
 Enforcement
 5. Never answer an approval request automatically from a text heuristic, an observation or a prompt
    string. The app answers only from the profile (roots, tool set, role lists) or from a field the
-   provider itself sets (for Claude Bash: `dangerouslyDisableSandbox`).
+   provider itself sets (for Claude Bash: `dangerouslyDisableSandbox`). One opt-in exception (user
+   decision 2026-12-25): with autonomy on and access mode Live, the app may send `allowOnce`, never a
+   denial or a wider grant, for a request that `CoordinatorApprovalClassifier` finds yellow (plain
+   cleanup of temporary or build folders under `nono`) both before and after an isolated check.
 6. Never widen file-tool roots to make a shell command pass. Access-set paths are for commands.
 7. Never write shared or global provider rules (`~/.codex`, `~/.claude`, project `.codex/rules`) to
    grant a chat something. They leak to other chats, roles and the user's own CLIs.
@@ -182,7 +185,10 @@ Do not reopen these without the user. Full specifications live in the topic guid
   With the user's autonomy switch on (default off), the app itself writes quiet digests (isolated,
   no tools) and stops and continues a silent turn once with a fixed text: never during an open tool
   call or card, for `Operator` or outside `nono`, within budgets and at 20% quota or more.
-  It never answers approvals and never gets `run_coding_worker`. Accepted residual risk: retains
+  Yellow approvals (invariant 5) follow the access mode: `off`, `trial` (default: a recommendation on
+  the card, no answer) or `live` (`allowOnce` alone; any doubt, failure or 25 s goes to the user).
+  `decide_access_request` passes on the user's decision only in a user turn, in `live`, never on red.
+  It answers no other approval and never gets `run_coding_worker`. Accepted residual risk: retains
   shell and writes inside its project (`CoordinatorNote` is instruction-only). Details:
   [`guides/permissions/channel3-tools.md`](guides/permissions/channel3-tools.md).
 - **Other standing decisions:** sub-agents inherit parent rights; stored rights from newer builds

@@ -8,7 +8,7 @@ import AgentContract
 /// Fails when either the documentation or the code drifts in either direction.
 @Suite("PermissionsDocSync")
 struct PermissionsDocSyncTests {
-    static let expectedSection3SHA256 = "955431623bb0951007d5e7036b31079dd1d98bd0bfb11945f6382450354f69a1"
+    static let expectedSection3SHA256 = "94725c228a940080c094cb5c360519d8f714619ec4ffcf3d11b3c7d46d13b567"
     static let expectedInvariantCount = 16
     static let maxCoreLineCount = 260
     static let transportChatDirectoryFlags: Set<String> = ["--chat", "--language", "--max-observation-bytes"]

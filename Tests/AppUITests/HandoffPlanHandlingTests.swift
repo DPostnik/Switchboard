@@ -562,6 +562,9 @@ actor PlanModelTestAgent: AgentIntegration {
     private(set) var cancelled: [String?] = []
     private var cancelReply: AgentResult<AgentCancellation> = .unavailable
     private var limitsReply: AgentResult<AccountLimits> = .rejected(.unsupported(.accountLimits))
+    /// Every answer to an approval that reached the agent.
+    private(set) var answers: [(id: UUID, response: AgentInteractionResponse)] = []
+    private var answerReply: AgentResult<Void> = .unavailable
     private var onDelete: (@Sendable () async -> AgentResult<Void>)?
     private var onArchive: (@Sendable (Bool) async -> AgentResult<Void>)?
 
@@ -585,6 +588,7 @@ actor PlanModelTestAgent: AgentIntegration {
     func setModels(_ models: [AgentModelInfo]) { advertisedModels = models }
     func setPostPrepareModels(_ models: [AgentModelInfo]?) { postPrepareModels = models }
     func setCancelReply(_ value: AgentResult<AgentCancellation>) { cancelReply = value }
+    func setAnswerReply(_ value: AgentResult<Void>) { answerReply = value }
     func setLimits(_ value: AccountLimits) { limitsReply = .success(value) }
     func setSubmitReply(_ value: AgentResult<String?>?) { submitReply = value }
 
@@ -631,7 +635,10 @@ actor PlanModelTestAgent: AgentIntegration {
         return .success(.init(context: context, requestID: request.id, session: request.session, turnID: turn))
     }
     func cancel(_ execution: AgentExecutionHandle) async -> AgentResult<AgentCancellation> { cancelled.append(execution.turnID); return cancelReply }
-    func answer(_ id: UUID, session: AgentSessionReference, context: AgentContext, response: AgentInteractionResponse) async -> AgentResult<Void> { .unavailable }
+    func answer(_ id: UUID, session: AgentSessionReference, context: AgentContext, response: AgentInteractionResponse) async -> AgentResult<Void> {
+        answers.append((id, response))
+        return answerReply
+    }
     func rejectInteraction(_ id: UUID) async {}
     func history(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<[AgentHistoryTurn]> { .success([]) }
     func summarySource(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentSummarySource> { .unavailable }

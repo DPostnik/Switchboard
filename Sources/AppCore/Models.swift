@@ -528,6 +528,10 @@ public struct SavedState: Codable, Sendable {
     public var coordinatorDigestOutbox: [CoordinatorDigestRecord]?
     public var coordinatorAntiLoop: CoordinatorAntiLoopState?
     public var coordinatorWakeupBudget: CoordinatorWakeupBudget?
+    /// What the coordinator does with harmless approval requests; absent means `.trial`. It needs autonomy too.
+    public var coordinatorAccessMode: CoordinatorAccessMode?
+    public var resolvedCoordinatorAccessMode: CoordinatorAccessMode { coordinatorAccessMode ?? .trial }
+    public var coordinatorAccessTrialStats: CoordinatorAccessTrialStats?
     /// App-owned control state for multi-step `/handoff-plan` workflows, keyed by lowercase `planID`.
     public var handoffPlanControls: [String: HandoffPlanControl]?
     /// Global default for delegating Antigravity (Gemini) coding tasks to a Claude CLI worker (`run_coding_worker`).

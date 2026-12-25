@@ -242,6 +242,12 @@ public enum AntigravityToolGuidance {
                 shape: #"set_chat_model: {"chat_id*":"...","model":"","effort":"","reason*":"..."}"#
             ))
             specs.append(ToolSpec(tool: "list_pending_access_requests", shape: #"list_pending_access_requests: {"chat_id":""}"#))
+            specs.append(ToolSpec(
+                tool: "decide_access_request",
+                required: ["chat_id", "request_id", "decision", "reason"],
+                enums: ["decision": ["allow_once", "deny"]],
+                shape: #"decide_access_request: {"chat_id*":"","request_id*":"","decision*":"allow_once|deny","reason*":""}"#
+            ))
         }
         return specs
     }
@@ -279,7 +285,7 @@ public enum AntigravityToolGuidance {
         specs.map { "  - \($0.shape)" }.joined(separator: "\n")
     }
 
-    /// Antigravity cheat sheet for `switchboard_chats` (`<= 2,200` chars without `appState`, `<= 3,950` chars with `.all`).
+    /// Antigravity cheat sheet for `switchboard_chats` (`<= 2,200` chars without `appState`, `<= 4,400` chars with `.all`).
     public static func antigravityChatDirectory(_ capabilities: ChatDirectory.Capabilities) -> String? {
         let specs = chatDirectorySpecs(for: capabilities)
         guard !specs.isEmpty else { return nil }

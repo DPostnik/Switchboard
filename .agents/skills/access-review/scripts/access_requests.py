@@ -19,6 +19,8 @@ PRESETS_SOURCE = REPOSITORY / 'Sources/AppCore/AccessPresets.swift'
 RECORD_SOURCE = REPOSITORY / 'Sources/AgentContract/AgentRuntimeEvents.swift'
 COLUMNS = {'id', 'date', 'chat', 'run', 'project', 'role', 'agent', 'tool', 'capability', 'target', 'decision', 'turn', 'audit'}
 SKIPPED = ('used', 'allowed')
+# The Overview coordinator's own rows: decisions about a request, never another request.
+COORDINATOR_REASONS = ('coordinatorAllowOnce', 'coordinatorManualDeny', 'coordinatorEscalated', 'coordinatorTrialAllow', 'coordinatorTrialEscalate')
 PATH_CAPABILITIES = {'read', 'writeInProject', 'writeOutside'}
 WRITE_CAPABILITIES = {'writeInProject', 'writeOutside'}
 FILE_TOOLS = {'Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob'}
@@ -185,6 +187,8 @@ def collect(args):
         if len(matches) != 1:
             fail(f'project {args.project!r} not found; known: {", ".join(sorted(p["name"] for p in projects.values()))}')
         selected = matches[0]['id']
+    coordinator = coordinator_decisions([row for row in rows if is_coordinator(row)], projects, chats, selected)
+    rows = [row for row in rows if not is_coordinator(row)]
     unknown = collections.Counter()
     groups = {}
     records = 0
@@ -283,9 +287,28 @@ def collect(args):
             'interruptions': sum(g['interruptions'] for g in kept) + sum(g['interruptions'] for g in one_off.values()),
             'legacyRequests': sum(g['legacyRequests'] for g in kept) + sum(g['legacyRequests'] for g in one_off.values()),
             'groups': result, 'oneOff': one_off, 'settings': settings,
+            **({'coordinatorDecisions': coordinator} if coordinator else {}),
             **({'unusedGrants': unused} if unused else {}),
             **({'unknownValues': dict(unknown)} if unknown else {}),
             **({'warning': 'app sources not found: access-set coverage and value checks skipped'} if catalog is None else {})}
+
+
+def is_coordinator(row):
+    return row['source'] == 'coordinator' or (row['reason'] or '').startswith('coordinator')
+
+
+def coordinator_decisions(rows, projects, chats, selected):
+    """Every decision of the coordinator, newest first, also the allowed ones that request groups leave out."""
+    rows = [row for row in rows if not selected or row['project'] == selected]
+    if not rows:
+        return None
+    counts = collections.Counter(row['reason'] or '(none)' for row in rows)
+    unknown = sorted(set(counts) - set(COORDINATOR_REASONS))
+    return {'total': len(rows), 'counts': dict(counts.most_common()), **({'unknownReasons': unknown} if unknown else {}),
+            'items': [{'date': local(row['date']), 'project': (projects.get(row['project']) or {}).get('name') or row['project'] or '(none)',
+                       'chat': 'switchboard-chat:' + (row['chat'] or ''), 'title': (chats.get(row['chat']) or {}).get('title', '')[:60],
+                       'decision': row['decision'], 'reason': row['reason'], **({'outcome': row['outcome']} if row['outcome'] else {}),
+                       'target': tilde(' ⏎ '.join((row['target'] or '').split('\n')))[:160]} for row in reversed(rows)]}
 
 
 def unused_grants(rows, projects, selected):
@@ -453,6 +476,16 @@ def markdown(report):
                      + (f"; ALREADY OPEN BY {group['alreadyOpenBy']}" if group.get('alreadyOpenBy') else ''))
         for example in group['examples']:
             lines.append(f"  - {example['chat']} «{example['title']}»: `{example['target'][:120]}`")
+    coordinator = report.get('coordinatorDecisions')
+    if coordinator:
+        lines += ['', '## Coordinator decisions',
+                  f"{coordinator['total']} in total: " + ', '.join(f'{k} {v}' for k, v in coordinator['counts'].items())]
+        if 'unknownReasons' in coordinator:
+            lines.append(f"Unknown reasons (update the skill): {', '.join(coordinator['unknownReasons'])}")
+        lines += [f"- {item['date']} {item['project']} {item['chat']} «{item['title']}»: {item['reason']} ({item['decision']}"
+                  + (f", outcome {item['outcome']}" if item.get('outcome') else '') + f"): `{item['target']}`" for item in coordinator['items'][:30]]
+        if coordinator['total'] > 30:
+            lines.append(f"- {coordinator['total'] - 30} older ones: use `--format json`")
     # Every granted Keychain item, also in projects without requests in the window: each is a standing secret grant.
     granted = {name: s['keychainItems'] for name, s in report['settings'].items() if s.get('keychainItems')}
     if granted:

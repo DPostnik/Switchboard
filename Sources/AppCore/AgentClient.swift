@@ -232,4 +232,23 @@ public actor AgentGenerationRunner {
         }
         return (text, usage)
     }
+    /// One isolated look at an approval request; `input` comes from `CoordinatorAccessTriage.encode`. Cancelling the calling task stops it.
+    public func coordinatorAccessTriage(input: String, model: String, route: RequestRoute, environment: AgentGenerationEnvironment,
+                                        language: AppLanguage = L10n.language) async throws -> (outcome: CoordinatorAccessTriage.Outcome, usage: AgentUsage?) {
+        let context = try await integration.descriptor().value().context
+        let request = AgentGenerationRequest(source: nil, recipe: .coordinatorAccessTriageV1, historicalInput: input,
+            model: .init(context: context, model: model), route: route.agentRoute, language: language.rawValue)
+        try Task.checkCancellation()
+        active = request.id; defer { active = nil }
+        return try await withTaskCancellationHandler {
+            let result = await integration.generate(request, environment: environment, willStart: { try Task.checkCancellation() })
+            try Task.checkCancellation()
+            guard case .coordinatorAccessTriage(let decision, let suggestDeny, let reason, let usage) = try result.value() else {
+                throw AgentOperationFailure(rejection: .invalidResponse, failure: nil)
+            }
+            return (.init(decision: decision, suggestDeny: suggestDeny, reason: reason), usage)
+        } onCancel: { [integration] in
+            Task { await integration.cancelGeneration(request.id) }
+        }
+    }
 }

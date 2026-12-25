@@ -461,7 +461,7 @@ private let longLine = String(repeating: "A long line about /Users/example/proje
 
 /// What can take room from the conversation. Add a new card of the chat here.
 private enum ChatCard: String, CaseIterable, Sendable {
-    case handoffWithWarning, approval, accessRequest, errorAndWarning, everythingAtOnce, handoffWithWarningAndFiles
+    case handoffWithWarning, approval, approvalWithCoordinatorNote, accessRequest, errorAndWarning, everythingAtOnce, handoffWithWarningAndFiles
 
     @MainActor func show(in fixture: ModeFixture) async throws {
         let model = fixture.model
@@ -471,6 +471,9 @@ private enum ChatCard: String, CaseIterable, Sendable {
             model.pending = [PendingAction(interaction: AgentInteraction(id: UUID(), session: .init(connection: .appClaude, nativeID: "a"), turn: "t",
                                                                          kind: .approval(canAllow: true), reason: longLine, details: longLine,
                                                                          command: longLine, workingDirectory: "/tmp"), threadID: "a")]
+        case .approvalWithCoordinatorNote:
+            try await Self.approval.show(in: fixture)
+            model.coordinatorAccess.banners[try #require(model.pending.first?.id)] = CoordinatorAccessBanner(kind: .suggestDeny, reason: longLine)
         case .accessRequest:
             var change = SettingsProposal.Change(project: fixture.first.path); change.addCommands = ["zsh payload.sh"]
             let review = SettingsProposalReview(id: "access.json", proposal: SettingsProposal(chat: "a", reason: longLine, changes: [change]), state: model.state)

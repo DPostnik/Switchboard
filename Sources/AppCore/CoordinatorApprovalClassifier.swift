@@ -69,6 +69,12 @@ public struct CoordinatorApprovalClassifier: Sendable {
         } catch { return .red(error.reason) }
     }
 
+    /// The checks that read no file and run no git. False means red, so the user can be notified without a wait.
+    public static func mayBeYellow(_ interaction: AgentInteraction, profile: AgentPermissionProfile) -> Bool {
+        guard let request = try? precheck(interaction, profile: profile) else { return false }
+        return removalOperands(request.command) != nil
+    }
+
     private struct Refusal: Error {
         let reason: RedReason
         init(_ reason: RedReason) { self.reason = reason }

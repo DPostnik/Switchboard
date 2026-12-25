@@ -114,6 +114,7 @@ struct CoordinatorTurn: Equatable {
         case .stop: await stopFromCoordinator(target, turn: turn)
         case .continueChat: await continueFromCoordinator(request, chat: target, turn: turn)
         case .setModel: setModelFromCoordinator(request, chat: target)
+        case .decideAccess: await decideAccessFromCoordinator(request, chat: target, turn: turn, reason: reason)
         case .listPendingAccess: ChatControlResult(.refused, "")
         }
         if let kind = result.logged, let outcome = result.outcome {
@@ -360,6 +361,43 @@ struct CoordinatorTurn: Equatable {
         }
         return Reply(id: request.id, status: .done, message: items.isEmpty ? L10n.text("Никто не ждёт решения.", "Nothing waits for a decision.")
             : L10n.text("Решение принимает только пользователь.", "Only the user decides."), requests: items)
+    }
+
+    /// Passes on the user's own decision about one yellow request. Everything else is answered only on the card.
+    private func decideAccessFromCoordinator(_ request: CoordinatorChatControlRequest, chat: Chat, turn: CoordinatorTurn, reason: String) async -> ChatControlResult {
+        guard turn.trigger == .user else { return .init(.refused, Self.coordinatorTriggerRefusal) }
+        guard state.resolvedCoordinatorAccessMode == .live else {
+            return .init(.refused, L10n.text("Координатор отвечает на запросы только в боевом режиме доступа. Ответить может пользователь на карточке.",
+                                             "The coordinator answers requests only in the Live access mode. The user can answer on the card."))
+        }
+        let allow: Bool
+        switch request.decision {
+        case "allow_once": allow = true
+        case "deny": allow = false
+        default: return .init(.refused, L10n.text("Решение должно быть `allow_once` или `deny`.", "The decision must be `allow_once` or `deny`."))
+        }
+        guard let action = pending.first(where: { $0.threadID == chat.id && $0.id.caseInsensitiveCompare(request.requestID ?? "") == .orderedSame }) else {
+            return .init(.refused, L10n.text("Такого запроса в чате нет. Возможно, на него уже ответили.", "The chat has no such request. It may have been answered already."))
+        }
+        guard case .yellow = await classifyAccess(action) else {
+            return .init(.refused, L10n.text("На этот запрос отвечает только пользователь на карточке: это не простая очистка временных папок или кэша сборки.",
+                                             "Only the user answers this request, on its card: it is not plain cleanup of temporary or build folders."))
+        }
+        // The user, the switch or the live check may have acted meanwhile.
+        guard !shuttingDown, coordinator.activeTurn?.nonce == turn.nonce, state.resolvedCoordinatorAccessMode == .live, canAnswerAccess(action) else {
+            return .init(.refused, L10n.text("За время проверки запрос, режим или ход координатора изменился. Ответ не отправлен.",
+                                             "The request, the mode or the coordinator's turn changed during the check. No answer was sent."))
+        }
+        let failure = await answerAccess(action, allow: allow)
+        finishAccessAnswer(action, allowed: allow, mode: .userRequested, reason: reason, failure: failure)
+        let kind: CoordinatorActionRecord.Kind = allow ? .accessAllowOnce : .accessManualDeny
+        let command = action.interaction.approvalMetadata?.rawCommand ?? ""
+        guard failure == nil else {
+            return .init(.uncertain, L10n.text("Ответ не подтверждён. Проверь чат и не повторяй вызов.", "The answer is not confirmed. Check the chat and do not repeat the call."),
+                         logged: kind, summary: command)
+        }
+        return .init(.done, allow ? L10n.text("Команда разрешена один раз.", "The command was allowed once.")
+            : L10n.text("В запросе отказано.", "The request was declined."), logged: kind, summary: command)
     }
 
     // MARK: Action log

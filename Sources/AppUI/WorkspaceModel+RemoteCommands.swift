@@ -748,7 +748,9 @@ import AgentContract
             case ("allow", RemoteCommand.allowChatDecision) where offered.canAllowChat == true: response = .allowChat
             default: throw RemoteFailure.invalidCommand
             }
+            let recommendation = userAnswersAccess(action)
             try await clientForChat(chat.id).answer(action.interaction.id, session: action.interaction.session, response: response)
+            recordTrialAnswer(recommendation, response)
             pending.removeAll { $0.id == action.id }; removeActionNotices([action])
             refreshDockBadge()
             return "submitted"

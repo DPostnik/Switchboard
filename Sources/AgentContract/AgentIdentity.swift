@@ -116,14 +116,14 @@ public struct AgentDescriptor: Sendable {
             guard source.connection == context.connection else { return .wrongConnection }
         } else {
             let canReview = request.recipe == .planReviewV1 && request.route == .direct
-            let canSummarize = [.archiveSummaryV1, .turnTriageV1, .coordinatorDigestV1].contains(request.recipe)
+            let canSummarize = [.archiveSummaryV1, .turnTriageV1, .coordinatorDigestV1, .coordinatorAccessTriageV1].contains(request.recipe)
                 && (context.connection.agent == .codex || context.connection.agent == .claudeCode)
             guard canReview || canSummarize else { return .wrongConnection }
         }
         let requiredCapability: AgentCapability = switch request.recipe {
         case .turnProgressV1: .liveProgressSummary
         case .planReviewV1: .planReview
-        case .chatTitleV1, .archiveSummaryV1, .turnTriageV1, .coordinatorDigestV1: .isolatedGeneration
+        case .chatTitleV1, .archiveSummaryV1, .turnTriageV1, .coordinatorDigestV1, .coordinatorAccessTriageV1: .isolatedGeneration
         }
         guard capabilities.contains(requiredCapability) else { return .unsupported(requiredCapability) }
         guard routes.contains(request.route) else { return .routeUnavailable }

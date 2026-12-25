@@ -361,8 +361,8 @@ struct CoordinatorAutonomySettings: View {
     @ObservedObject var model: WorkspaceModel
 
     static var summary: String {
-        L10n.text("Когда включено, координатор без уведомлений показывает сводку по завершённым чатам, которые он запустил, и один раз продолжает замолчавший ход. Выключение сразу останавливает такую работу. Твои просьбы координатору выполняются и без автономии.",
-                  "When on, the coordinator shows a silent digest of the finished chats it started and continues a turn that went silent once. Turning it off stops such work at once. Your own requests to the coordinator work without autonomy.")
+        L10n.text("Когда включено, координатор без уведомлений показывает сводку по завершённым чатам, которые он запустил, и один раз продолжает замолчавший ход. Простые запросы на очистку временных папок и кэша сборки он проверяет в режиме, выбранном ниже. Выключение сразу останавливает такую работу. Твои просьбы координатору выполняются и без автономии.",
+                  "When on, the coordinator shows a silent digest of the finished chats it started and continues a turn that went silent once. It checks plain requests to clean temporary and build folders in the mode chosen below. Turning it off stops such work at once. Your own requests to the coordinator work without autonomy.")
     }
 
     var body: some View {
@@ -374,7 +374,41 @@ struct CoordinatorAutonomySettings: View {
             if let pause = model.coordinatorAutonomyPause {
                 Label(pause, systemImage: "pause.circle").font(.ui(.caption)).foregroundStyle(AppPalette.attentionInk)
             }
+            HStack(spacing: .ui(10)) {
+                Text(CoordinatorAccessModeSelect.title)
+                CoordinatorAccessModeSelect(model: model)
+            }
+            Text(CoordinatorAccessModeSelect.summary(model.state.resolvedCoordinatorAccessMode)).font(.ui(.caption)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(CoordinatorAccessModeSelect.trialSummary(model.state)).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+/// Off, Trial or Live for the coordinator's check of harmless approval requests: in Settings and in the coordinator's header.
+struct CoordinatorAccessModeSelect: View {
+    @ObservedObject var model: WorkspaceModel
+    var showsTitle = false
+
+    static var title: String { L10n.text("Запросы доступа", "Access requests") }
+    static func summary(_ mode: CoordinatorAccessMode) -> String {
+        switch mode {
+        case .off: L10n.text("Координатор не смотрит на запросы.", "The coordinator does not look at requests.")
+        case .trial: L10n.text("Координатор только пишет рекомендацию на карточке. Отвечаешь ты.",
+                               "The coordinator only writes a recommendation on the card. You answer.")
+        case .live: L10n.text("Координатор сам разрешает один раз простую очистку временных папок и кэша сборки. Уведомление ждёт его проверки до 25 секунд. При сомнении решаешь ты. По твоей просьбе он может разрешить или отклонить такой запрос и при выключенной автономии.",
+                              "The coordinator allows plain cleanup of temporary and build folders once by itself. The notification waits up to 25 seconds for its check. When in doubt, you decide. At your request it can allow or decline such a request, also with autonomy off.")
+        }
+    }
+    static func trialSummary(_ state: SavedState) -> String {
+        L10n.text("Пробный режим. ", "Trial mode. ") + (state.coordinatorAccessTrialStats ?? .init()).summary()
+    }
+
+    var body: some View {
+        let mode = model.state.resolvedCoordinatorAccessMode
+        AppSelect(title: Self.title, selection: Binding(get: { mode }, set: { model.setCoordinatorAccessMode($0) }),
+                  options: CoordinatorAccessMode.allCases.map { AppSelectOption(value: $0, title: $0.title(), help: Self.summary($0)) }, showsTitle: showsTitle)
+            .help(Self.summary(mode) + "\n" + Self.trialSummary(model.state))
     }
 }
 

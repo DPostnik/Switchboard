@@ -13,6 +13,8 @@ import re
 import time
 
 CHAT_ID = re.compile(r"(?:web:)?[A-Za-z0-9-]{1,100}")
+REQUEST_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
+DECISIONS = ("allow_once", "deny")
 TOKEN = re.compile(r"[0-9a-f]{64}")
 REFERENCE = "switchboard-chat:"
 MAX_TEXT_BYTES = 16_000
@@ -27,8 +29,9 @@ ARGUMENTS = {
     "continue_chat": {"chat_id": True, "text": False, "reason": True},
     "set_chat_model": {"chat_id": True, "model": False, "effort": False, "reason": True},
     "list_pending_access_requests": {"chat_id": False},
+    "decide_access_request": {"chat_id": True, "request_id": True, "decision": True, "reason": True},
 }
-REQUEST_KEYS = {"chat_id": "chatID", "interrupt_if_busy": "interruptIfBusy"}
+REQUEST_KEYS = {"chat_id": "chatID", "interrupt_if_busy": "interruptIfBusy", "request_id": "requestID"}
 LIMITS = {"text": MAX_TEXT_BYTES, "reason": MAX_REASON_BYTES, "model": MAX_MODEL_BYTES, "effort": MAX_EFFORT_BYTES}
 
 
@@ -44,6 +47,14 @@ def _value(key, value):
         if not CHAT_ID.fullmatch(chat):
             raise ValueError("chat_id must be one chat ID, not a title")
         return chat
+    if key == "request_id":
+        if not REQUEST_ID.fullmatch(value.strip()):
+            raise ValueError("request_id must be the ID from list_pending_access_requests")
+        return value.strip()
+    if key == "decision":
+        if value not in DECISIONS:
+            raise ValueError("decision must be allow_once or deny")
+        return value
     try:
         size = len(value.encode("utf-8"))
     except UnicodeEncodeError:

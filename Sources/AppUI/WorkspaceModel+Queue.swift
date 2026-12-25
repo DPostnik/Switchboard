@@ -260,6 +260,7 @@ import AgentContract
         // Keep restart reasons clean without legacy handoff preparation.
         if !deletingChatIDs.isEmpty || !archivingChatIDs.isEmpty { reasons.insert(L10n.text("Архивирование или удаление чатов", "Archiving or deleting chats")) }
         if chatControlRequestsInFlight > 0 { reasons.insert(L10n.text("Координатор управляет чатом", "The coordinator is controlling a chat")) }
+        for id in coordinatorAccess.activeLiveTriage.values { reasons.insert(L10n.text("Координатор проверяет запрос: ", "The coordinator is checking a request: ") + title(id)) }
         for name in verificationObserver.activeExecutorProjects(in: state.projects) {
             reasons.insert(L10n.text("Ждёт завершения проверки проекта: ", "Waiting for project verification: ") + name)
         }

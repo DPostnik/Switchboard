@@ -9,6 +9,7 @@ public struct CoordinatorChatControlRequest: Codable, Equatable, Sendable {
         case continueChat = "continue_chat"
         case setModel = "set_chat_model"
         case listPendingAccess = "list_pending_access_requests"
+        case decideAccess = "decide_access_request"
     }
     public static let currentVersion = 1
     public static let maximumTextBytes = 16_000
@@ -26,6 +27,9 @@ public struct CoordinatorChatControlRequest: Codable, Equatable, Sendable {
     public var model: String?
     public var effort: String?
     public var reason: String?
+    /// `decide_access_request`: `PendingAccess.requestID`, and `allow_once` or `deny`.
+    public var requestID: String?
+    public var decision: String?
     /// Unix time of the call; a request written before the current turn has no authority in it.
     public var createdAt: Double
     /// Unix time after which the tool no longer waits for the answer.
@@ -33,9 +37,10 @@ public struct CoordinatorChatControlRequest: Codable, Equatable, Sendable {
 
     public init(id: String, token: String, sourceChatID: String, action: Action, chatID: String? = nil, text: String? = nil,
                 interruptIfBusy: Bool? = nil, model: String? = nil, effort: String? = nil, reason: String? = nil,
-                createdAt: Double, expiresAt: Double) {
+                requestID: String? = nil, decision: String? = nil, createdAt: Double, expiresAt: Double) {
         self.id = id; self.token = token; self.sourceChatID = sourceChatID; self.action = action; self.chatID = chatID
         self.text = text; self.interruptIfBusy = interruptIfBusy; self.model = model; self.effort = effort; self.reason = reason
+        self.requestID = requestID; self.decision = decision
         self.createdAt = createdAt; self.expiresAt = expiresAt
     }
 }
