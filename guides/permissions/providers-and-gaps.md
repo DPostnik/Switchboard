@@ -186,6 +186,14 @@ Check this list before treating a failure as a new defect.
   route text (covered by `AgentAutonomy`).
 - **ACP unprompted actions:** outside `nono` (Operator/fallback), an action the ACP agent does not
   ask about via `session/request_permission` is not seen by Switchboard.
+- **Antigravity `research` subagent has no shell under `nono` (verified on 1.6.2):** the built-in
+  subagent hardcodes `RunCommandToolConfig.read_only_sandbox` (`exebox`: `$HOME/.gemini` and
+  `/usr/bin/sandbox-exec`), ignores `--gemini-dir` and `ANTIGRAVITY_GEMINI_DIR`, and has no CLI flag or
+  `settings.json` switch. macOS rejects the nested Seatbelt sandbox, so its `run_command` fails.
+  The boundary stays as it is (invariants 7-8: no `~/.gemini` grant, no run without `nono`).
+  `AntigravityToolGuidance.antigravityResearchSubagent` tells the agent to use
+  `invoke_subagent(TypeName="self")` with read-only instructions; that subagent has the chat's own
+  access, so read-only is an instruction there, not a limit.
 - **Open live verification items:**
   - `switchboard_user_chrome` extension rev 5 / runtime rev 8 (`batch`, `controlsOnly`, `upload`
     with `fileChooserOpened`) live check after reloading extension in `chrome://extensions`.

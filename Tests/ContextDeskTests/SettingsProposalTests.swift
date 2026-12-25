@@ -39,6 +39,32 @@ private func sampleState() -> SavedState {
     #expect(review.skipped.count == 6) // unknown set, two bad folders, two bad commands, unknown project
 }
 
+@Test func proposalProjectResolvesByEveryIdentifierAndFailsClosedOnAmbiguity() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let folder = root.appendingPathComponent("codex-headroom-client")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let link = root.appendingPathComponent("link")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+
+    var main = Project(path: folder.path); main.name = "switchboard"
+    var removed = Project(path: "/old/codex-headroom-client"); removed.name = "gone"; removed.removed = true
+    var upper = Project(path: "/a/web"); upper.name = "Client"
+    var lower = Project(path: "/b/web"); lower.name = "client"
+    let projects = [removed, main, upper, lower]
+    func resolve(_ query: String) -> UUID? { SettingsProposalReview.resolveProject(query, in: projects, home: root.path)?.id }
+
+    for query in ["switchboard", " SwitchBoard ", "Codex-Headroom-Client", main.id.uuidString.lowercased(), folder.path + "/",
+                  "~/codex-headroom-client", link.path] {
+        #expect(resolve(query) == main.id, "\(query)")
+    }
+    // An exact name wins over a case-insensitive one; otherwise several matches select nothing.
+    #expect(resolve("Client") == upper.id && resolve("client") == lower.id)
+    for query in ["CLIENT", "web", "gone", removed.id.uuidString, removed.path, "switch", "", "~/../codex-headroom-client"] {
+        #expect(resolve(query) == nil, "\(query)")
+    }
+}
+
 @Test func applyingAReviewChangesOnlyWhatItLists() {
     var state = sampleState()
     var change = SettingsProposal.Change(project: "/Users/me/app")

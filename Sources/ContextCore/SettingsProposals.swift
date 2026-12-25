@@ -6,7 +6,7 @@ import AgentContract
 /// the user's click. The file is data: every field is checked against the current state before it is shown.
 public struct SettingsProposal: Codable, Sendable {
     public struct Change: Codable, Sendable {
-        /// The project's folder path (`~/` allowed) or its exact name.
+        /// The project's UUID, folder path (`~/` allowed), name or folder name (`SettingsProposalReview.resolveProject`).
         public var project: String
         public var sandbox: Bool?
         public var addPresets: [String]?
@@ -76,10 +76,7 @@ public struct SettingsProposalReview: Identifiable, Equatable, Sendable {
         var projects: [ProjectDiff] = [], skipped: [String] = []
         for change in proposal.changes.prefix(32) {
             let target = change.project.trimmingCharacters(in: .whitespacesAndNewlines)
-            let path = Self.absolute(target, home: home)
-            let byPath = path.flatMap { path in state.projects.filter { $0.path == path } } ?? []
-            let byName = state.projects.filter { $0.name == target }
-            guard let project = byPath.first ?? (byName.count == 1 ? byName.first : nil) else {
+            guard let project = Self.resolveProject(target, in: state.projects, home: home) else {
                 skipped.append(L10n.text("Проект не найден: \(target.prefix(120))", "Project not found: \(target.prefix(120))")); continue
             }
             namesKnownProject = true
@@ -166,6 +163,28 @@ public struct SettingsProposalReview: Identifiable, Equatable, Sendable {
     public static func missingFolderWarning(language: AppLanguage = L10n.language) -> String {
         L10n.text("Папка отсутствует. Доступ сохранится, но внешняя граница не включит этот путь до создания папки. Приложение не создаст её и не даст доступ к родительской папке. После создания граница заново скомпилирует сохранённые права со следующего сообщения; повторный запрос не нужен.",
                   "The folder does not exist. Access will be saved, but the external boundary omits this path until the folder exists. The app will not create it or grant its parent. After creation, the boundary recompiles saved grants on the next message; no repeated request is needed.", language: language)
+    }
+
+    /// The project an agent names by UUID, folder path, name or folder name, in that order. The first kind that matches
+    /// decides; nil when it matches several projects. Removed projects never match.
+    static func resolveProject(_ raw: String, in projects: [Project], home: String) -> Project? {
+        let target = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { return nil }
+        let active = projects.filter { !$0.isRemoved }
+        let folded = target.lowercased()
+        func url(_ path: String) -> URL { URL(fileURLWithPath: path).standardizedFileURL }
+        var tiers: [(Project) -> Bool] = [{ $0.id.uuidString.lowercased() == folded }]
+        if let path = absolute(target, home: home) {
+            tiers.append { url($0.path).path == path }
+            let resolved = url(path).resolvingSymlinksInPath().path
+            tiers.append { url($0.path).resolvingSymlinksInPath().path == resolved }
+        }
+        tiers += [{ $0.name == target }, { $0.name.lowercased() == folded }, { url($0.path).lastPathComponent.lowercased() == folded }]
+        for matches in tiers {
+            let found = active.filter(matches)
+            if !found.isEmpty { return found.count == 1 ? found[0] : nil }
+        }
+        return nil
     }
 
     /// `~/` expanded, standardized; nil for relative paths and `..` components.

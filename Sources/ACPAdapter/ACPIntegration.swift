@@ -1449,6 +1449,7 @@ public actor ACPIntegration: AgentIntegration {
         )
         var parts = [AgentAutonomy.instructions(autonomyContext)]
         if context.boundary { parts.append(SettingsProposalInbox.instructions(shellEnabled: context.shellEnabled)) }
+        if context.boundary, context.shellEnabled { parts.append(AntigravityToolGuidance.antigravityResearchSubagent()) }
         if context.userChromeAttached { parts.append(BrowserGuidance.userChrome(style: .antigravity)) }
         if context.browserAttached { parts.append(BrowserGuidance.antigravityBrowser()) }
         if let chatDirectory = context.chatDirectory,

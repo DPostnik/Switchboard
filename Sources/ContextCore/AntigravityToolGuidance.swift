@@ -274,6 +274,12 @@ public enum AntigravityToolGuidance {
             """
     }
 
+    /// Antigravity's built-in `research` subagent wraps `run_command` in its own Seatbelt sandbox, which cannot start inside
+    /// the external boundary (verified on 1.6.2; `guides/permissions/providers-and-gaps.md`, Known gaps).
+    public static func antigravityResearchSubagent() -> String {
+        "Subagents: `run_command` fails in the built-in `research` subagent here (nested Seatbelt sandbox). For exploration that needs the shell, use `invoke_subagent` with `TypeName=\"self\"` and tell it to work read-only."
+    }
+
     /// Antigravity cheat sheet for `switchboard_mail` (`<= 600` chars even with `allowWrites == true`).
     public static func antigravityMail(_ capability: MailCapability) -> String {
         let sheet = render(mailSpecs(for: capability))

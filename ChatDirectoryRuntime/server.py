@@ -729,7 +729,7 @@ PREPARE_HANDOFF_TOOL = {
                    "`selection_issue` when they cannot run: tell the user. To correct this chat's unlaunched card or plan, pass its ID "
                    "as `replaces`. `open_cards` lists cards still waiting here.",
     "inputSchema": {"type": "object", "properties": {
-        "project": {"type": "string", "description": "Registered Switchboard project name or UUID from list_projects (not a filesystem path)"},
+        "project": {"type": "string", "description": "Registered Switchboard project: name or UUID from list_projects, folder name or absolute path"},
         "title": {"type": "string", "minLength": 1, "maxLength": HANDOFF_MAX_TITLE, "description": "Short title for the new chat"},
         "prompt": {"type": "string", "minLength": 1, "description": "Complete self-contained handoff prompt for the new chat"},
         "worktree": {"type": "boolean", "default": False, "description": "Create a separate git worktree branch for the new chat"},
@@ -767,7 +767,7 @@ CREATE_HANDOFF_PLAN_TOOL = {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "project": {"type": "string", "minLength": 1, "description": "Registered project name or UUID from list_projects"},
+                        "project": {"type": "string", "minLength": 1, "description": "Registered project: name or UUID from list_projects, folder name or absolute path"},
                         "title": {"type": "string", "minLength": 1, "description": "Step title (<= 240 UTF-8 bytes)"},
                         "prompt": {"type": "string", "minLength": 1, "description": "Self-contained step prompt (<= 16 KiB)"},
                         "worktree": {"type": "boolean", "default": False, "description": "Run step in a separate git worktree branch"},
@@ -805,7 +805,7 @@ COMPLETE_HANDOFF_STEP_TOOL = {
     "inputSchema": {
         "type": "object",
         "properties": {
-            "summary": {"type": "string", "minLength": 1, "description": "Concise summary of what was completed (<= 2 KiB)"},
+            "summary": {"type": "string", "minLength": 1, "description": "Concise summary of what was completed (<= 4 KiB UTF-8)"},
             "result": {"type": "string", "enum": ["done", "not_done"], "default": "done",
                        "description": "done (default): the task was carried out; not_done: it was not, and `summary` says why"},
             "commit_sha": {"type": "string", "description": "Optional git commit SHA or branch ref"},

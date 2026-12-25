@@ -414,6 +414,7 @@ import ContextCore
                 sourceProjectName: sourceProject?.name,
                 targetProjectID: targetProject.id,
                 targetProjectName: targetProject.name,
+                targetProjectPath: workingDirectory,
                 useWorktree: useWorktree,
                 previousStepBranch: previousWorktreeBranch
             )

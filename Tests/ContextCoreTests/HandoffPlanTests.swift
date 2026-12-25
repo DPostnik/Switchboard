@@ -133,6 +133,42 @@ import Testing
     #expect(prompt.utf8.count <= HandoffProposal.maximumPromptBytes)
 }
 
+@Test func handoffPlanLimitsMatchTheRuntime() throws {
+    let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let runtime = try String(contentsOf: repo.appendingPathComponent("ChatDirectoryRuntime/handoff.py"), encoding: .utf8)
+    #expect(HandoffPlan.maximumSummaryBytes == 4_096 && runtime.contains("HANDOFF_PLAN_MAX_SUMMARY_BYTES = 4_096\n"))
+    #expect(HandoffPlan.perStepReservationBytes == 16_896 && runtime.contains("HANDOFF_PLAN_STEP_RESERVE_BYTES = 16_896\n"))
+}
+
+@Test func planDocumentInsideTheTargetFolderIsNotReportedAsCrossProject() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let target = root.appendingPathComponent("target")
+    try FileManager.default.createDirectory(at: target.appendingPathComponent("docs"), withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try Data("spec".utf8).write(to: target.appendingPathComponent("docs/spec.md"))
+    try Data("other".utf8).write(to: root.appendingPathComponent("outside.md"))
+    try FileManager.default.createSymbolicLink(at: target.appendingPathComponent("link.md"), withDestinationURL: root.appendingPathComponent("outside.md"))
+
+    let targetID = UUID()
+    let step = HandoffPlanStep(id: "s1", title: "S", targetProjectID: targetID, targetProjectName: "target", prompt: "Do",
+                               useWorktree: false, acceptanceCriteria: nil, status: .staged)
+    func prompt(_ document: String, path: String?) -> String {
+        let plan = HandoffPlan(sourceChatID: "c", title: "P", documentPath: document, documentProjectID: UUID(),
+                               documentProjectName: "source", sharedContext: nil, steps: [step])
+        return HandoffProposal.resolvedPlanStepPrompt(plan: plan, step: step, stepPosition: 1, control: nil, sourceChatID: "c",
+                                                      sourceChatTitle: nil, sourceProjectName: nil, targetProjectID: targetID,
+                                                      targetProjectName: "target", targetProjectPath: path, useWorktree: false, language: .english)
+    }
+    let warning = "cross-project file access is not granted"
+    let found = prompt("docs/spec.md", path: target.path)
+    #expect(!found.contains(warning) && found.contains("`docs/spec.md` (project “target”"))
+    for (document, path) in [("docs/spec.md", nil), ("docs/missing.md", target.path), ("docs", target.path),
+                             ("../outside.md", target.path), ("link.md", target.path)] as [(String, String?)] {
+        let text = prompt(document, path: path)
+        #expect(text.contains(warning) && text.contains("project “source”"), "\(document)")
+    }
+}
+
 @Test func handoffPlanStepResultDecodesAndStaysNilForOlderSteps() throws {
     func step(_ extra: String) throws -> HandoffPlanStep {
         try JSONDecoder().decode(HandoffPlanStep.self, from: Data("""

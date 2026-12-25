@@ -283,11 +283,11 @@ public struct HandoffPlan: Codable, Identifiable, Equatable, Sendable {
     public static let maximumSharedContextBytes = 8_192
     public static let maximumPromptBytes = 16_384
     public static let maximumAcceptanceCriteriaBytes = 4_096
-    public static let maximumSummaryBytes = 2_048
+    public static let maximumSummaryBytes = 4_096
     public static let maximumNextStepNotesBytes = 4_096
     public static let maximumSteps = 15
     public static let maximumActivePlansPerChat = 10
-    public static let perStepReservationBytes = 12_800
+    public static let perStepReservationBytes = 16_896
     public static let maximumPreviousReportsBytes = 8_192
     public static let earlierReportTruncationBytes = 200
     public static let retentionDays = 30

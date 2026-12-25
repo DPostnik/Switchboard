@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Handoff plan steps accept a completion summary of up to 4 KiB, a plan document stored in the target project no longer shows a cross-project warning, handoff, chat, backlog and settings-request tools accept a project's name, folder name, path or UUID, and Antigravity chats are told how to explore with the shell when the built-in research subagent cannot run commands.
+
 - Claude coding workers (`run_coding_worker`) now default to 45 turns (max 60, with matching options in Settings), accept up to 1,500 characters per `decisions`/`constraints` item and 1,000 characters for `verification_command` with matching schema limits and indexed error messages, and persist their token counts so `usage_summary` reports coding-worker usage separately and in totals.
 
 - Scheduled runs with the Routine operator role no longer load Gmail, Calendar and other connectors by default, which saves about 95k context tokens per Claude run; turn on "Mail and connectors (read-only)" in a job's advanced settings, or pass `allow_remote_connectors` to the schedule tools, for jobs that need them.

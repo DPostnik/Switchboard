@@ -1905,6 +1905,7 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     let expectedUnderBoundary = [
         AgentAutonomy.instructions(.init(shellEnabled: true, externalBoundary: true, scheduled: false, browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: true)),
         SettingsProposalInbox.instructions(shellEnabled: true),
+        AntigravityToolGuidance.antigravityResearchSubagent(),
     ].joined(separator: "\n\n")
     let expectedOutsideBoundary = AgentAutonomy.instructions(.init(shellEnabled: true, externalBoundary: false, scheduled: false, browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: true,
                                                                    hasSettingsProposalInbox: false))

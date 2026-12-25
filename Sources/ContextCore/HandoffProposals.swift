@@ -108,6 +108,7 @@ public struct HandoffProposal: Codable, Identifiable, Equatable, Sendable {
         sourceProjectName: String?,
         targetProjectID: UUID,
         targetProjectName: String,
+        targetProjectPath: String? = nil,
         useWorktree: Bool,
         previousStepBranch: String? = nil,
         nonce: String? = nil,
@@ -134,8 +135,11 @@ public struct HandoffProposal: Codable, Identifiable, Equatable, Sendable {
             ),
         ]
         if let docPath = plan.documentPath, !docPath.isEmpty {
-            let docProj = plan.documentProjectName ?? targetProjectName
-            let crossProject = plan.documentProjectID != nil && plan.documentProjectID != targetProjectID
+            let belongsElsewhere = plan.documentProjectID != nil && plan.documentProjectID != targetProjectID
+            // The plan may name the source chat's project although the file is in this step's own folder.
+            let foundInTarget = belongsElsewhere && targetProjectPath.map { fileExists(docPath, inside: $0) } == true
+            let crossProject = belongsElsewhere && !foundInTarget
+            let docProj = foundInTarget ? targetProjectName : plan.documentProjectName ?? targetProjectName
             let docNote: String
             if crossProject {
                 docNote = L10n.text(
@@ -254,6 +258,16 @@ public struct HandoffProposal: Codable, Identifiable, Equatable, Sendable {
         )
         sections.append(contract)
         return sections.joined(separator: "\n\n")
+    }
+
+    /// True when the relative path names a file inside `root`; `..` and symlinks that leave `root` do not count.
+    private static func fileExists(_ relativePath: String, inside root: String) -> Bool {
+        guard !relativePath.hasPrefix("/"), !relativePath.hasPrefix("~"), !relativePath.split(separator: "/").contains("..") else { return false }
+        let base = URL(fileURLWithPath: root, isDirectory: true).resolvingSymlinksInPath().path
+        let file = URL(fileURLWithPath: base, isDirectory: true).appendingPathComponent(relativePath).resolvingSymlinksInPath().path
+        var isDirectory: ObjCBool = false
+        return file.hasPrefix(base.hasSuffix("/") ? base : base + "/")
+            && FileManager.default.fileExists(atPath: file, isDirectory: &isDirectory) && !isDirectory.boolValue
     }
 }
 

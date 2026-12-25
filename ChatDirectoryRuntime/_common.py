@@ -738,23 +738,50 @@ def job_resolved_role(job, project, catalog):
     return proj_role, clamped
 
 
+def is_path_query(query):
+    return query.startswith(("/", "~"))
+
+
+def _project_pool(projects, include_removed):
+    return [p for p in projects if isinstance(p, dict) and (include_removed or not p.get("removed")) and p.get("id") and p.get("name")]
+
+
+def match_projects(projects, query, include_removed=False):
+    """Projects of the first tier that matches: UUID, canonical path, exact name, folder name (case-insensitive except paths).
+
+    More than one result means the query is ambiguous. `handoff.py` keeps its own copy of this order.
+    """
+    needle = query.strip()
+    needle_low = needle.lower()
+    pool = _project_pool(projects, include_removed)
+    path = os.path.realpath(os.path.expanduser(needle)) if is_path_query(needle) else None
+    tiers = (
+        lambda p: str(p["id"]).lower() == needle_low,
+        lambda p: path is not None and bool(p.get("path")) and os.path.realpath(str(p["path"])) == path,
+        lambda p: str(p["name"]).lower() == needle_low,
+        lambda p: os.path.basename(str(p.get("path") or "").rstrip("/")).lower() == needle_low,
+    )
+    for matches in tiers:
+        found = [p for p in pool if matches(p)]
+        if found:
+            return found
+    return []
+
+
 def find_project(projects, query, include_removed=False):
-    """Case-insensitive lookup by UUID, exact name, or unique name substring with candidate list on ambiguity."""
+    """Lookup by `match_projects`, then by unique name substring; an ambiguous query fails with a candidate list."""
     if not isinstance(query, str) or not query.strip():
         raise ValueError("Project query must be a non-empty string")
     needle = query.strip()
     needle_low = needle.lower()
-    pool = [p for p in projects if isinstance(p, dict) and (include_removed or not p.get("removed")) and p.get("id") and p.get("name")]
-    by_id = [p for p in pool if str(p["id"]).lower() == needle_low]
-    if len(by_id) == 1:
-        return by_id[0]
-    by_exact = [p for p in pool if str(p["name"]).lower() == needle_low]
-    if len(by_exact) == 1:
-        return by_exact[0]
-    if len(by_exact) > 1:
-        cands = ", ".join(f"{p['name']} ({p['id']})" for p in by_exact[:10])
+    pool = _project_pool(projects, include_removed)
+    exact = match_projects(pool, needle, include_removed=True)
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        cands = ", ".join(f"{p['name']} ({p['id']})" for p in exact[:10])
         raise ValueError(f"Ambiguous project '{needle}'; pass a project ID. Candidates: {cands}")
-    by_sub = [p for p in pool if needle_low in str(p["name"]).lower()]
+    by_sub = [] if is_path_query(needle) else [p for p in pool if needle_low in str(p["name"]).lower()]
     if len(by_sub) == 1:
         return by_sub[0]
     if len(by_sub) > 1:

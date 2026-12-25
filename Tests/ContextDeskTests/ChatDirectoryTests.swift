@@ -875,6 +875,22 @@ private actor HandoffTestAgent: AgentIntegration {
     #expect(loadedPlan.documentProjectID == pA.id)
     let step2ID = loadedPlan.steps[1].id
 
+    // A document that only one target project has belongs to that project; the folder name selects the project too.
+    let betaDocs = root.appendingPathComponent("beta/docs")
+    try FileManager.default.createDirectory(at: betaDocs, withIntermediateDirectories: true)
+    try Data("spec".utf8).write(to: betaDocs.appendingPathComponent("beta-spec.md"))
+    let documentReplies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "create_handoff_plan", "arguments": [
+            "title": "Target document", "document_path": "docs/beta-spec.md",
+            "steps": [["project": pB.path, "title": "Step 1", "prompt": "Read the spec"]],
+        ]]],
+    ], arguments: ["--root", root.path, "--chat", sourceChat.id, "--handoff-inbox", inbox.path, "--handoff-plans", plansDir.path])
+    let documentPlanID = try #require(text(documentReplies[1])["plan_id"] as? String)
+    let documentPlan = try #require(HandoffPlanStore.load(id: documentPlanID, projects: [pA, pB], directory: plansDir))
+    #expect(documentPlan.documentProjectID == pB.id && documentPlan.documentProjectName == pB.name)
+    HandoffProposalInbox.remove(HandoffPlan.deterministicProposalID(planID: documentPlanID, stepID: documentPlan.steps[0].id), directory: inbox)
+    try FileManager.default.removeItem(at: plansDir.appendingPathComponent("\(documentPlanID).json"))
+
     // 3. Swift persists step1Chat with handoffPlanRef into metadata.sqlite -> Python completes step 1.
     var step1Chat = Chat(id: "step1-chat", projectID: pA.id, title: "Step 1", model: "m")
     step1Chat.handoffPlanRef = HandoffPlanRef(planID: planID, stepID: step1ID)

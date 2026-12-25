@@ -58,10 +58,24 @@ def _with_ctx(ctx, root=None, index=None):
     return common.RuntimeContext(root=root, index=index), True
 
 
+def _registered_matches(ctx, query):
+    """Registered projects that `query` identifies (UUID, path, name or folder name); empty without a readable app state."""
+    common = _common()
+    if ctx is None or not ctx.root or not query.strip():
+        return []
+    try:
+        projects = ctx.load_app_state().get("projects")
+    except common.StoreError:
+        return []
+    return common.match_projects(projects if isinstance(projects, list) else [], query, include_removed=True)
+
+
 def list_chats(snapshot, own, arguments, ctx=None):
     common = _common()
     wanted = arguments.get("filter", "waiting")
     project = (arguments.get("project") or "").lower()
+    # The snapshot names projects only, so a UUID, path or folder name is translated to the registered name.
+    names = {str(p["name"]).lower() for p in _registered_matches(ctx, arguments["project"])} if project else set()
     rows = []
     for chat in snapshot.get("chats", []):
         if chat.get("id") == own:
@@ -69,7 +83,8 @@ def list_chats(snapshot, own, arguments, ctx=None):
         state = chat.get("state", "idle")
         if wanted == "waiting" and state not in common.STATES[:4] or wanted == "working" and state != "working":
             continue
-        if project and project not in chat.get("project", "").lower():
+        chat_project = chat.get("project", "").lower()
+        if project and project not in chat_project and chat_project not in names:
             continue
         rows.append({key: chat.get(key) for key in ("id", "title", "project", "agent", "state", "detail", "activity", "updated") if chat.get(key)})
     # Most urgent first, then the most recently updated.
@@ -255,8 +270,10 @@ def search_chats(index, own, arguments, ctx=None):
         project = arguments.get("project")
         if project:
             pattern = "%" + common.escape_like(project) + "%"
-            filters.append("(chats.project LIKE ? ESCAPE '\\' OR chats.project_path LIKE ? ESCAPE '\\')")
-            values += [pattern, pattern]
+            ids = {project.strip().lower()} | {str(p["id"]).lower() for p in _registered_matches(active_ctx, project)}
+            filters.append("(chats.project LIKE ? ESCAPE '\\' OR chats.project_path LIKE ? ESCAPE '\\'"
+                           " OR LOWER(chats.project_id) IN (SELECT value FROM json_each(?)))")
+            values += [pattern, pattern, json.dumps(sorted(ids))]
         project_id = arguments.get("project_id")
         if project_id is not None:
             if not isinstance(project_id, str) or not project_id.strip():

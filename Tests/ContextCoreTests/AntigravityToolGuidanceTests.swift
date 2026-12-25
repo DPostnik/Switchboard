@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import TestSupport
 @testable import ContextCore
+@testable import ACPAdapter
 
 private let repoRoot = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()
@@ -107,6 +108,16 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
     #expect(mailRW.contains("mail_draft") && mailRW.contains("mail_send"))
 
     #expect(chats.contains("Cheat-sheet") && mailRW.contains("Mail `switchboard_mail`"))
+}
+
+@Test func researchSubagentNoteIsSentOnlyWithAShellUnderTheBoundary() {
+    let note = AntigravityToolGuidance.antigravityResearchSubagent()
+    #expect(note.contains("`research`") && note.contains("`invoke_subagent`") && note.contains(#"TypeName="self""#) && note.contains("read-only"))
+    #expect(note.count <= 260)
+    for (boundary, shell) in [(true, true), (true, false), (false, true)] {
+        let prompt = ACPIntegration.systemPromptAppend(.init(boundary: boundary, shellEnabled: shell, browserAttached: false, userChromeAttached: false))
+        #expect(prompt.contains(note) == (boundary && shell))
+    }
 }
 
 @Test func chatDirectoryCheatSheetMatchesLiveServerBidirectionally() throws {

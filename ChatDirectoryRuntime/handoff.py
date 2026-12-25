@@ -85,30 +85,31 @@ def handoff_available(options):
                 and (options.snapshot or options.root))
 
 
-def available_projects(options):
+def _registered_projects(options):
+    """Projects the handoff tools may name. `path` is internal; `available_projects` drops it."""
+    source = None
     if options.root:
         app = state_value(options.root, "app")
         if isinstance(app, dict) and isinstance(app.get("projects"), list):
-            items = []
-            for entry in app["projects"]:
-                if isinstance(entry, dict) and not entry.get("removed") and entry.get("id") and entry.get("name"):
-                    item = {"id": str(entry["id"]), "name": str(entry["name"])}
-                    if entry.get("hidden"):
-                        item["hidden"] = True
-                    items.append(item)
-            return items
-    if options.snapshot:
+            source = app["projects"]
+    if source is None and options.snapshot:
         snapshot = load(options.snapshot)
         if isinstance(snapshot, dict) and isinstance(snapshot.get("projects"), list):
-            items = []
-            for entry in snapshot["projects"]:
-                if isinstance(entry, dict) and entry.get("id") and entry.get("name"):
-                    item = {"id": str(entry["id"]), "name": str(entry["name"])}
-                    if entry.get("hidden"):
-                        item["hidden"] = True
-                    items.append(item)
-            return items
-    return []
+            source = snapshot["projects"]
+    items = []
+    for entry in source or []:
+        if isinstance(entry, dict) and not entry.get("removed") and entry.get("id") and entry.get("name"):
+            item = {"id": str(entry["id"]), "name": str(entry["name"])}
+            if entry.get("hidden"):
+                item["hidden"] = True
+            if isinstance(entry.get("path"), str) and entry["path"]:
+                item["path"] = entry["path"]
+            items.append(item)
+    return items
+
+
+def available_projects(options):
+    return [{key: value for key, value in item.items() if key != "path"} for item in _registered_projects(options)]
 
 
 def list_projects(options, arguments):
@@ -304,20 +305,8 @@ def prepare_handoff(options, arguments):
         raise ValueError(f"Title is too long (max {HANDOFF_MAX_TITLE} characters)")
     if len(prompt.encode("utf-8")) > HANDOFF_MAX_PROMPT_BYTES:
         raise ValueError("Handoff prompt is too large (max 64 KiB)")
-    projects = available_projects(options)
-    target_lower = target.lower()
-    by_id = [p for p in projects if p["id"].lower() == target_lower]
-    by_name = [p for p in projects if p["name"].lower() == target_lower]
-    if len(by_id) == 1:
-        matched = by_id[0]
-    elif len(by_name) == 1:
-        matched = by_name[0]
-    elif len(by_name) > 1:
-        ids = ", ".join(f"{p['name']} ({p['id']})" for p in by_name)
-        raise ValueError(f"Project name is ambiguous; pass a project ID from list_projects: {ids}")
-    else:
-        names = ", ".join(p["name"] for p in projects) or "(none)"
-        raise ValueError(f"Unknown project '{target}'. Use list_projects; available: {names}")
+    projects = _registered_projects(options)
+    matched = _resolve_project(target, projects)
     inbox = Path(options.handoff_inbox)
     _ensure_owner_dir(inbox, "handoff inbox")
     global HANDOFF_LAST_NS
@@ -363,11 +352,12 @@ HANDOFF_PLAN_MAX_DOC_PATH_BYTES = 512
 HANDOFF_PLAN_MAX_SHARED_CONTEXT_BYTES = 8_192
 HANDOFF_PLAN_MAX_PROMPT_BYTES = 16_384
 HANDOFF_PLAN_MAX_ACCEPTANCE_BYTES = 4_096
-HANDOFF_PLAN_MAX_SUMMARY_BYTES = 2_048
+HANDOFF_PLAN_MAX_SUMMARY_BYTES = 4_096
 HANDOFF_PLAN_MAX_NOTES_BYTES = 4_096
 HANDOFF_PLAN_MAX_STEPS = 15
 HANDOFF_PLAN_MAX_ACTIVE_PER_CHAT = 10
-HANDOFF_PLAN_STEP_RESERVE_BYTES = 12_800
+# Room for a later report: summary and notes, doubled for JSON escapes, plus the fixed fields.
+HANDOFF_PLAN_STEP_RESERVE_BYTES = 16_896
 COMMIT_SHA_HEX_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 COMMIT_REF_RE = re.compile(r"^[A-Za-z0-9._/-]{1,64}$")
 
@@ -456,21 +446,44 @@ def _sanitize_commit_sha(raw):
 
 
 def _resolve_project(raw_project, projects):
+    """Match UUID, canonical path, exact name, then folder name (the order of `_common.match_projects`, without substrings)."""
     if not isinstance(raw_project, str) or not raw_project.strip():
         raise ValueError("Project name or ID is required")
     target = raw_project.strip()
     target_lower = target.lower()
-    by_id = [p for p in projects if p["id"].lower() == target_lower]
-    by_name = [p for p in projects if p["name"].lower() == target_lower]
-    if len(by_id) == 1:
-        return by_id[0]
-    if len(by_name) == 1:
-        return by_name[0]
-    if len(by_name) > 1:
-        ids = ", ".join(f"{p['name']} ({p['id']})" for p in by_name)
-        raise ValueError(f"Project name is ambiguous; pass a project ID from list_projects: {ids}")
+    path = os.path.realpath(os.path.expanduser(target)) if target.startswith(("/", "~")) else None
+    tiers = (
+        lambda p: p["id"].lower() == target_lower,
+        lambda p: path is not None and "path" in p and os.path.realpath(p["path"]) == path,
+        lambda p: p["name"].lower() == target_lower,
+        lambda p: os.path.basename(p.get("path", "").rstrip("/")).lower() == target_lower,
+    )
+    for matches in tiers:
+        found = [p for p in projects if matches(p)]
+        if len(found) == 1:
+            return found[0]
+        if found:
+            ids = ", ".join(f"{p['name']} ({p['id']})" for p in found)
+            raise ValueError(f"Project name is ambiguous; pass a project ID from list_projects: {ids}")
     names = ", ".join(p["name"] for p in projects) or "(none)"
     raise ValueError(f"Unknown project '{target}'. Use list_projects; available: {names}")
+
+
+def _project_has_document(project, document_path):
+    """True when the repository-relative file exists inside the project folder, symlinks resolved."""
+    if not project or not project.get("path"):
+        return False
+    root = os.path.realpath(project["path"])
+    candidate = os.path.realpath(os.path.join(root, document_path))
+    return candidate.startswith(root.rstrip("/") + "/") and os.path.isfile(candidate)
+
+
+def _document_project(document_path, source, targets):
+    """The project that holds the plan document: the source chat's, else the only target project that has the file."""
+    if document_path is None or _project_has_document(source, document_path):
+        return source
+    holders = [p for p in {p["id"]: p for p in targets}.values() if _project_has_document(p, document_path)]
+    return holders[0] if len(holders) == 1 else source
 
 
 def _ensure_owner_dir(path_obj, label):
@@ -801,13 +814,14 @@ def create_handoff_plan(options, arguments):
     app = state_value(options.root, "app")
     if not isinstance(app, dict):
         raise ValueError("Switchboard state is unavailable")
-    projects = available_projects(options)
+    projects = _registered_projects(options)
     if not projects:
         raise ValueError("No registered Switchboard projects found")
 
-    # Resolve documentProjectID / documentProjectName from the calling chat's project.
+    # The document belongs to the calling chat's project unless only a target project has the file (checked after the steps).
     doc_project_id = None
     doc_project_name = None
+    source_project = None
     for chat_entry in (app.get("chats") or []):
         if isinstance(chat_entry, dict) and chat_entry.get("id") == options.chat:
             doc_project_id = chat_entry.get("projectID")
@@ -817,11 +831,13 @@ def create_handoff_plan(options, arguments):
             if p["id"].lower() == str(doc_project_id).lower():
                 doc_project_id = p["id"]
                 doc_project_name = p["name"]
+                source_project = p
                 break
 
     plan_id = str(uuid.uuid4()).lower()
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     steps = []
+    target_projects = []
     for idx, raw_step in enumerate(raw_steps):
         if not isinstance(raw_step, dict):
             actual = _json_type_name(raw_step)
@@ -835,6 +851,7 @@ def create_handoff_plan(options, arguments):
         if raw_step.keys() - {"project", "title", "prompt", "worktree", "acceptance_criteria", "model", "effort", "skip_verify_build"}:
             raise ValueError(f"Unexpected fields in step {idx + 1}")
         matched = _resolve_project(raw_step.get("project"), projects)
+        target_projects.append(matched)
         step_title = _sanitize_single_line(raw_step.get("title"), HANDOFF_PLAN_MAX_TITLE_BYTES, f"steps[{idx}].title")
         step_prompt = _sanitize_multi_line(raw_step.get("prompt"), HANDOFF_PLAN_MAX_PROMPT_BYTES, f"steps[{idx}].prompt", required=True)
         worktree = raw_step.get("worktree", False)
@@ -870,6 +887,10 @@ def create_handoff_plan(options, arguments):
         if idx == 0:
             step_obj["proposalID"] = _deterministic_proposal_id(plan_id, step_id)
         steps.append(step_obj)
+
+    doc_project = _document_project(document_path, source_project, target_projects)
+    if doc_project is not None:
+        doc_project_id, doc_project_name = doc_project["id"], doc_project["name"]
 
     plan_payload = {
         "version": 1,

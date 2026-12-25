@@ -1,7 +1,8 @@
 """App-owned project backlog tools (`list_backlog`, `add_backlog_item`, `close_backlog_item`).
 
 Sibling module loaded lazily by `ChatDirectoryRuntime/server.py` under `/usr/bin/python3 -I -B`.
-Reuses text sanitization and file locking helpers from `handoff.py`; loads `_common.py` only to apply a byte budget.
+Reuses text sanitization and file locking helpers from `handoff.py`; loads `_common.py` only to apply a byte budget
+and to resolve an explicit `project`.
 """
 import sys
 
@@ -54,6 +55,9 @@ def _exclusive_file_lock(lock_path):
     return _handoff()._exclusive_file_lock(lock_path)
 
 
+# A registered project may be named by its folder path; a plain section name stays within 120 bytes.
+BACKLOG_MAX_PROJECT_BYTES = 1024
+UUID_RE = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 BACKLOG_LOCAL_CANDIDATES = (
     "BACKLOG.md", "backlog.md", "docs/backlog.md", "docs/BACKLOG.md",
     "TODO.md", "todo.md", "docs/TODO.md", "docs/todo.md",
@@ -273,16 +277,32 @@ def _parse_frontmatter(text):
     return meta, body
 
 
-def _backlog_project_keys(project_dir, project_name, explicit_filter=None):
-    if explicit_filter:
-        key = _backlog_normalize_key(explicit_filter)
-        return {key} if key else set()
-    keys = set()
-    for raw in (project_name, project_dir.name):
-        key = _backlog_normalize_key(raw)
-        if key:
-            keys.add(key)
-    return keys
+def _explicit_project_names(options, raw_project):
+    """Section names of an explicit `project`: the registered name and folder name, or the text itself for a hub section
+    without a registered project. Substrings do not count: `wiki` must not select `super-wiki`."""
+    common = _sibling("_common")
+    projects = _handoff()._registered_projects(options)
+    if common.match_projects(projects, raw_project) or common.is_path_query(raw_project) or UUID_RE.fullmatch(raw_project):
+        # Raises for an ambiguous project and for an unknown path or UUID.
+        matched = common.find_project(projects, raw_project)
+        folder = os.path.basename(str(matched.get("path") or "").rstrip("/"))
+        return [name for name in (re.sub(r"[\r\n]+", " ", matched["name"]).strip(), folder) if name]
+    return [_sanitize_single_line(raw_project, 120, "project")]
+
+
+def _backlog_project_keys(names):
+    return {key for key in map(_backlog_normalize_key, names) if key}
+
+
+def _hub_section_name(hub_info, names):
+    """The first of `names` that already has a hub section, else the first one."""
+    path = hub_info.get("backlog_path") if hub_info and hub_info.get("available") else None
+    if len(names) > 1 and path and path.is_file():
+        _, sections = _parse_backlog_markdown(_read_text_bounded(path) or "")
+        for name in names:
+            if any(s["level"] == 3 and _backlog_normalize_key(name) in s["aliases"] for s in sections):
+                return name
+    return names[0]
 
 
 def _discover_local_backlogs(project_dir):
@@ -560,14 +580,15 @@ def list_backlog(options, arguments, ctx=None):
     offset = _page_number(arguments, "offset", 0) or 0
     raw_project = arguments.get("project")
     if raw_project is not None:
-        raw_project = _sanitize_single_line(raw_project, 120, "project")
+        raw_project = _sanitize_single_line(raw_project, BACKLOG_MAX_PROJECT_BYTES, "project")
     list_all_hub = bool(raw_project and raw_project.lower() == "all")
 
     project_dir = Path(os.path.realpath(options.backlog_project))
     if not project_dir.is_dir():
         raise ValueError("Current project directory is unavailable")
     project_name = re.sub(r"[\r\n]+", " ", getattr(options, "backlog_project_name", None) or project_dir.name).strip() or project_dir.name
-    project_keys = _backlog_project_keys(project_dir, project_name, None if list_all_hub else raw_project)
+    explicit = _explicit_project_names(options, raw_project) if raw_project and not list_all_hub else None
+    project_keys = _backlog_project_keys(explicit or (project_name, project_dir.name))
 
     result = {
         "untrusted_data": True,
@@ -791,15 +812,15 @@ def add_backlog_item(options, arguments):
         raise ValueError("Invalid source (expected auto, local, or hub)")
     target_project = arguments.get("project")
     if target_project is not None:
-        target_project = _sanitize_single_line(target_project, 120, "project")
+        target_project = _sanitize_single_line(target_project, BACKLOG_MAX_PROJECT_BYTES, "project")
 
     project_dir = Path(os.path.realpath(options.backlog_project))
     if not project_dir.is_dir():
         raise ValueError("Current project directory is unavailable")
     project_name = re.sub(r"[\r\n]+", " ", getattr(options, "backlog_project_name", None) or project_dir.name).strip() or project_dir.name
-    section_name = target_project or project_name
     local_files = _discover_local_backlogs(project_dir)
     hub_info = _hub_config_from_options(options)
+    section_name = _hub_section_name(hub_info, _explicit_project_names(options, target_project)) if target_project else project_name
 
     if source == "auto":
         if local_files:
@@ -895,14 +916,14 @@ def close_backlog_item(options, arguments):
         raise ValueError("Invalid source (expected auto, local, or hub)")
     target_project = arguments.get("project")
     if target_project is not None:
-        target_project = _sanitize_single_line(target_project, 120, "project")
+        target_project = _sanitize_single_line(target_project, BACKLOG_MAX_PROJECT_BYTES, "project")
 
     project_dir = Path(os.path.realpath(options.backlog_project))
     if not project_dir.is_dir():
         raise ValueError("Current project directory is unavailable")
     project_name = re.sub(r"[\r\n]+", " ", getattr(options, "backlog_project_name", None) or project_dir.name).strip() or project_dir.name
-    section_name = target_project or project_name
-    project_keys = _backlog_project_keys(project_dir, project_name, target_project)
+    explicit = _explicit_project_names(options, target_project) if target_project else None
+    project_keys = _backlog_project_keys(explicit or (project_name, project_dir.name))
 
     local_matches = []
     if source in ("auto", "local"):
@@ -913,6 +934,7 @@ def close_backlog_item(options, arguments):
                 local_matches.append((rel, path_obj, match))
 
     hub_info = _hub_config_from_options(options)
+    section_name = _hub_section_name(hub_info, explicit) if explicit else project_name
     hub_matches = []
     if source in ("auto", "hub") and hub_info and hub_info.get("available"):
         backlog_path = hub_info["backlog_path"]
