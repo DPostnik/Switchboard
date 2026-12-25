@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Cards, bars, and long error or warning banners now always leave room for the conversation and the message field, even in a low window or with the files panel open: a tall card or banner scrolls inside its own area.
+
 - Clicking Launch on a handoff card or plan step 1 in the Overview coordinator now opens the newly created chat immediately (including chats in other projects) while keeping unsent coordinator text and staying in the coordinator on failed launches or when more cards remain in the stack.
 
 - A card or a long warning can no longer stretch the page beyond the window: the Overview coordinator, the message field, the sidebar and scrolling stay in place whatever a page shows; activity spinners in the sidebar keep turning after you return from Overview.

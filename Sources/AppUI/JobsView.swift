@@ -78,11 +78,15 @@ struct JobsView: View {
             topBar
             AppPalette.border.frame(height: 1)
             HSplitView {
-                sidebar(visible: visible, enabled: enabled, paused: paused, isEmpty: ids.isEmpty,
-                        effectiveSelection: effectiveSelection, projectsByID: projectsByID, runIndex: runIndex)
+                SplitColumn {
+                    sidebar(visible: visible, enabled: enabled, paused: paused, isEmpty: ids.isEmpty,
+                            effectiveSelection: effectiveSelection, projectsByID: projectsByID, runIndex: runIndex)
+                }
                     .background(AppPalette.sidebar)
                     .frame(minWidth: 230, idealWidth: 270, maxWidth: 340)
-                detailArea(selectedJob: selectedJob, effectiveSelection: effectiveSelection, projectsByID: projectsByID, runIndex: runIndex)
+                SplitColumn {
+                    detailArea(selectedJob: selectedJob, effectiveSelection: effectiveSelection, projectsByID: projectsByID, runIndex: runIndex)
+                }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }

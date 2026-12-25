@@ -316,139 +316,14 @@ struct ChatView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if !model.currentAgentAuthenticated {
-                HStack {
-                    Text(model.profile(model.currentAgent)?.signInPrompt() ?? "").font(.ui(.callout))
-                    Spacer()
-                    Button(model.currentAgentConnected ? L10n.text("Войти", "Sign in") : L10n.text("Подключиться", "Connect")) { Task { await model.loginCurrentAgent() } }
-                        .buttonStyle(AppButtonStyle()).disabled(model.anyAgentConnecting)
-                    // A per-chat engine signs in in a terminal; the app learns the result when asked.
-                    if !model.traits(model.currentAgent).contains(.sharedEngine) && model.currentAgentConnected {
-                        Button(L10n.text("Проверить вход", "Check sign-in")) { Task { await model.refreshAccount(model.currentAgent) } }
-                    }
-                }.padding()
+        SplitColumn {
+            ChatPaneLayout {
+                topBars
+                ChatHistoryView(model: model, transcript: model.transcript, pageCovers: covered, onOpenFile: openPreview)
+                cards
+                strips
+                composerArea
             }
-            if let chat = model.selectedChat {
-                HandoffPlanBar(model: model, chat: chat)
-                HandoffNavigationBar(model: model, chat: chat)
-            }
-            if let notice = model.localHistoryNotice {
-                Text(notice).font(.ui(.caption)).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(8))
-            }
-            if let origin = model.selectedChat?.handoffOrigin {
-                HStack {
-                    Text(L10n.text("Контекст из чата", "Context from chat") + ": " + origin.conversation.value)
-                        .font(.ui(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
-                }.padding(.horizontal, .ui(24))
-            }
-            ChatHistoryView(model: model, transcript: model.transcript, pageCovers: covered, onOpenFile: openPreview)
-            if let action = model.currentAction {
-                ActionView(action: action, model: model).id(action.id)
-                    .task(id: "\(action.id):\(model.loadingChat):\(covered)") {
-                        if NSApplication.shared.isActive { model.markActionRead(action) }
-                    }
-                    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                        model.markActionRead(action)
-                    }
-                    // Same column as the composer it sits on, and it arrives from the composer's side.
-                    .frame(minWidth: 0, maxWidth: columnWidth).padding(.horizontal, .ui(24))
-                    .transition(AppMotion.slide(from: .bottom, reduceMotion))
-            }
-            if let review = model.currentSettingsProposal {
-                SettingsProposalCard(model: model, review: review).id(review.id)
-                    .frame(minWidth: 0, maxWidth: columnWidth).padding(.horizontal, .ui(24))
-                    .transition(AppMotion.slide(from: .bottom, reduceMotion))
-            }
-            if let proposal = model.currentHandoffProposal {
-                HandoffProposalCard(model: model, proposal: proposal, remainingCount: model.currentHandoffProposals.count)
-                    .id(proposal.id)
-                    .frame(minWidth: 0, maxWidth: columnWidth).padding(.horizontal, .ui(24))
-                    .transition(AppMotion.slide(from: .bottom, reduceMotion))
-            }
-            if let chat = model.selectedChat, chat.isScheduledRecord, !model.selectedChatIsArchived {
-                Label(WorkspaceModel.scheduledRecordFollowUpNotice, systemImage: "clock.arrow.circlepath")
-                    .font(.ui(.callout)).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(8))
-            }
-            if let chat = model.selectedChat { CrossReviewBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
-            if let chat = model.selectedChat { TurnStallBanner(model: model, chatID: chat.id, columnWidth: columnWidth) }
-            if let chat = model.selectedChat { TurnProgressBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
-            if let chat = model.selectedChat { SubagentsBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
-            if let chat = model.selectedChat {
-                ChatServersBar(label: chat.nativeSession?.nativeID, folder: model.selectedWorkingDirectory, columnWidth: columnWidth)
-            }
-            if let chat = model.selectedChat, let notice = model.backgroundWaitNotice(chat.id) {
-                HStack(alignment: .firstTextBaseline, spacing: .ui(12)) {
-                    Label(notice, systemImage: "hourglass").foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                    if model.canStopBackgroundTasks(chat.id) {
-                        Button { Task { await model.stopBackgroundTasks(threadID: chat.id) } } label: {
-                            Label(L10n.text("Остановить фоновые задачи", "Stop background tasks"), systemImage: "stop.circle")
-                        }
-                        .controlSize(.small).fixedSize()
-                        .disabled(model.stoppingTasks.contains(WorkspaceModel.stopKey(threadID: chat.id, task: nil)))
-                        .help(L10n.text("Остановить все фоновые задачи и подагентов этого чата. Чат останется открытым.",
-                                        "Stop all background tasks and sub-agents of this chat. The chat stays open."))
-                    }
-                }
-                .font(.ui(.callout))
-                .frame(maxWidth: columnWidth, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(8))
-            }
-            if let chat = model.selectedChat { LimitResumeBar(model: model, chat: chat, columnWidth: columnWidth) }
-            if model.selectedChatIsArchived, let chat = model.selectedChat {
-                HStack {
-                    Label(L10n.text("Чат в архиве. Полный вывод инструментов сокращён до кратких строк и после восстановления не возвращается.", "This chat is archived. Full tool output was reduced to one-line summaries and does not come back when the chat is restored."), systemImage: "archivebox")
-                    Spacer()
-                    Button(L10n.text("Восстановить", "Restore")) { Task { await model.setChatArchived(chat.id, archived: false) } }
-                        .buttonStyle(AppButtonStyle(kind: .text)).disabled(!model.canExplicitlyDeleteChat(chat.id))
-                }.frame(maxWidth: columnWidth).padding(.horizontal, .ui(24)).padding(.vertical, .ui(12))
-            }
-            QueuePanel(model: model, columnWidth: columnWidth,
-                       fileDrop: ChatFileDrop(enabled: true, targeted: $fileDropTargeted) { model.addDroppedFiles($0) })
-            BranchChangeBanner(model: model, width: columnWidth)
-            VStack(spacing: 0) {
-                ComposerEditor(composer: model.composer,
-                               placeholder: model.selectedChat?.isScheduledRecord == true ? L10n.text("Ответить в новом чате…", "Reply in a new chat…") : L10n.text("Напиши сообщение…", "Write a message…"),
-                               focused: $composerFocused, focusRequest: model.composerFocusRequest,
-                               height: min(max(composerHeight, composerMinHeight), 208), onContentHeight: resizeComposer,
-                               completion: skillSuggestions, dictation: dictation,
-                               onCancel: model.overviewBack == nil ? nil : { if model.escapeGoesBack { model.goBackInOverview() } }) {
-                    // While dictating, Return only stops it: the last words are still arriving.
-                    if dictation.isActive { dictation.stop() } else { Task { await model.send() } }
-                }
-                DictationNotice(controller: dictation)
-                if !model.roleRefusal.isEmpty {
-                    Label(model.roleRefusalNotice, systemImage: "exclamationmark.triangle.fill")
-                        .font(.ui(.caption)).foregroundStyle(AppPalette.problem)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16).padding(.bottom, 6)
-                }
-                HStack(spacing: .ui(6)) {
-                    if !model.selectedChatIsCoordinator, model.roleSelection != nil || !model.currentAddOns.isEmpty {
-                        OverriddenRoleChip(model: model)
-                    }
-                    if model.currentProjectSupportsVerifyBuild && model.currentChatSkipsVerifyBuild {
-                        skipVerifyBuildChip
-                    }
-                    Spacer(minLength: .ui(8))
-                    ModelChip(model: model)
-                    if dictationEnabled {
-                        DictationControl(controller: dictation, composer: model.composer, project: model.selectedProject?.name,
-                                         branch: model.gitStatus.status(for: model.selectedWorkingDirectory)?.branch)
-                    }
-                    SendControl(model: model, composer: model.composer, reduceMotion: reduceMotion)
-                }.padding(.horizontal, .ui(8)).padding(.bottom, .ui(8))
-            }.modifier(ComposerChrome(focused: composerFocused))
-                // Rises above the composer's top edge, over the transcript.
-                .overlay(alignment: .topLeading) {
-                    SkillSuggestionMenu(controller: skillSuggestions)
-                        .padding(.horizontal, .ui(8))
-                        .alignmentGuide(.top) { $0[.bottom] + 6 }
-                }
-                .frame(maxWidth: columnWidth).padding(.horizontal, .ui(24))
-            composerContextBar
         }
         .animation(AppMotion.standard(reduceMotion), value: model.currentAction?.id)
         .animation(AppMotion.standard(reduceMotion), value: model.currentSettingsProposal?.id)
@@ -473,6 +348,7 @@ struct ChatView: View {
                                             // A late write-back of an earlier slide must not override a newer wish.
                                             syncInspector()
                                         })) {
+            SplitColumn {
             Group {
                 if let current = preview.current, !preview.expanded {
                     DocumentPreviewView(session: preview, model: current, onQuote: quoteIntoDraft,
@@ -482,6 +358,7 @@ struct ChatView: View {
                     ProjectFilesView(files: files, open: { openPreview($0, line: nil) },
                                      addToMessage: { model.addDroppedFiles([$0]) }, close: { showingFiles = false })
                 }
+            }
             }
             .inspectorColumnWidth(520)
         }
@@ -527,6 +404,168 @@ struct ChatView: View {
         }
         .onChange(of: preview.expanded) { _, expanded in model.documentExpanded = expanded }
         .onDisappear { model.documentExpanded = false }
+    }
+
+    // The slots of `ChatPaneLayout`: each stays one view even when it has nothing to show.
+    private var topBars: some View {
+        VStack(spacing: 0) {
+            if !model.currentAgentAuthenticated {
+                HStack {
+                    Text(model.profile(model.currentAgent)?.signInPrompt() ?? "").font(.ui(.callout))
+                    Spacer()
+                    Button(model.currentAgentConnected ? L10n.text("Войти", "Sign in") : L10n.text("Подключиться", "Connect")) { Task { await model.loginCurrentAgent() } }
+                        .buttonStyle(AppButtonStyle()).disabled(model.anyAgentConnecting)
+                    // A per-chat engine signs in in a terminal; the app learns the result when asked.
+                    if !model.traits(model.currentAgent).contains(.sharedEngine) && model.currentAgentConnected {
+                        Button(L10n.text("Проверить вход", "Check sign-in")) { Task { await model.refreshAccount(model.currentAgent) } }
+                    }
+                }.padding()
+            }
+            if let chat = model.selectedChat {
+                HandoffPlanBar(model: model, chat: chat)
+                HandoffNavigationBar(model: model, chat: chat)
+            }
+            if let notice = model.localHistoryNotice {
+                Text(notice).font(.ui(.caption)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(8))
+            }
+            if let origin = model.selectedChat?.handoffOrigin {
+                HStack {
+                    Text(L10n.text("Контекст из чата", "Context from chat") + ": " + origin.conversation.value)
+                        .font(.ui(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
+                }.padding(.horizontal, .ui(24))
+            }
+        }
+        // What the pane has no room for is cut, not drawn over its neighbors.
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top).clipped()
+    }
+
+    private var cards: some View {
+        VStack(spacing: 0) {
+            // Without a card there is no scroll view under the conversation.
+            if model.currentAction != nil || model.currentSettingsProposal != nil || model.currentHandoffProposal != nil {
+            ScrollView(.vertical) {
+            VStack(spacing: 0) {
+            if let action = model.currentAction {
+                ActionView(action: action, model: model).id(action.id)
+                    .task(id: "\(action.id):\(model.loadingChat):\(covered)") {
+                        if NSApplication.shared.isActive { model.markActionRead(action) }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                        model.markActionRead(action)
+                    }
+                    // Same column as the composer it sits on, and it arrives from the composer's side.
+                    .frame(minWidth: 0, maxWidth: columnWidth).padding(.horizontal, .ui(24))
+                    .transition(AppMotion.slide(from: .bottom, reduceMotion))
+            }
+            if let review = model.currentSettingsProposal {
+                SettingsProposalCard(model: model, review: review).id(review.id)
+                    .frame(minWidth: 0, maxWidth: columnWidth).padding(.horizontal, .ui(24))
+                    .transition(AppMotion.slide(from: .bottom, reduceMotion))
+            }
+            if let proposal = model.currentHandoffProposal {
+                HandoffProposalCard(model: model, proposal: proposal, remainingCount: model.currentHandoffProposals.count)
+                    .id(proposal.id)
+                    .frame(minWidth: 0, maxWidth: columnWidth).padding(.horizontal, .ui(24))
+                    .transition(AppMotion.slide(from: .bottom, reduceMotion))
+            }
+            }.frame(maxWidth: .infinity).background(OverlayScrollers())
+            }.scrollBounceBehavior(.basedOnSize).transition(AppMotion.slide(from: .bottom, reduceMotion))
+            }
+        }
+    }
+
+    private var strips: some View {
+        VStack(spacing: 0) {
+            if let chat = model.selectedChat, chat.isScheduledRecord, !model.selectedChatIsArchived {
+                Label(WorkspaceModel.scheduledRecordFollowUpNotice, systemImage: "clock.arrow.circlepath")
+                    .font(.ui(.callout)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(8))
+            }
+            if let chat = model.selectedChat { CrossReviewBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
+            if let chat = model.selectedChat { TurnStallBanner(model: model, chatID: chat.id, columnWidth: columnWidth) }
+            if let chat = model.selectedChat { TurnProgressBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
+            if let chat = model.selectedChat { SubagentsBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
+            if let chat = model.selectedChat {
+                ChatServersBar(label: chat.nativeSession?.nativeID, folder: model.selectedWorkingDirectory, columnWidth: columnWidth)
+            }
+            if let chat = model.selectedChat, let notice = model.backgroundWaitNotice(chat.id) {
+                HStack(alignment: .firstTextBaseline, spacing: .ui(12)) {
+                    Label(notice, systemImage: "hourglass").foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    if model.canStopBackgroundTasks(chat.id) {
+                        Button { Task { await model.stopBackgroundTasks(threadID: chat.id) } } label: {
+                            Label(L10n.text("Остановить фоновые задачи", "Stop background tasks"), systemImage: "stop.circle")
+                        }
+                        .controlSize(.small).fixedSize()
+                        .disabled(model.stoppingTasks.contains(WorkspaceModel.stopKey(threadID: chat.id, task: nil)))
+                        .help(L10n.text("Остановить все фоновые задачи и подагентов этого чата. Чат останется открытым.",
+                                        "Stop all background tasks and sub-agents of this chat. The chat stays open."))
+                    }
+                }
+                .font(.ui(.callout))
+                .frame(maxWidth: columnWidth, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(8))
+            }
+            if let chat = model.selectedChat { LimitResumeBar(model: model, chat: chat, columnWidth: columnWidth) }
+            if model.selectedChatIsArchived, let chat = model.selectedChat {
+                HStack {
+                    Label(L10n.text("Чат в архиве. Полный вывод инструментов сокращён до кратких строк и после восстановления не возвращается.", "This chat is archived. Full tool output was reduced to one-line summaries and does not come back when the chat is restored."), systemImage: "archivebox")
+                    Spacer()
+                    Button(L10n.text("Восстановить", "Restore")) { Task { await model.setChatArchived(chat.id, archived: false) } }
+                        .buttonStyle(AppButtonStyle(kind: .text)).disabled(!model.canExplicitlyDeleteChat(chat.id))
+                }.frame(maxWidth: columnWidth).padding(.horizontal, .ui(24)).padding(.vertical, .ui(12))
+            }
+            QueuePanel(model: model, columnWidth: columnWidth,
+                       fileDrop: ChatFileDrop(enabled: true, targeted: $fileDropTargeted) { model.addDroppedFiles($0) })
+            BranchChangeBanner(model: model, width: columnWidth)
+        }
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top).clipped()
+    }
+
+    private var composerArea: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                ComposerEditor(composer: model.composer,
+                               placeholder: model.selectedChat?.isScheduledRecord == true ? L10n.text("Ответить в новом чате…", "Reply in a new chat…") : L10n.text("Напиши сообщение…", "Write a message…"),
+                               focused: $composerFocused, focusRequest: model.composerFocusRequest,
+                               height: min(max(composerHeight, composerMinHeight), 208), onContentHeight: resizeComposer,
+                               completion: skillSuggestions, dictation: dictation,
+                               onCancel: model.overviewBack == nil ? nil : { if model.escapeGoesBack { model.goBackInOverview() } }) {
+                    // While dictating, Return only stops it: the last words are still arriving.
+                    if dictation.isActive { dictation.stop() } else { Task { await model.send() } }
+                }
+                DictationNotice(controller: dictation)
+                if !model.roleRefusal.isEmpty {
+                    Label(model.roleRefusalNotice, systemImage: "exclamationmark.triangle.fill")
+                        .font(.ui(.caption)).foregroundStyle(AppPalette.problem)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16).padding(.bottom, 6)
+                }
+                HStack(spacing: .ui(6)) {
+                    if !model.selectedChatIsCoordinator, model.roleSelection != nil || !model.currentAddOns.isEmpty {
+                        OverriddenRoleChip(model: model)
+                    }
+                    if model.currentProjectSupportsVerifyBuild && model.currentChatSkipsVerifyBuild {
+                        skipVerifyBuildChip
+                    }
+                    Spacer(minLength: .ui(8))
+                    ModelChip(model: model)
+                    if dictationEnabled {
+                        DictationControl(controller: dictation, composer: model.composer, project: model.selectedProject?.name,
+                                         branch: model.gitStatus.status(for: model.selectedWorkingDirectory)?.branch)
+                    }
+                    SendControl(model: model, composer: model.composer, reduceMotion: reduceMotion)
+                }.padding(.horizontal, .ui(8)).padding(.bottom, .ui(8))
+            }.modifier(ComposerChrome(focused: composerFocused))
+                // Rises above the composer's top edge, over the transcript.
+                .overlay(alignment: .topLeading) {
+                    SkillSuggestionMenu(controller: skillSuggestions)
+                        .padding(.horizontal, .ui(8))
+                        .alignmentGuide(.top) { $0[.bottom] + 6 }
+                }
+                .frame(maxWidth: columnWidth).padding(.horizontal, .ui(24))
+            composerContextBar
+        }
     }
 
     private var skipVerifyBuildChip: some View {

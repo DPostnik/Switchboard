@@ -234,21 +234,3 @@ struct ActionView: View {
         }
     }
 }
-
-/// Bounds a view's height to `maxHeight` even when probed with `ProposedViewSize(width: 0, height: nil)`,
-/// preventing `ViewThatFits` or wrapped text inside `NavigationSplitView` from inflating the window.
-private struct CappedHeightLayout: Layout {
-    let maxHeight: CGFloat
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let child = subviews.first else { return .zero }
-        let capped = ProposedViewSize(
-            width: proposal.width,
-            height: proposal.height.map { min($0, maxHeight) } ?? maxHeight
-        )
-        let size = child.sizeThatFits(capped)
-        return CGSize(width: size.width, height: min(size.height, maxHeight))
-    }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
-    }
-}

@@ -669,6 +669,7 @@ private struct ChatChangesView: View {
 
     var body: some View {
         HSplitView {
+            SplitColumn {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 1) {
@@ -686,13 +687,16 @@ private struct ChatChangesView: View {
                 .onKeyPress(.downArrow) { step(1, proxy) }
                 .onKeyPress(.upArrow) { step(-1, proxy) }
             }
+            }
             .frame(minWidth: 220, idealWidth: 300, maxWidth: 460)
+            SplitColumn {
             Group {
                 if let file = files.openFile { ChatChangeDiffView(files: files, file: file, model: model) }
                 else {
                     Text(files.changed.isEmpty ? L10n.text("Нет изменённых файлов", "No changed files") : L10n.text("Выберите файл", "Choose a file"))
                         .foregroundStyle(AppPalette.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+            }
             }
             .frame(minWidth: 360, maxWidth: .infinity)
         }

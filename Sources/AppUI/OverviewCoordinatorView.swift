@@ -37,6 +37,8 @@ struct OverviewCoordinatorView: View {
             : pageHeight * 0.8 - .ui(118) - shownFieldHeight) - queueHeight)
         // The stack would shrink the queue's list to nothing before anything else; a low window still shows one row.
         let queueRoom = max(QueuePanel.estimatedHeight(count: 1), pageHeight - (decides ? cardRoom : .ui(118) + shownFieldHeight))
+        // What the header, the field and the queue leave; a taller card scrolls, so the field stays in a low window.
+        let maxCardHeight = pageHeight > 0 ? max(120, pageHeight - shownFieldHeight - min(queueHeight, queueRoom) - .ui(150)) : 520
         let expanded = coordinator.isExpanded
         VStack(spacing: .ui(8)) {
             if chat != nil || coordinator.starting {
@@ -54,7 +56,7 @@ struct OverviewCoordinatorView: View {
             }
             // An empty group would still take the stack's spacing.
             if decides {
-                Group {
+                BoundedVerticalScroll(maxHeight: maxCardHeight) {
                     if let action {
                         ActionView(action: action, model: model).id(action.id)
                     } else if let access {

@@ -1,3 +1,4 @@
+import AgentContract
 import AppKit
 import Foundation
 import SwiftUI
@@ -31,6 +32,18 @@ import AppTranscript
         return condition()
     }
     func remove() { try? FileManager.default.removeItem(at: root) }
+    /// The next step's card while another chat works in the same folder.
+    func showHandoffWithWarning() async throws {
+        model.handoffProposalDirectory = root.appendingPathComponent("proposals")
+        var busy = chat("busy", first); busy.title = "Launch handoff card navigation"
+        model.state.chats.append(busy)
+        model.runs["busy"] = ChatRunState(running: true)
+        try HandoffProposalInbox.write(HandoffProposal(id: "card", sourceChatID: "a", targetProjectID: first.id, targetProjectName: "first",
+                                                       title: "Next", prompt: "Do it"), directory: model.handoffProposalDirectory)
+        await model.refreshHandoffProposalsAsync()
+        #expect(model.currentHandoffProposal != nil)
+        #expect(model.handoffParallelEditConflict(projectID: first.id, sourceChatID: "a", useWorktree: false) != nil)
+    }
 }
 
 @Test(arguments: [true, false]) @MainActor func theWindowStartsInOverviewWhenThereAreProjects(hasProject: Bool) async throws {
@@ -442,4 +455,92 @@ import AppTranscript
     try await shot("7-tiles-dark-zoom"); state("zoom")
     model.showMode(.chats)
     try await shot("8-chats-dark-zoom"); state("chats zoom")
+}
+
+private let longLine = String(repeating: "A long line about /Users/example/project/file.swift. ", count: 30)
+
+/// What can take room from the conversation. Add a new card of the chat here.
+private enum ChatCard: String, CaseIterable, Sendable {
+    case handoffWithWarning, approval, accessRequest, errorAndWarning, everythingAtOnce, handoffWithWarningAndFiles
+
+    @MainActor func show(in fixture: ModeFixture) async throws {
+        let model = fixture.model
+        switch self {
+        case .handoffWithWarning: try await fixture.showHandoffWithWarning()
+        case .approval:
+            model.pending = [PendingAction(interaction: AgentInteraction(id: UUID(), session: .init(connection: .appClaude, nativeID: "a"), turn: "t",
+                                                                         kind: .approval(canAllow: true), reason: longLine, details: longLine,
+                                                                         command: longLine, workingDirectory: "/tmp"), threadID: "a")]
+        case .accessRequest:
+            var change = SettingsProposal.Change(project: fixture.first.path); change.addCommands = ["zsh payload.sh"]
+            let review = SettingsProposalReview(id: "access.json", proposal: SettingsProposal(chat: "a", reason: longLine, changes: [change]), state: model.state)
+            model.settingsProposals = [review]
+            model.settingsProposalBoundaryNotes = [review.id: [SettingsProposalBoundaryNote(projectID: fixture.first.id, command: "zsh payload.sh",
+                                                                                            provider: "Claude", effect: .leavesBoundary(set: nil))]]
+            #expect(model.currentSettingsProposal != nil)
+        case .errorAndWarning: model.error = longLine; model.warning = longLine
+        case .everythingAtOnce:
+            for card in [Self.handoffWithWarning, .approval, .errorAndWarning] { try await card.show(in: fixture) }
+            model.state.queuedMessages = (0..<3).map {
+                QueuedMessage(id: "q\($0)", threadID: "a", projectID: fixture.first.id, text: longLine, model: "claude", effort: "")
+            }
+        case .handoffWithWarningAndFiles:
+            try await fixture.showHandoffWithWarning()
+            model.navigation.filesToggle.send()
+        }
+    }
+}
+
+/// Whatever stands above the message field, the conversation scrolls to its end and the field stays in the window. A split view, and an
+/// inspector inside it, measure their content at zero width, where a wrapped text is thousands of points tall; the chat took that height
+/// and its lower part left the window (Daniil, 2026-12-20 and 2026-12-25).
+/// One window at a time: several at once hold the main thread past the deadlines of other tests.
+@Test(.serialized, arguments: ChatCard.allCases) @MainActor
+private func noCardPushesTheChatOutOfTheWindow(card: ChatCard) async throws {
+    _ = NSApplication.shared
+    let fixture = ModeFixture(), model = fixture.model; defer { fixture.remove() }
+    try await model.store.save(model.state)
+    for index in 0..<12 {
+        try await model.store.recordTranscriptItem(TranscriptItem(id: "m\(index)", kind: "assistant", text: longLine),
+                                                   conversationID: "a", source: .init(connection: .appClaude, nativeID: "a"))
+    }
+    await fixture.open("a"); model.showMode(.chats)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1300, height: 850),
+                          styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let host = NSHostingView(rootView: WorkspaceView(model: model)); host.sceneBridgingOptions = .all
+    window.contentView = host
+    window.orderBack(nil); defer { window.orderOut(nil) }
+    func find<T: NSView>(_ type: T.Type, in view: NSView, where matches: (T) -> Bool) -> T? {
+        if let hit = view as? T, matches(hit) { return hit }
+        for child in view.subviews {
+            if let hit = find(type, in: child, where: matches) { return hit }
+        }
+        return nil
+    }
+    func transcript() -> TranscriptScrollView? { find(TranscriptScrollView.self, in: host) { !$0.isDocument && $0.onOpenFile != nil } }
+    func field() -> ComposerTextView? { find(ComposerTextView.self, in: host) { $0.isEditable } }
+    #expect(await fixture.eventually { host.layoutSubtreeIfNeeded(); return transcript() != nil && field() != nil })
+    try await card.show(in: fixture)
+    for height: CGFloat in [850, 620] {
+        window.setContentSize(NSSize(width: 1300, height: height))
+        for _ in 0..<25 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(10)) }
+        let text = try #require(transcript()), composer = try #require(field())
+        if card == .handoffWithWarningAndFiles {
+            // About 1010 points without the panel, 490 beside it.
+            #expect(await fixture.eventually { host.layoutSubtreeIfNeeded(); return text.frame.width < 600 }, "the files panel is not open: \(text.frame.width)")
+        }
+
+        let visible = host.bounds
+        let textFrame = text.convert(text.bounds, to: host), fieldFrame = composer.convert(composer.bounds, to: host)
+        #expect(host.frame.height <= height + 1, "\(card) \(height)")
+        #expect(visible.contains(fieldFrame), "\(card) \(height): field \(fieldFrame) in \(visible)")
+        #expect(visible.insetBy(dx: -1, dy: -1).contains(textFrame), "\(card) \(height): conversation \(textFrame) in \(visible)")
+        #expect(textFrame.height >= 60, "\(card) \(height): conversation \(textFrame)")
+        // The text is laid out as it comes into view, so its end moves while scrolling to it.
+        #expect(await fixture.eventually {
+            text.transcript.scroll(NSPoint(x: 0, y: text.transcript.frame.maxY)); host.layoutSubtreeIfNeeded()
+            return text.contentView.bounds.maxY >= text.transcript.frame.maxY - 1
+        }, "\(card) \(height): \(text.contentView.bounds) of \(text.transcript.frame)")
+    }
 }

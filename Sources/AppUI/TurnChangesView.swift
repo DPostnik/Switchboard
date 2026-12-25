@@ -249,8 +249,8 @@ struct TurnChangesView: View {
                 Text(issue).foregroundStyle(AppPalette.muted).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HSplitView {
-                    fileList.frame(minWidth: 220, idealWidth: 300, maxWidth: 460)
-                    diff.frame(minWidth: 360, maxWidth: .infinity)
+                    SplitColumn { fileList }.frame(minWidth: 220, idealWidth: 300, maxWidth: 460)
+                    SplitColumn { diff }.frame(minWidth: 360, maxWidth: .infinity)
                 }
             }
         }

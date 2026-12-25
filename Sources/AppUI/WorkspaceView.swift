@@ -66,7 +66,7 @@ struct WorkspaceView: View {
             // sidebar is hidden); removing it only on the split view left it next to our own button.
             sidebar.toolbar(removing: .sidebarToggle)
         } detail: {
-            SplitColumn { detail }
+            SplitColumn(minimumHeight: 320) { detail } // The lowest window.
                 .background(AppPalette.canvas)
                 .background(WorkspacePageMotion(page: page, sidebar: sidebarVisibility.wrappedValue != .detailOnly, reduceMotion: reduceMotion))
         }
@@ -194,6 +194,7 @@ struct WorkspaceView: View {
         }
     }
     private var sidebar: some View {
+            SplitColumn {
             VStack(spacing: .ui(12)) {
                 HStack {
                     Text("Switchboard").font(.ui(.headline))
@@ -222,6 +223,7 @@ struct WorkspaceView: View {
                 if !selection.isEmpty { selectionBar.transition(AppMotion.slide(from: .bottom, reduceMotion)) }
                 sidebarDock
                 SidebarVersionLine(restart: restart, monitor: model.verificationObserver.runningBuild).padding(.horizontal, .ui(16)).padding(.bottom, .ui(10))
+            }
             }.background(AppPalette.sidebar)
                 .animation(sidebarAnimation, value: selection.isEmpty)
                 .navigationSplitViewColumnWidth(.ui(285))
@@ -385,6 +387,8 @@ struct WorkspaceView: View {
     }
     private var detail: some View {
             VStack(spacing: 0) {
+                if model.error != nil || model.warning != nil {
+                BoundedVerticalScroll(maxHeight: 150) {
                 if let error = model.error {
                     HStack(alignment: .top) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(AppPalette.problem)
@@ -404,6 +408,8 @@ struct WorkspaceView: View {
                     }.foregroundStyle(AppPalette.attentionInk).padding(.ui(12)).background(AppPalette.attentionWash, in: RoundedRectangle(cornerRadius: 10))
                         .padding(.horizontal, .ui(12)).padding(.top, .ui(8))
                         .transition(AppMotion.slide(from: .top, reduceMotion))
+                }
+                }.transition(AppMotion.slide(from: .top, reduceMotion))
                 }
                 ZStack {
                     // An opened chat stays under the pages: building it again took most of a second for a long conversation.
@@ -1101,18 +1107,5 @@ private struct SidebarDisclosureLayout: Layout {
         // Always lay out at natural height; only the enclosing viewport shrinks.
         subviews.first?.place(at: bounds.origin, anchor: .topLeading,
                               proposal: ProposedViewSize(width: bounds.width, height: nil))
-    }
-}
-
-/// Keeps a column's content from setting the window's height. The split view also measures a column at zero width, where any wrapped
-/// text is thousands of points tall; taking that height moved the sidebar, the message field and the scroll edges out of the window.
-struct SplitColumn: Layout {
-    /// The lowest window.
-    private static let minimumHeight: CGFloat = 320
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        CGSize(width: subviews[0].sizeThatFits(proposal).width, height: max(proposal.height ?? 0, Self.minimumHeight))
-    }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
