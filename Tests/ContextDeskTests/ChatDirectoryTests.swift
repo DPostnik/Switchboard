@@ -229,6 +229,11 @@ private func writeState(_ rows: [String: Any], to url: URL) throws {
     #expect(web.startedOnWeb && !other.startedOnWeb)
     model.noteChatReferences(chatID: caller.id, text: "switchboard-chat:" + web.id)
     #expect(ChatReferences.load(chat: caller.id) == [other.id, web.id])
+    var mobile = web
+    mobile.id = "mobile:" + UUID().uuidString.lowercased(); mobile.nativeSession = nil
+    model.state.chats.append(mobile)
+    model.noteChatReferences(chatID: caller.id, text: "switchboard-chat:" + mobile.id)
+    #expect(ChatReferences.load(chat: caller.id) == [other.id, web.id, mobile.id])
     #expect(model.chatDirectoryArguments(for: caller.id, script: directoryServer) == base)
 }
 

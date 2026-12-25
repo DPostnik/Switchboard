@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { language, t, tx } from '../i18n'
 import { s } from '../i18n/strings'
 import { commands } from '../protocol/commands'
-import { chatLinkID, chatReferenceLink, chatReferencePattern } from '../protocol/links'
+import { chatLinkID, chatReferenceLink, chatReferencePattern, extractChatLinkIDs } from '../protocol/links'
 import { mergeLive, withLiveActivity } from '../protocol/live'
 import { mergeTranscript, type TranscriptMessage } from '../protocol/messages'
 import { canRetry, deliveryPhase, outgoingKey, withOutgoing, type Outgoing } from '../protocol/outgoing'
@@ -165,20 +165,24 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
   const [restoring, setRestoring] = useState<Record<string, string>>({})
   // The chat to open once its restore puts it on the list; `from` is the chat whose answer asked for it.
   const [opening, setOpening] = useState<{ id: string; from: string } | null>(null)
+  // The chat whose link pointed to a chat that is not on the list.
+  const [unavailableIn, setUnavailableIn] = useState<string | null>(null)
+  // Links may spell a chat ID in another letter case; everything else uses the listed ID.
+  const listedID = (id: string) => device.snapshot.chats.find((value) => value.id.toLowerCase() === id.toLowerCase())?.id
   useEffect(() => {
     if (!opening) return
     const status = state.commands.find((command) => command.id === restoring[opening.id])?.status
     const left = opening.from !== chat.id
-    const listed = device.snapshot.chats.some((value) => value.id === opening.id)
+    const listed = listedID(opening.id)
     if (!left && !listed && status !== 'rejected' && status !== 'uncertain') return
     setOpening(null)
-    if (!left && listed) onOpen(opening.id)
+    if (!left && listed) onOpen(listed)
   }, [chat.id, device.snapshot.chats, onOpen, opening, restoring, state.commands])
   // Other chats: a chat reference opens its chat. Keyed by the ID list, so a snapshot update does not re-render messages.
   const listedIDs = device.snapshot.chats.map((value) => value.id).join('\n')
   const openLinks = useMemo<ChatLinkRender>(() => {
-    const listed = new Set(listedIDs.split('\n'))
-    return { inline: true, label: () => s('open'), disabled: (id) => !listed.has(id) }
+    const listed = new Set(listedIDs.toLowerCase().split('\n'))
+    return { inline: true, label: () => s('open'), disabled: (id) => !listed.has(id.toLowerCase()) }
   }, [listedIDs])
   const searchLinks = useMemo<ChatLinkRender | null>(() => {
     if (chat.chatSearch !== true) return null
@@ -186,7 +190,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
       const commandID = restoring[id]
       return commandID ? state.commands.find((command) => command.id === commandID) : undefined
     }
-    const isListedChat = (id: string) => device.snapshot.chats.some((value) => value.id === id)
+    const isListedChat = (id: string) => listedID(id) !== undefined
     return {
       label: (id) => {
         if (isListedChat(id)) return s('open')
@@ -202,10 +206,14 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
   const linkRender = searchLinks ?? openLinks
 
   const restore = async (id: string) => {
-    if (device.snapshot.chats.some((value) => value.id === id)) {
-      onOpen(id)
+    const listed = listedID(id)
+    setUnavailableIn(listed || chat.chatSearch === true ? null : chat.id)
+    if (listed) {
+      onOpen(listed)
       return
     }
+    // Only an archive-search answer may restore a chat; any other link just opens.
+    if (chat.chatSearch !== true) return
     const command = await engine.perform((owner) => commands.restore({ owner, device: device.id, project: chat.project }, id))
     if (!command) return
     setRestoring((value) => ({ ...value, [id]: command.id }))
@@ -515,6 +523,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
                 ))}
               </div>
             )}
+            {unavailableIn === chat.id && <p className="transcript-note error" role="alert">{s('chatLinkUnavailable')}</p>}
             {restoreErrors.map((error, index) => <p key={index} className="transcript-note error">{error}</p>)}
             {chat.handoffPlan && (
               <HandoffPlanCard engine={engine} device={device} chat={chat} plan={chat.handoffPlan} />
@@ -965,16 +974,17 @@ function userText(text: string, links: ChatLinkRender | null): ReactNode {
   if (!links?.inline) return text
   return text.split(new RegExp(`(${chatReferencePattern.source})`, 'gi')).map((part, index) => {
     const id = index % 2 === 1 ? chatLinkID(part) : null
-    return id && !links.disabled(id)
-      ? <button key={index} type="button" className="chat-open" data-restore={id} title={s('open')}>{part}</button>
-      : part
+    if (!id) return part
+    return links.disabled(id)
+      ? <span key={index} title={s('chatLinkUnavailable')}>{part}</span>
+      : <button key={index} type="button" className="chat-open" data-restore={id} title={s('open')}>{part}</button>
   })
 }
 
 const Message = memo(function Message({ message, links: allLinks = null, author = null, authorProvider = 'openai', onImageLoad, original, lang: langProp, delivery }: MessageProps) {
   const user = message.role === 'user'
   // Messages without chat links keep the cached block render.
-  const links = allLinks && message.text.includes('switchboard-chat:') ? allLinks : null
+  const links = allLinks && /switchboard-chat:/i.test(message.text) ? allLinks : null
   // Link and copy labels change with the restore state and the language; the HTML is rebuilt when they do.
   const labels = links ? collectLabels(message.text, links).join('|') : ''
   const lang = langProp ?? language()
@@ -1010,15 +1020,5 @@ const Message = memo(function Message({ message, links: allLinks = null, author 
 
 /** Labels of the chat links of one message, so its rendering updates when a restore progresses. */
 function collectLabels(text: string, links: ChatLinkRender): string[] {
-  if (!text.includes('switchboard-chat:')) return []
-  const ids = [...text.matchAll(/switchboard-chat:([^)\s>`,.;]+)/gi)].map((match) => match[1])
-  return ids.map((id) => {
-    let decoded = id
-    try {
-      decoded = decodeURIComponent(id)
-    } catch {
-      // Keep the raw value.
-    }
-    return links.label(decoded) + (links.disabled(decoded) ? '1' : '0')
-  })
+  return extractChatLinkIDs(text).map((id) => links.label(id) + (links.disabled(id) ? '1' : '0'))
 }

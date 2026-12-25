@@ -147,6 +147,7 @@ export const strings = {
   openInBrowser: ['Открыть в браузере', 'Open in browser'],
   opening: ['Открываем…', 'Opening…'],
   open: ['Открыть', 'Open'],
+  chatLinkUnavailable: ['Чат недоступен здесь: он в архиве, удалён или ещё не синхронизирован.', 'Chat unavailable here: it is archived, deleted, or not synced yet.'],
   restoreFailed: ['Не удалось открыть', 'Could not open'],
 
   // Dock

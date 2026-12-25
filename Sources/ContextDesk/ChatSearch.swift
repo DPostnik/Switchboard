@@ -90,9 +90,17 @@ extension DeskModel {
         return Dictionary(hits.map { ($0.chatID, $0.snippet) }, uniquingKeysWith: { first, _ in first })
     }
 
-    /// A `switchboard-chat:` link in an answer; an unknown or deleted chat is ignored.
-    func openChatLink(_ id: String) {
-        guard let chat = chat(id) else { return }
+    /// A clicked `switchboard-chat:` link or its chat ID. It only opens an existing chat, an archived one in the archive.
+    func openChatLink(_ raw: String) {
+        let id = ChatLink.parseID(raw) ?? raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let chat = chat(id) ?? state.chats.first(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame }) else {
+            error = L10n.text("Чат не найден. Возможно, он удалён.", "Chat not found. It may have been deleted.")
+            return
+        }
+        guard !isChangingChat(chat.id) else {
+            error = L10n.text("Чат сейчас изменяется. Попробуй ещё раз чуть позже.", "The chat is being changed. Try again in a moment.")
+            return
+        }
         Task { await openChat(chat) }
     }
 

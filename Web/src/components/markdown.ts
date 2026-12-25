@@ -21,6 +21,13 @@ function openChatButton(id: string, label: string): string {
   return `<button type="button" class="chat-open" data-restore="${escapeHTML(id)}" title="${escapeHTML(s('open'))}">${label}</button>`
 }
 
+/** A chat link as the current render shows it; `label` is safe HTML. */
+function chatLinkHTML(id: string, label: string, links: ChatLinkRender): string {
+  if (links.inline) return links.disabled(id) ? `<span title="${escapeHTML(s('chatLinkUnavailable'))}">${label}</span>` : openChatButton(id, label)
+  const disabled = links.disabled(id) ? ' disabled' : ''
+  return `<span class="chat-link"><span class="chat-link-title">${label}</span> <button type="button" class="restore-button" data-restore="${escapeHTML(id)}"${disabled}>${escapeHTML(links.label(id))}</button></span>`
+}
+
 /** Per-render options; parsing is synchronous, so a module slot is safe. */
 let chatLinks: ChatLinkRender | null = null
 
@@ -54,15 +61,13 @@ marked.use({
       chatLinks = links
       const id = chatLinkID(token.href)
       if (!id || !chatLinks) return `<span class="chat-link">${label}</span>`
-      if (chatLinks.inline) return chatLinks.disabled(id) ? label : openChatButton(id, label)
-      const disabled = chatLinks.disabled(id) ? ' disabled' : ''
-      return `<span class="chat-link"><span class="chat-link-title">${label}</span> <button type="button" class="restore-button" data-restore="${escapeHTML(id)}"${disabled}>${escapeHTML(chatLinks.label(id))}</button></span>`
+      return chatLinkHTML(id, label, chatLinks)
     },
     // Agents often cite chats in inline code.
     codespan(token: Tokens.Codespan) {
       const id = chatReferencePattern.exec(token.text)?.[0] === token.text ? chatLinkID(token.text) : null
-      if (!id || !chatLinks?.inline || chatLinks.disabled(id)) return false
-      return openChatButton(id, `<code>${escapeHTML(token.text)}</code>`)
+      if (!id || !chatLinks) return false
+      return chatLinkHTML(id, `<code>${escapeHTML(token.text)}</code>`, chatLinks)
     },
     // A code card as in the Mac transcript: language on the left, Copy on the right.
     code(token: Tokens.Code) {

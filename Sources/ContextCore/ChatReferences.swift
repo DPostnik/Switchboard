@@ -1,5 +1,28 @@
 import Foundation
 
+/// The one parser of `switchboard-chat:<chat ID>` links on the Mac; `Web/src/protocol/links.ts` follows the same rules.
+public enum ChatLink {
+    public static let scheme = "switchboard-chat"
+    /// IDs of chats started in the web client or on the phone carry a prefix before the UUID.
+    public static let knownIDPrefixes = [WebChats.prefix, "mobile:"]
+    /// A copied reference in prose or inline code; punctuation after the UUID stays outside.
+    public static let reference = try! NSRegularExpression(
+        pattern: #"(?<![\w:/.@-])"# + scheme + ":(?:" + knownIDPrefixes.joined(separator: "|") + #")?[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}(?![\w-])"#,
+        options: .caseInsensitive)
+
+    /// The chat ID of a link, or nil when the value is not a chat link or is malformed.
+    public static func parseID(_ value: String) -> String? {
+        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let head = value.range(of: scheme + ":", options: [.caseInsensitive, .anchored]) else { return nil }
+        var id = value[head.upperBound...]
+        if id.hasPrefix("//") { id = id.dropFirst(2) }
+        guard let decoded = String(id).removingPercentEncoding?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !decoded.isEmpty, decoded.utf16.count <= 500, decoded.rangeOfCharacter(from: forbidden) == nil else { return nil }
+        return decoded
+    }
+    private static let forbidden = CharacterSet.whitespacesAndNewlines.union(.controlCharacters).union(CharacterSet(charactersIn: "<>\""))
+}
+
 /// Chats the user named in another chat's messages (`switchboard-chat:<ID>` or a bare chat or session ID).
 /// The chat directory server lets a chat inspect only these chats unless the user gave it access to all chats.
 /// One owner-only JSON file per chat under `chat-references/`; it only grows while the chat exists.

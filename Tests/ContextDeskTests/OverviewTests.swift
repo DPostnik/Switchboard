@@ -399,7 +399,8 @@ private actor RunCounter {
 @Test @MainActor func copyingAReferenceConfirmsItAndOpensNothing() throws {
     let fixture = try OverviewFixture(enabled: false), model = fixture.model, pasteboard = NSPasteboard.withUniqueName(), feedback = OverviewCopyFeedback()
     defer { try? FileManager.default.removeItem(at: fixture.root); pasteboard.releaseGlobally() }
-    model.state.chats = [fixture.chat("one") { $0.unreadCompletionID = "c" }, fixture.chat("two")]
+    let uuid = "8730d1ab-25c4-4835-897b-a22a3cc707a5"
+    model.state.chats = [fixture.chat("one") { $0.unreadCompletionID = "c" }, fixture.chat(uuid), fixture.chat("mobile:" + uuid), fixture.chat("web:" + uuid)]
     model.openAttention(); model.attentionState.overviewTab = .needsYou; model.coordinator.isExpanded = true
     let chats = model.state.chats, open = model.chatID
     for chat in chats {
@@ -408,6 +409,43 @@ private actor RunCounter {
     }
     #expect(model.state.chats == chats && model.chatID == open && model.showingAttention && model.coordinator.isExpanded)
     #expect(model.attentionState.overviewTab == .needsYou && model.overviewUnreadDone.map(\.id) == ["one"])
+}
+
+@Test(arguments: ["", "mobile:", "web:"], [true, false]) @MainActor
+func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async throws {
+    let fixture = try OverviewFixture(enabled: false), model = fixture.model
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let active = prefix + UUID().uuidString, archived = prefix + UUID().uuidString
+    model.state.chats = [fixture.chat("source"), fixture.chat(active), fixture.chat(archived) { $0.archived = true }]
+    func start() async throws {
+        if fromOverview { model.openAttention(); model.coordinator.isExpanded = true }
+        else { await model.openChat(try #require(model.chat("source"))) }
+        model.error = nil
+    }
+    // A link, a bare ID and another letter case name the same chat.
+    for raw in [active, "switchboard-chat:" + active, active.lowercased()] {
+        try await start()
+        model.openChatLink(raw)
+        #expect(model.error == nil)
+        #expect(await fixture.eventually { model.chatID == active && !model.showingAttention })
+        #expect(!model.showingArchive)
+    }
+    try await start()
+    model.openChatLink("switchboard-chat:" + archived)
+    #expect(model.error == nil)
+    #expect(await fixture.eventually { model.chatID == archived && model.showingArchive })
+    #expect(model.isArchived(archived))
+
+    try await start()
+    let open = model.chatID, count = model.state.chats.count
+    model.openChatLink("switchboard-chat:" + prefix + UUID().uuidString)
+    #expect(model.error == L10n.text("Чат не найден. Возможно, он удалён.", "Chat not found. It may have been deleted."))
+    #expect(model.chatID == open && model.showingAttention == fromOverview && model.state.chats.count == count)
+
+    model.configuringBrowserChats = [active]
+    model.openChatLink(active)
+    #expect(model.error == L10n.text("Чат сейчас изменяется. Попробуй ещё раз чуть позже.", "The chat is being changed. Try again in a moment."))
+    #expect(model.chatID == open && model.showingAttention == fromOverview)
 }
 
 @Test @MainActor func aCardOfTheQueueDeliversItsActionOnce() async throws {

@@ -17,7 +17,7 @@ extension NSAttributedString.Key {
     enum Chip: Int { case code, file, chat }
 
     /// `switchboard-chat:<chat id>` links, written by the chat-search agent, open that chat in the app.
-    public static let chatScheme = "switchboard-chat"
+    public static let chatScheme = ChatLink.scheme
     /// Set by the app; without it chat links stay plain text.
     public static var openChat: ((String) -> Void)?
     /// Set by the app: opens the diff viewer for a turn's changes (chat ID, changes, repository-relative file to select);
@@ -54,7 +54,7 @@ extension NSAttributedString.Key {
         switch scheme {
         case "http", "https": return url.host?.isEmpty == false ? url : nil
         case "mailto": return url
-        case chatScheme: return openChat != nil && !(url.absoluteString.dropFirst(chatScheme.count + 1)).isEmpty ? url : nil
+        case chatScheme: return openChat != nil && ChatLink.parseID(value) != nil ? url : nil
         case "file": return url.host == nil || url.host == "" || url.host == "localhost" ? url : nil
         default: return nil
         }
@@ -258,11 +258,12 @@ extension NSAttributedString.Key {
     private static func link(_ text: String, url: URL, line: String?, style: [NSAttributedString.Key: Any],
                              options: Options, keepText: Bool = false) -> NSAttributedString {
         var style = style
+        let isChat = url.scheme?.lowercased() == chatScheme
         style[.link] = url
-        style[.toolTip] = url.isFileURL ? url.path + (line ?? "") : url.scheme == chatScheme ? L10n.text("Открыть чат", "Open the chat") : url.absoluteString
+        style[.toolTip] = url.isFileURL ? url.path + (line ?? "") : isChat ? L10n.text("Открыть чат", "Open the chat") : url.absoluteString
         style[.foregroundColor] = DeskPalette.ns.accentDeep
         // Marked in every message, the user's own included: the icon tells a chat from a site or a file.
-        if url.scheme == chatScheme {
+        if isChat {
             style[.inlineChip] = Chip.chat.rawValue
             let attachment = NSTextAttachment()
             if let icon = chatIcon(DeskPalette.ns.accentDeep) {
@@ -298,14 +299,11 @@ extension NSAttributedString.Key {
         return result
     }
 
-    private static let chatReference = try? NSRegularExpression(
-        pattern: #"(?<![\w:/.@-])"# + chatScheme + #":(?:web:)?[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}(?![\w-])"#, options: .caseInsensitive)
-
     /// Copied chat references (`switchboard-chat:<ID>`) in prose and inline code become links.
     private static func linkChatReferences(in chunk: NSMutableAttributedString, options: Options) {
         let string = chunk.string
-        guard string.contains(chatScheme + ":"), let chatReference else { return }
-        for match in chatReference.matches(in: string, range: NSRange(location: 0, length: chunk.length)).reversed() {
+        guard string.range(of: chatScheme + ":", options: .caseInsensitive) != nil else { return }
+        for match in ChatLink.reference.matches(in: string, range: NSRange(location: 0, length: chunk.length)).reversed() {
             let text = (string as NSString).substring(with: match.range)
             guard let url = destination(text) else { continue }
             let style = chunk.attributes(at: match.range.location, effectiveRange: nil)

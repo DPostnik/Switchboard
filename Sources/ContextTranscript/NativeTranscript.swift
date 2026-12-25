@@ -2311,8 +2311,8 @@ public struct NativeTranscript: NSViewRepresentable {
             needsLayout = true
             return true
         }
-        if value.hasPrefix(TranscriptLinks.chatScheme + ":") {
-            TranscriptLinks.openChat?(String(value.dropFirst(TranscriptLinks.chatScheme.count + 1)))
+        if let id = ChatLink.parseID(value) {
+            TranscriptLinks.openChat?(id)
             return true
         }
         guard let url = TranscriptLinks.destination(value) else { return true }

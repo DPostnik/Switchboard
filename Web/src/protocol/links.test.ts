@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { chatLinkID, chatReferenceLink, chatReferenceText, extractChatLinks } from './links'
+import { chatLinkID, chatReferenceLink, chatReferenceText, extractChatLinkIDs, extractChatLinks } from './links'
 
 describe('switchboard-chat links', () => {
   it('extracts chat links with titles in order, each chat once', () => {
@@ -24,6 +24,15 @@ describe('switchboard-chat links', () => {
 
   it('ignores links inside code', () => {
     expect(extractChatLinks('```\n[x](switchboard-chat:abc)\n```\n`[y](switchboard-chat:def)`')).toEqual([])
+  })
+
+  it.each(['', 'mobile:', 'web:'])('finds %s IDs in links, prose and inline code without the punctuation', (prefix) => {
+    const id = prefix + '1d41b3cb-0b14-4da5-888f-bf0e8a300fb2'
+    const link = 'switchboard-chat:' + id
+    for (const text of [link, `\`${link}\``, `[x](${link})`, `[x](switchboard-chat:${encodeURIComponent(id)})`]) {
+      for (const mark of ['', ...'.,;:!?)]»—']) expect(extractChatLinkIDs(text + mark)).toEqual([id])
+    }
+    expect(extractChatLinkIDs(`${link} [x](${link})`)).toEqual([id])
   })
 
   it('parses only well-formed chat hrefs', () => {

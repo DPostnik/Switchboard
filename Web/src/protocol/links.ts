@@ -4,8 +4,8 @@ import { language, type Language } from '../i18n'
 
 export const chatLinkScheme = 'switchboard-chat:'
 
-/** A copied chat reference written as plain text, e.g. `switchboard-chat:web:<UUID>`. */
-export const chatReferencePattern = /(?<![\w:/.@-])switchboard-chat:(?:web:)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\w-])/i
+/** A copied chat reference written as plain text, e.g. `switchboard-chat:web:<UUID>`; punctuation after it stays outside. */
+export const chatReferencePattern = /(?<![\w:/.@-])switchboard-chat:(?:(?:web|mobile):)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\w-])/i
 
 /** Typed chat link (`switchboard-chat:<id>`), matching the Mac app's "Copy chat ID". */
 export function chatReferenceLink(id: string): string {
@@ -72,4 +72,10 @@ export function extractChatLinks(markdown: string): ChatLink[] {
   walk(new Lexer({ gfm: true }).lex(markdown), found)
   const seen = new Set<string>()
   return found.filter((link) => (seen.has(link.id) ? false : (seen.add(link.id), true)))
+}
+
+/** Chat IDs of every Markdown link and plain or inline-code reference in a text, each once. */
+export function extractChatLinkIDs(text: string): string[] {
+  const references = [...text.matchAll(new RegExp(chatReferencePattern, 'gi'))].flatMap((match) => chatLinkID(match[0]) ?? [])
+  return [...new Set([...extractChatLinks(text).map((link) => link.id), ...references])]
 }

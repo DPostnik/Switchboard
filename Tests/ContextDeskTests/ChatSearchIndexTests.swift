@@ -480,6 +480,38 @@ private func call(_ id: Int, _ name: String, _ arguments: [String: Any]) -> [Str
     #expect(links("switchboard-chat:<UUID> x\(mac) \(mac)0 switchboard-chat:abc").isEmpty)
 }
 
+@Test func chatLinkParsingAcceptsOnlyWellFormedIDs() {
+    #expect(ChatLink.parseID(" SWITCHBOARD-CHAT://abc ") == "abc")
+    #expect(ChatLink.parseID("switchboard-chat:mobile%3Aabc") == "mobile:abc")
+    #expect(ChatLink.parseID("switchboard-chat:" + String(repeating: "x", count: 500))?.count == 500)
+    for malformed in ["", "abc", "https://example.com", "switchboard-chat:", "switchboard-chat://", "switchboard-chat:a%20b", "switchboard-chat:%E0%A4%A",
+                      "switchboard-chat:a%00b", "switchboard-chat:<UUID>", "switchboard-chat:a%22", "switchboard-chat:" + String(repeating: "x", count: 501)] {
+        #expect(ChatLink.parseID(malformed) == nil, "\(malformed)")
+    }
+}
+
+@MainActor @Test(arguments: ["", "mobile:", "web:"]) func clickedChatReferencesPassTheirIDToTheApp(prefix: String) throws {
+    let previous = TranscriptLinks.openChat; defer { TranscriptLinks.openChat = previous }
+    var opened: [String] = []
+    TranscriptLinks.openChat = { opened.append($0) }
+    let id = prefix + "8730d1ab-25c4-4835-897b-a22a3cc707a5", link = "switchboard-chat:" + id
+    let encoded = link.replacingOccurrences(of: prefix, with: prefix.replacingOccurrences(of: ":", with: "%3A"))
+    let punctuated = [".", ",", ";", ":", "!", "?", ")", "]", "»", "—"].flatMap { [link + $0, "`\(link)`" + $0] }
+    for text in [link, "`\(link)`", "[Chat](\(link))", "[Chat](\(encoded))", "SWITCHBOARD-CHAT:" + id] + punctuated {
+        let view = TranscriptScrollView()
+        view.update(items: [TranscriptItem(id: "a", kind: "assistant", text: text)], conversationID: "links", followOutput: false)
+        let storage = try #require(view.transcript.textStorage)
+        var clicks = 0
+        opened = []
+        storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard let url = value as? URL, ChatLink.parseID(url.absoluteString) != nil else { return }
+            clicks += 1
+            _ = view.textView(view.transcript, clickedOnLink: url, at: range.location)
+        }
+        #expect(clicks == 1 && opened == [id], "\(text)")
+    }
+}
+
 @Test func chatDirectoryArgumentsCarryIndexAndRecipe() {
     #expect(ChatDirectory.serverArguments(script: "/s.py", snapshot: "/d.json", chat: "c") == ["/s.py", "--snapshot", "/d.json", "--chat", "c"])
     #expect(ChatDirectory.serverArguments(script: "/s.py", snapshot: "/d.json", chat: "c", index: "/i.sqlite", recipe: "/r.md")

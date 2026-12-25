@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest'
+import { s } from '../i18n/strings'
 import { renderMarkdown, type ChatLinkRender } from './markdown'
 
 const mac = 'switchboard-chat:8730D1AB-25C4-4835-897B-A22A3CC707A5'
@@ -27,6 +28,31 @@ describe('chat references in messages', () => {
     expect(targets('```\n' + mac + '\n```')).toEqual([])
     expect(targets(mac, null)).toEqual([])
     expect(renderMarkdown(mac, null)).toContain(mac)
+  })
+
+  it.each(['', 'mobile:', 'web:'])('renders %s references as buttons in chats and archive search', (prefix) => {
+    const value = prefix + '1d41b3cb-0b14-4da5-888f-bf0e8a300fb2'
+    const link = 'switchboard-chat:' + value
+    for (const links of [{ inline: true, label: () => 'Open', disabled: () => false }, { label: () => 'Open', disabled: () => false }] as ChatLinkRender[]) {
+      for (const text of [link, `\`${link}\``, `[x](${link})`, `[x](switchboard-chat:${encodeURIComponent(value)})`]) {
+        for (const mark of ['', ...'.,;:!?)]»—']) {
+          expect(targets(text + mark, links)).toEqual([value])
+          const root = document.createElement('div')
+          root.innerHTML = renderMarkdown(text + mark, links)
+          if (links.inline) expect(['x', link]).toContain(root.querySelector('button')!.textContent)
+          expect(root.textContent!.trim().endsWith(mark)).toBe(true)
+        }
+      }
+    }
+  })
+
+  it('says why an unlisted reference is not clickable', () => {
+    const missing = 'switchboard-chat:mobile:00000000-0b14-4da5-888f-bf0e8a300fb2'
+    for (const text of [missing, `\`${missing}\``, `[x](${missing})`]) {
+      const html = renderMarkdown(text, inline)
+      expect(html).toContain(`title="${s('chatLinkUnavailable')}"`)
+      expect(html).not.toContain('<button')
+    }
   })
 
   it('keeps == comparisons and ==text== literal in markdown', () => {
