@@ -228,6 +228,88 @@ import ContextTranscript
     }
 }
 
+/// Collapsing an expanded document preview (Markdown or Quick Look media) must not leave a transparent
+/// NSViewRepresentable host over the chat blocking clicks to the composer and transcript.
+@Test @MainActor func collapsingExpandedPreviewLeavesChatInteractive() async throws {
+    _ = NSApplication.shared
+    let fixture = ModeFixture(), model = fixture.model; defer { fixture.remove() }
+    try FileManager.default.createDirectory(at: fixture.root, withIntermediateDirectories: true)
+    let markdown = fixture.root.appendingPathComponent("note.md")
+    try "# Hello\n\nBody".write(to: markdown, atomically: true, encoding: .utf8)
+    let quickLook = fixture.root.appendingPathComponent("clip.txt")
+    try "Quick Look body".write(to: quickLook, atomically: true, encoding: .utf8)
+
+    try await model.store.save(model.state)
+    try await model.store.recordTranscriptItem(TranscriptItem(id: "a1", kind: "assistant", text: "Files ready"),
+                                               conversationID: "a", source: .init(connection: .appClaude, nativeID: "a"))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 720),
+                          styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let host = NSHostingView(rootView: DeskView(model: model))
+    host.sceneBridgingOptions = .all
+    window.contentView = host
+    window.orderBack(nil); defer { window.orderOut(nil) }
+    model.coordinator.composer.text = "Coord"
+
+    func findEditor() -> ComposerTextView? {
+        func find(_ view: NSView) -> ComposerTextView? {
+            (view as? ComposerTextView).flatMap { $0.string == model.coordinator.composer.text ? nil : $0 } ?? view.subviews.lazy.compactMap(find).first
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        return window.contentView.flatMap(find)
+    }
+    func findTranscript() -> TranscriptScrollView? {
+        func find(_ view: NSView) -> TranscriptScrollView? {
+            if let tr = view as? TranscriptScrollView, !tr.isDocument, tr.onOpenFile != nil { return tr }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        return window.contentView.flatMap(find)
+    }
+    func assertChatInteractive(_ label: String) throws {
+        window.contentView?.layoutSubtreeIfNeeded()
+        let ed = try #require(findEditor(), "\(label): no editor")
+        let edHit = host.hitTest(ed.convert(NSPoint(x: ed.bounds.midX, y: ed.bounds.midY), to: nil))
+        #expect(ed.isEditable, "\(label): editor not editable")
+        #expect(edHit === ed || edHit?.isDescendant(of: ed) == true, "\(label): editor hit was \(String(describing: edHit))")
+        let tr = try #require(findTranscript(), "\(label): no transcript")
+        let trHit = host.hitTest(tr.convert(NSPoint(x: tr.bounds.midX, y: tr.bounds.midY), to: nil))
+        #expect(trHit === tr || trHit?.isDescendant(of: tr) == true, "\(label): transcript hit was \(String(describing: trHit))")
+    }
+
+    await fixture.open("a")
+    #expect(await fixture.eventually { findEditor()?.isEditable == true && findTranscript() != nil })
+    try assertChatInteractive("before-preview")
+
+    let expandKey = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0,
+                                                  windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                                                  isARepeat: false, keyCode: 36))
+    let escKey = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                               windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                                               isARepeat: false, keyCode: 53))
+
+    func pressUntil(_ event: NSEvent, _ condition: () -> Bool) async -> Bool {
+        for _ in 0..<60 {
+            if condition() { return true }
+            _ = window.performKeyEquivalent(with: event)
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return condition()
+    }
+
+    for (label, url) in [("markdown", markdown), ("quicklook", quickLook)] {
+        let tr = try #require(findTranscript(), "\(label): no transcript to open preview")
+        tr.onOpenFile?(url, nil)
+        #expect(await pressUntil(expandKey) { model.documentExpanded }, "\(label): did not expand")
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(await pressUntil(escKey) { !model.documentExpanded }, "\(label): did not collapse")
+        try await Task.sleep(for: .milliseconds(250))
+        _ = window.performKeyEquivalent(with: escKey)
+        try await Task.sleep(for: .milliseconds(250))
+        try assertChatInteractive("after-\(label)")
+    }
+}
+
 /// In the middle of the window the switch was under the screen's notch; it stands after the window buttons in both modes. A sidebar
 /// shown at launch did not come back from Overview, because its own collapse was saved as the user's choice.
 @Test @MainActor func theSwitchStaysByTheWindowButtonsAndTheSidebarComesBack() async throws {

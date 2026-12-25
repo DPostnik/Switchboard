@@ -503,13 +503,17 @@ struct ChatView: View {
         .overlay {
             ZStack {
                 if preview.expanded, let current = preview.current {
-                    // Grows out of the inspector's side and returns there; only scale and opacity animate, never the frame.
+                    // Grows out of the inspector's side; collapse is immediate because an animated removal
+                    // transition on macOS leaves the NSViewRepresentable host at alpha 0 covering the chat.
                     DocumentPreviewView(session: preview, model: current, onQuote: quoteIntoDraft)
                         .id(current.id)
                         .background(DeskPalette.canvas)
-                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98, anchor: .trailing)))
+                        .transition(.asymmetric(
+                            insertion: reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98, anchor: .trailing)),
+                            removal: .identity
+                        ))
                 }
-            }.animation(DeskMotion.standard(reduceMotion, response: 0.28) ?? .easeOut(duration: 0.12), value: preview.expanded)
+            }.animation(preview.expanded ? (DeskMotion.standard(reduceMotion, response: 0.28) ?? .easeOut(duration: 0.12)) : nil, value: preview.expanded)
         }
         .onChange(of: preview.expanded) { _, expanded in model.documentExpanded = expanded }
         .onDisappear { model.documentExpanded = false }
