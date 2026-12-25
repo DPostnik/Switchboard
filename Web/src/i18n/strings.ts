@@ -419,6 +419,8 @@ export const strings = {
   handoffPlanSpec: ['Спецификация', 'Spec'],
   handoffPlanCancelled: ['отменён', 'cancelled'],
   handoffPlanCancelledNote: ['План отменён. Оставшиеся шаги не будут выставляться.', 'This plan was cancelled. Remaining steps will not be staged.'],
+  handoffPlanClosed: ['закрыт', 'closed'],
+  handoffPlanClosedNote: ['План закрыт. Вернуть его можно в Switchboard на Mac.', 'This plan is closed. You can restore it in Switchboard on the Mac.'],
   handoffPlanAutoBadge: ['Авто', 'Auto'],
   handoffPlanPausedBadge: ['Пауза', 'Paused'],
   handoffPlanPause: ['Пауза', 'Pause'],

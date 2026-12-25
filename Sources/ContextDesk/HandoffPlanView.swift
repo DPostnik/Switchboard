@@ -44,7 +44,7 @@ private struct HandoffPlanRow: View {
         let control = model.handoffPlanControl(for: plan.id)
         let activeChatIDs = Set(model.activeChats.lazy.filter { !$0.isScheduledRecord }.map(\.id))
         let completed = plan.completedCount(control: control)
-        let cancelled = control.cancelledAt != nil
+        let cancelled = control.cancelledAt != nil, withdrawn = control.isWithdrawn
         let finished = plan.isFinished(control: control)
         let countdown = model.handoffPlanCountdowns[plan.id.lowercased()]
 
@@ -54,9 +54,9 @@ private struct HandoffPlanRow: View {
                 isPopoverPresented.toggle()
             } label: {
                 HStack(spacing: .ui(5)) {
-                    Image(systemName: cancelled ? "xmark.circle" : "list.number")
+                    Image(systemName: cancelled ? "xmark.circle" : withdrawn ? "archivebox" : "list.number")
                         .font(.ui(.caption2).weight(.semibold))
-                        .foregroundStyle(cancelled ? DeskPalette.muted : DeskPalette.accentDeep)
+                        .foregroundStyle(withdrawn ? DeskPalette.muted : DeskPalette.accentDeep)
                     Text(plan.title)
                         .font(.ui(.caption).weight(.semibold))
                         .foregroundStyle(DeskPalette.ink)
@@ -64,14 +64,15 @@ private struct HandoffPlanRow: View {
                         .truncationMode(.tail)
                     Text(cancelled
                          ? L10n.text("отменён", "cancelled")
+                         : withdrawn ? L10n.text("закрыт", "closed")
                          : "\(completed)/\(plan.steps.count)")
                         .font(.ui(.caption2).weight(.medium))
-                        .foregroundStyle(cancelled ? DeskPalette.muted : DeskPalette.accentDeep)
+                        .foregroundStyle(withdrawn ? DeskPalette.muted : DeskPalette.accentDeep)
                         .padding(.horizontal, .ui(5))
                         .padding(.vertical, .ui(1))
-                        .background(cancelled ? DeskPalette.subtle : DeskPalette.accentWash, in: Capsule())
+                        .background(withdrawn ? DeskPalette.subtle : DeskPalette.accentWash, in: Capsule())
                         .fixedSize()
-                    if !cancelled && !finished && control.autoAdvanceEnabled {
+                    if !withdrawn && !finished && control.autoAdvanceEnabled {
                         if let paused = control.pausedReason {
                             Text(L10n.text("Пауза", "Paused"))
                                 .font(.ui(.caption2).weight(.medium))
@@ -230,7 +231,7 @@ struct HandoffPlanPopover: View {
     var body: some View {
         let control = model.handoffPlanControl(for: plan.id)
         let activeChatIDs = Set(model.activeChats.filter { !$0.isScheduledRecord }.map(\.id))
-        let cancelled = control.cancelledAt != nil
+        let cancelled = control.cancelledAt != nil, withdrawn = control.isWithdrawn
         let finished = plan.isFinished(control: control)
         let remainingSteps = model.remainingStepsForAutoAdvanceReview(plan: plan)
         let operatorBlocked = model.operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat.id)
@@ -253,7 +254,11 @@ struct HandoffPlanPopover: View {
                     }
                 }
                 Spacer(minLength: .ui(8))
-                if !cancelled && !finished {
+                if !cancelled && withdrawn {
+                    Button(L10n.text("Вернуть план", "Restore plan")) { model.restoreHandoffPlan(plan.id) }
+                        .buttonStyle(DeskButtonStyle())
+                        .fixedSize()
+                } else if !cancelled && !finished {
                     Button(L10n.text("Отменить план", "Cancel plan")) {
                         confirmCancel = true
                     }
@@ -266,6 +271,11 @@ struct HandoffPlanPopover: View {
             if cancelled {
                 Text(L10n.text("План отменён. Оставшиеся шаги не будут выставляться.",
                                "This plan was cancelled. Remaining steps will not be staged."))
+                    .font(.ui(.caption))
+                    .foregroundStyle(DeskPalette.muted)
+            } else if withdrawn {
+                Text(L10n.text("План закрыт. Его шаги не запускаются, пока ты не вернёшь план.",
+                               "This plan is closed. Its steps do not start until you restore it."))
                     .font(.ui(.caption))
                     .foregroundStyle(DeskPalette.muted)
             } else if !finished && !remainingSteps.isEmpty {
@@ -445,7 +455,7 @@ struct HandoffPlanPopover: View {
                         let stepChat = stepChatID.flatMap { id in model.chat(id) }
                         let isDismissed = control.dismissedStepIDs.contains(stepKey)
                         let hasNextPending = plan.nextPendingStep(after: step.id, control: control) != nil
-                        let canManualFallback = !cancelled && status != .completed && status != .skipped && status != .pending && hasNextPending
+                        let canManualFallback = !withdrawn && status != .completed && status != .skipped && status != .pending && hasNextPending
                         let resolvedConfig = model.resolvedHandoffStepConfig(for: step, control: control)
                         let concrete = model.resolveValidatedHandoffModelAndEffort(
                             agent: resolvedConfig.agent,
@@ -480,7 +490,7 @@ struct HandoffPlanPopover: View {
                                         .padding(.vertical, .ui(1))
                                         .background(DeskPalette.accentWash, in: Capsule())
                                 }
-                                if status != .pending || cancelled {
+                                if status != .pending || withdrawn {
                                     if !stepModelLabel.isEmpty {
                                         Text(stepEffortLabel.map { "\(stepModelLabel) (\($0))" } ?? stepModelLabel)
                                             .font(.ui(.caption2))
@@ -502,7 +512,7 @@ struct HandoffPlanPopover: View {
                                         .foregroundStyle(DeskPalette.muted)
                                 }
                             }
-                            if !cancelled && status == .pending {
+                            if !withdrawn && status == .pending {
                                 HandoffPlanStepInlineControls(
                                     model: model,
                                     planID: plan.id,
@@ -526,13 +536,13 @@ struct HandoffPlanPopover: View {
                                         Task { await model.openChat(stepChat) }
                                     }
                                     .buttonStyle(DeskButtonStyle())
-                                } else if status == .uncertain {
+                                } else if status == .uncertain && control.closedAt == nil {
                                     Button(L10n.text("Сбросить и перевыставить шаг", "Reset & restage step")) {
                                         resetStepTarget = step
                                     }
                                     .buttonStyle(DeskButtonStyle())
                                 }
-                                if !cancelled && isDismissed && status == .staged {
+                                if !withdrawn && isDismissed && status == .staged {
                                     Button(L10n.text("Восстановить карточку шага", "Restore step card")) {
                                         model.restoreHandoffPlanStep(planID: plan.id, stepID: step.id, sourceChatID: chat.id)
                                     }
@@ -544,7 +554,7 @@ struct HandoffPlanPopover: View {
                                     }
                                     .buttonStyle(DeskButtonStyle())
                                 }
-                                if !cancelled && status == .pending {
+                                if !withdrawn && status == .pending {
                                     Button(L10n.text("Редактировать", "Edit")) {
                                         editingStepTarget = step
                                     }
@@ -553,7 +563,7 @@ struct HandoffPlanPopover: View {
                                         model.setHandoffPlanStepSkipped(planID: plan.id, stepID: step.id, skipped: true)
                                     }
                                     .buttonStyle(DeskButtonStyle())
-                                } else if !cancelled && status == .skipped {
+                                } else if !withdrawn && status == .skipped {
                                     Button(L10n.text("Вернуть шаг", "Unskip")) {
                                         model.setHandoffPlanStepSkipped(planID: plan.id, stepID: step.id, skipped: false)
                                     }

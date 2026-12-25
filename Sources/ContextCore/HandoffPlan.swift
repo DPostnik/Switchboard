@@ -121,6 +121,10 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     public var manualStepCompletions: [String: HandoffPlanManualCompletion]
     public var cancelledAt: Date?
     public var finishedAt: Date?
+    /// The user closed the unfinished plan; restoring clears it, unlike `cancelledAt`.
+    public var closedAt: Date?
+    /// Cancelled or closed: nothing of the plan may be staged or launched.
+    public var isWithdrawn: Bool { cancelledAt != nil || closedAt != nil }
     public var autoAdvanceEnabled: Bool
     public var autoAdvanceOpenChat: Bool
     public var planImmutableDigest: String?
@@ -141,6 +145,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         manualStepCompletions: [String: HandoffPlanManualCompletion] = [:],
         cancelledAt: Date? = nil,
         finishedAt: Date? = nil,
+        closedAt: Date? = nil,
         autoAdvanceEnabled: Bool = false,
         autoAdvanceOpenChat: Bool = false,
         planImmutableDigest: String? = nil,
@@ -157,6 +162,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         self.manualStepCompletions = manualStepCompletions
         self.cancelledAt = cancelledAt
         self.finishedAt = finishedAt
+        self.closedAt = closedAt
         self.autoAdvanceEnabled = autoAdvanceEnabled
         self.autoAdvanceOpenChat = autoAdvanceOpenChat
         self.planImmutableDigest = planImmutableDigest
@@ -168,7 +174,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case stepChatIDs, stepLaunchStates, dismissedStepIDs, skippedStepIDs, manualStepCompletions, cancelledAt, finishedAt
+        case stepChatIDs, stepLaunchStates, dismissedStepIDs, skippedStepIDs, manualStepCompletions, cancelledAt, finishedAt, closedAt
         case autoAdvanceEnabled, autoAdvanceOpenChat, planImmutableDigest, approvedSteps, stepOverrides, pausedReason, pausedDetail, evaluatedAutoAdvanceStepIDs
     }
 
@@ -181,6 +187,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         manualStepCompletions = try container.decodeIfPresent([String: HandoffPlanManualCompletion].self, forKey: .manualStepCompletions) ?? [:]
         cancelledAt = try container.decodeIfPresent(Date.self, forKey: .cancelledAt)
         finishedAt = try container.decodeIfPresent(Date.self, forKey: .finishedAt)
+        closedAt = try container.decodeIfPresent(Date.self, forKey: .closedAt)
         autoAdvanceEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoAdvanceEnabled) ?? false
         autoAdvanceOpenChat = try container.decodeIfPresent(Bool.self, forKey: .autoAdvanceOpenChat) ?? false
         planImmutableDigest = try container.decodeIfPresent(String.self, forKey: .planImmutableDigest)
@@ -794,6 +801,7 @@ public enum HandoffPlanStore {
     }
 
     /// Deletes completed or cancelled plans older than `retentionDays` when no active (non-archived) chat references them.
+    /// A closed plan stays, because the user can restore it.
     /// Returns the set of plan IDs removed from disk so callers can prune `SavedState.handoffPlanControls`.
     public static func sweepExpiredPlans(
         controls: [String: HandoffPlanControl],
@@ -814,6 +822,7 @@ public enum HandoffPlanStore {
             let planID = plan.id.lowercased()
             guard !activePlanIDs.contains(planID) else { continue }
             let control = controls[planID] ?? controls[plan.id]
+            guard control?.closedAt == nil else { continue }
             let terminalDate: Date?
             if let cancelledAt = control?.cancelledAt {
                 terminalDate = cancelledAt

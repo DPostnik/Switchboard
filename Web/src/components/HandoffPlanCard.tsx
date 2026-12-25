@@ -294,6 +294,8 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
   })()
 
   const cancelled = plan.cancelled === true
+  const closed = plan.closed === true
+  const withdrawn = cancelled || closed
   const finished = plan.finished === true
   const operatorBlocked = plan.operatorBlocked === true
 
@@ -392,9 +394,9 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
         >
           <span className="handoff-plan-title ellipsis">{plan.title}</span>
           <span className="handoff-plan-pill">
-            {cancelled ? s('handoffPlanCancelled') : `${plan.completedCount}/${plan.totalSteps}`}
+            {cancelled ? s('handoffPlanCancelled') : closed ? s('handoffPlanClosed') : `${plan.completedCount}/${plan.totalSteps}`}
           </span>
-          {!cancelled && !finished && plan.autoAdvanceEnabled && (
+          {!withdrawn && !finished && plan.autoAdvanceEnabled && (
             <span className={'handoff-plan-pill ' + (plan.pausedReason ? 'warn' : 'good')}>
               {plan.pausedReason ? s('handoffPlanPausedBadge') : s('handoffPlanAutoBadge')}
             </span>
@@ -446,6 +448,8 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
 
           {cancelled ? (
             <p className="handoff-plan-note muted">{s('handoffPlanCancelledNote')}</p>
+          ) : closed ? (
+            <p className="handoff-plan-note muted">{s('handoffPlanClosedNote')}</p>
           ) : !finished && remainingSteps.length > 0 && (
             <div className="handoff-plan-auto-box">
               <div className="handoff-plan-auto-row">
@@ -770,7 +774,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
               const stepEffortOpts = effortMenuOptions(stepEffortInfo.efforts, stepEffortInfo.defaultEffort)
               const stepEffortValue = step.effort ?? ''
               const stepEffectiveAddOns = canonicalRoleAddOns(step.effectiveRoleAddOns ?? step.roleAddOns ?? [])
-              const editablePending = !cancelled && step.status === 'pending'
+              const editablePending = !withdrawn && step.status === 'pending'
               return (
                 <div key={step.id} className={'handoff-plan-step status-' + step.status}>
                   <div className="handoff-plan-step-head">
@@ -854,7 +858,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                     <p className="handoff-plan-warn">{handoffSelectionIssueText(step.selectionIssue)}</p>
                   )}
                   {step.summary && <p className="handoff-plan-step-summary">{step.summary}</p>}
-                  {step.canStageNext && !cancelled && (
+                  {step.canStageNext && !withdrawn && (
                     <div className="handoff-plan-step-actions">
                       <button
                         type="button"
@@ -871,7 +875,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
             })}
           </div>
 
-          {!cancelled && !finished && (
+          {!withdrawn && !finished && (
             <div className="handoff-plan-footer">
               {confirmCancel ? (
                 <div className="handoff-plan-auto-actions">

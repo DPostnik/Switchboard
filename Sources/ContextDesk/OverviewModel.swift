@@ -64,13 +64,17 @@ struct OverviewChat: Identifiable, Equatable {
     }
 }
 
-/// Where an unfinished step stands: its chat works, it has not started, its chat ended or asks, or something went wrong.
+/// Where an unfinished step stands: its chat works, its chat waits for the user, it has not started, its chat ended, or something went wrong.
 enum OverviewPlanHealth: Equatable {
-    case running, waiting, stopped, failed
+    case running, waitingForUser, waiting, stopped, failed
+
+    /// The step's chat works or needs the user, so its plan stays in sight and cannot be closed.
+    var isBusy: Bool { self == .running || self == .waitingForUser }
 
     var title: String {
         switch self {
         case .running: L10n.text("Работает", "Running")
+        case .waitingForUser: L10n.text("Ждёт ответа", "Waiting for answer")
         case .waiting: L10n.text("Ждёт запуска", "Waiting to start")
         case .stopped: L10n.text("Остановлен", "Stopped")
         case .failed: L10n.text("Ошибка", "Failed")
@@ -80,11 +84,13 @@ enum OverviewPlanHealth: Equatable {
 
 struct OverviewPlanStep: Identifiable, Equatable {
     enum Status: Equatable {
-        case completed, skipped, open(OverviewPlanHealth)
+        /// `completedNotDone`: the agent finished the step but reported it as not done, or its chat ended with an error.
+        case completed, completedNotDone, skipped, open(OverviewPlanHealth)
 
         var title: String {
             switch self {
             case .completed: L10n.text("Готово", "Done")
+            case .completedNotDone: L10n.text("Не выполнен", "Not done")
             case .skipped: L10n.text("Пропущен", "Skipped")
             case .open(let health): health.title
             }
@@ -97,6 +103,24 @@ struct OverviewPlanStep: Identifiable, Equatable {
     var status: Status
     /// The step's chat, when it still exists.
     let chatID: String?
+
+    private static let notDone = try? NSRegularExpression(pattern: #"\bnot done\b|\bне (выполнен|сделан)о?\b"#, options: .caseInsensitive)
+    static func saysNotDone(_ summary: String?) -> Bool {
+        guard let summary, let notDone else { return false }
+        return notDone.firstMatch(in: summary, range: NSRange(summary.startIndex..., in: summary)) != nil
+    }
+}
+
+/// Why an unfinished plan is folded into "Old plans".
+enum OverviewPlanStaleReason: String, Equatable {
+    case neverLaunchedInArchivedChat, inactiveForWeek
+
+    var title: String {
+        switch self {
+        case .neverLaunchedInArchivedChat: L10n.text("Не запускался, исходный чат в архиве или удалён", "Never started; its source chat is archived or deleted")
+        case .inactiveForWeek: L10n.text("Нет активности больше недели", "No activity for over a week")
+        }
+    }
 }
 
 /// An unfinished handoff plan in the tile of the project its current step works in.
@@ -125,40 +149,92 @@ struct OverviewPlanProgress: Identifiable, Equatable {
     /// Why the current step does not move.
     let detail: String?
     let steps: [OverviewPlanStep]
+    /// The latest change of the plan, its steps or their chats. Never the source chat, which lives on without the plan.
+    let lastActivity: Date
+    let staleReason: OverviewPlanStaleReason?
+    let closedAt: Date?
+
+    var isOld: Bool { closedAt != nil || staleReason != nil }
+    var canClose: Bool { closedAt == nil && !Self.isBusy(steps) }
+    /// Why the plan is in "Old plans" or can be closed.
+    var reason: String {
+        if closedAt != nil { return L10n.text("Закрыт", "Closed") }
+        return staleReason?.title ?? detail ?? health.title
+    }
+    var progressLabel: String { L10n.text("\(completedSteps) из \(totalSteps)", "\(completedSteps) of \(totalSteps)") }
+    /// Progress, date and reason in one line, with the project when it is not obvious.
+    func summary(project: String?, now: Date = Date()) -> String {
+        [project, progressLabel, L10n.shortDate(closedAt ?? lastActivity, now: now), reason].compactMap(\.self).joined(separator: " · ")
+    }
+
+    private static func isBusy(_ steps: [OverviewPlanStep]) -> Bool {
+        steps.contains { if case .open(let health) = $0.status { health.isBusy } else { false } }
+    }
 
     var stepLabel: String { L10n.text("Шаг \(currentStepNumber) из \(totalSteps)", "Step \(currentStepNumber) of \(totalSteps)") }
 
-    /// Nil for a finished plan. `chatStates` has the active chats only; `hasChat` also knows the archived ones.
-    static func make(_ plan: HandoffPlan, control: HandoffPlanControl, chatStates: [String: ChatState], hasChat: (String) -> Bool) -> OverviewPlanProgress? {
-        guard control.finishedAt == nil, !plan.isFinished(control: control) else { return nil }
+    /// Every step with the reason it does not move. `chatStates` has the active chats only; `chat` also knows the archived ones.
+    fileprivate static func steps(of plan: HandoffPlan, control: HandoffPlanControl, chatStates: [String: ChatState],
+                                  chat: (String) -> Chat?) -> [(step: OverviewPlanStep, detail: String?)] {
         let active = Set(chatStates.keys)
-        var details: [String?] = []
-        var steps = plan.steps.enumerated().map { index, step in
-            let chatID = control.stepChatIDs[step.id.lowercased()] ?? control.stepChatIDs[step.id] ?? step.completedByChatID
-            let (status, detail) = status(plan.effectiveStatus(for: step, control: control, activeChatIDs: active), chat: chatID.flatMap { chatStates[$0] })
-            details.append(detail)
-            return OverviewPlanStep(id: step.id, number: index + 1, title: step.title, projectName: step.targetProjectName,
-                                    status: status, chatID: chatID.flatMap { hasChat($0) ? $0 : nil })
+        return plan.steps.enumerated().map { index, step in
+            let chatID = chatID(of: step, control), stepChat = chatID.flatMap(chat)
+            var (status, detail) = status(plan.effectiveStatus(for: step, control: control, activeChatIDs: active), chat: chatID.flatMap { chatStates[$0] })
+            if status == .completed, stepChat?.lastTurnFailed == true || OverviewPlanStep.saysNotDone(step.summary ?? manualCompletion(of: step, control)?.summary) {
+                status = .completedNotDone
+            }
+            return (OverviewPlanStep(id: step.id, number: index + 1, title: step.title, projectName: step.targetProjectName,
+                                     status: status, chatID: stepChat?.id), detail)
         }
+    }
+    private static func chatID(of step: HandoffPlanStep, _ control: HandoffPlanControl) -> String? {
+        control.stepChatIDs[step.id.lowercased()] ?? control.stepChatIDs[step.id] ?? step.completedByChatID
+    }
+    fileprivate static func manualCompletion(of step: HandoffPlanStep, _ control: HandoffPlanControl) -> HandoffPlanManualCompletion? {
+        control.manualStepCompletions[step.id.lowercased()] ?? control.manualStepCompletions[step.id]
+    }
+
+    private static func staleReason(_ plan: HandoffPlan, control: HandoffPlanControl, steps: [OverviewPlanStep], lastActivity: Date,
+                                    chat: (String) -> Chat?, now: Date) -> OverviewPlanStaleReason? {
+        guard control.closedAt == nil, !isBusy(steps) else { return nil }
+        let started = !control.stepLaunchStates.isEmpty || !control.stepChatIDs.isEmpty || steps.contains { if case .open = $0.status { false } else { true } }
+        if !started, chat(plan.sourceChatID)?.isArchived != false { return .neverLaunchedInArchivedChat }
+        return now.timeIntervalSince(lastActivity) >= 7 * 86_400 ? .inactiveForWeek : nil
+    }
+
+    /// Nil for a finished or cancelled plan; a closed one stays, so that it can be restored.
+    static func make(_ plan: HandoffPlan, control: HandoffPlanControl, chatStates: [String: ChatState], chat: (String) -> Chat?,
+                     now: Date = Date()) -> OverviewPlanProgress? {
+        guard control.cancelledAt == nil, control.closedAt != nil || (control.finishedAt == nil && !plan.isFinished(control: control)) else { return nil }
+        let entries = Self.steps(of: plan, control: control, chatStates: chatStates, chat: chat), details = entries.map(\.detail)
+        var steps = entries.map(\.step)
         // A step that has started wins over an earlier one that has not.
         let started = steps.firstIndex { if case .open(let health) = $0.status { health != .waiting } else { false } }
-        guard let index = started ?? steps.firstIndex(where: { if case .open = $0.status { true } else { false } }),
-              case .open(var health) = steps[index].status else { return nil }
+        // A closed plan may have finished afterwards; it then stands at its last step.
+        guard let index = started ?? steps.firstIndex(where: { if case .open = $0.status { true } else { false } }) ?? steps.indices.last else { return nil }
+        let open: OverviewPlanHealth? = if case .open(let health) = steps[index].status { health } else { nil }
+        var health = open ?? .stopped
         var detail = details[index], mode = control.autoAdvanceEnabled ? Mode.auto : .manual
         if control.autoAdvanceEnabled, let reason = control.pausedReason {
             let text = control.pausedDetail ?? reason.localizedDescription()
             mode = .paused(reason: text)
             // A chat that works again outlives the pause of the automatic start.
-            if health != .running, health != .failed {
+            if !health.isBusy, health != .failed {
                 if [.turnFailed, .uncertainLaunch, .interruptedLaunch].contains(reason) { health = .failed }
                 detail = text
             }
         }
-        steps[index].status = .open(health)
+        if open != nil { steps[index].status = .open(health) }
         let next = plan.nextPendingStep(after: steps[index].id, control: control).flatMap { next in steps.first { $0.id == next.id } }
+        let dates = plan.steps.flatMap { step in
+            [step.completedAt, manualCompletion(of: step, control)?.completedAt, chatID(of: step, control).flatMap(chat)?.updated].compactMap(\.self)
+        }
+        let lastActivity = dates.reduce(max(plan.createdAt, plan.updatedAt), max)
         return OverviewPlanProgress(id: plan.id, title: plan.title, targetProjectID: plan.steps[index].targetProjectID,
                                     currentStepNumber: index + 1, totalSteps: steps.count, completedSteps: plan.completedCount(control: control),
-                                    currentStepTitle: steps[index].title, nextStep: next, mode: mode, health: health, detail: detail, steps: steps)
+                                    currentStepTitle: steps[index].title, nextStep: next, mode: mode, health: health, detail: detail, steps: steps, lastActivity: lastActivity,
+                                    staleReason: staleReason(plan, control: control, steps: steps, lastActivity: lastActivity, chat: chat, now: now),
+                                    closedAt: control.closedAt)
     }
 
     /// `HandoffPlan.effectiveStatus` calls a step running while its chat is active, so the chat's state decides.
@@ -166,14 +242,15 @@ struct OverviewPlanProgress: Identifiable, Equatable {
         switch status {
         case .completed: (.completed, nil)
         case .skipped, .cancelled: (.skipped, nil)
-        case .uncertain: (.open(.failed), L10n.text("Запуск шага не подтверждён.", "The step launch is not confirmed."))
         case .launching, .preparing: (.open(.running), nil)
         case .staged, .pending: (.open(.waiting), nil)
-        case .running:
+        case .running, .uncertain:
             switch chat {
             case .inProgress(let progress): (.open(.running), progress == .running ? nil : progress.title)
-            case .waiting(let waiting): (.open(waiting == .failed ? .failed : .stopped), waiting.title)
-            case .done, nil: (.open(.stopped), L10n.text("Чат закончил ход, но шаг не завершён.", "The chat ended its turn, but the step is not complete."))
+            case .waiting(let waiting): (.open(waiting == .failed ? .failed : .waitingForUser), waiting.title)
+            case .done, nil:
+                status == .uncertain ? (.open(.failed), L10n.text("Запуск шага не подтверждён.", "The step launch is not confirmed."))
+                    : (.open(.stopped), L10n.text("Чат закончил ход, но шаг не завершён.", "The chat ended its turn, but the step is not complete."))
             }
         }
     }
@@ -183,6 +260,36 @@ struct OverviewPlanProgress: Identifiable, Equatable {
         guard let plan = plans.first else { return nil }
         let step = L10n.text("План: шаг \(plan.currentStepNumber) из \(plan.totalSteps)", "Plan: step \(plan.currentStepNumber) of \(plan.totalSteps)")
         return [step, projectName(plan.targetProjectID)].compactMap(\.self).joined(separator: " · ") + (plans.count > 1 ? " +\(plans.count - 1)" : "")
+    }
+}
+
+/// A finished handoff plan with the project most of its steps worked in.
+struct OverviewCompletedPlan: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let projectID: UUID
+    let finishedAt: Date
+    let steps: [OverviewPlanStep]
+    var doneSteps: Int { steps.count { $0.status == .completed } }
+    /// A step was skipped, reported as not done or left open, so the plan is not a plain success.
+    var hasIssues: Bool { doneSteps < steps.count }
+
+    var statusLabel: String {
+        hasIssues ? L10n.text("Завершён не полностью, \(doneSteps) из \(steps.count)", "Finished with issues, \(doneSteps) of \(steps.count)")
+            : L10n.text("Выполнен, \(doneSteps) из \(steps.count)", "Completed, \(doneSteps) of \(steps.count)")
+    }
+    func summary(now: Date = Date()) -> String { "\(statusLabel) · \(L10n.shortDate(finishedAt, now: now))" }
+
+    /// Nil for an unfinished, cancelled or closed plan.
+    static func make(_ plan: HandoffPlan, control: HandoffPlanControl, chatStates: [String: ChatState], chat: (String) -> Chat?,
+                     hasProject: (UUID) -> Bool) -> OverviewCompletedPlan? {
+        guard !control.isWithdrawn, control.finishedAt != nil || plan.isFinished(control: control), let first = plan.steps.first else { return nil }
+        let projects = plan.steps.map(\.targetProjectID).filter(hasProject)
+        let counts = Dictionary(projects.map { ($0, 1) }, uniquingKeysWith: +), most = counts.values.max()
+        let dates = plan.steps.compactMap { $0.completedAt ?? OverviewPlanProgress.manualCompletion(of: $0, control)?.completedAt }
+        return OverviewCompletedPlan(id: plan.id, title: plan.title, projectID: projects.last { counts[$0] == most } ?? first.targetProjectID,
+                                     finishedAt: control.finishedAt ?? dates.max() ?? plan.updatedAt,
+                                     steps: OverviewPlanProgress.steps(of: plan, control: control, chatStates: chatStates, chat: chat).map(\.step))
     }
 }
 
@@ -213,6 +320,8 @@ struct OverviewProjectStatus: Identifiable, Equatable {
     /// The title of the latest chat; nil without chats.
     let lastWork: String?
     let lastActivity: Date?
+    /// The project's latest completed handoff plan.
+    var completedPlan: OverviewCompletedPlan? = nil
     var id: UUID { project.id }
     var tooltip: String { [project.path, lastWork].compactMap(\.self).joined(separator: "\n") }
 
@@ -335,18 +444,48 @@ extension DeskModel {
         return state.visibleProjects.map { .make($0, chats: chats[$0.id] ?? [], entries: entries[$0.id] ?? 0, plans: plans[$0.id] ?? []) }
     }
 
-    /// Unfinished handoff plans, the newest first.
-    var overviewPlans: [OverviewPlanProgress] {
-        let plans = handoffPlans
-        guard !plans.isEmpty else { return [] }
-        let listed = Dictionary(allOverviewChats.map { ($0.id, $0.state) }) { first, _ in first }
-        // A finished routine chat is active but not listed.
-        let states = Dictionary(activeChats.lazy.filter { !$0.isScheduledRecord }.map { ($0.id, listed[$0.id] ?? .done) }) { first, _ in first }
-        return plans.compactMap { plan in
-            var progress = OverviewPlanProgress.make(plan, control: handoffPlanControl(for: plan.id), chatStates: states, hasChat: hasChat)
+    /// The plans in progress, without the old and the closed ones; the newest first.
+    var overviewPlans: [OverviewPlanProgress] { overviewUnfinishedPlans().filter { !$0.isOld } }
+
+    /// Unfinished handoff plans, the old and the closed ones included; the newest first.
+    func overviewUnfinishedPlans(now: Date = Date()) -> [OverviewPlanProgress] {
+        guard !handoffPlans.isEmpty else { return [] }
+        let states = overviewPlanChatStates
+        return handoffPlans.compactMap { plan in
+            var progress = OverviewPlanProgress.make(plan, control: handoffPlanControl(for: plan.id), chatStates: states, chat: chat, now: now)
             if let target = progress?.targetProjectID, project(target) == nil, let first = plan.steps.first { progress?.targetProjectID = first.targetProjectID }
             return progress
         }
+    }
+
+    /// Completed handoff plans, the latest first.
+    var overviewCompletedPlans: [OverviewCompletedPlan] {
+        guard !handoffPlans.isEmpty else { return [] }
+        let states = overviewPlanChatStates
+        return handoffPlans.compactMap { plan in
+            OverviewCompletedPlan.make(plan, control: handoffPlanControl(for: plan.id), chatStates: states, chat: chat) { project($0)?.isRemoved == false }
+        }.sorted { $0.finishedAt > $1.finishedAt }
+    }
+
+    /// One line per unfinished plan and per project's latest completed plan, for the app log.
+    func handoffPlanLogLines(now: Date = Date()) -> [String] {
+        func line(_ id: String, _ project: UUID, _ status: String, _ done: Int, _ total: Int, _ date: Date, _ title: String) -> String {
+            "Handoff plan \(id.prefix(8)) [\(self.project(project)?.name ?? "?")] \(status) \(done)/\(total) \(date.formatted(.iso8601.year().month().day())) \(title.prefix(60))"
+        }
+        let unfinished = overviewUnfinishedPlans(now: now).map { plan in
+            let status = plan.closedAt != nil ? "closed" : plan.staleReason.map { "stale:\($0.rawValue)" } ?? "active:\(plan.health)"
+            return line(plan.id, plan.targetProjectID, status, plan.completedSteps, plan.totalSteps, plan.closedAt ?? plan.lastActivity, plan.title)
+        }
+        var seen: Set<UUID> = []
+        return unfinished + overviewCompletedPlans.filter { seen.insert($0.projectID).inserted }.map {
+            line($0.id, $0.projectID, $0.hasIssues ? "completed-with-issues" : "completed", $0.doneSteps, $0.steps.count, $0.finishedAt, $0.title)
+        }
+    }
+
+    private var overviewPlanChatStates: [String: ChatState] {
+        let listed = Dictionary(allOverviewChats.map { ($0.id, $0.state) }) { first, _ in first }
+        // A finished routine chat is active but not listed.
+        return Dictionary(activeChats.lazy.filter { !$0.isScheduledRecord }.map { ($0.id, listed[$0.id] ?? .done) }) { first, _ in first }
     }
 
     /// Every project but the deleted ones: those with work first, then by the latest chat. Uses only saved chats, no model.
@@ -359,10 +498,11 @@ extension DeskModel {
         }
         var active = Set(allOverviewChats.lazy.filter { if case .inProgress = $0.state { true } else { false } }.map(\.chat.projectID))
         active.formUnion(overviewPlans.lazy.filter { $0.health == .running }.map(\.targetProjectID))
+        let completed = Dictionary(overviewCompletedPlans.map { ($0.projectID, $0) }) { latest, _ in latest }
         return state.projects.filter { !$0.isRemoved }.map { project in
             let chat = latest[project.id].map { chats[$0] }
             return OverviewProjectStatus(project: project, isHidden: project.isHidden, isActive: active.contains(project.id),
-                                         lastWork: chat?.title, lastActivity: chat?.updated)
+                                         lastWork: chat?.title, lastActivity: chat?.updated, completedPlan: completed[project.id])
         }.sorted {
             if $0.isActive != $1.isActive { return $0.isActive }
             return ($0.lastActivity ?? .distantPast) > ($1.lastActivity ?? .distantPast)

@@ -447,7 +447,8 @@ private actor RunCounter {
     func progress(_ state: ChatState? = nil, _ change: (inout HandoffPlanControl) -> Void = { _ in }) -> OverviewPlanProgress? {
         var control = HandoffPlanControl(stepChatIDs: ["s2": "chat"])
         change(&control)
-        return .make(plan, control: control, chatStates: state.map { ["chat": $0] } ?? [:], hasChat: { $0 == "chat" })
+        return .make(plan, control: control, chatStates: state.map { ["chat": $0] } ?? [:],
+                     chat: { $0 == "chat" ? Chat(id: $0, projectID: project, title: $0, model: "m") : nil })
     }
     let running = try #require(progress(.inProgress(.running)))
     #expect(running.currentStepNumber == 2 && running.totalSteps == 4 && running.completedSteps == 1 && running.currentStepTitle == "Step 2")
@@ -456,11 +457,14 @@ private actor RunCounter {
     #expect(running.stepLabel == L10n.text("Шаг 2 из 4", "Step 2 of 4"))
 
     // The chat is active in each of these, which alone does not mean that the step works.
-    #expect(progress(.done)?.health == .stopped && progress(.waiting(.reply))?.health == .stopped)
+    #expect(progress(.done)?.health == .stopped && progress(.waiting(.reply))?.health == .waitingForUser)
     #expect(progress(.waiting(.failed))?.health == .failed && progress(.inProgress(.limit))?.health == .running)
     #expect(progress()?.health == .waiting)
     #expect(progress { $0.stepLaunchStates["s2"] = .uncertain }?.health == .failed)
     #expect(progress { $0.stepLaunchStates["s2"] = .launching }?.health == .running)
+    // The launch is not confirmed, but its chat works or asks: the plan must not be closed under it.
+    #expect(progress(.inProgress(.running)) { $0.stepLaunchStates["s2"] = .uncertain }?.canClose == false)
+    #expect(progress(.waiting(.approval)) { $0.autoAdvanceEnabled = true; $0.pausedReason = .turnFailed }?.health == .waitingForUser)
 
     let automatic = progress(.inProgress(.running)) { $0.autoAdvanceEnabled = true }
     #expect(automatic?.mode == .auto)
@@ -496,6 +500,7 @@ private actor RunCounter {
         HandoffPlan(id: "moved", sourceChatID: "x", title: "Moved", steps: [step("d", in: fixture.project, .completed), step("e", in: fixture.other)]),
         HandoffPlan(id: "finished", sourceChatID: "x", title: "Finished", steps: [step("f", in: fixture.other, .completed)]),
     ]
+    model.state.chats = [fixture.chat("x")]
     func tiles() -> [OverviewTile] { model.overviewTiles(model.overviewWaiting) }
     #expect(tiles().map { $0.plans.map(\.id) } == [["one", "two"], ["moved"]])
     #expect(tiles().allSatisfy { !$0.isQuiet && $0.allRows.isEmpty })
@@ -513,6 +518,136 @@ private actor RunCounter {
     #expect(tiles()[0].plans[0].health == .stopped)
     model.runs["run", default: ChatRunState()].running = true
     #expect(tiles()[0].plans[0].health == .running && model.overviewProjectStatuses.first { $0.isActive }?.id == fixture.project.id)
+}
+
+/// Plans in the fixture's own folders, so closing touches no real cards.
+@MainActor private func planFixture(_ plans: [HandoffPlan], chats: [Chat] = [], in fixture: OverviewFixture) throws -> DeskModel {
+    let model = fixture.model, encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    model.handoffPlansDirectory = fixture.root.appendingPathComponent("handoff-plans")
+    model.handoffProposalDirectory = fixture.root.appendingPathComponent("handoff-proposals")
+    for folder in [model.handoffPlansDirectory, model.handoffProposalDirectory] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+    for plan in plans { try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: model.handoffPlansDirectory)) }
+    model.state.chats = chats
+    model.refreshHandoffPlans()
+    return model
+}
+
+@Test @MainActor func completedPlansStayWithTheirProjectAndNameUnfinishedWork() throws {
+    let fixture = try OverviewFixture(enabled: false), now = Date(timeIntervalSince1970: 1_798_000_000)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    func plan(_ title: String, _ projects: [Project], daysAgo: Double = 0, summaries: [String?] = []) -> HandoffPlan {
+        let date = now.addingTimeInterval(-daysAgo * 86_400)
+        let steps = projects.enumerated().map { index, project in
+            HandoffPlanStep(title: "S\(index + 1)", targetProjectID: project.id, targetProjectName: project.name, prompt: "p", status: .completed,
+                            summary: index < summaries.count ? summaries[index] : nil, completedAt: date)
+        }
+        return HandoffPlan(sourceChatID: "x", title: title, steps: steps, createdAt: date, updatedAt: date)
+    }
+    let app = fixture.project, other = fixture.other, gone = Project(path: fixture.root.appendingPathComponent("gone").path)
+    let clean = plan("Clean", [app, other, app]), older = plan("Older", [app], daysAgo: 2), tie = plan("Tie", [app, other], daysAgo: 1)
+    let notDone = plan("Not done", [app, app, app], daysAgo: 3, summaries: ["Ready", "Шаг не выполнен: нет доступа", "NOT DONE"])
+    let failed = plan("Failed", [app], daysAgo: 4), skipped = plan("Skipped", [app, app], daysAgo: 5), cancelled = plan("Cancelled", [app])
+    let deleted = plan("Deleted", [gone], daysAgo: 6)
+    let model = try planFixture([clean, older, tie, notDone, failed, skipped, cancelled, deleted],
+                                chats: [fixture.chat("broken") { $0.lastTurnFailed = true }], in: fixture)
+    model.mutateHandoffPlanControl(for: failed.id) { $0.stepChatIDs = [failed.steps[0].id: "broken"] }
+    model.mutateHandoffPlanControl(for: skipped.id) { $0.skippedStepIDs = [skipped.steps[1].id] }
+    model.mutateHandoffPlanControl(for: cancelled.id) { $0.cancelledAt = now }
+
+    let completed = model.overviewCompletedPlans
+    #expect(completed.map(\.title) == ["Clean", "Tie", "Older", "Not done", "Failed", "Skipped", "Deleted"])
+    #expect(completed.map(\.projectID) == [app.id, other.id, app.id, app.id, app.id, app.id, gone.id])
+    #expect(completed.map(\.hasIssues) == [false, false, false, true, true, true, false])
+    #expect(completed[0].finishedAt == now && completed[0].statusLabel == L10n.text("Выполнен, 3 из 3", "Completed, 3 of 3"))
+    #expect(completed[3].steps.map(\.status) == [.completed, .completedNotDone, .completedNotDone])
+    #expect(completed[3].statusLabel == L10n.text("Завершён не полностью, 1 из 3", "Finished with issues, 1 of 3"))
+    #expect(completed[4].steps.map(\.status) == [.completedNotDone] && completed[4].steps[0].chatID == "broken")
+    #expect(completed[5].steps.map(\.status) == [.completed, .skipped])
+    #expect(!OverviewPlanStep.saysNotDone("Done, nothing left") && !OverviewPlanStep.saysNotDone("Шаг выполнен") && !OverviewPlanStep.saysNotDone(nil))
+
+    // The status row names only the latest plan, and a completed plan is no work in progress.
+    let statuses = Dictionary(uniqueKeysWithValues: model.overviewProjectStatuses.map { ($0.id, $0) })
+    #expect(statuses[app.id]?.completedPlan?.title == "Clean" && statuses[other.id]?.completedPlan?.title == "Tie" && statuses[app.id]?.isActive == false)
+    #expect(model.overviewUnfinishedPlans().isEmpty && model.overviewTiles([]).allSatisfy(\.plans.isEmpty))
+    #expect(model.handoffPlanLogLines().contains { $0.hasPrefix("Handoff plan \(clean.id.prefix(8)) [\(app.name)] completed 3/3 ") })
+}
+
+@Test @MainActor func oldPlansLeaveTheWorkInProgressUnlessTheyRunOrWaitForTheUser() throws {
+    let fixture = try OverviewFixture(enabled: false), now = Date(), day: TimeInterval = 86_400
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    func plan(_ title: String, source: String, daysAgo: Double, started: Bool = false) -> HandoffPlan {
+        let steps = (1...2).map { HandoffPlanStep(title: "S\($0)", targetProjectID: fixture.project.id, targetProjectName: "p", prompt: "p", status: started && $0 == 1 ? .completed : .pending) }
+        let date = now.addingTimeInterval(-daysAgo * day)
+        return HandoffPlan(sourceChatID: source, title: title, steps: steps, createdAt: date, updatedAt: date)
+    }
+    let fresh = plan("Fresh", source: "live", daysAgo: 6), idle = plan("Idle", source: "live", daysAgo: 8)
+    let archived = plan("Archived", source: "archived", daysAgo: 1), missing = plan("Missing", source: "none", daysAgo: 1)
+    let started = plan("Started", source: "archived", daysAgo: 1, started: true), touched = plan("Touched", source: "none", daysAgo: 30, started: true)
+    let running = plan("Running", source: "none", daysAgo: 30, started: true), asking = plan("Asking", source: "none", daysAgo: 30, started: true)
+    let old = now.addingTimeInterval(-20 * day)
+    let model = try planFixture([fresh, idle, archived, missing, started, touched, running, asking], chats: [
+        fixture.chat("live"), fixture.chat("archived") { $0.archived = true }, fixture.chat("touched") { $0.updated = now.addingTimeInterval(-2 * day) },
+        fixture.chat("running") { $0.updated = old }, fixture.chat("asking") { $0.updated = old },
+    ], in: fixture)
+    for (plan, chat) in [(touched, "touched"), (running, "running"), (asking, "asking")] {
+        model.mutateHandoffPlanControl(for: plan.id) { $0.stepChatIDs = [plan.steps[1].id: chat] }
+    }
+    model.runs["running", default: ChatRunState()].running = true
+    model.pending = [PendingAction(interaction: AgentInteraction(id: UUID(), session: .init(connection: .appClaude, nativeID: "asking"), turn: "t",
+                                                                 kind: .approval(canAllow: true), reason: nil, details: "rm"), threadID: "asking")]
+
+    func plans(_ later: Double = 0) -> [String: OverviewPlanProgress] {
+        Dictionary(uniqueKeysWithValues: model.overviewUnfinishedPlans(now: now.addingTimeInterval(later * day)).map { ($0.title, $0) })
+    }
+    let today = plans()
+    #expect(today.compactMapValues(\.staleReason) == ["Idle": .inactiveForWeek, "Archived": .neverLaunchedInArchivedChat, "Missing": .neverLaunchedInArchivedChat])
+    #expect(today["Touched"]?.health == .stopped && today["Running"]?.health == .running && today["Asking"]?.health == .waitingForUser)
+    #expect(Set(today.values.filter { !$0.canClose }.map(\.title)) == ["Running", "Asking"])
+    #expect(Set(model.overviewPlans.map(\.title)) == ["Fresh", "Started", "Touched", "Running", "Asking"])
+    // The live source chat does not keep a plan that never started; a working or asking step does.
+    #expect(Set(plans(10).values.filter(\.isOld).map(\.title)) == ["Fresh", "Idle", "Archived", "Missing", "Started", "Touched"])
+
+    #expect(!model.closeHandoffPlan(running.id) && !model.closeHandoffPlan(asking.id) && !model.canCloseHandoffPlan(running.id))
+    #expect(Set(model.closeHandoffPlans([idle.id, archived.id, running.id, asking.id])) == [idle.id, archived.id])
+    #expect(plans().values.filter { $0.closedAt != nil }.count == 2 && plans()["Running"]?.closedAt == nil)
+    let lines = model.handoffPlanLogLines()
+    #expect(lines.count == 8 && lines.contains { $0.hasPrefix("Handoff plan \(idle.id.prefix(8)) ") && $0.contains(" closed 0/2 ") }
+            && lines.contains { $0.contains(" stale:neverLaunchedInArchivedChat 0/2 ") && $0.hasSuffix("Missing") })
+}
+
+@Test @MainActor func aClosedPlanWithdrawsItsCardSurvivesARestartAndComesBack() async throws {
+    let fixture = try OverviewFixture(enabled: false), source = fixture.chat("source")
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let steps = [HandoffPlanStepStatus.staged, .pending].enumerated().map { index, status in
+        HandoffPlanStep(title: "S\(index + 1)", targetProjectID: fixture.project.id, targetProjectName: "project", prompt: "p", status: status)
+    }
+    let plan = HandoffPlan(sourceChatID: source.id, title: "Closable", steps: steps)
+    let model = try planFixture([plan], chats: [source], in: fixture), card = HandoffPlan.deterministicProposalID(planID: plan.id, stepID: steps[0].id)
+    let file = HandoffPlanStore.planURL(id: plan.id, directory: model.handoffPlansDirectory), saved = try Data(contentsOf: file)
+    model.mutateHandoffPlanControl(for: plan.id) { $0.autoAdvanceEnabled = true; $0.pausedReason = .userPaused }
+    #expect(model.handoffProposals.map(\.id) == [card] && model.isChatProtectedByActiveHandoffPlan(source))
+
+    #expect(model.closeHandoffPlan(plan.id))
+    let control = model.handoffPlanControl(for: plan.id)
+    #expect(control.closedAt != nil && control.cancelledAt == nil && !control.autoAdvanceEnabled)
+    #expect(try model.handoffProposals.isEmpty && !model.isChatProtectedByActiveHandoffPlan(source) && Data(contentsOf: file) == saved)
+    #expect(model.overviewPlans.isEmpty && model.overviewUnfinishedPlans().map(\.isOld) == [true] && !model.canCloseHandoffPlan(plan.id))
+    #expect(!model.restoreHandoffPlanStep(planID: plan.id, stepID: steps[0].id) && model.stageNextHandoffPlanStep(planID: plan.id, currentStepID: steps[0].id) == nil)
+    let remote = try #require(model.remoteHandoffPlan(for: source))
+    #expect(remote.closed == true && remote.finished == true && remote.cancelled == nil && remote.autoAdvanceEnabled == nil && remote.pausedReason == nil)
+
+    await model.flushPersist()
+    let reopened = DeskModel(store: AppStore(file: fixture.root.appendingPathComponent("store.sqlite")), summaryResources: nil,
+                             jobStore: JobStore(file: fixture.root.appendingPathComponent("jobs.json")))
+    reopened.state = try await AppStore(file: fixture.root.appendingPathComponent("store.sqlite")).load()
+    reopened.handoffPlansDirectory = model.handoffPlansDirectory; reopened.handoffProposalDirectory = model.handoffProposalDirectory
+    reopened.refreshHandoffPlans()
+    #expect(reopened.handoffPlanControl(for: plan.id).closedAt != nil && reopened.handoffProposals.isEmpty && reopened.overviewPlans.isEmpty)
+
+    #expect(reopened.restoreHandoffPlan(plan.id) && !reopened.restoreHandoffPlan(plan.id))
+    #expect(reopened.handoffProposals.map(\.id) == [card] && reopened.overviewPlans.map(\.id) == [plan.id])
+    #expect(!reopened.handoffPlanControl(for: plan.id).autoAdvanceEnabled && reopened.remoteHandoffPlan(for: source)?.closed == nil)
 }
 
 @Test @MainActor func projectStatusNamesTheLatestChatAndOpensHiddenProjects() throws {

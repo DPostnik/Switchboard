@@ -697,7 +697,7 @@ enum HandoffModelValidationOutcome: Equatable {
             return false
         }
         let existingControl = handoffPlanControl(for: planKey)
-        guard existingControl.cancelledAt == nil else { return false }
+        guard !existingControl.isWithdrawn else { return false }
         let activeChatIDs = Set(activeChats.filter { !$0.isScheduledRecord }.map(\.id))
         let status = plan.effectiveStatus(for: step, control: existingControl, activeChatIDs: activeChatIDs)
         guard status == .pending || status == .staged else { return false }
@@ -841,6 +841,7 @@ enum HandoffModelValidationOutcome: Equatable {
         if loaded != handoffPlans {
             handoffPlans = loaded
         }
+        logHandoffPlanStates()
         let actions = planHandoffPlanReconciliation(plans: loaded, currentProposals: currentProposals)
         guard !actions.removeIDs.isEmpty || !actions.writeProposals.isEmpty else { return }
         let changed = await Task.detached(priority: .utility) {
@@ -867,6 +868,7 @@ enum HandoffModelValidationOutcome: Equatable {
         if loaded != handoffPlans {
             handoffPlans = loaded
         }
+        logHandoffPlanStates()
         reconcileHandoffPlanProposals(plans: loaded)
     }
 
@@ -895,7 +897,7 @@ enum HandoffModelValidationOutcome: Equatable {
             let launchState = control.stepLaunchStates[stepID]
             let alreadyLaunched = launchedRefs.contains(HandoffPlanRef(planID: planID, stepID: stepID))
                 || launchState == .launching || launchState == .launched || launchState == .uncertain
-            let invalidated = control.cancelledAt != nil
+            let invalidated = control.isWithdrawn
                 || control.dismissedStepIDs.contains(stepID)
                 || control.skippedStepIDs.contains(stepID)
                 || step.status == .completed
@@ -911,7 +913,7 @@ enum HandoffModelValidationOutcome: Equatable {
         for plan in plans {
             let planID = plan.id.lowercased()
             let control = handoffPlanControl(for: planID)
-            guard control.cancelledAt == nil else { continue }
+            guard !control.isWithdrawn else { continue }
             for (index, step) in plan.steps.enumerated() {
                 let stepID = step.id.lowercased()
                 guard step.status == .staged else { continue }
@@ -1004,7 +1006,7 @@ enum HandoffModelValidationOutcome: Equatable {
     func isChatInActiveHandoffPlan(_ chat: Chat) -> Bool {
         guard let ref = chat.handoffPlanRef, let plan = handoffPlan(id: ref.planID) else { return false }
         let control = handoffPlanControl(for: plan.id)
-        guard !plan.isFinished(control: control) else { return false }
+        guard control.closedAt == nil, !plan.isFinished(control: control) else { return false }
         guard let index = plan.stepIndex(id: ref.stepID) else { return true }
         let status = plan.effectiveStatus(for: plan.steps[index], control: control, activeChatIDs: [])
         guard status == .completed || status == .skipped else { return true }
@@ -1014,7 +1016,9 @@ enum HandoffModelValidationOutcome: Equatable {
     /// Also covers the chat that created an unfinished plan: the plan's cards and progress return to it.
     func isChatProtectedByActiveHandoffPlan(_ chat: Chat) -> Bool {
         isChatInActiveHandoffPlan(chat) || handoffPlans.contains { plan in
-            plan.sourceChatID == chat.id && !plan.isFinished(control: handoffPlanControl(for: plan.id))
+            guard plan.sourceChatID == chat.id else { return false }
+            let control = handoffPlanControl(for: plan.id)
+            return control.closedAt == nil && !plan.isFinished(control: control)
         }
     }
 
@@ -1052,7 +1056,7 @@ enum HandoffModelValidationOutcome: Equatable {
               let index = plan.stepIndex(id: stepKey) else { return false }
         let step = plan.steps[index]
         let control = handoffPlanControl(for: planKey)
-        guard control.cancelledAt == nil,
+        guard !control.isWithdrawn,
               control.stepLaunchStates[stepKey] == nil,
               !state.chats.contains(where: { $0.handoffPlanRef == HandoffPlanRef(planID: planKey, stepID: stepKey) }) else {
             return false
@@ -1099,17 +1103,72 @@ enum HandoffModelValidationOutcome: Equatable {
             control.autoAdvanceEnabled = false
             control.pausedReason = .planCancelled
         }
+        withdrawHandoffPlanProposals(planKey)
+        persist()
+        refreshHandoffProposals()
+    }
+
+    /// Removes the plan's cards that were not launched.
+    private func withdrawHandoffPlanProposals(_ planKey: String) {
         for proposal in handoffProposals where proposal.planID?.lowercased() == planKey {
             HandoffProposalInbox.remove(proposal.id, directory: handoffProposalDirectory)
         }
-        if let plan = handoffPlan(id: planKey) {
-            for step in plan.steps {
-                let detID = HandoffPlan.deterministicProposalID(planID: planKey, stepID: step.id)
-                HandoffProposalInbox.remove(detID, directory: handoffProposalDirectory)
+        for step in handoffPlan(id: planKey)?.steps ?? [] {
+            let detID = HandoffPlan.deterministicProposalID(planID: planKey, stepID: step.id)
+            HandoffProposalInbox.remove(detID, directory: handoffProposalDirectory)
+        }
+    }
+
+    /// False for a finished or closed plan, and while a step works or waits for the user.
+    func canCloseHandoffPlan(_ planID: String) -> Bool {
+        let planKey = planID.lowercased()
+        return overviewUnfinishedPlans().first { $0.id.lowercased() == planKey }?.canClose == true
+    }
+
+    /// Hides an unfinished plan and withdraws its cards; its file, chats and history stay. `restoreHandoffPlan` undoes it.
+    @discardableResult
+    func closeHandoffPlan(_ planID: String) -> Bool { !closeHandoffPlans([planID]).isEmpty }
+
+    /// Closes the plans that can still be closed and returns their IDs; each one is checked again here.
+    @discardableResult
+    func closeHandoffPlans(_ planIDs: [String]) -> [String] {
+        let wanted = Set(planIDs.map { $0.lowercased() })
+        let closable = overviewUnfinishedPlans().filter { $0.canClose && wanted.contains($0.id.lowercased()) }.map { $0.id.lowercased() }
+        guard !closable.isEmpty else { return [] }
+        for planKey in closable {
+            cancelHandoffPlanCountdown(planID: planKey)
+            mutateHandoffPlanControl(for: planKey) { control in
+                control.closedAt = Date()
+                control.autoAdvanceEnabled = false
+                control.pausedReason = nil
             }
+            withdrawHandoffPlanProposals(planKey)
         }
         persist()
         refreshHandoffProposals()
+        logHandoffPlanStates()
+        mobileRemote.requestPublication(immediate: true)
+        return closable
+    }
+
+    /// Returns a closed plan and its staged card. Auto-advance stays off until the user approves the steps again.
+    @discardableResult
+    func restoreHandoffPlan(_ planID: String) -> Bool {
+        let planKey = planID.lowercased()
+        guard handoffPlanControl(for: planKey).closedAt != nil else { return false }
+        mutateHandoffPlanControl(for: planKey) { $0.closedAt = nil }
+        persist()
+        reconcileHandoffPlanProposals(plans: handoffPlans)
+        logHandoffPlanStates()
+        mobileRemote.requestPublication(immediate: true)
+        return true
+    }
+
+    /// Logs each plan whose state changed since the last call, so the app log shows which plans are active, old or closed.
+    private func logHandoffPlanStates() {
+        let lines = handoffPlanLogLines()
+        for line in lines where !proposalsStore.loggedHandoffPlanLines.contains(line) { AppLog.ui.notice("\(line, privacy: .public)") }
+        proposalsStore.loggedHandoffPlanLines = Set(lines)
     }
 
     /// Manual fallback: marks `currentStepID` completed in `SavedState.handoffPlanControls.manualStepCompletions`
@@ -1122,7 +1181,7 @@ enum HandoffModelValidationOutcome: Equatable {
         guard let plan = handoffPlan(id: planKey) ?? HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory),
               plan.step(id: stepKey) != nil else { return nil }
         let existingControl = handoffPlanControl(for: planKey)
-        guard existingControl.cancelledAt == nil else { return nil }
+        guard !existingControl.isWithdrawn else { return nil }
 
         mutateHandoffPlanControl(for: planKey) { control in
             if control.manualStepCompletions[stepKey] == nil {
@@ -1199,7 +1258,7 @@ enum HandoffModelValidationOutcome: Equatable {
               let step = plan.step(id: stepKey) else { return false }
         let control = handoffPlanControl(for: planKey)
         let activeChatIDs = Set(activeChats.filter { !$0.isScheduledRecord }.map(\.id))
-        guard control.cancelledAt == nil,
+        guard !control.isWithdrawn,
               plan.effectiveStatus(for: step, control: control, activeChatIDs: activeChatIDs) == .pending,
               let targetProject = state.projects.first(where: { $0.id == targetProjectID && !$0.isRemoved }) else {
             return false
@@ -1248,7 +1307,7 @@ enum HandoffModelValidationOutcome: Equatable {
         guard let plan = handoffPlan(id: planKey) ?? HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory),
               let step = plan.step(id: stepKey) else { return false }
         let control = handoffPlanControl(for: planKey)
-        guard control.cancelledAt == nil else { return false }
+        guard !control.isWithdrawn else { return false }
         let activeChatIDs = Set(activeChats.filter { !$0.isScheduledRecord }.map(\.id))
         let status = plan.effectiveStatus(for: step, control: control, activeChatIDs: activeChatIDs)
         if skipped {
@@ -1282,7 +1341,8 @@ enum HandoffModelValidationOutcome: Equatable {
         let planKey = planID.lowercased()
         let stepKey = stepID.lowercased()
         let control = handoffPlanControl(for: planKey)
-        guard control.stepLaunchStates[stepKey] == .uncertain,
+        guard !control.isWithdrawn,
+              control.stepLaunchStates[stepKey] == .uncertain,
               control.stepChatIDs[stepKey] == nil,
               !state.chats.contains(where: { $0.handoffPlanRef == HandoffPlanRef(planID: planKey, stepID: stepKey) }) else {
             return false
@@ -1432,7 +1492,7 @@ enum HandoffModelValidationOutcome: Equatable {
             return .targetUnavailable
         }
         let existingControl = handoffPlanControl(for: planKey)
-        guard existingControl.cancelledAt == nil else { return .planCancelled }
+        guard !existingControl.isWithdrawn else { return .planCancelled }
         if operatorBlockerForAutoAdvance(plan: plan, currentChatID: currentChatID) {
             if reportUIError {
                 self.error = HandoffPlanPauseReason.operatorRoleNotAutoLaunched.localizedDescription()
@@ -1558,7 +1618,7 @@ enum HandoffModelValidationOutcome: Equatable {
         let planKey = planID.lowercased()
         let control = handoffPlanControl(for: planKey)
         guard control.autoAdvanceEnabled,
-              control.cancelledAt == nil,
+              !control.isWithdrawn,
               let reason = control.pausedReason,
               reason.isTransient else {
             return false
@@ -1908,12 +1968,15 @@ enum HandoffModelValidationOutcome: Equatable {
 
     /// Builds the optional `RemoteHandoffPlan` snapshot payload for Switchboard Web / Mobile.
     func remoteHandoffPlan(for chat: Chat) -> RemoteHandoffPlan? {
-        guard let plan = handoffPlans(forChat: chat).first else { return nil }
+        let plans = handoffPlans(forChat: chat)
+        // A closed plan must not hide another plan of the chat.
+        guard let plan = plans.first(where: { handoffPlanControl(for: $0.id).closedAt == nil }) ?? plans.first else { return nil }
         let planKey = plan.id.lowercased()
         let control = handoffPlanControl(for: planKey)
         let activeChatIDs = Set(activeChats.filter { !$0.isScheduledRecord }.map(\.id))
         let cancelled = control.cancelledAt != nil
-        let finished = plan.isFinished(control: control)
+        let closed = control.closedAt != nil
+        let finished = closed || plan.isFinished(control: control)
         let operatorBlocked = operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat.id)
         let planDigest = HandoffPlanAutoAdvance.planImmutableDigest(for: plan)
 
@@ -1942,7 +2005,7 @@ enum HandoffModelValidationOutcome: Equatable {
             let role = targetProject?.chatRole(roleCatalog)
             let isOp = role.map { $0.id == AgentRoleID.fullOperator || $0.profile.effective.isUnrestricted } ?? false
             let hasNextPending = plan.nextPendingStep(after: step.id, control: control) != nil
-            let canStageNext = !cancelled && status != .completed && status != .skipped && status != .pending && hasNextPending
+            let canStageNext = !control.isWithdrawn && status != .completed && status != .skipped && status != .pending && hasNextPending
             let resolvedConfig = resolvedHandoffStepConfig(for: step, control: control)
             let stepAgentTag = profile(resolvedConfig.agent)?.remoteAgent
             let stepSupportsVerify = targetProject.map { ChatDirectory.supportsVerifyBuild(projectPath: $0.path) } ?? false
@@ -1993,7 +2056,8 @@ enum HandoffModelValidationOutcome: Equatable {
             totalSteps: plan.steps.count,
             cancelled: cancelled ? true : nil,
             finished: finished ? true : nil,
-            autoAdvanceEnabled: control.autoAdvanceEnabled ? true : nil,
+            closed: closed ? true : nil,
+            autoAdvanceEnabled: control.autoAdvanceEnabled && !closed ? true : nil,
             autoAdvanceOpenChat: control.autoAdvanceOpenChat ? true : nil,
             autoAdvanceAgent: autoAgentTag,
             autoAdvanceModel: firstRemainingApproved?.model,

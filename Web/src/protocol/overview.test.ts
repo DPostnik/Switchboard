@@ -1,8 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { HandoffPlanCard } from '../components/HandoffPlanCard'
+import { setLanguage } from '../i18n'
+import type { EngineLike } from '../components/engineLike'
 import { actionBlocker, chatState, doneChats, isStale, progressChats, safeLink, waitingCount, waitingEntries } from './overview'
-import type { RemoteChat, RemoteDevice, RemoteOverview } from './types'
+import type { RemoteChat, RemoteDevice, RemoteHandoffPlan, RemoteOverview } from './types'
 
 /** Also read by RemoteOverviewTests.swift: the Mac must publish exactly this. */
 const overview = JSON.parse(readFileSync(resolve(__dirname, '../../../Tests/Fixtures/overview/overview-v1-published.json'), 'utf8')) as RemoteOverview
@@ -86,4 +91,19 @@ describe('overview data', () => {
     expect(safeLink(overview.cards![0].url)?.hostname).toBe('example.com')
     for (const url of ['http://example.com', 'javascript:alert(1)', 'file:///etc/passwd', 'nonsense', '', null]) expect(safeLink(url)).toBeNull()
   })
+})
+
+it('shows a closed handoff plan as closed, not as active', () => {
+  setLanguage('en')
+  const plan: RemoteHandoffPlan = {
+    id: 'plan', title: 'Review', sourceChatID: 'done-old', completedCount: 1, totalSteps: 3, planImmutableDigest: 'd',
+    autoAdvanceEnabled: true, steps: [],
+  }
+  const engine = { owner: 'o', isBlocked: () => false } as unknown as EngineLike
+  const render = (extra: Partial<RemoteHandoffPlan>) => renderToStaticMarkup(
+    createElement(HandoffPlanCard, { engine, device, chat: chat('done-old'), plan: { ...plan, ...extra } }))
+  expect(render({})).toContain('Auto')
+  const closed = render({ closed: true, finished: true })
+  expect(closed).toContain('>closed</span>')
+  expect(closed).not.toMatch(/Auto|1\/3/)
 })

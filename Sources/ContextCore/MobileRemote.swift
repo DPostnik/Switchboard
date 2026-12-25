@@ -1206,6 +1206,8 @@ public struct RemoteHandoffPlan: Codable, Identifiable, Sendable, Equatable {
     public var totalSteps: Int
     public var cancelled: Bool?
     public var finished: Bool?
+    /// The user closed the plan on the Mac; `finished` is then true as well, so older clients hide the active controls.
+    public var closed: Bool?
     public var autoAdvanceEnabled: Bool?
     public var autoAdvanceOpenChat: Bool?
     public var autoAdvanceAgent: String?
@@ -1229,6 +1231,7 @@ public struct RemoteHandoffPlan: Codable, Identifiable, Sendable, Equatable {
         totalSteps: Int,
         cancelled: Bool? = nil,
         finished: Bool? = nil,
+        closed: Bool? = nil,
         autoAdvanceEnabled: Bool? = nil,
         autoAdvanceOpenChat: Bool? = nil,
         autoAdvanceAgent: String? = nil,
@@ -1251,6 +1254,7 @@ public struct RemoteHandoffPlan: Codable, Identifiable, Sendable, Equatable {
         self.totalSteps = totalSteps
         self.cancelled = cancelled
         self.finished = finished
+        self.closed = closed
         self.autoAdvanceEnabled = autoAdvanceEnabled
         self.autoAdvanceOpenChat = autoAdvanceOpenChat
         self.autoAdvanceAgent = autoAdvanceAgent

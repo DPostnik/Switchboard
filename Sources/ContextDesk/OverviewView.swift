@@ -13,6 +13,8 @@ struct OverviewView: View {
     @State private var archiving = false
     @State private var height: CGFloat = 0
     @State private var projectSearch = ""
+    /// The plans the closing sheet lists, as they were when it opened.
+    @State private var closingPlans: OverviewPlanClosing?
     private static let doneLimit = 10
     /// Both tabs, a project's page and the coordinator share their edges.
     static var contentWidth: CGFloat { .ui(1080) }
@@ -48,6 +50,7 @@ struct OverviewView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .background(DeskPalette.canvas)
         .onChange(of: project?.id) { showingAllDone = false }
+        .sheet(item: $closingPlans) { OverviewClosePlansSheet(model: model, plans: $0.plans) }
     }
 
     private var planLink: String? {
@@ -79,6 +82,62 @@ struct OverviewView: View {
                 }
             }
             projectStatus(model.overviewProjectStatuses)
+            oldPlans
+        }
+    }
+
+    /// Stale and closed plans of all projects, folded, and the button that closes several plans.
+    @ViewBuilder private var oldPlans: some View {
+        let plans = model.overviewUnfinishedPlans(), old = plans.filter(\.isOld), closable = plans.filter(\.canClose)
+        let isShown = model.attentionState.showingOldOverviewPlans
+        if !old.isEmpty || closable.count > 1 {
+            VStack(alignment: .leading, spacing: .ui(8)) {
+                WrapLayout(spacing: .ui(10)) {
+                    if !old.isEmpty {
+                        Button { model.attentionState.showingOldOverviewPlans.toggle() } label: {
+                            Label(L10n.text("Старые планы (\(old.count))", "Old plans (\(old.count))"), systemImage: isShown ? "chevron.down" : "chevron.right")
+                        }
+                        .buttonStyle(PointerButtonStyle(base: .plain)).font(.ui(.callout).weight(.medium)).foregroundStyle(DeskPalette.ink)
+                        .accessibilityValue(isShown ? L10n.text("Развёрнуто", "Expanded") : L10n.text("Свёрнуто", "Collapsed"))
+                    }
+                    if closable.count > 1 {
+                        Button(L10n.text("Закрыть планы…", "Close plans…")) { closingPlans = OverviewPlanClosing(plans: closable) }
+                            .buttonStyle(DeskButtonStyle(kind: .text, compact: true))
+                    }
+                }
+                if isShown { ForEach(old) { oldPlan($0, projectName: model.project($0.targetProjectID)?.name ?? $0.steps.first?.projectName) } }
+            }
+        }
+    }
+
+    /// `projectName` is nil on the project's own page.
+    private func oldPlan(_ plan: OverviewPlanProgress, projectName: String?) -> some View {
+        OverviewPlanLine(id: plan.id, title: plan.title, summary: plan.summary(project: projectName), symbol: plan.closedAt == nil ? "clock" : "archivebox",
+                         steps: plan.steps, projectName: model.project(plan.targetProjectID)?.name, model: model) {
+            if plan.closedAt != nil {
+                Button(L10n.text("Вернуть", "Restore")) { model.restoreHandoffPlan(plan.id) }.buttonStyle(DeskButtonStyle(kind: .text, compact: true)).fixedSize()
+            } else if plan.canClose { OverviewClosePlanButton(id: plan.id, model: model) }
+        }
+    }
+
+    private func completedPlan(_ plan: OverviewCompletedPlan) -> some View {
+        OverviewPlanLine(id: plan.id, title: plan.title, summary: plan.summary(), symbol: plan.hasIssues ? "exclamationmark.circle" : "checkmark.circle",
+                         steps: plan.steps, projectName: model.project(plan.projectID)?.name, model: model) {}
+    }
+
+    /// Every plan of the project: in progress, completed, old and closed.
+    @ViewBuilder private func plansSection(_ project: Project) -> some View {
+        let unfinished = model.overviewUnfinishedPlans().filter { $0.targetProjectID == project.id }
+        let completed = model.overviewCompletedPlans.filter { $0.projectID == project.id }
+        if !unfinished.isEmpty || !completed.isEmpty {
+            VStack(alignment: .leading, spacing: .ui(8)) {
+                pageHeader(L10n.text("Планы", "Plans"), count: unfinished.count + completed.count)
+                ForEach(unfinished.filter { !$0.isOld }) {
+                    OverviewPlanBox(plan: $0, projectName: project.name, isExpanded: model.attentionState.expandedOverviewPlanIDs.contains($0.id), model: model)
+                }
+                ForEach(completed) { completedPlan($0) }
+                ForEach(unfinished.filter(\.isOld)) { oldPlan($0, projectName: nil) }
+            }
         }
     }
 
@@ -99,7 +158,10 @@ struct OverviewView: View {
             if shown.isEmpty {
                 Text(L10n.text("Проекты не найдены.", "No projects found.")).font(.ui(.callout)).foregroundStyle(DeskPalette.muted)
             }
-            VStack(alignment: .leading, spacing: 0) { ForEach(shown) { statusRow($0) } }.padding(.horizontal, .ui(-8))
+            VStack(alignment: .leading, spacing: 0) { ForEach(shown) { status in
+                statusRow(status)
+                if let plan = status.completedPlan { completedPlan(plan).padding(.leading, .ui(20)).padding(.trailing, .ui(8)).padding(.bottom, .ui(4)) }
+            } }.padding(.horizontal, .ui(-8))
         }
     }
 
@@ -144,6 +206,7 @@ struct OverviewView: View {
             moduleNotices(project)
             if !cards.isEmpty || model.attention.resolved.contains(where: { model.projectID(of: $0) == project.id }) { waitingSection(cards, project: project) }
             BuildQueueStrip(model: model, observer: model.verificationObserver, project: project)
+            plansSection(project)
             chatsSection(chats)
             if project.hasOverviewModule {
                 ProjectOverviewBlocks(model: model, project: project, overview: model.projectOverviews.snapshots[project.id]?.overview)
@@ -616,7 +679,7 @@ private struct OverviewPlanBox: View {
             WrapLayout(spacing: .ui(4)) {
                 switch plan.health {
                 case .running, .waiting: badge(plan.health.title, ink: DeskPalette.muted, fill: DeskPalette.subtle)
-                case .stopped: badge(plan.health.title, ink: DeskPalette.attentionInk, fill: DeskPalette.attentionWash)
+                case .waitingForUser, .stopped: badge(plan.health.title, ink: DeskPalette.attentionInk, fill: DeskPalette.attentionWash)
                 case .failed: badge(plan.health.title, ink: DeskPalette.problemInk, fill: DeskPalette.subtle)
                 }
                 if case .paused(let reason) = plan.mode {
@@ -634,53 +697,167 @@ private struct OverviewPlanBox: View {
                 Text(L10n.text("Дальше: \(next.number). \(next.title)", "Next: \(next.number). \(next.title)"))
                     .font(.ui(.caption)).foregroundStyle(DeskPalette.muted).lineLimit(1).help(next.title)
             }
-            if isExpanded { VStack(alignment: .leading, spacing: 0) { ForEach(plan.steps) { step($0) } } }
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(plan.steps) { OverviewPlanStepRow(step: $0, projectName: projectName, isCurrent: $0.number == plan.currentStepNumber, model: model) }
+                }
+            }
+            if plan.canClose { OverviewClosePlanButton(id: plan.id, model: model) }
         }
         .padding(.ui(8)).frame(maxWidth: .infinity, alignment: .leading)
         .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 8))
         .accessibilityElement(children: .contain)
     }
 
-    @ViewBuilder private func step(_ step: OverviewPlanStep) -> some View {
+    private func badge(_ text: String, ink: Color, fill: Color) -> some View {
+        Text(text).font(.ui(.caption).weight(.medium)).monospacedDigit().foregroundStyle(ink).lineLimit(1).fixedSize()
+            .padding(.horizontal, .ui(6)).padding(.vertical, .ui(1)).background(fill, in: Capsule())
+    }
+}
+
+/// A step of a plan; it opens the step's chat when there is one.
+private struct OverviewPlanStepRow: View {
+    let step: OverviewPlanStep
+    /// The project around the row; a step in another one names it.
+    let projectName: String?
+    var isCurrent = false
+    let model: DeskModel
+
+    var body: some View {
         if let chat = step.chatID.flatMap(model.chat) {
             OverviewChatRowButton(chat: chat, style: OverviewCardStyle(wash: .clear, compact: true),
                                   help: "\(step.title)\n\(L10n.text("Открыть чат шага", "Open the step's chat"))") { Task { await model.openChat(chat) } }
-                content: { stepTitle(step) } status: { stepProject(step) }
+                content: { title } status: { project }
                 .accessibilityValue(step.status.title).overviewChatMenu(chat)
         } else {
-            HStack(spacing: .ui(8)) { stepTitle(step); Spacer(minLength: 0); stepProject(step) }
+            HStack(spacing: .ui(8)) { title; Spacer(minLength: 0); project }
                 .accessibilityElement(children: .combine).accessibilityValue(step.status.title)
                 .padding(.horizontal, .ui(8)).padding(.vertical, .ui(5)).help(step.title)
         }
     }
 
-    @ViewBuilder private func stepTitle(_ step: OverviewPlanStep) -> some View {
-        let isCurrent = step.number == plan.currentStepNumber
-        stepIcon(step.status).font(.ui(size: 11, weight: .semibold)).frame(width: .ui(14)).accessibilityHidden(true)
+    @ViewBuilder private var title: some View {
+        icon.font(.ui(size: 11, weight: .semibold)).frame(width: .ui(14)).accessibilityHidden(true)
         Text(verbatim: "\(step.number). \(step.title)").font(.ui(.caption).weight(isCurrent ? .semibold : .regular))
             .foregroundStyle(isCurrent ? DeskPalette.ink : DeskPalette.inkSoft).lineLimit(1)
     }
 
-    @ViewBuilder private func stepProject(_ step: OverviewPlanStep) -> some View {
-        if step.projectName != projectName {
+    @ViewBuilder private var project: some View {
+        if step.status == .completedNotDone || step.status == .skipped {
+            Text(step.status.title).font(.ui(.caption)).foregroundStyle(DeskPalette.muted).fixedSize()
+        }
+        if let projectName, step.projectName != projectName {
             Text(verbatim: step.projectName).font(.ui(.caption)).foregroundStyle(DeskPalette.muted).lineLimit(1)
         }
     }
 
-    private func stepIcon(_ status: OverviewPlanStep.Status) -> some View {
-        switch status {
+    private var icon: some View {
+        switch step.status {
         case .completed: Image(systemName: "checkmark").foregroundStyle(DeskPalette.positive)
+        case .completedNotDone: Image(systemName: "exclamationmark.circle").foregroundStyle(DeskPalette.attention)
         case .skipped: Image(systemName: "forward").foregroundStyle(DeskPalette.muted)
         case .open(.running): Image(systemName: "circle.fill").foregroundStyle(DeskPalette.accent)
+        case .open(.waitingForUser): Image(systemName: "questionmark.circle.fill").foregroundStyle(DeskPalette.attention)
         case .open(.waiting): Image(systemName: "circle").foregroundStyle(DeskPalette.muted)
         case .open(.stopped): Image(systemName: "pause.circle.fill").foregroundStyle(DeskPalette.attention)
         case .open(.failed): Image(systemName: "xmark.octagon.fill").foregroundStyle(DeskPalette.problem)
         }
     }
+}
 
-    private func badge(_ text: String, ink: Color, fill: Color) -> some View {
-        Text(text).font(.ui(.caption).weight(.medium)).monospacedDigit().foregroundStyle(ink).lineLimit(1).fixedSize()
-            .padding(.horizontal, .ui(6)).padding(.vertical, .ui(1)).background(fill, in: Capsule())
+private struct OverviewClosePlanButton: View {
+    let id: String
+    let model: DeskModel
+    var body: some View {
+        Button(L10n.text("Закрыть план", "Close plan")) { model.closeHandoffPlan(id) }
+            .buttonStyle(DeskButtonStyle(kind: .text, compact: true)).fixedSize()
+            .help(L10n.text("Убрать план из работы и снять его незапущенные карточки. Чаты и история останутся, план можно вернуть.",
+                            "Take the plan out of progress and withdraw its unlaunched cards. Chats and history stay, and you can restore the plan."))
+    }
+}
+
+/// A completed, old or closed plan as a quiet line that lists its steps on a click.
+private struct OverviewPlanLine<Action: View>: View {
+    let id: String
+    let title: String
+    let summary: String
+    let symbol: String
+    let steps: [OverviewPlanStep]
+    let projectName: String?
+    let model: DeskModel
+    @ViewBuilder let action: Action
+
+    var body: some View {
+        let isExpanded = model.attentionState.expandedOverviewPlanIDs.contains(id)
+        VStack(alignment: .leading, spacing: .ui(2)) {
+            HStack(spacing: .ui(8)) {
+                Button { model.attentionState.expandedOverviewPlanIDs.formSymmetricDifference([id]) } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: .ui(6)) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right").font(.ui(size: 9, weight: .semibold)).frame(width: .ui(10)).accessibilityHidden(true)
+                        Image(systemName: symbol).font(.ui(size: 11)).accessibilityHidden(true)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: .ui(8)) { titleText; summaryText }
+                            VStack(alignment: .leading, spacing: .ui(1)) { titleText; summaryText }
+                        }
+                        Spacer(minLength: 0)
+                    }.foregroundStyle(DeskPalette.muted).contentShape(Rectangle()).accessibilityElement(children: .combine)
+                }
+                .buttonStyle(PointerButtonStyle(base: .plain)).help("\(title)\n\(summary)")
+                .accessibilityValue(isExpanded ? L10n.text("Развёрнуто", "Expanded") : L10n.text("Свёрнуто", "Collapsed"))
+                action
+            }
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 0) { ForEach(steps) { OverviewPlanStepRow(step: $0, projectName: projectName, model: model) } }.padding(.leading, .ui(16))
+            }
+        }
+    }
+
+    private var titleText: some View {
+        Text(L10n.text("План: \(title)", "Plan: \(title)")).font(.ui(.caption).weight(.medium)).foregroundStyle(DeskPalette.inkSoft).lineLimit(1)
+    }
+    private var summaryText: some View { Text(verbatim: summary).font(.ui(.caption)).monospacedDigit().lineLimit(1) }
+}
+
+private struct OverviewPlanClosing: Identifiable {
+    let id = UUID()
+    let plans: [OverviewPlanProgress]
+}
+
+/// The list of plans that "Close plans…" closes; the user can leave some out.
+private struct OverviewClosePlansSheet: View {
+    let model: DeskModel
+    let plans: [OverviewPlanProgress]
+    @State private var kept: Set<String> = []
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let selected = plans.map(\.id).filter { !kept.contains($0) }
+        VStack(alignment: .leading, spacing: .ui(12)) {
+            Text(L10n.text("Закрыть планы", "Close plans")).font(.ui(.title3).weight(.semibold)).foregroundStyle(DeskPalette.ink).accessibilityAddTraits(.isHeader)
+            Text(L10n.text("Незапущенные карточки этих планов будут сняты. Чаты и история останутся, каждый план можно вернуть в «Старых планах».",
+                           "Unlaunched cards of these plans will be withdrawn. Chats and history stay, and you can restore each plan from Old plans."))
+                .font(.ui(.callout)).foregroundStyle(DeskPalette.muted).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: .ui(10)) {
+                    ForEach(plans) { plan in
+                        Toggle(isOn: Binding(get: { !kept.contains(plan.id) }, set: { if $0 { kept.remove(plan.id) } else { kept.insert(plan.id) } })) {
+                            VStack(alignment: .leading, spacing: .ui(2)) {
+                                Text(verbatim: plan.title).font(.ui(.body).weight(.medium)).foregroundStyle(DeskPalette.ink)
+                                Text(verbatim: plan.summary(project: model.project(plan.targetProjectID)?.name ?? plan.steps.first?.projectName))
+                                    .font(.ui(.caption)).foregroundStyle(DeskPalette.muted)
+                            }.fixedSize(horizontal: false, vertical: true)
+                        }.toggleStyle(.checkbox).pointingHandCursor()
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: .ui(360))
+            HStack(spacing: .ui(8)) {
+                Spacer(minLength: 0)
+                Button(L10n.text("Отмена", "Cancel")) { dismiss() }.buttonStyle(DeskButtonStyle()).keyboardShortcut(.cancelAction)
+                Button(L10n.text("Закрыть выбранные (\(selected.count))", "Close selected (\(selected.count))")) { model.closeHandoffPlans(selected); dismiss() }
+                    .buttonStyle(DeskButtonStyle(kind: .primary)).disabled(selected.isEmpty)
+            }
+        }
+        .padding(.ui(20)).frame(width: .ui(520))
     }
 }
 

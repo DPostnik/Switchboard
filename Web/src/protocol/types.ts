@@ -419,6 +419,7 @@ export interface RemoteHandoffPlan {
   totalSteps: number
   cancelled?: boolean | null
   finished?: boolean | null
+  closed?: boolean | null
   autoAdvanceEnabled?: boolean | null
   autoAdvanceOpenChat?: boolean | null
   autoAdvanceAgent?: string | null

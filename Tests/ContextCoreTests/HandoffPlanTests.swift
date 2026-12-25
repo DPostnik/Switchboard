@@ -315,3 +315,27 @@ import Testing
     control.pausedReason = nil
     #expect(control.pausedDetail == nil)
 }
+
+@Test func closedHandoffPlanControlKeepsLegacyJSONAndIsNeverSwept() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("handoff-closed-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let legacy = try JSONDecoder().decode(HandoffPlanControl.self, from: Data("{}".utf8))
+    #expect(legacy.closedAt == nil && !legacy.isWithdrawn && HandoffPlanControl(cancelledAt: Date()).isWithdrawn)
+    let old = Date(timeIntervalSince1970: 1_700_000_000), closed = HandoffPlanControl(closedAt: old)
+    let decoded = try JSONDecoder().decode(HandoffPlanControl.self, from: JSONEncoder().encode(closed))
+    #expect(decoded == closed && decoded.isWithdrawn)
+
+    func plan(_ status: HandoffPlanStepStatus) throws -> HandoffPlan {
+        let step = HandoffPlanStep(title: "S", targetProjectID: UUID(), targetProjectName: "p", prompt: "p", status: status)
+        let plan = HandoffPlan(sourceChatID: "c", title: "Plan", steps: [step], createdAt: old, updatedAt: old)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: dir))
+        return plan
+    }
+    let open = try plan(.pending), finished = try plan(.completed), swept = try plan(.completed)
+    #expect(!open.isFinished(control: closed))
+    #expect(HandoffPlanStore.sweepExpiredPlans(controls: [open.id: closed, finished.id: closed], activeChats: [], directory: dir) == [swept.id])
+}

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Overview now shows each project's latest completed handoff plan with its steps, lets you close and restore unfinished plans (one by one or from a list), and folds plans that never started or have been idle for a week into "Old plans"; closed plans no longer look active on the Mac or in the web client.
+
 - The web client now shows the same per-commit version as the Mac app (for example `1.2.179` instead of `1.2.0`); a web deploy that cannot compute its version stops instead of publishing the wrong one.
 
 - Agents are now told only about tools and access requests that exist in their chat (no app log, restart or settings-proposal hints where they are missing), and Claude, Codex and Antigravity share one rule for choosing between the main browser and the agent browser.

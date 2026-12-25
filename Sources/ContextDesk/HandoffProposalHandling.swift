@@ -171,13 +171,13 @@ import ContextCore
                 let prevKey = loadedPlan.steps[stepIndex - 1].id.lowercased()
                 return control.manualStepCompletions[prevKey] != nil
             }()
-            guard control.cancelledAt == nil,
+            guard !control.isWithdrawn,
                   proposal.id == expectedID,
                   (step.status == .staged || stepManuallyStaged),
                   control.stepLaunchStates[stepKey] == nil,
                   !state.chats.contains(where: { $0.handoffPlanRef == HandoffPlanRef(planID: planKey, stepID: stepKey) }) else {
                 if isAutoAdvance {
-                    let reason: HandoffPlanPauseReason = control.cancelledAt != nil ? .planCancelled : .proposalMismatch
+                    let reason: HandoffPlanPauseReason = control.isWithdrawn ? .planCancelled : .proposalMismatch
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: reason)
                 }
                 if reportUIError {

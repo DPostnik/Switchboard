@@ -26,6 +26,8 @@ import ContextCore
     private(set) var handoffProposals: [HandoffProposal] = []
     private(set) var launchingHandoffProposalIDs: Set<String> = []
     private(set) var handoffPlans: [HandoffPlan] = []
+    /// The last logged state of the plans, so a refresh logs only what changed.
+    @ObservationIgnored var loggedHandoffPlanLines: Set<String> = []
     /// Tracked revision bumped whenever `settingsProposals` or `handoffProposals` changes,
     /// allowing memoized `DeskModel.attentionChats` to stay O(1) while preserving Observation tracking.
     private(set) var attentionInputsRevision: UInt64 = 0
@@ -91,6 +93,8 @@ enum OverviewTab: Hashable { case projects, needsYou }
     var expandedOverviewTileIDs: Set<UUID> = []
     /// Handoff plans whose steps a tile lists; in memory only, like the tiles.
     var expandedOverviewPlanIDs: Set<String> = []
+    /// "Old plans" is open; in memory only.
+    var showingOldOverviewPlans = false
     /// Which projects "Project status" lists.
     var overviewProjectFilter = OverviewProjectFilter.visible
     /// The tab of the common page; a project's page has none.
