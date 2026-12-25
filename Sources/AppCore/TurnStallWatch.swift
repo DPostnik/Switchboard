@@ -99,6 +99,8 @@ public struct TurnActivityTracker: Sendable, Equatable {
     /// Counts only arguments seen growing: a large input that arrives whole is not a stream.
     public private(set) var largestPendingArgBytes = 0
     private(set) var openCalls: [OpenCall] = []
+    /// A tool call runs now: interrupting it may leave its effect half done.
+    public var hasOpenCalls: Bool { !openCalls.isEmpty }
     private var lastTool: String?
 
     public init(turnID: String, startedAt: Date) {

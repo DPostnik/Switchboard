@@ -360,6 +360,19 @@ public enum HandoffProposalInbox {
         }
     }
 
+    /// Shows a replaced card again after its replacement was discarded.
+    public static func restoreReplaced(_ id: String, by replacements: [String], directory: URL = directory) {
+        guard isValidID(id) else { return }
+        let file = directory.appendingPathComponent(id + ".json"), decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let values = try? file.resourceValues(forKeys: [.isSymbolicLinkKey, .fileSizeKey]), values.isSymbolicLink != true,
+              (values.fileSize ?? .max) <= HandoffProposal.maximumFileBytes, let data = try? Data(contentsOf: file),
+              var card = try? decoder.decode(HandoffProposal.self, from: data), card.id == id,
+              let newer = card.replacedByID, replacements.contains(newer) else { return }
+        card.replacedAt = nil; card.replacedByID = nil
+        try? write(card, directory: directory)
+    }
+
     @discardableResult
     public static func remove(_ id: String, directory: URL = directory, manager: FileManager = .default) -> Bool {
         guard isValidID(id) else { return false }

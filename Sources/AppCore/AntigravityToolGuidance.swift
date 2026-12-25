@@ -220,6 +220,29 @@ public enum AntigravityToolGuidance {
                 shape: #"unarchive_chat: {"chat_id*":"..."}"#
             ))
         }
+        if capabilities.chatControl {
+            specs.append(ToolSpec(
+                tool: "send_chat_message",
+                required: ["chat_id", "text", "reason"],
+                shape: #"send_chat_message: {"chat_id*":"...","text*":"...","interrupt_if_busy":false,"reason*":"..."}"#
+            ))
+            specs.append(ToolSpec(
+                tool: "stop_chat",
+                required: ["chat_id", "reason"],
+                shape: #"stop_chat: {"chat_id*":"...","reason*":"..."}"#
+            ))
+            specs.append(ToolSpec(
+                tool: "continue_chat",
+                required: ["chat_id", "reason"],
+                shape: #"continue_chat: {"chat_id*":"...","text":"","reason*":"..."}"#
+            ))
+            specs.append(ToolSpec(
+                tool: "set_chat_model",
+                required: ["chat_id", "reason"],
+                shape: #"set_chat_model: {"chat_id*":"...","model":"","effort":"","reason*":"..."}"#
+            ))
+            specs.append(ToolSpec(tool: "list_pending_access_requests", shape: #"list_pending_access_requests: {"chat_id":""}"#))
+        }
         return specs
     }
 

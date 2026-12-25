@@ -24,7 +24,35 @@ import AppCore
         applyHandoffProposals(HandoffProposalInbox.load(state: state, directory: handoffProposalDirectory))
     }
 
-    private func applyHandoffProposals(_ current: [HandoffProposal]) {
+    /// The coordinator prepares cards only in a turn that the user started. Steps after the first are staged by the chats
+    /// of the plan and by the app.
+    private func acceptsCoordinatorProposal(_ proposal: HandoffProposal) -> Bool {
+        guard proposal.sourceChatID == coordinator.chat?.id else { return true }
+        let key = proposal.planID?.lowercased() ?? proposal.id
+        if acceptedCoordinatorProposals.contains(key) || (proposal.isPlanStep && proposal.stepPosition != 1) { return true }
+        let createdAt = proposal.planID.flatMap { handoffPlan(id: $0)?.createdAt } ?? proposal.createdAt
+        let trigger = coordinator.activeTurn?.trigger
+        guard createdAt < launchedAt || trigger == .user || (trigger == nil && !handoffProposalsLoaded) else { return false }
+        acceptedCoordinatorProposals.insert(key)
+        return true
+    }
+
+    private func discardCoordinatorProposal(_ proposal: HandoffProposal) {
+        HandoffProposalInbox.remove(proposal.id, directory: handoffProposalDirectory)
+        if let planID = proposal.planID {
+            // An open plan would stage its card again. The user can still restore a closed one.
+            mutateHandoffPlanControl(for: planID.lowercased()) { if !$0.isWithdrawn { $0.closedAt = Date() } }
+            persist()
+        }
+        if proposal.replacesKind == "card", let replaced = proposal.replacesID {
+            HandoffProposalInbox.restoreReplaced(replaced, by: [proposal.id, proposal.planID].compactMap { $0 }, directory: handoffProposalDirectory)
+        }
+        AppLog.lifecycle.notice("Handoff card \(proposal.id, privacy: .public) of the coordinator discarded: the user did not start its turn")
+    }
+
+    private func applyHandoffProposals(_ loaded: [HandoffProposal]) {
+        let current = loaded.filter(acceptsCoordinatorProposal)
+        for proposal in loaded where !current.contains(where: { $0.id == proposal.id }) { discardCoordinatorProposal(proposal) }
         let announce = handoffProposalsLoaded
         handoffProposalsLoaded = true
         guard current != handoffProposals else { return }

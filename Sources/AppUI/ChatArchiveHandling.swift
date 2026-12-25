@@ -46,6 +46,7 @@ enum ArchiveActionSource: String {
             return reply(.refused, L10n.text("Это разговор координатора. Новый разговор пользователь начинает сам в меню панели.",
                                              "This is a coordinator conversation. The user starts a new one in the menu of the panel."))
         }
+        guard let turn = coordinator.activeTurn, turn.trigger == .user else { return reply(.refused, Self.coordinatorTriggerRefusal) }
         guard target.isArchived != request.archived else {
             return reply(.unchanged, target.isArchived ? L10n.text("Чат уже в архиве.", "The chat is already archived.")
                                                        : L10n.text("Чат не в архиве.", "The chat is not archived."))
@@ -58,16 +59,18 @@ enum ArchiveActionSource: String {
         if request.archived { await archiveChats([target.id], source: .coordinator) }
         else { await setChatArchived(target.id, archived: false, revealArchive: false, source: .coordinator, openRestored: false) }
         guard isArchived(target.id) == request.archived else {
+            logCoordinatorAction(id: request.id, kind: request.archived ? .archive : .unarchive, mode: .userRequested, outcome: .failed, chat: target)
             return reply(.failed, L10n.text("Агент чата не подтвердил изменение: ", "The chat's agent did not confirm the change: ") + (error ?? ""))
         }
+        logCoordinatorAction(id: request.id, kind: request.archived ? .archive : .unarchive, mode: .userRequested, outcome: .done, chat: target,
+                             undo: request.archived ? .unarchive : .archive)
         return reply(.done, request.archived ? L10n.text("Чат в архиве.", "The chat is archived.") : L10n.text("Чат возвращён из архива.", "The chat is out of the archive."))
     }
 
     /// Why the coordinator must leave the chat alone, or nil. It never stops a chat to archive it.
     private func archiveRefusal(_ chat: Chat, allowUnfinishedPlanStep: Bool) -> String? {
         let id = chat.id, cards = handoffProposalsByChat[id] ?? []
-        if pending.contains(where: { $0.threadID == id }) || settingsProposalsByChat[id] != nil || browserAssist.items.contains(where: { $0.chatID == id })
-            || cards.contains(where: { !$0.isPlanStep }) {
+        if chatHasBlockingCard(id) || cards.contains(where: { !$0.isPlanStep }) {
             return L10n.text("Чат ждёт пользователя: разрешения, ответа, действия во вкладке или решения по карточке.",
                              "The chat waits for the user: an approval, an answer, an action in a tab or a decision on a card.")
         }

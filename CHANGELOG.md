@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- At your request the Overview coordinator can now write to other chats, stop and continue them, change their model or reasoning effort, and list what waits for your approval; every action appears in a new Actions list in its panel, with Undo for model changes, archiving and messages that are still queued. Turns that the app started itself (after a limit reset or a restart) cannot change other chats, archive them or prepare handoff cards.
+
 - Fix decision cards in the Overview coordinator being collapsed or squeezed to half the window height by the page's outer scroll view.
 
 - Messages sent by the Overview coordinator now carry a persistent `origin` (restored across reloads via `CoordinatorMessageNote` and `coordinatorSent:` records), display a visible RU/EN "Координатор" / "Coordinator" badge in Mac and Web transcripts and queues without mutating message text, preserve attribution on copy, search, triage, stall retry, and `ChatDirectoryRuntime` reads, never merge in the queue, flip to user origin if edited in the queue, and track fail-closed `turnInFlightID`, `lastTurnOutcome`, and `queuePauseOwner`.

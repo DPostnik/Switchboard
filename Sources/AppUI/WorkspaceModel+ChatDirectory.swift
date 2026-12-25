@@ -52,6 +52,7 @@ import AgentContract
                                              scheduleControl: scheduleControl,
                                              codingWorkerDir: codingWorkerDir,
                                              chatArchiveDir: isInteractive && id == coordinator.chat?.id ? chatArchiveDirectory.path : nil,
+                                             chatControl: isInteractive && id == coordinator.chat?.id ? chatControlAccess() : nil,
                                              coordinator: isCoordinator,
                                              maxObservationBytes: coordinatorObservationBytes(isCoordinator, agent: chat.nativeSession?.connection)) + review
     }
@@ -100,6 +101,7 @@ import AgentContract
                                              scheduleControl: scheduleControl,
                                              codingWorkerDir: codingWorkerDir,
                                              chatArchiveDir: coordinator && !scheduled ? chatArchiveDirectory.path : nil,
+                                             chatControl: coordinator && !scheduled ? chatControlAccess() : nil,
                                              coordinator: coordinator && !scheduled,
                                              maxObservationBytes: coordinatorObservationBytes(coordinator && !scheduled, agent: agent)) + (crossReviews[id]?.arguments ?? [])
     }

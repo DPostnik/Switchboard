@@ -218,6 +218,8 @@ import AgentContract
         guard let index = chatIndex(id), !state.chats[index].isArchived, chatIsAvailable(id) else { return false }
         let chat = state.chats[index]
         if removingLimitResume { state.chats[index].limitResume = nil }
+        // The app wrote it: the coordinator may answer it but not act on other chats.
+        coordinator.registerTrigger(.appInitiated, for: localID, chatID: id)
         state.queuedMessages = queuedMessages + [QueuedMessage(id: localID, threadID: id,
             projectID: chat.projectID, text: text, model: model ?? dispatchModel(chat), effort: effort ?? dispatchEffort(chat))]
         releaseQueue(id)
@@ -257,6 +259,7 @@ import AgentContract
         if overviewActions.isWorking { reasons.insert(L10n.text("Действие карточки проекта", "Project card action")) }
         // Keep restart reasons clean without legacy handoff preparation.
         if !deletingChatIDs.isEmpty || !archivingChatIDs.isEmpty { reasons.insert(L10n.text("Архивирование или удаление чатов", "Archiving or deleting chats")) }
+        if chatControlRequestsInFlight > 0 { reasons.insert(L10n.text("Координатор управляет чатом", "The coordinator is controlling a chat")) }
         for name in verificationObserver.activeExecutorProjects(in: state.projects) {
             reasons.insert(L10n.text("Ждёт завершения проверки проекта: ", "Waiting for project verification: ") + name)
         }
@@ -290,7 +293,8 @@ import AgentContract
             let threadQueue = queuedMessages.filter { $0.threadID == threadID }
             for item in threadQueue.dropFirst() {
                 guard joins(item), !item.id.hasPrefix(CrossReviewRequest.queueLocalIDPrefix),
-                      item.projectID == next.projectID, item.model == next.model, item.effort == next.effort else { break }
+                      item.projectID == next.projectID, item.model == next.model, item.effort == next.effort,
+                      coordinator.trigger(for: item.id) == coordinator.trigger(for: next.id) else { break }
                 batch.append(item)
             }
         }

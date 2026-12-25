@@ -25,6 +25,9 @@ import Foundation
     private var loadedChatID: String?
     /// The project page that was open when a message was written, by message ID: a queued message goes out later.
     private var pages: [String: String] = [:]
+    /// Who wrote each message that has not gone out yet, by message ID. Not stored: a message kept over a restart has no trigger.
+    private var triggers: [String: CoordinatorTurnTrigger] = [:]
+    private var turn: CoordinatorTurn?
 
     private var draftTask: Task<Void, Never>?
     static let draftDelay: Duration = .milliseconds(400)
@@ -53,6 +56,46 @@ import Foundation
     var home: Project? {
         let projects = model.state.visibleProjects
         return projects.first { $0.path == model.backlogHub?.hubPath } ?? projects.first
+    }
+
+    // MARK: Turn authority
+
+    /// Before the message is sent or queued. Messages of other chats need no trigger.
+    func registerTrigger(_ trigger: CoordinatorTurnTrigger, for message: String, chatID: String) {
+        guard chatID == chat?.id else { return }
+        triggers[message] = trigger
+    }
+    func trigger(for message: String) -> CoordinatorTurnTrigger? { triggers[message] }
+
+    /// The message goes out now. Without a registered trigger the turn has no authority.
+    func beginTurn(chatID: String, localID: String) {
+        let trigger = triggers.removeValue(forKey: localID)
+        guard chatID == chat?.id else { return }
+        turn = trigger.map { CoordinatorTurn(chatID: chatID, localID: localID, trigger: $0) }
+    }
+    /// A send without a turn ID may or may not have started a turn, so it gives no authority.
+    func confirmTurn(localID: String, turnID: String?) {
+        guard turn?.localID == localID else { return }
+        if let turnID { turn?.turnID = turnID } else { turn = nil }
+    }
+    /// The message did not go out. Returns its trigger for the queue, if it goes back there.
+    func abandonTurn(localID: String) -> CoordinatorTurnTrigger? {
+        let waiting = triggers.removeValue(forKey: localID)
+        guard let turn, turn.localID == localID else { return waiting }
+        self.turn = nil
+        return turn.trigger
+    }
+    func finishTurn(chatID: String) {
+        guard chatID == chat?.id else { return }
+        // Cards staged in this turn are judged by its trigger, not by the next one's.
+        if turn != nil { model.refreshHandoffProposals() }
+        turn = nil
+    }
+    /// The turn that runs now; nil when the app does not know what started it, also for a turn the engine started itself.
+    var activeTurn: CoordinatorTurn? {
+        guard let turn, turn.chatID == chat?.id else { return nil }
+        if let id = turn.turnID, model.runs[turn.chatID]?.turnID != id { return nil }
+        return turn
     }
 
     // MARK: Model
@@ -130,6 +173,10 @@ import Foundation
             return L10n.text("Разговор продолжится сам после восстановления лимита или перезапуска приложения. Сейчас его нельзя закрыть.",
                              "The conversation continues by itself after the limit resets or the app restarts. It cannot be closed now.")
         }
+        if model.chatControlRequestsInFlight > 0 {
+            return L10n.text("Координатор ещё управляет другим чатом. Разговор можно закрыть, когда он закончит.",
+                             "The coordinator is still controlling another chat. The conversation can be closed when it has finished.")
+        }
         guard model.canArchiveChat(chat.id) else {
             return L10n.text("Сейчас разговор нельзя закрыть: координатор отвечает, ждёт тебя или его агент не подключён.",
                              "The conversation cannot be closed now: the coordinator is replying, waits for you, or its agent is not connected.")
@@ -178,6 +225,8 @@ import Foundation
         guard !starting, chat?.id != loadedChatID else { return }
         transcript.cancelPending(); transcript.replace([])
         loadedChatID = chat?.id
+        // The token of the previous conversation stops working at once.
+        if model.chatControlToken != nil { _ = model.chatControlAccess() }
         guard let id = loadedChatID else { return }
         let saved = try? await model.store.loadTranscript(conversationID: id)
         guard loadedChatID == id, let saved else { return }
@@ -192,7 +241,7 @@ import Foundation
     }
 
     /// The message will not go out under its own ID.
-    func forgetPage(for message: String) { pages[message] = nil }
+    func forgetPage(for message: String) { pages[message] = nil; triggers[message] = nil }
 
     // MARK: Draft
 
@@ -237,6 +286,7 @@ import Foundation
             let chat = if let chat { chat } else { try await create(showing: text, id) }
             guard let project = model.project(chat.projectID), let agent = chat.nativeSession?.connection else { throw ConversationIdentity.unavailable }
             if !model.shuttingDown { try await model.requireReadyAgent(agent) }
+            registerTrigger(.user, for: id, chatID: chat.id)
             let outcome = await model.sendOrQueue(text, project: project, threadID: chat.id, localID: id, model: model.dispatchModel(chat), effort: model.dispatchEffort(chat))
             // `deliver` has shown the reason. Nothing was sent, so the text returns to the field.
             if case .rejected = outcome { takeBack(id, text) }
@@ -246,7 +296,7 @@ import Foundation
         }
     }
     private func takeBack(_ id: String, _ text: String) {
-        pages[id] = nil
+        forgetPage(for: id)
         remove(id)
         if !composer.hasText { composer.text = text }
         flushDraft()

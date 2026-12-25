@@ -1079,6 +1079,7 @@ enum HandoffModelValidationOutcome: Equatable {
             ?? preferredStagingChatID(for: plan, beforeIndex: index, activeChats: activeChats)
         guard let hostChatID else { return false }
 
+        acceptedCoordinatorProposals.insert(planKey)
         mutateHandoffPlanControl(for: planKey) { $0.dismissedStepIDs.remove(stepKey) }
         persist()
 
@@ -1191,6 +1192,7 @@ enum HandoffModelValidationOutcome: Equatable {
     func restoreHandoffPlan(_ planID: String) -> Bool {
         let planKey = planID.lowercased()
         guard handoffPlanControl(for: planKey).closedAt != nil else { return false }
+        acceptedCoordinatorProposals.insert(planKey)
         mutateHandoffPlanControl(for: planKey) { $0.closedAt = nil }
         persist()
         reconcileHandoffPlanProposals(plans: handoffPlans)

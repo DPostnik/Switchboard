@@ -516,6 +516,8 @@ public struct SavedState: Codable, Sendable {
     public var claudeOpus56DefaultApplied: Bool?
     /// Actions the user started on project cards, until the project's data shows their result.
     public var overviewActions: [OverviewActionRecord]?
+    /// What the Overview coordinator did to other chats, oldest first (`CoordinatorActionRecord.limit`).
+    public var coordinatorActions: [CoordinatorActionRecord]?
     /// App-owned control state for multi-step `/handoff-plan` workflows, keyed by lowercase `planID`.
     public var handoffPlanControls: [String: HandoffPlanControl]?
     /// Global default for delegating Antigravity (Gemini) coding tasks to a Claude CLI worker (`run_coding_worker`).

@@ -131,10 +131,13 @@ import AppCore
         }
         guard turnStallClock.retrying.insert(chatID).inserted else { return }
         defer { turnStallClock.retrying.remove(chatID) }
+        // The repeated request keeps the authority of the turn it repeats.
+        let trigger = chatID == coordinator.chat?.id ? coordinator.activeTurn?.trigger : nil
         // An unconfirmed interruption must not leave a claim that repeats the request when the turn completes later.
         guard await interruptThread(chatID), hasChat(chatID), !isChangingChat(chatID) else { return }
         let message = QueuedMessage(id: "local-user:" + UUID().uuidString, threadID: chatID, projectID: chat.projectID,
                                     text: prompt.text, model: dispatchModel(chat), effort: dispatchEffort(chat), origin: prompt.origin)
+        if let trigger { coordinator.registerTrigger(trigger, for: message.id, chatID: chatID) }
         state.queuedMessages = [message] + queuedMessages
         if runs[chatID]?.turnID == turn {
             runs[chatID, default: ChatRunState()].priorityMessageID = message.id

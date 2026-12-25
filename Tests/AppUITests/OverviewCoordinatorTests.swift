@@ -286,7 +286,8 @@ import TestSupport
     let prompt = CoordinatorNote.systemPrompt
     for token in ["add_backlog_item", "list_backlog", "list_projects", "list_chats", "prepare_handoff", "create_handoff_plan",
                   "inspect_chat", "include_diagnostics", "tool_chars", "truncation_hint", "pending_close", "model", "effort", "neon", "selection_issue", "sleep", "`replaces`", "open_cards",
-                  "archive_chat", "allow_unfinished_plan_step", "unarchive_chat", "search_chats", "switchboard-chat:"] {
+                  "archive_chat", "allow_unfinished_plan_step", "unarchive_chat", "search_chats", "switchboard-chat:",
+                  "send_chat_message", "interrupt_if_busy", "stop_chat", "continue_chat", "set_chat_model", "list_pending_access_requests"] {
         #expect(prompt.contains(token), "missing \(token)")
     }
     #expect(prompt.contains("\"yes\" during a discussion") && prompt.contains("into one plan") && prompt.contains("outdated versions"))
@@ -404,6 +405,7 @@ import TestSupport
     await coordinator.select(agent: .appClaude)
     #expect(coordinator.chat?.id == old.id)
     try fixture.endTurn()
+    fixture.beginUserTurn()
 
     // An undecided card would be lost with the conversation.
     model.handoffProposalDirectory = fixture.root.appendingPathComponent("proposals")
@@ -519,6 +521,7 @@ private func profileWithoutChatTools() -> AgentProfile {
     all.handoffPlansDirectory = fixture.root.appendingPathComponent("plans")
     all.handoffProposalDirectory = fixture.root.appendingPathComponent("proposals")
     all.chatArchiveDirectory = fixture.root.appendingPathComponent("archive")
+    all.chatControlDirectory = fixture.root.appendingPathComponent("control")
     let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("ChatDirectoryRuntime/server.py")
     for connection in [fixture.connection, .appClaude, .originalCodex] {
@@ -526,7 +529,7 @@ private func profileWithoutChatTools() -> AgentProfile {
             projectName: project.name, permissions: profile, roleID: AgentRoleID.developer, coordinator: true, script: script))
         let tools = ChatDirectory.Capabilities.from(serverArguments: arguments)
         #expect(["--snapshot", "--index", "--root"].allSatisfy(arguments.contains), "\(connection)")
-        #expect(tools.coreChats && tools.inspect && tools.backlogRead && tools.backlogWrite && tools.chatArchive && tools.handoff && tools.handoffPlan && !tools.codingWorker, "\(connection)")
+        #expect(tools.coreChats && tools.inspect && tools.backlogRead && tools.backlogWrite && tools.chatArchive && tools.chatControl && tools.handoff && tools.handoffPlan && !tools.codingWorker, "\(connection)")
     }
 }
 
@@ -538,14 +541,23 @@ private extension CoordinatorFixture {
         model.handoffPlansDirectory = root.appendingPathComponent("plans")
         model.handoffProposalDirectory = root.appendingPathComponent("proposals")
         model.chatArchiveDirectory = root.appendingPathComponent("archive")
+        model.chatControlDirectory = root.appendingPathComponent("control")
         await say("Archive the login chat")
         try endTurn()
         let chat = Chat(session: .init(connection: connection, nativeID: "login"), projectID: project.id, title: "Login", model: "gemini-4-neon")
         model.state.chats.append(chat)
         return chat
     }
+    /// The coordinator acts on other chats only in a turn that the user started.
+    func beginUserTurn() {
+        guard coordinator.activeTurn == nil, let own = coordinator.chat?.id else { return }
+        coordinator.registerTrigger(.user, for: "ask", chatID: own)
+        coordinator.beginTurn(chatID: own, localID: "ask")
+    }
+    /// The request comes in a turn that the user started.
     func ask(_ chat: String, archived: Bool = true, allowPlan: Bool = false, from source: String? = nil) async -> ChatArchiveReply {
-        await model.answerChatArchive(ChatArchiveRequest(id: UUID().uuidString, sourceChatID: source ?? coordinator.chat?.id ?? "", chatID: chat,
+        beginUserTurn()
+        return await model.answerChatArchive(ChatArchiveRequest(id: UUID().uuidString, sourceChatID: source ?? coordinator.chat?.id ?? "", chatID: chat,
                                                          archived: archived, allowUnfinishedPlanStep: allowPlan, expiresAt: Date().timeIntervalSince1970 + 60))
     }
     func isRefused(_ chat: Chat) async -> Bool {
@@ -634,7 +646,11 @@ private extension CoordinatorFixture {
     func has(_ id: String, scheduled: Bool = false) throws -> Bool {
         ChatDirectory.Capabilities.from(serverArguments: try #require(model.chatDirectoryArguments(for: id, scheduled: scheduled, script: script))).chatArchive
     }
+    func controls(_ id: String, scheduled: Bool = false) throws -> Bool {
+        ChatDirectory.Capabilities.from(serverArguments: try #require(model.chatDirectoryArguments(for: id, scheduled: scheduled, script: script))).chatControl
+    }
     #expect(try has(own.id) && !has(own.id, scheduled: true) && !has(chat.id))
+    #expect(try controls(own.id) && !controls(own.id, scheduled: true) && !controls(chat.id))
 
     // Codex fixes the tools when it creates the session, before the chat exists.
     let role = own.resolvedRole(in: fixture.project, catalog: model.roleCatalog)
@@ -645,6 +661,7 @@ private extension CoordinatorFixture {
     }
     #expect(initial(coordinator: true) == model.chatDirectoryArguments(for: own.id, script: script))
     #expect(initial(coordinator: false)?.contains(ChatDirectory.Flag.chatArchive) == false)
+    #expect(initial(coordinator: false)?.contains(ChatDirectory.Flag.chatControl) == false)
     // Antigravity adds its own, lower byte ceiling when it starts the server.
     #expect(initial(coordinator: true)?.contains(ChatDirectory.Flag.coordinator) == true)
     #expect(initial(coordinator: true)?.contains(ChatDirectory.Flag.maxObservationBytes) == false)
@@ -763,6 +780,7 @@ private extension CoordinatorFixture {
     let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
     let chat = try await fixture.archiveSetup(), folder = model.chatArchiveDirectory
     let source = try #require(fixture.coordinator.chat).id
+    fixture.beginUserTurn()
     model.startChatArchiveWatcher()
     defer { model.chatArchiveWatcher?.cancel(); model.chatArchiveWatcher = nil }
     func send(_ id: String, expiresIn seconds: TimeInterval) throws {
@@ -850,6 +868,7 @@ private extension CoordinatorFixture {
     let inFlight = QueuedMessage(id: "local-user:flight", threadID: chat.id, projectID: chat.projectID, text: "Two",
                                  model: model.dispatchModel(chat), effort: model.dispatchEffort(chat))
     coordinator.transcript.merge(TranscriptItem(id: inFlight.id, kind: "user", text: inFlight.text))
+    coordinator.registerTrigger(.user, for: inFlight.id, chatID: chat.id)
     await fixture.say("Three")
     model.holdForRestart(inFlight, first: true)
     #expect(coordinator.composer.text.isEmpty && model.error == nil)
@@ -1368,6 +1387,7 @@ private extension CoordinatorFixture {
     await fixture.say("One")
     let chat = try #require(coordinator.chat)
     try fixture.endTurn()
+    fixture.beginUserTurn()
     let other = Chat(id: "other", projectID: fixture.project.id, title: "Coordinator chat management design", model: "")
     model.state.chats.append(other)
     model.runs[other.id] = ChatRunState(running: true)
@@ -1427,6 +1447,7 @@ private extension CoordinatorFixture {
     await fixture.say("Start")
     let coordChat = try #require(coordinator.chat)
     try fixture.endTurn()
+    fixture.beginUserTurn()
     let sentBefore = await fixture.agent.submitted.count
 
     // Unsent text in the coordinator composer survives launching a card.
@@ -1487,6 +1508,7 @@ private extension CoordinatorFixture {
     await fixture.say("Plan")
     let coordChat = try #require(coordinator.chat)
     try fixture.endTurn()
+    fixture.beginUserTurn()
     let sentBefore = await fixture.agent.submitted.count
 
     // 1. Plan step 1 launched from the coordinator opens the step 1 chat immediately.

@@ -154,6 +154,15 @@ struct ChatRunState: Equatable {
     /// Owner-only inbox for the coordinator's archive requests; tests point it at a temp folder.
     var chatArchiveDirectory = ChatArchiveInbox.directory
     var chatArchiveWatcher: DispatchSourceFileSystemObject?
+    /// Owner-only inbox for the coordinator's chat-control requests; tests point it at a temp folder.
+    var chatControlDirectory = CoordinatorChatControlInbox.directory
+    var chatControlWatcher: DispatchSourceFileSystemObject?
+    /// Proves that a request comes from the server of this coordinator chat; new in every launch and for every coordinator chat.
+    var chatControlToken: (chatID: String?, value: String)?
+    /// Requests taken from the inbox and not answered yet.
+    var chatControlRequestsInFlight = 0
+    /// How long `send_chat_message` waits for the interrupted turn to end.
+    var chatControlInterruptWait: Duration = .seconds(15)
     // A worker with live children may keep the old server after revocation. Its deleted folder disables review.
     var revokedReviewArguments: [String: [String]] = [:]
     var turnProgressBuffers: [String: TurnProgressBuffer] = [:]
@@ -746,6 +755,10 @@ struct ChatRunState: Equatable {
     }
     var handoffProposalDirectory = HandoffProposalInbox.directory
     var handoffProposalsLoaded = false
+    /// Cards and plans (by lowercase plan ID) that the coordinator staged in a turn of the user, or that the user restored.
+    var acceptedCoordinatorProposals: Set<String> = []
+    /// Cards and plans older than this launch were already shown to the user.
+    let launchedAt = Date()
     var handoffPlans: [HandoffPlan] {
         get { proposalsStore.handoffPlans }
         set { proposalsStore.replaceHandoffPlans(newValue) }
@@ -962,6 +975,7 @@ struct ChatRunState: Equatable {
         }
         if isAppBundle {
             startChatArchiveWatcher()
+            startChatControlWatcher()
             verificationObserver.start(model: self)
             browserAssist.start(model: self)
             overviewActions.recoverAfterRestart()
@@ -2006,8 +2020,10 @@ struct ChatRunState: Equatable {
                       selectedModel: currentModel, selectedEffort: currentEffort, worktree: worktree)
     }
     /// Sends to an existing chat. Behind a running turn or earlier waiting messages the text waits in the chat's queue.
-    func sendOrQueue(_ text: String, project: Project, threadID: String, localID: String, model: String, effort: String) async -> DeliveryOutcome {
-        let message = QueuedMessage(id: localID, threadID: threadID, projectID: project.id, text: text, model: model, effort: effort)
+    func sendOrQueue(_ text: String, project: Project, threadID: String, localID: String, model: String, effort: String,
+                     origin: MessageOrigin = .user, coordinatorActionID: String? = nil) async -> DeliveryOutcome {
+        let message = QueuedMessage(id: localID, threadID: threadID, projectID: project.id, text: text, model: model, effort: effort,
+                                    origin: origin == .user ? nil : origin, coordinatorActionID: coordinatorActionID)
         if shuttingDown { holdForRestart(message, first: false); return .queued }
         let waiting = queuedMessages.contains { $0.threadID == threadID }
         let heldByWorker = codingWorkerHoldsChat(threadID)
@@ -2019,7 +2035,8 @@ struct ChatRunState: Equatable {
             scheduleQueue(threadID: threadID)
             return .queued
         }
-        return await deliver(text: text, project: project, threadID: threadID, localID: localID, selectedModel: model, selectedEffort: effort)
+        return await deliver(text: text, project: project, threadID: threadID, localID: localID, selectedModel: model, selectedEffort: effort,
+                             origin: origin, coordinatorActionID: coordinatorActionID)
     }
     /// Compacts the open chat's context via RPC when the engine advertises `.contextCompaction`, or `/compact` otherwise.
     func compactCurrentChat() async {
@@ -2438,6 +2455,8 @@ struct ChatRunState: Equatable {
                 useSubagents: useSubagents,
                 isInteractive: scheduledRun == nil && chat(id)?.chatSearch != true && chat(id)?.isCoordinator != true
             )
+            // Before the message leaves: the agent may call a tool before the send returns.
+            coordinator.beginTurn(chatID: id, localID: localID)
             let submittedTurn: String?
             do {
                 submittedTurn = try await client.send(outgoing, to: sessionForChat(id), projectPath: workingDirectory,
@@ -2452,6 +2471,7 @@ struct ChatRunState: Equatable {
             timing.log("send.timing agent=\(targetConnection.agent.rawValue) chat=\(id) \(threadID == nil ? "new" : "existing")")
             // Set before the steps below: their failure must not read as "not sent".
             outcome = submittedTurn == nil ? .unknown : .accepted
+            coordinator.confirmTurn(localID: localID, turnID: submittedTurn)
             if threadID == nil && scheduledRun == nil {
                 generateChatTitle(id, firstMessage: text, model: effectiveModel, route: route)
             }
@@ -2496,6 +2516,10 @@ struct ChatRunState: Equatable {
         } catch {
             // The engine took the message, but a step after it failed: nobody may read this as a clean send.
             if outcome == .accepted { outcome = .unknown }
+            let coordinatorTrigger = coordinator.abandonTurn(localID: localID)
+            func keepCoordinatorTrigger() {
+                if let coordinatorTrigger, let threadID { coordinator.registerTrigger(coordinatorTrigger, for: localID, chatID: threadID) }
+            }
             // Only a definite "not sent" takes the marks back; an unclear outcome stays marked until a later turn ends.
             if outcome == .rejected, let inFlight {
                 if origin == .coordinator { try? await store.removeCoordinatorSent(threadID: inFlight.chat, localID: localID) }
@@ -2516,6 +2540,7 @@ struct ChatRunState: Equatable {
                 holdForRestart(QueuedMessage(id: localID, threadID: threadID, projectID: project.id, text: text,
                                              model: selectedModel, effort: selectedEffort,
                                              origin: storedOrigin, coordinatorActionID: coordinatorActionID), first: true)
+                keepCoordinatorTrigger()
                 if engineTurn == nil {
                     runs[runKey, default: ChatRunState()].running = false
                     runs[runKey, default: ChatRunState()].turnID = nil
@@ -2533,6 +2558,7 @@ struct ChatRunState: Equatable {
                 state.queuedMessages = [QueuedMessage(id: localID, threadID: threadID, projectID: project.id, text: text,
                                                       model: selectedModel, effort: selectedEffort,
                                                       origin: storedOrigin, coordinatorActionID: coordinatorActionID)] + queuedMessages
+                keepCoordinatorTrigger()
                 releaseQueue(threadID)
                 if afterInterrupt { runs[threadID, default: ChatRunState()].interruptedFor = localID }
                 persist()
@@ -2586,6 +2612,7 @@ struct ChatRunState: Equatable {
             Task { await finishJob(run.id, status: outcome) }
         }
         guard runs[threadID]?.turnID == turnID else { return }
+        coordinator.finishTurn(chatID: threadID)
         if shouldKeepCrossReviewAliveAfterTurnEnd(chatID: threadID, outcome: status, hasError: hasError) {
             // Author ended its turn cleanly after submitting a round; keep the reviewer worker and
             // channel-3 folder alive until Switchboard wakes this chat with the round's result.

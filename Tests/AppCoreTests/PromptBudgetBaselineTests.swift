@@ -129,7 +129,7 @@ private enum PromptBudgetMeasurement {
         autonomy: 8_700,
         proposals: 3_480,
         agyDev: 19_050,
-        agyDevAll: 20_700,
+        agyDevAll: 21_250,
         agyReaderNoMail: 9_700,
         agyRoutineNoMail: 10_450,
         agyEditor: 8_000,

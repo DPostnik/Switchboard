@@ -13,8 +13,8 @@ SERVER = Path(__file__).resolve().parent.parent / "ChatDirectoryRuntime/server.p
 CROSS_CHAT = ["list_chats", "read_chat", "search_chats", "chat_outline", "read_messages", "inspect_chat"]
 
 # Every tool with all flags on, and the compact UTF-8 JSON size of their `tools/list` (measured 2026-12-25, about 2% spare).
-TOOL_COUNT = 27
-TOOL_LIST_BYTES = 29_000
+TOOL_COUNT = 32
+TOOL_LIST_BYTES = 32_500
 
 
 def exchange(arguments, requests):
@@ -77,7 +77,8 @@ class ScheduledToolGateTests(unittest.TestCase):
         root = Path(self.host[3])
         flags = {"--snapshot": "snapshot.json", "--index": "index.sqlite", "--root": "", "--handoff-inbox": "inbox", "--handoff-plans": "plans",
                  "--cross-review-inbox": "cross-review", "--plan-review": "plan-review", "--backlog-project": "", "--schedule-control": "schedule",
-                 "--coding-worker": "worker", "--chat-archive": "archive"}
+                 "--coding-worker": "worker", "--chat-archive": "archive", "--chat-control": "control",
+                 "--chat-control-token-file": "control/.token"}
         arguments = self.host + ["--app-state", "--backlog-allow-writes"] + [
             value for flag, name in flags.items() for value in (flag, str(root / name))]
         for language in ("en", "ru"):

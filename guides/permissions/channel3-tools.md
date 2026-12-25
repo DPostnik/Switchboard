@@ -40,6 +40,8 @@ All channel 3 servers run outside the external boundary behind the MCP relay (`S
 | `--schedule-control` | Interactive built-in `Operator` (`scheduleWriteAllowed`, with `--app-state`) | `create_scheduled_job`, `update_scheduled_job` via `ScheduleControl` atomic mailbox, including the `allow_remote_connectors` opt-in |
 | `--coding-worker` | Interactive Antigravity built-in `Developer`/`Operator` (`codingWorkerAllowed`, enabled in settings, `useSubagents != false`, never coordinator) | `run_coding_worker` (per-chat `coding-workers/<chatID>/` outside sandbox) |
 | `--chat-archive` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`) | `archive_chat`, `unarchive_chat` (`chat-archive-requests/` outside sandbox) |
+| `--chat-control` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`), with `--chat-control-token-file` | `send_chat_message`, `stop_chat`, `continue_chat`, `set_chat_model`, `list_pending_access_requests` (`coordinator-chat-control-requests/` outside sandbox) |
+| `--chat-control-token-file` | Paired with `--chat-control` | `0600` file with the token of this launch and coordinator chat; read by the server at each call |
 | `--coordinator` | Overview coordinator chat | Short defaults in `list_backlog` and `inspect_chat` (`12 000` B ceiling) |
 
 Transport and formatting flags (excluded from functional gate checks): `--chat`, `--language`, `--max-observation-bytes`.
@@ -138,8 +140,30 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   active coordinator exists or its project is hidden, never gets `run_coding_worker`.
   Coordinator-only `archive_chat`/`unarchive_chat` (`--chat-archive`, `id == coordinator.chat?.id`)
   removes the request before acting (invariant 13), refuses waiting/running/queued/scheduled-continuation
-  chats and coordinators, requires `allow_unfinished_plan_step` after user confirmation (instruction-gated;
+  chats and coordinators, needs a turn of the user, requires `allow_unfinished_plan_step` after user confirmation (instruction-gated;
   nothing deleted, reversible via `unarchive_chat`, event log names coordinator).
+- **Coordinator chat control & turn trigger (`CoordinatorChatControlHandling.swift`, `chat_control.py`,
+  2026-12-25):** requests (`0600` in `0700`, outside every sandbox) carry a random 32-byte token, new
+  in every launch and for every coordinator chat, and must come from `coordinator.chat?.id`. The
+  request file is removed before acting; neither side repeats a call, and an unknown result is
+  reported as unknown (invariant 13). The app, never the agent, records what started each coordinator
+  turn (`CoordinatorTurnTrigger`, in memory, with a nonce per turn): `.user` (Mac or Web message),
+  `.autonomous` (named chats, stop and continue only; nothing starts one yet) or `.appInitiated`
+  (limit, restart, interruption and background continuations). No trigger = refusal. The gate covers
+  chat control, `archive_chat`/`unarchive_chat` (`.user` only) and new handoff cards and plans of the
+  coordinator (others are discarded, a new plan is closed, a replaced card returns).
+  - `send_chat_message` (`.user`; 1..16000 B) goes directly to any active chat, also with mail, My
+    Chrome, Keychain items or `Operator` (user decision 2026-12-24), with the coordinator badge and
+    `CoordinatorMessageNote`; a busy chat queues it. `interrupt_if_busy` refuses while a tool call is
+    open and sends only after a known end of the turn.
+  - `stop_chat` pauses the queue as `.coordinator`. `continue_chat` needs a known last outcome; without
+    the user it lifts only a `.coordinator` pause. `set_chat_model` (`.user`, idle chat) checks the
+    provider's catalog. All refuse coordinators, archived chats and scheduled records; send and
+    continue also refuse a chat that waits for the user.
+  - `list_pending_access_requests` only reads; titles are redacted, `<= 200` B, untrusted data. No tool
+    answers an approval (invariant 5).
+  - `SavedState.coordinatorActions` (200 records) feeds the Actions list in Overview with Undo for a
+    model change, archive/unarchive and a still queued, unedited message.
 - **Archive and delete with running work (2026-12-24):** archiving never stops work (every archive
   path checks `archiveBlockReason`; auto-archive also keeps chats with unfinished handoff plans).
   Confirmed deletion (`canExplicitlyDeleteChat`) stops coding worker and cross-review, terminates the

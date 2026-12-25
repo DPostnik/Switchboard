@@ -176,7 +176,10 @@ Do not reopen these without the user. Full specifications live in the topic guid
 - **Overview coordinator (2026-12-25):** keeps project's chat role (`Developer` on `super-wiki`) and
   Claude/Codex/Antigravity picker, but zeroes `extraRoots`, `keychainItems`, `proxyCredentials`, and
   `RoleAddOn` (`Chat.permissions(in:)`). Keeps chat/backlog/handoff tools + coordinator-only
-  `archive_chat`/`unarchive_chat`; never gets `run_coding_worker`. Accepted residual risk: retains
+  `archive_chat`/`unarchive_chat` and chat control (send, stop, continue, model, list of pending
+  requests). A mutating call needs the per-launch token and a turn the user started; app-started turns
+  are refused, and a send at the user's request needs no second confirmation for any active chat.
+  It never answers approvals and never gets `run_coding_worker`. Accepted residual risk: retains
   shell and writes inside its project (`CoordinatorNote` is instruction-only). Details:
   [`guides/permissions/channel3-tools.md`](guides/permissions/channel3-tools.md).
 - **Other standing decisions:** sub-agents inherit parent rights; stored rights from newer builds

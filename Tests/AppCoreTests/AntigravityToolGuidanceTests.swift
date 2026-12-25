@@ -81,6 +81,7 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
     withoutAppState.scheduleWrite = false
     withoutAppState.codingWorker = false
     withoutAppState.chatArchive = false
+    withoutAppState.chatControl = false
     #expect(AntigravityToolGuidance.antigravityChatDirectory(.init()) == nil)
 
     let baseChats = try #require(AntigravityToolGuidance.antigravityChatDirectory(withoutAppState))
@@ -90,10 +91,11 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
     #expect(!baseChats.contains(#""scheduled":"#))
 
     let chats = try #require(AntigravityToolGuidance.antigravityChatDirectory(.all))
-    // Only the coordinator gets the archive tools; every other chat keeps the lower ceiling.
-    #expect(chats.count <= 3950, "switchboard_chats sheet .all length \(chats.count) > 3950")
+    // Only the coordinator gets the archive and chat-control tools; every other chat keeps the lower ceiling.
+    #expect(chats.count <= 4300, "switchboard_chats sheet .all length \(chats.count) > 4300")
     var ordinary = ChatDirectory.Capabilities.all
     ordinary.chatArchive = false
+    ordinary.chatControl = false
     let ordinaryCount = try #require(AntigravityToolGuidance.antigravityChatDirectory(ordinary)).count
     #expect(ordinaryCount <= 3800, "switchboard_chats sheet of an ordinary chat length \(ordinaryCount) > 3800")
     for param in requiredOptionals {
@@ -203,7 +205,8 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
                                           appState: true,
                                           scheduleControl: root.appendingPathComponent("schedule-control").path,
                                           codingWorkerDir: root.appendingPathComponent("coding-worker").path,
-                                          chatArchiveDir: root.appendingPathComponent("chat-archive").path)
+                                          chatArchiveDir: root.appendingPathComponent("chat-archive").path,
+                                          chatControl: (root.appendingPathComponent("control").path, root.appendingPathComponent("control/.token").path))
                 + [ChatDirectory.Flag.planReview, planReviewDir.path],
             .all
         ),

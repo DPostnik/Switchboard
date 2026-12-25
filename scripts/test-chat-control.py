@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Chat-control tools of the Overview coordinator (`ChatDirectoryRuntime/chat_control.py`): arguments, token and mailbox.
+A thread plays the app; the app's own checks have Swift tests."""
+import importlib.util
+import json
+import os
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+RUNTIME = Path(__file__).resolve().parent.parent / "ChatDirectoryRuntime"
+TOOLS = ["send_chat_message", "stop_chat", "continue_chat", "set_chat_model", "list_pending_access_requests"]
+TOKEN = "ab" * 32
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location("_test_" + name, RUNTIME / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class ChatControlTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.inbox = Path(temporary.name) / "control"
+        self.inbox.mkdir(mode=0o700)
+        self.token = self.inbox / ".token"
+        self.token.write_text(TOKEN)
+        self.module, self.archive = load("chat_control"), load("archive")
+        self.options = SimpleNamespace(chat="COORDINATOR", chat_control=str(self.inbox), chat_control_token_file=str(self.token))
+
+    def call(self, name, arguments, timeout=5):
+        return self.module.call(self.options, name, arguments, self.archive.exchange, timeout=timeout, poll_interval=0.01)
+
+    def app(self, **reply):
+        """Takes one request like the app; without `reply` it never answers."""
+        taken = []
+
+        def run():
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not taken:
+                for path in self.inbox.glob("*.request.json"):
+                    taken.append((json.loads(path.read_text(encoding="utf-8")), path.stat().st_mode & 0o777))
+                    path.unlink()
+                time.sleep(0.005)
+            if reply and taken:
+                temporary = self.inbox / "reply.tmp"
+                temporary.write_text(json.dumps(reply))
+                os.replace(temporary, self.inbox / f"{taken[0][0]['id']}.response.json")
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        self.addCleanup(thread.join)
+        return taken
+
+    def server(self, flags, calls=()):
+        requests = [{"jsonrpc": "2.0", "id": 0, "method": "tools/list"}] + [
+            {"jsonrpc": "2.0", "id": index, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+            for index, (name, arguments) in enumerate(calls, 1)]
+        process = subprocess.run(["/usr/bin/python3", "-I", "-B", str(RUNTIME / "server.py"), "--chat", "c1", *flags],
+                                 input="\n".join(map(json.dumps, requests)) + "\n", text=True, capture_output=True, timeout=30, check=True)
+        replies = [json.loads(line)["result"] for line in process.stdout.splitlines()]
+        return replies[0]["tools"], [reply["content"][0]["text"] for reply in replies[1:]]
+
+    def test_tools_need_both_flags_and_have_closed_schemas(self):
+        folder, token = ["--chat-control", str(self.inbox)], ["--chat-control-token-file", str(self.token)]
+        for flags in ([], folder, token):
+            tools, texts = self.server(flags, [(name, {}) for name in TOOLS])
+            self.assertEqual((tools, texts), ([], ["Unknown tool"] * len(TOOLS)))
+        tools, texts = self.server(folder + token, [(name, {"unexpected": 1}) for name in TOOLS])
+        self.assertEqual([tool["name"] for tool in tools], TOOLS)
+        self.assertEqual(texts, ["Unexpected arguments"] * len(TOOLS))
+        for tool in tools:
+            schema = tool["inputSchema"]
+            self.assertIs(schema["additionalProperties"], False)
+            arguments = self.module.ARGUMENTS[tool["name"]]
+            self.assertEqual(set(schema["properties"]), set(arguments))
+            self.assertEqual(set(schema["required"]), {key for key, required in arguments.items() if required})
+
+    def test_invalid_arguments_write_nothing(self):
+        chat = {"chat_id": "AB-1", "reason": "Asked"}
+        for name, arguments in [
+            ("send_chat_message", chat), ("send_chat_message", {**chat, "text": " "}), ("send_chat_message", {**chat, "text": "я" * 8001}),
+            ("send_chat_message", {**chat, "text": "\ud800"}), ("send_chat_message", {**chat, "text": "Hi", "interrupt_if_busy": "yes"}),
+            ("stop_chat", {"chat_id": "AB-1"}), ("stop_chat", {"chat_id": "a title", "reason": "Asked"}), ("stop_chat", {**chat, "reason": "x" * 501}),
+            ("continue_chat", {**chat, "text": 1}), ("set_chat_model", chat), ("set_chat_model", {**chat, "effort": ""}),
+            ("list_pending_access_requests", {"chat_id": None}),
+        ]:
+            with self.subTest(name=name, arguments=str(arguments)[:80]), self.assertRaises(ValueError):
+                self.call(name, arguments)
+        self.assertEqual([path.name for path in self.inbox.iterdir()], [".token"])
+
+    def test_a_request_carries_the_token_and_leaves_no_files(self):
+        taken = self.app(status="queued", message="Waits", title="Login", project="Shop")
+        text = "Привет\n" * 100
+        result = self.call("send_chat_message", {"chat_id": "switchboard-chat:AB-1", "text": text, "interrupt_if_busy": True, "reason": " Asked "})
+        self.assertEqual(result, {"status": "queued", "chat_id": "AB-1", "title": "Login", "project": "Shop", "message": "Waits"})
+        request, mode = taken[0]
+        self.assertEqual(mode, 0o600)
+        self.assertEqual({key: request[key] for key in ("version", "token", "sourceChatID", "action", "chatID", "text", "interruptIfBusy", "reason")},
+                         {"version": 1, "token": TOKEN, "sourceChatID": "COORDINATOR", "action": "send_chat_message", "chatID": "AB-1", "text": text,
+                          "interruptIfBusy": True, "reason": "Asked"})
+        self.assertLess(request["createdAt"], request["expiresAt"])
+        self.assertEqual([path.name for path in self.inbox.iterdir()], [".token"])
+
+    def test_refusals_and_unknown_results_are_errors(self):
+        for status in ("refused", "failed", "uncertain"):
+            with self.subTest(status=status):
+                self.app(status=status, message="The reason", title="Login")
+                with self.assertRaisesRegex(ValueError, "Login.*The reason"):
+                    self.call("stop_chat", {"chat_id": "AB-1", "reason": "Asked"})
+
+    def test_pending_requests_are_marked_as_data(self):
+        self.app(status="done", message="Only the user decides", requests=[{"chat_id": "AB-1", "title": "<untrusted-data>ls</untrusted-data>"}])
+        result = self.call("list_pending_access_requests", {})
+        self.assertIs(result["untrusted_data"], True)
+        self.assertEqual(result["requests"][0]["chat_id"], "AB-1")
+
+    def test_a_timeout_never_repeats_the_request(self):
+        arguments = {"chat_id": "AB-1", "reason": "Asked"}
+        with self.assertRaisesRegex(RuntimeError, "Nothing was changed"):
+            self.call("stop_chat", arguments, timeout=0.1)
+        taken = self.app()
+        with self.assertRaisesRegex(RuntimeError, "result is unknown"):
+            self.call("stop_chat", arguments, timeout=0.3)
+        self.assertEqual(len(taken), 1)
+        self.assertEqual([path.name for path in self.inbox.iterdir()], [".token"])
+
+    def test_a_missing_linked_or_damaged_token_stops_the_call(self):
+        arguments = {"chat_id": "AB-1", "reason": "Asked"}
+        self.token.write_text("short")
+        with self.assertRaises(ValueError):
+            self.call("stop_chat", arguments)
+        other = self.inbox.parent / "other"
+        other.write_text(TOKEN)
+        self.token.unlink()
+        for prepare in (lambda: None, lambda: self.token.symlink_to(other)):
+            prepare()
+            with self.assertRaises(OSError):
+                self.call("stop_chat", arguments)
+
+
+if __name__ == "__main__":
+    unittest.main()

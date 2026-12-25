@@ -118,6 +118,7 @@ struct OverviewCoordinatorView: View {
             .buttonStyle(.plain).pointingHandCursor().foregroundStyle(AppPalette.inkSoft).background(ViewAnchor(reference: toggleArea))
             .help(open ? L10n.text("Свернуть переписку", "Hide the conversation") : L10n.text("Показать переписку", "Show the conversation"))
             Spacer(minLength: 0)
+            if let actions = model.state.coordinatorActions, !actions.isEmpty { CoordinatorActionsButton(model: model, actions: actions) }
             if chat != nil {
                 Menu {
                     Button(L10n.text("Начать новый разговор", "Start a new conversation")) { Task { await coordinator.startOver() } }
@@ -173,6 +174,54 @@ struct OverviewCoordinatorView: View {
         guard coordinator.canSend else { return }
         coordinator.isExpanded = true
         Task { await coordinator.send() }
+    }
+}
+
+/// What the coordinator did to other chats, newest first, with Undo where the action can still be taken back.
+private struct CoordinatorActionsButton: View {
+    let model: WorkspaceModel
+    let actions: [CoordinatorActionRecord]
+    @State private var shown = false
+    /// The action whose Undo waits for the chat's agent.
+    @State private var undoing: String?
+
+    var body: some View {
+        Button { shown.toggle() } label: {
+            Image(systemName: "clock.arrow.circlepath").frame(width: .ui(24), height: .ui(20)).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).pointingHandCursor().foregroundStyle(AppPalette.muted)
+        .help(L10n.text("Действия координатора в чатах", "What the coordinator did in chats"))
+        .accessibilityLabel(L10n.text("Действия координатора в чатах", "What the coordinator did in chats"))
+        .popover(isPresented: $shown, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: .ui(8)) {
+                Text(L10n.text("Действия", "Actions")).font(.ui(.headline))
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: .ui(10)) {
+                        ForEach(actions.reversed()) { action in row(action) }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(height: min(.ui(380), CGFloat(actions.count) * .ui(76)))
+            }.padding(.ui(14)).frame(width: .ui(400))
+        }
+    }
+
+    private func row(_ action: CoordinatorActionRecord) -> some View {
+        HStack(alignment: .top, spacing: .ui(8)) {
+            VStack(alignment: .leading, spacing: .ui(2)) {
+                Text(verbatim: action.title() + ": " + action.chatTitle).font(.ui(.callout).weight(.medium)).lineLimit(1)
+                if !action.summary.isEmpty { Text(verbatim: action.summary).font(.ui(.caption)).lineLimit(2) }
+                if !action.reason.isEmpty { Text(L10n.text("Причина: ", "Reason: ") + action.reason).font(.ui(.caption)).foregroundStyle(AppPalette.muted).lineLimit(2) }
+                Text(verbatim: [action.status(), action.source(), action.projectName,
+                                action.createdAt.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: L10n.language.locale))]
+                    .compactMap { $0 }.joined(separator: " · ")).font(.ui(.caption2)).foregroundStyle(AppPalette.muted).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if model.canUndoCoordinatorAction(action) {
+                Button(L10n.text("Отменить", "Undo")) {
+                    undoing = action.id
+                    Task { await model.undoCoordinatorAction(action.id); undoing = nil }
+                }.controlSize(.small).disabled(undoing != nil)
+            }
+        }
     }
 }
 

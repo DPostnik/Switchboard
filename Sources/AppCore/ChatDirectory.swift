@@ -206,6 +206,8 @@ public enum ChatDirectory {
         public static let scheduleControl = "--schedule-control"
         public static let codingWorker = "--coding-worker"
         public static let chatArchive = "--chat-archive"
+        public static let chatControl = "--chat-control"
+        public static let chatControlToken = "--chat-control-token-file"
         public static let maxObservationBytes = "--max-observation-bytes"
         public static let coordinator = "--coordinator"
     }
@@ -282,6 +284,8 @@ public enum ChatDirectory {
         public var scheduleWrite: Bool
         public var codingWorker: Bool
         public var chatArchive: Bool
+        /// `send_chat_message`, `stop_chat`, `continue_chat`, `set_chat_model` and `list_pending_access_requests`.
+        public var chatControl: Bool
         /// The Overview coordinator chat: it gets `CoordinatorNote.systemPrompt`.
         public var coordinator: Bool
 
@@ -291,7 +295,7 @@ public enum ChatDirectory {
                     planReview: Bool = false,
                     backlogRead: Bool = false, backlogWrite: Bool = false,
                     appState: Bool = false, scheduleWrite: Bool = false,
-                    codingWorker: Bool = false, chatArchive: Bool = false,
+                    codingWorker: Bool = false, chatArchive: Bool = false, chatControl: Bool = false,
                     coordinator: Bool = false) {
             self.coreChats = coreChats
             self.search = search
@@ -309,6 +313,7 @@ public enum ChatDirectory {
             self.scheduleWrite = scheduleWrite
             self.codingWorker = codingWorker
             self.chatArchive = chatArchive
+            self.chatControl = chatControl
             self.coordinator = coordinator
         }
 
@@ -318,10 +323,10 @@ public enum ChatDirectory {
                                              planReview: true,
                                              backlogRead: true, backlogWrite: true,
                                              appState: true, scheduleWrite: true,
-                                             codingWorker: true, chatArchive: true)
+                                             codingWorker: true, chatArchive: true, chatControl: true)
 
         public var isEmpty: Bool {
-            !(coreChats || search || inspect || diagnostics || hostLog || hostRestart || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState || scheduleWrite || codingWorker || chatArchive)
+            !(coreChats || search || inspect || diagnostics || hostLog || hostRestart || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState || scheduleWrite || codingWorker || chatArchive || chatControl)
         }
 
         /// Derives enabled capabilities from `ChatDirectoryRuntime/server.py` argv (including `--plan-review`).
@@ -348,6 +353,7 @@ public enum ChatDirectory {
             let hasScheduleWrite = hasAppState && value(after: Flag.scheduleControl) != nil
             let hasCodingWorker = value(after: Flag.codingWorker) != nil && hasChat
             let hasChatArchive = value(after: Flag.chatArchive) != nil && hasChat
+            let hasChatControl = value(after: Flag.chatControl) != nil && value(after: Flag.chatControlToken) != nil && hasChat
             return Capabilities(coreChats: hasSnapshot, search: hasIndex, inspect: hasRoot,
                                 diagnostics: hasDiagnostics,
                                 hostTools: hasHost && !args.contains(Flag.noRestart), hostLog: hasHost,
@@ -361,6 +367,7 @@ public enum ChatDirectory {
                                 scheduleWrite: hasScheduleWrite,
                                 codingWorker: hasCodingWorker,
                                 chatArchive: hasChatArchive,
+                                chatControl: hasChatControl,
                                 coordinator: args.contains(Flag.coordinator))
         }
     }
@@ -370,6 +377,7 @@ public enum ChatDirectory {
     /// (the app's data folder) adds `inspect_chat`, limited to the chats in `references` when that file is given;
     /// `handoffInbox` adds `list_projects` and `prepare_handoff` (confirmation card only, never auto-launches);
     /// `chatArchiveDir` adds `archive_chat` and `unarchive_chat` and is given only to the Overview coordinator;
+    /// `chatControl` adds the coordinator's tools that act on other chats: their request folder and the file with its token;
     /// `noRestart` keeps the host's `app_log` without `request_app_restart` (scheduled runs);
     /// `coordinator` gives that chat short defaults in `list_backlog` and `inspect_chat`, and its role in the system prompt.
     public static func serverArguments(script: String, snapshot: String?, chat: String, index: String? = nil, recipe: String? = nil,
@@ -380,6 +388,7 @@ public enum ChatDirectory {
                                        appState: Bool = false, scheduleControl: String? = nil,
                                        codingWorkerDir: String? = nil,
                                        chatArchiveDir: String? = nil,
+                                       chatControl: (directory: String, tokenFile: String)? = nil,
                                        coordinator: Bool = false,
                                        maxObservationBytes: Int? = nil) -> [String] {
         var diagnostics: [String] = []
@@ -399,6 +408,7 @@ public enum ChatDirectory {
             + (includeScheduleControl.map { [Flag.scheduleControl, $0] } ?? [])
             + (codingWorkerDir.map { [Flag.codingWorker, $0] } ?? [])
             + (chatArchiveDir.map { [Flag.chatArchive, $0] } ?? [])
+            + (chatControl.map { [Flag.chatControl, $0.directory, Flag.chatControlToken, $0.tokenFile] } ?? [])
             + (coordinator ? [Flag.coordinator] : [])
             + (maxObservationBytes.map { [Flag.maxObservationBytes, String($0)] } ?? [])
     }

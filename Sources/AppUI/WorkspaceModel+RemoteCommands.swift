@@ -614,6 +614,7 @@ import AgentContract
             noteUserJoined(chat.id)
             // Existing delivery preserves routing, project permissions and the desktop's selected chat.
             let prompt = try command.photoPrompt(directory: Locations.root.appendingPathComponent("mobile-photos", isDirectory: true))
+            coordinator.registerTrigger(.user, for: "local-user:remote:" + command.id, chatID: chat.id)
             let outcome = await deliver(text: prompt, project: project, threadID: chat.id,
                           localID: "local-user:remote:" + command.id, selectedModel: chat.model, selectedEffort: chat.effort ?? "")
             return outcome.isAcceptedOrQueued ? "submitted" : "uncertain"
@@ -648,6 +649,7 @@ import AgentContract
             noteUserJoined(chat.id)
             // As on the desktop: a message joining a waiting (paused) queue waits too; an empty queue starts moving.
             if !queuedMessages.contains(where: { $0.threadID == chat.id }) { releaseQueue(chat.id) }
+            coordinator.registerTrigger(.user, for: id, chatID: chat.id)
             state.queuedMessages = queuedMessages + [QueuedMessage(id: id, threadID: chat.id, projectID: chat.projectID, text: prompt,
                                                                    model: dispatchModel(chat), effort: dispatchEffort(chat))]
             // Saved before the phone is told "submitted": an acknowledged message survives a quit or crash.
@@ -677,6 +679,7 @@ import AgentContract
                 promotedExisting = false
                 guard !queuedMessages.contains(where: { $0.id == id }) else { throw RemoteFailure.invalidCommand }
                 let prompt = try command.photoPrompt(directory: Locations.root.appendingPathComponent("mobile-photos", isDirectory: true))
+                coordinator.registerTrigger(.user, for: id, chatID: chat.id)
                 state.queuedMessages = [QueuedMessage(id: id, threadID: chat.id, projectID: chat.projectID, text: prompt,
                                                       model: dispatchModel(chat), effort: dispatchEffort(chat))] + queuedMessages
             }
