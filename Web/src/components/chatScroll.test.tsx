@@ -8,6 +8,7 @@ import { idleVoice, type EngineState } from '../sync/engine'
 import { ChatView } from './ChatView'
 import {
   UNREAD_TOP_OFFSET_PX,
+  computeAnchoredScrollTop,
   computeOpenScrollTop,
   findUnreadAnchorMessageID,
   isNearBottom,
@@ -181,6 +182,13 @@ describe('chatScroll helpers', () => {
     expect(isNearBottom(2000, 1400, 600)).toBe(true)
     expect(isNearBottom(2000, 1321, 600)).toBe(true)
     expect(isNearBottom(2000, 1320, 600)).toBe(false)
+  })
+
+  it('computes anchored scrollTop delta when content above grows or shrinks', () => {
+    expect(computeAnchoredScrollTop(880, 6000, 600, 400, 4400)).toBe(4880)
+    expect(computeAnchoredScrollTop(4880, 5976, 600, 4400, 4376)).toBe(4856)
+    expect(computeAnchoredScrollTop(880, 6000, 600, 400, 400)).toBeNull()
+    expect(computeAnchoredScrollTop(880, 2000, 600, 400, 4000)).toBe(1400)
   })
 })
 
@@ -360,6 +368,118 @@ describe('ChatView scroll behavior on open, hydration, and manual scroll', () =>
       root.render(<ChatView engine={engine} state={state} device={device} chatID={chatID} onOpen={() => {}} />)
     })
     expect(scroller.scrollTop).toBe(3300)
+
+    act(() => { root.unmount() })
+  })
+
+  it('preserves scroll position near the latest messages when older messages load above after a slight scroll up', () => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const triggerResize = setupResizeObserverMock()
+    globalThis.requestAnimationFrame = () => 1
+    globalThis.cancelAnimationFrame = () => {}
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+
+    const chatID = 'chat-prepend-after-scroll-up'
+    // Snapshot initially carries only the latest 4 messages while full history is still loading.
+    const recentMsgs: WebMessage[] = [
+      { id: 'tail-1', seq: 21, role: 'user', text: 'Recent question 1' },
+      { id: 'tail-2', seq: 22, role: 'assistant', text: 'Recent answer 1' },
+      { id: 'tail-3', seq: 23, role: 'user', text: 'Recent question 2' },
+      { id: 'tail-4', seq: 24, role: 'assistant', text: 'Recent answer 2' },
+    ]
+    const chat = makeChat(chatID, {
+      webMessages: 24,
+      messages: recentMsgs.map(({ id, role, text }) => ({ id, role, text })),
+    })
+    const device = makeDevice(chat)
+    let state = makeState(device, chatID, { messages: null, loading: true })
+    const engine = makeEngine(() => state)
+
+    act(() => {
+      root.render(<ChatView engine={engine} state={state} device={device} chatID={chatID} onOpen={() => {}} />)
+    })
+
+    const scroller = container.querySelector<HTMLElement>('.transcript')!
+    mockScrollMetrics(
+      scroller,
+      { scrollHeight: 1600, clientHeight: 600 },
+      { 'tail-1': 0, 'tail-2': 400, 'tail-3': 800, 'tail-4': 1200 },
+    )
+    act(() => { triggerResize() })
+    expect(scroller.scrollTop).toBe(1000)
+
+    // User scrolls up slightly (120 px) from the bottom.
+    scroller.scrollTop = 880
+    act(() => { scroller.dispatchEvent(new Event('scroll')) })
+    expect(container.querySelector('.jump-button')?.classList.contains('visible')).toBe(true)
+
+    // 20 older messages finish loading above the snapshot tail (+8000 px).
+    const olderMsgs = makeMessages(
+      Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? 'user' : 'assistant')),
+      'older',
+    )
+    const allMsgs = [...olderMsgs, ...recentMsgs]
+    state = makeState(device, chatID, { messages: allMsgs, loading: false })
+    const prependedOffset = 8000
+    const nextAnchorTops: Record<string, number> = {
+      'tail-1': prependedOffset,
+      'tail-2': prependedOffset + 400,
+      'tail-3': prependedOffset + 800,
+      'tail-4': prependedOffset + 1200,
+    }
+    olderMsgs.forEach((msg, index) => {
+      nextAnchorTops[msg.id] = index * 400
+    })
+
+    act(() => {
+      // Simulate DOM height growth before useLayoutEffect aligns the viewport.
+      mockScrollMetrics(scroller, { scrollHeight: 1600 + prependedOffset, clientHeight: 600 }, nextAnchorTops)
+      root.render(<ChatView engine={engine} state={state} device={device} chatID={chatID} onOpen={() => {}} />)
+      // Update newly inserted nodes' bounding rects and trigger ResizeObserver as layout settles.
+      mockScrollMetrics(scroller, { scrollHeight: 1600 + prependedOffset, clientHeight: 600 }, nextAnchorTops)
+      triggerResize()
+    })
+
+    // Viewport stays anchored 120 px above the bottom instead of jumping to scrollTop=880 (the beginning).
+    expect(scroller.scrollTop).toBe(880 + prependedOffset)
+
+    // Async scroll event from the programmatic compensation must not reset userScrolled or jump.
+    act(() => { scroller.dispatchEvent(new Event('scroll')) })
+    expect(scroller.scrollTop).toBe(880 + prependedOffset)
+
+    // Additional content-visibility expansion above (+600 px) also preserves the reading position.
+    const expandedOffset = prependedOffset + 600
+    mockScrollMetrics(
+      scroller,
+      { scrollHeight: 1600 + expandedOffset, clientHeight: 600 },
+      { ...nextAnchorTops, 'tail-2': expandedOffset + 400, 'tail-3': expandedOffset + 800, 'tail-4': expandedOffset + 1200 },
+    )
+    act(() => { triggerResize() })
+    expect(scroller.scrollTop).toBe(880 + expandedOffset)
+
+    // Streaming new text below while scrolled up does not move scrollTop.
+    const streamedMsgs = [...allMsgs, { id: 'tail-5', seq: 25, role: 'assistant', text: 'Streaming below' }]
+    state = makeState(device, chatID, { messages: streamedMsgs, loading: false })
+    mockScrollMetrics(
+      scroller,
+      { scrollHeight: 2000 + expandedOffset, clientHeight: 600 },
+      { ...nextAnchorTops, 'tail-2': expandedOffset + 400, 'tail-3': expandedOffset + 800, 'tail-4': expandedOffset + 1200, 'tail-5': expandedOffset + 1600 },
+    )
+    act(() => {
+      root.render(<ChatView engine={engine} state={state} device={device} chatID={chatID} onOpen={() => {}} />)
+      triggerResize()
+    })
+    expect(scroller.scrollTop).toBe(880 + expandedOffset)
+
+    // Returning from background (visibilitychange) preserves scroll position.
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(scroller.scrollTop).toBe(880 + expandedOffset)
 
     act(() => { root.unmount() })
   })

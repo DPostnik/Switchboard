@@ -70,3 +70,49 @@ export function measureAnchorTop(scroller: HTMLElement, anchor: HTMLElement): nu
   }
   return anchorRect.top - scrollerRect.top + scroller.scrollTop
 }
+
+export interface ViewportScrollAnchor {
+  id: string
+  /** Content-space distance from the top of the scroll container to the anchor's top edge. */
+  contentTop: number
+}
+
+/**
+ * Captures the first message intersecting or below the top edge of `scroller`
+ * (falling back to the last message when scrolled past all messages) so prepended
+ * history or layout growth above can be compensated without disturbing user scrolling.
+ */
+export function captureViewportAnchor(scroller: HTMLElement): ViewportScrollAnchor | null {
+  const nodes = scroller.querySelectorAll<HTMLElement>('[data-message-id]')
+  if (nodes.length === 0) return null
+  const scrollerTop = scroller.getBoundingClientRect().top
+  let chosen: HTMLElement | null = null
+  for (const node of nodes) {
+    if (node.getBoundingClientRect().bottom > scrollerTop) {
+      chosen = node
+      break
+    }
+  }
+  const target = chosen ?? nodes[nodes.length - 1]!
+  const id = target.dataset.messageId
+  if (!id) return null
+  return { id, contentTop: measureAnchorTop(scroller, target) }
+}
+
+/**
+ * Computes the `scrollTop` adjustment needed to keep a viewport anchor visually
+ * stationary when content above it is prepended or changes height.
+ */
+export function computeAnchoredScrollTop(
+  currentScrollTop: number,
+  scrollHeight: number,
+  clientHeight: number,
+  previousContentTop: number,
+  currentContentTop: number,
+): number | null {
+  const delta = currentContentTop - previousContentTop
+  if (Math.abs(delta) <= 0.5) return null
+  const maxScrollTop = Math.max(0, scrollHeight - clientHeight)
+  const nextTop = Math.max(0, Math.min(maxScrollTop, currentScrollTop + delta))
+  return Math.abs(nextTop - currentScrollTop) <= 0.5 ? null : nextTop
+}

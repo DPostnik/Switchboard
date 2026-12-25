@@ -18,7 +18,16 @@ import { commandStatusText, formatDate, formatElapsed, formatRelative, statusTon
 import { HandoffPlanCard } from './HandoffPlanCard'
 import { Icon } from './Icon'
 import { ChatMinimap } from './ChatMinimap'
-import { computeOpenScrollTop, findMessageElement, findUnreadAnchorMessageID, isNearBottom, measureAnchorTop } from './chatScroll'
+import {
+  captureViewportAnchor,
+  computeAnchoredScrollTop,
+  computeOpenScrollTop,
+  findMessageElement,
+  findUnreadAnchorMessageID,
+  isNearBottom,
+  measureAnchorTop,
+  type ViewportScrollAnchor,
+} from './chatScroll'
 import { MessageImages } from './MessageImages'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
 import { copyText, renderMarkdown, type ChatLinkRender } from './markdown'
@@ -227,6 +236,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
   const userScrolled = useRef(false)
   const atBottom = useRef(true)
   const programmaticTop = useRef<number | null>(null)
+  const viewportAnchor = useRef<ViewportScrollAnchor | null>(null)
   const awayRef = useRef(false)
   const [away, setAway] = useState(false)
   const updateAway = useCallback((next: boolean) => {
@@ -241,6 +251,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     userScrolled.current = false
     atBottom.current = true
     programmaticTop.current = null
+    viewportAnchor.current = null
   }
   if (!chatCurrentlyUnread && !loading) {
     openUnread.current = false
@@ -250,7 +261,33 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
   const alignScroll = useCallback(() => {
     const element = scroller.current
     if (!element) return
-    if (userScrolled.current && !atBottom.current) return
+    if (userScrolled.current && !atBottom.current) {
+      if (element.clientHeight === 0 && element.scrollHeight === 0) return
+      const saved = viewportAnchor.current
+      if (!saved) {
+        viewportAnchor.current = captureViewportAnchor(element)
+        return
+      }
+      const anchorNode = findMessageElement(element, saved.id)
+      if (!anchorNode) {
+        viewportAnchor.current = captureViewportAnchor(element)
+        return
+      }
+      const currentContentTop = measureAnchorTop(element, anchorNode)
+      const nextTop = computeAnchoredScrollTop(
+        element.scrollTop,
+        element.scrollHeight,
+        element.clientHeight,
+        saved.contentTop,
+        currentContentTop,
+      )
+      if (nextTop !== null) {
+        element.scrollTop = nextTop
+        programmaticTop.current = element.scrollTop
+      }
+      viewportAnchor.current = { id: saved.id, contentTop: currentContentTop }
+      return
+    }
 
     const anchor = !userScrolled.current && unreadAnchorID
       ? findMessageElement(element, unreadAnchorID)
@@ -288,6 +325,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     openUnread.current = false
     userScrolled.current = !nearBottom
     atBottom.current = nearBottom
+    viewportAnchor.current = nearBottom ? null : captureViewportAnchor(element)
     updateAway(!nearBottom)
   }
 
@@ -299,6 +337,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     openUnread.current = false
     userScrolled.current = false
     atBottom.current = true
+    viewportAnchor.current = null
     alignScrollRef.current()
   }, [sendingID])
 
@@ -348,7 +387,8 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     if (!target) return
     openUnread.current = false
     const maxScrollTop = Math.max(0, element.scrollHeight - element.clientHeight)
-    const top = Math.max(0, Math.min(maxScrollTop, measureAnchorTop(element, target) - 16))
+    const targetContentTop = measureAnchorTop(element, target)
+    const top = Math.max(0, Math.min(maxScrollTop, targetContentTop - 16))
     const nearBottom = isNearBottom(element.scrollHeight, top, element.clientHeight)
     userScrolled.current = !nearBottom
     atBottom.current = nearBottom
@@ -357,8 +397,10 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     if (instant || reduceMotion) {
       element.scrollTop = top
       programmaticTop.current = element.scrollTop
+      viewportAnchor.current = nearBottom ? null : { id: messageID, contentTop: targetContentTop }
     } else {
       programmaticTop.current = null
+      viewportAnchor.current = null
       element.scrollTo({ top, behavior: 'smooth' })
     }
   }, [updateAway])
@@ -369,6 +411,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     openUnread.current = false
     userScrolled.current = false
     atBottom.current = true
+    viewportAnchor.current = null
     updateAway(false)
     const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
     if (reduceMotion) {
