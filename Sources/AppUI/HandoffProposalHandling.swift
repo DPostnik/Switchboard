@@ -99,6 +99,19 @@ import AppCore
         return matches.contains(standard) ? standard : matches.first
     }
 
+    /// Parallel work that a handoff into `projectID` would share the project folder with; nil when it gets a worktree.
+    func handoffParallelEditConflict(projectID: UUID, sourceChatID: String, useWorktree: Bool, now: Date = Date()) -> HandoffParallelEditConflict? {
+        guard !useWorktree, let project = project(projectID) else { return nil }
+        let snapshot = verificationObserver.snapshots[project.path]
+        let slot = snapshot?.status?.release_slot
+        return HandoffParallelEditConflict.detect(
+            projectID: projectID, sourceChatID: sourceChatID, useWorktree: useWorktree,
+            chats: state.chats, busyChatIDs: Set(busyChatIDs), releaseSlot: slot,
+            slotHolderChatID: RestartContinuation.chatID(requestedBy: slot?.holder_requester, in: state.chats),
+            forceReleasedSlotIDs: snapshot?.forceReleasedSlotIDs ?? [], now: now
+        )
+    }
+
     func dismissHandoffProposal(_ id: String) {
         if let proposal = handoffProposals.first(where: { $0.id == id }),
            let planID = proposal.planID, let stepID = proposal.stepID {

@@ -279,6 +279,9 @@ struct HandoffProposalCard: View {
                 .background(AppPalette.attentionWash, in: RoundedRectangle(cornerRadius: 8))
             }
 
+            HandoffParallelEditWarning(model: model, observer: model.verificationObserver, projectID: projectID,
+                                       sourceChatID: proposal.sourceChatID, useWorktree: $useWorktree)
+
             // Target project, agent, role, model, and reasoning controls in two compact rows.
             VStack(alignment: .leading, spacing: .ui(6)) {
                 HStack(spacing: .ui(8)) {
@@ -443,6 +446,35 @@ struct HandoffProposalCard: View {
             }
             let info = await model.previousWorktreeInfoForPlanStep(plan: plan, stepID: stepID, targetProject: targetProject)
             unmergedWorktreeBranch = info.unmergedIntoHead ? info.branch : nil
+        }
+    }
+}
+
+/// Warns that other chats already work in the folder this handoff would edit; one click moves it to a worktree.
+struct HandoffParallelEditWarning: View {
+    @ObservedObject var model: WorkspaceModel
+    @ObservedObject var observer: VerificationQueueObserver
+    let projectID: UUID
+    let sourceChatID: String
+    @Binding var useWorktree: Bool
+
+    var body: some View {
+        if let conflict = model.handoffParallelEditConflict(projectID: projectID, sourceChatID: sourceChatID, useWorktree: useWorktree) {
+            HStack(spacing: .ui(6)) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(AppPalette.attention)
+                Text(conflict.localizedWarning())
+                    .font(.ui(.caption))
+                    .foregroundStyle(AppPalette.attentionInk)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button(L10n.text("Использовать worktree", "Use worktree")) { useWorktree = true }
+                    .buttonStyle(AppButtonStyle())
+            }
+            .padding(.horizontal, .ui(8))
+            .padding(.vertical, .ui(6))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AppPalette.attentionWash, in: RoundedRectangle(cornerRadius: 8))
         }
     }
 }

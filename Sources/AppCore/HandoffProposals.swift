@@ -366,3 +366,43 @@ public enum HandoffProposalInbox {
         do { try manager.removeItem(at: file); return true } catch { return false }
     }
 }
+
+/// Work in the target project's folder that a handoff without its own worktree would run into.
+public struct HandoffParallelEditConflict: Equatable, Sendable {
+    /// Titles of the running chats that edit the project folder itself.
+    public let busyChatTitles: [String]
+    /// The release slot that another chat holds.
+    public let releaseSlot: VerificationStatus.ReleaseSlot?
+
+    /// `slotHolderChatID` is the chat behind the slot's `holder_requester`, nil when it is unknown.
+    public static func detect(projectID: UUID, sourceChatID: String, useWorktree: Bool, chats: [Chat], busyChatIDs: Set<String>,
+                              releaseSlot: VerificationStatus.ReleaseSlot?, slotHolderChatID: String?,
+                              forceReleasedSlotIDs: Set<String> = [], now: Date = Date()) -> Self? {
+        guard !useWorktree else { return nil }
+        let titles = chats.filter {
+            $0.projectID == projectID && $0.id != sourceChatID && busyChatIDs.contains($0.id)
+                && !$0.isArchived && !$0.isScheduledRecord && !$0.isCoordinator && $0.worktree == nil
+        }.map(\.title)
+        let slot = releaseSlot.flatMap { slot in
+            slot.isExpired(at: now) || forceReleasedSlotIDs.contains(slot.slot_id) || slotHolderChatID == sourceChatID ? nil : slot
+        }
+        guard !titles.isEmpty || slot != nil else { return nil }
+        return Self(busyChatTitles: titles, releaseSlot: slot)
+    }
+
+    public func localizedWarning(language: AppLanguage = L10n.language) -> String {
+        var parts: [String] = []
+        if !busyChatTitles.isEmpty {
+            let names = busyChatTitles.map { L10n.text("«\($0)»", "“\($0)”", language: language) }.joined(separator: ", ")
+            parts.append(L10n.text("В папке проекта сейчас работают другие чаты: \(names).",
+                                   "Other chats are working in the project folder now: \(names).", language: language))
+        }
+        if let releaseSlot {
+            let stage = VerificationStatus.stageTitle(releaseSlot.stage, language: language)
+            parts.append(L10n.text("Слот релиза занят: «\(releaseSlot.holder_title)» (\(stage)).",
+                                   "The release slot is held by “\(releaseSlot.holder_title)” (\(stage)).", language: language))
+        }
+        parts.append(L10n.text("Параллельные правки могут конфликтовать.", "Parallel edits may conflict.", language: language))
+        return parts.joined(separator: " ")
+    }
+}

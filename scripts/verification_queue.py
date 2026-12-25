@@ -187,6 +187,14 @@ class SlotDisplaced(RuntimeError):
         self.details = details
 
 
+class CancelRefused(ValueError):
+    """The cancel target is unknown, running or already published. Nothing was changed."""
+
+    def __init__(self, details):
+        super().__init__(details['reason'])
+        self.details = details
+
+
 class VerificationQueue:
     def __init__(self, state_dir):
         self.root = Path(state_dir).resolve()
@@ -379,7 +387,8 @@ class VerificationQueue:
         )
         return self._slot_row_to_dict(self.db.execute('SELECT * FROM release_slot WHERE singleton=1').fetchone(), now)
 
-    def _displace_slot_tx(self, reason, displaced_by, now, reserve_next=True, preferred_entry_id=None):
+    def _displace_slot_tx(self, reason, displaced_by, now, reserve_next=True, preferred_entry_id=None,
+                          keep_install_lease=False):
         row = self.db.execute('SELECT * FROM release_slot WHERE singleton=1').fetchone()
         if row is None:
             return None
@@ -395,7 +404,7 @@ class VerificationQueue:
             if states and 'blocked' in states:
                 self.db.execute('UPDATE batches SET status=?, detail=? WHERE id=?', ('blocked', detail, batch_id))
             lease = self.db.execute('SELECT batch_id FROM install_lease WHERE singleton=1').fetchone()
-            if lease and lease['batch_id'] == batch_id:
+            if lease and lease['batch_id'] == batch_id and not keep_install_lease:
                 self.db.execute('DELETE FROM install_lease')
         self.db.execute('DELETE FROM release_slot')
         self._bump_generation_tx()
@@ -411,6 +420,69 @@ class VerificationQueue:
         if reserve_next:
             self._reserve_next_tx(now, preferred_entry_id=preferred_entry_id)
         return displaced
+
+    @staticmethod
+    def reclaim_reason(slot, now, directives=None, claim_expired=False):
+        """Why another chat may take `slot` over ('expired' or 'orphaned'), or None while its holder keeps it."""
+        if slot['stage'] == 'building':
+            return None
+        if slot['stage'] == 'awaiting_restart' and directives and directives.get('_restart_pending'):
+            return None
+        if slot['expires_at'] is not None and now >= slot['expires_at']:
+            return 'expired'
+        if not claim_expired or not slot['holder_requester'] or not directives or not directives.get('_observer_active'):
+            return None
+        busy = directives.get('busyChatRequesters')
+        if not isinstance(busy, list):
+            return None
+        # The app lists one session key per entry; a holder may have recorded several.
+        holder = slot['holder_requester'].items()
+        if any(holder & (normalize_requester(r) or {}).items() for r in busy):
+            return None
+        return 'orphaned'
+
+    def _insert_slot_tx(self, requester, title, batch_id, stage, now, displaced=None):
+        norm = normalize_requester(requester)
+        if norm:
+            self.db.execute("DELETE FROM waitlist WHERE kind='live' AND requester_key=?", (canonical(norm),))
+        gen = self._bump_generation_tx()
+        ttl = STAGE_TTL_SECONDS[stage]
+        self.db.execute(
+            'INSERT OR REPLACE INTO release_slot VALUES (1,?,?,?,?,?,?,?,?,?,?,?)',
+            (str(uuid.uuid4()), gen, canonical(norm) if norm else None, title or 'verification',
+             batch_id, None, stage, now, now, (now + ttl) if ttl is not None else None,
+             canonical(displaced) if displaced else None),
+        )
+        return self.release_slot(now)
+
+    def _transfer_slot_tx(self, slot, requester, now):
+        """Give a reclaimed slot of the same batch to a new holder; the batch and its stage stay as they are."""
+        norm = normalize_requester(requester)
+        ttl = STAGE_TTL_SECONDS[slot['stage']]
+        self.db.execute(
+            'UPDATE release_slot SET holder_requester=?, stage_updated_at=?, expires_at=? WHERE singleton=1',
+            (canonical(norm) if norm else None, now, (now + ttl) if ttl is not None else None),
+        )
+        return self.release_slot(now)
+
+    def _reclaim_slot_for_batch(self, slot_id, batch, requester, now, directives, claim_expired):
+        """Bind a reclaimable slot to `batch`; None when its holder keeps it or the batch cannot use it."""
+        if batch['status'] not in ('awaiting_live', 'verified', 'published'):
+            return None
+        with self.transaction():
+            slot = self.release_slot(now)
+            if slot is None or slot['slot_id'] != slot_id:
+                return None
+            reason = self.reclaim_reason(slot, now, directives, claim_expired)
+            if reason is None:
+                return None
+            if slot['batch_id'] == batch['id']:
+                return self._transfer_slot_tx(slot, requester, now)
+            displaced = self._displace_slot_tx(reason, requester_key(requester) or 'manual', now,
+                                               reserve_next=False, keep_install_lease=True)
+            task = self.status(batch['spec']['task_ids'][0])
+            stage = 'awaiting_install' if batch['status'] == 'awaiting_live' else 'publishing'
+            return self._insert_slot_tx(requester, task['spec'].get('title', task['id']), batch['id'], stage, now, displaced)
 
     def _reconcile_directives_tx(self, directives, now):
         """Apply Switchboard App's outbound host-directives.json inside an open transaction."""
@@ -613,10 +685,10 @@ class VerificationQueue:
                 'current_slot': slot,
             })
 
-    def acquire_slot(self, requester, title, now=None, directives=None, allow_enqueue=True, stage='preparing', batch_id=None):
+    def acquire_slot(self, requester, title, now=None, directives=None, allow_enqueue=True, stage='preparing', batch_id=None,
+                     claim_expired=False):
         now = time.time() if now is None else float(now)
         norm = normalize_requester(requester)
-        restart_pending = bool(directives and directives.get('_restart_pending'))
         with self.transaction():
             self._reconcile_directives_tx(directives, now)
             slot = self.release_slot(now)
@@ -643,14 +715,12 @@ class VerificationQueue:
                         (target_stage, new_batch, title or slot['holder_title'], now, new_exp),
                     )
                     return {'state': 'acquired', 'slot': self.release_slot(now), 'displaced': None}
-                # Different owner: check expiry (never expire building or restart-pending awaiting_restart).
-                can_expire = (
-                    slot['expires_at'] is not None
-                    and now >= slot['expires_at']
-                    and not (slot['stage'] == 'awaiting_restart' and restart_pending)
-                )
-                if can_expire:
-                    displaced = self._displace_slot_tx('expired', requester_key(norm) or 'manual', now, reserve_next=False)
+                reclaim = self.reclaim_reason(slot, now, directives, claim_expired)
+                if reclaim and batch_id is not None and slot['batch_id'] == batch_id:
+                    return {'state': 'acquired', 'slot': self._transfer_slot_tx(slot, norm, now), 'displaced': None}
+                if reclaim:
+                    displaced = self._displace_slot_tx(reclaim, requester_key(norm) or 'manual', now, reserve_next=False,
+                                                       keep_install_lease=claim_expired)
                     slot = None
                 else:
                     if allow_enqueue and norm:
@@ -667,21 +737,13 @@ class VerificationQueue:
                     entry, pos = self._enqueue_waitlist_tx(norm, title, 'live', now)
                     return {'state': 'queued', 'position': pos, 'entry': entry, 'holder': reserved}
                 return {'state': 'busy', 'holder': reserved}
-            # Acquire fresh slot.
-            if norm:
-                self.db.execute("DELETE FROM waitlist WHERE kind='live' AND requester_key=?", (canonical(norm),))
-            gen = self._bump_generation_tx()
-            ttl = STAGE_TTL_SECONDS[stage]
-            self.db.execute(
-                'INSERT OR REPLACE INTO release_slot VALUES (1,?,?,?,?,?,?,?,?,?,?,?)',
-                (str(uuid.uuid4()), gen, canonical(norm) if norm else None, title or 'verification',
-                 batch_id, None, stage, now, now, (now + ttl) if ttl is not None else None,
-                 canonical(displaced) if displaced else None),
-            )
-            return {'state': 'acquired', 'slot': self.release_slot(now), 'displaced': displaced}
+            return {'state': 'acquired', 'slot': self._insert_slot_tx(norm, title, batch_id, stage, now, displaced),
+                    'displaced': displaced}
 
-    def check_slot_ownership(self, batch_id, requester=None, now=None, directives=None, require_slot_for_live=True):
-        """CAS check before install/confirm-live/publish/fail-live/reconcile. Raises SlotDisplaced on mismatch."""
+    def check_slot_ownership(self, batch_id, requester=None, now=None, directives=None, require_slot_for_live=True,
+                             claim_expired=False):
+        """CAS check before install/confirm-live/publish/fail-live/reconcile. Raises SlotDisplaced on mismatch, unless
+        the other holder's slot is reclaimable (`reclaim_reason`); then `batch_id` takes the slot."""
         now = time.time() if now is None else float(now)
         if directives:
             self.reconcile_directives(directives, now)
@@ -697,22 +759,18 @@ class VerificationQueue:
                 if self._generation_tx() > 1:
                     raise SlotDisplaced({'state': 'displaced', 'batch_id': batch_id, 'reason': 'release slot was released or displaced'})
             return None
-        if slot['batch_id'] is not None and batch_id is not None and slot['batch_id'] != batch_id:
-            if is_live:
-                raise SlotDisplaced({
-                    'state': 'displaced',
-                    'batch_id': batch_id,
-                    'reason': f"release slot now belongs to batch {slot['batch_id']} ({slot['holder_title']})",
-                    'current_slot': slot,
-                })
-        if is_live and requester is not None and slot['holder_requester'] is not None and not self._same_owner(slot, requester):
-            raise SlotDisplaced({
-                'state': 'displaced',
-                'batch_id': batch_id,
-                'reason': f"release slot belongs to another chat ({slot['holder_title']})",
-                'current_slot': slot,
-            })
-        return slot
+        if not is_live:
+            return slot
+        if slot['batch_id'] is not None and slot['batch_id'] != batch_id:
+            reason = f"release slot now belongs to batch {slot['batch_id']} ({slot['holder_title']})"
+        elif requester is not None and slot['holder_requester'] is not None and not self._same_owner(slot, requester):
+            reason = f"release slot belongs to another chat ({slot['holder_title']})"
+        else:
+            return slot
+        reclaimed = self._reclaim_slot_for_batch(slot['slot_id'], batch, requester, now, directives, claim_expired)
+        if reclaimed is None:
+            raise SlotDisplaced({'state': 'displaced', 'batch_id': batch_id, 'reason': reason, 'current_slot': slot})
+        return reclaimed
 
     def advance_slot_stage(self, batch_id, new_stage, now=None, requester=None, directives=None):
         """Move the active slot to a new stage if it belongs to batch_id or passes strict rebind checks."""
@@ -747,7 +805,8 @@ class VerificationQueue:
             self._bump_generation_tx()
             return self._reserve_next_tx(now)
 
-    def release_slot_cmd(self, requester=None, force=False, reason='Released by owner', now=None, directives=None):
+    def release_slot_cmd(self, requester=None, force=False, reason='Released by owner', now=None, directives=None,
+                         claim_expired=False):
         now = time.time() if now is None else float(now)
         with self.executor():
             with self.transaction():
@@ -759,6 +818,11 @@ class VerificationQueue:
                     displaced = self._displace_slot_tx(reason, 'cli_force', now, reserve_next=True)
                     return {'state': 'force_released', 'displaced': displaced, 'next_slot': self.release_slot(now)}
                 if not self._same_owner(slot, requester):
+                    reclaim = self.reclaim_reason(slot, now, directives, claim_expired)
+                    if reclaim:
+                        displaced = self._displace_slot_tx(reclaim, requester_key(requester) or 'manual', now,
+                                                           keep_install_lease=True)
+                        return {'state': 'reclaimed', 'displaced': displaced, 'next_slot': self.release_slot(now)}
                     raise SlotDisplaced({
                         'state': 'refused',
                         'reason': f"release slot belongs to {slot['holder_title']}; use --force to release another holder",
@@ -956,19 +1020,44 @@ class VerificationQueue:
                 self.db.execute('UPDATE release_slot SET stage_updated_at=?, expires_at=? WHERE singleton=1', (now, now + ttl))
         return self.status(spec['id'])
 
-    def cancel(self, task_id):
+    def cancel(self, task_id, reason=None):
         with self.transaction():
             row = self.status(task_id)
             if row is None:
                 raise KeyError(task_id)
             if row['status'] in ('queued', 'planned'):
-                self.db.execute("UPDATE tasks SET status='cancelled',detail='Cancelled before execution' WHERE id=?", (task_id,))
+                detail = 'Cancelled before execution' + (f': {reason}' if reason else '')
+                self.db.execute("UPDATE tasks SET status='cancelled',detail=? WHERE id=?", (detail, task_id))
                 if row['batch_id']:
                     self.db.execute("UPDATE batches SET status='cancelled',detail='Batch invalidated by task cancellation' WHERE id=? AND status='planned'", (row['batch_id'],))
                     self.db.execute("UPDATE tasks SET status='queued',batch_id=NULL WHERE batch_id=? AND status='planned'", (row['batch_id'],))
             elif row['status'] == 'running':
                 raise ValueError('Running verification cannot be safely cancelled; stop runner explicitly')
         return self.status(task_id)
+
+    def cancel_batch(self, batch_id, reason=None, now=None):
+        now = time.time() if now is None else float(now)
+        with self.transaction():
+            batch = self.batch(batch_id)
+            if batch is None:
+                raise KeyError(batch_id)
+            tasks = self.db.execute('SELECT id, status FROM tasks WHERE batch_id=?', (batch_id,)).fetchall()
+            for state in ('running', 'published'):
+                blocking = [t['id'] for t in tasks if t['status'] == state]
+                if blocking or batch['status'] == state:
+                    raise CancelRefused({'state': 'refused', 'kind': 'batch', 'batch_id': batch_id, 'tasks': blocking,
+                                         'reason': f'batch {batch_id} is {state} and cannot be cancelled'})
+            detail = 'Batch cancelled' + (f': {reason}' if reason else '')
+            self.db.execute("UPDATE tasks SET status='cancelled',detail=? WHERE batch_id=? AND status IN ('queued','planned','awaiting_live')",
+                            (detail, batch_id))
+            self.db.execute("UPDATE batches SET status='cancelled',detail=? WHERE id=?", (detail, batch_id))
+            self.db.execute('DELETE FROM install_lease WHERE batch_id=?', (batch_id,))
+        # complete_slot_for_batch also frees a slot without a batch, which here may belong to another chat.
+        slot = self.release_slot(now)
+        if slot and slot['batch_id'] == batch_id:
+            self.complete_slot_for_batch(batch_id, now=now)
+        return {'state': 'cancelled', 'kind': 'batch', 'batch_id': batch_id,
+                'tasks': [{'id': t['id'], 'status': self.status(t['id'])['status']} for t in tasks]}
 
     def _plan(self, caller_requester=None, allow_live=True):
         ready = []

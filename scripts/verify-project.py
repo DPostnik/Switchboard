@@ -723,14 +723,17 @@ def main():
     status_cmd.add_argument('--batch', dest='batch_id', default=None, help='inspect one batch by ID')
     status_cmd.add_argument('--task', dest='task_id', default=None, help='inspect one task by ID')
     subs.add_parser('plan')
+    claim_help = 'also take over the release slot of a chat that is confirmed idle; an expired slot needs no flag'
     wait_cmd = subs.add_parser('wait', help='acquire the release slot or enqueue in the FIFO waitlist')
     wait_cmd.add_argument('--title', default='Verification task')
     wait_cmd.add_argument('--non-live', action='store_true', help='wait only for a pending app restart, without acquiring the release slot')
     wait_cmd.add_argument('--worktree', type=Path, default=None, help='worktree path whose HEAD is checked against origin/main')
     wait_cmd.add_argument('--fetch', action='store_true', help='fetch origin main (15s timeout, non-fatal) after acquiring the slot')
+    wait_cmd.add_argument('--claim-expired', action='store_true', help=claim_help)
     rel_cmd = subs.add_parser('release-slot', help='release the active release slot')
     rel_cmd.add_argument('--force', action='store_true', help='force release another holder and block its awaiting_live tasks')
     rel_cmd.add_argument('--reason', default='Released via CLI')
+    rel_cmd.add_argument('--claim-expired', action='store_true', help=claim_help)
     deq_cmd = subs.add_parser('dequeue', help='remove a waitlist entry by ID or current chat session')
     deq_cmd.add_argument('entry_id', nargs='?')
     run = subs.add_parser('run', help='run compatible batches; never publish/restart')
@@ -743,22 +746,25 @@ def main():
     live.add_argument('--check', dest='checks', action='append', default=[], help='observed live verification check (repeatable)')
     live.add_argument('--verified-by', default=None, help='verifier identifier (defaults to current chat requester)')
     live.add_argument('--pid', type=int, default=None, help='explicit Switchboard PID override')
+    live.add_argument('--claim-expired', action='store_true', help=claim_help)
     failed_live = subs.add_parser('fail-live', help='record an observed live failure and release the install hold')
     failed_live.add_argument('batch_id')
     failed_live.add_argument('--reason', required=True)
     cancel = subs.add_parser('cancel')
-    cancel.add_argument('task_id')
+    cancel.add_argument('target_id', metavar='TASK_OR_BATCH_ID')
     cancel.add_argument('--reason', default=None, help='optional cancellation note')
     install = subs.add_parser('install')
     install.add_argument('batch_id')
     install.add_argument('--take-over', action='store_true',
                          help='install even while another batch holds the installed bundle; only with the user')
+    install.add_argument('--claim-expired', action='store_true', help=claim_help)
     publish = subs.add_parser('publish')
     publish.add_argument('batch_id')
     publish.add_argument('messages', nargs='?', type=Path, default=None, help='JSON map of task IDs to commit messages')
     publish.add_argument('--message', default=None, help='single-task commit message (alternative to messages.json)')
     publish.add_argument('--expected-remote-base', required=True)
     publish.add_argument('--branch', default='main')
+    publish.add_argument('--claim-expired', action='store_true', help=claim_help)
     reconcile = subs.add_parser('reconcile')
     reconcile.add_argument('batch_id')
     subs.add_parser('recover', help='mark interrupted work uncertain; never retry')
@@ -806,22 +812,19 @@ def main():
                 queue.reconcile_directives(directives, now=now)
             emit(queue.plan_batch(caller_requester=requester))
         elif args.action == 'wait':
-            code = handle_wait(queue, args.repo, args.title, args.non_live, requester, directives, now, worktree=args.worktree, fetch=args.fetch)
+            code = handle_wait(queue, args.repo, args.title, args.non_live, requester, directives, now, worktree=args.worktree, fetch=args.fetch,
+                               claim_expired=args.claim_expired)
             if code:
                 sys.exit(code)
         elif args.action == 'release-slot':
-            emit(queue.release_slot_cmd(requester=requester, force=args.force, reason=args.reason, now=now, directives=directives))
+            emit(queue.release_slot_cmd(requester=requester, force=args.force, reason=args.reason, now=now, directives=directives,
+                                        claim_expired=args.claim_expired))
         elif args.action == 'dequeue':
             emit(queue.dequeue_waitlist(entry_id=args.entry_id, requester=requester, now=now, directives=directives))
         elif args.action == 'cancel':
             if directives:
                 queue.reconcile_directives(directives, now=now)
-            cancelled = queue.cancel(args.task_id)
-            if cancelled and cancelled.get('batch_id'):
-                batch = queue.batch(cancelled['batch_id'])
-                if batch and batch['status'] == 'cancelled':
-                    queue.complete_slot_for_batch(batch['id'], now=now)
-            emit(cancelled)
+            emit(cancel_target(queue, args.target_id, args.reason, now))
         elif args.action == 'recover':
             if directives:
                 queue.reconcile_directives(directives, now=now)
@@ -829,9 +832,11 @@ def main():
         elif args.action == 'prune':
             emit(queue.prune_batches(keep_recent=args.keep, max_age_days=args.max_age_days, now=now, dry_run=args.dry_run))
         elif args.action == 'install':
-            emit(install_batch(queue, args.repo, args.state_dir, args.batch_id, take_over=args.take_over, requester=requester, directives=directives))
+            emit(install_batch(queue, args.repo, args.state_dir, args.batch_id, take_over=args.take_over, requester=requester, directives=directives,
+                               claim_expired=args.claim_expired))
         elif args.action == 'publish':
-            published = publish_batch(queue, args.repo, args.state_dir, args.batch_id, args.messages, args.expected_remote_base, args.branch, requester=requester, directives=directives, message=args.message)
+            published = publish_batch(queue, args.repo, args.state_dir, args.batch_id, args.messages, args.expected_remote_base, args.branch, requester=requester, directives=directives, message=args.message,
+                                      claim_expired=args.claim_expired)
             try:
                 queue.prune_batches(now=time.time())
             except Exception:
@@ -849,6 +854,7 @@ def main():
                         if queue.status(task_id)['status'] == 'verified':
                             queue.transition(task_id, 'published', 'Publication confirmed from remote tip', commit=commits.get(task_id))
                     queue.complete_slot_for_batch(args.batch_id, now=time.time())
+                    _apply_local_sync_note(result, result['plan']['target_ref'].removeprefix('refs/heads/'))
                     report_installed_app(args.repo, args.state_dir, args.batch_id, result)
                 else:
                     queue.advance_slot_stage(args.batch_id, 'publishing', now=time.time(), requester=requester)
@@ -857,7 +863,7 @@ def main():
             emit(fail_live(queue, args.batch_id, args.reason, requester=requester, directives=directives))
         elif args.action == 'confirm-live':
             emit(confirm_live(queue, args.state_dir, args.batch_id, args.evidence, requester=requester, directives=directives,
-                              repo=args.repo, checks=args.checks, verified_by=args.verified_by, pid=args.pid))
+                              repo=args.repo, checks=args.checks, verified_by=args.verified_by, pid=args.pid, claim_expired=args.claim_expired))
         else:
             if args.unexpected_batch or args.unexpected_positional:
                 raise ValueError('`run` drains ready batches and takes no batch ID; run `python3 scripts/verify-project.py run` (or `--drain`).')
@@ -868,7 +874,21 @@ def main():
         queue.close()
 
 
-def handle_wait(queue, repo, title, non_live, requester, directives, now, worktree=None, fetch=False):
+def cancel_target(queue, target_id, reason, now):
+    """Cancel a task, or a whole batch when no task has this ID."""
+    if queue.status(target_id) is None:
+        if queue.batch(target_id) is None:
+            raise CancelRefused({'state': 'not_found', 'id': target_id, 'reason': f'no task or batch has the ID {target_id}'})
+        return queue.cancel_batch(target_id, reason=reason, now=now)
+    cancelled = queue.cancel(target_id, reason=reason)
+    if cancelled['batch_id']:
+        batch = queue.batch(cancelled['batch_id'])
+        if batch and batch['status'] == 'cancelled':
+            queue.complete_slot_for_batch(batch['id'], now=now)
+    return cancelled
+
+
+def handle_wait(queue, repo, title, non_live, requester, directives, now, worktree=None, fetch=False, claim_expired=False):
     observer_active = bool(directives and directives.get('_observer_active'))
     restart_pending = bool(directives and directives.get('_restart_pending'))
     target_dir = validate_worktree(repo, worktree) if worktree is not None else repo
@@ -900,7 +920,8 @@ def handle_wait(queue, repo, title, non_live, requester, directives, now, worktr
             return 0
         emit({'state': 'deferred_no_observer', 'reason': 'app restart is pending and queue observer is unavailable', 'holder': queue.release_slot(now)})
         return 2
-    result = queue.acquire_slot(requester, title, now=now, directives=directives, allow_enqueue=observer_active)
+    result = queue.acquire_slot(requester, title, now=now, directives=directives, allow_enqueue=observer_active,
+                                claim_expired=claim_expired)
     if result['state'] == 'acquired':
         if fetch:
             try:
@@ -1069,10 +1090,10 @@ def _format_requester_verifier(requester):
 
 
 def confirm_live(queue, state_dir, batch_id, evidence_path=None, requester=None, directives=None,
-                 *, repo=None, checks=None, verified_by=None, pid=None):
+                 *, repo=None, checks=None, verified_by=None, pid=None, claim_expired=False):
     with queue.executor():
         now = time.time()
-        queue.check_slot_ownership(batch_id, requester=requester, now=now, directives=directives)
+        queue.check_slot_ownership(batch_id, requester=requester, now=now, directives=directives, claim_expired=claim_expired)
         assembled = None
         if evidence_path is not None:
             if checks or pid is not None:
@@ -1196,19 +1217,44 @@ def clone_bundle(source, destination):
         temporary.rename(destination)
 
 
-def durable_attempt(path, value):
-    with path.open('x') as output:
-        json.dump(value, output)
-        output.flush()
-        os.fsync(output.fileno())
-    descriptor = os.open(path.parent, os.O_RDONLY)
+def fsync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY)
     try:
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
 
 
-from verification_queue import HOST_DIRECTIVES_FRESH_SECONDS, INSTALL_LEASE_LIMIT_SECONDS, SlotDisplaced
+def durable_attempt(path, value):
+    with path.open('x') as output:
+        json.dump(value, output)
+        output.flush()
+        os.fsync(output.fileno())
+    fsync_directory(path.parent)
+
+
+def write_attempt_atomic(path, value):
+    """Create or replace an attempt record; a crash leaves the old or the new record, never a partial one."""
+    with tempfile.NamedTemporaryFile('w', dir=path.parent, prefix=f'.{path.name}.', delete=False) as output:
+        try:
+            json.dump(value, output, indent=2)
+            output.flush()
+            os.fsync(output.fileno())
+            os.replace(output.name, path)
+        except BaseException:
+            os.unlink(output.name)
+            raise
+    fsync_directory(path.parent)
+
+
+def previous_attempts(marker):
+    try:
+        return int(json.loads(marker.read_text()).get('attempts', 1))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 1
+
+
+from verification_queue import CancelRefused, HOST_DIRECTIVES_FRESH_SECONDS, INSTALL_LEASE_LIMIT_SECONDS, SlotDisplaced
 
 
 class InstallRefused(ValueError):
@@ -1377,7 +1423,7 @@ def report_installed_app(repo, state_dir, batch_id, result, plan=None):
         result['installed_app'] = {'state': 'restart_pending' if pending else 'installed'}
         return
     directory = state_dir / 'batches' / batch_id
-    installable = (directory / f'artifact/{BUNDLE_EXECUTABLE}').is_file() and not (directory / 'install-attempt.json').exists()
+    installable = (directory / f'artifact/{BUNDLE_EXECUTABLE}').is_file()
     step = (f'run `python3 scripts/verify-project.py install {batch_id}`, then call request_app_restart once'
             if installable else BUILD_FROM_MAIN_STEP)
     note = f'Published, but the installed and running app do not contain this change. Next: {step}.'
@@ -1385,21 +1431,32 @@ def report_installed_app(repo, state_dir, batch_id, result, plan=None):
     print(note, file=sys.stderr, flush=True)
 
 
-def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.time, requester=None, directives=None):
+def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.time, requester=None, directives=None,
+                  claim_expired=False):
     """Publish bundle locally once; stage beside a live bundle that promotes on exit, else retain old bundle."""
     with queue.executor():
         ts = now()
+
+        def claim_bundle():
+            lease_holder = claim_install_lease(queue, batch_id, ts, take_over)
+            # Always checked: an expired lease does not permit replacing a build that waits for the restart.
+            pending_holder = claim_pending_restart(queue, repo, batch_id, ts, take_over, directives)
+            return lease_holder or pending_holder
+
+        displaced = None
         if not take_over:
-            queue.check_slot_ownership(batch_id, requester=requester, now=ts, directives=directives, require_slot_for_live=False)
+            slot = queue.release_slot(ts)
+            if slot and slot['batch_id'] != batch_id and queue.reclaim_reason(slot, ts, directives, claim_expired):
+                # A reclaim blocks the holder's tasks, which would end its install lease before the lease is checked.
+                displaced = claim_bundle()
+            queue.check_slot_ownership(batch_id, requester=requester, now=ts, directives=directives,
+                                       require_slot_for_live=False, claim_expired=claim_expired)
         batch = queue.batch(batch_id)
         if not batch:
             raise ValueError('unknown batch: ' + batch_id)
         if batch['status'] not in ('verified', 'awaiting_live', 'published'):
             raise ValueError(f"batch {batch_id} is {batch['status']}; installation requires completed machine checks (verified, awaiting_live or published)")
-        displaced = claim_install_lease(queue, batch_id, ts, take_over)
-        # Always checked: an expired lease does not permit replacing a build that waits for the restart.
-        pending_holder = claim_pending_restart(queue, repo, batch_id, ts, take_over, directives)
-        displaced = displaced or pending_holder
+        displaced = displaced or claim_bundle()
         directory = state_dir / 'batches' / batch_id
         artifact = directory / f'artifact/{BUNDLE}'
         executable = artifact / f'Contents/MacOS/{EXECUTABLE}'
@@ -1425,7 +1482,10 @@ def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.ti
             record = {'state': 'installing', 'executable_sha256': digest(executable), 'started_at': time.time()}
             if displaced:
                 record['displaced'] = displaced
-            durable_attempt(marker, record)
+            reinstall = marker.exists()
+            if reinstall:
+                record['attempts'] = previous_attempts(marker) + 1
+            write_attempt_atomic(marker, record)
             stage = Path(tempfile.mkdtemp(prefix='verification-install-', dir=build)) / BUNDLE
             clone_bundle(artifact, stage)
             subprocess.run(['codesign', '--verify', '--deep', '--strict', str(stage)], check=True)
@@ -1457,7 +1517,7 @@ def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.ti
                 record['staged_at'] = time.time()
                 record['pending'] = str(pending)
                 record['destination'] = str(destination)
-                marker.write_text(json.dumps(record, indent=2))
+                write_attempt_atomic(marker, record)
             else:
                 try:
                     if destination.exists():
@@ -1476,7 +1536,7 @@ def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.ti
                 record['state'] = 'installed'
                 record['installed_at'] = time.time()
                 record['destination'] = str(destination)
-                marker.write_text(json.dumps(record, indent=2))
+                write_attempt_atomic(marker, record)
         if displaced:
             note = (f"install: took over the install lease of batch {displaced['batch_id']} (installed "
                     f"{minutes(displaced['age_seconds'])} ago): "
@@ -1484,7 +1544,7 @@ def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.ti
             print(note, file=sys.stderr, flush=True)
         if batch['spec'].get('needs_live'):
             queue.advance_slot_stage(batch_id, 'awaiting_restart', now=now(), requester=requester)
-        result = request_restart(repo, directory / 'restart-attempt.json')
+        result = request_restart(repo, directory / 'restart-attempt.json', allow_overwrite=reinstall)
         if displaced:
             result['displaced'] = displaced
         after_restart = {'awaiting_live': 'confirm-live', 'verified': 'publish', 'published': 'project_diagnostics app'}[batch['status']]
@@ -1499,27 +1559,48 @@ RESTART_TOOL_STEP = ('Installed. The restart was not requested from here: under 
                      'also after an error), then end the turn and wait for the continuation message.')
 
 
-def request_restart(repo, restart, environ=None):
-    """Persist intent before delivery; an uncertain delivery is never repeated. Under the external boundary the agent
+def request_restart(repo, restart, environ=None, allow_overwrite=False):
+    """Persist intent before delivery; an uncertain delivery is never repeated, except by an
+    explicit reinstall (`allow_overwrite`). Under the external boundary the agent
     asks the app through its own tool instead (channel 3), so nothing is started from here."""
     environ = os.environ if environ is None else environ
+    record_attempt = write_attempt_atomic if allow_overwrite else durable_attempt
     if environ.get('SWITCHBOARD_EXTERNAL_SANDBOX') == '1':
-        durable_attempt(restart, {'state': 'tool_required', 'recorded_at': time.time()})
+        record_attempt(restart, {'state': 'tool_required', 'recorded_at': time.time()})
         print(RESTART_TOOL_STEP, file=sys.stderr, flush=True)
         return {'restart': 'call request_app_restart once', 'restart_note': RESTART_TOOL_STEP}
-    durable_attempt(restart, {'state': 'requested', 'requested_at': time.time()})
+    record_attempt(restart, {'state': 'requested', 'requested_at': time.time()})
     subprocess.run(['zsh', 'scripts/request-app-restart.sh'], cwd=repo, check=True)
     return {'restart': 'requested'}
 
 
-def publish_batch(queue, repo, state_dir, batch_id, messages_path=None, expected_base=None, branch='main', requester=None, directives=None, message=None):
+def _apply_local_sync_note(result, branch):
+    """Say whether the local branch already has the published commit, from the recorded `local_sync`."""
+    sync = result.get('local_sync') or {}
+    if sync.get('state') in ('synced', 'fast_forwarded'):
+        result['note'] = 'Local branch already fast-forwarded; do NOT run git reset --hard.'
+    elif sync.get('state') == 'blocked':
+        result['note'] = (f"Published, but local branch {branch} was NOT fast-forwarded: {sync.get('reason') or 'unknown reason'}. "
+                          f'Resolve that, then run `git fetch origin {branch}` and `git merge --ff-only origin/{branch}` on {branch}; '
+                          'do NOT run git reset --hard.')
+        print(result['note'], file=sys.stderr, flush=True)
+    else:
+        result['note'] = (f'Published, but the local sync status of branch {branch} is unknown; check it with `git status` '
+                          'and do NOT run git reset --hard.')
+
+
+def publish_batch(queue, repo, state_dir, batch_id, messages_path=None, expected_base=None, branch='main', requester=None, directives=None, message=None,
+                  claim_expired=False):
     from verification_snapshot import publication_plan, publish_plan
     if (messages_path is None) == (message is None):
         raise ValueError('publish requires either messages.json or --message (not both)')
     with queue.executor():
         now = time.time()
-        queue.check_slot_ownership(batch_id, requester=requester, now=now, directives=directives, require_slot_for_live=False)
         batch = queue.batch(batch_id)
+        if batch and batch['status'] == 'cancelled':
+            raise ValueError(f'batch {batch_id} is cancelled and cannot be published')
+        queue.check_slot_ownership(batch_id, requester=requester, now=now, directives=directives, require_slot_for_live=False,
+                                   claim_expired=claim_expired)
         if not batch or not all(queue.status(t)['status'] == 'verified' for t in batch['spec']['task_ids']):
             raise ValueError('publication requires every task verified')
         if batch['spec']['restrictions'].get('allow_publish') is False:
@@ -1547,7 +1628,7 @@ def publish_batch(queue, repo, state_dir, batch_id, messages_path=None, expected
             for task_id in batch['spec']['task_ids']:
                 queue.transition(task_id, 'published', 'Published exact verified snapshot', commit=commits.get(task_id))
             queue.complete_slot_for_batch(batch_id, now=time.time())
-            result['note'] = 'Local branch already fast-forwarded; do NOT run git reset --hard.'
+            _apply_local_sync_note(result, branch)
             report_installed_app(repo, state_dir, batch_id, result, plan)
         return result
 
@@ -1654,7 +1735,7 @@ def make_runner(repo, state_dir, queue=None):
 if __name__ == '__main__':
     try:
         main()
-    except InstallRefused as refusal:
+    except (InstallRefused, CancelRefused) as refusal:
         emit(refusal.details)
         print(f'verify-project: {refusal}', file=sys.stderr)
         sys.exit(1)

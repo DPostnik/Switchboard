@@ -241,7 +241,7 @@ class VerificationIntegrationTests(unittest.TestCase):
     def install(self, batch, take_over=False, at=0, directives=None):
         home = Path(self.temp.name) / 'home'
         with patch.object(project.Path, 'home', return_value=home), \
-             patch.object(project, 'request_restart', side_effect=lambda repo, path: self.restarts.append(batch['id']) or {'restart': 'requested'}), \
+             patch.object(project, 'request_restart', side_effect=lambda repo, path, allow_overwrite=False: self.restarts.append(batch['id']) or {'restart': 'requested'}), \
              contextlib.redirect_stderr(io.StringIO()) as stderr:
             result = project.install_batch(self.queue, self.repo, self.state, batch['id'], take_over=take_over,
                                            now=lambda: self.clock + at, directives=directives)
@@ -453,12 +453,20 @@ class VerificationIntegrationTests(unittest.TestCase):
 
     def test_reinstalling_the_holder_keeps_the_attempt_guard(self):
         first, second = self.lease_fixture()
-        with self.assertRaises(FileExistsError):
-            self.install(first, at=60)
-        self.assertEqual(self.restarts, [first['id']])
+        self.assertEqual(self.install(first, at=60)[0]['state'], 'waiting_for_restart')
+        self.assertEqual(self.restarts, [first['id'], first['id']])
         self.assertEqual(self.installed_build_info(), self.archived_build_info(first))
-        lease = self.queue.install_lease(self.clock)
-        self.assertEqual((lease['batch_id'], lease['installed_at'], lease['displaced']), (first['id'], self.clock, None))
+        lease = self.queue.install_lease(self.clock + 60)
+        self.assertEqual((lease['batch_id'], lease['installed_at'], lease['displaced']), (first['id'], self.clock + 60, None))
+        self.assert_reinstall_recorded(first)
+        # The renewed lease still refuses another batch.
+        self.refused(second, at=120)
+
+    def assert_reinstall_recorded(self, batch):
+        directory = self.state / 'batches' / batch['id']
+        attempt = json.loads((directory / 'install-attempt.json').read_text())
+        self.assertEqual((attempt['state'], attempt['attempts']), ('installed', 2))
+        self.assertEqual(list(directory.glob('.install-attempt.json.*')), [])
 
     def cli(self, *args):
         return REAL_RUN([sys.executable, '-B', str(Path(project.__file__).resolve()), '--repo', str(self.repo),
@@ -760,10 +768,9 @@ class VerificationIntegrationTests(unittest.TestCase):
         self.assertEqual((installed['state'], installed['next']), ('waiting_for_restart', 'project_diagnostics app'))
         self.assertEqual(self.installed_build_info(), self.archived_build_info(batch))
         self.assertEqual(self.restarts, [batch['id']])
-        # The restart attempt stays single-use.
-        with self.assertRaises(FileExistsError):
-            self.install(batch)
-        self.assertEqual(self.restarts, [batch['id']])
+        self.assertEqual(self.install(batch)[0]['state'], 'waiting_for_restart')
+        self.assertEqual(self.restarts, [batch['id'], batch['id']])
+        self.assert_reinstall_recorded(batch)
 
     def test_publish_after_install_reports_the_app_as_installed(self):
         batch = self.publishable('Sources/App.swift')

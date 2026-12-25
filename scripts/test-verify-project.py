@@ -523,5 +523,217 @@ class Wave2CLITests(unittest.TestCase):
             module.publish_batch(self.queue, Path(self.temp.name), Path(self.temp.name), 'b1', Path('m.json'), '0' * 40, 'main', message='hi')
 
 
+class LocalSyncNoteTests(unittest.TestCase):
+    def note(self, result):
+        with patch('sys.stderr') as stderr:
+            module._apply_local_sync_note(result, 'main')
+        return result['note'], ''.join(str(call.args[0]) for call in stderr.write.call_args_list)
+
+    def test_only_a_confirmed_sync_claims_a_fast_forward(self):
+        for state in ('synced', 'fast_forwarded'):
+            note, printed = self.note({'local_sync': {'state': state, 'head': 'a' * 40}})
+            self.assertEqual(note, 'Local branch already fast-forwarded; do NOT run git reset --hard.')
+            self.assertEqual(printed, '')
+        for result in ({}, {'local_sync': {'state': 'other'}}):
+            note, _ = self.note(result)
+            self.assertIn('unknown', note)
+            self.assertNotIn('already fast-forwarded', note)
+
+    def test_blocked_sync_reports_the_reason_and_a_safe_recovery(self):
+        note, printed = self.note({'local_sync': {'state': 'blocked', 'reason': 'local edits overlap'}})
+        for expected in ('NOT fast-forwarded', 'local edits overlap', 'git fetch origin main', 'git merge --ff-only origin/main'):
+            self.assertIn(expected, note)
+        self.assertNotIn('already fast-forwarded', note)
+        self.assertEqual(printed.strip(), note)
+
+
+class SlotReclaimTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        import verification_queue
+        self.vq = verification_queue
+        self.queue = verification_queue.VerificationQueue(self.temp.name)
+        self.addCleanup(self.queue.close)
+        self.req_a = {'antigravityConversation': 'conv-a'}
+        self.req_b = {'claudeSession': 'sess-b'}
+
+    def directives(self, *busy, **extra):
+        return {'_app_alive': True, '_observer_active': True, '_restart_pending': False, 'busyChatRequesters': list(busy), **extra}
+
+    def live_batch(self, name, requester):
+        self.queue.submit(dict(id=name, base='base', snapshot_id=name, checks=[dict(kind='build')], needs_live=True), requester=requester)
+        return self.queue.execute_next(lambda *args: 0, caller_requester=requester)['id']
+
+    def held(self):
+        """Chat A holds the slot from t=100 with its own batch; chat B has a batch that waits for the live check."""
+        self.queue.acquire_slot(self.req_a, 'Task A', now=100.0)
+        first = self.live_batch('first', self.req_a)
+        second = self.live_batch('second', self.req_b)
+        self.queue.advance_slot_stage(first, 'awaiting_install', now=100.0)
+        return first, second
+
+    def test_expired_slot_is_reclaimed_without_a_flag_and_keeps_the_install_lease(self):
+        first, second = self.held()
+        self.queue.record_install_lease(first, 100.0)
+        slot = self.queue.check_slot_ownership(second, requester=self.req_b, now=100.0 + 10 * 60)
+        self.assertEqual((slot['batch_id'], slot['holder_requester'], slot['displaced']['reason']), (second, self.req_b, 'expired'))
+        self.assertEqual(self.queue.status('first')['status'], 'blocked')
+        self.assertEqual(self.queue.install_lease(800.0)['batch_id'], first)
+        with self.assertRaises(self.vq.SlotDisplaced):
+            self.queue.check_slot_ownership(first, requester=self.req_a, now=800.0)
+
+    def test_orphaned_slot_needs_the_flag_and_a_confirmed_idle_holder(self):
+        first, second = self.held()
+        idle = self.directives(self.req_b)
+        for claim, directives in ((False, idle), (True, None), (True, self.directives(self.req_a)),
+                                  (True, dict(idle, _observer_active=False)), (True, dict(idle, busyChatRequesters=None))):
+            with self.subTest(claim=claim, directives=directives), self.assertRaises(self.vq.SlotDisplaced):
+                self.queue.check_slot_ownership(second, requester=self.req_b, now=110.0, directives=directives, claim_expired=claim)
+        self.assertEqual(self.queue.release_slot(110.0)['batch_id'], first)
+        slot = self.queue.check_slot_ownership(second, requester=self.req_b, now=110.0, directives=idle, claim_expired=True)
+        self.assertEqual((slot['batch_id'], slot['displaced']['reason']), (second, 'orphaned'))
+
+    def test_building_pending_restart_and_unknown_holder_are_refused(self):
+        slot = dict(stage='building', expires_at=None, holder_requester=self.req_a)
+        reason = lambda slot, now, directives=None: self.queue.reclaim_reason(slot, now, directives or self.directives(), True)
+        self.assertIsNone(reason(slot, 1e9))
+        waiting = dict(slot, stage='awaiting_restart', expires_at=200.0)
+        self.assertIsNone(reason(waiting, 1e9, self.directives(_restart_pending=True)))
+        self.assertEqual(reason(waiting, 200.0), 'expired')
+        self.assertEqual(reason(waiting, 150.0), 'orphaned')
+        self.assertIsNone(reason(dict(waiting, holder_requester=None), 150.0))
+        # One shared session key is enough to call the holder busy.
+        both = dict(waiting, holder_requester={**self.req_a, 'codexThread': 'thread'})
+        self.assertIsNone(reason(both, 150.0, self.directives(self.req_a)))
+
+    def test_same_batch_reclaim_transfers_the_holder_without_blocking(self):
+        first, _ = self.held()
+        slot = self.queue.check_slot_ownership(first, requester=self.req_b, now=110.0, directives=self.directives(), claim_expired=True)
+        self.assertEqual((slot['batch_id'], slot['holder_requester'], slot['stage']), (first, self.req_b, 'awaiting_install'))
+        self.assertEqual(self.queue.status('first')['status'], 'awaiting_live')
+
+    def test_wait_and_release_slot_claim_an_orphaned_slot(self):
+        first, _ = self.held()
+        self.queue.record_install_lease(first, 100.0)
+        with self.assertRaises(self.vq.SlotDisplaced):
+            self.queue.release_slot_cmd(requester=self.req_b, now=110.0, directives=self.directives())
+        self.assertEqual(self.queue.acquire_slot(self.req_b, 'B', now=110.0, directives=self.directives())['state'], 'queued')
+        acquired = self.queue.acquire_slot(self.req_b, 'B', now=111.0, directives=self.directives(), claim_expired=True)
+        self.assertEqual((acquired['state'], acquired['displaced']['batch_id']), ('acquired', first))
+        self.assertEqual(self.queue.waitlist(), [])
+        self.assertEqual(self.queue.install_lease(111.0)['batch_id'], first)
+        released = self.queue.release_slot_cmd(requester=self.req_a, now=112.0, directives=self.directives(), claim_expired=True)
+        self.assertEqual((released['state'], released['next_slot']), ('reclaimed', None))
+
+    def test_install_checks_the_install_lease_before_it_displaces_the_holder(self):
+        first, second = self.held()
+        self.queue.record_install_lease(first, 100.0)
+        with self.assertRaises(module.InstallRefused):
+            module.install_batch(self.queue, Path(self.temp.name), self.queue.root, second, now=lambda: 110.0,
+                                 requester=self.req_b, directives=self.directives(), claim_expired=True)
+        self.assertEqual(self.queue.release_slot(110.0)['batch_id'], first)
+        self.assertEqual(self.queue.status('first')['status'], 'awaiting_live')
+
+    def test_commands_offer_the_flag(self):
+        with patch('sys.stdout') as stdout:
+            for command in ('wait', 'release-slot', 'install', 'confirm-live', 'publish'):
+                stdout.reset_mock()
+                with patch.object(sys, 'argv', ['verify-project.py', command, '--help']), self.assertRaises(SystemExit):
+                    module.main()
+                self.assertIn('--claim-expired', ''.join(str(call.args[0]) for call in stdout.write.call_args_list), command)
+
+
+class CancelTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        from verification_queue import VerificationQueue
+        self.queue = VerificationQueue(self.temp.name)
+        self.addCleanup(self.queue.close)
+
+    def cli(self, *args):
+        result = subprocess.run([sys.executable, '-B', str(Path(module.__file__).resolve()), '--state-dir', self.temp.name, 'cancel', *args],
+                                capture_output=True, text=True)
+        return result, json.loads(result.stdout)
+
+    def submit(self, name, **extra):
+        self.queue.submit(dict(id=name, base='base', snapshot_id=name, checks=[dict(kind='build')], **extra))
+
+    def test_cancel_accepts_a_batch_id_and_frees_its_slot_and_lease(self):
+        now = time.time()
+        self.queue.acquire_slot(None, 'Live', now=now)
+        self.submit('live', needs_live=True)
+        batch_id = self.queue.execute_next(lambda *args: 0)['id']
+        self.queue.advance_slot_stage(batch_id, 'awaiting_restart', now=now)
+        self.queue.record_install_lease(batch_id, now)
+        result, payload = self.cli(batch_id, '--reason', 'superseded')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(payload, {'state': 'cancelled', 'kind': 'batch', 'batch_id': batch_id,
+                                   'tasks': [{'id': 'live', 'status': 'cancelled'}]})
+        self.assertIn('superseded', self.queue.status('live')['detail'])
+        self.assertEqual(self.queue.batch(batch_id)['status'], 'cancelled')
+        self.assertIsNone(self.queue.release_slot(now))
+        self.assertIsNone(self.queue.install_lease(now))
+
+    def test_cancel_by_task_id_records_the_reason(self):
+        self.submit('one')
+        result, payload = self.cli('one', '--reason', 'not needed')
+        self.assertEqual((result.returncode, payload['status']), (0, 'cancelled'))
+        self.assertIn('not needed', payload['detail'])
+
+    def test_running_and_published_batches_are_refused(self):
+        for status in ('running', 'published'):
+            self.submit(status)
+            batch_id = self.queue.plan_batch()['id']
+            self.queue.db.execute('UPDATE tasks SET status=? WHERE id=?', (status, status))
+            result, payload = self.cli(batch_id)
+            self.assertEqual((result.returncode, payload['state'], payload['tasks']), (1, 'refused', [status]))
+            self.assertIn(status, payload['reason'])
+            self.assertEqual(self.queue.batch(batch_id)['status'], 'planned')
+
+    def test_unknown_id_is_a_structured_error(self):
+        result, payload = self.cli('missing')
+        self.assertEqual((result.returncode, payload['state'], payload['id']), (1, 'not_found', 'missing'))
+        self.assertTrue(payload['reason'])
+        self.assertEqual(result.stderr.strip(), 'verify-project: ' + payload['reason'])
+
+    def test_cancel_does_not_free_the_slot_of_another_chat(self):
+        self.submit('one')
+        batch_id = self.queue.plan_batch()['id']
+        self.queue.acquire_slot({'claudeSession': 'other'}, 'Other', now=100.0)
+        self.queue.cancel_batch(batch_id, now=101.0)
+        self.assertEqual(self.queue.release_slot(101.0)['holder_title'], 'Other')
+
+    def test_a_cancelled_batch_is_not_published(self):
+        self.submit('one')
+        batch_id = self.queue.execute_next(lambda *args: 0)['id']
+        self.queue.cancel_batch(batch_id)
+        with self.assertRaisesRegex(ValueError, 'is cancelled'):
+            module.publish_batch(self.queue, Path(self.temp.name), Path(self.temp.name), batch_id, None, '0' * 40, message='hi')
+
+
+class AttemptRecordTests(unittest.TestCase):
+    def test_attempt_records_are_replaced_atomically(self):
+        with tempfile.TemporaryDirectory() as directory:
+            record = Path(directory) / 'install-attempt.json'
+            module.write_attempt_atomic(record, {'state': 'installing'})
+            self.assertEqual(module.previous_attempts(record), 1)
+            module.write_attempt_atomic(record, {'state': 'installed', 'attempts': 2})
+            self.assertEqual(module.previous_attempts(record), 2)
+            with patch.object(module.os, 'replace', side_effect=OSError('disk')), self.assertRaises(OSError):
+                module.write_attempt_atomic(record, {'state': 'installing'})
+            self.assertEqual(json.loads(record.read_text())['state'], 'installed')
+            self.assertEqual(os.listdir(directory), [record.name])
+
+    def test_reinstall_may_request_the_restart_again(self):
+        with tempfile.TemporaryDirectory() as directory:
+            record = Path(directory) / 'restart-attempt.json'
+            for environ, state in (({'SWITCHBOARD_EXTERNAL_SANDBOX': '1'}, 'tool_required'), ({}, 'requested')):
+                with patch.object(module.subprocess, 'run'), patch('sys.stderr'):
+                    module.request_restart(Path(directory), record, environ=environ, allow_overwrite=True)
+                self.assertEqual(json.loads(record.read_text())['state'], state)
+
+
 if __name__ == '__main__':
     unittest.main()
