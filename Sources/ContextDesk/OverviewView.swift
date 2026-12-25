@@ -2,8 +2,8 @@ import SwiftUI
 import ContextTranscript
 import ContextCore
 
-/// The Overview page. The common page has two tabs (`OverviewTab`): one tile per project (`OverviewTile`), and what needs
-/// the user. The page of a project (`attentionState.overviewProjectID`) lists all its chats, the blocks of its
+/// The Overview page. The common page has two tabs (`OverviewTab`): one tile per project (`OverviewTile`), and one queue of
+/// what needs the user with the unread answers below it. The page of a project (`attentionState.overviewProjectID`) lists all its chats, the blocks of its
 /// Overview module and its routines (`ProjectOverviewBlocks`). Important messages stay until the user marks them resolved.
 /// The coordinator chat stays at the bottom of the projects and of a project's page.
 struct OverviewView: View {
@@ -26,7 +26,7 @@ struct OverviewView: View {
         let tab = project == nil ? model.attentionState.overviewTab : nil
         VStack(spacing: 0) {
             if let tab {
-                OverviewTabBar(selected: tab, working: model.overviewChats.count { $0.state == .inProgress(.running) }, waiting: everything.count,
+                OverviewTabBar(selected: tab, working: model.overviewChats.count { $0.state == .inProgress(.running) }, waiting: everything.count, unread: model.overviewUnreadDone.count,
                               planLink: tab == .needsYou ? planLink : nil) {
                     model.attentionState.overviewTab = $0
                 }
@@ -34,7 +34,7 @@ struct OverviewView: View {
             ScrollView {
                 Group {
                     if let project { projectPage(project, waiting: everything.filter { $0.project == project.id }) }
-                    else if tab == .needsYou { waitingSection(everything, project: nil) }
+                    else if tab == .needsYou { needsYouTab(everything) }
                     else { projectsTab(everything) }
                 }.frame(maxWidth: Self.contentWidth, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(16)).frame(maxWidth: .infinity)
                 .background(OverlayScrollers())
@@ -185,26 +185,24 @@ struct OverviewView: View {
 
     private func chatRow(_ entry: OverviewChat) -> some View {
         let chat = entry.chat, done = entry.state == .done, archiveWidth: CGFloat = .ui(34)
-        return chatButton(chat, wash: .clear) {
-            HStack(alignment: .top, spacing: .ui(10)) {
-                OverviewStateIcon(state: entry.state)
-                VStack(alignment: .leading, spacing: .ui(2)) {
-                    HStack(spacing: .ui(6)) {
-                        Text(chat.title).font(.ui(.body).weight(.medium)).foregroundStyle(DeskPalette.ink).lineLimit(1)
-                        if chat.hasUnreadResponse {
-                            Circle().fill(DeskPalette.unread).frame(width: .ui(7), height: .ui(7))
-                                .accessibilityLabel(L10n.text("Непрочитанный ответ", "Unread response"))
-                        }
-                    }
-                    if entry.state == .inProgress(.running) {
-                        OverviewChatAction(chatID: chat.id, activity: model.activity)
-                    } else if let line = model.attentionDetail(chat) {
-                        Text(line).font(.ui(.callout)).foregroundStyle(.secondary).lineLimit(2)
+        return OverviewChatRowButton(chat: chat, style: OverviewCardStyle(wash: .clear), alignment: .top, trailing: done ? archiveWidth : 0,
+                                     help: L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } } content: {
+            OverviewStateIcon(state: entry.state)
+            VStack(alignment: .leading, spacing: .ui(2)) {
+                HStack(spacing: .ui(6)) {
+                    Text(chat.title).font(.ui(.body).weight(.medium)).foregroundStyle(DeskPalette.ink).lineLimit(1)
+                    if chat.hasUnreadResponse {
+                        Circle().fill(DeskPalette.unread).frame(width: .ui(7), height: .ui(7)).accessibilityLabel(OverviewChat.unreadLabel())
                     }
                 }
-                Spacer(minLength: .ui(8))
-                OverviewChatStatus(entry: entry, activity: model.activity, short: false).padding(.top, .ui(2))
-            }.padding(.trailing, done ? archiveWidth : 0)
+                if entry.state == .inProgress(.running) {
+                    OverviewChatAction(chatID: chat.id, activity: model.activity)
+                } else if let line = model.attentionDetail(chat) {
+                    Text(line).font(.ui(.callout)).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+        } status: {
+            OverviewChatStatus(entry: entry, activity: model.activity, short: false).padding(.top, .ui(2))
         }
         .overlay(alignment: .trailing) {
             if done {
@@ -214,6 +212,9 @@ struct OverviewView: View {
                     .help(model.archiveBlockReason(chat.id) ?? L10n.text("Архивировать", "Archive")).accessibilityLabel(L10n.text("Архивировать: \(chat.title)", "Archive: \(chat.title)"))
                     .padding(.trailing, .ui(8))
             }
+        }
+        .overviewChatMenu(chat) {
+            if entry.state == .waiting(.reply) { Button(L10n.text("Решено", "Resolved")) { model.resolveReply(entry) } }
         }
     }
 
@@ -237,43 +238,68 @@ struct OverviewView: View {
 
     // MARK: Needs you
 
-    private func waitingSection(_ entries: [(project: UUID?, item: OverviewWaitingItem)], project: Project?) -> some View {
-        var cards: [ProjectOverviewCardRow.Entry] = [], browser: [BrowserAssistCenter.Item] = [], pullRequests: [PullRequestAlert] = []
-        var chats: [(chat: Chat, waiting: ChatState.Waiting)] = [], important: [AttentionItem] = [], notices: [DeskNotice] = []
-        for entry in entries {
-            switch entry.item {
-            case .card(let card):
-                cards.append(.init(card: card, project: entry.project, projectName: project == nil ? entry.project.flatMap(model.project)?.name : nil))
-            case .browser(let item): browser.append(item)
-            case .chat(let chat, let waiting): chats.append((chat, waiting))
-            case .pullRequest(let alert): pullRequests.append(alert)
-            case .important(let item): important.append(item)
-            case .notice(let notice): notices.append(notice)
-            }
-        }
-        let resolved = model.attention.resolved.filter { project == nil || model.projectID(of: $0) == project?.id }
-        return VStack(alignment: .leading, spacing: .ui(14)) {
-            // The common page's tab already has this title. A project page without entries shows only its resolved messages here.
-            if project != nil, !entries.isEmpty { pageHeader(L10n.text("Нужно от тебя", "Needs you"), count: entries.count) }
-            if project == nil, entries.isEmpty { calm }
-            if !browser.isEmpty { BrowserAssistSection(model: model, items: browser) }
-            if !cards.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    sectionHeader(L10n.text("Карточки проекта", "Project cards"), count: cards.count)
-                    ForEach(cards) { ProjectOverviewCardRow(model: model, entry: $0) }
+    private func needsYouTab(_ entries: [(project: UUID?, item: OverviewWaitingItem)]) -> some View {
+        let unread = model.overviewUnreadDone
+        return VStack(alignment: .leading, spacing: .ui(28)) {
+            if entries.isEmpty, unread.isEmpty { calm } else {
+                VStack(alignment: .leading, spacing: .ui(8)) {
+                    pageHeader(L10n.text("Требуют действия", "Action required"), note: entries.isEmpty ? nil : "\(entries.count)")
+                    if entries.isEmpty {
+                        Text(L10n.text("Сейчас действий от тебя не требуется.", "No actions needed right now.")).font(.ui(.callout)).foregroundStyle(DeskPalette.muted)
+                    } else { queue(entries, project: nil) }
                 }
             }
-            if !chats.isEmpty { waitingChats(chats, titled: chats.count < entries.count) }
-            if !pullRequests.isEmpty { PullRequestAlertsSection(model: model, alerts: pullRequests) }
-            if !important.isEmpty || !resolved.isEmpty { importantSection(open: important, resolved: resolved) }
-            if !notices.isEmpty { notificationsSection(notices) }
+            if !unread.isEmpty {
+                VStack(alignment: .leading, spacing: .ui(8)) {
+                    pageHeader(OverviewChat.readLabel(), count: unread.count)
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        Divider()
+                        ForEach(unread) { readRow($0); Divider() }
+                    }
+                }
+            }
+            resolvedSection(model.attention.resolved)
         }
     }
 
-    private func chatButton(_ chat: Chat, wash: Color = DeskPalette.subtle, @ViewBuilder label: () -> some View) -> some View {
-        Button { Task { await model.openChat(chat) } } label: { label().accessibilityElement(children: .combine) }
-            .buttonStyle(OverviewCardStyle(wash: wash))
-            .help(L10n.text("Открыть чат", "Open chat"))
+    /// What a project's page asks for. The list below it names the waiting chats.
+    private func waitingSection(_ entries: [(project: UUID?, item: OverviewWaitingItem)], project: Project) -> some View {
+        VStack(alignment: .leading, spacing: .ui(14)) {
+            if !entries.isEmpty {
+                VStack(alignment: .leading, spacing: .ui(8)) {
+                    pageHeader(L10n.text("Нужно от тебя", "Needs you"), count: entries.count)
+                    queue(entries, project: project)
+                }
+            }
+            resolvedSection(model.attention.resolved.filter { model.projectID(of: $0) == project.id })
+        }
+    }
+
+    /// One row per entry between hairlines, so the count above is the number of rows.
+    private func queue(_ entries: [(project: UUID?, item: OverviewWaitingItem)], project: Project?) -> some View {
+        let rows = entries.map { (id: $0.item.id(in: $0.project), entry: $0) }
+        return VStack(alignment: .leading, spacing: 0) {
+            Divider()
+            ForEach(rows, id: \.id) { row in
+                let entry = row.entry
+                switch entry.item {
+                case .card(let card):
+                    ProjectOverviewCardRow(model: model, card: card, project: entry.project, projectName: project == nil ? entry.project.flatMap(model.project)?.name : nil)
+                case .browser(let item): BrowserAssistRow(model: model, item: item)
+                case .chat(let chat, let waiting): OverviewQuestionRow(model: model, chat: chat, waiting: waiting)
+                case .pullRequest(let alert): PullRequestAlertRow(model: model, alert: alert)
+                case .important(let item): importantRow(item)
+                case .notice(let notice): noticeRow(notice)
+                }
+                Divider()
+            }
+            if entries.contains(where: { if case .notice = $0.item { true } else { false } }) {
+                WrapLayout(spacing: .ui(8)) {
+                    Button(L10n.text("Очистить уведомления", "Clear notifications")) { model.clearAttentionNotices() }.buttonStyle(DeskButtonStyle(kind: .text, compact: true))
+                    if !model.notificationsAllowed { enableNotifications }
+                }.padding(.top, .ui(6)).padding(.leading, .ui(-6))
+            }
+        }
     }
 
     private func pageHeader(_ title: String, count: Int) -> some View { pageHeader(title, note: "\(count)") }
@@ -296,59 +322,51 @@ struct OverviewView: View {
         }
     }
 
-    private func sectionHeader(_ title: String, count: Int) -> some View {
-        HStack(spacing: 8) {
-            Text(title).font(.ui(.headline)).foregroundStyle(DeskPalette.ink)
-            Text("\(count)").font(.ui(.callout)).foregroundStyle(.secondary).monospacedDigit()
-        }
-    }
-
-    /// Only the "Needs you" tab lists waiting chats, so each row names its project.
-    private func waitingChats(_ waiting: [(chat: Chat, waiting: ChatState.Waiting)], titled: Bool) -> some View {
-        VStack(alignment: .leading, spacing: .ui(6)) {
-            if titled { sectionHeader(L10n.text("Чаты", "Chats"), count: waiting.count) }
-            // Lines instead of filled cards, so the grey buttons stand out.
-            VStack(alignment: .leading, spacing: 0) {
-                Divider()
-                ForEach(waiting, id: \.chat.id) { entry in
-                    switch entry.waiting {
-                    case .reply, .failed: OverviewQuestionRow(model: model, chat: entry.chat, waiting: entry.waiting)
-                    default: chatButton(entry.chat, wash: .clear) { waitingRow(entry.chat, entry.waiting) }.padding(.horizontal, .ui(-14))
-                    }
-                    Divider()
+    private func readRow(_ entry: OverviewChat) -> some View {
+        let chat = entry.chat
+        return OverviewActionRow {
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                OverviewRowHeader(tag: OverviewTag(title: OverviewChat.readLabel(), tone: .neutral),
+                                  caption: [model.project(chat.projectID)?.name, L10n.shortDate(chat.updated)].compactMap { $0 }.joined(separator: " · "), chat: chat)
+                Text(verbatim: chat.title).font(.ui(.body).weight(.medium)).foregroundStyle(DeskPalette.ink).lineLimit(2)
+                if let summary = chat.currentTurnCheck?.summary ?? chat.recap, !summary.isEmpty {
+                    Text(verbatim: summary).font(.ui(.callout)).foregroundStyle(DeskPalette.inkSoft).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
             }
+        } buttons: {
+            Button(L10n.text("Открыть", "Open")) { Task { await model.openChat(chat) } }
+                .buttonStyle(DeskButtonStyle(compact: true)).foregroundStyle(DeskPalette.ink).fixedSize()
+            Button(L10n.text("Прочитано", "Mark read")) { model.markOverviewChatRead(chat.id) }
+                .buttonStyle(DeskButtonStyle(kind: .text, compact: true)).fixedSize()
         }
+        .accessibilityLabel(chat.title)
+        .overviewChatMenu(chat) { Button(L10n.text("Прочитано", "Mark read")) { model.markOverviewChatRead(chat.id) } }
     }
 
-    private func waitingRow(_ chat: Chat, _ waiting: ChatState.Waiting) -> some View {
-        HStack(alignment: .top, spacing: .ui(10)) {
-            OverviewStateIcon(state: .waiting(waiting))
-            VStack(alignment: .leading, spacing: .ui(3)) {
-                HStack(alignment: .firstTextBaseline, spacing: .ui(10)) {
-                    Text(chat.title).font(.ui(.body).weight(.medium)).foregroundStyle(DeskPalette.ink).lineLimit(1)
-                    Spacer(minLength: 0)
-                    if let project = model.project(chat.projectID)?.name {
-                        Text(verbatim: project).font(.ui(.caption)).foregroundStyle(DeskPalette.muted).lineLimit(1)
-                    }
-                    Text(waiting.title).font(.ui(.caption).weight(.semibold)).foregroundStyle(waiting.ink).fixedSize()
+    private func noticeRow(_ notice: DeskNotice) -> some View {
+        let chat = model.chat(notice.threadID)
+        return OverviewActionRow {
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                // With a chat the detail names it; without one it is the message itself.
+                OverviewRowHeader(tag: OverviewTag(title: L10n.text("Уведомление", "Notification"), tone: .neutral), caption: chat == nil ? "" : notice.detail, chat: chat)
+                Text(verbatim: notice.title).font(.ui(.body).weight(.semibold)).foregroundStyle(DeskPalette.ink).fixedSize(horizontal: false, vertical: true)
+                if chat == nil, !notice.detail.isEmpty {
+                    Text(verbatim: notice.detail).font(.ui(.callout)).foregroundStyle(DeskPalette.inkSoft).fixedSize(horizontal: false, vertical: true)
                 }
-                if let detail = model.attentionDetail(chat) {
-                    Text(detail).font(.ui(.callout)).foregroundStyle(.secondary).lineLimit(2)
-                }
+            }
+        } buttons: {
+            if let chat {
+                Button(L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } }
+                    .buttonStyle(DeskButtonStyle(compact: true)).foregroundStyle(DeskPalette.ink).fixedSize()
             }
         }
+        .accessibilityLabel(notice.title)
+        .overviewChatMenu(chat)
     }
 
-    private func importantSection(open: [AttentionItem], resolved: [AttentionItem]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if !open.isEmpty {
-                sectionHeader(L10n.text("Важное", "Important"), count: open.count)
-                    .help(L10n.text("Блокеры из отчётов заданий по расписанию и неудачные запуски. Сообщение остаётся здесь, пока ты не отметишь его решённым. Неудачный запуск закрывается сам после следующего успешного запуска того же задания.",
-                                    "Blockers from scheduled task reports and failed runs. A message stays here until you mark it resolved. A failed run clears itself after the next successful run of the same task."))
-            }
-            if !open.isEmpty { importantRows(open) }
-            if !resolved.isEmpty {
+    @ViewBuilder private func resolvedSection(_ resolved: [AttentionItem]) -> some View {
+        if !resolved.isEmpty {
+            VStack(alignment: .leading, spacing: .ui(12)) {
                 HStack {
                     Button { showingResolved.toggle() } label: {
                         Label(L10n.text("Решённые (\(resolved.count))", "Resolved (\(resolved.count))"),
@@ -359,31 +377,13 @@ struct OverviewView: View {
                         Button(L10n.text("Очистить решённые", "Clear resolved")) { Task { await model.clearResolvedAttention() } }
                             .buttonStyle(PointerButtonStyle(base: .plain)).foregroundStyle(.secondary)
                     }
-                }.font(.ui(.callout).weight(.medium)).padding(.top, 4)
-                if showingResolved { importantRows(resolved) }
-            }
-        }
-    }
-
-    private func notificationsSection(_ notices: [DeskNotice]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                sectionHeader(L10n.text("Уведомления", "Notifications"), count: notices.count)
-                Spacer()
-                Button(L10n.text("Очистить", "Clear")) { model.clearAttentionNotices() }.buttonStyle(DeskButtonStyle(kind: .text))
-            }
-            if !model.notificationsAllowed { enableNotifications }
-            ForEach(notices) { notice in
-                Button { Task { await model.focusAction(threadID: notice.threadID) } } label: {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "bubble.left.fill").foregroundStyle(DeskPalette.accent)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(notice.title).font(.ui(.body).weight(.medium)).foregroundStyle(DeskPalette.ink)
-                            Text(notice.detail).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(2)
-                        }
-                        Spacer(minLength: 0)
-                    }.accessibilityElement(children: .combine)
-                }.buttonStyle(OverviewCardStyle(wash: DeskPalette.accentWash))
+                }.font(.ui(.callout).weight(.medium))
+                if showingResolved {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Divider()
+                        ForEach(resolved) { importantRow($0); Divider() }
+                    }
+                }
             }
         }
     }
@@ -392,33 +392,23 @@ struct OverviewView: View {
         HStack(spacing: 8) {
             Text(model.notificationStatus).font(.ui(.caption)).foregroundStyle(.secondary)
             Button(L10n.text("Включить уведомления macOS", "Enable macOS notifications")) { Task { await model.enableNotifications() } }
-                .buttonStyle(DeskButtonStyle(kind: .text))
+                .buttonStyle(DeskButtonStyle(kind: .text, compact: true))
         }
     }
 
-    private func importantRows(_ items: [AttentionItem]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Divider()
-            ForEach(items) { item in
-                importantRow(item)
-                Divider()
-            }
-        }
-    }
-
+    /// A blocker from a scheduled task's report, or a run that failed or waits.
     private func importantRow(_ item: AttentionItem) -> some View {
-        let blocker = item.kind == .blocker, headline = item.headline, meta = meta(item)
+        let headline = item.headline, chat = item.threadID.flatMap(model.chat)
+        let (title, tone): (String, OverviewTag.Tone) = switch item.kind {
+        case .blocker: (L10n.text("Блокер", "Blocker"), .attention)
+        case .runProblem: (L10n.text("Проблема запуска", "Run problem"), .problem)
+        case .quotaWait: (L10n.text("Ожидание лимита", "Waiting for quota"), .neutral)
+        }
         return OverviewActionRow {
             VStack(alignment: .leading, spacing: .ui(4)) {
-                HStack(spacing: .ui(6)) {
-                    Image(systemName: item.kind == .quotaWait ? "hourglass" : blocker ? "exclamationmark.triangle.fill" : "xmark.octagon.fill")
-                        .font(.ui(size: 11, weight: .semibold)).accessibilityHidden(true)
-                        .foregroundStyle(!item.isOpen ? DeskPalette.muted : blocker ? AttentionPalette.accent : AttentionPalette.problem)
-                    Text(item.kind == .quotaWait ? L10n.text("Ожидание лимита", "Waiting for quota") : blocker ? L10n.text("Блокер", "Blocker") : L10n.text("Проблема запуска", "Run problem"))
-                        .font(.ui(.caption).weight(.semibold)).fixedSize()
-                        .foregroundStyle(!item.isOpen ? DeskPalette.muted : blocker ? DeskPalette.attentionInk : DeskPalette.problemInk)
-                    Text(verbatim: meta).font(.ui(.caption)).foregroundStyle(DeskPalette.muted).lineLimit(1).help(meta)
-                }
+                OverviewRowHeader(tag: OverviewTag(title: title, tone: item.isOpen ? tone : .neutral), caption: meta(item), chat: chat)
+                    .help(L10n.text("Блокеры из отчётов заданий по расписанию и неудачные запуски. Сообщение остаётся здесь, пока ты не отметишь его решённым. Неудачный запуск закрывается сам после следующего успешного запуска того же задания.",
+                                    "Blockers from scheduled task reports and failed runs. A message stays here until you mark it resolved. A failed run clears itself after the next successful run of the same task."))
                 Text(verbatim: headline.title).font(.ui(.body).weight(.semibold)).foregroundStyle(DeskPalette.ink).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 if let detail = headline.context {
@@ -438,12 +428,13 @@ struct OverviewView: View {
                 Button(L10n.text("Открыть задание", "Open task")) { model.openScheduledJob(jobID) }
                     .buttonStyle(DeskButtonStyle(compact: true)).foregroundStyle(DeskPalette.ink).fixedSize()
             }
-            if let thread = item.threadID, let chat = model.chat(thread) {
+            if let chat {
                 Button(L10n.text("Открыть отчёт", "Open report")) { Task { await model.openChat(chat) } }
                     .buttonStyle(DeskButtonStyle(compact: true)).foregroundStyle(DeskPalette.ink).fixedSize()
             }
         }
         .accessibilityLabel(headline.title)
+        .overviewChatMenu(chat)
     }
 
     private func meta(_ item: AttentionItem) -> String {
@@ -465,6 +456,8 @@ private struct OverviewTabBar: View {
     let selected: OverviewTab
     let working: Int
     let waiting: Int
+    /// Answers to read, shown only while nothing waits.
+    let unread: Int
     /// The unfinished plan, for the "Needs you" tab; opens the projects.
     let planLink: String?
     let select: (OverviewTab) -> Void
@@ -498,8 +491,10 @@ private struct OverviewTabBar: View {
                 if working > 0 { pill(L10n.text("\(working) в работе", "\(working) working"), ink: DeskPalette.muted, fill: DeskPalette.subtle) }
             }
             tab(.needsYou, L10n.text("Ждёт тебя", "Needs you"),
-                label: waiting > 0 ? L10n.text("Ждёт тебя: \(waiting)", "Needs you: \(waiting)") : nil) {
+                label: waiting > 0 ? L10n.text("Ждёт тебя: \(waiting)", "Needs you: \(waiting)")
+                    : unread > 0 ? L10n.text("Ждёт тебя, прочитать: \(unread)", "Needs you, to read: \(unread)") : nil) {
                 if waiting > 0 { pill("\(waiting)", ink: DeskPalette.attentionBadgeText, fill: DeskPalette.attention) }
+                else if unread > 0 { pill("\(unread)", ink: DeskPalette.muted, fill: DeskPalette.subtle) }
             }
         }
     }
@@ -532,9 +527,6 @@ struct OverviewTileView: View, Equatable {
     /// The tile's plans that list their steps.
     var expandedPlanIDs: Set<String> = []
     let model: DeskModel
-    /// The row that shows "Copied" for a moment.
-    @State private var copiedChatID: String?
-    @State private var copyReset: Task<Void, Never>?
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.tile == rhs.tile && lhs.isExpanded == rhs.isExpanded
         && lhs.expandedPlanIDs == rhs.expandedPlanIDs && lhs.model === rhs.model }
 
@@ -586,40 +578,15 @@ struct OverviewTileView: View, Equatable {
     private func openProject() { model.attentionState.overviewProjectID = tile.id }
 
     private func row(_ entry: OverviewChat) -> some View {
-        let quiet = (entry.state == .done && !entry.isUnreadDone) || entry.state == .inProgress(.queued)
-        return Button { Task { await model.openChat(entry.chat) } } label: {
-            HStack(spacing: .ui(8)) {
-                OverviewStateIcon(state: entry.state, tile: true, unread: entry.isUnreadDone)
-                Text(entry.chat.title).font(.ui(.body)).foregroundStyle(quiet ? DeskPalette.inkSoft : DeskPalette.ink).lineLimit(1)
-                Spacer(minLength: 0)
-                if copiedChatID == entry.id {
-                    HStack(spacing: .ui(4)) {
-                        Image(systemName: "checkmark").accessibilityHidden(true)
-                        Text(L10n.text("Скопировано", "Copied"))
-                    }.font(.ui(.caption)).foregroundStyle(DeskPalette.muted).fixedSize()
-                } else {
-                    OverviewChatStatus(entry: entry, activity: model.activity, short: true)
-                }
-            }.accessibilityElement(children: .combine)
+        OverviewChatRowButton(chat: entry.chat, style: OverviewCardStyle(wash: .clear, compact: true), help: entry.tileTooltip()) {
+            Task { await model.openChat(entry.chat) }
+        } content: {
+            OverviewStateIcon(state: entry.state)
+            Text(entry.chat.title).font(.ui(.body)).foregroundStyle(entry.state == .inProgress(.queued) ? DeskPalette.inkSoft : DeskPalette.ink).lineLimit(1)
+        } status: {
+            OverviewChatStatus(entry: entry, activity: model.activity, short: true)
         }
-        .buttonStyle(OverviewCardStyle(wash: .clear, compact: true)).help(entry.tileTooltip())
-        .contextMenu {
-            Button(L10n.text("Скопировать ссылку на чат", "Copy chat reference")) { copyReference(entry.chat) }
-            if entry.state == .waiting(.reply) {
-                Button(L10n.text("Решено", "Resolved")) { model.resolveReply(entry) }
-            }
-        }
-    }
-
-    private func copyReference(_ chat: Chat) {
-        guard ChatReference.copyLink(chat) else { return }
-        copiedChatID = chat.id
-        AccessibilityNotification.Announcement(L10n.text("Скопировано", "Copied")).post()
-        copyReset?.cancel()
-        copyReset = Task {
-            try? await Task.sleep(for: .seconds(1.5))
-            if !Task.isCancelled { copiedChatID = nil }
-        }
+        .overviewChatMenu(entry.chat)
     }
 }
 
@@ -675,26 +642,29 @@ private struct OverviewPlanBox: View {
     }
 
     @ViewBuilder private func step(_ step: OverviewPlanStep) -> some View {
-        if let id = step.chatID {
-            Button { if let chat = model.chat(id) { Task { await model.openChat(chat) } } } label: { stepLabel(step) }
-                .buttonStyle(OverviewCardStyle(wash: .clear, compact: true)).help("\(step.title)\n\(L10n.text("Открыть чат шага", "Open the step's chat"))")
+        if let chat = step.chatID.flatMap(model.chat) {
+            OverviewChatRowButton(chat: chat, style: OverviewCardStyle(wash: .clear, compact: true),
+                                  help: "\(step.title)\n\(L10n.text("Открыть чат шага", "Open the step's chat"))") { Task { await model.openChat(chat) } }
+                content: { stepTitle(step) } status: { stepProject(step) }
+                .accessibilityValue(step.status.title).overviewChatMenu(chat)
         } else {
-            stepLabel(step).padding(.horizontal, .ui(8)).padding(.vertical, .ui(5)).help(step.title)
+            HStack(spacing: .ui(8)) { stepTitle(step); Spacer(minLength: 0); stepProject(step) }
+                .accessibilityElement(children: .combine).accessibilityValue(step.status.title)
+                .padding(.horizontal, .ui(8)).padding(.vertical, .ui(5)).help(step.title)
         }
     }
 
-    private func stepLabel(_ step: OverviewPlanStep) -> some View {
+    @ViewBuilder private func stepTitle(_ step: OverviewPlanStep) -> some View {
         let isCurrent = step.number == plan.currentStepNumber
-        return HStack(spacing: .ui(6)) {
-            stepIcon(step.status).font(.ui(size: 11, weight: .semibold)).frame(width: .ui(14)).accessibilityHidden(true)
-            Text(verbatim: "\(step.number). \(step.title)").font(.ui(.caption).weight(isCurrent ? .semibold : .regular))
-                .foregroundStyle(isCurrent ? DeskPalette.ink : DeskPalette.inkSoft).lineLimit(1)
-            Spacer(minLength: 0)
-            if step.projectName != projectName {
-                Text(verbatim: step.projectName).font(.ui(.caption)).foregroundStyle(DeskPalette.muted).lineLimit(1)
-            }
+        stepIcon(step.status).font(.ui(size: 11, weight: .semibold)).frame(width: .ui(14)).accessibilityHidden(true)
+        Text(verbatim: "\(step.number). \(step.title)").font(.ui(.caption).weight(isCurrent ? .semibold : .regular))
+            .foregroundStyle(isCurrent ? DeskPalette.ink : DeskPalette.inkSoft).lineLimit(1)
+    }
+
+    @ViewBuilder private func stepProject(_ step: OverviewPlanStep) -> some View {
+        if step.projectName != projectName {
+            Text(verbatim: step.projectName).font(.ui(.caption)).foregroundStyle(DeskPalette.muted).lineLimit(1)
         }
-        .accessibilityElement(children: .combine).accessibilityValue(step.status.title)
     }
 
     private func stepIcon(_ status: OverviewPlanStep.Status) -> some View {
@@ -717,18 +687,15 @@ private struct OverviewPlanBox: View {
 /// The state's shape; the row's status text names the state for VoiceOver.
 private struct OverviewStateIcon: View {
     let state: ChatState
-    /// A tile has one shape for every action, and its own shape for an answer that only has to be read.
-    var tile = false
-    var unread = false
     var body: some View {
         Group {
             switch state {
             case .waiting(let waiting):
-                Image(systemName: tile && waiting != .failed ? "exclamationmark.circle.fill" : waiting.symbol).foregroundStyle(waiting.tint)
+                Image(systemName: waiting.symbol).foregroundStyle(waiting.tint)
             case .inProgress(.running): ProgressView().progressViewStyle(DeskSpinnerProgressViewStyle(diameter: .ui(12)))
             case .inProgress(.queued): Image(systemName: "clock").foregroundStyle(DeskPalette.muted)
             case .inProgress: Image(systemName: "hourglass").foregroundStyle(DeskPalette.muted)
-            case .done: Image(systemName: tile && unread ? "bubble.left" : "checkmark").foregroundStyle(DeskPalette.muted)
+            case .done: Image(systemName: "checkmark").foregroundStyle(DeskPalette.muted)
             }
         }
         .font(.ui(size: 11, weight: .semibold)).frame(width: .ui(14), height: .ui(16)).accessibilityHidden(true)
@@ -810,9 +777,4 @@ struct OverviewCardStyle: ButtonStyle {
                 .pointingHandCursor()
         }
     }
-}
-
-@MainActor enum AttentionPalette {
-    static var accent: Color { DeskPalette.attention }
-    static var problem: Color { DeskPalette.problem }
 }

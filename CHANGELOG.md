@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Overview's `Needs you` tab is now a single hairline-separated queue with `Action required` on top and `Read` (unread finished answers with `Open` and `Mark read`) below, reusing the short action tags and removing duplicate unread/notice rows between tabs; copying a chat reference (`switchboard-chat:<ID>`) now works from an inline or hover button and the right-click menu on every chat row, card with a handler chat, plan step, and routine in Overview and on project pages.
+
 - Overview's `Projects` tab now shows active projects under `In progress` with expandable handoff plan progress (current step out of total, next step, auto/manual/paused mode, stopped or failed state, and multiple plans per project), links back to active plans from `Needs you`, and replaces `No changes` with a searchable `Project status` list (`Main`, `All`, `Hidden`) showing each project's latest work and date (including archived chats) so every registered project opens its project page.
 
 - Overview project tiles now say whether a chat only needs reading (`Read`, with an outline bubble) or an action, and list unread answers above running chats; `N more` expands the tile in place, an arrow after the project name marks the way to the project page, and a right-click on a chat row copies its reference.

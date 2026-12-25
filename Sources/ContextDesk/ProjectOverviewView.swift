@@ -43,68 +43,63 @@ extension ProjectOverviewFile.Failure {
     }
 }
 
-/// A project's action card: its text, its link, its dates and its actions. All text is the project's own data, shown plain.
+/// A project's action card in "Needs you": its text, its link, its dates and its actions. All text is the project's own data, shown plain.
 struct ProjectOverviewCardRow: View {
-    struct Entry: Identifiable {
-        let card: ProjectOverview.Card
-        let project: UUID?
-        let projectName: String?
-        /// Card IDs are unique only inside their project's file.
-        var id: String { (project?.uuidString ?? "") + ":" + card.id }
-    }
     @ObservedObject var model: DeskModel
-    let entry: Entry
+    let card: ProjectOverview.Card
+    let project: UUID?
+    let projectName: String?
     /// Nil until the user shows or hides the text.
     @State private var showsBody: Bool?
 
     var body: some View {
-        let card = entry.card
         // A button that uses the text without showing it in its own form needs the text on screen.
         let showingBody = showsBody ?? card.actions.contains { card.usesBody($0) && !$0.showsBody }
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol(card.kind)).font(.ui(.title3)).foregroundStyle(AttentionPalette.accent).frame(width: .ui(22))
-            VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: card.title).font(.ui(.body).weight(.medium)).foregroundStyle(DeskPalette.ink).textSelection(.enabled)
+        let handler = project.flatMap { model.overviewActions.record(of: card.id, in: $0)?.chatID }.flatMap(model.chat)
+        // Not an `OverviewActionRow`: it builds its content twice, and the form of an action keeps the user's text.
+        VStack(alignment: .leading, spacing: .ui(4)) {
+            OverviewRowHeader(tag: OverviewTag(title: card.kind.tag), caption: details, chat: handler)
+            Text(verbatim: card.title).font(.ui(.body).weight(.semibold)).foregroundStyle(DeskPalette.ink).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if let summary = card.summary, !summary.isEmpty {
+                Text(verbatim: summary).font(.ui(.callout)).foregroundStyle(DeskPalette.inkSoft).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-                if let summary = card.summary, !summary.isEmpty {
-                    Text(verbatim: summary).font(.ui(.callout)).foregroundStyle(DeskPalette.inkSoft).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let body = card.body, !body.isEmpty {
-                    if showingBody {
-                        Text(verbatim: body).font(.ui(.callout)).foregroundStyle(DeskPalette.ink).textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                            .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 10))
-                    }
-                    Button(showingBody ? L10n.text("Скрыть текст", "Hide text") : L10n.text("Показать текст", "Show text")) { showsBody = !showingBody }
-                        .buttonStyle(DeskButtonStyle(kind: .text, compact: true)).padding(.leading, -6)
-                }
-                HStack(spacing: 10) {
-                    Text(verbatim: details(card)).font(.ui(.caption)).foregroundStyle(.secondary)
-                    if let url = card.url { OverviewLink(url: url) }
-                }
-                if let project = entry.project, !card.actions.isEmpty {
-                    ProjectOverviewCardActions(model: model, card: card, project: project, bodyVisible: showingBody)
-                }
             }
-            Spacer(minLength: 0)
+            if let body = card.body, !body.isEmpty {
+                if showingBody {
+                    Text(verbatim: body).font(.ui(.callout)).foregroundStyle(DeskPalette.ink).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.ui(12))
+                        .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 10))
+                }
+                Button(showingBody ? L10n.text("Скрыть текст", "Hide text") : L10n.text("Показать текст", "Show text")) { showsBody = !showingBody }
+                    .buttonStyle(DeskButtonStyle(kind: .text, compact: true)).padding(.leading, .ui(-6))
+            }
+            if let url = card.url { OverviewLink(url: url) }
+            if let project, !card.actions.isEmpty {
+                ProjectOverviewCardActions(model: model, card: card, project: project, bodyVisible: showingBody)
+            }
         }
-        .padding(16)
-        .background(DeskPalette.attentionWash, in: RoundedRectangle(cornerRadius: 14))
+        .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, .ui(12))
+        .accessibilityElement(children: .contain).accessibilityLabel(card.title)
+        .overviewChatMenu(handler)
     }
 
-    private func details(_ card: ProjectOverview.Card) -> String {
-        [entry.projectName, card.createdAt.map(L10n.date),
+    private var details: String {
+        [projectName, card.createdAt.map(L10n.date),
          card.expiresAt.map { L10n.text("до ", "until ") + L10n.date($0) }].compactMap { $0 }.joined(separator: " · ")
     }
+}
 
-    private func symbol(_ kind: ProjectOverview.Card.Kind) -> String {
-        switch kind {
-        case .reply: "arrowshape.turn.up.left.fill"
-        case .browserAssist: "globe"
-        case .meeting: "calendar"
-        case .task: "checklist"
+extension ProjectOverview.Card.Kind {
+    /// What the user has to do.
+    var tag: String { tag(language: L10n.language) }
+    func tag(language: AppLanguage) -> String {
+        switch self {
+        case .reply: ChatState.Waiting.reply.shortTitle(language: language)
+        case .browserAssist: ChatState.Waiting.browser.shortTitle(language: language)
+        case .meeting: L10n.text("Встреча", "Meeting", language: language)
+        case .task: L10n.text("Задача", "Task", language: language)
         }
     }
 }
@@ -212,8 +207,10 @@ struct ProjectOverviewBlocks: View {
                     .font(.ui(.caption)).foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
+            OverviewCopyReferenceButton(chat: chat)
             Button(L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } }.buttonStyle(DeskButtonStyle(compact: true)).foregroundStyle(DeskPalette.ink)
         }
+        .contentShape(Rectangle()).overviewChatMenu(chat)
     }
 
     private func routine(_ job: ManagedJob, _ index: RoutineRunIndex) -> some View {
@@ -229,6 +226,7 @@ struct ProjectOverviewBlocks: View {
                     .font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
+            if let chat { OverviewCopyReferenceButton(chat: chat) }
             Button(L10n.text("Открыть чат", "Open chat")) { if let chat { Task { await model.openChat(chat) } } }
                 .buttonStyle(DeskButtonStyle(compact: true)).disabled(chat == nil).foregroundStyle(chat == nil ? DeskPalette.muted : DeskPalette.ink)
                 .help(chat == nil ? L10n.text("У этой рутины нет чата", "This routine has no chat") : L10n.text("Открыть чат последнего запуска", "Open the chat of the latest run"))
@@ -236,6 +234,7 @@ struct ProjectOverviewBlocks: View {
                 .buttonStyle(DeskButtonStyle(compact: true)).disabled(blocker != nil).foregroundStyle(blocker != nil ? DeskPalette.muted : DeskPalette.ink)
                 .help(blocker ?? L10n.text("Запустить сейчас, не дожидаясь расписания", "Run now without waiting for the schedule"))
         }
+        .contentShape(Rectangle()).overviewChatMenu(chat)
     }
 
     private func nextRun(_ job: ManagedJob) -> String {

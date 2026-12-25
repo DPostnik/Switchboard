@@ -22,16 +22,9 @@ struct OverviewChat: Identifiable, Equatable {
     }
 
     /// Page order: by state, waiting chats by urgency, then the newest first.
-    static func ordered(_ chats: [OverviewChat]) -> [OverviewChat] { sorted(chats, by: \.rank) }
-
-    /// Tile order: the page order with unread answers right after the waiting chats.
-    static func tileOrdered(_ chats: [OverviewChat]) -> [OverviewChat] {
-        sorted(chats) { $0.isWaiting ? 0 : $0.isUnreadDone ? 1 : $0.rank + 1 }
-    }
-
-    private static func sorted(_ chats: [OverviewChat], by rank: (OverviewChat) -> Int) -> [OverviewChat] {
+    static func ordered(_ chats: [OverviewChat]) -> [OverviewChat] {
         chats.sorted {
-            let ranks = (rank($0), rank($1))
+            let ranks = ($0.rank, $1.rank)
             if ranks.0 != ranks.1 { return ranks.0 < ranks.1 }
             if case .waiting(let left) = $0.state, case .waiting(let right) = $1.state, left != right { return left < right }
             return $0.chat.updated > $1.chat.updated
@@ -236,8 +229,8 @@ struct OverviewProjectStatus: Identifiable, Equatable {
     }
 }
 
-/// A project on the "Projects" tab: its most urgent chats and what is left out. What waits for the user is only counted,
-/// because the "Needs you" tab lists it.
+/// A project on the "Projects" tab: its chats in progress and what is left out. What waits for the user is only counted,
+/// because the "Needs you" tab lists it. Unread answers are only on that tab.
 struct OverviewTile: Identifiable, Equatable {
     static let rowLimit = 3
     let project: Project
@@ -255,10 +248,9 @@ struct OverviewTile: Identifiable, Equatable {
     /// The project has no tile, only its row in "Project status".
     var isQuiet: Bool { allRows.isEmpty && waiting == 0 && plans.isEmpty }
 
-    /// A done chat stays only until the user has read its answer.
     static func make(_ project: Project, chats: [OverviewChat], entries: Int = 0, plans: [OverviewPlanProgress] = []) -> OverviewTile {
         let waiting = chats.count(where: \.isWaiting)
-        let listed = OverviewChat.tileOrdered(chats.filter { !$0.isWaiting && ($0.state != .done || $0.chat.hasUnreadResponse) })
+        let listed = OverviewChat.ordered(chats.filter { !$0.isWaiting && $0.state != .done })
         return OverviewTile(project: project, allRows: listed, waiting: waiting + entries, plans: plans)
     }
 }
@@ -272,6 +264,18 @@ struct OverviewChatsMemoKey: Equatable {
 enum OverviewWaitingItem {
     case card(ProjectOverview.Card), browser(BrowserAssistCenter.Item), chat(Chat, ChatState.Waiting)
     case pullRequest(PullRequestAlert), important(AttentionItem), notice(DeskNotice)
+
+    /// The row's identity in the queue. Card IDs are unique only inside their project's file.
+    func id(in project: UUID?) -> String {
+        switch self {
+        case .card(let card): "card:\(project?.uuidString ?? ""):\(card.id)"
+        case .browser(let item): "browser:\(item.id)"
+        case .chat(let chat, _): "chat:\(chat.id)"
+        case .pullRequest(let alert): "pull-request:\(alert.id)"
+        case .important(let item): "important:\(item.id)"
+        case .notice(let notice): "notice:\(notice.id)"
+        }
+    }
 
     var chatID: String? {
         switch self {
@@ -298,6 +302,13 @@ extension DeskModel {
         result += overviewAttention.map { (projectID(of: $0), .important($0)) }
         result += attentionNotices.map { (chat($0.threadID)?.projectID, .notice($0)) }
         return result
+    }
+
+    /// The "Read" part of the "Needs you" tab: finished answers nobody opened. A chat with a notification is already in
+    /// the part above and comes here when that is cleared.
+    var overviewUnreadDone: [OverviewChat] {
+        let noticed = Set(attentionNotices.map(\.threadID))
+        return overviewChats.filter { $0.isUnreadDone && !noticed.contains($0.id) }
     }
 
     /// Visible projects with the Overview module on.
@@ -404,7 +415,7 @@ extension DeskModel {
         if !ready.isEmpty { await archiveChats(ready) }
     }
 
-    /// "Resolved" in the menu of a tile row: only a chat that waits for a reply can be settled this way.
+    /// "Resolved" in the menu of a chat's row: only a chat that waits for a reply can be settled this way.
     func resolveReply(_ entry: OverviewChat) {
         guard entry.state == .waiting(.reply) else { return }
         clearChatWaiting(entry.id, resolved: true)

@@ -15,7 +15,8 @@ struct AttentionNoticesMemoKey: Equatable {
 }
 
 extension DeskModel {
-    /// Waiting chats already represent their notifications, and a finished turn is the chat's own state, not a notification.
+    /// A chat already in the queue (itself, or by its browser tab, pull request or important message) represents its
+    /// notifications, and a finished turn is the chat's own state, not a notification.
     /// Keep the underlying notices for acknowledgement.
     var attentionNotices: [DeskNotice] {
         let chatsKey = AttentionChatsMemoKey(
@@ -29,10 +30,11 @@ extension DeskModel {
         if let cached = attentionNoticesCache, cached.key == key {
             return cached.value
         }
-        let waiting = Set(attentionChats.map { $0.chat.id })
+        let signals = chatsKey.signals
+        let listed = Set(attentionChats.map { $0.chat.id }).union(signals.browser).union(signals.pullRequests).union(signals.important)
         let hidden = Set(state.projects.filter(\.isHidden).map(\.id))
         let computed = notices.filter { notice in
-            guard !waiting.contains(notice.threadID) else { return false }
+            guard !listed.contains(notice.threadID) else { return false }
             guard let chat = chat(notice.threadID) else { return true }
             return !chat.isArchived && !chat.isCoordinator && !hidden.contains(chat.projectID) && notice.completionID == nil
         }
@@ -47,6 +49,16 @@ extension DeskModel {
             // Until the project's file is read after a launch, the card is on its way.
             return projectOverviews.snapshots[project.id].map { snapshot in !snapshot.cards.contains { $0.id == card } } ?? false
         }
+    }
+
+    /// "Mark read" on the Overview page: the answer counts as read without opening the chat.
+    func markOverviewChatRead(_ chatID: String) {
+        guard let index = chatIndex(chatID), let completionID = state.chats[index].unreadCompletionID else { return }
+        state.chats[index].unreadCompletionID = nil
+        state.chats[index].readAt = Date()
+        unreadResponseItems[chatID] = nil
+        finishClearingUnreadResponse(threadID: chatID, completionID: completionID)
+        persist(); refreshDockBadge()
     }
 
     /// Use the same entries for the mode switch, the Dock badge and the Overview page.

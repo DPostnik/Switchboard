@@ -173,85 +173,56 @@ struct PullRequestTracking: ViewModifier {
     }
 }
 
-/// The Overview section for watched PRs: one card per open alert, with "Send to agent" for failing checks
-/// and new reviews.
-struct PullRequestAlertsSection: View {
+/// An open alert of a watched PR in "Needs you", with "Send to agent" for failing checks and new reviews.
+struct PullRequestAlertRow: View {
     @ObservedObject var model: DeskModel
-    let alerts: [PullRequestAlert]
+    let alert: PullRequestAlert
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text(L10n.text("Пул-реквесты", "Pull requests")).font(.ui(.headline)).foregroundStyle(DeskPalette.ink)
-                Text("\(alerts.count)").font(.ui(.callout)).foregroundStyle(.secondary).monospacedDigit()
-            }
-            ForEach(alerts) { alert in card(alert) }
-        }
-    }
-
-    private func card(_ alert: PullRequestAlert) -> some View {
-        let problem = alert.kind == .checksFailed || alert.kind == .conflict
-        let tint = problem ? DeskPalette.problem : alert.kind == .merged ? PullRequestStyle.merged : DeskPalette.accent
-        let chat = model.chat(alert.chatID)
-        return HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol(alert.kind)).font(.ui(.title3)).foregroundStyle(tint)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("#\(alert.number) \(alert.title)").font(.ui(.caption).weight(.semibold)).foregroundStyle(tint).lineLimit(1)
-                Text(PullRequestText.alert(alert)).font(.ui(.body).weight(.medium)).textSelection(.enabled)
+        let problem = alert.kind == .checksFailed || alert.kind == .conflict, chat = model.chat(alert.chatID)
+        OverviewActionRow {
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                OverviewRowHeader(tag: OverviewTag(title: ChatState.Waiting.pullRequest.shortTitle, tone: problem ? .problem : .attention),
+                                  caption: ["#\(alert.number) \(alert.title)", chat?.title, L10n.date(alert.lastSeen)].compactMap { $0 }.joined(separator: " · "), chat: chat)
+                Text(PullRequestText.alert(alert)).font(.ui(.body).weight(.semibold)).foregroundStyle(DeskPalette.ink).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 if let detail = detail(alert) {
-                    Text(detail).font(.ui(.callout)).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(4)
+                    Text(verbatim: detail).font(.ui(.callout)).foregroundStyle(DeskPalette.inkSoft).textSelection(.enabled).lineLimit(4)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text([chat?.title, L10n.date(alert.lastSeen)].compactMap { $0 }.joined(separator: " · "))
-                    .font(.ui(.caption)).foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    if alert.canSendToAgent {
-                        Button { Task { await model.sendPullRequestAlertToAgent(alert) } } label: {
-                            if model.pullRequests.sending.contains(alert.id) { ProgressView().uiSmallSpinner() }
-                            else { Label(L10n.text("Отправить агенту", "Send to agent"), systemImage: "paperplane") }
-                        }
-                        .buttonStyle(DeskButtonStyle(kind: .primary))
-                        .disabled(!model.canSendPullRequestAlert(alert))
-                        .help(alert.kind == .checksFailed
-                              ? L10n.text("Поставить в очередь этого чата одно сообщение: упавшие проверки и отрывок журнала CI (как данные).",
-                                          "Queue one message in this chat: the failing checks and an excerpt of the CI log (as data).")
-                              : L10n.text("Поставить в очередь этого чата одно сообщение с новыми отзывами и комментариями (как данные).",
-                                          "Queue one message in this chat with the new reviews and comments (as data)."))
-                    }
-                    Button { Task { await model.resolvePullRequestAlert(alert.id) } } label: {
-                        Label(L10n.text("Решено", "Resolved"), systemImage: "checkmark")
-                    }.buttonStyle(DeskButtonStyle(kind: alert.canSendToAgent ? .secondary : .primary))
-                    if let chat {
-                        Button { Task { await model.openChat(chat) } } label: {
-                            Label(L10n.text("Открыть чат", "Open chat"), systemImage: "bubble.left")
-                        }.buttonStyle(DeskButtonStyle())
-                    }
-                    if let url = URL(string: alert.url), !alert.url.isEmpty {
-                        Button { NSWorkspace.shared.open(url) } label: {
-                            Label(L10n.text("Открыть на GitHub", "Open on GitHub"), systemImage: "arrow.up.right.square")
-                        }.buttonStyle(DeskButtonStyle())
-                    }
-                }.padding(.top, 4)
             }
-            Spacer(minLength: 0)
-        }
-        .padding(16)
-        .background(problem ? DeskPalette.problemWash : DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 14))
+        } buttons: { buttons(chat) }
+            .accessibilityLabel(PullRequestText.alert(alert))
+            .overviewChatMenu(chat)
     }
 
-    private func symbol(_ kind: PullRequestAlert.Kind) -> String {
-        switch kind {
-        case .checksFailed: "xmark.octagon.fill"
-        case .checksPassed: "checkmark.circle.fill"
-        case .newActivity: "text.bubble.fill"
-        case .conflict: "exclamationmark.triangle.fill"
-        case .merged: "arrow.triangle.merge"
-        case .closed: "xmark.circle"
+    @ViewBuilder private func buttons(_ chat: Chat?) -> some View {
+        if alert.canSendToAgent {
+            Button { Task { await model.sendPullRequestAlertToAgent(alert) } } label: {
+                if model.pullRequests.sending.contains(alert.id) { ProgressView().uiSmallSpinner() }
+                else { Text(L10n.text("Отправить агенту", "Send to agent")) }
+            }
+            .buttonStyle(DeskButtonStyle(kind: .primary, compact: true)).fixedSize()
+            .disabled(!model.canSendPullRequestAlert(alert))
+            .help(alert.kind == .checksFailed
+                  ? L10n.text("Поставить в очередь этого чата одно сообщение: упавшие проверки и отрывок журнала CI (как данные).",
+                              "Queue one message in this chat: the failing checks and an excerpt of the CI log (as data).")
+                  : L10n.text("Поставить в очередь этого чата одно сообщение с новыми отзывами и комментариями (как данные).",
+                              "Queue one message in this chat with the new reviews and comments (as data)."))
+        }
+        Button(L10n.text("Решено", "Resolved")) { Task { await model.resolvePullRequestAlert(alert.id) } }
+            .buttonStyle(DeskButtonStyle(kind: alert.canSendToAgent ? .secondary : .primary, compact: true)).foregroundStyle(DeskPalette.ink).fixedSize()
+        if let chat {
+            Button(L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } }
+                .buttonStyle(DeskButtonStyle(compact: true)).foregroundStyle(DeskPalette.ink).fixedSize()
+        }
+        if let url = URL(string: alert.url), !alert.url.isEmpty {
+            Button(L10n.text("Открыть на GitHub", "Open on GitHub")) { NSWorkspace.shared.open(url) }
+                .buttonStyle(DeskButtonStyle(compact: true)).foregroundStyle(DeskPalette.ink).fixedSize()
         }
     }
 
-    /// The newest comment's first line, so the card says what was written.
+    /// The newest comment's first line, so the row says what was written.
     private func detail(_ alert: PullRequestAlert) -> String? {
         guard alert.kind == .newActivity, let last = alert.activity?.last(where: { !$0.body.isEmpty }) else { return nil }
         return "@\(last.author): " + PullRequestAgentMessage.excerpt(last.body, limit: 240, keepEnd: false)

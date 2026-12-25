@@ -44,8 +44,42 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
         for _ in 0..<200 { if condition() { return true }; try? await Task.sleep(for: .milliseconds(25)) }
         return condition()
     }
+    func addPullRequestAlert(chat: String) async throws {
+        let status = PullRequestStatus(number: 7, title: "Fix the header", url: "https://github.test/pull/7", state: .open)
+        var state = PullRequestWatchState()
+        state.alerts = [PullRequestAlert(kind: .checksFailed, watch: PullRequestWatch(chatID: chat, folder: root.path, status: status), now: Date())]
+        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(state).write(to: root.appendingPathComponent(PullRequestWatchStore.fileName))
+        await model.pullRequests.load()
+        try #require(model.pullRequests.openAlerts.count == 1)
+    }
+    /// A tab the chat's agent parked for the user; no Chrome is involved.
+    func park(chat: Chat) throws {
+        let browser = root.appendingPathComponent("browser"), profiles = BrowserProfileStore(root: browser)
+        let tabs = ParkedTabStore(root: browser).directory, tab = String(repeating: "a", count: 32)
+        try FileManager.default.createDirectory(at: tabs, withIntermediateDirectories: true)
+        let grant = try profiles.prepareNew(project: project.path, connection: .appClaude)
+        try profiles.acknowledge(grant, session: #require(chat.nativeSession))
+        let entry: [String: Any] = ["session": tab, "environment": grant.environment.uuidString.lowercased(), "targetId": "T", "site": "jobs.test",
+                                    "reason": "Solve the CAPTCHA", "state": "waiting", "parkedAt": Date().timeIntervalSince1970]
+        try JSONSerialization.data(withJSONObject: entry).write(to: tabs.appendingPathComponent(tab + ".json"))
+        model.browserAssist = BrowserAssistCenter(root: browser, runtime: nil)
+        model.browserAssist.start(model: model)
+    }
     var sidebar: SidebarSnapshot { model.sidebarSnapshot(SidebarListing(expanded: [project.id, other.id], pageSize: 20)) }
     var rows: Set<String> { Set(sidebar.projects.flatMap(\.rows).map(\.id)) }
+}
+
+/// A project script that runs until `finish`.
+private actor RunCounter {
+    private(set) var count = 0
+    private var finished = false, waiting: [CheckedContinuation<Void, Never>] = []
+    func run() async -> OverviewActionScript.Outcome {
+        count += 1
+        if !finished { await withCheckedContinuation { waiting.append($0) } }
+        return .succeeded
+    }
+    func finish() { finished = true; waiting.forEach { $0.resume() }; waiting = [] }
 }
 
 @Test @MainActor func projectCardsWaitForTheUserUntilTheyExpireOrTheModuleIsOff() async throws {
@@ -157,12 +191,12 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
                entry("old run", .inProgress(.running), age: 60), entry("run", .inProgress(.running)),
                entry("reply", .waiting(.reply)), entry("approval", .waiting(.approval), age: 60)]
     #expect(OverviewChat.ordered(all).map(\.id) == ["approval", "reply", "run", "old run", "server", "queued", "done", "read"])
-    // "N more" leaves out the answer the user has read.
+    // Answers, read or not, are never in a tile: "Needs you" lists the unread ones.
     let tile = OverviewTile.make(fixture.project, chats: all)
-    #expect(tile.rows.map(\.id) == ["done", "run", "old run"] && tile.more == 2 && tile.waiting == 2 && !tile.isQuiet)
+    #expect(tile.rows.map(\.id) == ["run", "old run", "server"] && tile.more == 1 && tile.waiting == 2 && !tile.isQuiet)
     let three = OverviewTile.make(fixture.project, chats: Array(all[1...3]))
-    #expect(three.rows.map(\.id) == ["done", "server", "queued"] && three.more == 0 && three.waiting == 0)
-    #expect(OverviewTile.make(fixture.project, chats: []).isQuiet && OverviewTile.make(fixture.project, chats: [all[0]]).isQuiet)
+    #expect(three.rows.map(\.id) == ["server", "queued"] && three.more == 0 && three.waiting == 0)
+    #expect(OverviewTile.make(fixture.project, chats: []).isQuiet && OverviewTile.make(fixture.project, chats: Array(all[0...1])).isQuiet)
     let asks = OverviewTile.make(fixture.project, chats: Array(all.suffix(2)), entries: 1)
     #expect(asks.rows.isEmpty && asks.more == 0 && asks.waiting == 3 && !asks.isQuiet)
     #expect(!OverviewTile.make(fixture.project, chats: [], entries: 1).isQuiet)
@@ -226,11 +260,12 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     let fixture = try OverviewFixture(enabled: false), model = fixture.model, now = Date()
     defer { try? FileManager.default.removeItem(at: fixture.root) }
     model.state.chats = (1...5).map { number in
-        fixture.chat("done \(number)") { $0.unreadCompletionID = "c"; $0.updated = now.addingTimeInterval(-Double(number)) }
+        fixture.chat("run \(number)") { $0.updated = now.addingTimeInterval(-Double(number)) }
     }
+    for chat in model.state.chats { model.runs[chat.id, default: ChatRunState()].running = true }
     func tile() throws -> OverviewTile { try #require(model.overviewTiles(model.overviewWaiting).first { $0.id == fixture.project.id }) }
     let full = try tile()
-    #expect(full.allRows.map(\.id) == (1...5).map { "done \($0)" } && full.rows == Array(full.allRows.prefix(3)) && full.more == 2)
+    #expect(full.allRows.map(\.id) == (1...5).map { "run \($0)" } && full.rows == Array(full.allRows.prefix(3)) && full.more == 2)
     #expect(OverviewTileView(tile: full, isExpanded: false, model: model) != OverviewTileView(tile: full, isExpanded: true, model: model))
 
     #expect(model.attentionState.expandedOverviewTileIDs.isEmpty)
@@ -241,9 +276,9 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     #expect(model.attentionState.expandedOverviewTileIDs == [fixture.project.id])
     #expect(DeskAttentionStore().expandedOverviewTileIDs.isEmpty)
 
-    // Reading chats removes their rows, and with three left there is nothing to expand.
-    for index in 0..<2 { model.state.chats[index].unreadCompletionID = nil }
-    #expect(try tile().allRows.map(\.id) == ["done 3", "done 4", "done 5"] && tile().more == 0)
+    // Finished chats leave the tile, and with three left there is nothing to expand.
+    for id in ["run 1", "run 2"] { model.runs[id]?.running = false }
+    #expect(try tile().allRows.map(\.id) == ["run 3", "run 4", "run 5"] && tile().more == 0)
 }
 
 @Test @MainActor func theTileMenuCopiesTheReferenceAndSettlesOnlyAReply() throws {
@@ -266,7 +301,7 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     #expect(try entry("asks").state == .done && model.chat("asks")?.resolvedQuestion == "Which one?")
 }
 
-@Test @MainActor func aDoneChatLeavesItsTileAfterTheUserReadsIt() async throws {
+@Test @MainActor func anUnreadAnswerIsListedOnlyUnderReadUntilTheUserReadsIt() async throws {
     let fixture = try OverviewFixture(), model = fixture.model, center = model.projectOverviews
     defer { try? FileManager.default.removeItem(at: fixture.root) }
     model.state.chats = [
@@ -276,7 +311,8 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     ]
     model.runs["run", default: ChatRunState()].running = true
     func tiles() -> [OverviewTile] { model.overviewTiles(model.overviewWaiting) }
-    #expect(tiles().map(\.id) == [fixture.project.id, fixture.other.id] && tiles()[1].rows.map(\.id) == ["done", "run"])
+    #expect(tiles().map(\.id) == [fixture.project.id, fixture.other.id] && tiles()[1].rows.map(\.id) == ["run"])
+    #expect(model.overviewUnreadDone.map(\.id) == ["done"])
     // The question is counted once and listed only on the other tab.
     #expect(tiles()[0].waiting == 1 && tiles()[0].rows.isEmpty && !tiles()[0].isQuiet)
 
@@ -288,7 +324,7 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
 
     let index = try #require(model.state.chats.firstIndex { $0.id == "done" })
     model.state.chats[index].unreadCompletionID = nil
-    #expect(tiles()[1].rows.map(\.id) == ["run"] && tiles()[1].more == 0)
+    #expect(tiles()[1].rows.map(\.id) == ["run"] && tiles()[1].more == 0 && model.overviewUnreadDone.isEmpty)
     #expect(model.overviewChats.contains { $0.id == "done" && $0.state == .done })
     model.runs["run"]?.running = false
     #expect(tiles()[1].isQuiet)
@@ -301,6 +337,107 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     #expect(tiles()[0].waiting == 3 && tiles()[0].rows.isEmpty && !tiles()[0].isQuiet && tiles()[1].isQuiet)
     _ = model.state.hideProject(fixture.other.id)
     #expect(tiles().map(\.id) == [fixture.project.id])
+}
+
+@Test @MainActor func theQueueListsEachChatOnceAndItsCountIsItsRows() async throws {
+    let fixture = try OverviewFixture(), model = fixture.model
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    model.state.chats = [
+        fixture.chat("asks") { $0.unreadCompletionID = "c"; $0.turnCheck = TurnCheck(checkedUpdatedAt: $0.updated, waits: true, summary: "Which?") },
+        fixture.chat("blocked"), fixture.chat("review"), fixture.chat("run"),
+        fixture.chat("noticed") { $0.unreadCompletionID = "c" }, fixture.chat("answer", in: fixture.other) { $0.unreadCompletionID = "c" },
+    ]
+    model.runs["run", default: ChatRunState()].running = true
+    model.attention.items = [AttentionItem(kind: .blocker, text: "Renew the token", jobID: nil, jobName: "Search", runID: nil, threadID: "blocked", now: Date())]
+    try await fixture.addPullRequestAlert(chat: "review")
+    try fixture.write()
+    model.projectOverviews.start(model: model)
+    #expect(await fixture.eventually { model.projectOverviews.snapshots[fixture.project.id]?.cards.count == 3 })
+    #expect(model.chatStateSignals.important == ["blocked"] && model.chatStateSignals.pullRequests == ["review"])
+    // Every chat has a notification; only the chat without another row keeps it.
+    model.notices = model.state.chats.filter { !["run", "answer"].contains($0.id) }.map { DeskNotice(threadID: $0.id, title: "Notice", detail: "") }
+    #expect(model.attentionNotices.map(\.threadID) == ["noticed"])
+
+    let queue = model.overviewWaiting, rows = queue.map { $0.item.id(in: $0.project) }
+    #expect(rows.count == 7 && Set(rows).count == rows.count && model.needsYouCount == rows.count)
+    #expect(queue.compactMap(\.item.chatID).sorted() == ["asks", "blocked", "noticed", "review"])
+    // Neither the "Read" part nor a tile repeats a chat of the queue.
+    #expect(model.overviewUnreadDone.map(\.id) == ["answer"])
+    #expect(model.overviewTiles(queue).flatMap(\.allRows).map(\.id) == ["run"])
+    model.clearAttentionNotices()
+    #expect(Set(model.overviewUnreadDone.map(\.id)) == ["answer", "noticed"] && model.needsYouCount == 6)
+}
+
+@Test @MainActor func aParkedTabStandsForItsChatsNotification() async throws {
+    let fixture = try OverviewFixture(enabled: false), model = fixture.model
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    model.state.chats = [fixture.chat("captcha")]
+    model.notices = [DeskNotice(threadID: "captcha", title: "Notice", detail: "")]
+    #expect(model.attentionNotices.count == 1)
+    try fixture.park(chat: model.state.chats[0])
+    #expect(await fixture.eventually { model.browserAssist.items.first?.chatID == "captcha" })
+    #expect(model.attentionNotices.isEmpty && model.needsYouCount == 1)
+}
+
+@Test @MainActor func markReadTakesTheAnswerOffThePageAndOpensNothing() throws {
+    let fixture = try OverviewFixture(enabled: false), model = fixture.model
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    model.state.chats = [fixture.chat("answer") { $0.unreadCompletionID = "c" }, fixture.chat("other") { $0.unreadCompletionID = "d" }]
+    model.notices = [DeskNotice(threadID: "answer", title: "Ready", detail: "", completionID: "c"), DeskNotice(threadID: "other", title: "Ready", detail: "", completionID: "d")]
+    model.unreadResponseItems["answer"] = "item"
+    model.openAttention()
+    let open = model.chatID
+    model.markOverviewChatRead("answer"); model.markOverviewChatRead("missing")
+    #expect(model.overviewUnreadDone.map(\.id) == ["other"] && model.notices.map(\.threadID) == ["other"])
+    let chat = try #require(model.chat("answer")), readAt = try #require(chat.readAt)
+    #expect(!chat.hasUnreadResponse && model.unreadResponseItems["answer"] == nil && !chat.isArchived)
+    #expect(model.chatID == open && model.showingAttention)
+    model.markOverviewChatRead("answer")
+    #expect(model.chat("answer")?.readAt == readAt)
+}
+
+@Test @MainActor func copyingAReferenceConfirmsItAndOpensNothing() throws {
+    let fixture = try OverviewFixture(enabled: false), model = fixture.model, pasteboard = NSPasteboard.withUniqueName(), feedback = OverviewCopyFeedback()
+    defer { try? FileManager.default.removeItem(at: fixture.root); pasteboard.releaseGlobally() }
+    model.state.chats = [fixture.chat("one") { $0.unreadCompletionID = "c" }, fixture.chat("two")]
+    model.openAttention(); model.attentionState.overviewTab = .needsYou; model.coordinator.isExpanded = true
+    let chats = model.state.chats, open = model.chatID
+    for chat in chats {
+        feedback.copy(chat, to: pasteboard)
+        #expect(pasteboard.string(forType: .string) == "switchboard-chat:\(chat.id)" && feedback.copiedChatID == chat.id)
+    }
+    #expect(model.state.chats == chats && model.chatID == open && model.showingAttention && model.coordinator.isExpanded)
+    #expect(model.attentionState.overviewTab == .needsYou && model.overviewUnreadDone.map(\.id) == ["one"])
+}
+
+@Test @MainActor func aCardOfTheQueueDeliversItsActionOnce() async throws {
+    let fixture = try OverviewFixture(), model = fixture.model, runs = RunCounter()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    model.overviewActions.runScript = { _, _, _ in await runs.run() }
+    try fixture.write()
+    model.projectOverviews.start(model: model)
+    #expect(await fixture.eventually { model.projectOverviews.snapshots[fixture.project.id]?.cards.count == 3 })
+    let card = try #require(model.projectOverviews.snapshots[fixture.project.id]?.cards.first { $0.id == "V-1521" })
+    let request = OverviewActionRequest(projectID: fixture.project.id, cardID: card.id, actionID: "skip", digest: card.digest, input: nil)
+    func submit() async -> OverviewActionRequest.Refusal? {
+        do throws(OverviewActionRequest.Refusal) { try await model.overviewActions.submit(request, remote: false, bodyVisible: true); return nil } catch { return error }
+    }
+    async let one = submit()
+    async let two = submit()
+    #expect(await [one, two].compactMap { $0 } == [.busy])
+    #expect(await submit() == .busy)
+    // The locked card stays one row of the queue.
+    #expect(model.overviewWaiting.count { $0.item.id(in: $0.project).hasSuffix(":V-1521") } == 1 && model.needsYouCount == 3)
+    await runs.finish()
+    #expect(await fixture.eventually { model.overviewActions.record(of: card.id, in: fixture.project.id)?.state.isActive != true })
+    #expect(await runs.count == 1)
+}
+
+@Test func cardTagsSayWhatToDoInBothLanguages() {
+    let tags: [(ProjectOverview.Card.Kind, String, String)] = [
+        (.reply, "Ответить", "Answer"), (.browserAssist, "Помочь в браузере", "Help in browser"), (.meeting, "Встреча", "Meeting"), (.task, "Задача", "Task"),
+    ]
+    for (kind, russian, english) in tags { #expect(kind.tag(language: .russian) == russian && kind.tag(language: .english) == english) }
 }
 
 @Test @MainActor func aPlanShowsItsCurrentStepAndWhyItDoesNotMove() throws {
@@ -606,6 +743,41 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
             model.attentionState.overviewProjectFilter = name == "tiles-expanded" ? .all : .visible
             try capture(OverviewView(model: model), size: NSSize(width: 995, height: name == "tiles-expanded" ? 1500 : 748), theme,
                         to: folder.appendingPathComponent("\(name)-\(theme.isDark ? "dark" : "light")-\(zoom)-\(language).png"))
+        }
+    }
+    // The "Needs you" queue: nothing, only answers to read, and every kind of row, in a narrow and a wide window.
+    InterfaceZoom.shared.set(1)
+    model.state.projects = [fixture.project] + projects.prefix(2)
+    model.updateProjectOverview(fixture.project.id, OverviewModule(enabled: true))
+    model.handoffPlans = []; model.runs = [:]
+    model.attentionState.overviewProjectID = nil; model.attentionState.overviewTab = .needsYou
+    let answers = (1...2).map { number in fixture.chat("Finished work \(number)", in: projects[number - 1]) { $0.unreadCompletionID = "c"; $0.recap = "The change is ready. All tests pass." } }
+    let question = asks("Applications", projects[1], "Which application should be finished first?", "Both close on 26 December.", ["The first one", "The second one"])
+    let busy = answers + [question, fixture.chat("Failed run", in: projects[0]) { $0.lastTurnFailed = true; $0.recap = "Log in again." },
+                          fixture.chat("captcha"), fixture.chat("review", in: projects[0]), fixture.chat("blocked", in: projects[0]), fixture.chat("noticed", in: projects[0])]
+    for name in ["empty", "calm", "busy"] {
+        model.state.chats = name == "empty" ? [] : name == "calm" ? answers : busy
+        try? FileManager.default.removeItem(at: fixture.file)
+        if name == "busy" {
+            try fixture.write()
+            try fixture.park(chat: #require(model.chat("captcha")))
+            #expect(await fixture.eventually { !model.browserAssist.items.isEmpty })
+            try await fixture.addPullRequestAlert(chat: "review")
+            func item(_ kind: AttentionItem.Kind, _ text: String) -> AttentionItem {
+                AttentionItem(kind: kind, text: text, jobID: nil, jobName: "Morning search", runID: nil, threadID: "blocked", now: Date())
+            }
+            var resolved = item(.blocker, "Old blocker"); resolved.resolved = Date()
+            model.attention.items = [item(.blocker, "Renew the token. The search stops tomorrow."), item(.runProblem, "The run stopped before the report"),
+                                     item(.quotaWait, "The run waits for the weekly limit"), resolved]
+            model.notices = [DeskNotice(threadID: "noticed", title: "Chat not continued", detail: "\(names[0]) · noticed")]
+        }
+        await center.reread()
+        for theme in [AppTheme.swissZinc, .midnightSlate] {
+            AppThemeStore.shared.set(theme)
+            for width in [580, 1120] {
+                try capture(OverviewView(model: model), size: NSSize(width: width, height: name == "busy" ? 2100 : 500), theme,
+                            to: folder.appendingPathComponent("queue-\(name)-\(width)-\(theme.isDark ? "dark" : "light")-\(language).png"))
+            }
         }
     }
     AppThemeStore.shared.set(.defaultTheme)

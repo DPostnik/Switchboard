@@ -2,64 +2,48 @@ import SwiftUI
 import ContextTranscript
 import ContextCore
 
-/// Tabs that agents parked for the user: a CAPTCHA, a sign-in or another step only a person can do.
-struct BrowserAssistSection: View {
+/// A tab in "Needs you" that an agent parked for the user: a CAPTCHA, a sign-in or another step only a person can do.
+struct BrowserAssistRow: View {
     @ObservedObject var model: DeskModel
-    let items: [BrowserAssistCenter.Item]
+    let item: BrowserAssistCenter.Item
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text(L10n.text("Помощь в браузере", "Help in the browser")).font(.ui(.headline)).foregroundStyle(DeskPalette.ink)
-                Text("\(items.count)").font(.ui(.callout)).foregroundStyle(.secondary).monospacedDigit()
+        let chat = item.chatID.flatMap(model.chat), hasAgent = model.parkedTabHasAgent(item), uncertain = item.tab.state == ParkedTab.closeUncertain
+        OverviewActionRow {
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                OverviewRowHeader(tag: OverviewTag(title: ChatState.Waiting.browser.shortTitle, tone: item.done ? .neutral : .attention),
+                                  caption: [item.tab.site, chat?.title].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "), chat: chat)
+                Text(verbatim: item.tab.reason).font(.ui(.body).weight(.semibold)).foregroundStyle(DeskPalette.ink).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                soft(status(item, hasAgent: hasAgent, uncertain: uncertain))
+                if !uncertain, model.parkedTabAgentIsOffline(item) {
+                    soft(L10n.text("Агент этого чата ещё не подключён или не вошёл в аккаунт. Он продолжит после «Готово», когда подключится.",
+                                   "This chat’s agent is not connected or signed in yet. After Done, it continues once it is connected."))
+                }
             }
-            ForEach(items) { card($0) }
+        } buttons: {
+            Button(L10n.text("Показать браузер", "Show browser")) { Task { await model.browserAssist.show(item.id) } }
+                .buttonStyle(DeskButtonStyle(kind: item.done ? .secondary : .primary, compact: true)).foregroundStyle(DeskPalette.ink).fixedSize()
+            if !uncertain, !item.done {
+                if hasAgent {
+                    Button(L10n.text("Готово", "Done")) { Task { await model.browserAssist.finish(item.id) } }
+                        .buttonStyle(DeskButtonStyle(compact: true)).foregroundStyle(DeskPalette.ink).fixedSize()
+                } else {
+                    Button(L10n.text("Закрыть вкладку", "Close tab")) { model.browserAssist.closeNow(item.id) }
+                        .buttonStyle(DeskButtonStyle(compact: true)).foregroundStyle(DeskPalette.ink).fixedSize()
+                }
+            }
+            if let chat {
+                Button(L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } }
+                    .buttonStyle(DeskButtonStyle(compact: true)).foregroundStyle(DeskPalette.ink).fixedSize()
+            }
         }
+        .accessibilityLabel(item.tab.reason)
+        .overviewChatMenu(chat)
     }
 
-    private func card(_ item: BrowserAssistCenter.Item) -> some View {
-        let chat = item.chatID.flatMap { model.chat($0) }
-        let hasAgent = model.parkedTabHasAgent(item), uncertain = item.tab.state == ParkedTab.closeUncertain
-        return HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "globe").font(.ui(.title3)).foregroundStyle(AttentionPalette.accent)
-            VStack(alignment: .leading, spacing: 6) {
-                Text([item.tab.site, chat?.title].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.ui(.caption).weight(.semibold)).foregroundStyle(AttentionPalette.accent).lineLimit(1)
-                Text(verbatim: item.tab.reason).font(.ui(.body).weight(.medium)).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(status(item, hasAgent: hasAgent, uncertain: uncertain)).font(.ui(.caption)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !uncertain, model.parkedTabAgentIsOffline(item) {
-                    Text(L10n.text("Агент этого чата ещё не подключён или не вошёл в аккаунт. Он продолжит после «Готово», когда подключится.",
-                                   "This chat’s agent is not connected or signed in yet. After Done, it continues once it is connected."))
-                        .font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                HStack(spacing: 8) {
-                    Button { Task { await model.browserAssist.show(item.id) } } label: {
-                        Label(L10n.text("Показать браузер", "Show browser"), systemImage: "macwindow")
-                    }.buttonStyle(DeskButtonStyle(kind: item.done ? .secondary : .primary))
-                    if !uncertain, !item.done {
-                        if hasAgent {
-                            Button { Task { await model.browserAssist.finish(item.id) } } label: {
-                                Label(L10n.text("Готово", "Done"), systemImage: "checkmark")
-                            }.buttonStyle(DeskButtonStyle())
-                        } else {
-                            Button { model.browserAssist.closeNow(item.id) } label: {
-                                Label(L10n.text("Закрыть вкладку", "Close tab"), systemImage: "xmark")
-                            }.buttonStyle(DeskButtonStyle())
-                        }
-                    }
-                    if let chat {
-                        Button { Task { await model.openChat(chat) } } label: {
-                            Label(L10n.text("Открыть чат", "Open chat"), systemImage: "bubble.left")
-                        }.buttonStyle(DeskButtonStyle())
-                    }
-                }.padding(.top, 4)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(16)
-        .background(DeskPalette.attentionWash, in: RoundedRectangle(cornerRadius: 14))
+    private func soft(_ text: String) -> some View {
+        Text(text).font(.ui(.callout)).foregroundStyle(DeskPalette.inkSoft).fixedSize(horizontal: false, vertical: true)
     }
 
     private func status(_ item: BrowserAssistCenter.Item, hasAgent: Bool, uncertain: Bool) -> String {
