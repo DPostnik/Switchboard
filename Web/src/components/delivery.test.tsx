@@ -88,7 +88,7 @@ describe('delivery of a message in the open chat', () => {
     expect(status()).toBe('Sending…')
     expect(container.querySelector('textarea')!.value).toBe('')
     await act(async () => finish())
-    expect(status()).toBe('Sent · the Mac is offline')
+    expect(status()).toBe('Waiting for the Mac')
     for (const value of ['claimed', 'submitted']) {
       cloud.publish(cloud.chat.messages, value)
       await refresh()
@@ -99,6 +99,32 @@ describe('delivery of a message in the open chat', () => {
     expect(bubbles()).toEqual(['hello'])
     expect(status()).toBe('')
     expect(localStorage.getItem('switchboard.outgoing.' + owner)).toBeNull()
+  })
+
+  it('waits for an absent Mac and is delivered once, however often the connection is checked', async () => {
+    await open()
+    const client = { realtime: { setAuth: async () => {}, disconnect: async () => 'ok' }, removeChannel: async () => 'ok', channel: () => {
+      const channel = { on: () => channel, subscribe: () => channel }
+      return channel
+    } }
+    Object.assign(engine, { client, channelState: 'subscribed' })
+    await send('hello')
+    expect(status()).toBe('Waiting for the Mac')
+    for (let round = 0; round < 2; round += 1) {
+      await act(() => engine.checkConnection(deviceID))
+      expect(engine.getState().connection).toBe('connecting')
+      await refresh()
+      expect(status()).toBe('Waiting for the Mac')
+      act(() => (engine as unknown as { finishCheck(): void }).finishCheck())
+      Object.assign(engine, { channelState: 'disconnected' })
+    }
+    cloud.publish([...cloud.chat.messages], 'submitted')
+    await refresh()
+    expect(status()).toBe('Delivered to the agent')
+    expect(bubbles()).toEqual(['hello'])
+    expect(cloud.attempts).toHaveLength(1)
+    expect(cloud.stored.size).toBe(1)
+    act(() => engine.stop())
   })
 
   it('keeps a refused message with its error and sends it again under the same ID', async () => {
@@ -135,7 +161,7 @@ describe('delivery of a message in the open chat', () => {
     container.remove()
     await open()
     expect(bubbles()).toEqual(['hello'])
-    expect(status()).toContain('Sent')
+    expect(status()).toBe('Waiting for the Mac')
     expect(cloud.attempts).toHaveLength(1)
   })
 

@@ -67,6 +67,8 @@ function makeState(
   return {
     connection: 'connected',
     error: null,
+    checkingConnection: false,
+    checkResult: null,
     synced: true,
     devices: [device],
     commands: [],
@@ -111,6 +113,7 @@ function makeEngine(getState: () => EngineState): EngineLike {
     clearError() {},
     toggleVoice: async () => {},
     cancelVoice() {},
+    checkConnection: async () => {},
   }
 }
 

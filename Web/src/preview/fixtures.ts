@@ -225,7 +225,7 @@ export function previewState(): EngineState {
   const lastActive: Record<string, string> = {}
   chats.forEach((chat, index) => { lastActive[chat.id] = ago(60 * (index * 37 + 2)) })
   return {
-    connection: 'connected', error: null, synced: true, devices: [previewDevice], commands: [], own: new Set(),
+    connection: 'connected', error: null, checkingConnection: false, checkResult: null, synced: true, devices: [previewDevice], commands: [], own: new Set(),
     macs: new Map([[deviceID.toLowerCase(), null]]), receipts: new Receipts(), outgoing: [], undelivered: new Set(), inFlight: new Set(),
     chatErrors: {}, web: {}, lastActive: { [deviceID]: lastActive }, webTables: true,
     readCompletions: {}, voice: { key: null, phase: null, partial: '' }, live: {},

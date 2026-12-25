@@ -5,8 +5,9 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mergeLive } from '../protocol/live'
 import { mergeTranscript } from '../protocol/messages'
+import { commands } from '../protocol/commands'
 import { chatKey } from '../protocol/receipts'
-import type { RemoteChat, RemoteDevice, WebMessage } from '../protocol/types'
+import type { RemoteChat, RemoteCommand, RemoteDevice, WebMessage } from '../protocol/types'
 import { Engine } from './engine'
 import {
   CACHE_MAX_BYTES,
@@ -110,6 +111,12 @@ interface MockHarness {
   live(packet: Record<string, string>): void
   /** What this tab announced in Presence and sent to the Mac. */
   tracked: Record<string, unknown>[]
+  /** Reports a status of the newest main channel. */
+  channelStatus(status: string): void
+  /** With false a new channel stays silent until `channelStatus`. */
+  setAutoSubscribe(value: boolean): void
+  /** Main channels opened and removed, and sockets closed. */
+  connections: { opened: number; removed: number; disconnects: number }
   sent: Record<string, unknown>[]
   getWebBytes(): number
   getWebCalls(): number
@@ -132,6 +139,9 @@ function createMockSupabase(
   let webCalls = 0
   let reconcileCalls = 0
   let probeCalls = 0
+  let autoSubscribe = true
+  let statusHandler: ((status: string) => void) | null = null
+  const connections = { opened: 0, removed: 0, disconnects: 0 }
   let broadcastHandler: ((msg: { payload?: unknown }) => void) | null = null
   let presenceHandler: (() => void) | null = null
   let presenceState: Record<string, unknown[]> = {}
@@ -145,7 +155,9 @@ function createMockSupabase(
 
   const makeChannel = (name: string) => {
     const isMain = name.startsWith('remote:')
+    if (isMain) connections.opened += 1
     const stub = {
+      isMain,
       on(type: string, filter: unknown, cb: (arg: unknown) => void) {
         if (!isMain && (filter as { event?: string }).event === 'live') liveHandler = cb as (msg: { payload?: unknown }) => void
         if (isMain && type === 'presence') presenceHandler = cb as () => void
@@ -154,6 +166,8 @@ function createMockSupabase(
         return stub
       },
       subscribe(cb: (status: string) => void) {
+        if (isMain) statusHandler = cb
+        if (isMain && !autoSubscribe) return stub
         queueMicrotask(() => {
           if (isMain) systemHandler?.({ extension: 'system', status: 'ok' })
           cb('SUBSCRIBED')
@@ -299,9 +313,13 @@ function createMockSupabase(
     },
     realtime: {
       setAuth: async () => {},
+      disconnect: async () => { connections.disconnects += 1; return 'ok' },
     },
     channel: (name: string) => makeChannel(name),
-    removeChannel: async () => 'ok',
+    removeChannel: async (channel: { isMain: boolean }) => {
+      if (channel.isMain) connections.removed += 1
+      return 'ok'
+    },
     rpc: (name: string, params?: Record<string, unknown>) => ({
       abortSignal: async () => {
         if (name === 'remote_protocol_version') return { data: 2, error: null, status: 200 }
@@ -341,6 +359,9 @@ function createMockSupabase(
       presenceState = state
       presenceHandler?.()
     },
+    channelStatus(status) { statusHandler?.(status) },
+    setAutoSubscribe(value) { autoSubscribe = value },
+    connections,
     live(packet) { liveHandler?.({ payload: { device: DEVICE, chat: CHAT, ...packet } }) },
     tracked,
     sent,
@@ -466,6 +487,7 @@ async function runStreamingFixture(name: string, initial: WebMessage[], evictOnF
 
 describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
   let storageMap: Map<string, string>
+  let windowListeners: Map<string, Set<() => void>>
   let docState: { visibilityState: string; listeners: Map<string, Set<() => void>> }
 
   beforeEach(() => {
@@ -474,6 +496,7 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
     resetTranscriptCacheWritesHalted()
     storageMap = new Map<string, string>()
     const listeners = new Map<string, Set<() => void>>()
+    windowListeners = listeners
     const localStorageStub = {
       getItem: (k: string) => storageMap.get(k) ?? null,
       setItem: (k: string, v: string) => { storageMap.set(k, v) },
@@ -533,6 +556,137 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
     expect(seen).toEqual([[[id, null]], [[id, 'pending']], [[id, 'restarting']], [], [[id, null]]])
     engine.stop()
     expect(engine.getState().macs.size).toBe(0)
+  })
+
+  const macMeta = { mac: [{ role: 'mac', device: DEVICE }] }
+  const settle = async (time = 100) => {
+    await vi.advanceTimersByTimeAsync(time)
+    await flushIDB()
+  }
+  async function openIdle(macs: Record<string, unknown[]>) {
+    const mock = createMockSupabase(makeMessages(1), { running: false })
+    const engine = new Engine(mock.client, OWNER)
+    engine.start()
+    expect(engine.getState().checkingConnection).toBe(true)
+    await settle()
+    mock.presence(macs)
+    return { mock, engine }
+  }
+
+  it('checks the connection on open and ends the check when the Mac appears or the time is up', async () => {
+    const present = await openIdle(macMeta)
+    expect(present.engine.getState()).toMatchObject({ connection: 'connected', checkingConnection: false, checkResult: null })
+    present.engine.stop()
+    const absent = await openIdle({})
+    expect(absent.engine.getState().checkingConnection).toBe(true)
+    await settle(3100)
+    expect(absent.engine.getState()).toMatchObject({ connection: 'connected', checkingConnection: false, checkResult: null })
+    expect(absent.mock.connections).toEqual({ opened: 1, removed: 0, disconnects: 0 })
+    absent.engine.stop()
+  })
+
+  it('does not call a lost channel connected because a read over HTTP worked', async () => {
+    const { mock, engine } = await openIdle(macMeta)
+    mock.channelStatus('CHANNEL_ERROR')
+    expect(engine.getState().connection).toBe('retrying')
+    expect(engine.getState().macs.size).toBe(0)
+    engine.requestFullSync()
+    await settle()
+    expect(engine.getState()).toMatchObject({ connection: 'retrying', error: null })
+    mock.broadcastDeviceChanged()
+    await settle()
+    expect(engine.getState().connection).toBe('retrying')
+    // The channel recovers by itself.
+    mock.channelStatus('SUBSCRIBED')
+    mock.presence(macMeta)
+    await settle()
+    expect(engine.getState().connection).toBe('connected')
+    expect(engine.getState().macs.has(DEVICE.toLowerCase())).toBe(true)
+    engine.stop()
+  })
+
+  it('replaces a channel lost in the background on return and checks until the Mac is back', async () => {
+    const { mock, engine } = await openIdle(macMeta)
+    setVisibility('hidden')
+    mock.channelStatus('CHANNEL_ERROR')
+    mock.presence({})
+    mock.setAutoSubscribe(false)
+    setVisibility('visible')
+    // The focus event of the same return does not start a second check.
+    windowListeners.get('focus')?.forEach((listener) => listener())
+    await settle()
+    expect(mock.connections).toEqual({ opened: 2, removed: 1, disconnects: 1 })
+    expect(engine.getState()).toMatchObject({ connection: 'connecting', checkingConnection: true })
+    mock.channelStatus('SUBSCRIBED')
+    mock.presence(macMeta)
+    // This silent channel never reports replication, so the engine waits out its limit.
+    await settle(5100)
+    expect(engine.getState()).toMatchObject({ connection: 'connected', checkingConnection: false, checkResult: null })
+    engine.stop()
+  })
+
+  it('keeps a working channel on return, and ends a check that gets no answer', async () => {
+    const { mock, engine } = await openIdle(macMeta)
+    setVisibility('hidden')
+    setVisibility('visible')
+    expect(engine.getState().checkingConnection).toBe(true)
+    await settle()
+    expect(mock.connections.opened).toBe(1)
+    expect(engine.getState().checkingConnection).toBe(false)
+    mock.setAutoSubscribe(false)
+    mock.presence({})
+    windowListeners.get('focus')?.forEach((listener) => listener())
+    await settle(14_000)
+    expect(engine.getState()).toMatchObject({ connection: 'connecting', checkingConnection: true })
+    await settle(1100)
+    expect(engine.getState().checkingConnection).toBe(false)
+    engine.stop()
+    expect(engine.getState()).toMatchObject({ connection: 'stopped', checkingConnection: false })
+  })
+
+  it('reports how a check the user started ended', async () => {
+    const { mock, engine } = await openIdle({})
+    await settle(3100)
+    void engine.checkConnection(DEVICE)
+    await settle()
+    expect(engine.getState()).toMatchObject({ checkingConnection: true, checkResult: null })
+    expect(mock.connections.opened).toBe(2)
+    await settle(3100)
+    const device = DEVICE.toLowerCase()
+    expect(engine.getState().checkResult).toEqual({ device, outcome: 'unreachable' })
+    await settle(60_000)
+    expect(engine.getState().checkResult).toBeNull()
+    void engine.checkConnection(DEVICE)
+    await settle()
+    mock.presence(macMeta)
+    expect(engine.getState().checkResult).toEqual({ device, outcome: 'restored' })
+    await settle(4100)
+    expect(engine.getState().checkResult).toBeNull()
+    engine.stop()
+  })
+
+  it('stores a message sent to an absent Mac once, across checks and reconnects', async () => {
+    const { mock, engine } = await openIdle({})
+    await settle(3100)
+    const submitted: string[] = []
+    const stored = new Map<string, RemoteCommand>()
+    engine.api.submit = async (command) => { submitted.push(command.id); stored.set(command.id, command) }
+    engine.api.command = async (id) => stored.get(id) ?? null
+    const sent = await engine.perform((owner) => commands.send({ owner, device: DEVICE, project: PROJECT }, CHAT, 'hello'))
+    void engine.checkConnection(DEVICE)
+    await settle(3200)
+    mock.channelStatus('CHANNEL_ERROR')
+    void engine.checkConnection(DEVICE)
+    await settle()
+    expect(mock.connections.opened).toBe(3)
+    expect(engine.getState().outgoing.map((item) => item.status)).toEqual(['pending'])
+    mock.presence(macMeta)
+    stored.set(sent!.id, { ...stored.get(sent!.id)!, status: 'submitted' })
+    engine.requestFullSync()
+    await settle()
+    expect(engine.getState().outgoing.map((item) => item.status)).toEqual(['submitted'])
+    expect(submitted).toEqual([sent!.id])
+    engine.stop()
   })
 
   async function openRunningChat() {

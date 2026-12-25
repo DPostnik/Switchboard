@@ -7,7 +7,7 @@ import { PreviewEngine } from '../preview/PreviewEngine'
 import type { MacRestart } from '../protocol/realtime'
 import type { EngineState } from '../sync/engine'
 import type { ThemeController } from './theme'
-import { reachabilityGrace, restartLimit } from './useReachability'
+import { checkingDelay, reachabilityGrace, restartLimit } from './useReachability'
 import { WorkspaceShell } from './Workspace'
 
 const noop = () => {}
@@ -96,5 +96,52 @@ it('forgets the restart when this client loses the server', () => {
   expect(banners()).toEqual([restarting])
   patch({ connection: 'retrying' })
   patch({ connection: 'connected' })
+  expect(banners()).toEqual([])
+})
+
+const checking = 'Checking connection…'
+const press = (label: string) => act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === label)!.click())
+
+it('shows the check after a return before any alarm, and nothing when it is quick', () => {
+  mac('away')
+  patch({ checkingConnection: true, connection: 'connecting' })
+  wait(checkingDelay - 1)
+  expect(banners()).toEqual([])
+  wait(1)
+  expect(banners()).toEqual([checking])
+  wait(reachabilityGrace * 2)
+  expect(banners()).toEqual([checking])
+  patch({ checkingConnection: false, connection: 'connected' })
+  expect(banners()[0]).toContain('Cannot reach the Mac')
+  // An alarm raised in the background gives way to the check at once.
+  patch({ checkingConnection: true })
+  expect(banners()).toEqual([checking])
+  mac(null)
+  expect(banners()).toEqual([])
+})
+
+it('keeps the restart in front of a check', () => {
+  mac('restarting')
+  mac('away')
+  patch({ checkingConnection: true })
+  wait(checkingDelay)
+  expect(banners()).toEqual([restarting])
+})
+
+it('checks again on request and says how it ended, without guessing the cause', async () => {
+  patch({ devices: engine.getState().devices.map((device) => ({ ...device, seen: new Date(Date.now() - 10 * 60_000).toISOString() })) })
+  mac('away')
+  wait(reachabilityGrace)
+  expect(banners()[0]).toContain('10 min ago')
+  expect(banners()[0]).not.toMatch(/asleep|sleep/)
+  await press('Check again')
+  expect(banners()).toEqual([checking])
+  await act(() => vi.advanceTimersByTimeAsync(2000))
+  expect(banners()[0]).toContain('Checked just now — the Mac is still not responding')
+  await press('Check again')
+  mac(null)
+  await act(() => vi.advanceTimersByTimeAsync(2000))
+  expect(banners()).toEqual(['Connection to the Mac restored'])
+  patch({ checkResult: null })
   expect(banners()).toEqual([])
 })

@@ -290,6 +290,43 @@ import ContextCore
     #expect(chat.answerEnds == ["a2", "a3"])
 }
 
+@Test @MainActor func remoteHostStaysAwakeOnlyWhileAccessIsOnAndChecksTheChannelWhenTheDisplayWakes() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let host = MobileRemoteHost(setupFile: folder.appendingPathComponent("setup.json"), configFile: folder.appendingPathComponent("remote.json"))
+    let model = DeskModel(store: AppStore(file: folder.appendingPathComponent("metadata.sqlite")), summaryResources: nil)
+    let api = try RemoteAPI(url: "https://example.invalid", key: "sb_publishable_fixture",
+                            storage: RemoteSessionStorage(read: { _ in nil }, write: { _, _ in }))
+    var sockets: [ScriptedRemoteSocket] = []
+    let channel = RemoteRealtime(role: "mac", device: UUID().uuidString.lowercased(), credentials: {
+        RemoteRealtimeCredentials(url: URL(string: "wss://example.invalid")!, owner: UUID().uuidString, token: "test")
+    }, ready: {}, factory: { _ in let socket = ScriptedRemoteSocket(); sockets.append(socket); return socket },
+       heartbeatInterval: .seconds(600), monitorNetwork: false)
+    func wait(_ predicate: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !predicate(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(predicate())
+    }
+    host.systemDidWake()
+    #expect(host.activity == nil)
+    host.attachForTesting(model: model, api: api, realtime: channel)
+    host.systemDidWake()
+    #expect(host.activity != nil)
+    try await wait { channel.state == .connected }
+    try await wait { host.displayDidWake(); return sockets[0].sent.contains { $0["event"] as? String == "heartbeat" } }
+
+    host.systemWillSleep()
+    #expect(host.activity == nil && channel.state == .stopped)
+    host.displayDidWake()
+    #expect(channel.state == .stopped)
+    host.systemDidWake()
+    #expect(host.activity != nil)
+    try await wait { sockets.count == 2 && channel.state == .connected }
+    await host.disable()
+    #expect(host.activity == nil && channel.state == .stopped)
+}
+
 @Test @MainActor func remoteHostAllowsNewChatVoiceOnlyForEnabledPublishedProjects() {
     let enabled = UUID()
     let disabled = UUID()

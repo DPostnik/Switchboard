@@ -82,6 +82,8 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
     error: s.error,
     devices: s.devices,
     macs: s.macs,
+    checkingConnection: s.checkingConnection,
+    checkResult: s.checkResult,
   }), shallowEqual)
   const narrow = useMediaQuery(narrowQuery)
   useVisualViewportHeight(narrow)
@@ -191,6 +193,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   const reach = useReachability(state, device)
   const restart = useRestart(state, device)
   const now = useNow(30_000, reach === 'mac')
+  const checked = device && state.checkResult?.device === device.id.toLowerCase() ? state.checkResult.outcome : null
   const seen = reach === 'mac' ? formatRelative(device?.seen, now) : null
 
   let main
@@ -264,6 +267,18 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
               <span>{s(restart === 'restarting' ? 'appRestarting' : 'appRestartPending')}</span>
             </div>
           )}
+          {reach === 'checking' && !restart && (
+            <div className="banner neutral" role="status">
+              <span className="spinner small" aria-hidden="true" />
+              <span>{s('checkingConnection')}</span>
+            </div>
+          )}
+          {reach === 'ok' && !restart && checked === 'restored' && (
+            <div className="banner neutral" role="status">
+              <Icon name="check" />
+              <span>{s('macRestored')}</span>
+            </div>
+          )}
           {reach === 'mac' && !restart && device && (
             <div className="banner attention" role="alert">
               <Icon name="warning" />
@@ -271,6 +286,10 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
                 <strong>{s('macUnreachableTitle')}</strong>
                 <span>{s('macUnreachableText')}</span>
                 {seen && <span>{t(`Последние данные от Mac: ${seen}`, `Last data from the Mac: ${seen}`)}</span>}
+                {checked === 'unreachable' && <span>{s('macStillUnreachable')}</span>}
+              </div>
+              <div className="banner-actions">
+                <button type="button" className="button" onClick={() => void engine.checkConnection(device.id)}>{s('checkAgain')}</button>
               </div>
             </div>
           )}

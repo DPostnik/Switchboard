@@ -201,6 +201,26 @@ public struct RemotePresence: Equatable, Sendable {
     }
 }
 
+/// Why the channel closed. Raw values go to the log, so they never carry private data.
+public enum RemoteDisconnectReason: String, Sendable {
+    case channelError = "phx_error", channelClosed = "phx_close", systemError = "system_error"
+    case heartbeatTimeout = "heartbeat_timeout", subscribeTimeout = "subscribe_timeout"
+    case socketError = "socket_error", networkChanged = "network_changed"
+    /// A read or publish over HTTP failed, so the channel reconnects and reconciles.
+    case syncFailed = "sync_failed"
+    case sleep, stop, authRequired = "auth_required"
+}
+
+/// Diagnostics of the channel for the app's log; no tokens, addresses, names or text.
+public enum RemoteRealtimeEvent: Equatable, Sendable {
+    /// `attempt` counts from 1 and starts over after a stable connection.
+    case connected(attempt: Int)
+    case disconnected(reason: RemoteDisconnectReason)
+    /// The heartbeat timer fired late: the process was throttled or suspended.
+    case lateHeartbeat(expectedSeconds: Double, actualSeconds: Double)
+    case networkChanged(available: Bool, routeChanged: Bool)
+}
+
 /// Phoenix/Supabase JSON v1.0.0. Socket lifecycle owns no command submission.
 @MainActor public final class RemoteRealtime {
     public private(set) var state: RemoteConnectionState = .stopped
@@ -211,6 +231,7 @@ public struct RemotePresence: Equatable, Sendable {
     public var onPresence: (RemotePresence) -> Void = { _ in }
     public var onChange: (RemoteInvalidation) -> Void = { _ in }
     public var onError: (Error) -> Void = { _ in }
+    public var onEvent: (RemoteRealtimeEvent) -> Void = { _ in }
     public var onVoice: (([String: String]) -> Void)?
     /// Live packets of the owner's other devices: a phone names the chat it shows.
     public var onLive: (([String: String]) -> Void)?
@@ -249,6 +270,10 @@ public struct RemotePresence: Equatable, Sendable {
     private let device: String
     private var worker: Task<Void, Never>?
     private var retrySleep: Task<Void, Error>?
+    /// The pause before the next heartbeat; `probe` cuts it short.
+    private var heartbeatSleep: Task<Void, Error>?
+    /// The first known cause of the current connection's end.
+    private var disconnectReason: RemoteDisconnectReason?
     private var socket: (any RemoteSocket)?
     private var monitor: NWPathMonitor?
     private var online = true
@@ -261,6 +286,7 @@ public struct RemotePresence: Equatable, Sendable {
     private var injectedError: Error?
     private let heartbeatInterval: Duration
     private let deadline: Duration
+    private let lateHeartbeatThreshold: Duration
     private let monitorNetwork: Bool
 
     public init(role: String, device: String,
@@ -268,10 +294,11 @@ public struct RemotePresence: Equatable, Sendable {
                 ready: @escaping @MainActor () async throws -> Void,
                 factory: (@MainActor (URL) -> any RemoteSocket)? = nil,
                 heartbeatInterval: Duration = .seconds(15), deadline: Duration = .seconds(8),
-                monitorNetwork: Bool = true) {
+                lateHeartbeatThreshold: Duration = .seconds(5), monitorNetwork: Bool = true) {
         self.role = role; self.device = device; self.credentials = credentials; self.ready = ready
         self.factory = factory ?? { NativeRemoteSocket(url: $0) }
-        self.heartbeatInterval = heartbeatInterval; self.deadline = deadline; self.monitorNetwork = monitorNetwork
+        self.heartbeatInterval = heartbeatInterval; self.deadline = deadline
+        self.lateHeartbeatThreshold = lateHeartbeatThreshold; self.monitorNetwork = monitorNetwork
     }
     public static func retryDelay(attempt: Int, jitter: Double = Double.random(in: 0.8...1.2)) -> Double {
         min(30, pow(2, Double(min(max(attempt, 0), 5))) * max(0.8, min(jitter, 1.2)))
@@ -309,15 +336,27 @@ public struct RemotePresence: Equatable, Sendable {
     /// Only the transport is replaced; durable commands are never resubmitted here.
     func networkChanged(available: Bool, route: String) {
         guard worker != nil else { return }
-        let changed = online != available || (networkRoute != nil && networkRoute != route)
+        let routeChanged = networkRoute != nil && networkRoute != route
+        let changed = online != available || routeChanged
         online = available; networkRoute = route
         guard changed else { return }
+        onEvent(.networkChanged(available: available, routeChanged: routeChanged))
         networkRevision += 1
+        noteDisconnect(.networkChanged)
         socket?.close(); retrySleep?.cancel()
         peers = [:]; updatePresence()
         setState(available ? .retrying : .offline)
     }
-    public func stop() {
+    /// Checks the connection now: an immediate heartbeat, or a reconnect without the rest of the backoff.
+    public func probe() {
+        guard worker != nil, online else { return }
+        retrySleep?.cancel(); heartbeatSleep?.cancel()
+    }
+    private func noteDisconnect(_ reason: RemoteDisconnectReason) {
+        if disconnectReason == nil { disconnectReason = reason }
+    }
+    public func stop(reason: RemoteDisconnectReason = .stop) {
+        if worker != nil { onEvent(.disconnected(reason: reason)) }
         generation = UUID(); worker?.cancel(); worker = nil; retrySleep?.cancel(); retrySleep = nil
         monitor?.cancel(); monitor = nil; socket?.close(); socket = nil
         peers = [:]; updatePresence(); setState(.stopped)
@@ -325,6 +364,7 @@ public struct RemotePresence: Equatable, Sendable {
     /// A failed read/publish reconnects and reconciles. It never retries an execution.
     public func recover(from error: Error) {
         guard worker != nil else { return }
+        noteDisconnect(.syncFailed)
         injectedError = error; socket?.close(); retrySleep?.cancel()
     }
     private func run(ticket: UUID) async {
@@ -341,16 +381,21 @@ public struct RemotePresence: Equatable, Sendable {
                 guard revision == networkRevision, online else { continue }
                 let connection = ClosingRemoteSocket(factory(auth.url)); socket = connection
                 let began = ContinuousClock.now
-                do { try await connected(connection, auth: auth, ticket: ticket) }
+                do { try await connected(connection, auth: auth, ticket: ticket, attempt: attempt + 1) }
                 catch {
                     if ContinuousClock.now - began > .seconds(60) { attempt = 0 }
                     throw error
                 }
             } catch {
                 guard generation == ticket, !Task.isCancelled else { return }
+                let opened = socket != nil
                 socket?.close(); socket = nil; peers = [:]; updatePresence()
                 let cause = injectedError ?? error; injectedError = nil
-                if let terminal = Self.terminalState(for: cause) { setState(terminal); onError(cause); return }
+                let terminal = Self.terminalState(for: cause)
+                if terminal == .authenticationRequired { onEvent(.disconnected(reason: .authRequired)) }
+                // Without a socket this attempt never reached the server; `onError` and `onState` report it.
+                else if opened { onEvent(.disconnected(reason: disconnectReason ?? .socketError)) }
+                if let terminal { setState(terminal); onError(cause); return }
                 setState(online ? .retrying : .offline)
                 if online, revision != networkRevision { attempt = 0; continue }
                 onError(cause)
@@ -371,17 +416,18 @@ public struct RemotePresence: Equatable, Sendable {
         try await connection.send(String(decoding: data, as: UTF8.self))
         return id
     }
-    private func connected(_ connection: any RemoteSocket, auth: RemoteRealtimeCredentials, ticket: UUID) async throws {
+    private func connected(_ connection: any RemoteSocket, auth: RemoteRealtimeCredentials, ticket: UUID, attempt: Int) async throws {
         let topic = "realtime:remote:" + auth.owner.lowercased()
         let join = UUID().uuidString
-        heartbeatRef = nil; injectedError = nil
+        heartbeatRef = nil; injectedError = nil; disconnectReason = nil
         setState(.subscribing)
         var subscribed = false
         var replicationReady = false
         var synchronized = false
         let timeout = Task {
             try? await Task.sleep(for: deadline)
-            if !Task.isCancelled { connection.close() }
+            guard !Task.isCancelled, generation == ticket else { return }
+            noteDisconnect(.subscribeTimeout); connection.close()
         }
         var heartbeat: Task<Void, Never>?
         defer { timeout.cancel(); heartbeat?.cancel(); connection.close() }
@@ -432,13 +478,13 @@ public struct RemotePresence: Equatable, Sendable {
             switch event {
             case "phx_reply" where reference == join:
                 guard !subscribed else { continue }
-                guard payload["status"] as? String == "ok" else { throw RemoteFailure.realtimeProtocol }
+                guard payload["status"] as? String == "ok" else { noteDisconnect(.channelError); throw RemoteFailure.realtimeProtocol }
                 subscribed = true
                 heartbeat = Task { [weak self] in
                     guard let self else { return }
                     do {
                         while !Task.isCancelled {
-                            try await Task.sleep(for: heartbeatInterval)
+                            try await pauseBeforeHeartbeat()
                             let current = try await credentials()
                             try Task.checkCancellation()
                             guard generation == ticket else { return }
@@ -455,7 +501,8 @@ public struct RemotePresence: Equatable, Sendable {
                             heartbeatRef = beat
                             _ = try await send(connection, topic: "phoenix", event: "heartbeat", payload: [:], reference: beat)
                             try await Task.sleep(for: deadline)
-                            guard heartbeatRef == nil else { throw RemoteFailure.realtimeTimeout }
+                            try Task.checkCancellation()
+                            guard heartbeatRef == nil else { noteDisconnect(.heartbeatTimeout); throw RemoteFailure.realtimeTimeout }
                         }
                     } catch {
                         guard !Task.isCancelled, generation == ticket else { return }
@@ -464,9 +511,13 @@ public struct RemotePresence: Equatable, Sendable {
                 }
                 presenceChannel = (topic, join)
                 try await track(connection, topic: topic, join: join)
-            case "phx_error", "phx_close": throw URLError(.networkConnectionLost)
+            case "phx_error", "phx_close":
+                noteDisconnect(event == "phx_error" ? .channelError : .channelClosed)
+                throw URLError(.networkConnectionLost)
             case "system":
-                if ["error", "timeout"].contains(payload["status"] as? String ?? "") { throw URLError(.networkConnectionLost) }
+                if ["error", "timeout"].contains(payload["status"] as? String ?? "") {
+                    noteDisconnect(.systemError); throw URLError(.networkConnectionLost)
+                }
                 if payload["extension"] as? String == "system", payload["status"] as? String == "ok" { replicationReady = true }
             case "broadcast" where subscribed:
                 guard payload["event"] as? String == "changed", let data = payload["payload"] as? [String: Any],
@@ -491,11 +542,25 @@ public struct RemotePresence: Equatable, Sendable {
             if subscribed, replicationReady, !synchronized {
                 synchronized = true; timeout.cancel()
                 setState(.syncing)
-                try await ready()
+                do { try await ready() } catch { if generation == ticket { noteDisconnect(.syncFailed) }; throw error }
                 try Task.checkCancellation()
                 guard generation == ticket else { return }
                 setState(.connected)
+                onEvent(.connected(attempt: attempt))
             }
+        }
+    }
+    private func pauseBeforeHeartbeat() async throws {
+        let began = ContinuousClock.now
+        let sleep = Task { [heartbeatInterval] in try await Task.sleep(for: heartbeatInterval) }
+        heartbeatSleep = sleep
+        // A pause that `probe` cut short ends here like a complete one.
+        await withTaskCancellationHandler { _ = await sleep.result } onCancel: { sleep.cancel() }
+        if heartbeatSleep == sleep { heartbeatSleep = nil }
+        try Task.checkCancellation()
+        let elapsed = ContinuousClock.now - began
+        if elapsed > heartbeatInterval + lateHeartbeatThreshold {
+            onEvent(.lateHeartbeat(expectedSeconds: heartbeatInterval / .seconds(1), actualSeconds: elapsed / .seconds(1)))
         }
     }
     private func updatePresence() {

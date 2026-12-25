@@ -73,9 +73,13 @@ export const strings = {
   macOffline: ['Mac не в сети', 'Mac offline'],
   macUnreachableTitle: ['Нет связи с Mac', 'Cannot reach the Mac'],
   macUnreachableText: [
-    'Switchboard на Mac не отвечает: Mac спит или выключен, приложение закрыто, мобильный доступ выключен или у Mac нет сети. Новые команды подождут в облаке, и Mac обработает их, когда вернётся.',
-    'Switchboard on the Mac is not responding: the Mac is asleep or off, the app is closed, mobile access is off, or the Mac has no network. New commands wait in the cloud, and the Mac handles them when it is back.',
+    'Switchboard на Mac сейчас не отвечает, причина отсюда не видна. Новые сообщения подождут в облаке, и Mac получит их, когда связь вернётся.',
+    'Switchboard on the Mac is not responding right now; the reason is not visible from here. New messages wait in the cloud, and the Mac receives them when the connection is back.',
   ],
+  checkingConnection: ['Проверяю связь…', 'Checking connection…'],
+  checkAgain: ['Проверить снова', 'Check again'],
+  macStillUnreachable: ['Проверено только что — Mac всё ещё не отвечает', 'Checked just now — the Mac is still not responding'],
+  macRestored: ['Связь с Mac восстановлена', 'Connection to the Mac restored'],
   appRestartPending: ['Скоро перезапуск: ждём завершения чатов', 'Restart soon: waiting for chats to finish'],
   appRestarting: ['Switchboard перезапускается…', 'Switchboard is restarting…'],
   serverUnreachableTitle: ['Нет связи с сервером Switchboard', 'Cannot reach the Switchboard server'],
@@ -200,7 +204,7 @@ export const strings = {
 
   messageNotSent: ['Не отправлено', 'Not sent'],
   returnToComposer: ['Вернуть в поле ввода', 'Move to the message field'],
-  waitingOfflineMac: ['Отправлено · Mac не в сети', 'Sent · the Mac is offline'],
+  waitingOfflineMac: ['Ждёт Mac', 'Waiting for the Mac'],
 
   // Command status
   statusSending: ['Отправляем…', 'Sending…'],

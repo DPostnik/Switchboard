@@ -6,18 +6,26 @@ import type { EngineState } from '../sync/engine'
 /** A problem must last this long before a banner reports it: Presence and the socket flap briefly on every reconnect. */
 export const reachabilityGrace = 5000
 
-export type Reachability = 'ok' | 'server' | 'mac'
+/** A check that finds the Mac faster than this shows nothing. */
+export const checkingDelay = 500
+
+export type Reachability = 'ok' | 'checking' | 'server' | 'mac'
+
+type ReachabilityState = Pick<EngineState, 'connection' | 'macs' | 'synced' | 'checkingConnection'>
 
 /** What blocks the path to the Mac right now, without the grace period. Mac Presence is only known while the server is connected. */
-export function reachability(state: Pick<EngineState, 'connection' | 'macs' | 'synced'>, device: RemoteDevice | undefined): Reachability {
+export function reachability(state: ReachabilityState, device: RemoteDevice | undefined): Reachability {
   if (!state.synced) return 'ok'
-  if (['retrying', 'offline', 'failed'].includes(state.connection)) return 'server'
+  if (state.connection === 'offline' || state.connection === 'failed') return 'server'
+  const present = device !== undefined && state.macs.has(device.id.toLowerCase())
+  if (state.checkingConnection && device && !present && ['connecting', 'syncing', 'connected', 'retrying'].includes(state.connection)) return 'checking'
+  if (state.connection === 'retrying') return 'server'
   if (state.connection !== 'connected' || !device) return 'ok'
-  return state.macs.has(device.id.toLowerCase()) ? 'ok' : 'mac'
+  return present ? 'ok' : 'mac'
 }
 
-/** The reachability problem once it has lasted `reachabilityGrace`; recovery shows at once. */
-export function useReachability(state: Pick<EngineState, 'connection' | 'macs' | 'synced'>, device: RemoteDevice | undefined, grace = reachabilityGrace): Reachability {
+/** The reachability problem once it has lasted `reachabilityGrace`, a check after `checkingDelay`; recovery shows at once. */
+export function useReachability(state: ReachabilityState, device: RemoteDevice | undefined, grace = reachabilityGrace): Reachability {
   const current = reachability(state, device)
   const [shown, setShown] = useState<Reachability>('ok')
   useEffect(() => {
@@ -25,7 +33,7 @@ export function useReachability(state: Pick<EngineState, 'connection' | 'macs' |
       setShown(current)
       return
     }
-    const timer = setTimeout(() => setShown(current), grace)
+    const timer = setTimeout(() => setShown(current), current === 'checking' ? checkingDelay : grace)
     return () => clearTimeout(timer)
   }, [current, shown, grace])
   // Once a problem is on screen, a change of its kind shows at once.

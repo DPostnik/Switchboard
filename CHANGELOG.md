@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The web client now checks the connection when it opens or returns to the screen before it reports the Mac as unreachable, offers "Check again" with a clear result, and no longer guesses that the Mac is asleep; the Mac keeps its remote channel alive while the display is off, checks it when the display wakes, and logs why it disconnects.
+
 - Handoff plan steps now show "Not done" only when the agent reports it explicitly (or the step's chat failed), never because of words in the summary, on the Mac and in the web client; Overview rows no longer change size or move their text under the pointer.
 
 - Fixed chat input and clicks stopping across all chats after collapsing an expanded document or video preview, caused by SwiftUI's animated removal transition leaving the preview's transparent `NSViewRepresentable` host over the chat.

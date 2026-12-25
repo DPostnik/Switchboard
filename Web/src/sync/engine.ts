@@ -58,6 +58,13 @@ export interface WebTranscript {
   error: Bilingual | null
 }
 
+/** How the user's own check of a Mac ended. */
+export interface ConnectionCheck {
+  /** Lowercased device ID. */
+  device: string
+  outcome: 'unreachable' | 'restored'
+}
+
 export interface VoiceState {
   /** Chat key (`device:chat`) of the active dictation session, or null when idle. */
   key: string | null
@@ -70,6 +77,10 @@ export const idleVoice: VoiceState = { key: null, phase: null, partial: '' }
 export interface EngineState {
   connection: Connection
   error: Bilingual | null
+  /** The channel is being checked; until it ends, an absent Mac is not reported as unreachable. */
+  checkingConnection: boolean
+  /** Result of the check the user started, shown for a short time. */
+  checkResult: ConnectionCheck | null
   /** The first full read finished. */
   synced: boolean
   devices: RemoteDevice[]
@@ -140,6 +151,13 @@ class Cancelled extends Error {}
 
 const replicationWait = 5000
 const presenceIdle = 120_000
+/** A check ends after this time at the latest; longer than the 10 s a channel join may take. */
+const checkWindowMs = 15_000
+/** On a connected channel a present Mac shows up within this time. */
+const checkSettleMs = 3000
+const restoredResultMs = 4000
+/** "Checked just now" is not shown longer than this. */
+const unreachableResultMs = 60_000
 const webDebounce = 300
 const lastActiveDebounce = 2000
 const maxVoiceQueueFrames = 24
@@ -267,6 +285,13 @@ export class Engine {
   private voiceChannel: RealtimeChannel | null = null
   private voiceSubscribed = false
   private voiceSession: ActiveVoiceSession | null = null
+  /** The realtime channel itself: a successful read over HTTP says nothing about it. */
+  private channelState: 'idle' | 'subscribing' | 'subscribed' | 'disconnected' = 'idle'
+  /** The Mac the user asked to check. */
+  private checkDevice: string | null = null
+  private checkTimer: ReturnType<typeof setTimeout> | null = null
+  private settleTimer: ReturnType<typeof setTimeout> | null = null
+  private resultTimer: ReturnType<typeof setTimeout> | null = null
   private generation = 0
   private work = new SerialWork()
   private dirtyDevices = new Set<string>()
@@ -321,7 +346,7 @@ export class Engine {
     }
     const outgoing = parseOutgoing(sent)
     this.state = {
-      connection: 'stopped', error: null, synced: false, devices: [], commands: [], own: new Set(outgoing.map((item) => item.command.id)), macs: new Map(),
+      connection: 'stopped', error: null, checkingConnection: false, checkResult: null, synced: false, devices: [], commands: [], own: new Set(outgoing.map((item) => item.command.id)), macs: new Map(),
       receipts: Receipts.parse(stored), outgoing, undelivered: new Set(), inFlight: new Set(), chatErrors: {}, web: {}, lastActive: {}, webTables: null,
       readCompletions: {}, voice: idleVoice, live: {},
     }
@@ -373,17 +398,29 @@ export class Engine {
     const online = () => {
       if (this.state.connection === 'offline') this.set({ connection: 'retrying' })
       this.requestFullSync()
+      void this.checkConnection()
     }
     const offline = () => this.set({ connection: 'offline' })
     const visibility = () => this.visibilityChanged()
+    const pageshow = (event: PageTransitionEvent) => {
+      if (event.persisted) void this.checkConnection()
+    }
+    const focus = () => {
+      if (this.needsReconnect()) void this.checkConnection()
+    }
     window.addEventListener('online', online)
     window.addEventListener('offline', offline)
+    window.addEventListener('pageshow', pageshow)
+    window.addEventListener('focus', focus)
     document.addEventListener('visibilitychange', visibility)
     this.cleanup = [
       () => window.removeEventListener('online', online),
       () => window.removeEventListener('offline', offline),
+      () => window.removeEventListener('pageshow', pageshow),
+      () => window.removeEventListener('focus', focus),
       () => document.removeEventListener('visibilitychange', visibility),
     ]
+    this.beginCheck()
     void this.connect()
   }
 
@@ -414,6 +451,15 @@ export class Engine {
     this.clearProbeTimer()
     this.resolveReplicationReady?.()
     this.resolveReplicationReady = null
+    this.clearCheckTimers()
+    if (this.resultTimer) clearTimeout(this.resultTimer)
+    this.resultTimer = null
+    this.removeChannels()
+    this.channelState = 'idle'
+    this.set({ connection: 'stopped', macs: new Map(), checkingConnection: false, checkResult: null })
+  }
+
+  private removeChannels(): void {
     const channel = this.channel
     this.channel = null
     if (channel) void this.client.removeChannel(channel)
@@ -422,11 +468,99 @@ export class Engine {
     this.voiceChannel = null
     this.voiceSubscribed = false
     if (voiceChannel) void this.client.removeChannel(voiceChannel)
-    this.set({ connection: 'stopped', macs: new Map() })
+  }
+
+  // MARK: Connection check
+
+  private macPresent(): boolean {
+    const device = this.checkDevice ?? this.watched?.device
+    return device ? this.state.macs.has(device) : this.state.macs.size > 0
+  }
+
+  /** A channel that is still subscribing is left alone. */
+  private needsReconnect(): boolean {
+    return this.channelState === 'disconnected' || (this.channelState === 'subscribed' && !this.macPresent())
+  }
+
+  /** Checks the path to the Mac: reads again, and replaces the channel when it is down or does not show the Mac.
+   *  `deviceID` marks a check the user started, which reports its result. Commands are never sent again here. */
+  async checkConnection(deviceID?: string): Promise<void> {
+    if (this.stopped) return
+    if (deviceID) {
+      this.checkDevice = deviceID.toLowerCase()
+      this.setCheckResult(null)
+    }
+    if (this.state.checkingConnection || navigator.onLine === false) return
+    const reconnect = this.needsReconnect()
+    this.beginCheck()
+    if (reconnect) await this.replaceConnection()
+    else this.requestFullSync()
+  }
+
+  private beginCheck(): void {
+    this.clearCheckTimers()
+    this.set({ checkingConnection: true })
+    this.checkTimer = setTimeout(() => this.finishCheck(), checkWindowMs)
+  }
+
+  private clearCheckTimers(): void {
+    if (this.checkTimer) clearTimeout(this.checkTimer)
+    if (this.settleTimer) clearTimeout(this.settleTimer)
+    this.checkTimer = null
+    this.settleTimer = null
+  }
+
+  /** Ends a check once the Mac is there, or shortly after the channel works without it. */
+  private advanceCheck(): void {
+    if (!this.state.checkingConnection || this.state.connection !== 'connected') return
+    if (this.macPresent()) this.finishCheck()
+    else if (!this.settleTimer) this.settleTimer = setTimeout(() => this.finishCheck(), checkSettleMs)
+  }
+
+  private finishCheck(): void {
+    this.clearCheckTimers()
+    const device = this.checkDevice
+    const connected = this.state.connection === 'connected'
+    const present = this.macPresent()
+    this.checkDevice = null
+    this.set({ checkingConnection: false })
+    // Without the server nothing is known about the Mac; the server banner reports that.
+    if (device && connected) this.setCheckResult({ device, outcome: present ? 'restored' : 'unreachable' })
+  }
+
+  private setCheckResult(checkResult: ConnectionCheck | null): void {
+    if (this.resultTimer) clearTimeout(this.resultTimer)
+    this.resultTimer = checkResult
+      ? setTimeout(() => this.setCheckResult(null), checkResult.outcome === 'restored' ? restoredResultMs : unreachableResultMs)
+      : null
+    if (this.state.checkResult !== checkResult) this.set({ checkResult })
+  }
+
+  /** Replaces the socket too: after a suspended page it can look open while nothing arrives on it. */
+  private async replaceConnection(): Promise<void> {
+    const ticket = ++this.generation
+    if (this.retryTimer) clearTimeout(this.retryTimer)
+    this.retryTimer = null
+    this.work.cancel()
+    this.tracked = false
+    this.trackedLive = false
+    this.channelState = 'subscribing'
+    this.removeChannels()
+    this.set({ connection: 'connecting', macs: new Map() })
+    try {
+      await this.client.realtime.disconnect()
+    } catch {
+      // The next subscription opens a socket if none is left.
+    }
+    if (ticket !== this.generation || this.stopped) return
+    void this.connect()
+    // The data can be read before the channel is back.
+    this.requestFullSync()
   }
 
   private async connect(): Promise<void> {
     const ticket = ++this.generation
+    this.channelState = 'subscribing'
     this.replicationReady = false
     this.replicationPromise = new Promise<void>((resolve) => {
       this.resolveReplicationReady = resolve
@@ -453,6 +587,9 @@ export class Engine {
       const macs = presentMacs(channel.presenceState() as Record<string, unknown[]>)
       const previous = this.state.macs
       if (macs.size !== previous.size || [...macs].some(([id, restart]) => previous.get(id) !== restart)) this.set({ macs })
+      this.advanceCheck()
+      const result = this.state.checkResult
+      if (result?.outcome === 'unreachable' && macs.has(result.device)) this.setCheckResult(null)
       // A Mac that just started knows neither this tab's chat nor an earlier failure.
       if (this.watched && macs.has(this.watched.device) && !previous.has(this.watched.device)) this.restartLive()
       if (this.voiceSession && !macs.has(this.voiceSession.device)) {
@@ -468,14 +605,18 @@ export class Engine {
     })
     channel.subscribe((status, error) => {
       if (ticket !== this.generation || this.stopped) return
-      if (status === 'SUBSCRIBED') void this.subscribed(ticket)
-      else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+      if (status === 'SUBSCRIBED') {
+        this.channelState = 'subscribed'
+        void this.subscribed(ticket)
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        this.channelState = 'disconnected'
         this.work.cancel()
         this.tracked = false
         const message = (error as Error | undefined)?.message ?? ''
         const unauthorized = /unauthori[sz]ed|permission|denied|jwt/i.test(message)
         this.set({ connection: navigator.onLine === false ? 'offline' : unauthorized ? 'failed' : 'retrying', macs: new Map() })
       } else if (status === 'CLOSED') {
+        this.channelState = 'disconnected'
         this.tracked = false
         this.set({ connection: 'retrying', macs: new Map() })
         this.scheduleReconnect()
@@ -511,14 +652,7 @@ export class Engine {
       if (this.stopped) return
       // Callbacks of the old channel (its CLOSED included) belong to an older generation.
       this.generation += 1
-      const channel = this.channel
-      this.channel = null
-      if (channel) void this.client.removeChannel(channel)
-      this.cancelVoice(undefined, undefined, false)
-      const voiceChannel = this.voiceChannel
-      this.voiceChannel = null
-      this.voiceSubscribed = false
-      if (voiceChannel) void this.client.removeChannel(voiceChannel)
+      this.removeChannels()
       void this.connect()
     }, delay)
   }
@@ -572,7 +706,15 @@ export class Engine {
       void this.track(true)
       this.requestLive()
       this.requestFullSync()
+      void this.checkConnection()
     }
+  }
+
+  /** The connection after a successful read. Mac Presence is only known while the channel is subscribed. */
+  private connectionAfterRead(): Connection {
+    if (this.channelState === 'subscribing') return 'connecting'
+    if (this.channelState === 'disconnected') return this.state.connection === 'failed' ? 'failed' : 'retrying'
+    return 'connected'
   }
 
   private invalidated(payload: unknown): void {
@@ -735,7 +877,8 @@ export class Engine {
       meta.needsReconcile = true
     }
     const watchedBefore = this.watchedChat()
-    this.set({ devices, commands: [...updated, ...kept], lastActive, webTables, web, readCompletions, synced: true, error: null, connection: 'connected' })
+    this.set({ devices, commands: [...updated, ...kept], lastActive, webTables, web, readCompletions, synced: true, error: null, connection: this.connectionAfterRead() })
+    this.advanceCheck()
     this.watchedChatUpdated(watchedBefore)
     this.retryAttempt = 0
     this.resolveDelivery()
@@ -808,7 +951,11 @@ export class Engine {
     }
     this.resolveDelivery()
     if (this.state.commands.length > 600) this.set({ commands: this.state.commands.slice(0, 600) })
-    if (this.state.connection !== 'connected') this.set({ connection: 'connected', error: null })
+    const connection = this.connectionAfterRead()
+    if (this.state.connection !== connection) {
+      this.set({ connection, error: null })
+      this.advanceCheck()
+    }
   }
 
   // MARK: Web transcripts

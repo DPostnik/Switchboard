@@ -205,6 +205,99 @@ private let remoteTestDevice = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     try await eventually { reads == 2 && client.state == .connected }
 }
 
+@Test @MainActor func realtimeReportsWhyTheChannelClosedAndThatItCameBack() async throws {
+    let cases: [(RemoteDisconnectReason, @MainActor (ScriptedRemoteSocket, RemoteRealtime) throws -> Void)] = [
+        (.channelError, { socket, _ in try socket.push(event: "phx_error", payload: [:]) }),
+        (.channelClosed, { socket, _ in try socket.push(event: "phx_close", payload: [:]) }),
+        (.systemError, { socket, _ in try socket.push(event: "system", payload: ["status": "error"]) }),
+        (.socketError, { socket, _ in socket.close() }),
+        (.syncFailed, { _, client in client.recover(from: URLError(.timedOut)) })
+    ]
+    for (reason, fail) in cases {
+        var sockets: [ScriptedRemoteSocket] = []; var events: [RemoteRealtimeEvent] = []
+        let client = RemoteRealtime(role: "mac", device: remoteTestDevice, credentials: { credentials() }, ready: {},
+            factory: { _ in let socket = ScriptedRemoteSocket(); sockets.append(socket); return socket }, monitorNetwork: false)
+        client.onEvent = { events.append($0) }
+        client.start()
+        try await eventually { client.state == .connected }
+        try fail(sockets[0], client)
+        try await eventually { sockets.count == 2 && client.state == .connected }
+        client.stop(reason: .sleep); client.stop()
+        #expect(events == [.connected(attempt: 1), .disconnected(reason: reason), .connected(attempt: 2), .disconnected(reason: .sleep)])
+    }
+}
+
+@Test @MainActor func realtimeReportsTimeoutsNetworkChangesAndSignOut() async throws {
+    for join in [true, false] {
+        let socket = ScriptedRemoteSocket(); socket.acknowledgeJoin = join; socket.acknowledgeHeartbeat = false
+        var events: [RemoteRealtimeEvent] = []
+        let client = RemoteRealtime(role: "mac", device: remoteTestDevice, credentials: { credentials() }, ready: {},
+            factory: { _ in socket }, heartbeatInterval: .milliseconds(15), deadline: .milliseconds(500), monitorNetwork: false)
+        client.onEvent = { events.append($0) }
+        client.start()
+        try await eventually { events.contains(.disconnected(reason: join ? .heartbeatTimeout : .subscribeTimeout)) }
+        client.stop()
+    }
+    var events: [RemoteRealtimeEvent] = []
+    let client = RemoteRealtime(role: "mac", device: remoteTestDevice, credentials: { credentials() }, ready: {},
+        factory: { _ in ScriptedRemoteSocket() }, monitorNetwork: false)
+    client.onEvent = { events.append($0) }
+    client.start(); defer { client.stop() }
+    client.networkChanged(available: true, route: "wifi:en0")
+    try await eventually { client.state == .connected }
+    client.networkChanged(available: true, route: "ethernet:en1")
+    try await eventually { events.count == 4 }
+    #expect(events == [.connected(attempt: 1), .networkChanged(available: true, routeChanged: true),
+                       .disconnected(reason: .networkChanged), .connected(attempt: 1)])
+
+    var signedOut: [RemoteRealtimeEvent] = []
+    let refused = RemoteRealtime(role: "mac", device: remoteTestDevice, credentials: { throw RemoteFailure.signedOut }, ready: {}, monitorNetwork: false)
+    refused.onEvent = { signedOut.append($0) }
+    refused.start()
+    try await eventually { refused.state == .authenticationRequired }
+    #expect(signedOut == [.disconnected(reason: .authRequired)])
+}
+
+@Test @MainActor func realtimeReportsOnlyAHeartbeatThatRanLate() async throws {
+    for (threshold, late) in [(Duration.zero, true), (.seconds(60), false)] {
+        let socket = ScriptedRemoteSocket(); var events: [RemoteRealtimeEvent] = []
+        let client = RemoteRealtime(role: "mac", device: remoteTestDevice, credentials: { credentials() }, ready: {}, factory: { _ in socket },
+            heartbeatInterval: .milliseconds(20), deadline: .seconds(2), lateHeartbeatThreshold: threshold, monitorNetwork: false)
+        client.onEvent = { events.append($0) }
+        client.start()
+        try await eventually { client.state == .connected && socket.sent.contains { $0["event"] as? String == "heartbeat" } }
+        client.stop()
+        let reported = events.compactMap { event -> (Double, Double)? in
+            if case .lateHeartbeat(let expected, let actual) = event { (expected, actual) } else { nil }
+        }
+        #expect(reported.isEmpty == !late)
+        #expect(reported.allSatisfy { $0.0 == 0.02 && $0.1 > $0.0 })
+    }
+}
+
+@Test @MainActor func realtimeProbeSendsAHeartbeatNowAndEndsTheBackoff() async throws {
+    let socket = ScriptedRemoteSocket(); var events: [RemoteRealtimeEvent] = []
+    let client = RemoteRealtime(role: "mac", device: remoteTestDevice, credentials: { credentials() }, ready: {}, factory: { _ in socket },
+        heartbeatInterval: .seconds(600), monitorNetwork: false)
+    client.onEvent = { events.append($0) }
+    func beats() -> Int { socket.sent.filter { $0["event"] as? String == "heartbeat" }.count }
+    client.probe()
+    #expect(client.state == .stopped)
+    client.start()
+    // The heartbeat loop starts just after the subscription, so ask until it answers.
+    try await eventually { client.probe(); return beats() == 1 }
+    #expect(client.state == .connected && events == [.connected(attempt: 1)])
+    client.stop()
+
+    var attempts = 0
+    let failing = RemoteRealtime(role: "mac", device: remoteTestDevice, credentials: { attempts += 1; throw URLError(.timedOut) }, ready: {}, monitorNetwork: false)
+    failing.start(); defer { failing.stop() }
+    let began = ContinuousClock.now
+    // The pauses alone would take at least 0.8 + 1.6 + 3.2 + 6.4 s.
+    try await eventually { failing.probe(); return attempts >= 5 }
+    #expect(ContinuousClock.now - began < .seconds(5))
+}
+
 @Test @MainActor func realtimeAuthenticationFailureStopsInsteadOfRetrying() async throws {
     var attempts = 0
     let client = RemoteRealtime(role: "phone", device: "phone", credentials: {

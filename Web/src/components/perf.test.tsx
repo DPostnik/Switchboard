@@ -59,6 +59,8 @@ function makeState(device: RemoteDevice, messages: WebMessage[]): EngineState {
   return {
     connection: 'connected',
     error: null,
+    checkingConnection: false,
+    checkResult: null,
     synced: true,
     devices: [device],
     commands: [],
@@ -101,6 +103,7 @@ function makeNoopEngine(getState: () => EngineState): EngineLike {
     clearError() {},
     toggleVoice: async () => {},
     cancelVoice() {},
+    checkConnection: async () => {},
   }
 }
 
@@ -198,6 +201,7 @@ function makeSubscribableEngine(initial: EngineState, overrides: Partial<EngineL
     clearError() {},
     toggleVoice: async () => {},
     cancelVoice() {},
+    checkConnection: async () => {},
     ...overrides,
   }
   const setState = (next: EngineState) => {

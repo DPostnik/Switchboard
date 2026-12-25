@@ -61,6 +61,14 @@ export class PreviewEngine implements EngineLike {
 
   watch(): void {}
 
+  async checkConnection(deviceID?: string): Promise<void> {
+    if (this.state.checkingConnection) return
+    this.set({ checkingConnection: true, checkResult: null })
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    const device = deviceID?.toLowerCase()
+    this.set({ checkingConnection: false, checkResult: device ? { device, outcome: this.state.macs.has(device) ? 'restored' : 'unreachable' } : null })
+  }
+
   async markRead(device: string, project: string, chat: string, completionID: string): Promise<boolean> {
     if (!completionID) return false
     const key = chatKey(device, chat)

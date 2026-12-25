@@ -203,6 +203,8 @@ import UniformTypeIdentifiers
     private var apiKey = ""
     private let makeClient: (String, String) throws -> RemoteAPI
     private var assertion: IOPMAssertionID = 0
+    /// Keeps App Nap from throttling the heartbeat while the display is off. The system may still sleep when idle.
+    private(set) var activity: (any NSObjectProtocol)?
     private let configFile: URL
     private let setupFile: URL
     private let journal = RemoteJournal(file: Locations.root.appendingPathComponent("mobile-remote-journal.json"))
@@ -337,6 +339,7 @@ import UniformTypeIdentifiers
             modelChanges = model.changes.merge(with: transcriptChanges.map { _ in () }, model.overviewChanges).sink { [weak self] _ in self?.requestPublication() }
             observePowerAndSleep()
             updateSleepAssertion()
+            updateActivity()
             channel.start()
             configurePush()
         } catch { password = ""; fail(error.localizedDescription) }
@@ -344,6 +347,18 @@ import UniformTypeIdentifiers
     private func attach(_ channel: RemoteRealtime) {
         realtime = channel
         var live = channel.presence.livePhones
+        channel.onEvent = { event in
+            switch event {
+            case .connected(let attempt):
+                AppLog.remote.notice("Remote channel connected, attempt \(attempt, privacy: .public)")
+            case .disconnected(let reason):
+                AppLog.remote.notice("Remote channel disconnected: \(reason.rawValue, privacy: .public)")
+            case .lateHeartbeat(let expected, let actual):
+                AppLog.remote.notice("Remote heartbeat late: expected after \(expected, format: .fixed(precision: 1), privacy: .public) s, ran after \(actual, format: .fixed(precision: 1), privacy: .public) s")
+            case .networkChanged(let available, let routeChanged):
+                AppLog.remote.notice("Remote network changed: available \(available, privacy: .public), route changed \(routeChanged, privacy: .public)")
+            }
+        }
         channel.onLive = { [weak self] in self?.receiveLive($0) }
         channel.onPresence = { [weak self] peers in
             guard let self else { return }
@@ -950,22 +965,19 @@ import UniformTypeIdentifiers
         replies = [:]; endedReplies = [:]; sentActivity = [:]; phoneChats = [:]
         invalidatePublishState()
         phonePresent = false; phoneActiveUntil = nil
-        releaseSleepAssertion()
+        releaseSleepAssertion(); updateActivity()
         status = L10n.text("Удалённый доступ выключен. Очередь в облаке сохранена.", "Remote access disabled. Cloud queue retained.")
     }
     private func observePowerAndSleep() {
         let center = NSWorkspace.shared.notificationCenter
         workspaceObservers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.sleeping = true; self.publication.cancel(); self.commandWork.cancel(); self.realtime?.stop(); self.releaseSleepAssertion()
-            }
+            Task { @MainActor in self?.systemWillSleep() }
         })
         workspaceObservers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.enabled else { return }
-                self.sleeping = false; self.updateSleepAssertion(); self.realtime?.start()
-            }
+            Task { @MainActor in self?.systemDidWake() }
+        })
+        workspaceObservers.append(center.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.displayDidWake() }
         })
         powerSource = IOPSNotificationCreateRunLoopSource({ context in
             guard let context else { return }
@@ -976,6 +988,30 @@ import UniformTypeIdentifiers
             }
         }, Unmanaged.passUnretained(self).toOpaque()).takeRetainedValue()
         if let powerSource { CFRunLoopAddSource(CFRunLoopGetMain(), powerSource, .commonModes) }
+    }
+    func systemWillSleep() {
+        guard enabled else { return }
+        AppLog.remote.notice("Mac goes to sleep, remote channel stops")
+        sleeping = true; publication.cancel(); commandWork.cancel(); realtime?.stop(reason: .sleep)
+        releaseSleepAssertion(); updateActivity()
+    }
+    func systemDidWake() {
+        guard enabled else { return }
+        AppLog.remote.notice("Mac woke, remote channel starts")
+        sleeping = false; updateSleepAssertion(); updateActivity(); realtime?.start()
+    }
+    /// The Mac kept running with its display off; someone is back, so a dead connection must not wait for the next heartbeat.
+    func displayDidWake() {
+        guard enabled, !sleeping else { return }
+        AppLog.remote.notice("Display woke, checking the remote channel")
+        realtime?.probe()
+    }
+    private func updateActivity() {
+        if enabled, !sleeping {
+            activity = activity ?? ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Switchboard Remote Access")
+        } else if let current = activity {
+            ProcessInfo.processInfo.endActivity(current); activity = nil
+        }
     }
     func forgetCloudCopy() async {
         await turnOff()
