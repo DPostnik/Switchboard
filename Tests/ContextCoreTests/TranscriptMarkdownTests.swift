@@ -122,7 +122,8 @@ $ swift test
     let bold = location(of: "жирным", in: view)
     #expect((storage.attribute(.font, at: bold, effectiveRange: nil) as? NSFont)?.fontDescriptor.symbolicTraits.contains(.bold) == true)
     #expect(storage.attribute(.strikethroughStyle, at: location(of: "зачёркнутым", in: view), effectiveRange: nil) != nil)
-    #expect(storage.attribute(.backgroundColor, at: location(of: "выделенным", in: view), effectiveRange: nil) != nil)
+    #expect(storage.attribute(.textHighlight, at: location(of: "выделенным", in: view), effectiveRange: nil) != nil)
+    #expect(storage.attribute(.backgroundColor, at: location(of: "выделенным", in: view), effectiveRange: nil) == nil)
     // Keywords are colored, numbers right-aligned in tables.
     let keyword = location(of: "struct", in: view)
     #expect(storage.attribute(.foregroundColor, at: keyword, effectiveRange: nil) as? NSColor == TranscriptMarkdown.color(.keyword))
@@ -773,4 +774,86 @@ private let cacheFixture = sampleAnswer + """
                         conversationID: "flag", followOutput: false, isWorking: true)
     #expect(rollbackView.incrementalEditCount == 0)
     #expect(renderSignature(defaultView) == renderSignature(rollbackView))
+}
+
+@Test @MainActor func doubleEqualsInComparisonsAndCodeStayLiteralWhileBoundedHighlightsStayInsideBubble() throws {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+
+    let comparisons = "when autoAdvanceEnabled==true, pause .planModified if approvedSteps[stepKey]==nil and confirm autoAdvanceEnabled==false; also a==1, b==2, foo()==true, bar()==false, x == 1 && y == 2, a===b, ===="
+    let codeSample = "Inline `autoAdvanceEnabled==true` and `==not highlighted==`.\n\n```swift\nlet ok = ==still literal==\n```"
+
+    // Both user and assistant messages keep comparisons and code verbatim, and copying returns the exact typed text.
+    for kind in ["user", "assistant"] {
+        let view = TranscriptScrollView(pasteboard: pasteboard)
+        view.frame = NSRect(x: 0, y: 0, width: 520, height: 600)
+        view.update(items: [
+            TranscriptItem(id: "m1", kind: kind, text: comparisons),
+            TranscriptItem(id: "m2", kind: kind, text: codeSample),
+        ], conversationID: "eq-\(kind)", followOutput: false)
+        view.layoutSubtreeIfNeeded()
+
+        let storage = try #require(view.transcript.textStorage)
+        let rendered = view.transcript.string
+        #expect(rendered.contains(comparisons), "Missing literal comparisons in \(kind) message")
+        #expect(rendered.contains("autoAdvanceEnabled==true"))
+        #expect(rendered.contains("approvedSteps[stepKey]==nil"))
+        #expect(rendered.contains("autoAdvanceEnabled==false"))
+        #expect(rendered.contains("==not highlighted=="))
+        #expect(rendered.contains("let ok = ==still literal=="))
+
+        var highlightCount = 0
+        storage.enumerateAttribute(.textHighlight, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
+            if value != nil { highlightCount += 1 }
+        }
+        #expect(highlightCount == 0, "Unexpected highlight in \(kind) message")
+
+        // Copy button returns exact typed text; displayed text for selection/Cmd+C also matches typed text.
+        _ = view.textView(view.transcript, clickedOnLink: "contextdesk-copy:m1", at: 0)
+        #expect(pasteboard.string(forType: .string) == comparisons)
+    }
+
+    // Real ==highlight== with clear boundaries works, strips markers, avoids .backgroundColor collision with find bar,
+    // and stays strictly inside a user bubble across wrapped lines.
+    let highlightedPhrase = "first highlighted part that wraps cleanly across a narrow user bubble onto the next line"
+    let userText = "Check ==\(highlightedPhrase)== and (==note==) right after autoAdvanceEnabled==true."
+    let view = TranscriptScrollView()
+    view.frame = NSRect(x: 0, y: 0, width: 760, height: 420)
+    view.update(items: [TranscriptItem(id: "u", kind: "user", text: userText)],
+                conversationID: "eq-bubble", followOutput: false)
+    view.layoutSubtreeIfNeeded()
+
+    let storage = try #require(view.transcript.textStorage)
+    let text = view.transcript.string as NSString
+    let phraseRange = text.range(of: highlightedPhrase)
+    try #require(phraseRange.location != NSNotFound)
+    #expect(!view.transcript.string.contains("==\(highlightedPhrase)=="))
+    #expect(view.transcript.string.contains("autoAdvanceEnabled==true"))
+    #expect(storage.attribute(.textHighlight, at: phraseRange.location, effectiveRange: nil) != nil)
+    #expect(storage.attribute(.backgroundColor, at: phraseRange.location, effectiveRange: nil) == nil)
+    let noteRange = text.range(of: "note")
+    try #require(noteRange.location != NSNotFound)
+    #expect(storage.attribute(.textHighlight, at: noteRange.location, effectiveRange: nil) != nil)
+
+    // Verify the highlight wraps across at least 2 lines and never paints to the left of the user bubble.
+    let manager = try #require(view.transcript.layoutManager)
+    let container = try #require(view.transcript.textContainer)
+    manager.ensureLayout(for: container)
+    let glyphs = manager.glyphRange(forCharacterRange: phraseRange, actualCharacterRange: nil)
+    var lineRects: [NSRect] = []
+    manager.enumerateLineFragments(forGlyphRange: glyphs) { rect, _, _, _, _ in lineRects.append(rect) }
+    #expect(lineRects.count >= 2)
+
+    let inset = try #require(storage.attribute(.outgoingBubble, at: phraseRange.location, effectiveRange: nil) as? CGFloat)
+    #expect(inset > 40)
+    let origin = view.transcript.textContainerOrigin
+    let bitmap = try #require(view.transcript.bitmapImageRepForCachingDisplay(in: view.transcript.bounds))
+    view.transcript.cacheDisplay(in: view.transcript.bounds, to: bitmap)
+    let scale = CGFloat(bitmap.pixelsWide) / max(1, view.transcript.bounds.width)
+    let outsideX = Int(((origin.x + inset * 0.5) * scale).rounded())
+    for lineRect in lineRects {
+        let midY = Int(((origin.y + lineRect.midY) * scale).rounded())
+        let outsideColor = try #require(bitmap.colorAt(x: outsideX, y: midY)?.usingColorSpace(.deviceRGB))
+        #expect(outsideColor.alphaComponent < 0.02, "Highlight painted outside user bubble at x=\(outsideX), y=\(midY)")
+    }
 }

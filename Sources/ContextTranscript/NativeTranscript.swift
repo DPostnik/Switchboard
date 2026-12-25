@@ -2738,8 +2738,16 @@ final class BubbleLayoutManager: NSLayoutManager {
             let baseline = self.location(forGlyphAt: part.location).y
             let line = self.lineFragmentRect(forGlyphAt: part.location, effectiveRange: nil)
             let height = font.ascender - font.descender + 2 * rise
-            let box = NSRect(x: origin.x + rect.minX - pad, y: origin.y + line.minY + baseline - font.ascender - rise,
+            var box = NSRect(x: origin.x + rect.minX - pad, y: origin.y + line.minY + baseline - font.ascender - rise,
                              width: rect.width + 2 * pad, height: height)
+            let character = self.characterIndexForGlyph(at: part.location)
+            if character < storage.length,
+               let inset = storage.attribute(.outgoingBubble, at: character, effectiveRange: nil) as? CGFloat {
+                let left = origin.x + inset + 6, right = origin.x + container.containerSize.width - 6
+                let minX = max(box.minX, left), maxX = min(box.maxX, right)
+                guard maxX > minX else { return }
+                box = NSRect(x: minX, y: box.minY, width: maxX - minX, height: box.height)
+            }
             let corner = radius ?? height / 2
             NSBezierPath(roundedRect: box, xRadius: corner, yRadius: corner).fill()
         }
@@ -2942,6 +2950,11 @@ final class BubbleLayoutManager: NSLayoutManager {
             DeskPalette.ns.border.setFill()
             NSRect(x: origin.x + left, y: origin.y + bounds.midY.rounded() - 0.5,
                    width: max(1, container.containerSize.width - padding - left), height: 1).fill()
+        }
+        storage.enumerateAttribute(.textHighlight, in: characters, options: fast) { value, range, _ in
+            guard value != nil else { return }
+            DeskPalette.ns.attention.withAlphaComponent(0.22).setFill()
+            fillRuns(range, in: storage, container: container, origin: origin, pad: 2, rise: 1, radius: 3)
         }
         storage.enumerateAttribute(.inlineChip, in: characters) { value, range, _ in
             guard let raw = value as? Int, let chip = TranscriptLinks.Chip(rawValue: raw) else { return }

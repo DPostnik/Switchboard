@@ -28,4 +28,13 @@ describe('chat references in messages', () => {
     expect(targets(mac, null)).toEqual([])
     expect(renderMarkdown(mac, null)).toContain(mac)
   })
+
+  it('keeps == comparisons and ==text== literal in markdown', () => {
+    const sample = 'autoAdvanceEnabled==true, approvedSteps[stepKey]==nil and ==text=='
+    const rendered = renderMarkdown(sample, null)
+    expect(rendered).toContain('autoAdvanceEnabled==true')
+    expect(rendered).toContain('approvedSteps[stepKey]==nil')
+    expect(rendered).toContain('==text==')
+    expect(rendered).not.toContain('<mark')
+  })
 })

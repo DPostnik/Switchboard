@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 extension NSAttributedString.Key {
     /// Rounded background behind inline code and link chips; value is `TranscriptLinks.Chip`.
     static let inlineChip = NSAttributedString.Key("ContextDeskInlineChip")
+    /// Highlighted prose (`==highlight==`), drawn per line fragment inside the message bubble.
+    static let textHighlight = NSAttributedString.Key("ContextDeskTextHighlight")
     /// Line number of a file reference such as `View.swift:42`.
     static let fileLine = NSAttributedString.Key("ContextDeskFileLine")
 }
@@ -415,7 +417,9 @@ extension NSAttributedString.Key {
 
     // Built once: creating detectors per text run dominated rendering of long documents.
     private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-    private static let highlightExpression = try? NSRegularExpression(pattern: #"==(?=\S)(.+?)(?<=\S)=="#)
+    private static let highlightExpression = try? NSRegularExpression(
+        pattern: #"(?:^|(?<=[\s(\[{"'«„“‘]))==(?![=\s])(.+?)(?<![=\s])==(?=$|[\s.,;:!?)\]}"'»“”’—–])"#
+    )
     private static let footnoteExpression = try? NSRegularExpression(pattern: #"\[\^([^\]\s]+)\]"#)
     private static var plainPathExpression: NSRegularExpression?
     private static func plainPath(_ pattern: String) -> NSRegularExpression? {
@@ -429,7 +433,7 @@ extension NSAttributedString.Key {
         for match in highlight?.matches(in: chunk.string, range: NSRange(location: 0, length: chunk.length)).reversed() ?? [] {
             guard chunk.attribute(.link, at: match.range.location, effectiveRange: nil) == nil else { continue }
             let inner = chunk.attributedSubstring(from: match.range(at: 1)).mutableCopy() as! NSMutableAttributedString
-            inner.addAttribute(.backgroundColor, value: DeskPalette.ns.attention.withAlphaComponent(0.22), range: NSRange(location: 0, length: inner.length))
+            inner.addAttribute(.textHighlight, value: true, range: NSRange(location: 0, length: inner.length))
             chunk.replaceCharacters(in: match.range, with: inner)
         }
         let footnote = Self.footnoteExpression
