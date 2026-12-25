@@ -4,6 +4,7 @@
 import type { Bilingual } from '../i18n'
 import { isQueueControlText, newCommandID } from './commands'
 import type { TranscriptMessage } from './messages'
+import { displayPastedTexts, hasPastedTexts } from './pastedText'
 import { chatKey, receiptKey, type Receipts } from './receipts'
 import type { RemoteChat, RemoteCommand } from './types'
 
@@ -36,6 +37,11 @@ interface DeliveryState {
 const knownIDs = 20
 const keptMessages = 50
 const keptMs = 24 * 60 * 60 * 1000
+
+/** The Mac rewrites the text of such a message with file paths, which contain the command ID. */
+function hasFiles(item: Outgoing): boolean {
+  return Boolean(item.photoCount || item.command.attachment_ids?.length) || hasPastedTexts(item.command.text)
+}
 
 /** Messages the user sent to an existing chat, not commands that only use the same kinds. */
 export function isMessageCommand(command: Pick<RemoteCommand, 'kind' | 'text'>): boolean {
@@ -119,8 +125,7 @@ export function matchOutgoing(items: readonly Outgoing[], messages: readonly Tra
       if (!position.has(earlier.id)) take(item, earlier.text, (entry) => !entry.temporary)
     }
     const { id, text } = item.command
-    // Paths of photos and files on the Mac contain the command ID.
-    const own = item.photoCount || item.command.attachment_ids?.length
+    const own = hasFiles(item)
       ? entries.find((entry) => !entry.temporary && entry.text.toLowerCase().includes(id.toLowerCase())) : undefined
     if (own) own.rest = cut(own.rest, normalized(text), own.truncated) ?? ''
     const entry = own ?? take(item, text, (value) => !value.temporary)
@@ -192,7 +197,7 @@ export function advanceOutgoing(list: readonly Outgoing[], commands: readonly Re
       if (row) {
         const listed = chat.running ? chat.turn ?? '' : 'paused'
         // An edit in the queue changes the text that will reach the transcript.
-        const text = row.truncated || item.photoCount || item.command.attachment_ids?.length ? item.command.text : row.text
+        const text = row.truncated || hasFiles(item) ? item.command.text : row.text
         if (item.listed !== listed || item.command.text !== text) changed.set(id, { ...item, listed, command: { ...item.command, text } })
       } else if (item.listed != null) {
         // The queue moves only when a turn ends or starts: gone during the same turn or pause means removed by the user.
@@ -252,7 +257,7 @@ export function withOutgoing(messages: TranscriptMessage[], items: readonly Outg
     if (item.listed != null && chat.queue?.some((row) => row.command?.toLowerCase() === item.command.id.toLowerCase())) continue
     if (waitsInQueue(item, current, chat)) continue
     const row: ShownMessage = {
-      id: 'outgoing:' + item.command.id, role: 'user', text: item.command.text, truncated: false, full: true, outgoing: item,
+      id: 'outgoing:' + item.command.id, role: 'user', text: displayPastedTexts(item.command.text), truncated: false, full: true, outgoing: item,
       ...(item.command.photos?.length ? { images: item.command.photos.map((photo, index) => ({ id: photo.id, name: `photo-${index + 1}.jpg`, mimeType: 'image/jpeg', data: photo.data })) } : {}),
     }
     if (current !== 'submitted') {

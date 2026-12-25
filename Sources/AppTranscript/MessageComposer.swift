@@ -332,12 +332,20 @@ public final class ComposerTextView: NSTextView {
            let file = try? DroppedFiles.savePasted(png: png, in: DroppedFiles.directory) {
             insertPaths([file], at: selectedRange()); return
         }
+        if let text = pasteboard.string(forType: .string), attachLargePaste(text) { return }
         super.paste(sender)
+    }
+    /// A large plain text becomes a file shown as a chip; false leaves the text to the normal paste.
+    func attachLargePaste(_ text: String) -> Bool {
+        guard isEditable, text.utf8.count > DroppedFiles.largePasteThresholdBytes,
+              let file = try? DroppedFiles.savePasted(text: text, in: DroppedFiles.directory) else { return false }
+        insertPaths([file], at: selectedRange())
+        return true
     }
     /// Paths one per line, separated from the text around them so each is found as a path.
     func insertPaths(_ urls: [URL], at range: NSRange) {
-        // Images go in brackets: each stays one chip whatever is typed next to it.
-        let paths = urls.filter(\.isFileURL).map { TranscriptImagePaths.isImage($0) ? TranscriptImagePaths.chipText($0.path) : $0.path }
+        // Images and app-owned text files go in brackets: each stays one chip whatever is typed next to it.
+        let paths = urls.filter(\.isFileURL).map { TranscriptImagePaths.isImage($0) || TranscriptImagePaths.isAttachedText($0) ? TranscriptImagePaths.chipText($0.path) : $0.path }
         guard !paths.isEmpty else { return }
         let text = string as NSString
         let before = range.location > 0 ? text.character(at: range.location - 1) : 0x0A

@@ -14,6 +14,14 @@ import Testing
         #expect(file.lastPathComponent.hasPrefix("Pasted image 2026-11-0") && file.pathExtension == "png")
         #expect(try Data(contentsOf: file) == Data([1, 2, 3]))
     }
+    @Test func largePastedTextIsSavedAsTextFile() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = try DroppedFiles.savePasted(text: "Привет\n", in: root, date: Date(timeIntervalSince1970: 0))
+        #expect(file.lastPathComponent.wholeMatch(of: /Pasted text \d{4}-\d\d-\d\d at \d\d\.\d\d\.\d\d\.txt/) != nil)
+        #expect(UUID(uuidString: file.deletingLastPathComponent().lastPathComponent) != nil)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "Привет\n")
+    }
     @Test func emptyDraftBecomesThePath() {
         #expect(DroppedFiles.appending([shot], to: "") == "[" + shot.path + "]")
     }

@@ -1,3 +1,4 @@
+import CryptoKit
 @_spi(NativeProtocol) import CodexAdapter
 import AgentContract
 import AppCore
@@ -382,5 +383,38 @@ import TestSupport
     } catch {
         await model.shutdown()
         throw error
+    }
+}
+
+@Test func largePastesFromTheWebBecomeInboxFiles() throws {
+    let project = UUID()
+    func block(name: String = "a.txt", bytes: Int = 12, sha: String? = nil) -> String {
+        let digest = sha ?? SHA256.hash(data: Data("Привет".utf8)).map { String(format: "%02x", $0) }.joined()
+        return "[switchboard-pasted-text v1 name=\"\(name)\" bytes=\(bytes) sha256=\(digest)]\n0J/RgNC40LLQtdGC\n[/switchboard-pasted-text]"
+    }
+    func command(_ text: String) -> RemoteCommand {
+        RemoteCommand(owner: UUID().uuidString, device: UUID().uuidString, project: project.uuidString, chat: "chat-paste", kind: "send", text: text)
+    }
+    let inbox = RemoteAttachmentInbox.folder(project: project, chat: "chat-paste")
+    defer { try? FileManager.default.removeItem(at: inbox) }
+
+    let sent = command("Look\n\n" + block() + "\n\n" + block(name: "b.txt"))
+    let local = try RemoteAttachmentInbox.materializePastedTexts(sent)
+    let folder = inbox.appendingPathComponent(sent.id.lowercased())
+    let file = folder.appendingPathComponent("a.txt")
+    #expect(try String(contentsOf: file, encoding: .utf8) == "Привет")
+    #expect(local.text.hasPrefix("Look\n\n") && !local.text.contains("switchboard-pasted-text"))
+    #expect(local.text.hasSuffix(file.path + "\n" + folder.appendingPathComponent("b.txt").path))
+    #expect(RemoteAttachmentInbox.receiptFolders(local.text, inbox: inbox).map(\.path) == [folder.path])
+
+    // Text that is no complete block stays as typed.
+    let plain = command("Why [switchboard-pasted-text v1 name=\"a.txt\"?")
+    #expect(try RemoteAttachmentInbox.materializePastedTexts(plain).text == plain.text)
+
+    for bad in [block(name: "../a.txt"), block(name: ".a.txt"), block(name: ""), block(name: "a.sh"), block(bytes: 11),
+                block(sha: String(repeating: "0", count: 64)), block() + "\n" + block(name: "A.txt")] {
+        let refused = command(bad)
+        #expect(throws: RemoteFailure.self) { try RemoteAttachmentInbox.materializePastedTexts(refused) }
+        #expect(!FileManager.default.fileExists(atPath: inbox.appendingPathComponent(refused.id.lowercased()).path))
     }
 }

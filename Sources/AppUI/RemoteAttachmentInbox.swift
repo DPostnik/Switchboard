@@ -105,6 +105,55 @@ enum RemoteAttachmentInbox {
         return local
     }
 
+    /// A text the web attached inside `command.text` (`Web/src/protocol/pastedText.ts`): the cloud stores no text files.
+    private static let pastedText = try? NSRegularExpression(
+        pattern: #"\[switchboard-pasted-text v1 name="([^"\n]*+)" bytes=([0-9]{1,7}) sha256=([0-9a-f]{64})\]\n([A-Za-z0-9+/=]*+)\n\[/switchboard-pasted-text\]\n?"#)
+
+    /// Writes the attached texts to the command's inbox folder and names them in the message instead of their data.
+    /// Throws before anything is written when a block fails its checks; text that is no complete block stays as typed.
+    static func materializePastedTexts(_ command: RemoteCommand) throws -> RemoteCommand {
+        guard RemoteCommand.messageKinds.contains(command.kind), let pastedText else { return command }
+        let source = command.text as NSString
+        let blocks = pastedText.matches(in: command.text, range: NSRange(location: 0, length: source.length))
+        guard !blocks.isEmpty else { return command }
+        try command.validate()
+        guard UUID(uuidString: command.id) != nil, let project = UUID(uuidString: command.project) else { throw RemoteFailure.invalidCommand }
+        var files: [(name: String, data: Data)] = []
+        for block in blocks {
+            let name = source.substring(with: block.range(at: 1))
+            guard isSafeName(name), !files.contains(where: { $0.name.lowercased() == name.lowercased() }),
+                  let data = Data(base64Encoded: source.substring(with: block.range(at: 4))), !data.isEmpty,
+                  data.count == Int(source.substring(with: block.range(at: 2))), String(data: data, encoding: .utf8) != nil,
+                  SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == source.substring(with: block.range(at: 3))
+            else { throw RemoteFailure.invalidCommand }
+            files.append((name, data))
+        }
+        let destination = folder(project: project, chat: command.chat).appendingPathComponent(command.id.lowercased(), isDirectory: true)
+        guard destination.standardizedFileURL.path == destination.resolvingSymlinksInPath().standardizedFileURL.path else { throw RemoteFailure.invalidCommand }
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var paths: [String] = []
+        for file in files {
+            let url = destination.appendingPathComponent(file.name)
+            try file.data.write(to: url, options: .withoutOverwriting)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            paths.append(url.path)
+        }
+        let text = NSMutableString(string: source)
+        for block in blocks.reversed() { text.replaceCharacters(in: block.range, with: "") }
+        let typed = (text as String).trimmingCharacters(in: .whitespacesAndNewlines)
+        var local = command
+        local.text = typed.isEmpty ? "" : typed + "\n\n"
+        // `receive` adds the same notice for the command's other attachments, and each notice lists the folder's images again.
+        if command.attachment_ids == nil { local.text += L10n.text(noticeRU, noticeEN) + destination.path + "\n" }
+        local.text += paths.joined(separator: "\n")
+        return local
+    }
+
+    private static func isSafeName(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 255 && !name.hasPrefix(".") && !name.contains("/")
+            && name.lowercased().hasSuffix(".txt") && !name.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+    }
+
     private struct Receipt: Codable { let digest: String; let command: String; let attachment: String }
     private static func receiptFolder(project: UUID, chat: String) -> URL {
         Locations.root.appendingPathComponent("remote-audio-jobs").appendingPathComponent(folder(project: project, chat: chat).lastPathComponent)

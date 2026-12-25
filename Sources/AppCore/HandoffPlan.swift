@@ -229,6 +229,8 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
     public var result: HandoffPlanStepResult?
     public var summary: String?
     public var commitSHA: String?
+    /// Files of `commitSHA`, collected and capped by `complete_handoff_step`.
+    public var changedFiles: [String]?
     public var nextStepNotes: String?
     public var completedAt: Date?
     public var completedByChatID: String?
@@ -249,6 +251,7 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
         result: HandoffPlanStepResult? = nil,
         summary: String? = nil,
         commitSHA: String? = nil,
+        changedFiles: [String]? = nil,
         nextStepNotes: String? = nil,
         completedAt: Date? = nil,
         completedByChatID: String? = nil
@@ -268,6 +271,7 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
         self.result = result
         self.summary = summary
         self.commitSHA = commitSHA
+        self.changedFiles = changedFiles
         self.nextStepNotes = nextStepNotes
         self.completedAt = completedAt
         self.completedByChatID = completedByChatID

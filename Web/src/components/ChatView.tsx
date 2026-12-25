@@ -6,6 +6,7 @@ import { chatLinkID, chatReferenceLink, chatReferencePattern, extractChatLinkIDs
 import { mergeLive, withLiveActivity } from '../protocol/live'
 import { mergeTranscript, type TranscriptMessage } from '../protocol/messages'
 import { canRetry, deliveryPhase, outgoingKey, withOutgoing, type Outgoing } from '../protocol/outgoing'
+import { displayPastedTexts } from '../protocol/pastedText'
 import { chatKey, creationKey } from '../protocol/receipts'
 import { agentTitle, elapsedSeconds, expiryDate, findProject, isChatUnread } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteCrossReview, RemoteCrossReviewStage, RemoteDevice, RemoteTurnProgress } from '../protocol/types'
@@ -97,13 +98,13 @@ export function ChatView({ engine, state: stateProp, device, chatID, covered = f
       ?? chatOutgoing(state, key)[0]?.command
     return (
       <section className="chat">
-        <Toolbar title={creation?.text.split('\n')[0].slice(0, 80) || s('newChat')} subtitle={findProject(device, creation?.project)?.name} />
+        <Toolbar title={(creation && displayPastedTexts(creation.text).split('\n')[0].slice(0, 80)) || s('newChat')} subtitle={findProject(device, creation?.project)?.name} />
         <div className="transcript-wrap">
           <div className="transcript">
             <div className="column">
               {creation ? (
                 <>
-                  <Message message={{ id: creation.id, role: 'user', text: creation.text, truncated: false, full: true }} />
+                  <Message message={{ id: creation.id, role: 'user', text: displayPastedTexts(creation.text), truncated: false, full: true }} />
                   {creation.status === 'rejected'
                     ? <p className={'status-line ' + statusTone(creation.status)}>{commandStatusText(creation)}</p>
                     : <div className="working-row" role="status"><span className="pulse-dot" aria-hidden="true" /><span className="working-text">{s('chatStarting')}</span></div>}

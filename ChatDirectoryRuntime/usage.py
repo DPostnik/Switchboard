@@ -809,6 +809,8 @@ def usage_summary(ctx, arguments):
         ),
     }
     if subagent_summary is not None:
+        if offset > 0:
+            subagent_summary.pop("top_subagents", None)
         result["claude_subagents"] = subagent_summary
     if worker_summary is not None:
         result["coding_workers"] = worker_summary

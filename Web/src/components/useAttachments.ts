@@ -8,6 +8,7 @@ import {
   type AttachmentErrorKey,
 } from '../protocol/attachments'
 import type { AttachmentUpload } from '../protocol/attachment'
+import { encodePastedText, largePasteBytes, pastedTextName } from '../protocol/pastedText'
 import { isPhotoDrag, photoDropFiles, readPhotoDrop, transferFiles } from '../protocol/photoDrop'
 import { preparePhoto } from '../protocol/photos'
 import type { RemotePhoto } from '../protocol/types'
@@ -20,15 +21,24 @@ export interface DraftPhoto {
   originalEligible: boolean
 }
 
+/** A large paste, sent inside the message text. */
+export interface DraftPastedText {
+  name: string
+  bytes: number
+  /** The encoded block; null for the moment its digest takes, while sending waits. */
+  block: string | null
+}
+
 interface DraftBundle {
   photos: DraftPhoto[]
   original: File | null
+  texts: DraftPastedText[]
 }
 
 const attachmentDrafts = new Map<string, DraftBundle>()
 
 function readDraft(key: string): DraftBundle {
-  return attachmentDrafts.get(key) ?? { photos: [], original: null }
+  return attachmentDrafts.get(key) ?? { photos: [], original: null, texts: [] }
 }
 
 export interface AttachmentCapabilities {
@@ -54,7 +64,7 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
   const picker = useRef<HTMLInputElement>(null)
 
   const writeBundle = (next: DraftBundle) => {
-    if (next.photos.length === 0 && !next.original) attachmentDrafts.delete(key)
+    if (next.photos.length === 0 && !next.original && next.texts.length === 0) attachmentDrafts.delete(key)
     else attachmentDrafts.set(key, next)
     setState({ key, bundle: next })
   }
@@ -94,7 +104,8 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
       }
       const nextOriginal = routed.toOriginal ?? current.original
       if (routed.toOriginal) setPercent(null)
-      writeBundle({ photos: [...current.photos, ...addedPhotos], original: nextOriginal })
+      // Read again: a pasted text may have changed while the photos were prepared.
+      writeBundle({ ...readDraft(key), photos: [...current.photos, ...addedPhotos], original: nextOriginal })
     } catch {
       setError(typeof source === 'function' ? 'photoDropHelp' : 'photoError')
     } finally {
@@ -116,6 +127,22 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
     setError(null)
   }
 
+  const addPastedText = (bytes: Uint8Array<ArrayBuffer>) => {
+    const current = readDraft(key)
+    const name = pastedTextName(current.texts.map((item) => item.name))
+    writeBundle({ ...current, texts: [...current.texts, { name, bytes: bytes.length, block: null }] })
+    setError(null)
+    void encodePastedText(name, bytes).then((block) => {
+      const latest = readDraft(key)
+      writeBundle({ ...latest, texts: latest.texts.map((item) => (item.name === name ? { ...item, block } : item)) })
+    })
+  }
+
+  const removePastedText = (name: string) => {
+    const current = readDraft(key)
+    writeBundle({ ...current, texts: current.texts.filter((item) => item.name !== name) })
+  }
+
   /** Switches a draft photo into uncompressed original upload mode (if supported by the project). */
   const promotePhotoToOriginal = (id: string) => {
     if (!canOriginal || busy.current || isBlocked()) return
@@ -130,6 +157,7 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
     setPercent(null)
     setError(null)
     writeBundle({
+      ...current,
       photos: current.photos.filter((entry) => entry.photo.id !== id),
       original: item.file,
     })
@@ -152,6 +180,7 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
       const photo = await preparePhoto(file)
       setPercent(null)
       writeBundle({
+        ...readDraft(key),
         photos: [
           ...current.photos,
           { photo, file, name: file.name, originalEligible: canOriginal && validateOriginalFile(file) === null },
@@ -236,6 +265,13 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
       if (Array.from(event.clipboardData.types).includes('Files')) {
         event.preventDefault()
         setError('photoDropHelp')
+        return
+      }
+      // Needs no attachment support: the text travels inside the message.
+      const bytes = isBlocked() ? null : largePasteBytes(event.clipboardData.getData('text/plain'))
+      if (bytes) {
+        event.preventDefault()
+        addPastedText(bytes)
       }
       return
     }
@@ -243,13 +279,13 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
     if (enabled) void addFiles(files)
   }
 
-  const clearSent = (sentPhotos: RemotePhoto[], sentOriginal: File | null) => {
+  const clearSent = (sentPhotos: RemotePhoto[], sentOriginal: File | null, sentTexts: readonly DraftPastedText[]) => {
     const current = readDraft(key)
     const sentIds = new Set(sentPhotos.map((photo) => photo.id))
     const remainingPhotos = current.photos.filter((item) => !sentIds.has(item.photo.id))
     const remainingOriginal = current.original === sentOriginal ? null : current.original
     if (remainingOriginal === null) setPercent(null)
-    writeBundle({ photos: remainingPhotos, original: remainingOriginal })
+    writeBundle({ photos: remainingPhotos, original: remainingOriginal, texts: current.texts.filter((item) => !sentTexts.includes(item)) })
   }
 
   const upload: AttachmentUpload | undefined = canOriginal && bundle.original
@@ -263,9 +299,11 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
     draftPhotos: bundle.photos,
     photos,
     original: bundle.original,
+    pastedTexts: bundle.texts,
+    pastedBlocks: bundle.texts.flatMap((item) => item.block ?? []),
     percent,
     upload,
-    loading,
+    loading: loading || bundle.texts.some((item) => item.block === null),
     error,
     clearError: () => setError(null),
     dragging,
@@ -275,10 +313,11 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
     canPickMore,
     canPhotos,
     canOriginal,
-    hasAttachments: bundle.photos.length > 0 || Boolean(bundle.original),
+    hasAttachments: bundle.photos.length > 0 || Boolean(bundle.original) || bundle.texts.length > 0,
     addFiles,
     removePhoto,
     removeOriginal,
+    removePastedText,
     promotePhotoToOriginal,
     demoteOriginalToPhoto,
     onPaste,

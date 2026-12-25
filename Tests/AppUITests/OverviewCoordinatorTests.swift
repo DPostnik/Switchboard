@@ -77,9 +77,9 @@ import TestSupport
     #expect(model.mode == .overview && model.showingAttention && model.chatID != chat.id)
     #expect(model.state.sidebarHides(chat))
     #expect(!model.overviewChats.contains { $0.id == chat.id } && !model.attentionChats.contains { $0.chat.id == chat.id })
-    // The agent gets its part with the message; the conversation shows only the user's words, once.
+    // Without an open project page no per-turn note is appended; the conversation shows the user's words, once.
     let sent = try #require(await fixture.agent.submitted.first)
-    #expect(sent.prompt.hasPrefix("Fix the login\n\n[Switchboard:") && sent.prompt.contains("prepare_handoff"))
+    #expect(sent.prompt == "Fix the login")
     #expect(!sent.prompt.contains("Shop"))
     #expect(coordinator.transcript.items.filter { $0.kind == "user" }.map(\.text) == ["Fix the login"])
 
@@ -266,28 +266,31 @@ import TestSupport
     try fixture.endTurn()
     #expect(await fixture.eventually { await fixture.agent.submitted.count == 2 })
     #expect(await fixture.agent.submitted.last?.prompt.contains("Shop") == true)
-    #expect(!fixture.coordinator.note(for: message).contains("Shop"))
+    #expect(fixture.coordinator.note(for: message) == nil)
 }
 
 @Test func theCoordinatorNoteIsNotShown() {
-    for project in [nil, "Shop"] {
-        let note = CoordinatorNote.text(project: project)
+    #expect(CoordinatorNote.text(project: nil) == nil)
+    let current = #"[Switchboard: open project page: "Shop". A task naming no project belongs to it.]"#
+    #expect(CoordinatorNote.text(project: "Shop") == current)
+    // Saved transcripts still hold the full notes of earlier versions, in both languages.
+    for note in [current, "[Switchboard: you are the coordinator. Old note.\n- Rule.]", "[Switchboard: ты координатор. Старая заметка.]"] {
         #expect(TranscriptItem(id: "1", kind: "user", text: CoordinatorNote.applying(note, to: "Fix [it]")).text == "Fix [it]")
         let both = CoordinatorNote.applying(note, to: ChatJobNote.applying(ChatJobNote.closed(done: true), to: "Fix it"))
         #expect(TranscriptItem(id: "1", kind: "user", text: both).text == "Fix it")
-        #expect(note.contains("Shop") == (project != nil))
-        for token in ["add_backlog_item", "list_backlog", "list_projects", "list_chats", "prepare_handoff", "create_handoff_plan",
-                      "inspect_chat", "include_diagnostics", "tool_chars", "truncation_hint", "pending_close", "model", "effort", "neon", "selection_issue", "sleep", "`replaces`", "open_cards",
-                      "archive_chat", "allow_unfinished_plan_step", "unarchive_chat", "search_chats", "switchboard-chat:"] {
-            #expect(note.contains(token), "missing \(token)")
-        }
-        #expect(note.contains("\"yes\" during a discussion") && note.contains("into one plan") && note.contains("outdated versions"))
-        #expect(note.contains("screenshot") && note.contains("not verified") && note.contains("-> backlog"))
     }
-    // Legacy Russian notes in saved transcripts still strip cleanly.
-    let legacyRussian = "[Switchboard: ты координатор. Старая заметка.]"
-    #expect(TranscriptItem(id: "1", kind: "user", text: CoordinatorNote.applying(legacyRussian, to: "Fix [it]")).text == "Fix [it]")
-    #expect(TranscriptItem(id: "1", kind: "assistant", text: CoordinatorNote.applying(CoordinatorNote.text(project: nil), to: "Quote")).text != "Quote")
+    #expect(TranscriptItem(id: "1", kind: "assistant", text: CoordinatorNote.applying(current, to: "Quote")).text != "Quote")
+}
+
+@Test func theCoordinatorSystemPromptKeepsItsRules() {
+    let prompt = CoordinatorNote.systemPrompt
+    for token in ["add_backlog_item", "list_backlog", "list_projects", "list_chats", "prepare_handoff", "create_handoff_plan",
+                  "inspect_chat", "include_diagnostics", "tool_chars", "truncation_hint", "pending_close", "model", "effort", "neon", "selection_issue", "sleep", "`replaces`", "open_cards",
+                  "archive_chat", "allow_unfinished_plan_step", "unarchive_chat", "search_chats", "switchboard-chat:"] {
+        #expect(prompt.contains(token), "missing \(token)")
+    }
+    #expect(prompt.contains("\"yes\" during a discussion") && prompt.contains("into one plan") && prompt.contains("outdated versions"))
+    #expect(prompt.contains("screenshot") && prompt.contains("not verified") && prompt.contains("-> backlog"))
 }
 
 @Test @MainActor func everySupportedProviderReceivesTheCoordinatorNote() async throws {
@@ -306,11 +309,12 @@ import TestSupport
         fakes[connection] = fake
         return AgentRegistration(profile: profiles[index], integration: fake, home: home, generationHome: home, generationExecutable: nil)
     }
+    let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let model = WorkspaceModel(
         agents: registrations,
         store: AppStore(file: root.appendingPathComponent("meta.sqlite")),
         capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
-        summaryResources: nil, summaryHome: root.appendingPathComponent("claude"),
+        summaryResources: repository, summaryHome: root.appendingPathComponent("claude"),
         jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     model.state.projects = [project]
     model.state.browserEnabled = false
@@ -328,18 +332,19 @@ import TestSupport
         coordinator.composer.text = "Idea for \(profile.name)"
         await coordinator.send()
         let first = try #require(await fake.submitted.last)
-        #expect(first.prompt.hasPrefix("Idea for \(profile.name)\n\n[Switchboard:"))
-        #expect(first.prompt.contains("add_backlog_item") && first.prompt.contains("create_handoff_plan") && !first.prompt.contains("Shop"))
+        #expect(first.prompt == "Idea for \(profile.name)")
         #expect(coordinator.transcript.items.filter { $0.kind == "user" }.map(\.text) == ["Idea for \(profile.name)"])
 
         let chat = try #require(coordinator.chat), turn1 = try #require(model.runs[chat.id]?.turnID)
+        let chatDirArgs = try #require(model.chatDirectoryArguments(for: chat.id, script: repository.appendingPathComponent("ChatDirectoryRuntime/server.py")))
+        #expect(ChatDirectory.Capabilities.from(serverArguments: chatDirArgs).coordinator)
         model.finishActiveTurn(threadID: chat.id, turnID: turn1, status: .completed, hasError: false)
 
         model.attentionState.overviewProjectID = project.id
         coordinator.composer.text = "Launch for \(profile.name)"
         await coordinator.send()
         let second = try #require(await fake.submitted.last)
-        #expect(second.prompt.hasPrefix("Launch for \(profile.name)\n\n[Switchboard:") && second.prompt.contains("Shop"))
+        #expect(second.prompt == "Launch for \(profile.name)\n\n" + (try #require(CoordinatorNote.text(project: "Shop"))))
 
         let turn2 = try #require(model.runs[chat.id]?.turnID)
         model.finishActiveTurn(threadID: chat.id, turnID: turn2, status: .completed, hasError: false)
@@ -796,14 +801,14 @@ private extension CoordinatorFixture {
     model.queueEdit?.draft.text = "Four, edited"
     model.removeQueuedMessage(ids[2])
     #expect(model.queueEdit == nil && model.error == nil && fixture.coordinator.composer.text.isEmpty)
-    #expect(!fixture.coordinator.note(for: ids[2]).contains("Shop"))
+    #expect(fixture.coordinator.note(for: ids[2]) == nil)
     #expect(model.moveQueuedMessage(ids[3], by: -1) == .applied)
 
     try fixture.endTurn()
     #expect(await fixture.eventually { await fixture.agent.submitted.count == 2 })
     #expect(await fixture.agent.submitted.last?.prompt.hasPrefix("Two\n\nFive\n\nThree, edited\n\n[Switchboard:") == true)
     #expect(await fixture.eventually { !model.isSending(threadID: chat.id) })
-    #expect(model.queue(for: chat.id).isEmpty && ids.allSatisfy { !fixture.coordinator.note(for: $0).contains("Shop") })
+    #expect(model.queue(for: chat.id).isEmpty && ids.allSatisfy { fixture.coordinator.note(for: $0) == nil })
     #expect(fixture.coordinator.transcript.items.filter { $0.kind == "user" }.map(\.text) == ["One", "Two\n\nFive\n\nThree, edited"])
     try fixture.endTurn()
     try await Task.sleep(for: .milliseconds(100))
@@ -819,7 +824,7 @@ private extension CoordinatorFixture {
     model.queueEdit?.draft.text = "Two, edited"
     try fixture.endTurn()
     #expect(await fixture.eventually { await fixture.agent.submitted.count == 2 })
-    #expect(await fixture.agent.submitted.last?.prompt.hasPrefix("Two\n\n[") == true)
+    #expect(await fixture.agent.submitted.last?.prompt == "Two")
     #expect(model.queueEdit == nil && model.error != nil && model.composer.text.isEmpty)
     #expect(coordinator.composer.text == "Two, edited" && model.state.coordinatorDraft == "Two, edited")
     // A draft in the field is never replaced.
@@ -863,7 +868,7 @@ private extension CoordinatorFixture {
     model.agentStates[fixture.connection]?.connected = true
     model.releaseQueueHeldForRestart()
     #expect(await fixture.eventually { await fixture.agent.submitted.count == 2 && !model.isSending(threadID: chat.id) })
-    #expect(await fixture.agent.submitted.last?.prompt.hasPrefix("Two\n\nThree\n\n[") == true)
+    #expect(await fixture.agent.submitted.last?.prompt == "Two\n\nThree")
     #expect(model.queuedMessages.isEmpty)
 }
 

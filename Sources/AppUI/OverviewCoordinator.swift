@@ -5,7 +5,7 @@ import Foundation
 
 /// The chat at the bottom of Overview: one for all projects. The user gives it tasks and asks what is going on; it prepares
 /// launch cards, which only the user starts (PERMISSIONS.md section 4). It is an ordinary chat with the project's own role,
-/// marked `Chat.coordinator`; `CoordinatorNote` tells the agent its part with every message.
+/// marked `Chat.coordinator`; `CoordinatorNote` tells the agent its part in the system prompt and the open project with a message.
 @MainActor final class OverviewCoordinator: ObservableObject {
     private unowned let model: WorkspaceModel
     /// The page shows the chat while another one is open, so its messages have their own copy.
@@ -187,7 +187,7 @@ import Foundation
     }
 
     /// Taken once: the message goes out with it.
-    func note(for message: String) -> String {
+    func note(for message: String) -> String? {
         CoordinatorNote.text(project: pages.removeValue(forKey: message))
     }
 

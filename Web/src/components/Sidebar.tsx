@@ -5,6 +5,7 @@ import { s, type StringKey } from '../i18n/strings'
 import { commands } from '../protocol/commands'
 import { chatReferenceLink, chatReferenceText } from '../protocol/links'
 import { chatState, waitingCount } from '../protocol/overview'
+import { displayPastedTexts } from '../protocol/pastedText'
 import { chatKey } from '../protocol/receipts'
 import { expiryDate, favoriteChats, findProject, isChatUnread, listedChats } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
@@ -334,7 +335,7 @@ const ProjectGroup = memo(function ProjectGroup({ deviceID, project, chats, crea
           {creations.map((command) => (
             <button type="button" key={command.id} className={'chat-row' + (selectedChat === command.chat ? ' selected' : '')}
               aria-current={selectedChat === command.chat ? 'page' : undefined} onClick={() => onView({ kind: 'chat', id: command.chat })}>
-              <span className="chat-row-title">{command.text.split('\n')[0].slice(0, 80) || s('newChat')}</span>
+              <span className="chat-row-title">{displayPastedTexts(command.text).split('\n')[0].slice(0, 80) || s('newChat')}</span>
               <span className="spinner small" role="img" aria-label={s('starting')} title={s('starting')} />
             </button>
           ))}

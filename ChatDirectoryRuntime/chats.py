@@ -470,6 +470,27 @@ def read_messages(index, arguments, ctx=None):
             active_ctx.close()
 
 
+CHAT_ID_PREFIX = re.compile(r"(?:switchboard-chat:)?((?:web:|mobile:)?[0-9a-f]{8}[0-9a-f-]{0,27})", re.IGNORECASE)
+
+
+def resolve_prefix(root, prefix, allowed, ctx=None):
+    """The chat whose ID starts with `prefix`; an ambiguous prefix names only chats this caller may inspect."""
+    active_ctx, owned = _with_ctx(ctx, root=root)
+    try:
+        app = active_ctx.state_value("app", root=root) or {}
+    finally:
+        if owned:
+            active_ctx.close()
+    starts = (prefix, "web:" + prefix, "mobile:" + prefix)
+    matches = [chat for chat in app.get("chats", []) if chat.get("id", "").lower().startswith(starts)]
+    if len(matches) > 1 and allowed is not None:
+        matches = [chat for chat in matches if chat["id"].lower() in allowed]
+    if len(matches) > 1:
+        names = ", ".join(chat["id"] for chat in matches[:5]) + (", …" if len(matches) > 5 else "")
+        raise ValueError(f"Ambiguous chat ID prefix \"{prefix}\" matches {names}. Give a longer prefix or the full ID.")
+    return (matches[0], "chat", app) if matches else (None, None, app)
+
+
 def resolve(root, wanted, ctx=None):
     """The app's chat record for a chat, session or turn ID, and how the ID matched."""
     common = _common()
@@ -858,9 +879,9 @@ def inspect_chat(root, own, references, arguments, ctx=None):
     try:
         raw = str(arguments.get("id") or "")
         match = common.UUID.search(raw)
-        if not match:
-            raise ValueError("Give a chat ID: switchboard-chat:<UUID>, a chat UUID, an agent session UUID or a turn UUID")
-        wanted = match.group(0)
+        prefix = None if match else CHAT_ID_PREFIX.fullmatch(raw.strip())
+        if not match and not prefix:
+            raise ValueError("Give a chat ID: switchboard-chat:<UUID>, a chat UUID or its first 8+ characters, an agent session UUID or a turn UUID")
         count = max(1, min(int(arguments.get("events", 40)), 150))
         before = max(0, int(arguments.get("before", 0)))
         explicit_message_chars = arguments.get("message_chars") is not None
@@ -896,10 +917,11 @@ def inspect_chat(root, own, references, arguments, ctx=None):
         else:
             tool_limit = common.TEXT_LIMIT
 
-        chat, matched, app = resolve(root, wanted, ctx=active_ctx)
+        allowed = allowed_chats(references, own)
+        chat, matched, app = (resolve(root, match.group(0), ctx=active_ctx) if match
+                              else resolve_prefix(root, prefix.group(1).lower(), allowed, ctx=active_ctx))
         if chat is None:
             raise ValueError("No Switchboard chat has this ID as its chat, agent session or turn ID")
-        allowed = allowed_chats(references, own)
         if allowed is not None and chat["id"].lower() not in allowed:
             raise ValueError("This chat may inspect only chats the user named in its own messages (switchboard-chat:<ID>). "
                              "Ask the user to send the chat reference in this chat.")

@@ -2,7 +2,7 @@ import AppKit
 import AppCore
 
 extension NSAttributedString.Key {
-    /// An image path in the composer drawn as a thumbnail; the value is the file URL.
+    /// An image or attached text path in the composer drawn as a chip; the value is the file URL.
     static let composerImage = NSAttributedString.Key("AppComposerImage")
 }
 
@@ -11,6 +11,8 @@ extension NSAttributedString.Key {
 /// and the message the agent receives stay as they are: the path's first character lays out as a gap the size of the
 /// chip, the others as nothing, and the text view draws the chip into the gap. The caret steps over a path as over one
 /// character, deleting into it removes the whole path, and a chip can be dragged to another place in the text.
+/// A large pasted text (`TranscriptImagePaths.isAttachedText`) is the same kind of chip with a document icon; the bar
+/// does not show it.
 @MainActor final class ComposerImages: NSObject, @preconcurrency NSLayoutManagerDelegate {
     /// About the height of a 14 pt text line, so a line with a chip keeps the height of the others.
     static let chipHeight: CGFloat = 18
@@ -24,13 +26,18 @@ extension NSAttributedString.Key {
     private(set) var distinctURLs: [URL] = []
     /// Each image's number: its place among the distinct images in text order, as in the bar above the composer.
     private(set) var numbers: [URL: Int] = [:]
+    private var labels: [URL: String] = [:]
     var isFile: (String) -> Bool = { ChatFiles.cachedIsFile($0) }
 
     static func label(_ number: Int) -> String { L10n.text("Фото \(number)", "Image \(number)") }
+    static func textLabel(_ number: Int, bytes: Int) -> String {
+        let kilobytes = max(1, Int((Double(bytes) / 1024).rounded()))
+        return L10n.text("Текст \(number) (\(kilobytes) КБ)", "Text \(number) (\(kilobytes) KB)")
+    }
 
-    /// Marks the image paths of the text; true when the marks changed.
+    /// Marks the chip paths of the text; true when the marks changed.
     @discardableResult func refresh(_ storage: NSTextStorage, layoutManager: NSLayoutManager?) -> Bool {
-        let found = TranscriptImagePaths.find(in: storage.string, isFile: isFile).filter { TranscriptImagePaths.isDisplayable($0.url) }
+        let found = TranscriptImagePaths.findChips(in: storage.string, isFile: isFile)
         // AppKit can extend a chip's attributes into pasted text at its boundary.
         // Compare the actual marked spans, even when all detected image paths stayed put.
         var marked: [(range: NSRange, url: URL)] = []
@@ -44,7 +51,8 @@ extension NSAttributedString.Key {
         ranges = found
         numbers = [:]
         var unique: [URL] = []
-        for (_, url) in found {
+        labels = TranscriptImagePaths.chipLabels(found.map(\.url))
+        for (_, url) in found where TranscriptImagePaths.isImage(url) {
             let standardized = url.standardizedFileURL
             if numbers[standardized] == nil {
                 numbers[standardized] = numbers.count + 1
@@ -75,7 +83,9 @@ extension NSAttributedString.Key {
 
     func number(for url: URL) -> Int { numbers[url.standardizedFileURL] ?? 1 }
 
-    func size(for url: URL) -> NSSize? { Self.chipSize(Self.label(number(for: url))) }
+    func label(for url: URL) -> String { labels[url.standardizedFileURL] ?? Self.label(number(for: url)) }
+
+    func size(for url: URL) -> NSSize? { Self.chipSize(label(for: url)) }
 
     /// A chip's size: preview, gap, label and side insets.
     static func chipSize(_ label: String) -> NSSize {
@@ -195,10 +205,10 @@ extension NSAttributedString.Key {
     }
 
     func drawChip(_ url: URL, in frame: NSRect, selected: Bool) {
-        Self.drawChip(url, label: Self.label(number(for: url)), in: frame, selected: selected)
+        Self.drawChip(url, label: label(for: url), in: frame, selected: selected)
     }
 
-    /// A rounded chip: the image's preview cropped to a square, then its label. Shared with sent messages.
+    /// A rounded chip: the image's preview cropped to a square (a document icon for a text), then its label. Shared with sent messages.
     static func drawChip(_ url: URL, label text: String, in frame: NSRect, selected: Bool) {
         NSGraphicsContext.saveGraphicsState()
         let chip = NSBezierPath(roundedRect: frame.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
@@ -208,7 +218,15 @@ extension NSAttributedString.Key {
         chip.lineWidth = selected ? 1.5 : 1
         chip.stroke()
         let preview = NSRect(x: frame.minX + 4, y: frame.midY - previewSide / 2, width: previewSide, height: previewSide)
-        if let image = TranscriptImagePaths.thumbnail(url) {
+        if !TranscriptImagePaths.isImage(url) {
+            let style = NSImage.SymbolConfiguration(pointSize: previewSide - 2, weight: .medium)
+                .applying(.init(paletteColors: [AppPalette.ns.accentDeep]))
+            if let icon = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)?.withSymbolConfiguration(style) {
+                icon.draw(in: NSRect(x: preview.midX - icon.size.width / 2, y: preview.midY - icon.size.height / 2,
+                                     width: icon.size.width, height: icon.size.height),
+                          from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            }
+        } else if let image = TranscriptImagePaths.thumbnail(url) {
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(roundedRect: preview, xRadius: 3, yRadius: 3).addClip()
             // Aspect fill: the middle square of the image.

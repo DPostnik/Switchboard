@@ -14,6 +14,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import tempfile
 import time
 import uuid
@@ -354,6 +355,8 @@ HANDOFF_PLAN_MAX_PROMPT_BYTES = 16_384
 HANDOFF_PLAN_MAX_ACCEPTANCE_BYTES = 4_096
 HANDOFF_PLAN_MAX_SUMMARY_BYTES = 4_096
 HANDOFF_PLAN_MAX_NOTES_BYTES = 4_096
+HANDOFF_PLAN_MAX_CHANGED_FILES = 30
+HANDOFF_PLAN_MAX_CHANGED_FILES_BYTES = 1_500
 HANDOFF_PLAN_MAX_STEPS = 15
 HANDOFF_PLAN_MAX_ACTIVE_PER_CHAT = 10
 # Room for a later report: summary and notes, doubled for JSON escapes, plus the fixed fields.
@@ -961,6 +964,32 @@ def create_handoff_plan(options, arguments):
 HANDOFF_PLAN_STEP_RESULTS = ("done", "not_done")
 
 
+def _changed_files(app, chat, commit_sha):
+    """Files of the commit in the chat's working directory, within the caps; empty on any git failure."""
+    worktree = chat.get("worktree") or {}
+    project = next((p for p in app.get("projects") or [] if isinstance(p, dict) and p.get("id") == chat.get("projectID")), {})
+    folder = os.path.join(worktree["path"], worktree.get("subfolder") or "") if worktree.get("path") else project.get("path")
+    if not folder:
+        return []
+    try:
+        output = subprocess.run(
+            ["/usr/bin/git", "-C", folder, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", commit_sha, "--"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=True,
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"},
+        ).stdout.decode("utf-8", "replace")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    files, size = [], 0
+    for name in output.split("\0"):
+        if not name or not name.isprintable():
+            continue
+        size += len(name.encode("utf-8"))
+        if len(files) == HANDOFF_PLAN_MAX_CHANGED_FILES or size > HANDOFF_PLAN_MAX_CHANGED_FILES_BYTES:
+            break
+        files.append(name)
+    return files
+
+
 def complete_handoff_step(options, arguments):
     if not handoff_plans_available(options):
         raise ValueError("Handoff plans are unavailable in this chat")
@@ -1004,6 +1033,8 @@ def complete_handoff_step(options, arguments):
     inbox = Path(options.handoff_inbox)
     _ensure_owner_dir(plans_dir, "handoff plans directory")
     _ensure_owner_dir(inbox, "handoff inbox")
+    # Before the lock: git may take seconds, and the app waits for the same lock.
+    changed_files = _changed_files(app, calling_chat, commit_sha) if commit_sha is not None else []
 
     plan_path = plans_dir / f"{plan_id}.json"
     lock_path = plans_dir / f"{plan_id}.lock"
@@ -1062,6 +1093,7 @@ def complete_handoff_step(options, arguments):
                 "completed": True,
                 "already_completed": True,
                 "result": current_step.get("result", "done"),
+                "changed_files": current_step.get("changedFiles") or [],
                 "plan_id": plan_id,
                 "step_id": step_id,
                 "next_step_id": next_step_id,
@@ -1082,6 +1114,8 @@ def complete_handoff_step(options, arguments):
         current_step["summary"] = summary
         if commit_sha is not None:
             current_step["commitSHA"] = commit_sha
+        if changed_files:
+            current_step["changedFiles"] = changed_files
         if next_step_notes is not None:
             current_step["nextStepNotes"] = next_step_notes
         current_step["completedAt"] = now_iso
@@ -1093,6 +1127,11 @@ def complete_handoff_step(options, arguments):
         plan["updatedAt"] = now_iso
 
         encoded_plan = json.dumps(plan, ensure_ascii=False).encode("utf-8")
+        if len(encoded_plan) > HANDOFF_PLAN_MAX_FILE_BYTES and changed_files:
+            # The per-step reserve does not count the file list, so a full plan completes without it.
+            del current_step["changedFiles"]
+            changed_files = []
+            encoded_plan = json.dumps(plan, ensure_ascii=False).encode("utf-8")
         if len(encoded_plan) > HANDOFF_PLAN_MAX_FILE_BYTES:
             raise ValueError("Updated handoff plan exceeds 1 MiB size limit")
         _atomic_write_json(plan_path, encoded_plan)
@@ -1105,6 +1144,7 @@ def complete_handoff_step(options, arguments):
         "completed": True,
         "already_completed": False,
         "result": result,
+        "changed_files": changed_files,
         "plan_id": plan_id,
         "step_id": step_id,
         "next_step_id": next_step_id,

@@ -49,16 +49,29 @@ public enum DroppedFiles {
         return roots.contains { path.hasPrefix($0) && path != $0 }
     }
 
+    /// Pasted plain text above this UTF-8 size becomes an attached file instead of draft text.
+    public static let largePasteThresholdBytes = 15 * 1024
+
     /// Saves image data pasted from the clipboard (a screenshot taken with Control) as a PNG in its own folder under
     /// `directory`, named like a macOS screenshot, and returns the file.
     public static func savePasted(png: Data, in directory: URL, date: Date = Date(), fileManager: FileManager = .default) throws -> URL {
+        try savePasted(png, prefix: "Pasted image", extension: "png", in: directory, date: date, fileManager: fileManager)
+    }
+
+    /// Saves a large pasted text the same way, as UTF-8.
+    public static func savePasted(text: String, in directory: URL, date: Date = Date(), fileManager: FileManager = .default) throws -> URL {
+        try savePasted(Data(text.utf8), prefix: "Pasted text", extension: "txt", in: directory, date: date, fileManager: fileManager)
+    }
+
+    private static func savePasted(_ data: Data, prefix: String, extension ext: String, in directory: URL, date: Date,
+                                   fileManager: FileManager) throws -> URL {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
         let folder = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let file = folder.appendingPathComponent("Pasted image \(formatter.string(from: date)).png")
+        let file = folder.appendingPathComponent("\(prefix) \(formatter.string(from: date)).\(ext)")
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
-        try png.write(to: file)
+        try data.write(to: file)
         return file
     }
 

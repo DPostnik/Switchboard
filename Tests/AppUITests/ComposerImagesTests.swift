@@ -227,3 +227,27 @@ private func writeImage(_ url: URL, width: Int = 600, height: Int = 300) throws 
     // The axis on which the image fits stays centered.
     #expect(origin(100, 100, visible: CGSize(width: 1200, height: 300), start: CGPoint(x: -100, y: 200)) == CGPoint(x: -100, y: 250))
 }
+
+@Test @MainActor func aLargePasteBecomesATextChipThatKeepsItsPath() throws {
+    let editor = ComposerTextView(frame: NSRect(x: 0, y: 0, width: 500, height: 22))
+    editor.layoutManager?.delegate = editor.images
+    #expect(!editor.attachLargePaste(String(repeating: "a", count: DroppedFiles.largePasteThresholdBytes)))
+    let large = String(repeating: "я", count: 20 * 1024)
+    editor.string = "До"
+    editor.setSelectedRange(NSRange(location: 2, length: 0))
+    #expect(editor.attachLargePaste(large))
+    editor.refreshImages()
+    let url = try #require(editor.images.ranges.first?.url)
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    #expect(editor.string == "До [\(url.path)]")
+    #expect(try String(contentsOf: url, encoding: .utf8) == large)
+    #expect(editor.images.label(for: url) == ComposerImages.textLabel(1, bytes: 40 * 1024))
+    #expect(editor.images.label(for: url).contains("(40 "))
+    #expect(editor.images.frames(in: editor).count == 1)
+    // The bar above the composer shows images only.
+    #expect(editor.images.distinctURLs.isEmpty && ComposerState.images(in: editor.string).isEmpty)
+    // Sent messages show the same chip; without brackets, or outside the app's folder, a text path stays text.
+    #expect(TranscriptImagePaths.render(editor.string, attributes: [:]).string == "До \u{FFFC}")
+    #expect(TranscriptImagePaths.findChips(in: url.path).isEmpty)
+    #expect(TranscriptImagePaths.findChips(in: "[/tmp/dropped-files/a.txt]", isFile: { _ in true }).isEmpty)
+}

@@ -6,8 +6,8 @@ import type { AttachmentsState, DraftPhoto } from './useAttachments'
 
 /** Attachment strip rendered inside the composer card above the text area, mirroring ComposerAttachmentsBar on Mac. */
 export function AttachmentBar({ attachments, disabled }: { attachments: AttachmentsState; disabled: boolean }) {
-  const { draftPhotos, original, percent, canPhotos, canOriginal } = attachments
-  if (draftPhotos.length === 0 && !original) return null
+  const { draftPhotos, original, pastedTexts, percent, canPhotos, canOriginal } = attachments
+  if (draftPhotos.length === 0 && !original && pastedTexts.length === 0) return null
 
   return (
     <div className="attachment-bar" role="region" aria-label={s('attachFiles')}>
@@ -32,6 +32,27 @@ export function AttachmentBar({ attachments, disabled }: { attachments: Attachme
           onRemove={attachments.removeOriginal}
         />
       )}
+      {pastedTexts.map((item, index) => (
+        <div key={item.name} className="attachment-file" title={item.name}>
+          <span className="attachment-file-icon" aria-hidden="true">
+            <Icon name="document" size={16} />
+          </span>
+          <div className="attachment-file-meta">
+            <span className="attachment-file-name ellipsis">{s('pastedText')} {index + 1}</span>
+            <span className="attachment-file-size">{formatBytes(item.bytes)}</span>
+          </div>
+          <button
+            type="button"
+            className="icon-button small attachment-file-remove"
+            disabled={disabled}
+            onClick={() => attachments.removePastedText(item.name)}
+            aria-label={`${s('removePastedText')} ${index + 1}`}
+            title={s('removePastedText')}
+          >
+            <Icon name="close" size={12} />
+          </button>
+        </div>
+      ))}
     </div>
   )
 }

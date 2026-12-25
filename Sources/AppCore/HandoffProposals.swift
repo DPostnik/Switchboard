@@ -204,6 +204,9 @@ public struct HandoffProposal: Codable, Identifiable, Equatable, Sendable {
             if let notes = latest.notes, !notes.isEmpty {
                 latestLines.append("Notes for next step: \(HandoffPlan.neutralizeReportTags(notes, nonce: tagNonce))")
             }
+            if let files = latest.step.changedFiles, !files.isEmpty {
+                latestLines.append("Changed files: \(HandoffPlan.neutralizeReportTags(files.joined(separator: ", "), nonce: tagNonce))")
+            }
             let latestBlock = HandoffPlan.truncateUTF8(latestLines.joined(separator: "\n"), maxBytes: HandoffPlan.maximumPreviousReportsBytes)
             var remainingBudget = HandoffPlan.maximumPreviousReportsBytes - latestBlock.utf8.count
             if latestIdx > 0 {

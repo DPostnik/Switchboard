@@ -3,6 +3,7 @@ import { t } from '../i18n'
 import { s } from '../i18n/strings'
 import { commands, limits, utf8Length } from '../protocol/commands'
 import { appendDictatedText } from '../protocol/dictation'
+import { withPastedTexts } from '../protocol/pastedText'
 import { creationKey } from '../protocol/receipts'
 import { newChatModels, newChatRoles } from '../protocol/snapshot'
 import type { RemoteDevice, RemoteProject } from '../protocol/types'
@@ -71,21 +72,23 @@ export function NewChatForm({ engine, state, device, projects, project, onOpen, 
     () => !key || engine.isBlocked(key),
   )
   const hasContent = text.trim() !== '' || attachments.hasAttachments
-  const tooLong = utf8Length(text) > limits.textBytes
+  const body = withPastedTexts(text, attachments.pastedBlocks)
+  const tooLong = utf8Length(body) > limits.textBytes
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (!project || !model || !hasContent || blocked || attachments.loading || tooLong || voiceActiveHere) return
     const sentPhotos = attachments.photos
     const sentOriginal = attachments.original
+    const sentTexts = attachments.pastedTexts
     const command = await engine.perform((owner) => {
       const explicitEffort = effort && effort !== selectedModel?.defaultEffort ? effort : null
-      const value = commands.create({ owner, device: device.id, project: project.id }, text, { model, effort: explicitEffort, role: role || null })
+      const value = commands.create({ owner, device: device.id, project: project.id }, body, { model, effort: explicitEffort, role: role || null })
       if (sentPhotos.length) value.photos = sentPhotos
       return value
     }, attachments.upload)
     if (command) {
-      attachments.clearSent(sentPhotos, sentOriginal)
+      attachments.clearSent(sentPhotos, sentOriginal, sentTexts)
       setText('')
       onOpen(command.chat)
     }

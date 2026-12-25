@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { s } from '../i18n/strings'
 import { commands, limits, utf8Length } from '../protocol/commands'
 import { appendDictatedText } from '../protocol/dictation'
+import { expandPastedTexts, withPastedTexts } from '../protocol/pastedText'
 import { chatKey } from '../protocol/receipts'
 import { deliveryPhase, isMessageCommand } from '../protocol/outgoing'
 import { chatModels, chatRoles, findProject } from '../protocol/snapshot'
@@ -24,7 +25,8 @@ const drafts = new Map<string, string>()
 const draftListeners = new Set<(key: string) => void>()
 
 /** Puts the text of an undelivered message back into the chat's message field, after what is already typed there. */
-export function returnToDraft(key: string, text: string): void {
+export function returnToDraft(key: string, sent: string): void {
+  const text = expandPastedTexts(sent)
   const typed = drafts.get(key) ?? ''
   drafts.set(key, typed.trim() ? typed + '\n\n' + text : text)
   for (const listener of draftListeners) listener(key)
@@ -155,7 +157,8 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
   const voiceBusyElsewhere = state.voice.key !== null && !voiceActiveHere
   const canDictate = voiceActiveHere || (macOnline && !blocked && !voiceBusyElsewhere)
   const hasContent = draft.trim() !== '' || attachments.hasAttachments
-  const tooLong = utf8Length(draft) > limits.textBytes
+  const body = withPastedTexts(draft, attachments.pastedBlocks)
+  const tooLong = utf8Length(body) > limits.textBytes
   const canQueue = chat.running && chat.canQueue === true
   const canInterrupt = chat.running && chat.canInterrupt === true && Boolean(chat.turn)
   const primary: Action | null = !chat.running ? 'send' : canQueue ? 'queue' : canInterrupt ? 'interrupt' : null
@@ -168,6 +171,7 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
     if (blocked || attachments.loading || !hasContent || tooLong || voiceActiveHere) return
     const sentPhotos = attachments.photos
     const sentOriginal = attachments.original
+    const sentTexts = attachments.pastedTexts
     // The Mac refuses a plain message while an earlier one is on its way; its queue takes both in order.
     const waiting = chat.canQueue === true
       && chatOutgoing(state, key).some((item) => ['pending', 'claimed', 'submitted'].includes(deliveryPhase(item, state)))
@@ -175,9 +179,9 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
     const sent = engine.perform(() => {
       const build = () => {
         switch (action) {
-          case 'queue': return commands.queue(base, chat.id, text)
-          case 'interrupt': return commands.interrupt(base, chat.id, chat.turn ?? '', text)
-          default: return waiting ? commands.queue(base, chat.id, text) : commands.send(base, chat.id, text, chat.turn)
+          case 'queue': return commands.queue(base, chat.id, body)
+          case 'interrupt': return commands.interrupt(base, chat.id, chat.turn ?? '', body)
+          default: return waiting ? commands.queue(base, chat.id, body) : commands.send(base, chat.id, body, chat.turn)
         }
       }
       const value = build()
@@ -201,7 +205,7 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
     unsubscribe()
     if (command || shown()) {
       clear()
-      attachments.clearSent(sentPhotos, sentOriginal)
+      attachments.clearSent(sentPhotos, sentOriginal, sentTexts)
       if (sentOriginal) refreshDelivery()
     } else if (built && !(drafts.get(key) ?? '')) setDraft(text)
   }

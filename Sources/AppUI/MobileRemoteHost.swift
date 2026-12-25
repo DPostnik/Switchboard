@@ -900,13 +900,16 @@ import UniformTypeIdentifiers
                               webReady || !(RemoteCommand.webKinds.contains(command.kind) || command.createsWebChat),
                               overviewReady || command.kind != RemoteCommand.controlKind else { throw RemoteFailure.invalidCommand }
                         try await journal.begin(command)
+                        let message: RemoteCommand
+                        do { message = try RemoteAttachmentInbox.materializePastedTexts(command) }
+                        catch { throw RemoteFailure.invalidCommand }
                         if command.attachment_ids != nil {
                             guard attachmentsEnabled, attachmentsReady,
                                   command.createsChat || model.state.chats.contains(where: {
                                       $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived
                                   }) else { throw RemoteFailure.invalidCommand }
                             let local: RemoteCommand
-                            do { local = try await RemoteAttachmentInbox.receive(command, api: api) }
+                            do { local = try await RemoteAttachmentInbox.receive(message, api: api) }
                             catch { throw RemoteFailure.invalidCommand }
                             if let project = UUID(uuidString: command.project) {
                                 _ = await imagePreviews.received(text: local.text, project: project, chat: command.chat, originals: true)
@@ -918,7 +921,7 @@ import UniformTypeIdentifiers
                             guard let requestRestart else { throw RemoteFailure.invalidCommand }
                             requestRestart(); result = "submitted"
                         }
-                        else { result = try await model.executeRemote(command) }
+                        else { result = try await model.executeRemote(message) }
                     } catch RemoteFailure.invalidCommand { result = "rejected" }
                     catch {
                         AppLog.remote.error("Remote command \(command.id, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")

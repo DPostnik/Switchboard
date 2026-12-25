@@ -2345,7 +2345,7 @@ struct ChatRunState: Equatable {
             }
             let jobNote = scheduledRun == nil ? chat(id)?.job?.pendingNote : nil
             if let jobNote { outgoing = ChatJobNote.applying(ChatJob.noteText(jobNote), to: outgoing) }
-            if chat(id)?.isCoordinator == true { outgoing = CoordinatorNote.applying(coordinator.note(for: localID), to: outgoing) }
+            if chat(id)?.isCoordinator == true, let note = coordinator.note(for: localID) { outgoing = CoordinatorNote.applying(note, to: outgoing) }
             if mobileRemote.attachmentsEnabled, let chat = chat(id), state.remoteProjectIDs.contains(chat.projectID.uuidString) {
                 await RemoteSlideArchive.shared.begin(chat: id, path: workingDirectory)
             }

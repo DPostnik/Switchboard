@@ -7,18 +7,24 @@ extension NSAttributedString.Key {
     static let imagePreview = NSAttributedString.Key("AppImagePreview")
 }
 
-/// Image files pasted into a user's message as paths show as thumbnails. A click previews the file in the app
-/// (the thumbnail carries the file link), the context menu copies its path.
+/// Image files pasted into a user's message as paths show as thumbnails, and large pasted texts (`isAttachedText`) as
+/// text chips. A click previews the file in the app (the chip carries the file link), the context menu copies its path.
 @MainActor public enum TranscriptImagePaths {
     static let extensions: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "tiff", "tif", "bmp", "webp"]
     /// Set by the app: shows an image in its viewer. Without it images open in the default app.
     public static var openImage: ((URL) -> Void)?
     public static func open(_ url: URL) {
-        if let openImage { openImage(url) } else { NSWorkspace.shared.open(url) }
+        if isImage(url), let openImage { openImage(url) } else { NSWorkspace.shared.open(url) }
     }
     /// The file is an image the viewer shows.
     public static func isImage(_ url: URL) -> Bool { url.isFileURL && extensions.contains(url.pathExtension.lowercased()) }
+    /// A text file the app itself stored under `dropped-files/`: a large paste or a copied drop. Other text files stay paths.
+    static func isAttachedText(_ url: URL) -> Bool {
+        url.isFileURL && ["txt", "md"].contains(url.pathExtension.lowercased())
+            && url.standardizedFileURL.path.hasPrefix(DroppedFiles.directory.standardizedFileURL.path + "/")
+    }
 
+    private static let bracketedText = try? NSRegularExpression(pattern: #"\[(/[^\[\]\n]{1,1024}\.(?:txt|md))\]"#, options: [.caseInsensitive])
     private static let start = try? NSRegularExpression(pattern: #"(?:^|(?<=[\s"'(<\[]))(?:file://|~/|/)"#, options: [.anchorsMatchLines])
     private static let end = try? NSRegularExpression(pattern: #"\.(?:png|jpe?g|gif|heic|tiff?|bmp|webp)(?![\w.])"#, options: [.caseInsensitive])
 
@@ -51,6 +57,33 @@ extension NSAttributedString.Key {
         return result
     }
 
+    /// Everything shown as a chip, in text order: displayable images and bracketed app-owned text files.
+    static func findChips(in text: String, isFile: (String) -> Bool = { ChatFiles.cachedIsFile($0) }) -> [(range: NSRange, url: URL)] {
+        let images = find(in: text, isFile: isFile).filter { isDisplayable($0.url) }
+        guard text.contains("/\(DroppedFiles.directory.lastPathComponent)/"), let bracketedText else { return images }
+        let string = text as NSString
+        let texts = bracketedText.matches(in: text, range: NSRange(location: 0, length: string.length)).compactMap { match -> (range: NSRange, url: URL)? in
+            let url = URL(fileURLWithPath: string.substring(with: match.range(at: 1)))
+            return isAttachedText(url) && isFile(url.path) ? (match.range, url) : nil
+        }
+        return texts.isEmpty ? images : (images + texts).sorted { $0.range.location < $1.range.location }
+    }
+
+    /// Chip labels by standardized URL: images and texts are numbered separately, by distinct file in order.
+    static func chipLabels(_ urls: [URL]) -> [URL: String] {
+        var labels: [URL: String] = [:], images = 0, texts = 0
+        for url in urls.map(\.standardizedFileURL) where labels[url] == nil {
+            if isImage(url) {
+                images += 1
+                labels[url] = ComposerImages.label(images)
+            } else {
+                texts += 1
+                labels[url] = ComposerImages.textLabel(texts, bytes: (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+            }
+        }
+        return labels
+    }
+
     /// One clipboard item with the image's bytes and its file: other apps (messengers, editors) paste the picture, the
     /// composer pastes the original file as a chip instead of saving a copy.
     @discardableResult public static func copyImage(_ url: URL, to pasteboard: NSPasteboard) -> Bool {
@@ -81,31 +114,29 @@ extension NSAttributedString.Key {
     }
 
     /// The message text with each image path replaced by a chip in the line ("Image 1" with a small preview, numbered
-    /// by distinct image in order), as in the composer; the rest renders as `TranscriptLinks.render` does. Paths of files
+    /// by distinct image in order) and each attached text by its own chip, as in the composer; the rest renders as `TranscriptLinks.render` does. Paths of files
     /// that cannot be decoded stay text.
     public static func render(_ text: String, attributes: [NSAttributedString.Key: Any],
                               isFile: (String) -> Bool = { ChatFiles.cachedIsFile($0) }) -> NSAttributedString {
-        let images = find(in: text, isFile: isFile).filter { isDisplayable($0.url) }
-        guard !images.isEmpty else { return TranscriptLinks.render(text, attributes: attributes) }
+        let chips = findChips(in: text, isFile: isFile)
+        guard !chips.isEmpty else { return TranscriptLinks.render(text, attributes: attributes) }
         let string = text as NSString
         let result = NSMutableAttributedString()
-        var numbers: [URL: Int] = [:]
+        let labels = chipLabels(chips.map(\.url))
         var position = 0
-        for (range, url) in images {
+        for (range, url) in chips {
             result.append(TranscriptLinks.render(string.substring(with: NSRange(location: position, length: range.location - position)),
                                                  attributes: attributes))
-            let key = url.standardizedFileURL
-            if numbers[key] == nil { numbers[key] = numbers.count + 1 }
-            result.append(chip(url, number: numbers[key] ?? 1, attributes: attributes))
+            result.append(chip(url, label: labels[url.standardizedFileURL] ?? "", attributes: attributes))
             position = NSMaxRange(range)
         }
         result.append(TranscriptLinks.render(string.substring(from: position), attributes: attributes))
         return result
     }
 
-    /// The message as `render` lays it out, for sizing a hugging bubble; nil when it names no image.
+    /// The message as `render` lays it out, for sizing a hugging bubble; nil when it has no chip.
     static func measuringText(_ text: String, attributes: [NSAttributedString.Key: Any]) -> NSAttributedString? {
-        guard text.contains("/"), !find(in: text).filter({ isDisplayable($0.url) }).isEmpty else { return nil }
+        guard text.contains("/"), !findChips(in: text).isEmpty else { return nil }
         return render(text, attributes: attributes)
     }
 
@@ -119,8 +150,7 @@ extension NSAttributedString.Key {
     public static func thumbnail(_ url: URL) -> NSImage? { TranscriptMarkdown.image(at: url) }
     public static func loadThumbnail(_ url: URL) async -> NSImage? { await TranscriptMarkdown.loadImage(at: url) }
 
-    private static func chip(_ url: URL, number: Int, attributes: [NSAttributedString.Key: Any]) -> NSAttributedString {
-        let label = ComposerImages.label(number)
+    private static func chip(_ url: URL, label: String, attributes: [NSAttributedString.Key: Any]) -> NSAttributedString {
         let size = ComposerImages.chipSize(label)
         let image = NSImage(size: size, flipped: true) { rect in
             MainActor.assumeIsolated { ComposerImages.drawChip(url, label: label, in: rect, selected: false) }
@@ -134,7 +164,7 @@ extension NSAttributedString.Key {
         let result = NSMutableAttributedString(attachment: attachment)
         var style = attributes
         style[.link] = url
-        style[.imagePreview] = url
+        if isImage(url) { style[.imagePreview] = url }
         style[.toolTip] = url.path + "\n" + L10n.text("Нажмите, чтобы открыть; правая кнопка - скопировать путь",
                                                       "Click to open; right-click to copy the path")
         result.addAttributes(style, range: NSRange(location: 0, length: result.length))

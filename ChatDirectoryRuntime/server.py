@@ -105,11 +105,10 @@ SEARCH_TOOLS = [
 
 INSPECT_TOOL = {
     "name": "inspect_chat",
-    "description": "Read or diagnose one Switchboard chat by an ID: a chat reference `switchboard-chat:<UUID>`, "
-                   "a bare chat ID, the agent session ID behind a chat, or a turn ID. Use it whenever you need to "
-                   "read another chat's replies or inspect what happened in it; do not read `transcript_file` directly "
-                   "(it is outside restricted sandboxes). Returns the chat metadata, latest turns with times, "
-                   "app events, refused tool requests, and the latest transcript events (messages, tool calls "
+    "description": "Read or diagnose one Switchboard chat by `switchboard-chat:<UUID>`, chat ID (or unambiguous 8+ char prefix), "
+                   "agent session ID, or turn ID. Use it to read another chat's replies or inspect it; do not read `transcript_file` directly "
+                   "(outside restricted sandboxes). Returns metadata, latest turns with times, "
+                   "app events, refused tool requests, and latest transcript events (messages, tool calls "
                    "and results, background task notifications). Filter events with `kinds` and substring `query`. "
                    "`user` and `assistant` messages keep formatting and return up to `message_chars` characters "
                    "(default 4000, max 50000; pass a larger value if truncated). Tool calls, tool results and other events are cut to 400 "
@@ -801,6 +800,7 @@ COMPLETE_HANDOFF_STEP_TOOL = {
     "description": "Mark the current handoff plan step completed and stage the confirmation card for the next pending step (if any). "
                    "Pass `result: \"not_done\"` when the step's task was not carried out; an unverified detail alone does not make it not_done. "
                    "Idempotent; fails closed if this chat is not a plan step or the plan was cancelled. "
+                   "With `commit_sha`, records up to 30 `changed_files` for the next step. "
                    "Reports the next step's provider, model, effort and any `selection_issue`.",
     "inputSchema": {
         "type": "object",

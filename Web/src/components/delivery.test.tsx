@@ -7,6 +7,7 @@ import { setLanguage } from '../i18n'
 import { s } from '../i18n/strings'
 import { RemoteError } from '../protocol/api'
 import { commands } from '../protocol/commands'
+import { expandPastedTexts } from '../protocol/pastedText'
 import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteMessage } from '../protocol/types'
 import { Engine } from '../sync/engine'
 import { ChatView } from './ChatView'
@@ -99,6 +100,33 @@ describe('delivery of a message in the open chat', () => {
     expect(bubbles()).toEqual(['hello'])
     expect(status()).toBe('')
     expect(localStorage.getItem('switchboard.outgoing.' + owner)).toBeNull()
+  })
+
+  it('attaches a large paste without attachment support and sends it inside the text', async () => {
+    await open()
+    const paste = (text: string) => act(async () => {
+      const event = new Event('paste', { bubbles: true, cancelable: true })
+      Object.assign(event, { clipboardData: { types: ['text/plain'], files: [], items: [], getData: () => text } })
+      container.querySelector('textarea')!.dispatchEvent(event)
+      await vi.waitFor(() => expect(event.defaultPrevented).toBe(text.length > 1000))
+    })
+    const chips = () => [...container.querySelectorAll('.attachment-file-name')].map((node) => node.textContent)
+    await paste('short')
+    expect(chips()).toEqual([])
+    const large = 'x'.repeat(20_000)
+    await paste(large)
+    await paste(large)
+    expect(chips()).toEqual(['Text 1', 'Text 2'])
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Remove text 2"]')!.click())
+    expect(chips()).toEqual(['Text 1'])
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(container.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!.disabled).toBe(false)
+    })
+    await send('Look')
+    expect(expandPastedTexts([...cloud.stored.values()][0].text)).toBe('Look\n\n' + large)
+    expect(bubbles()[0]).toMatch(/^Look\s*\[Pasted text .*\.txt\]$/)
+    expect(chips()).toEqual([])
   })
 
   it('waits for an absent Mac and is delivered once, however often the connection is checked', async () => {

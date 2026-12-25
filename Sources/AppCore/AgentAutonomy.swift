@@ -1,3 +1,4 @@
+import AgentContract
 import Foundation
 
 /// Shared execution and presentation guidance; excluded from isolated title/archive generation.
@@ -68,6 +69,7 @@ public enum AgentAutonomy {
         }
         if let capabilities = context.chatDirectory {
             sections += switchboardTools(capabilities, compact: context.compactToolGuidance)
+            if capabilities.coordinator { sections.append(CoordinatorNote.systemPrompt) }
         }
         sections.append(answerFormat(scheduled: context.scheduled))
         return sections.joined(separator: "\n\n")

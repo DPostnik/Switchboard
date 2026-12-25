@@ -280,6 +280,8 @@ public enum ChatDirectory {
         public var scheduleWrite: Bool
         public var codingWorker: Bool
         public var chatArchive: Bool
+        /// The Overview coordinator chat: it gets `CoordinatorNote.systemPrompt`.
+        public var coordinator: Bool
 
         public init(coreChats: Bool = false, search: Bool = false, inspect: Bool = false,
                     diagnostics: Bool = false, hostTools: Bool = false, hostLog: Bool? = nil,
@@ -287,7 +289,8 @@ public enum ChatDirectory {
                     planReview: Bool = false,
                     backlogRead: Bool = false, backlogWrite: Bool = false,
                     appState: Bool = false, scheduleWrite: Bool = false,
-                    codingWorker: Bool = false, chatArchive: Bool = false) {
+                    codingWorker: Bool = false, chatArchive: Bool = false,
+                    coordinator: Bool = false) {
             self.coreChats = coreChats
             self.search = search
             self.inspect = inspect
@@ -304,6 +307,7 @@ public enum ChatDirectory {
             self.scheduleWrite = scheduleWrite
             self.codingWorker = codingWorker
             self.chatArchive = chatArchive
+            self.coordinator = coordinator
         }
 
         public static let all = Capabilities(coreChats: true, search: true, inspect: true,
@@ -354,7 +358,8 @@ public enum ChatDirectory {
                                 appState: hasAppState,
                                 scheduleWrite: hasScheduleWrite,
                                 codingWorker: hasCodingWorker,
-                                chatArchive: hasChatArchive)
+                                chatArchive: hasChatArchive,
+                                coordinator: args.contains(Flag.coordinator))
         }
     }
 
@@ -364,7 +369,7 @@ public enum ChatDirectory {
     /// `handoffInbox` adds `list_projects` and `prepare_handoff` (confirmation card only, never auto-launches);
     /// `chatArchiveDir` adds `archive_chat` and `unarchive_chat` and is given only to the Overview coordinator;
     /// `noRestart` keeps the host's `app_log` without `request_app_restart` (scheduled runs);
-    /// `coordinator` gives that chat short defaults in `list_backlog` and `inspect_chat`.
+    /// `coordinator` gives that chat short defaults in `list_backlog` and `inspect_chat`, and its role in the system prompt.
     public static func serverArguments(script: String, snapshot: String?, chat: String, index: String? = nil, recipe: String? = nil,
                                        root: String? = nil, references: String? = nil, diagnosticsProject: String? = nil,
                                        host: HostApplication? = nil, noRestart: Bool = false, handoffInbox: String? = nil,

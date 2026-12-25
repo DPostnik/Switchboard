@@ -10,6 +10,8 @@ export const strings = {
   attachFiles: ['Прикрепить фото или файл', 'Attach photo or file'],
   attachOriginal: ['Аудио или исходное изображение', 'Audio or original image'],
   removeOriginal: ['Убрать файл', 'Remove file'],
+  pastedText: ['Текст', 'Text'],
+  removePastedText: ['Убрать текст', 'Remove text'],
   uploadProgress: ['Загрузка файла', 'File upload'],
   dropPhotos: ['Отпусти фото, чтобы прикрепить к сообщению', 'Drop photos to attach them to the message'],
   dropFiles: ['Отпусти фото или файл, чтобы прикрепить к сообщению', 'Drop photos or a file to attach them to the message'],

@@ -329,6 +329,31 @@ class Phase2ChatUpgradesTests(unittest.TestCase):
         self.assertEqual(r2["chat_id"], cid)
         self.assertEqual(r2["matched_as"], "turn")
 
+    def test_inspect_chat_accepts_unambiguous_id_prefixes(self):
+        first, second = "6E6702AA-4510-4252-88FF-DCC353C5E4E8", "web:6e6702aa-9999-4252-88ff-dcc353c5e4e8"
+        create_metadata_db(self.root / "metadata.sqlite", {"projects": [], "chats": [{"id": first}, {"id": second}, {"id": "abcdef12-0000-4252-88ff-dcc353c5e4e8"}]})
+        references = self.root / "references.json"
+        references.write_text(json.dumps({"chats": [first]}), encoding="utf-8")
+
+        def inspect(wanted, *extra):
+            replies, _ = run_mcp(RUNTIME_DIR / "server.py", ["--root", str(self.root), "--chat", "own", *extra], [
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "inspect_chat", "arguments": {"id": wanted}}}])
+            result = replies[1]["result"]
+            text = result["content"][0]["text"]
+            return text if result.get("isError") else json.loads(text)["chat_id"]
+
+        self.assertEqual(inspect("6e6702aa-4"), first)
+        self.assertEqual(inspect("switchboard-chat:web:6E6702AA"), second)
+        ambiguous = inspect("6e6702aa")
+        self.assertIn(first, ambiguous)
+        self.assertIn(second, ambiguous)
+        self.assertIn("Give a chat ID", inspect("6e6702a"))
+        self.assertIn("No Switchboard chat", inspect("00000000"))
+        # A restricted caller neither reaches nor learns of the chats it may not inspect.
+        limited = ("--references", str(references))
+        self.assertEqual(inspect("6e6702aa", *limited), first)
+        self.assertIn("may inspect only", inspect("abcdef12", *limited))
+
     def test_inspect_chat_kinds_query_raw_cursor_and_cyrillic_9000_byte_budget(self):
         cid = "6E6702AA-4510-4252-88FF-DCC353C5E4E8"
         sid = "12345678-1234-1234-1234-1234567890ab"
@@ -981,6 +1006,7 @@ class Phase3AppStateToolsTests(unittest.TestCase):
             {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "usage_summary", "arguments": {"since": first_day, "until": today, "group_by": "chat", "include_claude_subagents": True}}},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "usage_summary", "arguments": {"since": "2026-01-01", "until": "2026-01-20", "include_claude_subagents": True}}},
             {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "usage_summary", "arguments": {"since": first_day, "until": today, "group_by": "project"}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "usage_summary", "arguments": {"since": first_day, "until": today, "group_by": "chat", "include_claude_subagents": True, "offset": 1}}},
         ]
         replies, _ = run_mcp(RUNTIME_DIR / "server.py", args, reqs)
         u = json.loads(replies[1]["result"]["content"][0]["text"])
@@ -992,6 +1018,10 @@ class Phase3AppStateToolsTests(unittest.TestCase):
         # sub1: input=100+50+200=350, output=120 (max of 40 and 120); legacy1: input=300, output=50 -> total=820
         self.assertEqual(sub["output_tokens"], 170)
         self.assertEqual(sub["total_tokens"], 820)
+        # Later pages keep the totals without repeating the top list.
+        self.assertEqual(len(sub["top_subagents"]), 2)
+        paged = json.loads(replies[4]["result"]["content"][0]["text"])["claude_subagents"]
+        self.assertEqual(paged, {key: value for key, value in sub.items() if key != "top_subagents"})
         # Window > 7 days without chat_id rejected.
         self.assertTrue(replies[2]["result"]["isError"])
         # group_by=project works cleanly.
@@ -2045,6 +2075,29 @@ class ProjectIdentifierTests(unittest.TestCase):
         self.assertTrue(done["completed"])
         stored = json.loads((self.plans / (plan["id"] + ".json")).read_text(encoding="utf-8"))
         self.assertEqual(stored["steps"][0]["summary"], "я" * 1500)
+
+    def test_complete_handoff_step_saves_the_files_of_the_commit(self):
+        repo = self.root / "workspace-repo"
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+        (repo / "Файл 0.txt").write_text("x", encoding="utf-8")
+        for index in range(40):
+            (repo / f"f{index:02}.txt").write_text("x", encoding="utf-8")
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "files"], check=True)
+        for sha, expected in (("HEAD", [f"f{index:02}.txt" for index in range(30)]), ("deadbeef", [])):
+            with self.subTest(sha=sha):
+                plan = self.plan(["switchboard"])
+                for path in self.root.glob("metadata.sqlite*"):
+                    path.unlink()
+                create_metadata_db(self.root / "metadata.sqlite", {"projects": self.projects, "chats": [
+                    {"id": "own", "projectID": self.MAIN, "handoffPlanRef": {"planID": plan["id"], "stepID": plan["steps"][0]["id"]}}]})
+                done, again = self.call(self.handoff_args, *[("complete_handoff_step", {"summary": "Done", "commit_sha": sha})] * 2)
+                self.assertEqual(done["changed_files"], expected)
+                self.assertEqual(again["changed_files"], expected)
+                stored = json.loads((self.plans / (plan["id"] + ".json")).read_text(encoding="utf-8"))
+                self.assertEqual(stored["steps"][0].get("changedFiles", []), expected)
 
     def test_chat_filters_accept_identifiers_and_still_match_text(self):
         chats = [("c1", self.MAIN, "switchboard", "/work/workspace-repo"), ("c2", self.WIKI, "super-wiki", "/work/super-wiki")]

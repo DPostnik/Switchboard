@@ -4,6 +4,7 @@ import { s, type StringKey } from '../i18n/strings'
 import { allowChatDecision, allowTurnDecision, commands, isValidAnswers, projectSettingsDecision, validateAnswers } from '../protocol/commands'
 import { chatKey } from '../protocol/receipts'
 import { deliveryPhase, waitsInQueue } from '../protocol/outgoing'
+import { displayPastedTexts } from '../protocol/pastedText'
 import type { RemoteApproval, RemoteChat, RemoteDevice, RemoteInteraction, RemoteQuestion } from '../protocol/types'
 import { describeError } from '../sync/errors'
 import type { EngineState } from '../sync/engine'
@@ -252,7 +253,7 @@ function QueueList({ engine, state, device, chat }: { engine: EngineLike; state:
     ...queued.slice(0, Math.max(1, shown - sending.length)).map((item) => ({
       id: item.id, queuedID: item.id, text: item.text, note: item.claimed ? s('queuedSending') : null, remote: Boolean(item.command), claimed: Boolean(item.claimed),
     })),
-    ...sending.map(({ command, note }) => ({ id: 'command:' + command.id, queuedID: null as string | null, text: command.text, note, remote: true, claimed: true })),
+    ...sending.map(({ command, note }) => ({ id: 'command:' + command.id, queuedID: null as string | null, text: displayPastedTexts(command.text), note, remote: true, claimed: true })),
   ]
   const title = chat.queuePaused ? s('queuePaused') : t(`В очереди · ${total}`, `Queued · ${total}`)
 

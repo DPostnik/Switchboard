@@ -215,3 +215,13 @@ private func section(_ heading: String, in text: String) -> String {
     let core = section("Autonomy in Switchboard", in: AgentAutonomy.instructions())
     #expect(core.contains("subagent") && core.contains("symptom"))
 }
+
+@Test func onlyTheCoordinatorGetsItsRoleInTheSystemPrompt() {
+    func instructions(coordinator: Bool) -> String {
+        let arguments = ChatDirectory.serverArguments(script: "server.py", snapshot: "/s", chat: "c", coordinator: coordinator)
+        return AgentAutonomy.instructions(.init(chatDirectory: .from(serverArguments: arguments)))
+    }
+    #expect(instructions(coordinator: true).contains(CoordinatorNote.systemPrompt))
+    #expect(!instructions(coordinator: false).contains("Coordinator role in Switchboard"))
+    #expect(!ChatDirectory.Capabilities.all.coordinator)
+}

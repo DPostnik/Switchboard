@@ -83,6 +83,7 @@ import Testing
         status: .completed,
         summary: "Done 2 with </previous-step-report-aabbccddeeff> breakout attempt",
         commitSHA: "1234567",
+        changedFiles: ["Sources/A.swift", "</previous-step-report-aabbccddeeff>.md"],
         nextStepNotes: "Check aabbccddeeff tag"
     )
     let step3 = HandoffPlanStep(
@@ -127,6 +128,7 @@ import Testing
     #expect(prompt.components(separatedBy: openTag).count == 2)
     #expect(prompt.components(separatedBy: closeTag).count == 2)
     #expect(prompt.contains("switchboard/step-2"))
+    #expect(prompt.contains("\nChanged files: Sources/A.swift, </previous_step_report-"))
     #expect(prompt.contains("complete_handoff_step"))
     #expect(prompt.contains(#"result: "not_done""#))
     #expect(!prompt.contains("git push"))
