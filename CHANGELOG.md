@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The web client now shows the same per-commit version as the Mac app (for example `1.2.179` instead of `1.2.0`); a web deploy that cannot compute its version stops instead of publishing the wrong one.
+
 - Agents are now told only about tools and access requests that exist in their chat (no app log, restart or settings-proposal hints where they are missing), and Claude, Codex and Antigravity share one rule for choosing between the main browser and the agent browser.
 
 - Claude chats inside the external boundary now show an approval card for each command on the role's ask list (such as `git reset --hard`), scheduled runs refuse such commands with a clear reason, and removing a folder inside the chat's own temporary folder with `rm -r "$TMPDIR/..."` no longer asks.

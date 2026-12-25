@@ -34,9 +34,22 @@ Both are baked into the static build, so they must be set in the Vercel project 
 
 - Vercel project `switchboard-web` (team "daniil's projects"), connected to `DPostnik/Switchboard`; every push to
   `main` deploys automatically. Project root directory: `Web` (framework preset Vite, build `npm run build`, output `dist`).
-- Manual CLI deploys are normally unnecessary. If you do run `npx vercel deploy` locally, run it from the repository root
-  with `-p switchboard-web` (never from `Web/`, because Vercel's Root Directory is already `Web`). The root `.vercelignore`
-  allowlists only `Web/` so local `.build/` and `build/` artifacts are never scanned or uploaded.
+- The build stamps `index.html` with the version from `scripts/app-version.py`, the same per-commit version as the Mac app
+  (`buildVersion.ts`). Vercel clones only the latest commits, so the build first fetches the full history from `origin` or,
+  without that remote, from the public GitHub URL. If the version still cannot be computed, the build fails and the previous
+  deployment stays live. The build log shows `[switchboard-build] version=... source=... commit=...`.
+- The root `.vercelignore` allowlists `Web/`, `VERSION`, `scripts/app-version.py` and `.git`. Vercel also applies it to its
+  own clone, so without `.git` the build has no history to count.
+- Manual CLI deploys are normally unnecessary. Do not run one from the checkout: it would upload the whole local `.git`,
+  including unpushed branches. Export the commit and pass its version; use `-p switchboard-web` from the export's root
+  (never from `Web/`, because Vercel's Root Directory is already `Web`):
+
+  ```sh
+  export_dir="$(mktemp -d)"
+  git archive HEAD VERSION Web scripts/app-version.py .vercelignore | tar -x -C "$export_dir"
+  version="$(python3 -B scripts/app-version.py)"
+  (cd "$export_dir" && npx vercel deploy -p switchboard-web --build-env SWITCHBOARD_APP_VERSION="$version")
+  ```
 - `vercel.json` rewrites every path to `index.html` (single-page app) and adds basic security headers.
 - Domain: `switchboard.daniilpostnik.com` (DNS on Vercel).
 - Password sign-in needs no redirect URLs in Supabase Auth.
