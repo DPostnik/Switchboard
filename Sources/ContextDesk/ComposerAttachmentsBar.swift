@@ -10,18 +10,42 @@ struct ComposerAttachmentsBar: View {
 
     var body: some View {
         if !composer.images.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(Array(composer.images.enumerated()), id: \.element) { index, url in
-                        ComposerAttachmentTile(url: url, number: index + 1,
-                                               open: { ImageViewerState.shared.show(url, gallery: composer.images) },
-                                               remove: { composer.removeImage(url) })
-                    }
+            HeightCap(maximum: Self.maxHeight) {
+                ViewThatFits(in: .vertical) {
+                    tiles
+                    ScrollView { tiles }
                 }
-                .padding(.horizontal, 16).padding(.top, 12)
             }
             .transition(.opacity)
         }
+    }
+
+    /// Two rows of tiles; more scroll vertically.
+    static let maxHeight: CGFloat = 148
+
+    private var tiles: some View {
+        WrapLayout(spacing: 8) {
+            ForEach(Array(composer.images.enumerated()), id: \.element) { index, url in
+                ComposerAttachmentTile(url: url, number: index + 1,
+                                       open: { ImageViewerState.shared.show(url, gallery: composer.images) },
+                                       remove: { composer.removeImage(url) })
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16).padding(.top, 12)
+    }
+}
+
+/// Offers its one subview at most `maximum` height and takes the height the subview chose; `frame(maxHeight:)` would
+/// grow to the maximum around shorter content.
+private struct HeightCap: Layout {
+    let maximum: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: maximum)) ?? .zero
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: maximum))
     }
 }
 

@@ -5,7 +5,7 @@ import ContextTranscript
 import SwiftUI
 
 /// Images open in a viewer over the window instead of the side preview: fitted to the window, zoomed with a pinch,
-/// a double-click or ⌘+ / ⌘−, ← → step through the chat's images, Esc or a click beside the image closes it.
+/// a double-click or ⌘+ / ⌘−, dragged with the mouse while zoomed, ← → step through the chat's images, Esc or a click beside the image closes it.
 @MainActor final class ImageViewerState: ObservableObject {
     static let shared = ImageViewerState()
     @Published private(set) var images: [URL] = []
@@ -126,28 +126,60 @@ private struct ZoomableImage: NSViewRepresentable {
     }
 }
 
+/// Dragging a zoomed image: sizes and origins are in the image's flipped coordinates, `drag` is the pointer's movement
+/// in window points (up is positive).
+enum ImageZoomPan {
+    /// Whether the image exceeds the visible area on some axis; half a point absorbs the rounding of a fitted image.
+    static func canPan(content: CGSize, visible: CGSize) -> Bool {
+        content.width > visible.width + 0.5 || content.height > visible.height + 0.5
+    }
+
+    /// The visible area's origin that keeps the grabbed point under the pointer, within the image; an axis on which the
+    /// image fits keeps its origin.
+    static func origin(from start: CGPoint, drag: CGSize, magnification: CGFloat, content: CGSize, visible: CGSize) -> CGPoint {
+        guard magnification > 0 else { return start }
+        func axis(_ start: CGFloat, _ delta: CGFloat, _ content: CGFloat, _ visible: CGFloat) -> CGFloat {
+            content > visible ? min(max(0, start + delta / magnification), content - visible) : start
+        }
+        return CGPoint(x: axis(start.x, -drag.width, content.width, visible.width),
+                       y: axis(start.y, drag.height, content.height, visible.height))
+    }
+}
+
 private final class ImageZoomView: NSScrollView {
     var onClose: (() -> Void)?
     var onStep: ((Int) -> Void)?
     /// Follows the window's size until the user zooms.
-    private var fitted = true
+    private var fitted = true {
+        // A fitted image has nothing to scroll: legacy scrollers must not take room from it and change the fit.
+        didSet { if fitted != oldValue { hasVerticalScroller = !fitted; hasHorizontalScroller = !fitted } }
+    }
     private let imageSize: NSSize
+    private let canvas: ImageCanvas
+    /// Where the pointer and the visible area were when the current drag began.
+    private var pan: (pointer: NSPoint, origin: NSPoint)?
 
     init(image: NSImage?) {
         // An unreadable file leaves room for the message.
         imageSize = image.flatMap { $0.size.width > 0 && $0.size.height > 0 ? $0.size : nil } ?? NSSize(width: 320, height: 40)
+        canvas = ImageCanvas(image: image)
         super.init(frame: .zero)
         let clip = CenteringClipView()
         clip.drawsBackground = false
         clip.onBackgroundClick = { [weak self] in self?.onClose?() }
         contentView = clip
-        let canvas = ImageCanvas(image: image)
         canvas.frame = NSRect(origin: .zero, size: imageSize)
         canvas.onDoubleClick = { [weak self] point in self?.toggleZoom(at: point) }
+        canvas.dragCursor = { [weak self] in
+            guard let self else { return nil }
+            return self.pan != nil ? .closedHand : self.canPan ? .openHand : nil
+        }
+        canvas.onDragBegan = { [weak self] point in self?.beginPan(at: point) ?? false }
+        canvas.onDragMoved = { [weak self] point in self?.movePan(to: point) }
+        canvas.onDragEnded = { [weak self] in self?.endPan() }
         documentView = canvas
         drawsBackground = false
-        hasVerticalScroller = true; hasHorizontalScroller = true; autohidesScrollers = true
-        scrollerStyle = .overlay
+        autohidesScrollers = true
         allowsMagnification = true
         minMagnification = 0.02; maxMagnification = 16
         setAccessibilityLabel(L10n.text("Изображение", "Image"))
@@ -161,27 +193,54 @@ private final class ImageZoomView: NSScrollView {
     }
 
     private var fitMagnification: CGFloat {
-        let area = contentView.frame.size
+        let area = bounds.size
         guard area.width > 0, area.height > 0 else { return 1 }
         return max(minMagnification, min(1, area.width / imageSize.width, area.height / imageSize.height))
     }
     override func layout() {
         super.layout()
         if fitted, abs(magnification - fitMagnification) > 0.0005 { magnification = fitMagnification }
+        refreshCursor()
     }
-    private func fit() { fitted = true; magnification = fitMagnification }
+    private func fit() { fitted = true; magnification = fitMagnification; refreshCursor() }
     private func zoom(by factor: CGFloat) {
         fitted = false
         let center = NSPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
         setMagnification(min(maxMagnification, max(minMagnification, magnification * factor)), centeredAt: center)
+        refreshCursor()
     }
     /// Fitted (or smaller than actual size) → actual size at the clicked point; otherwise back to fitted.
     private func toggleZoom(at point: NSPoint) {
-        if fitted && fitMagnification < 0.999 { fitted = false; setMagnification(1, centeredAt: point) } else { fit() }
+        if fitted && fitMagnification < 0.999 { fitted = false; setMagnification(1, centeredAt: point); refreshCursor() } else { fit() }
     }
-    override func magnify(with event: NSEvent) { fitted = false; super.magnify(with: event) }
+    override func magnify(with event: NSEvent) { fitted = false; super.magnify(with: event); refreshCursor() }
     override func smartMagnify(with event: NSEvent) {
         toggleZoom(at: documentView?.convert(event.locationInWindow, from: nil) ?? .zero)
+    }
+
+    private var canPan: Bool { ImageZoomPan.canPan(content: canvas.frame.size, visible: contentView.bounds.size) }
+    private func refreshCursor() { window?.invalidateCursorRects(for: canvas) }
+    private func beginPan(at point: NSPoint) -> Bool {
+        guard canPan else { return false }
+        pan = (point, contentView.bounds.origin)
+        NSCursor.closedHand.set()
+        refreshCursor()
+        return true
+    }
+    private func movePan(to point: NSPoint) {
+        guard let pan else { return }
+        let drag = CGSize(width: point.x - pan.pointer.x, height: point.y - pan.pointer.y)
+        contentView.scroll(to: ImageZoomPan.origin(from: pan.origin, drag: drag, magnification: magnification,
+                                                   content: canvas.frame.size, visible: contentView.bounds.size))
+        reflectScrolledClipView(contentView)
+        NSCursor.closedHand.set()
+    }
+    private func endPan() {
+        guard pan != nil else { return }
+        pan = nil
+        // The cursor rects apply on the next pointer movement; released outside the image, they restore the arrow.
+        NSCursor.openHand.set()
+        refreshCursor()
     }
 
     override func keyDown(with event: NSEvent) {
@@ -219,6 +278,11 @@ private final class CenteringClipView: NSClipView {
 private final class ImageCanvas: NSView {
     let image: NSImage?
     var onDoubleClick: ((NSPoint) -> Void)?
+    /// Drag points are in window coordinates; `onDragBegan` returns false when there is nothing to pan.
+    var onDragBegan: ((NSPoint) -> Bool)?
+    var onDragMoved: ((NSPoint) -> Void)?
+    var onDragEnded: (() -> Void)?
+    var dragCursor: (() -> NSCursor?)?
     init(image: NSImage?) { self.image = image; super.init(frame: .zero) }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     override var isFlipped: Bool { true }
@@ -232,6 +296,12 @@ private final class ImageCanvas: NSView {
         image.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
     override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 2 { onDoubleClick?(convert(event.locationInWindow, from: nil)) } else { super.mouseDown(with: event) }
+        if event.clickCount == 2 { onDoubleClick?(convert(event.locationInWindow, from: nil)) }
+        else if onDragBegan?(event.locationInWindow) != true { super.mouseDown(with: event) }
+    }
+    override func mouseDragged(with event: NSEvent) { onDragMoved?(event.locationInWindow) }
+    override func mouseUp(with event: NSEvent) { onDragEnded?() }
+    override func resetCursorRects() {
+        if let cursor = dragCursor?() { addCursorRect(visibleRect, cursor: cursor) }
     }
 }

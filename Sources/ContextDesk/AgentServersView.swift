@@ -66,12 +66,14 @@ struct ChatServersBar: View {
         let servers = serversOverride ?? AgentServers.servers(monitor.servers, chat: label, folder: folder)
         VStack(spacing: 0) {
             if !servers.isEmpty {
-                HStack(spacing: .ui(8)) {
-                    Image(systemName: "server.rack").foregroundStyle(.secondary)
-                    Text(L10n.text("Серверы", "Servers") + ":").foregroundStyle(.secondary).fixedSize()
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: .ui(6)) { ForEach(servers) { chip($0) } }
+                HStack(alignment: .top, spacing: .ui(8)) {
+                    HStack(spacing: .ui(8)) {
+                        Image(systemName: "server.rack")
+                        Text(L10n.text("Серверы", "Servers") + ":").fixedSize()
                     }
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 3) // The chips' own inset, so the label lines up with their first row.
+                    WrapLayout(spacing: .ui(6)) { ForEach(servers) { chip($0) } }
                 }
                 .font(.ui(.callout))
                 .padding(.horizontal, .ui(8))

@@ -758,28 +758,6 @@ struct ComposerChrome: ViewModifier {
     }
 }
 
-struct MessageRow: View {
-    let item: TranscriptItem
-    @State private var copied = false
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            if item.kind == "user" { Spacer(minLength: 70) }
-            else { Image(systemName: "sparkle").font(.ui(.title3)).padding(.top, 4).accessibilityHidden(true) }
-            VStack(alignment: .leading, spacing: 10) {
-                Text(item.kind == "user" ? L10n.text("Ты", "You") : (item.speakerName)).font(.ui(.caption).weight(.semibold)).foregroundStyle(.secondary)
-                MessageText(text: item.text)
-                Button {
-                    NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.text, forType: .string)
-                    copied = true
-                } label: { Label(copied ? L10n.text("Скопировано", "Copied") : L10n.text("Копировать", "Copy"), systemImage: copied ? "checkmark" : "doc.on.doc").font(.ui(.caption2)) }
-                    .buttonStyle(PointerButtonStyle(base: .plain)).foregroundStyle(.secondary)
-            }.padding(item.kind == "user" ? 16 : 0)
-                .background(item.kind == "user" ? Color(nsColor: DeskPalette.outgoingBubble) : .clear, in: RoundedRectangle(cornerRadius: 16))
-            if item.kind != "user" { Spacer(minLength: 0) }
-        }
-    }
-}
-
 struct UsageDetail: View {
     let usage: UsageSnapshot?
     var agentName = TranscriptItem.legacyAgentName
@@ -904,27 +882,6 @@ struct UsageDetail: View {
             Text(title.uppercased()).font(.ui(.caption).weight(.semibold)).foregroundStyle(.tertiary)
                 .padding(.top, 8).gridCellColumns(2)
         }
-    }
-}
-
-struct MessageText: View {
-    let text: String
-    var body: some View {
-        let blocks = text.components(separatedBy: "```")
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                if index % 2 == 1 {
-                    ScrollView(.horizontal) { Text(block).font(.ui(.callout, design: .monospaced)).textSelection(.enabled).padding(12) }
-                        .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 8))
-                } else {
-                    Text((try? AttributedString(markdown: block, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(block))
-                        .textSelection(.enabled).lineSpacing(4)
-                }
-            }
-        }.environment(\.openURL, OpenURLAction { url in
-            guard ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { return .discarded }
-            return .systemAction
-        })
     }
 }
 

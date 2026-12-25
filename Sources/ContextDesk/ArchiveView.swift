@@ -159,7 +159,7 @@ struct ArchiveView: View {
                                     }
                                 }
                             } header: {
-                                // Kept inside the same ScrollView as the rows so the search field, project chips,
+                                // Kept inside the same ScrollView as the rows so the search field, filters,
                                 // and chat cards share the exact same horizontal bounds regardless of scrollbar width.
                                 VStack(alignment: .leading, spacing: 0) {
                                     HStack(spacing: .ui(8)) {
@@ -169,20 +169,13 @@ struct ArchiveView: View {
                                             text: $search,
                                             clearable: true
                                         )
+                                        filters(listing)
                                         if !search.trimmingCharacters(in: .whitespaces).isEmpty {
-                                            Button {
-                                                Task { await model.startChatSearch(query: search, projectID: projectFilter) }
-                                            } label: {
-                                                Label(L10n.text("Найти с агентом", "Find with agent"), systemImage: "sparkle.magnifyingglass")
-                                            }.buttonStyle(DeskButtonStyle(kind: .wash, compact: true)).disabled(!model.canStartChatSearch)
-                                                .help(model.canStartChatSearch
-                                                      ? L10n.text("Открыть чат Claude, который ищет по смыслу, синонимам и датам. Использует модель и лимиты аккаунта Claude.",
-                                                                  "Open a Claude chat that searches by meaning, synonyms and dates. Uses the model and your Claude allowance.")
-                                                      : L10n.text("Подключи Claude, чтобы искать с агентом.", "Connect Claude to search with an agent."))
+                                            findWithAgentButton
                                         }
                                     }
                                     .padding(.top, .ui(14))
-                                    .padding(.bottom, listing.total > 0 ? .ui(2) : .ui(10))
+                                    .padding(.bottom, .ui(10))
                                     .task(id: search) {
                                         // Debounced: the index query runs after typing pauses.
                                         let query = search
@@ -192,9 +185,6 @@ struct ArchiveView: View {
                                         // A newer search replaced this one while it ran: its matches would show under other text.
                                         guard !Task.isCancelled, query == search else { return }
                                         textMatches = (query, matches); matchesRevision &+= 1
-                                    }
-                                    if listing.total > 0 {
-                                        projectChips(listing)
                                     }
                                 }
                                 .frame(maxWidth: Self.contentMaxWidth)
@@ -409,26 +399,56 @@ struct ArchiveView: View {
                          "Applies to upcoming summaries. Choosing a specific model sends conversation excerpts to that provider’s account.")
     }
 
-    private func projectChips(_ listing: Listing) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: .ui(6)) {
-                ProjectChip(title: L10n.text("Все", "All"), count: listing.total, selected: projectFilter == nil && !autoArchivedOnly) {
-                    projectFilter = nil
-                    autoArchivedOnly = false
-                }
-                if listing.autoArchivedCount > 0 || autoArchivedOnly {
-                    ProjectChip(title: L10n.text("Автоархив", "Auto-archived"), count: listing.autoArchivedCount, selected: autoArchivedOnly) {
-                        autoArchivedOnly.toggle()
-                    }
-                }
-                ForEach(model.state.projects.filter { listing.counts[$0.id, default: 0] > 0 }) { project in
-                    ProjectChip(title: project.name, count: listing.counts[project.id, default: 0], selected: projectFilter == project.id) {
-                        projectFilter = projectFilter == project.id ? nil : project.id
-                    }.help(project.path)
-                }
+    /// Choices of the project filter: every project (nil), then projects with archived chats. The selected project stays
+    /// listed after its last chat leaves the archive, so the filter always shows what it narrows to.
+    nonisolated static func projectOptions(_ projects: [Project], listing: Listing, selected: UUID?,
+                                           language: AppLanguage = L10n.language) -> [DeskSelectOption<UUID?>] {
+        [DeskSelectOption(value: nil, title: L10n.text("Все", "All", language: language) + " (\(listing.total))")]
+            + projects.compactMap { project in
+                let count = listing.counts[project.id, default: 0]
+                guard count > 0 || project.id == selected else { return nil }
+                return DeskSelectOption(value: project.id, title: "\(project.name) (\(count))", help: project.path)
             }
-            .padding(.vertical, .ui(10))
+    }
+
+    @ViewBuilder private func filters(_ listing: Listing) -> some View {
+        if listing.total > 0 || projectFilter != nil {
+            let options = Self.projectOptions(model.state.projects, listing: listing, selected: projectFilter)
+            let current = options.first { $0.value == projectFilter }
+            // A lone `maxWidth` frame would always take the full width; inside `WrapLayout` the select hugs its title up to it.
+            WrapLayout(spacing: 0) {
+                DeskSelect(title: L10n.text("Проект", "Project"), selection: $projectFilter, options: options, showsTitle: true)
+                    .frame(maxWidth: .ui(220))
+            }
+            .help([current?.title ?? "", current?.help ?? ""].filter { !$0.isEmpty }.joined(separator: "\n"))
         }
+        if listing.autoArchivedCount > 0 || autoArchivedOnly {
+            Button { autoArchivedOnly.toggle() } label: {
+                Text(L10n.text("Автоархив", "Auto-archived") + " (\(listing.autoArchivedCount))").monospacedDigit().lineLimit(1)
+            }
+            .buttonStyle(DeskButtonStyle(kind: autoArchivedOnly ? .wash : .secondary, compact: true))
+            .fixedSize()
+            .help(L10n.text("Показать только чаты, архивированные автоматически", "Show only chats archived automatically"))
+            .accessibilityAddTraits(autoArchivedOnly ? .isSelected : [])
+        }
+    }
+
+    private var findWithAgentButton: some View {
+        let title = L10n.text("Найти с агентом", "Find with agent")
+        return Button {
+            Task { await model.startChatSearch(query: search, projectID: projectFilter) }
+        } label: {
+            // Only the icon stays where the filters leave no room for the title.
+            ViewThatFits(in: .horizontal) {
+                Label(title, systemImage: "sparkle.magnifyingglass").lineLimit(1)
+                Image(systemName: "sparkle.magnifyingglass")
+            }
+        }.buttonStyle(DeskButtonStyle(kind: .wash, compact: true)).disabled(!model.canStartChatSearch)
+            .accessibilityLabel(title)
+            .help(title + "\n" + (model.canStartChatSearch
+                  ? L10n.text("Открыть чат Claude, который ищет по смыслу, синонимам и датам. Использует модель и лимиты аккаунта Claude.",
+                              "Open a Claude chat that searches by meaning, synonyms and dates. Uses the model and your Claude allowance.")
+                  : L10n.text("Подключи Claude, чтобы искать с агентом.", "Connect Claude to search with an agent.")))
     }
 
     /// The most chats the list holds at once.
@@ -749,37 +769,6 @@ private struct ArchiveChatRow: View, Equatable {
                 .accessibilityLabel(L10n.text("Создать итог заново", "Generate summary again"))
             }
         }
-    }
-}
-
-/// A project filter of the archive: name and count, highlighted while selected.
-struct ProjectChip: View {
-    let title: String
-    let count: Int
-    let selected: Bool
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: .ui(6)) {
-                Text(title)
-                    .foregroundStyle(selected ? DeskPalette.accentDeep : DeskPalette.inkSoft)
-                    .lineLimit(1)
-                Text(String(count))
-                    .font(.ui(.caption).weight(.medium))
-                    .foregroundStyle(selected ? DeskPalette.accentDeep.opacity(0.85) : DeskPalette.muted)
-                    .monospacedDigit()
-            }
-            .font(.ui(.callout).weight(selected ? .medium : .regular))
-            .padding(.horizontal, .ui(11)).padding(.vertical, .ui(5))
-            .background(selected ? DeskPalette.accentWash : hovering ? DeskPalette.rowHover : DeskPalette.surface, in: Capsule())
-            .overlay(Capsule().strokeBorder(selected ? DeskPalette.accent : hovering ? DeskPalette.borderStrong : DeskPalette.border, lineWidth: 1))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(PointerButtonStyle(base: .plain))
-        .onHover { hovering = $0 }
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

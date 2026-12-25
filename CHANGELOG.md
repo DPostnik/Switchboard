@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Everything that used to scroll sideways behind a hidden scrollbar is now reachable with a normal mouse: the archive filters by project from a dropdown with a separate `Auto-archived` toggle, the sub-agents bar keeps only its summary and `Show`, servers, routine badges and composer attachments wrap onto more lines, code and diffs in the sub-agents panel wrap, a zoomed image can be dragged, and the web composer's chips wrap in a narrow window with a mouse.
+
 - Handoff plans at the top of a chat now use one compact non-scrolling line (plan title, progress, auto-advance state, and current step) with a separate `Parent chat` block above the steps in the plan popover, while standalone handoff links no longer scroll sideways (multiple children collapse into a `Handoffs (N)` menu); the chat window header breadcrumb now uses the available toolbar space, prioritizes the chat title with ellipsis and a full `project / title` tooltip, and no longer collapses to one letter next to free space.
 
 - Overview's `Needs you` tab is now a single hairline-separated queue with `Action required` on top and `Read` (unread finished answers with `Open` and `Mark read`) below, reusing the short action tags and removing duplicate unread/notice rows between tabs; copying a chat reference (`switchboard-chat:<ID>`) now works from an inline or hover button and the right-click menu on every chat row, card with a handler chat, plan step, and routine in Overview and on project pages.

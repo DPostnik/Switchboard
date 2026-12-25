@@ -892,19 +892,18 @@ private struct RoutineMetaBadge: Identifiable {
 private struct FlowMetaBadges: View {
     let items: [RoutineMetaBadge]
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: .ui(6)) {
-                ForEach(items) { item in
-                    HStack(spacing: .ui(5)) {
-                        Image(systemName: item.icon).font(.ui(.caption2)).foregroundStyle(DeskPalette.muted)
-                        Text(item.text).font(.ui(.caption)).foregroundStyle(DeskPalette.inkSoft).lineLimit(1)
-                    }
-                    .padding(.horizontal, .ui(8)).padding(.vertical, .ui(4))
-                    .background(DeskPalette.subtle, in: Capsule())
-                    .help(item.help)
+        WrapLayout(spacing: .ui(6)) {
+            ForEach(items) { item in
+                HStack(spacing: .ui(5)) {
+                    Image(systemName: item.icon).font(.ui(.caption2)).foregroundStyle(DeskPalette.muted)
+                    Text(item.text).font(.ui(.caption)).foregroundStyle(DeskPalette.inkSoft).lineLimit(1)
                 }
+                .padding(.horizontal, .ui(8)).padding(.vertical, .ui(4))
+                .background(DeskPalette.subtle, in: Capsule())
+                .help(item.help)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

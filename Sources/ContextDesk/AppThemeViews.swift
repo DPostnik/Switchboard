@@ -110,6 +110,8 @@ struct DeskSelect<Selection: Hashable>: View {
     @Binding var selection: Selection
     let options: [DeskSelectOption<Selection>]
     var fullWidth: Bool = false
+    /// The closed control reads "title: choice", for places without a label beside it.
+    var showsTitle = false
     @Environment(\.isEnabled) private var isEnabled
     @State private var hovering = false
     @State private var showing = false
@@ -123,7 +125,7 @@ struct DeskSelect<Selection: Hashable>: View {
             showing.toggle()
         } label: {
             HStack(spacing: .ui(6)) {
-                Text(currentTitle)
+                Text(showsTitle ? "\(title): \(currentTitle)" : currentTitle)
                     .font(.ui(.callout))
                     .foregroundStyle(isEnabled ? DeskPalette.ink : DeskPalette.muted)
                     .lineLimit(1)
@@ -167,6 +169,7 @@ struct DeskSelect<Selection: Hashable>: View {
                     selection = option.value
                     showing = false
                 }
+                .help(option.help)
             }
         }
         if options.count > 9 {

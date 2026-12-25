@@ -10,13 +10,11 @@ struct SubagentsBar: View {
     let chatID: String
     let columnWidth: CGFloat
     @State private var showing = false
-    @State private var requestedSelection: String?
 
     var body: some View {
         let agents = model.subagents[chatID] ?? []
         let tasks = model.backgroundTasks[chatID] ?? []
         let stalled = model.stalledSubagents[chatID] ?? []
-        let waiting = Self.waiting(tasks)
         if !agents.isEmpty || !tasks.isEmpty {
             let summary = Self.summary(agents, stalled: stalled, tasks: tasks)
             let hasRunningAgents = agents.contains { $0.status == .running }
@@ -26,7 +24,7 @@ struct SubagentsBar: View {
             let hasFailed = agents.contains { $0.status == .failed } || tasks.contains { $0.status == .failed }
             let chatReady = !model.isBusy(threadID: chatID) && !hasRunningAgents && hasRunningTasks
             HStack(spacing: .ui(8)) {
-                Button { open(selecting: nil) } label: {
+                Button { showing = true } label: {
                     HStack(spacing: .ui(6)) {
                         leadingIcon(agentsEmpty: agents.isEmpty, runningAgents: hasRunningAgents, runningTasks: hasRunningTasks, stalled: hasStalled, failed: hasFailed)
                         Text(summary)
@@ -48,29 +46,8 @@ struct SubagentsBar: View {
                     .help(L10n.text("В фоне работает задача, агент свободен — можно писать новые сообщения.",
                                     "A background task is running while the agent is idle — you can send new messages."))
                 }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: .ui(6)) {
-                        ForEach(agents.prefix(4)) { agent in
-                            Button { open(selecting: agent.id) } label: {
-                                chip(agent.title) { SubagentStatusIcon(status: agent.status, stalled: stalled.contains(agent.id), waiting: waiting.contains(agent.id)) }
-                            }.buttonStyle(PointerButtonStyle(base: .plain))
-                        }
-                        ForEach(tasks.prefix(max(0, 4 - agents.count))) { task in
-                            Button { open(selecting: task.id) } label: {
-                                chip(task.title) { SubagentStatusIcon(status: task.status, isBackgroundTask: true) }
-                            }.buttonStyle(PointerButtonStyle(base: .plain))
-                        }
-                        if agents.count + tasks.count > 4 {
-                            Button { open(selecting: nil) } label: {
-                                Text("+\(agents.count + tasks.count - 4)")
-                                    .font(.ui(.caption).weight(.medium)).foregroundStyle(.secondary)
-                                    .padding(.horizontal, .ui(6)).padding(.vertical, .ui(3))
-                                    .background(DeskPalette.subtle, in: Capsule())
-                            }.buttonStyle(PointerButtonStyle(base: .plain))
-                        }
-                    }
-                }
-                Button { open(selecting: nil) } label: {
+                Spacer(minLength: .ui(6))
+                Button { showing = true } label: {
                     HStack(spacing: .ui(3)) {
                         Text(L10n.text("Показать", "Show")).fontWeight(.medium)
                         Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
@@ -86,7 +63,7 @@ struct SubagentsBar: View {
             .help(L10n.text("Посмотреть, чем заняты подагенты и фоновые задачи", "See what the sub-agents and background tasks are doing"))
             .accessibilityLabel(summary)
             .popover(isPresented: $showing, arrowEdge: .top) {
-                SubagentsPanel(model: model, chatID: chatID, initialSelection: requestedSelection)
+                SubagentsPanel(model: model, chatID: chatID)
                     .deskPopoverSurface(background: DeskPalette.canvas)
             }
             .frame(maxWidth: columnWidth, alignment: .leading)
@@ -106,15 +83,6 @@ struct SubagentsBar: View {
             Image(systemName: agentsEmpty ? "terminal" : "person.2")
                 .foregroundStyle(failed ? DeskPalette.problem : .secondary)
         }
-    }
-
-    private func open(selecting id: String?) {
-        requestedSelection = id
-        showing = true
-    }
-
-    private func chip(_ title: String, @ViewBuilder icon: () -> some View) -> some View {
-        SubagentChip(title: title, icon: icon())
     }
 
     /// Sub-agents that ended their turn but wait for a background command they started; they resume when it finishes.
@@ -153,7 +121,7 @@ struct SubagentsBar: View {
     }
 }
 
-/// One sub-agent or task in the bar: as wide as its title, never stretched by the bar's spacer. A long title is cut to
+/// One sub-agent or task as a chip: as wide as its title, never stretched by a spacer. A long title is cut to
 /// `titleLimit` characters, so the chip keeps a bounded width without a flexible frame.
 struct SubagentChip<Icon: View>: View {
     static var titleLimit: Int { 28 }
@@ -210,15 +178,7 @@ struct SubagentStatusIcon: View {
 struct SubagentsPanel: View {
     @ObservedObject var model: DeskModel
     let chatID: String
-    var initialSelection: String? = nil
     @State private var selection: String?
-
-    init(model: DeskModel, chatID: String, initialSelection: String? = nil) {
-        self.model = model
-        self.chatID = chatID
-        self.initialSelection = initialSelection
-        self._selection = State(initialValue: initialSelection)
-    }
 
     var body: some View {
         let agents = model.subagents[chatID] ?? []
@@ -894,15 +854,14 @@ private struct SubagentMarkdownText: View, Equatable {
             }
             .padding(.leading, CGFloat(max(0, item.depth)) * 14)
         case .code(let code):
-            ScrollView(.horizontal) {
-                Text(code.text)
-                    .font(.ui(.caption, design: .monospaced))
-                    .foregroundStyle(DeskPalette.inkSoft)
-                    .textSelection(.enabled)
-                    .padding(10)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 6))
+            Text(code.text)
+                .font(.ui(.caption, design: .monospaced))
+                .foregroundStyle(DeskPalette.inkSoft)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 6))
         case .quote(let quoteText):
             HStack(alignment: .top, spacing: 8) {
                 RoundedRectangle(cornerRadius: 1.5).fill(DeskPalette.borderStrong).frame(width: 3)
@@ -1166,28 +1125,28 @@ private struct SubagentDiffView: View {
             ForEach(Array(diffs.enumerated()), id: \.offset) { _, diff in
                 let lines = ToolCallDiffLines.lines(old: diff.oldText, new: diff.newText)
                 if !lines.isEmpty {
-                    ScrollView(.horizontal) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            ForEach(Array(lines.prefix(Self.lineLimit).enumerated()), id: \.offset) { _, line in
-                                let prefix = line.sign == .added ? "+ " : line.sign == .removed ? "- " : "  "
-                                let fg: Color = line.sign == .added ? DeskPalette.diffAddText
-                                    : line.sign == .removed ? DeskPalette.diffDelText : DeskPalette.inkSoft
-                                let bg: Color = line.sign == .added ? DeskPalette.diffAddWash
-                                    : line.sign == .removed ? DeskPalette.diffDelWash : .clear
-                                Text(prefix + line.text)
-                                    .font(.ui(.caption2, design: .monospaced)).foregroundStyle(fg)
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 6).padding(.vertical, 1)
-                                    .background(bg)
-                            }
-                            if lines.count > Self.lineLimit {
-                                Text(L10n.text("Ещё \(lines.count - Self.lineLimit) строк скрыто", "\(lines.count - Self.lineLimit) more lines hidden"))
-                                    .font(.ui(.caption2)).foregroundStyle(.secondary).padding(.horizontal, 6).padding(.top, 2)
-                            }
-                        }.padding(.vertical, 4)
-                    }
-                    .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 6))
+                    VStack(alignment: .leading, spacing: 1) {
+                        ForEach(Array(lines.prefix(Self.lineLimit).enumerated()), id: \.offset) { _, line in
+                            let prefix = line.sign == .added ? "+ " : line.sign == .removed ? "- " : "  "
+                            let fg: Color = line.sign == .added ? DeskPalette.diffAddText
+                                : line.sign == .removed ? DeskPalette.diffDelText : DeskPalette.inkSoft
+                            let bg: Color = line.sign == .added ? DeskPalette.diffAddWash
+                                : line.sign == .removed ? DeskPalette.diffDelWash : .clear
+                            Text(prefix + line.text)
+                                .font(.ui(.caption2, design: .monospaced)).foregroundStyle(fg)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                .background(bg)
+                        }
+                        if lines.count > Self.lineLimit {
+                            Text(L10n.text("Ещё \(lines.count - Self.lineLimit) строк скрыто", "\(lines.count - Self.lineLimit) more lines hidden"))
+                                .font(.ui(.caption2)).foregroundStyle(.secondary).padding(.horizontal, 6).padding(.top, 2)
+                        }
+                    }.padding(.vertical, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 6))
                 }
             }
         }

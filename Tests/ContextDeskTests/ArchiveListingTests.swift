@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import ContextCore
 @testable import ContextDesk
@@ -136,4 +137,28 @@ private func archive() -> (SavedState, Project, Project) {
     let autoOnly = ArchiveView.listing(state, project: nil, autoArchivedOnly: true, search: "")
     #expect(autoOnly.autoArchivedCount == 2)
     #expect(autoOnly.chats.map(\.id) == ["c", "b"])
+}
+
+@Test func archiveProjectFilterListsProjectsWithArchivedChatsAndTheSelectedOne() {
+    var (state, wiki, desk) = archive()
+    let empty = Project(path: "/tmp/empty")
+    state.projects.append(empty)
+    let listing = ArchiveView.listing(state, project: nil, search: "")
+    let options = ArchiveView.projectOptions(state.projects, listing: listing, selected: nil, language: .russian)
+    #expect(options.map(\.value) == [nil, wiki.id, desk.id])
+    #expect(options.map(\.title) == ["Все (3)", "super-wiki (2)", "switchboard (1)"])
+    #expect(options.map(\.help) == ["", wiki.path, desk.path])
+    let selected = ArchiveView.projectOptions(state.projects, listing: listing, selected: empty.id, language: .english)
+    #expect(selected.first?.title == "All (3)")
+    #expect(selected.last?.value == empty.id && selected.last?.title == "\(empty.name) (0)")
+}
+
+@Test @MainActor func archiveProjectFilterHugsItsTitleUpToTheCap() {
+    func width(_ name: String) -> CGFloat {
+        let select = DeskSelect(title: "Project", selection: .constant(0), options: [DeskSelectOption(value: 0, title: name)], showsTitle: true)
+        return NSHostingController(rootView: WrapLayout(spacing: 0) { select.frame(maxWidth: 220) })
+            .sizeThatFits(in: CGSize(width: 900, height: 40)).width
+    }
+    #expect(width("All (3)") > 80 && width("All (3)") < 180)
+    #expect(abs(width(String(repeating: "long name ", count: 12)) - 220) < 1)
 }

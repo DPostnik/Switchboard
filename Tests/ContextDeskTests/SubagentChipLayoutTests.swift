@@ -64,12 +64,17 @@ struct SubagentChipLayoutTests {
             let wide = controller.sizeThatFits(in: CGSize(width: 1400, height: 60))
             #expect(abs(wide.width - expectedWideWidth) < 1,
                     "wide servers bar width \(wide.width) must match composer column + padding (\(expectedWideWidth))")
-            #expect(wide.height > 0 && wide.height < 60, "servers bar height \(wide.height)")
+            #expect(wide.height > 0 && wide.height < (servers.count == 1 ? 60 : 120), "servers bar height \(wide.height)")
 
             let narrow = controller.sizeThatFits(in: CGSize(width: 500, height: 60))
             #expect(abs(narrow.width - 500) < 1,
                     "narrow servers bar width \(narrow.width) must fill pane width (500)")
-            #expect(narrow.height > 0 && narrow.height < 60, "narrow servers bar height \(narrow.height)")
+            if servers.count == 1 {
+                #expect(narrow.height > 0 && narrow.height < 60, "narrow servers bar height \(narrow.height)")
+            } else {
+                // Every server stays visible: the chips wrap instead of scrolling sideways.
+                #expect(narrow.height > 60 && narrow.height < 240, "wrapped servers bar height \(narrow.height)")
+            }
         }
 
         let emptyController = NSHostingController(rootView: ChatServersBar(label: "s1", folder: "/tmp/switchboard",

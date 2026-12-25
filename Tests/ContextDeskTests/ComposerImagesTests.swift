@@ -2,6 +2,7 @@ import AppKit
 import AgentContract
 import ContextCore
 import Foundation
+import SwiftUI
 import Testing
 @testable import ContextDesk
 @testable import ContextTranscript
@@ -187,4 +188,42 @@ private func writeImage(_ url: URL, width: Int = 600, height: Int = 300) throws 
     editor.string = "plain text"
     editor.refreshImages()
     #expect(editor.images.ranges.isEmpty)
+}
+
+@Test @MainActor func attachmentsBarHugsItsRowsAndStopsAtTwo() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("rows-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let files = (0..<15).map { folder.appendingPathComponent("\($0).png") }
+    for file in files { try writeImage(file, width: 8, height: 8) }
+    // 400 pt hold five 62 pt tiles in a row.
+    func height(_ count: Int) -> CGFloat {
+        let composer = ComposerState()
+        composer.text = files.prefix(count).map { "[\($0.path)]" }.joined(separator: " ")
+        #expect(composer.images.count == count)
+        return NSHostingController(rootView: ComposerAttachmentsBar(composer: composer))
+            .sizeThatFits(in: CGSize(width: 400, height: 900)).height
+    }
+    #expect(height(0) == 0)
+    #expect(abs(height(1) - 74) < 1)
+    #expect(abs(height(5) - 74) < 1)
+    #expect(abs(height(6) - 144) < 1)
+    #expect(abs(height(15) - ComposerAttachmentsBar.maxHeight) < 1)
+}
+
+@Test func zoomedImagePansWithThePointerWithinItsEdges() {
+    let content = CGSize(width: 1000, height: 800), visible = CGSize(width: 400, height: 300)
+    #expect(ImageZoomPan.canPan(content: content, visible: visible))
+    #expect(ImageZoomPan.canPan(content: content, visible: CGSize(width: 1200, height: 300)))
+    #expect(!ImageZoomPan.canPan(content: content, visible: CGSize(width: 999.8, height: 800)))
+
+    func origin(_ dx: CGFloat, _ dy: CGFloat, visible: CGSize = visible, start: CGPoint = CGPoint(x: 200, y: 200)) -> CGPoint {
+        ImageZoomPan.origin(from: start, drag: CGSize(width: dx, height: dy), magnification: 2, content: content, visible: visible)
+    }
+    // Right and up by 100 window points at 2x: the visible area moves 50 image points left and down.
+    #expect(origin(100, 100) == CGPoint(x: 150, y: 250))
+    #expect(origin(5000, -5000) == CGPoint(x: 0, y: 0))
+    #expect(origin(-5000, 5000) == CGPoint(x: 600, y: 500))
+    // The axis on which the image fits stays centered.
+    #expect(origin(100, 100, visible: CGSize(width: 1200, height: 300), start: CGPoint(x: -100, y: 200)) == CGPoint(x: -100, y: 250))
 }
