@@ -115,10 +115,13 @@ for line in sys.stdin:
                  'options': [{'value': 'ask', 'name': 'Ask'}, {'value': 'code', 'name': 'Code'}]},
                 {'id': 'brief', 'name': 'Brief', 'type': 'boolean', 'currentValue': True}]})
             pending[session] = i
-        elif text.startswith('exec:'):
-            cmd = text[5:]
-            update(session, {'sessionUpdate': 'tool_call', 'toolCallId': 'x1', 'title': 'Run command', 'kind': 'execute', 'status': 'pending',
-                             'rawInput': {'CommandLine': cmd}})
+        elif text.startswith('exec:') or text.startswith('exec-title-only:'):
+            cmd = text.split(':', 1)[1]
+            call = {'sessionUpdate': 'tool_call', 'toolCallId': 'x1', 'title': 'Run command', 'kind': 'execute', 'status': 'pending',
+                    'rawInput': {'CommandLine': cmd}}
+            if text.startswith('exec-title-only:'):
+                call['title'] = cmd; del call['rawInput']
+            update(session, call)
             asked['p1'] = (session, i, 'x1'); pending[session] = i
             send({'jsonrpc': '2.0', 'id': 'p1', 'method': 'session/request_permission', 'params': {
                 'sessionId': session, 'toolCall': {'toolCallId': 'x1'},
@@ -431,6 +434,40 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     try await waitFor { await events.completions().count == 2 }
     let long = await events.completions().last
     #expect(long?.stopReason == .maxTokens && long?.status == .failed)
+    await adapter.disconnect()
+}
+
+/// The raw request the agent sent decides the metadata; a command that appears only in the agent-written title does not.
+@Test func acpApprovalMetadataComesFromTheRawInputAndNeverTheTitle() async throws {
+    let fixture = try ACPFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    try fixture.write(["writePath": fixture.project.appendingPathComponent("notes.md").path])
+    let (adapter, events, reader, descriptor) = try await fixture.start()
+    defer { reader.cancel() }
+    let session = try await adapter.prepare(fixture.request(descriptor)).value()
+    var developer = AgentPermissionProfile.workspace(); developer.shell = .on
+    let command = "rm -rf /elsewhere/.build"
+    for (index, prompt) in ["exec:" + command, "exec-title-only:" + command, "permission"].enumerated() {
+        _ = try await adapter.submit(fixture.request(descriptor, prompt: prompt, session: session,
+                                                     permissions: .profile(developer, root: fixture.project.path))).value()
+        try await waitFor {
+            let asked = await events.interactions().count, completed = await events.completions().count
+            return asked == index + 1 || completed == index + 1
+        }
+        guard await events.interactions().count == index + 1 else { Issue.record("\(prompt) was not asked"); return }
+        let interaction = try #require(await events.interactions().last)
+        _ = try await adapter.answer(interaction.id, session: session, context: descriptor.context, response: .deny).value()
+        try await waitFor { await events.completions().count == index + 1 }
+    }
+    let interactions = await events.interactions()
+    #expect(interactions.map(\.auditSource) == Array(repeating: "session/request_permission", count: 3))
+    let metadata = interactions.compactMap(\.approvalMetadata)
+    #expect(metadata.map(\.rawCommand) == [command, nil, nil])
+    // The card still shows the title, as before.
+    #expect(interactions[1].command == command)
+    #expect(metadata.map(\.toolName) == ["execute", "execute", "edit"] && metadata.map(\.capability) == [.shell, .shell, .writeInProject])
+    #expect(metadata.allSatisfy { $0.executionMode == .noBoundary && $0.sandboxBypassRequested == true && $0.sessionTemporaryRoot == nil
+        && $0.authoritativeWorkingDirectory == fixture.project.path && $0.askReason == nil && $0.mcpServer == nil })
     await adapter.disconnect()
 }
 
@@ -896,6 +933,13 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     let askInteraction = try #require(await events.interactions().first)
     #expect(askInteraction.command == "git reset --hard")
     #expect(askInteraction.workingDirectory == fixture.project.path)
+    #expect(askInteraction.auditSource == "session/request_permission")
+    let metadata = try #require(askInteraction.approvalMetadata)
+    let temporaryRoot = try #require(metadata.sessionTemporaryRoot)
+    #expect(temporaryRoot.hasPrefix(ExternalSandboxLocations.workers.path + "/") && temporaryRoot.hasSuffix("/tmp"))
+    #expect(metadata == AgentApprovalMetadata(toolName: "execute", capability: .shell, askReason: "askList", executionMode: .externalBoundary,
+                                              sandboxBypassRequested: false, rawCommand: "git reset --hard",
+                                              authoritativeWorkingDirectory: fixture.project.path, sessionTemporaryRoot: temporaryRoot, mcpServer: nil))
     #expect(await events.capabilities().contains { $0.decision == .asked && $0.reason == "askList" })
     _ = try await adapter.answer(askInteraction.id, session: session, context: descriptor.context, response: .deny).value()
     try await waitFor { await events.completions().count == 7 }

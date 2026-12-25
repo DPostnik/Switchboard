@@ -1377,9 +1377,24 @@ public actor ClaudeIntegration: AgentIntegration {
         updateCall(toolUseID, session: id, status: .awaitingApproval)
         let reason = unsandboxed ? L10n.text("Bash вне песочницы: команда получит доступ ко всему Mac", "Bash outside the sandbox: the command gets access to the whole Mac")
             : roleAskCommand ? L10n.text("Команда требует подтверждения по роли", "Command requires role approval") : name
+        let metadata: AgentApprovalMetadata? = questions != nil ? nil : .init(
+            toolName: name, capability: capability, askReason: askReason,
+            executionMode: policy.boundary ? .externalBoundary : policy.sandbox != nil ? .oauthFallback : .noBoundary,
+            sandboxBypassRequested: policy.boundary || policy.sandbox != nil
+                ? name == "Bash" && (input["dangerouslyDisableSandbox"].bool == true || unsandboxed) : nil,
+            rawCommand: name == "Bash" ? input["command"].string : nil,
+            authoritativeWorkingDirectory: sessions[id]?.cwd,
+            sessionTemporaryRoot: policy.boundary ? boundaries[id]?.temporary : nil,
+            mcpServer: Self.mcpServer(of: name))
         sink.yield(.init(session: reference(id), payload: .interaction(.init(id: token, session: reference(id), turn: turn,
             kind: kind, reason: reason, details: input.display, canAllowTurn: questions == nil && !unsandboxed && !roleAskCommand,
-            auditSource: "can_use_tool", command: name == "Bash" ? input["command"].string : nil, workingDirectory: cwd))))
+            auditSource: "can_use_tool", command: name == "Bash" ? input["command"].string : nil, workingDirectory: cwd,
+            approvalMetadata: metadata))))
+    }
+    /// The server of an MCP tool name, `mcp__<server>__<tool>`; nil for the engine's own tools.
+    static func mcpServer(of tool: String) -> String? {
+        let parts = tool.components(separatedBy: "__")
+        return parts.count >= 3 && parts[0] == "mcp" ? parts[1] : nil
     }
     /// Resolve existing ancestors through POSIX, including /var versus /private/var.
     /// Missing leaf components are allowed; inaccessible paths and dangling symlinks fail closed.

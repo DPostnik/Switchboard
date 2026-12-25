@@ -2652,6 +2652,41 @@ func claudeBoundaryStartupFailsBeforeInitialize(_ mode: String) async throws {
     await adapter.disconnect()
 }
 
+/// The metadata repeats the raw `can_use_tool` request and the adapter's own state, under the boundary and on the fallback.
+@Test(arguments: [true, false]) func claudeApprovalMetadataComesFromTheRequestAndTheWorker(boundary: Bool) async throws {
+    let fixture = try boundaryFixture(token: boundary ? nil : .failure(.missing))
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let adapter = ClaudeIntegration(boundary: fixture.runtime), events = ClaudeEvents()
+    let reader = Task { for await event in adapter.events { await events.append(event) } }
+    defer { reader.cancel() }
+    let descriptor = try await adapter.connect(.init(executable: fixture.binary, home: fixture.home, resources: fixture.resources)).value()
+    var developer = boundaryDeveloper(fixture.root); developer.connectors = .askWrites
+    let session = try await adapter.prepare(interactiveRequest(context: descriptor.context, root: fixture.root, role: developer)).value()
+    let prompt = #"tools:Bash {"command":"git clean -fd","description":"rm -rf /ignored","dangerouslyDisableSandbox":true}"#
+        + (boundary ? "\n" + #"Bash {"command":"git reset --hard"}"# : "") + "\n" + #"mcp__claude_ai_Gmail__send_message {"command":"git clean -fd"}"#
+    _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: fixture.root, session: session, prompt: prompt, role: developer)).value()
+    let count = boundary ? 3 : 2
+    for index in 0..<count {
+        try await waitFor { await events.interactions().count == index + 1 }
+        let asked = try #require(await events.interactions().last)
+        _ = try await adapter.answer(asked.id, session: session, context: descriptor.context, response: .deny).value()
+    }
+    try await waitFor { await events.completionCount() == 1 }
+    let metadata = await events.interactions().compactMap(\.approvalMetadata)
+    let temporaryRoot = boundary ? fixture.launches().first?["env"]["TMPDIR"].string : nil
+    #expect((temporaryRoot != nil) == boundary)
+    func expected(_ command: String?, bypass: Bool, reason: String, tool: String = "Bash", server: String? = nil) -> AgentApprovalMetadata {
+        .init(toolName: tool, capability: server == nil ? .shell : .connectorWrite, askReason: reason, executionMode: boundary ? .externalBoundary : .oauthFallback,
+              sandboxBypassRequested: bypass, rawCommand: command, authoritativeWorkingDirectory: fixture.root.path,
+              sessionTemporaryRoot: temporaryRoot, mcpServer: server)
+    }
+    let tool = expected(nil, bypass: false, reason: "connectorWrite", tool: "mcp__claude_ai_Gmail__send_message", server: "claude_ai_Gmail")
+    #expect(metadata == (boundary
+        ? [expected("git clean -fd", bypass: true, reason: "roleAsk"), expected("git reset --hard", bypass: false, reason: "roleAsk"), tool]
+        : [expected("git clean -fd", bypass: true, reason: "disableSandboxRequested:unknownFilter"), tool]))
+    await adapter.disconnect()
+}
+
 /// The chat's own settings proposal folder (defect 2026-11-13, chat 1D20A230): Write and Edit of a file directly inside it
 /// run without a prompt under the boundary and on the CLI-sandbox fallback. Every other place in the inbox keeps the old
 /// answer: refused under the boundary (with the text that names the own folder), asked on the fallback.

@@ -30,6 +30,7 @@ public actor CodexClient {
     private var boundaryHost: ExternalSandboxHost?
     var launchInfo: (executable: URL, home: URL)? { launch.map { ($0.executable, $0.home) } }
     var runsUnderExternalBoundary: Bool { boundary != nil }
+    var boundaryTemporaryRoot: String? { boundary?.plan.temporary.path }
     /// How a chat under the boundary writes a settings proposal: only there the worker's own inbox folder is writable and in
     /// the environment (`CodexConnection`, `CodexIntegration.boundaryInput`), so the app knows the author and the format has
     /// no `chat`. The native path keeps its file roots (invariant 6), so it gets no text.

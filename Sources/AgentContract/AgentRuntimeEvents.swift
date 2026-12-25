@@ -112,6 +112,44 @@ public struct AgentUsageLimitStop: Equatable, Sendable {
     public init(resetsAt: Date?) { self.resetsAt = resetsAt }
 }
 
+/// What the adapter itself knows about an approval request, for policy decisions. Every field comes from a protocol field
+/// or the adapter's own state, never from localized text, `reason`, `details` or an agent-written title; a value the
+/// adapter cannot establish stays nil, and a consumer must treat nil as "not proven safe".
+public struct AgentApprovalMetadata: Equatable, Hashable, Sendable {
+    /// Enforcement mode under which a shell command is evaluated.
+    public enum ExecutionMode: String, Sendable, CaseIterable {
+        /// External OS boundary (`nono`) encloses the whole provider process tree.
+        case externalBoundary
+        /// Claude 5-minute OAuth token-renewal fallback: boundary was eligible, token is missing or expiring,
+        /// so the session runs in the CLI Seatbelt sandbox until the next turn renews the token.
+        case oauthFallback
+        /// No external boundary (ineligible role, command sandbox off, or boundary runtime unavailable).
+        case noBoundary
+    }
+    public let toolName: String
+    public let capability: AgentCapabilityRecord.Capability
+    /// The app-owned ledger reason (`roleAsk`, `askList`), never the text shown to the user.
+    public let askReason: String?
+    public let executionMode: ExecutionMode
+    /// Whether the command asks to run outside the sandbox; nil when the adapter cannot tell or it does not apply.
+    public let sandboxBypassRequested: Bool?
+    public let rawCommand: String?
+    /// The session's working directory. An engine may keep its own shell directory between commands, so this does not
+    /// prove where a relative path in `rawCommand` points.
+    public let authoritativeWorkingDirectory: String?
+    /// The boundary worker's own temporary folder; nil outside the boundary.
+    public let sessionTemporaryRoot: String?
+    public let mcpServer: String?
+    public init(toolName: String, capability: AgentCapabilityRecord.Capability, askReason: String?, executionMode: ExecutionMode,
+                sandboxBypassRequested: Bool?, rawCommand: String?, authoritativeWorkingDirectory: String?,
+                sessionTemporaryRoot: String?, mcpServer: String?) {
+        self.toolName = toolName; self.capability = capability; self.askReason = askReason; self.executionMode = executionMode
+        self.sandboxBypassRequested = sandboxBypassRequested; self.rawCommand = rawCommand
+        self.authoritativeWorkingDirectory = authoritativeWorkingDirectory
+        self.sessionTemporaryRoot = sessionTemporaryRoot; self.mcpServer = mcpServer
+    }
+}
+
 public struct AgentInteraction: Identifiable, Sendable {
     /// Presentation provenance only; it grants no authority and is independent of wire method names.
     public enum Origin: String, Sendable { case provider, tool, agent }
@@ -135,15 +173,18 @@ public struct AgentInteraction: Identifiable, Sendable {
     /// Typed command approval inputs. These stay in memory; audit records use their own bounded target policy.
     public let command: String?
     public let workingDirectory: String?
+    /// Set on `.approval` interactions only.
+    public let approvalMetadata: AgentApprovalMetadata?
     public init(id: UUID, session: AgentSessionReference, turn: String?, kind: Kind, reason: String?, details: String, canAllowTurn: Bool = false,
                 auditSource: String? = nil, auditRequestID: String? = nil, command: String? = nil, workingDirectory: String? = nil,
-                origin: Origin = .provider, canAllowChat: Bool = false) {
+                origin: Origin = .provider, canAllowChat: Bool = false, approvalMetadata: AgentApprovalMetadata? = nil) {
         self.id = id; self.session = session; self.turn = turn; self.kind = kind; self.reason = reason; self.details = details
         self.canAllowTurn = canAllowTurn; self.canAllowChat = canAllowChat
         self.origin = origin
         self.auditSource = auditSource.map { String($0.prefix(200)) }
         self.auditRequestID = auditRequestID.map { String($0.prefix(200)) }
         self.command = command; self.workingDirectory = workingDirectory
+        self.approvalMetadata = approvalMetadata
     }
     public enum Kind: Sendable {
         case approval(canAllow: Bool)

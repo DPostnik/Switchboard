@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Approval requests now carry verified details of the command, its sandbox and its folders, and a strict classifier can recognize plain cleanup of temporary and build folders; no request is answered automatically yet, and every card still waits for you.
+
 - With the new Autonomy switch (off by default, in the Overview coordinator and in Settings), the coordinator quietly adds a digest when the chats it started are finished and once continues a chat that went silent, within daily budgets and only with enough quota; a chat it stopped but could not continue appears in Waiting for you.
 
 - The Overview coordinator now adds one final `feature-video-guide` walkthrough step to handoff plans that ship a notable UI feature (one video per plan, skipping bug fixes, single-control tweaks, and non-UI work).

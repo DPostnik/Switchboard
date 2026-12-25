@@ -53,7 +53,7 @@ extension CodexClient {
         }
         let raw = wire.message, method = raw["method"].string ?? "", p = raw["params"]
         if raw["id"] != .null {
-            guard let token = wire.requestToken, let pending = CodexPendingInteraction.parse(raw), knownSessions.contains(pending.interaction.session),
+            guard let token = wire.requestToken, let pending = CodexPendingInteraction.parse(raw, boundaryTemporaryRoot: boundaryTemporaryRoot), knownSessions.contains(pending.interaction.session),
                   seenRequestIDs.insert(pending.rpcID).inserted else {
                 resolve { $0.rpcID == raw["id"] }
                 // Unsupported form shapes still belong in the audit, without recording the form itself.

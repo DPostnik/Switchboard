@@ -212,3 +212,30 @@ func contractRuntimeAcceptsVerifiedVersions(version: String) async throws {
     #expect(try await app.models().contains { $0.id == "fixture" })
     await app.stop()
 }
+
+@Test func codexApprovalMetadataComesFromTheRequestAndTheWorkerBoundary() throws {
+    func parse(_ method: String, _ extra: [String: JSONValue], temporary: String? = nil) throws -> AgentInteraction {
+        let params: [String: JSONValue] = ["threadId": .string("t"), "turnId": .string("v"), "reason": .string("askList")]
+        return try #require(CodexPendingInteraction.parse(.object([
+            "id": .number(1), "method": .string(method), "params": .object(params.merging(extra) { _, new in new })]), boundaryTemporaryRoot: temporary)).interaction
+    }
+    let command: [String: JSONValue] = ["command": .string("rm -rf /work/.build"), "cwd": .string("/work")]
+    for temporary in [nil, "/worker/tmp"] {
+        // The request's `reason` is text and never becomes the ledger reason.
+        #expect(try parse("item/commandExecution/requestApproval", command, temporary: temporary).approvalMetadata == AgentApprovalMetadata(
+            toolName: "commandExecution", capability: .shell, askReason: nil, executionMode: temporary == nil ? .noBoundary : .externalBoundary,
+            sandboxBypassRequested: temporary == nil, rawCommand: "rm -rf /work/.build", authoritativeWorkingDirectory: "/work",
+            sessionTemporaryRoot: temporary, mcpServer: nil))
+    }
+    let input = try parse("item/commandExecution/requestApproval", command.merging(["kind": .string("writeStdin")]) { _, new in new })
+    #expect(input.approvalMetadata?.rawCommand == nil && input.approvalMetadata?.toolName == "commandExecution")
+    let file = try parse("item/fileChange/requestApproval", command)
+    #expect(file.approvalMetadata == AgentApprovalMetadata(toolName: "fileChange", capability: .writeOutside, askReason: nil, executionMode: .noBoundary,
+        sandboxBypassRequested: nil, rawCommand: nil, authoritativeWorkingDirectory: nil, sessionTemporaryRoot: nil, mcpServer: nil))
+    let tool = try parse("mcpServer/elicitation/request", [
+        "mode": .string("form"), "serverName": .string("github"), "_meta": .object(["codex_approval_kind": .string("mcp_tool_call")]),
+        "requestedSchema": .object(["type": .string("object"), "properties": .object([:])])])
+    #expect(tool.approvalMetadata?.mcpServer == "github" && tool.approvalMetadata?.toolName == "mcpElicitation")
+    // Questions and forms are not approvals.
+    #expect(try parse("mcpServer/elicitation/request", ["mode": .string("unknown")]).approvalMetadata == nil)
+}

@@ -46,7 +46,8 @@ struct CodexPendingInteraction: Sendable {
         return record
     }
 
-    static func parse(_ raw: JSONValue) -> Self? {
+    /// `boundaryTemporaryRoot` is the temporary folder of the worker's external boundary; nil when it runs without one.
+    static func parse(_ raw: JSONValue, boundaryTemporaryRoot: String? = nil) -> Self? {
         let p = raw["params"], method = raw["method"].string ?? ""
         guard let native = p["threadId"].string, !native.isEmpty,
               validRequestID(raw["id"]) else { return nil }
@@ -97,12 +98,24 @@ struct CodexPendingInteraction: Sendable {
             }
         default: return nil
         }
+        var metadata: AgentApprovalMetadata?
+        if case .approval = kind, let known = CodexEventDecoder.capability(request: method, params: p) {
+            let isCommand = method == "item/commandExecution/requestApproval"
+            // `askReason` stays nil: the request's `reason` is text for the user, not an identifier.
+            metadata = .init(toolName: known.tool, capability: known.capability, askReason: nil,
+                             executionMode: boundaryTemporaryRoot != nil ? .externalBoundary : .noBoundary,
+                             sandboxBypassRequested: isCommand ? boundaryTemporaryRoot == nil : nil,
+                             // A `writeStdin` approval is about input for a running command, not about `command`.
+                             rawCommand: isCommand && p["kind"].string != "writeStdin" ? p["command"].string : nil,
+                             authoritativeWorkingDirectory: isCommand ? p["cwd"].string : nil,
+                             sessionTemporaryRoot: boundaryTemporaryRoot, mcpServer: p["serverName"].string)
+        }
         let interaction = CodexInteraction(id: UUID(), session: .init(connection: .originalCodex, nativeID: native),
                                            turn: p["turnId"].string, kind: kind, reason: p["reason"].string, details: p.display, auditSource: method,
                                            command: method == "item/commandExecution/requestApproval" ? p["command"].string : nil,
                                            workingDirectory: method == "item/commandExecution/requestApproval" ? p["cwd"].string : nil,
                                            origin: method == "mcpServer/elicitation/request" ? .tool : (method == "item/tool/requestUserInput" ? .agent : .provider),
-                                           canAllowChat: canAllowChat)
+                                           canAllowChat: canAllowChat, approvalMetadata: metadata)
         return Self(interaction: interaction, rpcID: raw["id"], method: method, params: p)
     }
 

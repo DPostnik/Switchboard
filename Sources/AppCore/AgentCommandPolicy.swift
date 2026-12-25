@@ -512,16 +512,7 @@ public struct AgentCommandPolicy: Sendable {
         case network(String)
     }
 
-    /// Enforcement mode under which a shell command is evaluated.
-    public enum ExecutionMode: String, Sendable, CaseIterable {
-        /// External OS boundary (`nono`) encloses the whole provider process tree.
-        case externalBoundary
-        /// Claude 5-minute OAuth token-renewal fallback: boundary was eligible, token is missing or expiring,
-        /// so the session runs in the CLI Seatbelt sandbox until the next turn renews the token.
-        case oauthFallback
-        /// No external boundary (ineligible role, command sandbox off, or boundary runtime unavailable).
-        case noBoundary
-    }
+    public typealias ExecutionMode = AgentApprovalMetadata.ExecutionMode
 
     /// Outcome of evaluating one shell command under the fail-closed decision matrix.
     public enum CommandDecision: Equatable, Sendable {

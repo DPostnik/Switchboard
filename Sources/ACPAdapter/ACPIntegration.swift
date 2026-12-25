@@ -645,10 +645,21 @@ public actor ACPIntegration: AgentIntegration {
         record(asked, session: session)
         let canAllow = options.contains { $0.kind == "allow_once" }
         let command = state.kind == "execute" ? Self.commandText(state) : nil
+        let worker = workers[session].flatMap { $0.connection === connection ? $0 : nil }
+        // Without the title the record's tool and capability come from the protocol's `kind` alone.
+        var untitled = state
+        untitled.title = ""
+        let known = ACPTurn.capability(untitled, cwd: turn.cwd, decision: .asked, turn: turn.id)
+        let metadata = AgentApprovalMetadata(
+            toolName: known.tool, capability: known.capability, askReason: reason,
+            executionMode: worker != nil ? .externalBoundary : .noBoundary, sandboxBypassRequested: worker == nil,
+            rawCommand: state.kind == "execute" ? Self.rawCommandText(state) : nil,
+            authoritativeWorkingDirectory: turn.cwd.isEmpty ? nil : turn.cwd,
+            sessionTemporaryRoot: worker?.plan.temporary.path, mcpServer: nil)
         sink.yield(.init(session: reference(session), payload: .interaction(.init(
             id: token, session: reference(session), turn: turn.id, kind: .approval(canAllow: canAllow),
             reason: state.title, details: ACPTurn.callText(state), canAllowTurn: false,
-            command: command, workingDirectory: turn.cwd))))
+            auditSource: "session/request_permission", command: command, workingDirectory: turn.cwd, approvalMetadata: metadata))))
     }
 
     enum PermissionDecision: Equatable {
@@ -658,13 +669,13 @@ public actor ACPIntegration: AgentIntegration {
     }
 
     /// Shell command text carried in an ACP `execute` tool call, for role command inspection (`deny` and `ask` lists).
-    static func commandText(_ state: ACPTurn.ACPToolState) -> String {
-        if let input = state.rawInput {
-            if let text = input["CommandLine"].string ?? input["command"].string ?? input["cmd"].string ?? input.string, !text.isEmpty {
-                return text
-            }
-        }
-        return state.title
+    static func commandText(_ state: ACPTurn.ACPToolState) -> String { rawCommandText(state) ?? state.title }
+
+    /// The command from the call's own input; nil when the input carries none. The title is agent-written text and is never used.
+    static func rawCommandText(_ state: ACPTurn.ACPToolState) -> String? {
+        guard let input = state.rawInput,
+              let text = input["CommandLine"].string ?? input["command"].string ?? input["cmd"].string ?? input.string, !text.isEmpty else { return nil }
+        return text
     }
 
     /// Role and boundary decision for one `session/request_permission` prompt.

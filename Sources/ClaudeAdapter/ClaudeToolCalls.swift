@@ -65,8 +65,7 @@ enum ClaudeToolCalls {
         default: break
         }
         // MCP tools are "mcp__<server>__<tool>".
-        let parts = name.components(separatedBy: "__")
-        let title = parts.count >= 3 && parts[0] == "mcp" ? parts[1] + " · " + parts[2...].joined(separator: "__") : name
+        let title = ClaudeIntegration.mcpServer(of: name).map { $0 + " · " + name.dropFirst("mcp__\($0)__".count) } ?? name
         return .init(id: id, kind: .other, status: .inProgress, title: title, locations: file, inputSummary: ToolCallText.inputSummary(input))
     }
 

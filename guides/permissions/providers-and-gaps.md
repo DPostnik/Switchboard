@@ -40,6 +40,29 @@ Injectable OAuth token test seam: `ClaudeBoundaryToken.resolve(_:now:minimumLife
 `ClaudeBoundaryToken.source(_:now:minimumLifetime:)` enable deterministic testing of `.valid`,
 `.expiring`, and `.missing` states without touching Keychain.
 
+## Approval metadata (`AgentApprovalMetadata`)
+
+Every `.approval` interaction carries `approvalMetadata`: protocol fields and adapter state only, never localized
+text, `reason`, `details` or an ACP `title`. An unknown value is nil, and nil means "not proven safe".
+
+| Field | Claude | Antigravity (ACP) | Codex | Mail |
+| --- | --- | --- | --- | --- |
+| `toolName` | `tool_name` | Tool call `kind` (`other` when absent) | `commandExecution`, `fileChange`, `permissions`, `mcpElicitation` | `switchboard_mail.mail_<action>` |
+| `capability` | From the tool name | From `kind` | From the request method | `connectorWrite` |
+| `askReason` | Ledger reason (`roleAsk`, `disableSandboxRequested:…`) | `askList` or nil | nil (the request's `reason` is text) | `connectorWrite` |
+| `executionMode` | `externalBoundary`; `oauthFallback` with the CLI sandbox; otherwise `noBoundary` | `externalBoundary` in a boundary worker, otherwise `noBoundary` | Same as ACP | `noBoundary` |
+| `sandboxBypassRequested` | Bash: `dangerouslyDisableSandbox`; other tools `false`; nil without any sandbox | `true` outside the boundary | Commands: `true` outside the boundary; others nil | nil |
+| `rawCommand` | Bash `command` | `rawInput` of `execute` only | `command` of a command request, not of `writeStdin` | nil |
+| `authoritativeWorkingDirectory` | Session cwd | Session cwd | Request `cwd` (commands) | nil |
+| `sessionTemporaryRoot` | Worker `tmp` under the boundary | Same | Same | nil |
+| `mcpServer` | From `mcp__<server>__<tool>` | nil (ACP does not name it) | `serverName` | `switchboard_mail` |
+
+`CoordinatorApprovalClassifier` reads this metadata. It returns `.red` (only the user answers) unless every
+check proves its one class, Y1 `tempOrBuildCleanup`: under `nono`, a plain `rm` of literal absolute paths in
+the worker's temporary folder, in the checkout's `.build`, `.swiftpm`, `node_modules`, `.next` or `.vite`, or
+in the Antigravity session's `scratch`, without links, nested repositories, tracked or unignored files, or
+another worktree. Nothing answers a request from this verdict yet.
+
 ## ACP agent: Antigravity
 
 - **Dedicated profile (`AntigravityProfile`):** `~/Library/Application Support/Switchboard/antigravity/`
@@ -170,6 +193,10 @@ Check this list before treating a failure as a new defect.
   loop or a condition do not match the deny list, the ask list or the root removal rule, because the
   parser keeps the keyword as the command name. The boundary still limits what such a command
   reaches.
+- **Coordinator cleanup class (Y1) narrow scope:** its grammar takes literal absolute paths only (unquoted, or
+  single/double-quoted for paths with spaces such as `Application Support`). Relative paths and `$TMPDIR` stay
+  red because the shell's current folder or variable state is not proven from the command text; nested `.git`
+  entries (including SwiftPM checkouts inside `.build`) also stay red.
 - **Settings proposals from the coordinator:** an applied proposal (folder, Keychain item) changes
   the project for its other chats; the coordinator itself does not receive it.
 - **Named Keychain items on fallback paths:** `Project.keychainItems` are enforced only under `nono`
@@ -211,6 +238,7 @@ Check this list before treating a failure as a new defect.
 | Access sets, command sandbox compile | `Sources/AppCore/AccessPresets.swift` |
 | Named Keychain items: validation, reserved list, argument forms, card lines | `Sources/AppCore/KeychainItems.swift` |
 | Trusted-command matcher & Bash matrix | `Sources/AppCore/AgentCommandPolicy.swift` |
+| Approval metadata & coordinator classifier | `Sources/AgentContract/AgentRuntimeEvents.swift`, `Sources/AppCore/CoordinatorApprovalClassifier.swift` |
 | External boundary: helper check, planner, policy, launch, teardown | `Sources/AppCore/ExternalSandbox.swift`, `NonoRuntime/`, `scripts/prepare-nono.py` |
 | Relay for app-owned MCP servers | `SandboxRuntime/`, `Sources/AppCore/SwitchboardMCPServers.swift` |
 | Codex wiring | `Sources/CodexAdapter/CodexIntegration.swift`, `Sources/CodexAdapter/CodexClient.swift`, `Sources/CodexAdapter/CodexConnection.swift`, `Sources/CodexAdapter/CodexConfiguration.swift` |

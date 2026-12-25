@@ -35,6 +35,7 @@ import AgentContract
             lines.append("")
             lines.append(String(request.bodyPreview.prefix(400)))
         }
+        let tool = "switchboard_mail.mail_\(request.action)"
         let interaction = AgentInteraction(
             id: UUID(),
             session: session,
@@ -45,7 +46,10 @@ import AgentContract
             canAllowTurn: false,
             auditSource: "switchboard_mail.\(request.action)",
             origin: .tool,
-            canAllowChat: false
+            canAllowChat: false,
+            approvalMetadata: .init(toolName: tool, capability: .connectorWrite, askReason: "connectorWrite", executionMode: .noBoundary,
+                                    sandboxBypassRequested: nil, rawCommand: nil, authoritativeWorkingDirectory: nil,
+                                    sessionTemporaryRoot: nil, mcpServer: MailBroker.serverName)
         )
         let action = PendingAction(interaction: interaction, threadID: request.chatID)
         pending.append(action)
@@ -54,7 +58,7 @@ import AgentContract
             appApprovalContinuations[interaction.id] = continuation
         }
         let record = AgentCapabilityRecord(
-            tool: "switchboard_mail.mail_\(request.action)",
+            tool: tool,
             capability: .connectorWrite,
             target: request.to.joined(separator: ", "),
             decision: approved ? .allowed : .denied,
