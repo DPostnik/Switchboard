@@ -312,7 +312,7 @@ class Browser:
         token = uuid.uuid4().hex
         # A query, not a fragment: reusing a blank tab must be a real (cross-document) navigation.
         # A fragment-only change of about:blank was not applied, so every open created a new tab.
-        marker = 'about:blank?context-desk-' + token
+        marker = 'about:blank?app-browser-' + token
         self.start()
         self.close_orphaned_tabs()
         value = None
@@ -716,7 +716,7 @@ class Browser:
             try:
                 element, parent = self.frame_owner(page, frame)
                 ref = page.send('Runtime.callFunctionOn', {'objectId': element, 'returnByValue': True, 'functionDeclaration':
-                    "function(){const r=window[Symbol.for('context-desk.refs')];return r&&r.byElement.get(this)||null}"},
+                    "function(){const r=window[Symbol.for('app-browser.refs')];return r&&r.byElement.get(this)||null}"},
                     session=parent, seconds=page_input.RESPONSIVE).get('result', {}).get('value')
             except (CDPError, CDPTransportError, KeyError):
                 continue
@@ -1557,7 +1557,7 @@ class Browser:
     def spare_page(self):
         """Page ID of a plain about:blank tab that no task owns, or None.
 
-        Task tabs carry an about:blank?context-desk-<token> marker until they navigate, so a
+        Task tabs carry an about:blank?app-browser-<token> marker until they navigate, so a
         plain about:blank is Chrome's start tab or a tab a closed task released.
         """
         inventory = self.text(self.native('list_pages', {}))
@@ -1677,7 +1677,7 @@ class Browser:
 
         A temporary mark set through the target's own CDP session tells tabs with the same address apart.
         """
-        slot = "globalThis[Symbol.for('context-desk.parked')]"
+        slot = "globalThis[Symbol.for('app-browser.parked')]"
         page, dialog = self.open_page()
         marked = False
         try:

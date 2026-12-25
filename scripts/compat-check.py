@@ -26,9 +26,13 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# Loaded by path: `python3 -I` does not put this folder on sys.path.
+_identity = runpy.run_path(str(ROOT / 'scripts/app_identity.py'))
+DISPLAY, STABLE = _identity['DISPLAY'], _identity['STABLE']
 HOME = Path.home()
-STATE = HOME / 'Library/Caches/Switchboard/compat/state.json'
-STATUS = HOME / 'Library/Logs/Switchboard/nightly-tests/compat-status'
+AGENTS_DIR = HOME / 'Library/Application Support' / STABLE['dataDirName'] / 'agents'
+STATE = HOME / 'Library/Caches' / STABLE['cachesDirName'] / 'compat/state.json'
+STATUS = HOME / 'Library/Logs' / STABLE['logsDirName'] / 'nightly-tests/compat-status'
 NPM_INTERVAL = dt.timedelta(hours=24)
 VERSION = re.compile(r'^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.]+)?$')
 
@@ -37,7 +41,7 @@ def codex_candidates():
     apps = [f'{d}/{app}/Contents/Resources/{rel}' for d in ['/Applications', str(HOME / 'Applications')]
             for app in ['ChatGPT.app', 'Codex.app'] for rel in ['codex-cli/CodexCLI.app/Contents/MacOS/codex', 'codex']]
     path = [f'{p}/codex' for p in os.environ.get('PATH', '').split(':') if p.startswith('/')]
-    return [str(HOME / 'Library/Application Support/Switchboard/agents/codex/bin/codex')] + apps + ['/opt/homebrew/bin/codex', '/usr/local/bin/codex'] + path
+    return [str(AGENTS_DIR / 'codex/bin/codex')] + apps + ['/opt/homebrew/bin/codex', '/usr/local/bin/codex'] + path
 
 
 def claude_candidates():
@@ -47,7 +51,7 @@ def claude_candidates():
 
 def antigravity_candidates():
     # AntigravityProfile.candidates: only the app's own install (one version folder at a time).
-    return sorted(str(p) for p in (HOME / 'Library/Application Support/Switchboard/agents/antigravity-cli').glob('*/antigravity'))
+    return sorted(str(p) for p in (AGENTS_DIR / 'antigravity-cli').glob('*/antigravity'))
 
 
 # One entry per agent. `npm` names the package whose published version is compared; `manifest` is a release manifest
@@ -200,7 +204,7 @@ def notify(app, summary):
         if subprocess.run([app, '--nightly-tests-report', 'compat', summary], capture_output=True, timeout=30).returncode == 0:
             return
     text = summary.replace('"', '')
-    subprocess.run(['osascript', '-e', f'display notification "{text}" with title "Switchboard: agent CLI compatibility"'],
+    subprocess.run(['osascript', '-e', f'display notification "{text}" with title "{DISPLAY["name"]}: agent CLI compatibility"'],
                    capture_output=True, timeout=30)
 
 
@@ -219,7 +223,7 @@ def request_restart(app):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--worktree', type=Path, default=ROOT, help='tree whose tests and verified versions are used')
-    parser.add_argument('--app', default=str(ROOT / 'build/Switchboard.app/Contents/MacOS/Switchboard'))
+    parser.add_argument('--app', default=str(ROOT / 'build' / DISPLAY['bundleName'] / 'Contents/MacOS' / DISPLAY['executableName']))
     parser.add_argument('--no-live', action='store_true', help='do not run live tests (for example after a failed suite)')
     parser.add_argument('--force-npm', action='store_true', help='ignore the 24 h limit for npm view')
     parser.add_argument('--state', type=Path, default=STATE)
@@ -244,7 +248,7 @@ def main():
     versions = {agent: installed(agent) for agent in AGENTS}
     live = None if args.no_live else (lambda agent, version: run_live(agent, args.worktree))
     verified = verified_versions(args.worktree)
-    managed = HOME / 'Library/Application Support/Switchboard/agents/codex'
+    managed = AGENTS_DIR / 'codex'
     trial = runpy.run_path(str(args.worktree / 'scripts/codex-candidate.py'))
     if versions['codex'] and versions['codex'] not in verified['codex'] and trial['verified_active'](managed, versions['codex']):
         verified['codex'].append(versions['codex'])

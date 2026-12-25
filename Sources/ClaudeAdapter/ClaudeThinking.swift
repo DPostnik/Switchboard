@@ -1,5 +1,5 @@
 import Foundation
-import ContextCore
+import AppCore
 
 /// Collects the main turn's thinking from Claude's stream into one "thinking" item per message (`thinking:<message id>`).
 /// Claude Code 2.1.x streams a block as `content_block_start` (`content_block.type` "thinking"), `content_block_delta`

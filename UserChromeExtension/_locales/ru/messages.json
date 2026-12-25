@@ -1,4 +1,7 @@
 {
+  "appName": {
+    "message": "Switchboard"
+  },
   "extensionName": {
     "message": "Switchboard для Chrome"
   },

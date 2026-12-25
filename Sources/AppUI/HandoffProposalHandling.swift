@@ -1,0 +1,564 @@
+import AppKit
+import Foundation
+import UserNotifications
+import AgentContract
+import AppCore
+
+/// Lifecycle for staged cross-project / task handoff cards (`prepare_handoff` MCP tool, channel 3).
+/// Staging creates no chat and grants no access; only the user's explicit launch creates and starts the target chat
+/// under the target project's own permissions, attaching a `switchboard-chat:<UUID>` reference to the parent chat.
+@MainActor extension WorkspaceModel {
+    static let handoffProposalNoticePrefix = "handoff-proposal:"
+    static func handoffProposalNoticeID(_ id: String) -> String { handoffProposalNoticePrefix + id }
+
+    func refreshHandoffProposalsAsync() async {
+        let snapshot = state
+        let directory = handoffProposalDirectory
+        let current = await Task.detached(priority: .utility) {
+            HandoffProposalInbox.load(state: snapshot, directory: directory)
+        }.value
+        applyHandoffProposals(current)
+    }
+
+    func refreshHandoffProposals() {
+        applyHandoffProposals(HandoffProposalInbox.load(state: state, directory: handoffProposalDirectory))
+    }
+
+    private func applyHandoffProposals(_ current: [HandoffProposal]) {
+        let announce = handoffProposalsLoaded
+        handoffProposalsLoaded = true
+        guard current != handoffProposals else { return }
+        let known = Set(handoffProposals.map(\.id))
+        handoffProposals = current
+        if announce {
+            for proposal in current where !known.contains(proposal.id) {
+                postNotice(threadID: proposal.sourceChatID,
+                           title: L10n.text("Агент подготовил хендофф", "The agent prepared a handoff"),
+                           identifier: Self.handoffProposalNoticeID(proposal.id),
+                           actionID: Self.handoffProposalNoticeID(proposal.id),
+                           body: "\(proposal.targetProjectName) · \(proposal.title)")
+            }
+        }
+        let open = Set(current.map { Self.handoffProposalNoticeID($0.id) })
+        let decided = Set(notices.compactMap(\.actionID).filter { $0.hasPrefix(Self.handoffProposalNoticePrefix) && !open.contains($0) })
+            .union(known.subtracting(Set(current.map(\.id))).map(Self.handoffProposalNoticeID))
+        if !decided.isEmpty {
+            notices.removeAll { notice in notice.actionID.map { decided.contains($0) } == true }
+            if Bundle.main.bundleURL.pathExtension == "app" {
+                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: Array(decided))
+            }
+        }
+        refreshDockBadge()
+    }
+
+    var handoffProposalsByChat: [String: [HandoffProposal]] {
+        var result: [String: [HandoffProposal]] = [:]
+        for proposal in handoffProposals { result[proposal.sourceChatID, default: []].append(proposal) }
+        return result
+    }
+
+    var currentHandoffProposals: [HandoffProposal] {
+        guard let chatID else { return [] }
+        return handoffProposalsByChat[chatID] ?? []
+    }
+
+    var currentHandoffProposal: HandoffProposal? { currentHandoffProposals.first }
+
+    /// Active chats spawned via a handoff card from `parentChatID`.
+    func handoffChildChats(for parentChatID: String) -> [Chat] {
+        activeChats.filter { !$0.isScheduledRecord && $0.handoffParentChatID == parentChatID }
+    }
+
+    /// The parent chat that spawned `chat`, when it still exists in `state.chats`.
+    func handoffParentChat(for chat: Chat) -> Chat? {
+        guard let parentID = chat.handoffParentChatID else { return nil }
+        return self.chat(parentID)
+    }
+
+    /// Provider of a handoff that names no model: the target project's default, then the app's. It stays selected when it
+    /// cannot run; the card then shows the problem instead of switching to another provider.
+    func defaultHandoffAgent(for project: UUID?) -> AgentConnectionID {
+        projectDefaultHandoffAgent(for: project) ?? appDefaultHandoffAgent()
+    }
+
+    func appDefaultHandoffAgent() -> AgentConnectionID {
+        if let standard = state.defaultConnection, isRegistered(standard) { return standard }
+        return agentIDs.first ?? .unregistered
+    }
+
+    /// Provider of the project's saved `chatModels`; nil without one. Several saved providers: those with a model win over
+    /// effort-only ones, then the app default if it is among them, then the first in registration order.
+    func projectDefaultHandoffAgent(for project: UUID?) -> AgentConnectionID? {
+        guard let choices = project.flatMap({ self.project($0) })?.chatModels else { return nil }
+        func saved(_ field: KeyPath<ModelChoice, String?>) -> [AgentConnectionID] {
+            agentIDs.filter { HandoffPlanAutoAdvance.normalizedSelection(choices[$0.agent.rawValue]?[keyPath: field]) != nil }
+        }
+        let withModel = saved(\.model)
+        let matches = withModel.isEmpty ? saved(\.effort) : withModel
+        let standard = appDefaultHandoffAgent()
+        return matches.contains(standard) ? standard : matches.first
+    }
+
+    func dismissHandoffProposal(_ id: String) {
+        if let proposal = handoffProposals.first(where: { $0.id == id }),
+           let planID = proposal.planID, let stepID = proposal.stepID {
+            dismissHandoffPlanStep(planID: planID, stepID: stepID)
+            return
+        }
+        HandoffProposalInbox.remove(id, directory: handoffProposalDirectory)
+        refreshHandoffProposals()
+    }
+
+    enum HandoffLaunchOutcome {
+        case launched(Chat)
+        case rejected
+        case uncertain
+    }
+
+    /// Creates and starts a new chat for a staged handoff card after the user explicitly clicks Launch.
+    /// Removes the proposal file only once the new chat is created and persisted so a pre-launch error keeps the card
+    /// intact while a post-creation crash can never launch the same handoff twice.
+    @discardableResult
+    func launchHandoffProposal(_ id: String, projectID: UUID, agent: AgentConnectionID, roleID: String? = nil,
+                               model: String? = nil, effort: String? = nil, roleAddOns: [String]? = nil,
+                               skipVerifyBuild: Bool = false,
+                               title: String, prompt: String, useWorktree: Bool, openAfterLaunch: Bool) async -> Chat? {
+        if case .launched(let chat) = await launchHandoffProposalOutcome(
+            id, projectID: projectID, agent: agent, roleID: roleID, model: model, effort: effort, roleAddOns: roleAddOns,
+            skipVerifyBuild: skipVerifyBuild,
+            title: title, prompt: prompt, useWorktree: useWorktree, openAfterLaunch: openAfterLaunch, markWebVisible: false
+        ) {
+            return chat
+        }
+        return nil
+    }
+
+    /// Start of the event in the source chat's log; `TurnTriage.Excerpt.launchedHandoff` reads it.
+    nonisolated static let handoffLaunchedEvent = "Launched handoff chat"
+
+    func launchHandoffProposalOutcome(_ id: String, projectID: UUID, agent: AgentConnectionID, roleID: String? = nil,
+                                      model requestedModel: String?, effort requestedEffort: String?,
+                                      roleAddOns requestedRoleAddOns: [String]? = nil,
+                                      skipVerifyBuild requestedSkipVerifyBuild: Bool = false,
+                                      title: String, prompt: String, useWorktree: Bool, openAfterLaunch: Bool,
+                                      markWebVisible: Bool, isAutoAdvance: Bool = false,
+                                      reportUIError: Bool = true) async -> HandoffLaunchOutcome {
+        guard !launchingHandoffProposalIDs.contains(id), !shuttingDown else { return .rejected }
+        launchingHandoffProposalIDs.insert(id)
+        defer { launchingHandoffProposalIDs.remove(id) }
+        await refreshHandoffProposalsAsync()
+        guard let proposal = handoffProposals.first(where: { $0.id == id }) else { return .rejected }
+        guard let targetProject = state.projects.first(where: { $0.id == projectID && !$0.isRemoved }) else {
+            if reportUIError { self.error = L10n.text("Целевой проект не найден.", "Target project not found.") }
+            return .rejected
+        }
+        let trimmedTitle = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(HandoffProposal.maximumTitleLength))
+        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty, !trimmedPrompt.isEmpty, trimmedPrompt.utf8.count <= HandoffProposal.maximumPromptBytes else {
+            if reportUIError {
+                self.error = L10n.text("Укажи заголовок и текст хендоффа (до 64 КиБ).", "Enter a title and handoff prompt (up to 64 KiB).")
+            }
+            return .rejected
+        }
+        let normalizedModel = HandoffPlanAutoAdvance.normalizedSelection(requestedModel)
+        let normalizedEffort = HandoffPlanAutoAdvance.normalizedSelection(requestedEffort)
+        let normalizedRoleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(requestedRoleAddOns)
+        let effectiveSkipVerifyBuild = requestedSkipVerifyBuild && ChatDirectory.supportsVerifyBuild(projectPath: targetProject.path)
+
+        // Unified synchronous launch gate for handoff plan steps (no await between checks and `.preparing`).
+        var planSnapshot: (plan: HandoffPlan, step: HandoffPlanStep, position: Int)?
+        if let rawPlanID = proposal.planID, let rawStepID = proposal.stepID {
+            let planKey = rawPlanID.lowercased()
+            let stepKey = rawStepID.lowercased()
+            cancelHandoffPlanCountdown(planID: planKey, stepID: stepKey)
+            guard let loadedPlan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory),
+                  let stepIndex = loadedPlan.stepIndex(id: stepKey) else {
+                if isAutoAdvance {
+                    pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
+                }
+                if reportUIError {
+                    self.error = L10n.text("План хендоффов не найден.", "Handoff plan not found.")
+                }
+                return .rejected
+            }
+            let step = loadedPlan.steps[stepIndex]
+            let control = handoffPlanControl(for: planKey)
+            let expectedID = HandoffPlan.deterministicProposalID(planID: loadedPlan.id, stepID: step.id)
+            let stepManuallyStaged: Bool = {
+                guard stepIndex > 0 else { return false }
+                let prevKey = loadedPlan.steps[stepIndex - 1].id.lowercased()
+                return control.manualStepCompletions[prevKey] != nil
+            }()
+            let withdrawn = control.isWithdrawn || loadedPlan.unhandledReplacement(control: control) != nil
+            guard !withdrawn,
+                  proposal.id == expectedID,
+                  (step.status == .staged || stepManuallyStaged),
+                  control.stepLaunchStates[stepKey] == nil,
+                  !state.chats.contains(where: { $0.handoffPlanRef == HandoffPlanRef(planID: planKey, stepID: stepKey) }) else {
+                if isAutoAdvance {
+                    let reason: HandoffPlanPauseReason = withdrawn ? .planCancelled : .proposalMismatch
+                    pauseHandoffPlanAutoAdvance(planID: planKey, reason: reason)
+                }
+                if reportUIError {
+                    self.error = L10n.text("Этот шаг плана уже запущен, отменён или недоступен.",
+                                           "This plan step is already launched, cancelled, or unavailable.")
+                }
+                return .rejected
+            }
+            if isAutoAdvance {
+                let expectedTitle = String(step.title.prefix(HandoffProposal.maximumTitleLength))
+                let matchesCard = HandoffPlanAutoAdvance.proposalMatchesStep(proposal, step: step, planID: loadedPlan.id)
+                    && projectID == step.targetProjectID
+                    && trimmedTitle == expectedTitle
+                    && trimmedPrompt == step.prompt
+                    && useWorktree == step.useWorktree
+                guard matchesCard else {
+                    pauseHandoffPlanAutoAdvance(planID: planKey, reason: .proposalMismatch)
+                    return .rejected
+                }
+                guard control.autoAdvanceEnabled, control.pausedReason == nil else {
+                    return .rejected
+                }
+                guard control.planImmutableDigest == HandoffPlanAutoAdvance.planImmutableDigest(for: loadedPlan) else {
+                    pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
+                    return .rejected
+                }
+                guard let approved = control.approvedSteps[stepKey] ?? control.approvedSteps[step.id] else {
+                    pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
+                    return .rejected
+                }
+                let gateExplicitRole = roleID.flatMap { roleCatalog.role($0) }
+                let gateResolvedRole = gateExplicitRole ?? targetProject.chatRole(roleCatalog)
+                if gateResolvedRole.id == AgentRoleID.fullOperator || gateResolvedRole.profile.effective.isUnrestricted {
+                    pauseHandoffPlanAutoAdvance(planID: planKey, reason: .operatorRoleNotAutoLaunched)
+                    return .rejected
+                }
+                if approved.effectiveRoleID != gateResolvedRole.id
+                    || HandoffPlanAutoAdvance.roleProfileDrifted(approved, current: HandoffPlanAutoAdvance.roleProfileDigest(for: gateResolvedRole)) {
+                    pauseHandoffPlanAutoAdvance(planID: planKey, reason: .roleChanged)
+                    return .rejected
+                }
+                guard approved.model == normalizedModel
+                    && approved.effort == normalizedEffort
+                    && approved.roleAddOns == normalizedRoleAddOns
+                    && (approved.skipVerifyBuild == true) == effectiveSkipVerifyBuild else {
+                    pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
+                    return .rejected
+                }
+                let expectedDigest = HandoffPlanAutoAdvance.stepDigest(
+                    for: step,
+                    agent: agent,
+                    roleID: roleID,
+                    effectiveRoleID: gateResolvedRole.id,
+                    model: normalizedModel,
+                    effort: normalizedEffort,
+                    roleAddOns: normalizedRoleAddOns,
+                    skipVerifyBuild: effectiveSkipVerifyBuild ? true : nil
+                )
+                guard approved.digest == expectedDigest else {
+                    pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
+                    return .rejected
+                }
+            }
+            planSnapshot = (loadedPlan, step, stepIndex + 1)
+            mutateHandoffPlanControl(for: planKey) { $0.stepLaunchStates[stepKey] = .preparing }
+            do { try await store.save(state) } catch {
+                mutateHandoffPlanControl(for: planKey) { $0.stepLaunchStates.removeValue(forKey: stepKey) }
+                if reportUIError { self.error = error.localizedDescription }
+                return .rejected
+            }
+        }
+
+        func rollbackPreparing() async {
+            guard let snap = planSnapshot else { return }
+            mutateHandoffPlanControl(for: snap.plan.id) {
+                if $0.stepLaunchStates[snap.step.id] == .preparing {
+                    $0.stepLaunchStates.removeValue(forKey: snap.step.id)
+                }
+            }
+            try? await store.save(state)
+        }
+
+        /// Names the model and effort of a failed validation, which the paused plan shows.
+        func unavailableDetail(_ failure: HandoffModelSelectionFailure) -> String {
+            handoffSelectionIssue(agent: agent, model: normalizedModel, effort: normalizedEffort, project: targetProject.id)?
+                .localizedDescription ?? failure.localizedDescription
+        }
+
+        if !agentState(agent).connected, !traits(agent).contains(.connectsAtLaunch) {
+            await connect(agent)
+        }
+        guard !shuttingDown else { await rollbackPreparing(); return .rejected }
+        guard let client = self.client(agent), agentState(agent).connected && agentState(agent).authenticated else {
+            await rollbackPreparing()
+            if isAutoAdvance, let snap = planSnapshot {
+                let issue: HandoffSuggestedSelectionIssue = agentState(agent).installed && isRegistered(agent)
+                    ? .providerNotConnected(agentName: handoffProviderName(agent)) : .providerNotInstalled(agentName: handoffProviderName(agent))
+                pauseHandoffPlanAutoAdvance(planID: snap.plan.id, reason: .targetUnavailable, detail: issue.localizedDescription)
+            } else if reportUIError {
+                self.error = L10n.text("Агент \(agentName(agent)) не подключён или не выполнен вход.",
+                                       "\(agentName(agent)) is not connected or not signed in.")
+            }
+            return .rejected
+        }
+        if !traits(agent).contains(.catalogModels),
+           agentState(agent).models.isEmpty,
+           (normalizedModel != nil || normalizedEffort != nil) {
+            await refreshModels(agent)
+        }
+        var deferredSessionModelValidation = false
+        switch validateHandoffModelSelection(
+            agent: agent,
+            model: requestedModel,
+            effort: requestedEffort,
+            project: targetProject.id,
+            allowDeferredSessionDiscovery: true
+        ) {
+        case .valid:
+            break
+        case .deferredToSession:
+            deferredSessionModelValidation = true
+        case .invalid(let failure):
+            await rollbackPreparing()
+            if isAutoAdvance, let snap = planSnapshot {
+                pauseHandoffPlanAutoAdvance(planID: snap.plan.id, reason: .targetUnavailable, detail: unavailableDetail(failure))
+            } else if reportUIError {
+                self.error = failure.localizedDescription
+            }
+            return .rejected
+        }
+        let route: RequestRoute = .direct
+        let initialResolved = resolveValidatedHandoffModelAndEffort(
+            agent: agent,
+            model: normalizedModel,
+            effort: normalizedEffort,
+            project: targetProject.id
+        )
+        var model = initialResolved.model
+        var effort = initialResolved.effort
+        let explicitRole = roleID.flatMap { roleCatalog.role($0) }
+        let resolvedRole = explicitRole ?? targetProject.chatRole(roleCatalog)
+        let addOns: Set<RoleAddOn> = normalizedRoleAddOns.map { Set($0.compactMap(RoleAddOn.init(rawValue:))) }
+            ?? Self.projectAddOns(targetProject)
+        let permissions = resolvedRole.profile(for: targetProject, addOns: addOns, sharedRoots: sharedRoots)
+        if let support = agentState(agent).descriptor?.permissions, !support.unmet(permissions).isEmpty {
+            await rollbackPreparing()
+            if isAutoAdvance, let snap = planSnapshot {
+                pauseHandoffPlanAutoAdvance(planID: snap.plan.id, reason: .targetUnavailable, detail: handoffRoleUnsupported(agent))
+            } else if reportUIError {
+                self.error = handoffRoleUnsupported(agent)
+            }
+            return .rejected
+        }
+
+        var previousWorktreeBranch: String?
+        if let snap = planSnapshot {
+            let prevInfo = await previousWorktreeInfoForPlanStep(plan: snap.plan, stepID: snap.step.id, targetProject: targetProject)
+            previousWorktreeBranch = prevInfo.branch
+        }
+
+        // An agent may have replaced the card or plan while the provider connected.
+        await refreshHandoffProposalsAsync()
+        let withdrawnMeanwhile = planSnapshot.map { snap in
+            let control = handoffPlanControl(for: snap.plan.id)
+            return control.isWithdrawn
+                || HandoffPlanStore.load(id: snap.plan.id, directory: handoffPlansDirectory)?.unhandledReplacement(control: control) != nil
+        } ?? !handoffProposals.contains { $0.id == id }
+        guard !withdrawnMeanwhile else {
+            await rollbackPreparing()
+            if reportUIError {
+                self.error = L10n.text("Эту карточку заменили или закрыли.", "This card was replaced or closed.")
+            }
+            return .rejected
+        }
+
+        var worktree: ChatWorktree?
+        if useWorktree {
+            let engine = worktrees, path = targetProject.path
+            var baseRef: String?
+            if let branch = previousWorktreeBranch {
+                let verified = await Task.detached(priority: .utility) {
+                    await engine.verifyRef(branch, in: path)
+                }.value
+                if verified != nil { baseRef = branch }
+            }
+            let resolvedBaseRef = baseRef
+            let outcome = await Task.detached { () async -> Result<ChatWorktree, GitWorktrees.Failure> in
+                do { return .success(try await engine.create(projectPath: path, baseRef: resolvedBaseRef)) } catch {
+                    return .failure(error as? GitWorktrees.Failure ?? GitWorktrees.Failure(error.localizedDescription))
+                }
+            }.value
+            switch outcome {
+            case .success(let created):
+                worktree = created
+            case .failure(let failure):
+                await rollbackPreparing()
+                self.error = L10n.text("Не удалось создать worktree: ", "Could not create the worktree: ") + failure.message
+                return .rejected
+            }
+        }
+        let workingDirectory = worktree?.workingDirectory ?? targetProject.path
+
+        let sourceChat = chat(proposal.sourceChatID)
+        let sourceProject = sourceChat.flatMap { self.project($0.projectID) }
+        let fullPrompt: String
+        if let snap = planSnapshot {
+            fullPrompt = HandoffProposal.resolvedPlanStepPrompt(
+                plan: snap.plan,
+                step: snap.step,
+                stepPosition: snap.position,
+                control: handoffPlanControl(for: snap.plan.id),
+                promptOverride: trimmedPrompt,
+                sourceChatID: proposal.sourceChatID,
+                sourceChatTitle: sourceChat?.title,
+                sourceProjectName: sourceProject?.name,
+                targetProjectID: targetProject.id,
+                targetProjectName: targetProject.name,
+                targetProjectPath: workingDirectory,
+                useWorktree: useWorktree,
+                previousStepBranch: previousWorktreeBranch
+            )
+        } else {
+            fullPrompt = HandoffProposal.resolvedPrompt(prompt: trimmedPrompt, sourceChatID: proposal.sourceChatID,
+                                                        sourceChatTitle: sourceChat?.title, sourceProjectName: sourceProject?.name)
+        }
+        let reservedID = UUID().uuidString
+        do {
+            let chromeGrant = try await UserChromeControl.shared.grant(chat: reservedID, projectRoot: workingDirectory,
+                allowed: state.userChromeEnabled != false && permissions.effective.browser == .appAndUserChrome)
+            let mailGrant = try await MailBroker.shared.grant(chat: reservedID, connectors: permissions.effective.connectors, scheduled: false)
+            noteChatReferences(chatID: reservedID, text: fullPrompt)
+
+            // Point of no return: persist `.launching` immediately before `createSession`.
+            if let snap = planSnapshot {
+                mutateHandoffPlanControl(for: snap.plan.id) { $0.stepLaunchStates[snap.step.id] = .launching }
+                try await store.save(state)
+            }
+
+            let session = try await client.createSession(projectPath: workingDirectory, permissions: permissions,
+                                                         model: model, route: route, userChromeGrant: chromeGrant, mailGrant: mailGrant,
+                                                         chatDirectory: initialChatDirectoryArguments(id: reservedID, agent: agent, projectPath: workingDirectory, projectID: targetProject.id, projectName: targetProject.name, permissions: permissions, roleID: resolvedRole.id))
+            if deferredSessionModelValidation {
+                await refreshModels(agent)
+                let postSessionOutcome = validateHandoffModelSelection(
+                    agent: agent,
+                    model: requestedModel,
+                    effort: requestedEffort,
+                    project: targetProject.id,
+                    allowDeferredSessionDiscovery: false
+                )
+                switch postSessionOutcome {
+                case .valid:
+                    let revalidated = resolveValidatedHandoffModelAndEffort(
+                        agent: agent,
+                        model: normalizedModel,
+                        effort: normalizedEffort,
+                        project: targetProject.id
+                    )
+                    model = revalidated.model
+                    effort = revalidated.effort
+                case .deferredToSession, .invalid:
+                    let failure: HandoffModelSelectionFailure = if case .invalid(let reason) = postSessionOutcome {
+                        reason
+                    } else {
+                        .modelsNotLoaded(agentName: agentName(agent))
+                    }
+                    if let snap = planSnapshot {
+                        mutateHandoffPlanControl(for: snap.plan.id) { control in
+                            if control.stepLaunchStates[snap.step.id] == .launching {
+                                control.stepLaunchStates.removeValue(forKey: snap.step.id)
+                            }
+                            if isAutoAdvance {
+                                control.pausedReason = .targetUnavailable
+                                control.pausedDetail = unavailableDetail(failure)
+                            }
+                        }
+                        try? await store.save(state)
+                    }
+                    if !isAutoAdvance && reportUIError {
+                        self.error = failure.localizedDescription
+                    }
+                    return .rejected
+                }
+            }
+            guard !hasChat(reservedID),
+                  ConversationIdentity.appID(for: session.nativeID, in: state, connection: session.connection) == nil else {
+                throw ConversationIdentity.invalidStorage
+            }
+            var chat = Chat(session: session, projectID: targetProject.id, title: trimmedTitle, model: model)
+            chat.id = reservedID
+            chat.effort = effort
+            chat.route = route
+            chat.worktree = worktree
+            chat.roleID = explicitRole?.id
+            chat.roleAddOns = normalizedRoleAddOns
+            chat.skipVerifyBuild = effectiveSkipVerifyBuild ? true : nil
+            chat.accessMode = explicitRole?.legacyAccessMode
+            chat.inheritsProjectAccess = explicitRole == nil
+            chat.handoffParentChatID = proposal.sourceChatID
+            if let snap = planSnapshot {
+                chat.handoffPlanRef = HandoffPlanRef(planID: snap.plan.id, stepID: snap.step.id)
+                mutateHandoffPlanControl(for: snap.plan.id) { control in
+                    control.stepLaunchStates[snap.step.id] = .launched
+                    control.stepChatIDs[snap.step.id] = reservedID
+                    control.dismissedStepIDs.remove(snap.step.id)
+                    // Manual launch after a boundaryCrossing pause resumes auto-advance inside the new (project, role) boundary.
+                    if !isAutoAdvance && control.autoAdvanceEnabled && control.pausedReason == .boundaryCrossing {
+                        control.pausedReason = nil
+                    }
+                }
+            }
+            if markWebVisible { chat.webSince = Date() }
+            if let projectIndex = state.projects.firstIndex(where: { $0.id == targetProject.id }),
+               state.projects[projectIndex].isHidden {
+                state.projects[projectIndex].hidden = nil
+            }
+            state.chats.append(chat)
+            tokenTotals[reservedID] = .zero
+            try await store.save(state)
+            loadedThreads.insert(reservedID)
+
+            // Consume the proposal file once the new chat is durably saved so it can never launch twice.
+            HandoffProposalInbox.remove(id, directory: handoffProposalDirectory)
+            await refreshHandoffProposalsAsync()
+
+            ChatEventLog.append(chat: proposal.sourceChatID, kind: "handoff",
+                                text: Self.handoffLaunchedEvent + " \(trimmedTitle) (switchboard-chat:\(reservedID)) in \(targetProject.name)")
+            ChatEventLog.append(chat: reservedID, kind: "handoff",
+                                text: "Started as handoff from switchboard-chat:\(proposal.sourceChatID)")
+            // The card held back the check of the turn that prepared it.
+            scheduleTurnCheck(proposal.sourceChatID)
+
+            if openAfterLaunch {
+                await openChat(chat)
+            }
+            let localID = (markWebVisible ? "local-user:remote:handoff:" : "local-user:handoff:") + id
+            let outcome = await deliver(text: fullPrompt, project: targetProject, threadID: chat.id,
+                          localID: localID, selectedModel: model, selectedEffort: effort)
+            guard outcome.isAcceptedOrQueued else {
+                if let snap = planSnapshot {
+                    mutateHandoffPlanControl(for: snap.plan.id) { control in
+                        control.stepLaunchStates[snap.step.id] = .uncertain
+                        if control.autoAdvanceEnabled {
+                            control.pausedReason = !markWebVisible && (normalizedModel != nil || normalizedEffort != nil)
+                                ? .targetUnavailable : .uncertainLaunch
+                        }
+                    }
+                    try? await store.save(state)
+                }
+                return .uncertain
+            }
+            return .launched(chat)
+        } catch {
+            if let snap = planSnapshot {
+                mutateHandoffPlanControl(for: snap.plan.id) { control in
+                    control.stepLaunchStates[snap.step.id] = .uncertain
+                    if control.autoAdvanceEnabled { control.pausedReason = .uncertainLaunch }
+                }
+                try? await store.save(state)
+            }
+            if reportUIError { self.error = error.localizedDescription }
+            return .uncertain
+        }
+    }
+}

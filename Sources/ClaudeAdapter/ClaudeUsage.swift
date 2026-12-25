@@ -1,5 +1,5 @@
 import Foundation
-import ContextCore
+import AppCore
 import AgentContract
 
 /// Token accounting for one Claude session, decoded from the CLI's stream-json usage blocks.

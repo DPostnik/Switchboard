@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 import AgentContract
-import ContextCore
+import AppCore
 
 /// Native typed driver used by CodexIntegration and protocol diagnostics.
 public actor CodexClient {
@@ -314,7 +314,7 @@ public actor CodexClient {
         throw ClientFailure(L10n.text("Codex не обнаружил инструменты «Мой Chrome». Проверь подключение расширения в настройках браузера.",
                                      "Codex did not discover My Chrome tools. Check the extension connection in browser settings."))
     }
-    /// Arguments are assembled by DeskModel from app-owned references, never from model output.
+    /// Arguments are assembled by WorkspaceModel from app-owned references, never from model output.
     static func chatDirectoryConfiguration(_ base: JSONValue, arguments: [String]?) -> JSONValue {
         SwitchboardMCPServers.codexChatDirectoryConfiguration(base, arguments: arguments)
     }

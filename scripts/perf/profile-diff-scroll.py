@@ -22,7 +22,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 SCRATCH = Path(os.environ.get('DIFF_PROBE_SCRATCH', '/private/tmp/sb-diff-probe/build'))
-MODULES = ['ContextDesk', 'AgentContract', 'ContextCore', 'ContextTranscript', 'ClaudeAdapter', 'CodexAdapter',
+MODULES = ['AppUI', 'AgentContract', 'AppCore', 'AppTranscript', 'ClaudeAdapter', 'CodexAdapter',
            'ACPAdapter', 'FringeProtocol']
 
 
@@ -40,20 +40,20 @@ def sdk_path():
 def build(sdk, config='release'):
     scratch = SCRATCH / config
     sandbox = ['--disable-sandbox', '-Xswiftc', '-Xfrontend', '-Xswiftc', '-disable-sandbox'] if os.environ.get('SWITCHBOARD_EXTERNAL_SANDBOX') == '1' else []
-    # --build-tests makes SwiftPM rename the ContextDesk executable's entry point, so the probe can supply main.
+    # --build-tests makes SwiftPM rename the app executable's entry point, so the probe can supply main.
     run(['xcrun', 'swift', 'build', '--sdk', sdk, '-c', config, *sandbox, '--scratch-path', scratch, '--build-tests',
          '-Xswiftc', '-enable-testing'])
     release = scratch / config
     cap = config.capitalize()
-    if (release / 'ContextDesk.o').is_file():
+    if (release / 'AppUI.o').is_file():
         objects = [release / (name + '.o') for name in MODULES]
         include = release
     else:
-        intermediate = scratch / f'out/Intermediates.noindex/ContextDesk.build/{cap}'
-        testable = sorted(intermediate.glob('ContextDesk--*-testable-t.build/Objects-normal/*/*.o'))
+        intermediate = scratch / f'out/Intermediates.noindex/WorkspaceApp.build/{cap}'
+        testable = sorted(intermediate.glob('AppUI--*-testable-t.build/Objects-normal/*/*.o'))
         if testable:
             # Xcode build-system backend: one merged object per library module, the app module's testable objects apart.
-            objects = testable + [release / (name + '.o') for name in MODULES if name != 'ContextDesk']
+            objects = testable + [release / (name + '.o') for name in MODULES if name != 'AppUI']
             include = release
         else:
             # Classic SwiftPM backend.

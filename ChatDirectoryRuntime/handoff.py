@@ -185,7 +185,7 @@ def _source_chat_choice(app, chat_id):
 
 
 def _resolve_selection(options, project_id, raw_model, raw_effort, app=None, snapshot=None, remembers_chat=True, provider_id=None):
-    """What the card preselects, resolved against the app's snapshot the way `DeskModel.resolvedHandoffProposalSelection` does.
+    """What the card preselects, resolved against the app's snapshot the way `WorkspaceModel.resolvedHandoffProposalSelection` does.
 
     `provider_id` is the provider the user chose for the step; without it the project's default wins over the app's.
     """

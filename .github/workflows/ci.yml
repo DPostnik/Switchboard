@@ -43,6 +43,11 @@ jobs:
           node-version: '24'
           cache: 'npm'
           cache-dependency-path: Web/package-lock.json
+      - name: Check app identity and old names
+        working-directory: .
+        run: |
+          python3 -B scripts/check-app-identity.py
+          python3 -B scripts/test-app-identity.py
       - name: Install dependencies
         run: npm ci
       - name: Run web tests
@@ -222,6 +227,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 -B scripts/check-app-identity.py
+          python3 -B scripts/test-app-identity.py
           python3 -B scripts/test-prepare-nono.py
           python3 -B scripts/test-app-version.py
           python3 -B scripts/test-verification.py
@@ -275,8 +282,9 @@ jobs:
           zsh scripts/build-app.sh
           elapsed=$((SECONDS - start))
           echo "App build step finished in ${elapsed}s"
-          cat build/Switchboard.app/Contents/Resources/build-info.json
-          du -sh build/Switchboard.app
+          bundle="$(python3 -B scripts/app_identity.py --get display.bundleName)"
+          cat "build/$bundle/Contents/Resources/build-info.json"
+          du -sh "build/$bundle"
 
       # Save SwiftPM debug cache only on main (or when no prior cache existed yet) so working-branch
       # pushes stay fast and never evict main's baseline cache from the 10 GB repository quota.
@@ -299,15 +307,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ditto -c -k --sequesterRsrc --keepParent build/Switchboard.app build/Switchboard.app.zip
-          ls -lh build/Switchboard.app.zip
+          bundle="$(python3 -B scripts/app_identity.py --get display.bundleName)"
+          ditto -c -k --sequesterRsrc --keepParent "build/$bundle" build/app-bundle.zip
+          ls -lh build/app-bundle.zip
 
       - name: Upload Switchboard.app artifact
         if: steps.env.outputs.upload_app == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Switchboard-app-macos
-          path: build/Switchboard.app.zip
+          path: build/app-bundle.zip
           retention-days: 2
           compression-level: 0
           if-no-files-found: error

@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 /// How to start one ACP agent and which of its builds this adapter was verified on. The integration is generic; everything
 /// agent-specific lives here (the executable, its arguments, the isolated home, the environment and the verified versions).

@@ -1,5 +1,5 @@
 import Foundation
-import ContextCore
+import AppCore
 
 /// The app-server protocol as this adapter knows it, in one place.
 ///

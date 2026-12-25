@@ -3,13 +3,13 @@ import Combine
 import QuartzCore
 import SwiftUI
 import Darwin
-import ContextCore
+import AppCore
 import AgentContract
-@testable import ContextTranscript
-@testable import ContextDesk
+@testable import AppTranscript
+@testable import AppUI
 
 /// Chat memory probe: process footprint after opening, switching, streaming into and closing synthetic chats through
-/// the app's own path (`DeskView` + `DeskModel.openChat` + `AppStore` in a temporary directory). Synthetic transcripts
+/// the app's own path (`WorkspaceView` + `WorkspaceModel.openChat` + `AppStore` in a temporary directory). Synthetic transcripts
 /// only; no agents, network, credentials or app state. Run through `scripts/perf/profile-memory.py`. Environment:
 ///   SWITCHBOARD_MEMORY_REPORT    output JSON path (required)
 ///   SWITCHBOARD_MEMORY_SCENARIO  open | switch | stream | views (one scenario per process, so baselines are clean)
@@ -54,9 +54,9 @@ struct Synth {
         + "streaming appends text to the last answer every seventy five milliseconds so the cost of a tick should not grow "
         + "with the length of the chat вывод агента часто содержит русский текст пути к файлам и фрагменты кода которые "
         + "подсвечиваются при отрисовке").split(separator: " ").map(String.init)
-    static let paths = ["Sources/ContextTranscript/NativeTranscript.swift", "Sources/ContextTranscript/TranscriptMarkdown.swift",
-                        "Sources/ContextDesk/DeskView.swift", "Sources/ContextDesk/DeskModel.swift", "Package.swift",
-                        "docs/performance.md", "Sources/ContextCore/MarkdownBlocks.swift", "scripts/test.sh"]
+    static let paths = ["Sources/AppTranscript/NativeTranscript.swift", "Sources/AppTranscript/TranscriptMarkdown.swift",
+                        "Sources/AppUI/WorkspaceView.swift", "Sources/AppUI/WorkspaceModel.swift", "Package.swift",
+                        "docs/performance.md", "Sources/AppCore/MarkdownBlocks.swift", "scripts/test.sh"]
 
     mutating func sentence(_ count: ClosedRange<Int> = 8...22) -> String {
         var parts: [String] = []
@@ -195,7 +195,7 @@ func memory() -> [String: Double] {
     var window: NSWindow!
     lazy var project: String? = env["SWITCHBOARD_SCROLL_PROJECT"]
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("memory-probe-" + UUID().uuidString)
-    var model: DeskModel!
+    var model: WorkspaceModel!
     var store: AppStore!
     var chats: [Chat] = []
     /// Every transcript view the app built, held weakly: shows how many old chats' views are still alive.
@@ -284,15 +284,15 @@ func memory() -> [String: Double] {
         await store.flushTranscripts()
         report["transcript"] = stats.first ?? [:]
         try await checkpoint("transcripts stored (AppStore keeps its LRU of 4)")
-        model = DeskModel(store: store, summaryResources: nil,
+        model = WorkspaceModel(store: store, summaryResources: nil,
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
         model.state.projects = [projectRecord]; model.projectID = projectRecord.id
         model.state.chats = chats
-        let host = NSHostingView(rootView: DeskView(model: model))
+        let host = NSHostingView(rootView: WorkspaceView(model: model))
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(800))
-        try await checkpoint("DeskView shown, no chat selected", relief: true)
+        try await checkpoint("WorkspaceView shown, no chat selected", relief: true)
         switch scenario {
         case "open":
             for index in chats.indices {
@@ -350,7 +350,7 @@ func memory() -> [String: Double] {
 
     func storageChars() -> Int { TranscriptScrollView.chatTranscript?.transcript.textStorage?.length ?? 0 }
 
-    /// `DeskModel.openChat` (stored transcript; the engine history step fails without a connection), then waits until
+    /// `WorkspaceModel.openChat` (stored transcript; the engine history step fails without a connection), then waits until
     /// the transcript view holds every grouped row.
     func open(_ chat: Chat) async throws -> Double {
         let start = now()

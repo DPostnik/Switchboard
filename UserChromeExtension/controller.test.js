@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
-import {Controller, validateFiles, validateInput, validateUpload, keyEvents, jpegSize, websiteURL} from './controller.js';
+import {readFileSync} from 'node:fs';
+import {Controller, HOST, validateFiles, validateInput, validateUpload, keyEvents, jpegSize, websiteURL} from './controller.js';
 import {installUploadNode, observePage, readComboboxOptions, stageUploadChunk, inspectFocus, domClick, domType, domKey, domScroll, isObscured} from './page.js';
 globalThis.crypto ||= webcrypto;
 const event = () => ({addListener() {}});
@@ -1327,4 +1328,17 @@ test('a field inside a shadow root is compared with its cover across the shadow 
   input = node('INPUT', box(40, 24));
   shadow(box(400, 300), [input], () => node('DIV', box(800, 600)));
   assert.equal(isObscured(input, 10, 10), true);
+});
+test('manifest, locales and native host match app-identity.json', () => {
+  const load = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
+  const {display, stableIds} = load('../app-identity.json');
+  const manifest = load('./manifest.json');
+  assert.equal(manifest.name, '__MSG_extensionName__');
+  assert.equal(manifest.action.default_title, '__MSG_appName__');
+  for (const [language, extensionName] of [['en', display.extensionName], ['ru', display.extensionNameRu]]) {
+    const messages = load(`./_locales/${language}/messages.json`);
+    assert.equal(messages.appName.message, display.name, language);
+    assert.equal(messages.extensionName.message, extensionName, language);
+  }
+  assert.equal(HOST, stableIds.nativeMessagingHost);
 });

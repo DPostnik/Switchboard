@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { locale, t } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
+import { APP_NAME } from '../identity'
 import { attentionChatPrefix, cardChatPrefix, commands, jobChatPrefix } from '../protocol/commands'
 import { actionBlocker, doneChats, isStale, progressChats, safeLink, waitingEntries, type WaitingEntry } from '../protocol/overview'
 import { chatKey } from '../protocol/receipts'
@@ -600,7 +601,7 @@ function overviewNotices(overview: RemoteOverview, now: number): string[] {
       missing: t(`Файл данных не найден: ${file}.`, `Data file not found: ${file}.`),
       notReadable: t(`Файл данных нельзя прочитать: ${file}.`, `The data file cannot be read: ${file}.`),
       tooLarge: t(`Файл данных больше 256 КБ: ${file}.`, `The data file is larger than 256 KB: ${file}.`),
-      unsupportedVersion: t('Формат данных не поддерживается этой версией Switchboard.', 'This version of Switchboard does not support the data format.'),
+      unsupportedVersion: t(`Формат данных не поддерживается этой версией ${APP_NAME}.`, `This version of ${APP_NAME} does not support the data format.`),
       missingField: t(`В файле данных нет верного поля ${file}.`, `The data file has no valid ${file} field.`),
     } as Record<string, string>)[overview.problem] ?? t(`Файл данных повреждён: ${file}.`, `The data file is damaged: ${file}.`)
     notices.push(overview.generatedAt ? text + t(' Показаны последние хорошие данные.', ' The last good data is shown.') : text)

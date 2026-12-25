@@ -19,44 +19,44 @@ package = (root / 'Package.swift').read_text()
 if '.target(name: "AgentContract"),' not in package:
     failures.append('AgentContract must remain a target with no package dependencies')
 # Commands, notifications and approval encoding belong to the adapter.
-for folder in ['ContextCore', 'ContextDesk', 'ContextDeskMain', 'ContextTranscript']:
+for folder in ['AppCore', 'AppUI', 'AppMain', 'AppTranscript']:
     for path in sorted((root / 'Sources' / folder).glob('*.swift')):
         source = path.read_text()
         if re.search(r'\bCodexConnection\b|@_spi\s*\(\s*NativeProtocol', source):
             failures.append(f'{path}: native transport bypasses CodexClient')
-        if folder in ['ContextDesk', 'ContextDeskMain', 'ContextTranscript'] and re.search(r'\.request\s*\(', source):
+        if folder in ['AppUI', 'AppMain', 'AppTranscript'] and re.search(r'\.request\s*\(', source):
             failures.append(f'{path}: raw RPC dispatch in application/UI')
-        if folder in ['ContextDesk', 'ContextDeskMain', 'ContextTranscript']:
+        if folder in ['AppUI', 'AppMain', 'AppTranscript']:
             if re.search(r'\bJSONValue\b|"(?:thread|turn|account|item|model|mcpServer|serverRequest)/[^"\n]+"', source):
                 failures.append(f'{path}: native payload/method in application/UI')
-        if folder in ['ContextDesk', 'ContextDeskMain']:
+        if folder in ['AppUI', 'AppMain']:
             if re.search(r'\b(?:CodexClient|ArchiveSummaryRunner|BrowserConfiguration)\b|\.providerArguments\s*\(', source):
                 failures.append(f'{path}: application bypasses AgentIntegration')
             if path.name != 'AgentIntegrationFactory.swift' and re.search(r'import\s+(?:CodexAdapter|ClaudeAdapter|ACPAdapter)', source):
                 failures.append(f'{path}: adapter import outside the composition root')
-        if folder == 'ContextCore':
+        if folder == 'AppCore':
             if re.search(r'\["(?:tokenUsage|inputTokens|cachedInputTokens|outputTokens|rateLimitsByLimitId|rateLimits|durationMs|turns)"\]', source):
                 failures.append(f'{path}: native Codex decoder in shared core')
             if re.search(r'\bCodexDecoding\b', source):
                 failures.append(f'{path}: native decoder bypasses adapter')
-        if folder != 'ContextDesk' and re.search(r'import\s+(?:CodexAdapter|ClaudeAdapter|ACPAdapter)', source):
+        if folder != 'AppUI' and re.search(r'import\s+(?:CodexAdapter|ClaudeAdapter|ACPAdapter)', source):
             failures.append(f'{path}: adapter dependency in shared core/transcript')
-if '.target(name: "CodexAdapter", dependencies: ["AgentContract", "ContextCore"]),' not in package:
-    failures.append('CodexAdapter must depend only on AgentContract and ContextCore')
-if (root / 'Sources/ContextCore/CodexConnection.swift').exists():
+if '.target(name: "CodexAdapter", dependencies: ["AgentContract", "AppCore"]),' not in package:
+    failures.append('CodexAdapter must depend only on AgentContract and AppCore')
+if (root / 'Sources/AppCore/CodexConnection.swift').exists():
     failures.append('Native transport must live in CodexAdapter')
-if '.target(name: "ClaudeAdapter", dependencies: ["AgentContract", "ContextCore"]),' not in package:
-    failures.append('ClaudeAdapter must depend only on AgentContract and ContextCore')
-if '.target(name: "ACPAdapter", dependencies: ["AgentContract", "ContextCore"]),' not in package:
-    failures.append('ACPAdapter must depend only on AgentContract and ContextCore')
+if '.target(name: "ClaudeAdapter", dependencies: ["AgentContract", "AppCore"]),' not in package:
+    failures.append('ClaudeAdapter must depend only on AgentContract and AppCore')
+if '.target(name: "ACPAdapter", dependencies: ["AgentContract", "AppCore"]),' not in package:
+    failures.append('ACPAdapter must depend only on AgentContract and AppCore')
 for path in sorted((root / 'Sources/ACPAdapter').glob('*.swift')):
-    if re.search(r'import\s+(?:CodexAdapter|ClaudeAdapter|ContextTranscript|ContextDesk|ContextDeskMain)\b', path.read_text()):
+    if re.search(r'import\s+(?:CodexAdapter|ClaudeAdapter|AppTranscript|AppUI|AppMain)\b', path.read_text()):
         failures.append(f'{path.name}: ACPAdapter depends on another adapter or the app')
-for folder in ['ContextCore', 'ContextTranscript', 'ContextDesk', 'ContextDeskMain', 'CodexAdapter', 'ClaudeAdapter']:
+for folder in ['AppCore', 'AppTranscript', 'AppUI', 'AppMain', 'CodexAdapter', 'ClaudeAdapter']:
     for path in sorted((root / 'Sources' / folder).glob('*.swift')):
         if re.search(r'\bACP(?:Connection|Integration|LaunchProfile)\b|\bAntigravityProfile\b', path.read_text()) and path.name != 'AgentIntegrationFactory.swift':
             failures.append(f'{path}: ACP adapter type outside the adapter/composition root')
-if (root / 'Sources/ContextCore/ClaudeModels.swift').exists():
+if (root / 'Sources/AppCore/ClaudeModels.swift').exists():
     failures.append('The Claude model catalog must live in ClaudeAdapter')
 
 # Stage B (N agents): the application and transcript reach agents through the registry. Concrete connection and agent
@@ -67,7 +67,7 @@ agent_constant = re.compile(
     r'|\bClaude(?:Model|Effort|Advisor|Runtime)\b')
 # Read on the raw line: string literals are what it looks for.
 agent_label = re.compile(r'"(?:Claude|Codex|Claude Code)"\s*:\s*"(?:Claude|Codex|Claude Code)"')
-agent_allowlist = {'Sources/ContextDesk/AgentIntegrationFactory.swift'}
+agent_allowlist = {'Sources/AppUI/AgentIntegrationFactory.swift'}
 
 
 def code_only(source):
@@ -81,7 +81,7 @@ def code_only(source):
 
 
 remaining = {}
-for folder in ['ContextDesk', 'ContextDeskMain', 'ContextTranscript']:
+for folder in ['AppUI', 'AppMain', 'AppTranscript']:
     for path in sorted((root / 'Sources' / folder).glob('*.swift')):
         relative = str(path.relative_to(root))
         text = path.read_text()

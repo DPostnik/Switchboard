@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 // The ACP v1 subset this adapter reads and writes, written against the pinned schema release
 // (`ACPProtocolSurface.schemaVersion`, agent-client-protocol schema/v1 1.29.1, wire `protocolVersion` 1).

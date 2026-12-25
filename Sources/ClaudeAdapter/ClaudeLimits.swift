@@ -1,5 +1,5 @@
 import Foundation
-import ContextCore
+import AppCore
 import AgentContract
 
 /// Plan rate limits read through the CLI's `get_usage` control request (2.1.292, experimental shape).

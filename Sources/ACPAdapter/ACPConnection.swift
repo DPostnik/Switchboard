@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 /// Why a request produced no result. `delivery` tells the caller whether the agent may have acted on it.
 enum ACPTransportError: Error, LocalizedError, Equatable {

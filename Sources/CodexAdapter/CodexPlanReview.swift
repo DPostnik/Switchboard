@@ -1,5 +1,5 @@
 import AgentContract
-import ContextCore
+import AppCore
 
 /// Codex as author and reviewer of a cross-review.
 public enum CodexPlanReview {

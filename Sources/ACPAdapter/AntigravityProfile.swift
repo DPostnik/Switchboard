@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 /// Google Antigravity CLI over ACP: `antigravity acp` (the `agy acp` of Google's docs), which serves a Google AI Pro or
 /// Ultra subscription.

@@ -1,5 +1,5 @@
 import Foundation
-import ContextCore
+import AppCore
 
 /// The user's skills in Claude chats (2026-11-04). `--setting-sources ""` skips `~/.claude/skills` and the profile's
 /// `skills/`, and `--disable-slash-commands` turns off every skill. Instead each skill folder becomes the `skills/` link

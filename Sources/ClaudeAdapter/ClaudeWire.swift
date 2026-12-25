@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 import os
-import ContextCore
+import AppCore
 
 /// Ordered, bounded JSONL transport. A dropped/invalid frame closes the stream; no request is replayed.
 actor ClaudeWire {

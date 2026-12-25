@@ -1,0 +1,53 @@
+import AppCore
+import AppTranscript
+import SwiftUI
+
+/// Apply the cursor only to the disclosure's clickable header, not its selectable text.
+struct PointerDisclosureStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        PointerDisclosureBody(configuration: configuration)
+    }
+}
+
+private struct PointerDisclosureBody: View {
+    let configuration: DisclosureGroupStyleConfiguration
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                    configuration.isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: .ui(6)) {
+                    Image(systemName: "chevron.right")
+                        .font(.ui(.caption).weight(.medium))
+                        .foregroundStyle(AppPalette.muted)
+                        .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
+                    configuration.label
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, minHeight: .ui(32), alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PointerButtonStyle(base: .plain))
+            .accessibilityValue(configuration.isExpanded
+                ? L10n.text("Развёрнуто", "Expanded")
+                : L10n.text("Свёрнуто", "Collapsed"))
+            if configuration.isExpanded {
+                configuration.content
+                    .transition(reduceMotion ? .identity : .opacity)
+            }
+        }
+    }
+}
+
+/// Preserve the native button behavior and appearance while adding its cursor region.
+struct PointerButtonStyle<Base: PrimitiveButtonStyle>: PrimitiveButtonStyle {
+    let base: Base
+
+    func makeBody(configuration: Configuration) -> some View {
+        base.makeBody(configuration: configuration).pointingHandCursor()
+    }
+}

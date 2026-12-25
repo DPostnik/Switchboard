@@ -122,11 +122,11 @@ function withState(chat: RemoteChat): RemoteChat {
 const chats: RemoteChat[] = [
   {
     id: 'web:44444444-4444-4444-8444-444444444444', project: switchboard, title: 'Редизайн веб-клиента под нативное приложение', running: true, turn: 'turn-1',
-    runningSince: ago(95), activity: 'Reading Sources/ContextTranscript/DeskPalette.swift', supportsPhotos: true,
+    runningSince: ago(95), activity: 'Reading Sources/AppTranscript/AppPalette.swift', supportsPhotos: true,
     messages: [
       { id: 'm1', role: 'user', text: 'Приведи веб-отображение в порядок в соответствии с нативным macOS-приложением. Сайт открывают в основном с Windows.' },
       {
-        id: 'm2', role: 'assistant', text: 'Сначала изучу палитру `DeskPalette`, боковую панель и ленту сообщений, потом перенесу размеры и цвета в CSS.\n\nПлан:\n\n- цвета и шрифты из кода приложения;\n- светлая и тёмная темы;\n- режим предпросмотра на тестовых данных.',
+        id: 'm2', role: 'assistant', text: 'Сначала изучу палитру `AppPalette`, боковую панель и ленту сообщений, потом перенесу размеры и цвета в CSS.\n\nПлан:\n\n- цвета и шрифты из кода приложения;\n- светлая и тёмная темы;\n- режим предпросмотра на тестовых данных.',
         images: [{ id: 'a'.repeat(64) + '.png', name: 'composer-preview.png', mimeType: 'image/png', data: sampleImageData }],
       },
     ],
@@ -140,7 +140,7 @@ const chats: RemoteChat[] = [
       { id: 'a1', role: 'user', text: 'Add marked 18.1.3 with an exact version and run the tests.' },
       { id: 'a2', role: 'assistant', text: 'I need to run `npm install` with an exact version. It changes `package.json` and `package-lock.json`.' },
     ],
-    approvals: [{ id: 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa', details: '$ npm install --save-exact marked@18.1.3\n\ncwd: ~/Public/self-projects/codex-headroom-client/Web\nreason: add the Markdown renderer with a pinned version', canAllow: true, canAllowTurn: true, canAllowChat: true }],
+    approvals: [{ id: 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa', details: '$ npm install --save-exact marked@18.1.3\n\ncwd: ~/Public/self-projects/switchboard/Web\nreason: add the Markdown renderer with a pinned version', canAllow: true, canAllowTurn: true, canAllowChat: true }],
     settings: settings('gpt-codex'), web: true, webMessages: 2, canQueue: true, canInterrupt: true,
   },
   {

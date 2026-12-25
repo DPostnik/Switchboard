@@ -1,6 +1,6 @@
 // 100 KB JSONL decode & framing benchmark (1 long line + many small lines).
 // Built and run by scripts/perf/jsonl-bench.py; never touches app state.
-import ContextCore
+import AppCore
 import Darwin
 import Foundation
 

@@ -1,5 +1,5 @@
 import AgentContract
-import ContextCore
+import AppCore
 
 /// Antigravity (Gemini) as author and reviewer of a cross-review.
 public enum AntigravityPlanReview {

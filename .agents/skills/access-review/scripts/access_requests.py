@@ -15,7 +15,7 @@ import zoneinfo
 
 ROOT = Path.home() / 'Library/Application Support/Switchboard'
 REPOSITORY = Path(__file__).resolve().parents[4]
-PRESETS_SOURCE = REPOSITORY / 'Sources/ContextCore/AccessPresets.swift'
+PRESETS_SOURCE = REPOSITORY / 'Sources/AppCore/AccessPresets.swift'
 RECORD_SOURCE = REPOSITORY / 'Sources/AgentContract/AgentRuntimeEvents.swift'
 COLUMNS = {'id', 'date', 'chat', 'run', 'project', 'role', 'agent', 'tool', 'capability', 'target', 'decision', 'turn', 'audit'}
 SKIPPED = ('used', 'allowed')

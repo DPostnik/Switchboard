@@ -431,25 +431,25 @@ with tempfile.TemporaryDirectory(prefix='context-remote-db-', dir='/tmp') as dir
         sql(owner + 'delete from public.remote_devices;')
         print('PASS: overview (project list only when changed, null keeps the stored list, older Mac and web calls unchanged, rows from before the migration, marker owned by the trigger, control validation and isolation, control claimed past an uncertain message, version gate)')
         # Push devices: owner-only rows, validated values, one row per token, at most 8 installations, cascade on Auth delete.
-        def register(who, installation, token, environment='development', topic='com.contextdesk.mobile', language='ru'):
+        def register(who, installation, token, environment='development', topic='local.daniil.switchboard.mobile', language='ru'):
             return sql(who + f"select public.register_remote_push('{installation}','{token}','{environment}','{topic}','{language}');")
         token_a, token_b = 'a' * 64, '0123456789abcdef' * 10
         phone_a, phone_b = str(uuid.uuid4()), str(uuid.uuid4())
         register(owner, phone_a, token_a)
-        assert sql(owner + f"select token, environment, topic, locale from public.remote_push_devices where id='{phone_a}';").endswith(f'{token_a}|development|com.contextdesk.mobile|ru')
+        assert sql(owner + f"select token, environment, topic, locale from public.remote_push_devices where id='{phone_a}';").endswith(f'{token_a}|development|local.daniil.switchboard.mobile|ru')
         assert sql(other + 'select count(*) from public.remote_push_devices;').endswith('0')
         sql(other + "update public.remote_push_devices set locale = 'en';")
         sql(other + 'delete from public.remote_push_devices;')
         assert sql(owner + f"select locale, count(*) from public.remote_push_devices group by locale;").endswith('ru|1')
         rejects(other + f"insert into public.remote_push_devices(id,owner,token,environment,topic,locale) values ('{uuid.uuid4()}','11111111-1111-1111-1111-111111111111','{token_a}','development','t','en');")
         rejects('set role anon; select count(*) from public.remote_push_devices;')
-        rejects(f"set role anon; select public.register_remote_push('{uuid.uuid4()}','{token_a}','development','com.contextdesk.mobile','ru');")
+        rejects(f"set role anon; select public.register_remote_push('{uuid.uuid4()}','{token_a}','development','local.daniil.switchboard.mobile','ru');")
         rejects('set role anon; select public.remote_push_version();')
         rejects("set role authenticated; set request.jwt.claim.sub = ''; " + f"select public.register_remote_push('{uuid.uuid4()}','{token_a}','development','t','ru');")
         for bad in [dict(token='A' * 64), dict(token='a' * 63), dict(token='a' * 401), dict(token='g' * 64), dict(token=''),
                     dict(environment='sandbox'), dict(environment=''), dict(topic='com/evil'), dict(topic=''), dict(topic='a' * 156),
                     dict(language='de'), dict(language='')]:
-            rejects(owner + f"select public.register_remote_push('{uuid.uuid4()}','{bad.get('token', token_b)}','{bad.get('environment', 'production')}','{bad.get('topic', 'com.contextdesk.mobile')}','{bad.get('language', 'en')}');")
+            rejects(owner + f"select public.register_remote_push('{uuid.uuid4()}','{bad.get('token', token_b)}','{bad.get('environment', 'production')}','{bad.get('topic', 'local.daniil.switchboard.mobile')}','{bad.get('language', 'en')}');")
         assert sql(owner + 'select count(*) from public.remote_push_devices;').endswith('1')
         first = sql(owner + f"select updated from public.remote_push_devices where id='{phone_a}';").splitlines()[-1]
         register(owner, phone_a, token_a, language='en')
@@ -458,7 +458,7 @@ with tempfile.TemporaryDirectory(prefix='context-remote-db-', dir='/tmp') as dir
         register(owner, phone_b, token_a)
         assert sql(owner + "select string_agg(id::text, ',') from public.remote_push_devices;").endswith(phone_b)
         # Another owner cannot take over an installation ID through the upsert.
-        rejects(other + f"select public.register_remote_push('{phone_b}','{token_b}','development','com.contextdesk.mobile','en');")
+        rejects(other + f"select public.register_remote_push('{phone_b}','{token_b}','development','local.daniil.switchboard.mobile','en');")
         assert sql(owner + f"select token from public.remote_push_devices where id='{phone_b}';").endswith(token_a)
         # A ninth installation removes the least recently registered one.
         phones = [phone_b] + [str(uuid.uuid4()) for _ in range(8)]

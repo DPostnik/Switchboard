@@ -1,5 +1,5 @@
 import Foundation
-import ContextCore
+import AppCore
 import AgentContract
 
 /// Role encoding for the Codex app server. The sandbox is enforced by the OS; the shell cannot be removed,
@@ -75,5 +75,5 @@ extension AgentPermissionProfile {
 extension RequestRoute {
     // Input and resume on 0.167 check the provider selected at app-server launch.
     var launchArguments: [String] { ["-c", "model_provider=" + String(reflecting: providerID)] }
-    public var providerID: String { self == .direct ? "openai" : "contextdesk_" + rawValue }
+    public var providerID: String { "openai" }
 }

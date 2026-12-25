@@ -1,5 +1,5 @@
 import Foundation
-@testable import ContextCore
+@testable import AppCore
 
 // Shared by MobilePushTests and WebChatTests.
 package final class PushRecorder: @unchecked Sendable {

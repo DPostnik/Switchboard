@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 /// The ACP v1 protocol as this adapter knows it, in one place.
 ///

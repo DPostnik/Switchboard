@@ -10,7 +10,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parent.parent.parent
 CACHE = Path(os.environ.get('SWITCHBOARD_PERF_CACHE', str(ROOT / '.build/perf-cache'))) / 'jsonl-bench'
 PROBE_TARGET = '''
-package.targets.append(.executableTarget(name: "JSONLProbe", dependencies: ["ContextCore"], path: "Probe"))
+package.targets.append(.executableTarget(name: "JSONLProbe", dependencies: ["AppCore"], path: "Probe"))
 '''
 
 

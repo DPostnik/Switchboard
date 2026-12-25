@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 /// Codex 0.160.0 `ThreadItem` calls as `AgentToolCall` (stage C, 2026-11-02). Every field read here is declared in
 /// `CodexProtocolSurface.reads` and resolves in `Tests/Fixtures/compat/codex-0.160.0.json`. Values (schema enums):

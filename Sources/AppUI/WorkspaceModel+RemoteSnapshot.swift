@@ -1,0 +1,531 @@
+import Foundation
+import AppCore
+import AppTranscript
+import AgentContract
+
+struct RemoteChatCacheKey: Equatable {
+    struct MessageInput: Equatable {
+        var id: String
+        var kind: String
+        var text: String
+    }
+    var chat: Chat
+    var isWebVisible: Bool
+    var shownMessages: Int
+    var messages: [MessageInput]
+    var running: Bool
+    var turnID: String?
+    var approvals: [RemoteApproval]
+    var activityStatus: String?
+    var runningSince: Date?
+    var turnProgress: TurnProgressState?
+    var crossReviewTitles: [String: String]
+    var agent: String?
+    var settings: RemoteChatSettings?
+    var handoffs: [RemoteHandoffProposal]
+    var handoffPlan: RemoteHandoffPlan?
+    var interactions: [RemoteInteraction]?
+    var queue: [RemoteQueuedMessage]?
+    var queueCount: Int?
+    var queuePaused: Bool?
+    var canQueue: Bool
+    var canInterrupt: Bool
+    var state: RemoteChatState
+}
+
+@MainActor extension WorkspaceModel {
+    func remoteSnapshot(projects: Set<String>, useCache: Bool = true) async -> RemoteSnapshot {
+        await refreshSettingsProposalsAsync()
+        await refreshHandoffProposalsAsync()
+        let selected = (state.visibleProjects + state.hiddenProjects).filter { projects.contains($0.id.uuidString) }
+        let selectedByID = Dictionary(uniqueKeysWithValues: selected.map { ($0.id, $0) })
+        let selectedIDs = Set(selectedByID.keys)
+        var chats: [RemoteChat] = []
+        var projectApprovals: [String: [RemoteApproval]] = [:]
+        let enabled = state.chats.filter { selectedIDs.contains($0.projectID) && !$0.isArchived }
+        for chat in enabled {
+            let requests = remoteSettingsProposals.approvals(chat: chat.id, sharedProjects: projects)
+            if !requests.isEmpty { projectApprovals[chat.id] = requests }
+        }
+        let pendingByChat = Dictionary(grouping: pending, by: \.threadID)
+        let queuedByChat = Dictionary(grouping: queuedMessages, by: \.threadID)
+        let claimed = claimedQueueIDs
+        let roles = remoteRoles()
+        let allowedAddOnsByProject = Dictionary(uniqueKeysWithValues: selected.map { ($0.id, remoteAllowedAddOns(project: $0)) })
+        let handoffsByChat = handoffProposalsByChat
+        let awaitingApproval = Set(pendingByChat.keys).union(projectApprovals.keys).union(handoffsByChat.keys)
+        let phoneChats = enabled.sorted(by: {
+            if awaitingApproval.contains($0.id) != awaitingApproval.contains($1.id) { return awaitingApproval.contains($0.id) }
+            return $0.updated == $1.updated ? $0.id < $1.id : $0.updated > $1.updated
+        }).prefix(RemoteSnapshot.fullPreviewChatLimit)
+        // Beyond the top 20 full-preview chats, publish the remaining active chats (macOS and web) up to the
+        // 60-chat snapshot cap with only their latest few messages so the payload stays compact.
+        let phoneIDs = Set(phoneChats.map(\.id))
+        // The web page must list every chat the Mac's page lists as waiting.
+        let waitingIDs = Set(attentionChats.map(\.chat.id)), stateContext = chatStateContext()
+        let additionalChats = enabled.filter { !phoneIDs.contains($0.id) }.sorted(by: {
+            let lhsWaits = waitingIDs.contains($0.id), rhsWaits = waitingIDs.contains($1.id)
+            if lhsWaits != rhsWaits { return lhsWaits }
+            if $0.isPinned != $1.isPinned { return $0.isPinned }
+            let lhsBusy = isChatWorking($0.id), rhsBusy = isChatWorking($1.id)
+            if lhsBusy != rhsBusy { return lhsBusy }
+            return $0.updated == $1.updated ? $0.id < $1.id : $0.updated > $1.updated
+        }).prefix(WebChats.snapshotLimit)
+        let listedChats = Array(phoneChats) + additionalChats
+        chats.reserveCapacity(listedChats.count)
+        var activeSnapshotIDs = Set<String>(minimumCapacity: listedChats.count)
+        for chat in listedChats {
+            activeSnapshotIDs.insert(chat.id)
+            let messages: [TranscriptItem]
+            if chat.id == chatID { messages = items }
+            else {
+                // Publication runs on every model change; decode stored transcripts only when they changed.
+                let revision = await store.transcriptRevision(conversationID: chat.id)
+                if let cached = remoteHistoryCache[chat.id], cached.revision == revision, cached.session == chat.nativeSession {
+                    messages = cached.messages
+                } else {
+                    messages = (try? await store.recentMessages(conversationID: chat.id, limit: 20)) ?? []
+                    remoteHistoryCache[chat.id] = (revision, chat.nativeSession, messages)
+                }
+            }
+            let chatPending = pendingByChat[chat.id] ?? []
+            let approvals = chatPending.compactMap { action -> RemoteApproval? in
+                guard case .approval(let canAllow) = action.interaction.kind else { return nil }
+                return RemoteApproval(id: action.id, fullDetails: action.interaction.details, canAllow: canAllow,
+                                      canAllowTurn: action.interaction.canAllowTurn, canAllowChat: action.interaction.canAllowChat)
+            }
+            let allApprovals = (projectApprovals[chat.id] ?? []) + approvals
+            let shown = phoneIDs.contains(chat.id) ? 20 : WebChats.snapshotMessages
+            let visibleMessages = messages.filter { ["user", "assistant"].contains($0.kind) }.suffix(shown)
+            let messageInputs = visibleMessages.map { RemoteChatCacheKey.MessageInput(id: $0.id, kind: $0.kind, text: $0.text) }
+            let running = isChatWorking(chat.id)
+            let run = runs[chat.id]
+            let isWebVisible = chat.isWebVisible
+            let (activityStatus, runningSince) = runActivity(threadID: chat.id)
+            let turnProgress: TurnProgressState?
+            if let run, run.running {
+                if let progress = activity.turnProgress[chat.id], progress.turnID == run.turnID, progress.hasVisibleContent {
+                    turnProgress = progress
+                } else {
+                    turnProgress = nil
+                }
+            } else {
+                turnProgress = nil
+            }
+            let crossReviewTitles = Self.crossReviewTitles(for: chat.crossReview, resolve: crossReviewModelTitle)
+            let agent = profile(chat.nativeSession?.connection)?.remoteAgent
+            let chatQueued = queuedByChat[chat.id] ?? []
+            let settings: RemoteChatSettings?
+            if !chat.isScheduledRecord, let project = selectedByID[chat.projectID], traits(chat.nativeSession?.connection).contains(.remoteChatSettings) {
+                settings = remoteSettings(chat, project: project, hasPending: !chatPending.isEmpty, hasQueued: !chatQueued.isEmpty,
+                                          roles: roles, allowedAddOns: allowedAddOnsByProject[project.id])
+            } else {
+                settings = nil
+            }
+            let chatHandoffs: [RemoteHandoffProposal] = (handoffsByChat[chat.id] ?? []).prefix(RemoteHandoffProposal.chatLimit).map { proposal in
+                let countdown = handoffPlanCountdown(forProposalID: proposal.id)
+                let resolvedStep: ResolvedHandoffStepConfig? = {
+                    guard let planID = proposal.planID, let stepID = proposal.stepID,
+                          let plan = handoffPlan(id: planID),
+                          let step = plan.step(id: stepID) else { return nil }
+                    return resolvedHandoffStepConfig(for: step, control: handoffPlanControl(for: planID))
+                }()
+                let selection = resolvedHandoffProposalSelection(for: proposal)
+                let suggested = selection.isSuggested ? selection : nil
+                let proposalDefaultAgent = profile(selection.agent)?.remoteAgent ?? profile(defaultHandoffAgent(for: proposal.targetProjectID))?.remoteAgent
+                let proposalSupportsVerify = projectSupportsVerifyBuild(proposal.targetProjectID)
+                return RemoteHandoffProposal(
+                    id: proposal.id,
+                    targetProjectID: proposal.targetProjectID.uuidString,
+                    targetProjectName: proposal.targetProjectName,
+                    title: proposal.title,
+                    prompt: proposal.prompt,
+                    useWorktree: proposal.wantsWorktree ? true : nil,
+                    createdAt: Self.remoteTimestampFormatter.string(from: proposal.createdAt),
+                    defaultAgent: proposalDefaultAgent,
+                    defaultModel: suggested?.model,
+                    defaultEffort: suggested?.effort,
+                    defaultRoleAddOns: resolvedStep?.roleAddOns,
+                    defaultSkipVerifyBuild: (proposalSupportsVerify && resolvedStep?.skipVerifyBuild == true) ? true : nil,
+                    supportsVerifyBuild: proposalSupportsVerify ? true : nil,
+                    launching: launchingHandoffProposalIDs.contains(proposal.id) ? true : nil,
+                    planID: proposal.planID?.lowercased(),
+                    stepID: proposal.stepID?.lowercased(),
+                    stepPosition: proposal.stepPosition,
+                    totalSteps: proposal.totalSteps,
+                    countdownSeconds: countdown?.remainingSeconds,
+                    countdownFireAt: countdown.map { Self.remoteTimestampFormatter.string(from: $0.fireAt) },
+                    selectionIssue: selection.issue?.code,
+                    hasSuggestedSelection: suggested == nil ? nil : true
+                )
+            }
+            let handoffPlan = remoteHandoffPlan(for: chat)
+            let state = remoteState(chat, stateContext)
+            let work = remoteWorkState(chat, pending: chatPending, queued: chatQueued, claimed: claimed, run: run ?? ChatRunState())
+            let cacheKey = RemoteChatCacheKey(
+                chat: chat,
+                isWebVisible: isWebVisible,
+                shownMessages: shown,
+                messages: messageInputs,
+                running: running,
+                turnID: run?.turnID,
+                approvals: allApprovals,
+                activityStatus: activityStatus,
+                runningSince: runningSince,
+                turnProgress: turnProgress,
+                crossReviewTitles: crossReviewTitles,
+                agent: agent,
+                settings: settings,
+                handoffs: chatHandoffs,
+                handoffPlan: handoffPlan,
+                interactions: work.interactions,
+                queue: work.queue,
+                queueCount: work.queueCount,
+                queuePaused: work.queuePaused,
+                canQueue: work.canQueue,
+                canInterrupt: work.canInterrupt,
+                state: state
+            )
+            if useCache, let cached = remoteChatCache[chat.id], cached.key == cacheKey {
+                chats.append(cached.value)
+                continue
+            }
+            var remote = RemoteChat(id: chat.id, project: chat.projectID.uuidString, title: chat.title,
+                running: running, messages: messageInputs.map {
+                    RemoteMessage(id: $0.id, role: $0.kind, fullText: $0.text)
+                }, approvals: allApprovals, turn: run?.turnID)
+            if isWebVisible { remote.web = true }
+            if chat.chatSearch == true { remote.chatSearch = true }
+            if chat.isCoordinator { remote.coordinator = true }
+            remote.pinned = chat.isPinned
+            remote.keepActive = chat.isProtectedFromAutoArchive
+            if chat.skipVerifyBuild == true { remote.skipVerifyBuild = true }
+            remote.updated = Self.remoteTimestampFormatter.string(from: chat.updated)
+            remote.sidebarOrder = chat.sidebarOrder
+            if let unreadCompletionID = chat.unreadCompletionID {
+                remote.unread = true
+                remote.unreadCompletionID = unreadCompletionID
+            }
+            if running {
+                // The host replaces this with the current tool call when it saw one.
+                remote.activity = activityStatus.map { String($0.prefix(RemoteChat.activityLimit)) }
+                remote.runningSince = runningSince.map { Self.remoteTimestampFormatter.string(from: $0) }
+                if let turnProgress {
+                    remote.progress = RemoteTurnProgress(state: turnProgress, formatDate: Self.remoteTimestampFormatter.string(from:))
+                }
+            }
+            if let reviewState = chat.crossReview {
+                remote.crossReview = RemoteCrossReview(
+                    state: reviewState,
+                    formatDate: Self.remoteTimestampFormatter.string(from:),
+                    modelTitle: { crossReviewTitles[$0] ?? self.crossReviewModelTitle($0) }
+                )
+            }
+            if chat.isScheduledRecord { remote.readOnly = true; remote.supportsPhotos = false }
+            remote.agent = agent
+            remote.settings = settings
+            if !chatHandoffs.isEmpty { remote.handoffs = chatHandoffs }
+            remote.handoffPlan = handoffPlan
+            remote.interactions = work.interactions
+            remote.queue = work.queue
+            remote.queueCount = work.queueCount
+            remote.queuePaused = work.queuePaused
+            remote.canQueue = work.canQueue
+            remote.canInterrupt = work.canInterrupt
+            remote.state = state
+            if useCache {
+                remoteChatCache[chat.id] = (cacheKey, remote)
+            }
+            chats.append(remote)
+        }
+        if useCache {
+            remoteChatCache = remoteChatCache.filter { activeSnapshotIDs.contains($0.key) }
+        }
+        // Existing chats' settings list the models of the agent whose chats the phone may configure.
+        let settingsOptions = remoteSettingsAgent.map { agent in
+            selectableModels(for: agent).map { remoteModelOption($0, agent: agent) }
+        } ?? []
+        // New-chat models of every ready agent: the default agent's first, then the others in registration order.
+        let lists = agentIDs.map { id in (id, remoteReady(id) ? remoteNewChatModels(id) : []) }.filter { !$0.1.isEmpty }
+        let ordered = lists.filter { $0.0 == state.defaultConnection } + lists.filter { $0.0 != state.defaultConnection }
+        let newChatModels = ordered.flatMap(\.1)
+        // The phone's preselected model and effort for a project's new chat: the project default, else the app's.
+        func defaultModel(_ project: UUID) -> String {
+            guard let (lead, options) = ordered.first else { return state.model }
+            let configured = resolvedDefaultModel(lead, project: project)
+            return options.contains(where: { $0.id == configured }) ? configured : options.first?.id ?? state.model
+        }
+        func defaultEffort(_ project: UUID, model: String) -> String? {
+            guard let (lead, options) = ordered.first,
+                  let option = options.first(where: { $0.id == model }),
+                  let efforts = option.efforts, !efforts.isEmpty else { return nil }
+            let configured = resolvedDefaultEffort(lead, project: project)
+            return efforts.contains(configured) ? configured : option.defaultEffort
+        }
+        var attentionByProject: [UUID: [RemoteAttentionItem]] = [:]
+        for item in overviewAttention {
+            guard let projectID = projectID(of: item),
+                  projects.contains(projectID.uuidString) else { continue }
+            var list = attentionByProject[projectID] ?? []
+            guard list.count < RemoteAttentionItem.projectLimit else { continue }
+            list.append(RemoteAttentionItem(
+                id: item.id.uuidString.lowercased(),
+                kind: item.kind.rawValue,
+                jobName: item.jobName,
+                text: item.text,
+                detail: item.detail,
+                threadID: item.threadID,
+                canRestoreChat: item.threadID.flatMap(chat).flatMap { remoteCanRestore($0, in: projectID) },
+                created: Self.remoteTimestampFormatter.string(from: item.created),
+                lastSeen: Self.remoteTimestampFormatter.string(from: item.lastSeen),
+                occurrences: item.occurrences
+            ))
+            attentionByProject[projectID] = list
+        }
+        let appVersion = AppVersion.current.remote
+        let waitingByProject = remoteWaiting(), runIndex = RoutineRunIndex(runs: jobLedger.runs, selectedJobID: nil)
+        return RemoteSnapshot(projects: selected.map {
+            let defaultModel = defaultModel($0.id)
+            var project = RemoteProject(id: $0.id.uuidString, name: $0.name, canCreateChat: canCreateRemoteChat)
+            project.canSearchChats = canStartChatSearch ? true : nil
+            project.appVersion = appVersion
+            project.models = settingsOptions
+            project.newChatModels = newChatModels
+            let projectRole = $0.chatRole(roleCatalog)
+            project.settings = RemoteChatSettings(options: RemoteChatOptions(model: defaultModel, effort: defaultEffort($0.id, model: defaultModel)),
+                projectAccess: RemoteAccessMode(rawValue: projectRole.legacyAccessMode.rawValue)!, canEdit: !newChatModels.isEmpty,
+                projectRole: projectRole.id, roles: roles,
+                addOns: Self.remoteAddOnOptions(allowedAddOnsByProject[$0.id] ?? []), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns($0)))
+            project.attention = attentionByProject[$0.id]
+            project.waiting = waitingByProject[$0.id]
+            if $0.hasOverviewModule, !$0.isHidden { project.overview = remoteOverview($0, runIndex) }
+            if $0.isHidden { project.hidden = true }
+            if ChatDirectory.supportsVerifyBuild(projectPath: $0.path) { project.supportsVerifyBuild = true }
+            return project
+        }, chats: chats)
+    }
+    private static func crossReviewTitles(for state: CrossReviewState?, resolve: (String) -> String) -> [String: String] {
+        guard let state else { return [:] }
+        var titles: [String: String] = [:]
+        func record(_ modelID: String?) {
+            guard let modelID, titles[modelID] == nil else { return }
+            titles[modelID] = resolve(modelID)
+        }
+        record(state.authorModel)
+        record(state.defaultReviewerModel)
+        for round in state.rounds {
+            record(round.reviewerModel)
+            record(round.draft.model)
+            record(round.review.model)
+            record(round.feedback.model)
+        }
+        return titles
+    }
+    private func remoteState(_ chat: Chat, _ context: ChatStateContext) -> RemoteChatState {
+        var state = chatState(chat, context)
+        // Its replies are read in its panel; what it asks the user to decide still shows.
+        if chat.isCoordinator, state == .waiting(.reply) { state = .done }
+        let summary: String? = switch state {
+        case .waiting: attentionDetail(chat)
+        case .inProgress: nil
+        case .done: chat.currentTurnCheck?.summary ?? chat.recap
+        }
+        return RemoteChatState(state, summary: summary, routine: !chat.isCoordinator && self.state.sidebarHides(chat))
+    }
+    private func remoteCanRestore(_ chat: Chat, in project: UUID) -> Bool? {
+        chat.projectID == project && !chat.isScheduledRecord && chat.chatSearch != true ? true : nil
+    }
+    /// The page's entries that no other published field carries, by project. An entry without a known project stays on the Mac.
+    private func remoteWaiting() -> [UUID: [RemoteWaitingItem]] {
+        var result: [UUID: [RemoteWaitingItem]] = [:]
+        for (project, entry) in overviewWaiting {
+            guard let project, result[project, default: []].count < RemoteWaitingItem.projectLimit else { continue }
+            let item: RemoteWaitingItem
+            switch entry {
+            case .card, .chat, .important: continue
+            case .browser(let tab):
+                item = RemoteWaitingItem(id: tab.id, kind: "browser", title: tab.tab.site, detail: tab.tab.reason,
+                                         state: tab.tab.state == ParkedTab.closeUncertain ? "uncertain" : tab.done ? "done" : nil, chat: tab.chatID)
+            case .pullRequest(let alert):
+                item = RemoteWaitingItem(id: alert.id.uuidString.lowercased(), kind: "pullRequest", title: "#\(alert.number) \(alert.title)",
+                                         state: alert.kind.rawValue, chat: alert.chatID, url: alert.url.isEmpty ? nil : alert.url)
+            case .notice(let notice):
+                item = RemoteWaitingItem(id: notice.id.uuidString.lowercased(), kind: "notice", title: notice.title, detail: notice.detail, chat: notice.threadID)
+            }
+            result[project, default: []].append(item)
+        }
+        return result
+    }
+    func remoteOverview(_ project: Project, _ index: RoutineRunIndex) -> RemoteOverview {
+        let snapshot = projectOverviews.snapshots[project.id]
+        let routines = overviewJobs(of: project.id, snapshot?.overview).map { job in
+            let run = index.shownRun(of: job.id), chat = latestRunChat(of: job.id)
+            return RemoteOverview.Routine(
+                id: job.id.uuidString.lowercased(), name: job.name, enabled: job.enabled, manual: job.isManual ? true : nil,
+                next: job.isManual || !job.enabled ? nil : job.nextRun?.ISO8601Format(), status: run?.status.rawValue,
+                at: run.map { ($0.finished ?? $0.started).ISO8601Format() }, chat: chat?.id,
+                canRestoreChat: chat.flatMap { remoteCanRestore($0, in: project.id) },
+                blocker: index.runBlocker(job, schedulerReady: schedulerReady)?.rawValue)
+        }
+        var overview = RemoteOverview(overview: snapshot?.overview, failure: snapshot?.failure, file: project.overview?.resolvedDataFile ?? "",
+                                      cards: snapshot?.cards ?? [], records: overviewActions.records.filter { $0.projectID == project.id },
+                                      hasScript: project.overview?.actionScript != "", routines: routines)
+        overview.handlerChat = overviewActions.handlerChat(of: project.id)?.id
+        return overview.limited()
+    }
+    /// Full user and assistant messages of a published chat, the latest `limit`: the open chat from memory,
+    /// others from the store, decoded again only when the stored transcript changed. Nil for an unknown chat.
+    func webMessages(_ id: String, limit: Int) async -> [TranscriptItem]? {
+        guard let chat = chat(id) else { return nil }
+        if id == chatID { return Array(items.filter { ["user", "assistant"].contains($0.kind) }.suffix(limit)) }
+        let revision = await store.transcriptRevision(conversationID: id)
+        if let cached = webHistoryCache[id], cached.revision == revision, cached.session == chat.nativeSession, cached.limit == limit { return cached.messages }
+        // A failed read publishes nothing rather than an empty chat.
+        guard let messages = try? await store.recentMessages(conversationID: id, limit: limit) else { return nil }
+        webHistoryCache[id] = (revision, chat.nativeSession, limit, messages)
+        return messages
+    }
+    /// Drops the cached full messages of chats the cloud no longer shows.
+    func keepWebHistory(_ shown: Set<String>) {
+        webHistoryCache = webHistoryCache.filter { shown.contains($0.key) }
+    }
+    /// Desktop queue identity of a message a phone queued; the suffix is its command ID.
+    static let phoneQueuePrefix = "local-user:phone:"
+    private struct RemoteWorkState {
+        var interactions: [RemoteInteraction]?
+        var queue: [RemoteQueuedMessage]?
+        var queueCount: Int?
+        var queuePaused: Bool?
+        var canQueue: Bool
+        var canInterrupt: Bool
+    }
+    /// Pending questions and forms, the desktop queue and whether the phone may queue or interrupt-and-send now.
+    /// The host withdraws the phone actions while the cloud schema cannot carry them.
+    private func remoteWorkState(_ chat: Chat, pending chatPending: [PendingAction], queued: [QueuedMessage],
+                                 claimed: Set<String>, run: ChatRunState) -> RemoteWorkState {
+        let interactions = chatPending.compactMap { RemoteInteraction($0.interaction) }
+        var queue: [RemoteQueuedMessage]?
+        var queueCount: Int?
+        var queuePaused: Bool?
+        if !queued.isEmpty {
+            queue = queued.prefix(RemoteQueuedMessage.chatLimit).map { message in
+                RemoteQueuedMessage(id: message.id, text: message.text,
+                                    command: message.id.hasPrefix(Self.phoneQueuePrefix) ? String(message.id.dropFirst(Self.phoneQueuePrefix.count)) : nil,
+                                    claimed: claimed.contains(message.id) ? true : nil)
+            }
+            if queued.count > RemoteQueuedMessage.chatLimit { queueCount = queued.count }
+            // A priority message pauses the queue only until its interruption completes.
+            if run.queuePaused && run.priorityMessageID == nil && !run.sending { queuePaused = true }
+        }
+        let open = !chat.isScheduledRecord && !chat.isArchived && chatIsAvailable(chat.id) && !isChangingChat(chat.id)
+            && chatConnected(chat.id) && chatAuthenticated(chat.id)
+        let canInterrupt = open && !run.sending && run.priorityMessageID == nil
+            && (run.running ? run.turnID != nil : isCodingWorkerActive(chatID: chat.id))
+        return RemoteWorkState(
+            interactions: interactions.isEmpty ? nil : Array(interactions.prefix(RemoteInteraction.chatLimit)),
+            queue: queue,
+            queueCount: queueCount,
+            queuePaused: queuePaused,
+            canQueue: open,
+            canInterrupt: canInterrupt
+        )
+    }
+    static func projectAddOns(_ project: Project) -> Set<RoleAddOn> { Set((project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:))) }
+    static func remoteAddOnIDs(_ addOns: Set<RoleAddOn>) -> [String] { RoleAddOn.allCases.filter(addOns.contains).map(\.rawValue) }
+    static func remoteAddOnOptions(_ addOns: Set<RoleAddOn>) -> [RemoteAddOnOption] {
+        RoleAddOn.allCases.filter(addOns.contains).map { RemoteAddOnOption(id: $0.rawValue, name: $0.title, summary: $0.summary, symbol: $0.symbol) }
+    }
+    /// Add-ons the phone may turn on: only those the project's chat default (role and project add-ons) already grants,
+    /// so a phone's add-on never widens a chat beyond the project default (audit M3). The chat's role is the phone's own
+    /// choice (`remoteRoles`).
+    func remoteAllowedAddOns(project: Project) -> Set<RoleAddOn> {
+        let base = project.chatRole(roleCatalog).profile(for: project, addOns: Self.projectAddOns(project), sharedRoots: sharedRoots)
+        return Set(RoleAddOn.allCases.filter { addOn in
+            var widened = base
+            addOn.apply(to: &widened)
+            return widened == base
+        })
+    }
+    /// The add-ons a phone command asks for, or nil when it names none. Unknown ids and add-ons outside `allowed` fail closed.
+    func remoteAddOns(_ options: RemoteChatOptions?, allowed: Set<RoleAddOn>) throws -> Set<RoleAddOn>? {
+        guard let ids = options?.addOns else { return nil }
+        var result: Set<RoleAddOn> = []
+        for id in ids {
+            guard let addOn = RoleAddOn(rawValue: id), allowed.contains(addOn) else { throw RemoteFailure.invalidCommand }
+            result.insert(addOn)
+        }
+        return result
+    }
+    /// The phone offers the desktop composer's roles, Operator included, whatever the project's role is (user decision
+    /// 2026-12-01, PERMISSIONS.md section 4): the phone signs in as the same owner who picks roles on the Mac.
+    private func remoteRoles() -> [RemoteRoleOption] {
+        roleCatalog.interactive.map { RemoteRoleOption(id: $0.id, name: $0.title) }
+    }
+    /// The role a phone command asks for, or nil to inherit. `role` wins over the legacy `access`; an unknown role fails closed.
+    func remoteRole(_ options: RemoteChatOptions?) throws -> AgentRole? {
+        if let id = options?.role {
+            guard let role = roleCatalog.interactive.first(where: { $0.id == id }) else { throw RemoteFailure.invalidCommand }
+            return role
+        }
+        return options?.access.map { AgentRoleCatalog.preset(AccessMode(rawValue: $0.rawValue)!.legacyRoleID) }
+    }
+    func remoteSettings(_ chat: Chat, project: Project, hasPending: Bool? = nil, hasQueued: Bool? = nil,
+                        roles: [RemoteRoleOption]? = nil, allowedAddOns: Set<RoleAddOn>? = nil) -> RemoteChatSettings {
+        let projectRole = project.chatRole(roleCatalog), role = chat.resolvedRole(in: project, catalog: roleCatalog)
+        let addOns = chat.resolvedAddOns(in: project)
+        let conn = chat.nativeSession?.connection
+        let hasModels = traits(conn).contains(.catalogModels)
+            ? !(modelCatalog(conn)?.runnable.isEmpty ?? true)
+            : !agentState(conn).models.isEmpty
+        let anyPending = hasPending ?? pending.contains(where: { $0.threadID == chat.id })
+        let anyQueued = hasQueued ?? queuedMessages.contains(where: { $0.threadID == chat.id })
+        return RemoteChatSettings(options: RemoteChatOptions(model: chat.model,
+            access: chat.inheritsProjectRole ? nil : RemoteAccessMode(rawValue: role.legacyAccessMode.rawValue), role: chat.inheritsProjectRole ? nil : role.id,
+            addOns: Self.remoteAddOnIDs(addOns), effort: chat.effort.flatMap { $0.isEmpty ? nil : $0 }),
+            projectAccess: RemoteAccessMode(rawValue: projectRole.legacyAccessMode.rawValue)!,
+            canEdit: agentState(conn).connected && agentState(conn).authenticated
+                && hasModels && !isChangingChat(chat.id) && !isBusy(threadID: chat.id)
+                && !anyPending && !anyQueued,
+            // One role leaves the phone nothing to choose: the coordinator's role is fixed.
+            projectRole: projectRole.id, roles: chat.isCoordinator ? [RemoteRoleOption(id: role.id, name: role.title)] : roles ?? remoteRoles(),
+            // Turning off is always allowed; turning on only within the project default.
+            addOns: Self.remoteAddOnOptions((allowedAddOns ?? remoteAllowedAddOns(project: project)).union(addOns)), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns(project)))
+    }
+    func remoteModel(_ options: RemoteChatOptions, agent: AgentConnectionID?) throws -> AgentModelInfo {
+        guard let model = agentState(agent).models.first(where: { $0.id == options.model }) else { throw RemoteFailure.invalidCommand }
+        return model
+    }
+    /// The agent whose chats the phone may configure (model and role).
+    var remoteSettingsAgent: AgentConnectionID? { firstAgent(with: .remoteChatSettings) }
+    /// A phone may start a chat on any ready agent, independent of the desktop's default agent.
+    func remoteReady(_ id: AgentConnectionID) -> Bool {
+        agentState(id).connected && agentState(id).authenticated
+    }
+    private func remoteModelOption(_ info: AgentModelInfo, agent: AgentConnectionID, tag: String? = nil) -> RemoteModelOption {
+        let hidden = profile(agent)?.hiddenComposerEfforts ?? []
+        let efforts = info.efforts.filter { !hidden.contains($0) }
+        let preferred = profile(agent)?.sessionDefault?.effort
+        let defaultEffort: String? = efforts.isEmpty ? nil : (
+            preferred.flatMap { efforts.contains($0) ? $0 : nil }
+            ?? (efforts.contains(info.defaultEffort) ? info.defaultEffort : efforts.first)
+        )
+        return RemoteModelOption(id: info.id, name: info.displayName, agent: tag,
+                                 efforts: efforts.isEmpty ? nil : efforts, defaultEffort: defaultEffort)
+    }
+    /// Models the phone may start a chat with on this agent: the listed ones, or the catalog models the pinned build runs.
+    func remoteNewChatModels(_ id: AgentConnectionID) -> [RemoteModelOption] {
+        guard let tag = profile(id)?.remoteAgent else { return [] }
+        if traits(id).contains(.catalogModels) {
+            let catalog = modelCatalog(id)
+            // Maximum is hidden for every Claude model, matching desktop ModelChip.
+            let efforts = (catalog?.efforts ?? []).map(\.id).filter { $0 != "max" }
+            let defaultEffort = efforts.isEmpty ? nil : (catalog?.defaultEffort.id ?? efforts.first)
+            return (catalog?.runnable ?? []).map {
+                RemoteModelOption(id: $0.id, name: $0.name, agent: tag,
+                                  efforts: efforts.isEmpty ? nil : efforts, defaultEffort: defaultEffort)
+            }
+        }
+        return selectableModels(for: id).map { remoteModelOption($0, agent: id, tag: tag) }
+    }
+    private var canCreateRemoteChat: Bool { agentIDs.contains(where: remoteReady) }
+}

@@ -57,18 +57,18 @@ open 'build/Switchboard.app'         # launch ad-hoc signed app bundle
 | Path | Role |
 | --- | --- |
 | `Sources/AgentContract/` | Foundation-only typed contract for agent integrations, approvals, and events |
-| `Sources/ContextCore/` | Persistence (SQLite), permissions, scheduler, remote sync, and core models |
-| `Sources/ContextTranscript/` | Normalized local transcript snapshots and Markdown/transcript parsing |
+| `Sources/AppCore/` | Persistence (SQLite), permissions, scheduler, remote sync, and core models |
+| `Sources/AppTranscript/` | Normalized local transcript snapshots and Markdown/transcript parsing |
 | `Sources/CodexAdapter/`, `Sources/ClaudeAdapter/`, `Sources/ACPAdapter/` | Provider adapters for Codex App Server, Claude Code CLI (and coding worker), and Antigravity (ACP) |
-| `Sources/ContextDesk/`, `Sources/ContextDeskMain/` | SwiftUI/AppKit UI, app orchestration, and executable entry point |
+| `Sources/AppUI/`, `Sources/AppMain/` | SwiftUI/AppKit UI, app orchestration, and executable entry point |
 | `Sources/FringeProtocol/`, `Sources/CSQLite/` | Vendored Fringe protocol types and SQLite C shim |
 | `BrowserRuntime/`, `UserChromeRuntime/`, `UserChromeExtension/` | Isolated Chrome for Testing MCP adapter and paired Chrome extension + native host |
 | `ChatDirectoryRuntime/`, `MailRuntime/` | App-owned MCP servers for chat directory/backlog/handoffs (`switchboard_chats`) and mail |
 | `SandboxRuntime/`, `NonoRuntime/` | External-boundary MCP relay (`mcp_host.py`/`mcp_relay.py`) and pinned `nono` helper lock |
 | `Web/`, `supabase/`, `Mobile/` | Switchboard Web PWA, Supabase SQL migrations, and phased-out native iOS Xcode project |
-| `Skills/`, `plugins/` | Bundled app skills and Headroom optimizer plugin |
+| `Skills/` | Bundled app skills |
 | `scripts/` | Build, test, verification queue, versioning, release, and nightly automation scripts |
-| `Tests/` | Swift tests (`ContextCoreTests/`, `ContextDeskTests/`, `TestSupport/`, `Fixtures/`) and `BrowserRuntime/` Python tests |
+| `Tests/` | Swift tests (`AppCoreTests/`, `AppUITests/`, `TestSupport/`, `Fixtures/`) and `BrowserRuntime/` Python tests |
 
 ## Documentation
 
@@ -77,6 +77,7 @@ open 'build/Switchboard.app'         # launch ad-hoc signed app bundle
 - [scripts/verification-README.md](scripts/verification-README.md) — verification queue, release slot, install lease, and publication lifecycle
 - [guides/building.md](guides/building.md) — prerequisites, first agent session, and build troubleshooting
 - [guides/app-restart.md](guides/app-restart.md) — agent-requested app restart protocol
+- [guides/renaming.md](guides/renaming.md) — how to rename the app: files, checks, and manual steps
 - [guides/examples.md](guides/examples.md) — synthetic local examples (code fix and Workshop Watch browser fixture)
 - [Web/README.md](Web/README.md) — web client setup, environment variables, and Vercel deployment
 - [BrowserRuntime/README.md](BrowserRuntime/README.md) — isolated Chrome for Testing setup and browser tool contract

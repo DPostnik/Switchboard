@@ -11,6 +11,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 APP_DATA = Path.home() / 'Library/Application Support/Switchboard'
+# Legacy folder name (`AppIdentity.claudeSessionsDir`). Step 3: change it together with the migration that moves the records.
 SESSIONS_DIR = APP_DATA / 'contextdesk-sessions'
 
 

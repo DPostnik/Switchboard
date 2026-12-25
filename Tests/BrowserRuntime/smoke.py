@@ -51,7 +51,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 def main():
     fixture = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     threading.Thread(target=fixture.serve_forever, daemon=True).start()
-    with tempfile.TemporaryDirectory(prefix='context-desk-browser-check-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='switchboard-browser-check-') as temporary:
         root = Path(temporary)
         (root / 'runtime.json').write_bytes((ROOT / 'runtime.json').read_bytes())
         (root / ('chrome-devtools-' + LOCK['version'])).symlink_to(ROOT / ('chrome-devtools-' + LOCK['version']))

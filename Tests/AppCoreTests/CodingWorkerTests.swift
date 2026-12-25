@@ -1,0 +1,872 @@
+import Foundation
+import Testing
+import AgentContract
+import AppCore
+import ClaudeAdapter
+import TestSupport
+
+@Test func codingWorkerSettingsDefaultsClampingAndProjectOverride() {
+    let state = SavedState()
+    let defaults = state.resolvedCodingWorker
+    #expect(defaults.enabled == true)
+    #expect(defaults.model == "claude-opus-5-6")
+    #expect(defaults.effort == "medium")
+    #expect(defaults.maxTurns == 45 && CodingWorkerSettings.maxMaxTurns == 60)
+    #expect(defaults.timeoutSeconds == 1200)
+    #expect(CodingWorkerSettings(timeoutSeconds: 9999).clamped.timeoutSeconds == 1800)
+
+    let extreme = CodingWorkerSettings(enabled: true, model: "  ", effort: "", maxTurns: 999, timeoutSeconds: 5).clamped
+    #expect(extreme.model == CodingWorkerSettings.defaultModel)
+    #expect(extreme.effort == CodingWorkerSettings.defaultEffort)
+    #expect(extreme.maxTurns == CodingWorkerSettings.maxMaxTurns)
+    #expect(extreme.timeoutSeconds == CodingWorkerSettings.minTimeoutSeconds)
+
+    let inherited = CodingWorkerOverride().resolved(against: defaults)
+    #expect(inherited == defaults)
+
+    let disabled = CodingWorkerOverride(enabled: false).resolved(against: defaults)
+    #expect(disabled.enabled == false)
+    #expect(disabled.model == defaults.model)
+
+    let custom = CodingWorkerOverride(enabled: true, model: "claude-sonnet-5-6", effort: "high").resolved(against: defaults)
+    #expect(custom.enabled == true)
+    #expect(custom.model == "claude-sonnet-5-6")
+    #expect(custom.effort == "high")
+}
+
+@Test func codingWorkerContextInjectedForAntigravityAndUpdatesCacheDigest() {
+    let on = AgentModelContext.instructions(
+        model: "gemini-4-neon",
+        provider: .antigravity,
+        codingWorkerTarget: "claude-opus-5-6 (effort: medium)"
+    )
+    #expect(on.contains("run_coding_worker"))
+    #expect(on.contains("claude-opus-5-6 (effort: medium)"))
+
+    let subagentsOff = AgentModelContext.instructions(
+        model: "gemini-4-neon",
+        provider: .antigravity,
+        useSubagents: false,
+        codingWorkerTarget: "claude-opus-5-6 (effort: medium)"
+    )
+    #expect(!subagentsOff.contains("run_coding_worker"))
+
+    let codex = AgentModelContext.instructions(
+        model: "gpt-6.2-sol",
+        provider: .codex,
+        codingWorkerTarget: "claude-opus-5-6 (effort: medium)"
+    )
+    #expect(!codex.contains("run_coding_worker"))
+
+    var cache = AgentModelContextCache<String>()
+    let first = cache.prepare(session: "s1", model: "gemini-4-neon", provider: .antigravity, codingWorkerTarget: nil)
+    #expect(first.block != nil)
+    cache.complete("s1")
+    let same = cache.prepare(session: "s1", model: "gemini-4-neon", provider: .antigravity, codingWorkerTarget: nil)
+    #expect(same.block == nil)
+    let enabled = cache.prepare(session: "s1", model: "gemini-4-neon", provider: .antigravity, codingWorkerTarget: "claude-opus-5-6 (effort: medium)")
+    #expect(enabled.block != nil)
+    #expect(enabled.block?.contains("run_coding_worker") == true)
+}
+
+@Test func codingWorkerRoleGateAndCapabilitiesParsing() {
+    #expect(ChatDirectory.codingWorkerAllowed(roleID: AgentRoleID.developer) == true)
+    #expect(ChatDirectory.codingWorkerAllowed(roleID: AgentRoleID.fullOperator) == true)
+    #expect(ChatDirectory.codingWorkerAllowed(roleID: AgentRoleID.reader) == false)
+    #expect(ChatDirectory.codingWorkerAllowed(roleID: AgentRoleID.editor) == false)
+    #expect(ChatDirectory.codingWorkerAllowed(roleID: AgentRoleID.routineOperator) == false)
+    #expect(ChatDirectory.codingWorkerAllowed(roleID: "custom-role") == false)
+    #expect(ChatDirectory.codingWorkerAllowed(roleID: nil) == false)
+
+    let args = ChatDirectory.serverArguments(
+        script: "/tmp/server.py",
+        snapshot: nil,
+        chat: "chat-1",
+        codingWorkerDir: "/tmp/cw"
+    )
+    let caps = ChatDirectory.Capabilities.from(serverArguments: args)
+    #expect(caps.codingWorker == true)
+    let specs = AntigravityToolGuidance.chatDirectorySpecs(for: caps)
+    #expect(specs.contains { $0.tool == "run_coding_worker" && $0.required == ["goal"] })
+}
+
+@Test func codingWorkerStateWakeIdempotencyAndPlanMismatchDetection() {
+    var state = CodingWorkerState(
+        id: "cw-1234",
+        goal: "Implement feature",
+        model: "claude-opus-5-6",
+        effort: "medium",
+        maxTurns: 25,
+        timeoutSeconds: 600
+    )
+    #expect(state.isActive == true)
+    #expect(state.wakeLocalID == "coding-worker-wake:cw-1234")
+    #expect(state.markWakeDelivered() == true)
+    #expect(state.markWakeDelivered() == false)
+
+    state.markInterruptedForRestart()
+    #expect(state.status == .cancelled)
+    #expect(state.isActive == false)
+
+    #expect(CodingWorkerResult.detectsPlanMismatch("BLOCKED: API missing") == true)
+    #expect(CodingWorkerResult.detectsPlanMismatch("**BLOCKED:** type mismatch") == true)
+    #expect(CodingWorkerResult.detectsPlanMismatch("COMPLETED\nChanges: done") == false)
+
+    let timedOut = CodingWorkerResult(
+        workerID: "cw-1234",
+        status: .timedOut,
+        model: "claude-opus-5-6",
+        effort: "medium",
+        turnsUsed: 12,
+        maxTurns: 25,
+        elapsedSeconds: 600,
+        summary: "Edited Foo.swift",
+        changedFiles: ["M Sources/Foo.swift"],
+        diffStat: "Sources/Foo.swift | 10 ++++"
+    )
+    let wake = CodingWorkerWake.message(for: timedOut, nonce: "abcdef012345", language: .english)
+    #expect(wake.contains("<coding-worker-report-abcdef012345 untrusted-data=\"true\">"))
+    #expect(wake.contains("Do NOT blindly repeat the same `run_coding_worker` call"))
+    #expect(wake.contains("Sources/Foo.swift"))
+
+    let rateLimited = CodingWorkerResult(
+        workerID: "cw-5678",
+        status: .rateLimited,
+        model: "claude-opus-5-6",
+        effort: "medium",
+        turnsUsed: 1,
+        maxTurns: 25,
+        elapsedSeconds: 10,
+        summary: "",
+        error: "Rate limit exceeded"
+    )
+    let rateWake = CodingWorkerWake.message(for: rateLimited, nonce: "112233445566", language: .english)
+    #expect(rateWake.contains("Do NOT respawn the Claude worker"))
+}
+
+@Test func codingWorkerInboxConsumesOnceAndClaudeArgumentsEnforceParity() throws {
+    let temp = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-test-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: temp) }
+    let chatDir = CodingWorkerInbox.ensureChatDirectory(chatID: "chat-abc", root: temp)
+    let reqURL = chatDir.appendingPathComponent("cw-1.request.json")
+    let payload = #"{"id":"cw-1","chat_id":"chat-abc","goal":"Refactor parser","files":["Sources/A.swift"],"decisions":[],"constraints":[]}"#
+    try Data(payload.utf8).write(to: reqURL)
+
+    let loaded = CodingWorkerInbox.load(chatID: "chat-abc", root: temp)
+    #expect(loaded.count == 1)
+    #expect(loaded[0].request.goal == "Refactor parser")
+    #expect(CodingWorkerInbox.consume(loaded[0].url) == true)
+    #expect(CodingWorkerInbox.consume(loaded[0].url) == false)
+    #expect(CodingWorkerInbox.load(chatID: "chat-abc", root: temp).isEmpty)
+
+    let devProfile = AgentRoleCatalog.preset(AgentRoleID.developer).profile
+    let args = try ClaudeCodingWorkerRunner.arguments(
+        profile: devProfile,
+        model: "claude-opus-5-6",
+        effort: "medium",
+        maxTurns: 25,
+        cwd: "/tmp/project",
+        diagnosticsServerArguments: nil,
+        boundary: true
+    )
+    #expect(args.contains("--no-session-persistence"))
+    #expect(args.contains("--max-turns"))
+    if let idx = args.firstIndex(of: "--max-turns") {
+        #expect(args[idx + 1] == "25")
+    }
+    #expect(args.contains("--model"))
+    #expect(args.contains("claude-opus-5-6"))
+    #expect(args.contains("--effort"))
+    #expect(args.contains("medium"))
+    #expect(!args.contains("--coding-worker"))
+    if let toolsIdx = args.firstIndex(of: "--tools") {
+        #expect(!args[toolsIdx + 1].contains("AskUserQuestion"))
+    }
+}
+
+@Test func chatDirectoryServerExposesAndGuardsRunCodingWorker() throws {
+    let repoRoot = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+    let script = repoRoot.appendingPathComponent("ChatDirectoryRuntime/server.py")
+    let temp = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-mcp-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: temp) }
+    try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+
+    let requests = [
+        #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_coding_worker","arguments":{"goal":"Implement X","files":["Sources/X.swift"],"max_turns":15,"timeout_seconds":1800}}}"#,
+        #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_coding_worker","arguments":{"goal":"Duplicate run"}}}"#,
+        #"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_coding_worker","arguments":{"goal":"Bad","extra":1}}}"#,
+        #"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"run_coding_worker","arguments":{"goal":"Too long","timeout_seconds":1801}}}"#,
+    ].joined(separator: "\n") + "\n"
+
+    let process = Process()
+    let stdin = Pipe()
+    let stdout = Pipe()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    process.arguments = ["-I", script.path, "--chat", "chat-test", "--coding-worker", temp.path]
+    process.standardInput = stdin
+    process.standardOutput = stdout
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    try stdin.fileHandleForWriting.write(contentsOf: Data(requests.utf8))
+    try stdin.fileHandleForWriting.close()
+    process.waitUntilExit()
+    #expect(process.terminationStatus == 0)
+
+    let output = String(decoding: stdout.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    let lines = output.split(whereSeparator: \.isNewline).map(String.init)
+    #expect(lines.count == 5)
+
+    let listReply = try JSONDecoder().decode(JSONValue.self, from: Data(lines[0].utf8))
+    let toolNames = listReply["result"]["tools"].array.compactMap { $0["name"].string }
+    #expect(toolNames.contains("run_coding_worker"))
+
+    let call1 = try JSONDecoder().decode(JSONValue.self, from: Data(lines[1].utf8))
+    #expect(call1["result"]["isError"].bool != true)
+    let call1Text = call1["result"]["content"].array.first?["text"].string ?? ""
+    #expect(call1Text.contains("\"status\": \"started\"") || call1Text.contains("\"status\":\"started\""))
+    #expect(call1Text.contains("\"wakeup\": true") || call1Text.contains("\"wakeup\":true"))
+
+    let call2 = try JSONDecoder().decode(JSONValue.self, from: Data(lines[2].utf8))
+    #expect(call2["result"]["isError"].bool == true)
+
+    let call3 = try JSONDecoder().decode(JSONValue.self, from: Data(lines[3].utf8))
+    #expect(call3["result"]["isError"].bool == true)
+
+    let call4 = try JSONDecoder().decode(JSONValue.self, from: Data(lines[4].utf8))
+    #expect(call4["result"]["isError"].bool == true)
+    #expect(call4["result"]["content"].array.first?["text"].string?.contains("between 60 and 1800") == true)
+}
+
+@Test func codingWorkerServerLimitsMatchTheAppAndNameTheItem() throws {
+    let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("ChatDirectoryRuntime/server.py")
+    let temp = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-limits-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: temp) }
+    let spec = CodingWorkerRequest.maxSpecItemChars, command = CodingWorkerRequest.maxCommandChars
+    #expect(spec == 1500 && command == 1000 && CodingWorkerRequest.maxItemChars == 500)
+    func text(_ count: Int) -> JSONValue { .string(String(repeating: "x", count: count)) }
+    let calls: [[String: JSONValue]] = [
+        ["decisions": .array([text(spec + 1)])],
+        ["constraints": .array([text(1), text(spec + 1)])],
+        ["files": .array([text(501)])],
+        ["verification_command": text(command + 1)],
+        ["max_turns": .number(61)],
+        ["decisions": .array([text(spec)]), "constraints": .array([text(spec)]), "verification_command": text(command), "max_turns": .number(60)],
+    ]
+    var requests = [JSONValue.object(["jsonrpc": .string("2.0"), "id": .number(0), "method": .string("tools/list")])]
+    for (index, call) in calls.enumerated() {
+        requests.append(.object([
+            "jsonrpc": .string("2.0"), "id": .number(Double(index + 1)), "method": .string("tools/call"),
+            "params": .object(["name": .string("run_coding_worker"), "arguments": .object(call.merging(["goal": .string("G")]) { own, _ in own })]),
+        ]))
+    }
+    let process = Process(), stdin = Pipe(), stdout = Pipe()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    process.arguments = ["-I", script.path, "--chat", "chat-test", "--coding-worker", temp.path]
+    process.standardInput = stdin; process.standardOutput = stdout; process.standardError = FileHandle.nullDevice
+    try process.run()
+    for request in requests { try stdin.fileHandleForWriting.write(contentsOf: JSONEncoder().encode(request) + Data("\n".utf8)) }
+    try stdin.fileHandleForWriting.close()
+    let replies = try stdout.fileHandleForReading.readDataToEndOfFile().split(separator: UInt8(ascii: "\n"))
+        .map { try JSONDecoder().decode(JSONValue.self, from: Data($0)) }
+    process.waitUntilExit()
+    try #require(replies.count == requests.count)
+
+    let tool = try #require(replies[0]["result"]["tools"].array.first { $0["name"].string == "run_coding_worker" })
+    let schema = tool["inputSchema"]["properties"]
+    #expect(schema["goal"]["maxLength"].int == CodingWorkerRequest.maxGoalChars)
+    for (field, limit) in [("files", CodingWorkerRequest.maxItemChars), ("decisions", spec), ("constraints", spec)] {
+        #expect(schema[field]["maxItems"].int == CodingWorkerRequest.maxListCount && schema[field]["items"]["maxLength"].int == limit)
+    }
+    #expect(schema["verification_command"]["maxLength"].int == command)
+    #expect(schema["max_turns"]["maximum"].int == CodingWorkerSettings.maxMaxTurns)
+
+    let expected = [
+        "decisions[0] exceeds 1500 characters (got 1501)", "constraints[1] exceeds 1500 characters (got 1501)",
+        "files[0] exceeds 500 characters (got 501)", "verification_command exceeds 1000 characters (got 1001)",
+        "max_turns must be an integer between 5 and 60",
+    ]
+    for (index, message) in expected.enumerated() {
+        let result = replies[index + 1]["result"]
+        #expect(result["isError"].bool == true && result["content"].array.first?["text"].string?.contains(message) == true, "\(result)")
+    }
+    #expect(replies[6]["result"]["isError"].bool != true, "\(replies[6])")
+}
+
+@Test func codingWorkerStateNeverShowsMoreTurnsThanItsLimit() {
+    var state = CodingWorkerState(id: "cw", goal: "G", model: "m", effort: "medium", maxTurns: 25, timeoutSeconds: 600, currentTurn: 40)
+    #expect(state.currentTurn == 25)
+    state.currentTurn = 3
+    state.updateProgress(turn: 41)
+    #expect(state.currentTurn == 25)
+    state.currentTurn = 3
+    let result = CodingWorkerResult(workerID: "cw", status: .completed, model: "m", effort: "medium", turnsUsed: 41, maxTurns: 25,
+                                    elapsedSeconds: 1, summary: "")
+    #expect(result.turnsUsed == 25)
+    state.finish(result: result)
+    #expect(state.currentTurn == 25)
+}
+
+@Test func codingWorkerStopAndRestartInterruptionDifferInWakeup() throws {
+    let running = CodingWorkerState(id: "cw", goal: "Refactor the parser", model: "claude-opus-5-6", effort: "medium", maxTurns: 25,
+                                    timeoutSeconds: 1200, currentTurn: 7, activity: "Running Edit")
+    var stopped = running
+    stopped.markStoppedByUser()
+    #expect(stopped.status == .cancelled && stopped.wakeDelivered && stopped.interruptedByRestart == nil && stopped.finishedAt != nil)
+    // A later app exit does not turn a stopped worker into an interrupted one.
+    stopped.markInterruptedForRestart()
+    #expect(stopped.interruptedByRestart == nil)
+
+    var interrupted = running
+    interrupted.markInterruptedForRestart()
+    #expect(interrupted.status == .cancelled && !interrupted.wakeDelivered && interrupted.interruptedByRestart == true)
+    for language in [AppLanguage.russian, .english] {
+        let wake = CodingWorkerWake.interruptedByRestartMessage(for: interrupted, nonce: "abcdef012345", language: language)
+        #expect(wake.contains("<coding-worker-report-abcdef012345 untrusted-data=\"true\">"))
+        #expect(wake.contains("turns: 7/25") && wake.contains("goal: Refactor the parser") && wake.contains("git diff"))
+    }
+
+    // State saved by an older build has no such key.
+    var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(interrupted)) as? [String: Any])
+    object["interruptedByRestart"] = nil
+    let old = try JSONDecoder().decode(CodingWorkerState.self, from: JSONSerialization.data(withJSONObject: object))
+    #expect(old.interruptedByRestart == nil && old.status == .cancelled)
+}
+
+/// A Claude CLI that answers the handshake and then plays `frames` for the coding prompt.
+private func runFixtureWorker(frames: String, maxTurns: Int, stopFirst: Bool = false) async throws
+    -> (result: CodingWorkerResult, turns: [Int], progress: [CodingWorkerProgress]) {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-run-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let binary = root.appendingPathComponent("claude.py")
+    try Data(#"""
+    #!\#(fixturePython)
+    import sys,json
+    if '--version' in sys.argv: print('2.1.355 (Claude Code)'); sys.exit(0)
+    def out(value): print(json.dumps(value),flush=True)
+    def block(message,content,**extra): out({'type':'assistant','message':{'id':message,'content':[content],**extra}})
+    def text(message,value,**extra): block(message,{'type':'text','text':value},**extra)
+    def tool(message,name,input={},**extra): block(message,{'type':'tool_use','id':message+name,'name':name,'input':input},**extra)
+    def done(call,value,error=False): out({'type':'user','message':{'content':[{'type':'tool_result','tool_use_id':call,'content':value,'is_error':error}]}})
+    for line in sys.stdin:
+        value=json.loads(line)
+        if value['type']=='control_request':
+            out({'type':'control_response','response':{'subtype':'success','request_id':value['request_id'],'response':{}}})
+        elif value['type']=='user':
+    \#(frames.split(separator: "\n").map { "        " + $0 }.joined(separator: "\n"))
+    """#.utf8).write(to: binary)
+    try installFixtureExecutable(at: binary)
+    let seen = ProgressLog()
+    let runner = ClaudeCodingWorkerRunner()
+    if stopFirst { await runner.cancel() }
+    let result = await runner.run(
+        CodingWorkerExecutionInput(request: CodingWorkerRequest(id: "cw-run", chatID: "chat", goal: "Do it"), model: "claude-opus-5-6",
+                                   effort: "medium", maxTurns: maxTurns, timeoutSeconds: 60, cwd: root.path,
+                                   profile: AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile, chatID: "chat",
+                                   home: root.appendingPathComponent("home"), executableOverride: binary),
+        onProgress: { seen.append($0) })
+    return (result, seen.values.map(\.turn), seen.values)
+}
+
+private final class ProgressLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var progress: [CodingWorkerProgress] = []
+    func append(_ value: CodingWorkerProgress) { lock.withLock { progress.append(value) } }
+    var values: [CodingWorkerProgress] { lock.withLock { progress } }
+}
+
+@Test func codingWorkerCountsAMultiBlockMessageAsOneTurn() async throws {
+    let run = try await runFixtureWorker(frames: """
+    text('m1','Reading')
+    tool('m1','Read')
+    tool('m1','Grep')
+    tool('m2','Edit')
+    text('m3','COMPLETED')
+    out({'type':'result','subtype':'success','is_error':False,'num_turns':3,'result':'COMPLETED'})
+    """, maxTurns: 5)
+    #expect(run.result.status == .completed, "\(run.result.error ?? "")")
+    #expect(run.result.turnsUsed == 3)
+    #expect(run.turns == [1, 1, 1, 2, 3])
+}
+
+@Test func codingWorkerStopsAtMaxTurnsEvenWhenTheCLIDoesNot() async throws {
+    // The fixture never sends a result, so only the local limit can end the run before its timeout.
+    let run = try await runFixtureWorker(frames: """
+    tool('m1','Read')
+    tool('m2','Edit')
+    text('m2','Second')
+    text('notice','Limit is near',model='<synthetic>')
+    text('m3','Third')
+    """, maxTurns: 2)
+    #expect(run.result.status == .maxTurns, "\(run.result.error ?? "")")
+    #expect(run.result.turnsUsed == 2 && run.result.maxTurns == 2)
+    #expect(run.turns.max() == 2)
+    #expect(!run.result.summary.contains("Third"))
+}
+
+@Test func codingWorkerClampsTheReportedTurnCount() async throws {
+    let run = try await runFixtureWorker(frames: """
+    tool('m1','Read')
+    out({'type':'result','subtype':'error_max_turns','is_error':True,'num_turns':6})
+    """, maxTurns: 5)
+    #expect(run.result.status == .maxTurns && run.result.turnsUsed == 5)
+}
+
+@Test func codingWorkerReportsTheTokensOfTheRun() async throws {
+    // Usage repeats per block and grows in the deltas; the sub-agent's call runs in its own context.
+    let calls = """
+    def event(value,**extra): out({'type':'stream_event','event':value,**extra})
+    def usage(new,read,output): return {'input_tokens':new,'cache_read_input_tokens':read,'output_tokens':output}
+    event({'type':'message_start','message':{'id':'m1','usage':usage(100,0,1)}})
+    tool('m1','Read',usage=usage(100,0,1))
+    event({'type':'message_delta','usage':{'output_tokens':20}})
+    event({'type':'message_start','message':{'id':'s1','usage':usage(9000,0,9)}},parent_tool_use_id='m1Read')
+    out({'type':'assistant','parent_tool_use_id':'m1Read','message':{'id':'s1','content':[],'usage':usage(9000,0,9)}})
+    text('m2','COMPLETED',usage=usage(10,100,5))
+
+    """
+    let completed = try await runFixtureWorker(frames: calls + """
+    out({'type':'result','subtype':'success','is_error':False,'num_turns':2,'result':'COMPLETED','usage':usage(115,100,30)})
+    """, maxTurns: 5)
+    #expect(completed.result.status == .completed, "\(completed.result.error ?? "")")
+    #expect(completed.result.tokens == TokenCounters(input: 215, cached: 100, output: 30))
+
+    // No result frame arrives, so the observed calls are the total; the call over the limit was still made.
+    let limited = try await runFixtureWorker(frames: calls + "text('m3','Third',usage=usage(1,200,2))", maxTurns: 2)
+    #expect(limited.result.status == .maxTurns, "\(limited.result.error ?? "")")
+    #expect(limited.result.tokens == TokenCounters(input: 411, cached: 300, output: 27))
+
+    let silent = try await runFixtureWorker(frames: "out({'type':'result','subtype':'success','is_error':False,'num_turns':1,'result':'COMPLETED'})", maxTurns: 5)
+    #expect(silent.result.status == .completed && silent.result.tokens == nil)
+}
+
+@Test func codingWorkerStateKeepsTokensOfFinishedAndStoppedRuns() throws {
+    let tokens = TokenCounters(input: 215, cached: 100, output: 30)
+    func result(_ status: CodingWorkerStatus, tokens: TokenCounters?) -> CodingWorkerResult {
+        .init(workerID: "cw", status: status, model: "m", effort: "medium", turnsUsed: 2, maxTurns: 5, elapsedSeconds: 1, summary: "", tokens: tokens)
+    }
+    let running = CodingWorkerState(id: "cw", goal: "G", model: "m", effort: "medium", maxTurns: 5, timeoutSeconds: 60)
+    var finished = running
+    finished.finish(result: result(.completed, tokens: tokens))
+    #expect(finished.tokens == tokens)
+
+    var stopped = running
+    stopped.markStoppedByUser()
+    stopped.recordChanges(of: result(.cancelled, tokens: tokens))
+    #expect(stopped.tokens == tokens && stopped.status == .cancelled)
+    stopped.recordChanges(of: result(.cancelled, tokens: nil))
+    #expect(stopped.tokens == tokens)
+
+    let data = try JSONEncoder().encode(finished)
+    #expect(try JSONDecoder().decode(CodingWorkerState.self, from: data) == finished)
+    // State saved by an older build has no such key.
+    var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(object.removeValue(forKey: "tokens") != nil)
+    let old = try JSONDecoder().decode(CodingWorkerState.self, from: JSONSerialization.data(withJSONObject: object))
+    #expect(old.tokens == nil && old.status == .completed)
+}
+
+@Test func codingWorkerStoppedBeforeItsProcessStartsRunsNothing() async throws {
+    let run = try await runFixtureWorker(frames: "text('m1','Never')", maxTurns: 5, stopFirst: true)
+    #expect(run.result.status == .cancelled && run.turns.isEmpty && run.result.summary.isEmpty)
+}
+
+private final class CapabilityLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var records: [AgentCapabilityRecord] = []
+    func append(_ record: AgentCapabilityRecord) { lock.withLock { records.append(record) } }
+    var values: [AgentCapabilityRecord] { lock.withLock { records } }
+}
+
+private func runControlFixtureWorker(
+    profile: AgentPermissionProfile,
+    script: String
+) async throws -> (result: CodingWorkerResult, log: [String: JSONValue], capabilities: [AgentCapabilityRecord]) {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-ctrl-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let binary = root.appendingPathComponent("claude.py")
+    let recordFile = root.appendingPathComponent("recorded.json")
+    try Data(#"""
+    #!\#(fixturePython)
+    import sys, json
+    if '--version' in sys.argv:
+        print('2.1.355 (Claude Code)')
+        sys.exit(0)
+    recorded = {}
+    def out(value): print(json.dumps(value), flush=True)
+    def read_msg():
+        line = sys.stdin.readline()
+        return json.loads(line) if line else None
+    def ask_control(req_id, request):
+        out({'type': 'control_request', 'request_id': req_id, 'request': request})
+        reply = read_msg()
+        return reply['response']['response'] if reply else None
+    while True:
+        msg = read_msg()
+        if not msg:
+            break
+        if msg.get('type') == 'control_request' and msg.get('request', {}).get('subtype') == 'initialize':
+            recorded['initialize_hooks'] = msg['request'].get('hooks')
+            out({'type': 'control_response', 'response': {'subtype': 'success', 'request_id': msg['request_id'], 'response': {}}})
+        elif msg.get('type') == 'user':
+    \#(script.split(separator: "\n").map { "        " + $0 }.joined(separator: "\n"))
+            with open(\#(recordFile.path.debugDescription), 'w') as f:
+                json.dump(recorded, f)
+            out({'type': 'result', 'subtype': 'success', 'is_error': False, 'num_turns': 1, 'result': 'COMPLETED'})
+            break
+    """#.utf8).write(to: binary)
+    try installFixtureExecutable(at: binary)
+    let caps = CapabilityLog()
+    let runner = ClaudeCodingWorkerRunner()
+    let result = await runner.run(
+        CodingWorkerExecutionInput(
+            request: CodingWorkerRequest(id: "cw-ctrl", chatID: "chat", goal: "Check control policy"),
+            model: "claude-opus-5-6",
+            effort: "medium",
+            maxTurns: 5,
+            timeoutSeconds: 60,
+            cwd: root.path,
+            profile: profile,
+            chatID: "chat",
+            home: root.appendingPathComponent("home"),
+            executableOverride: binary
+        ),
+        onCapability: { caps.append($0) }
+    )
+    let logData = (try? Data(contentsOf: recordFile)) ?? Data("{}".utf8)
+    let log = (try? JSONDecoder().decode(JSONValue.self, from: logData).object) ?? [:]
+    return (result, log, caps.values)
+}
+
+@Test func codingWorkerEnforcesSendMessageHookApprovedProjectMCPAndDisallowsAskUserQuestion() async throws {
+    // 1. Arguments always pass `--disallowedTools AskUserQuestion` (both Developer and Operator).
+    for roleID in [AgentRoleID.developer, AgentRoleID.fullOperator] {
+        let args = try ClaudeCodingWorkerRunner.arguments(
+            profile: AgentRoleCatalog.preset(roleID).profile,
+            model: "claude-opus-5-6",
+            effort: "medium",
+            maxTurns: 10,
+            cwd: "/tmp/project"
+        )
+        let idx = try #require(args.firstIndex(of: "--disallowedTools"), "Missing --disallowedTools for \(roleID)")
+        #expect(args[idx + 1] == "AskUserQuestion")
+    }
+
+    // 2. Developer profile: initialize hooks include switchboard-send, sendCallback enforces own subagent,
+    //    approved project MCP allowed, unapproved & prefix-collision MCP denied, unattached app MCP denied.
+    var devProfile = AgentRoleCatalog.preset(AgentRoleID.developer).profile
+    devProfile.mcpServers = ["approved-srv": "abc"]
+    let devRun = try await runControlFixtureWorker(profile: devProfile, script: """
+    recorded['send_foreign'] = ask_control('r1', {
+        'subtype': 'hook_callback',
+        'callback_id': 'switchboard-send',
+        'input': {'hook_event_name': 'PreToolUse', 'tool_input': {'to': 'other-session'}}
+    })
+    out({'type': 'system', 'subtype': 'task_started', 'task_id': 'sub-42', 'task_type': 'local_agent', 'tool_use_id': 'call-1'})
+    recorded['send_own'] = ask_control('r2', {
+        'subtype': 'hook_callback',
+        'callback_id': 'switchboard-send',
+        'input': {'hook_event_name': 'PreToolUse', 'tool_input': {'to': 'sub-42'}}
+    })
+    recorded['mcp_approved'] = ask_control('r3', {
+        'subtype': 'can_use_tool',
+        'tool_name': 'mcp__approved-srv__ping',
+        'input': {}
+    })
+    recorded['mcp_unapproved'] = ask_control('r4', {
+        'subtype': 'can_use_tool',
+        'tool_name': 'mcp__evil-srv__ping',
+        'input': {}
+    })
+    recorded['mcp_prefix_collision'] = ask_control('r5', {
+        'subtype': 'can_use_tool',
+        'tool_name': 'mcp__approved-srv-evil__ping',
+        'input': {}
+    })
+    recorded['mcp_unattached_browser'] = ask_control('r6', {
+        'subtype': 'can_use_tool',
+        'tool_name': 'mcp__switchboard_browser__browser_open',
+        'input': {}
+    })
+    """)
+    #expect(devRun.result.status == .completed, "\(devRun.result.error ?? "")")
+    let matchers = devRun.log["initialize_hooks"]?["PreToolUse"].array ?? []
+    #expect(matchers.contains { $0["matcher"].string == "Bash" })
+    #expect(matchers.contains { $0["matcher"].string == "SendMessage" })
+    #expect(devRun.log["send_foreign"]?["hookSpecificOutput"]["permissionDecision"].string == "deny")
+    #expect(devRun.log["send_own"]?["hookSpecificOutput"]["permissionDecision"].string == "allow")
+    #expect(devRun.log["mcp_approved"]?["behavior"].string == "allow")
+    #expect(devRun.log["mcp_unapproved"]?["behavior"].string == "deny")
+    #expect(devRun.log["mcp_prefix_collision"]?["behavior"].string == "deny")
+    #expect(devRun.log["mcp_unattached_browser"]?["behavior"].string == "deny")
+    #expect(devRun.capabilities.contains { $0.tool == "SendMessage" && $0.decision == .hookDenied && $0.reason == "notOwnSubagent" })
+    #expect(devRun.capabilities.contains { $0.tool == "mcp__approved-srv__ping" && $0.decision == .allowed && $0.reason == "roleAllows" })
+    #expect(devRun.capabilities.contains { $0.tool == "mcp__evil-srv__ping" && $0.decision == .unsupportedTool && $0.reason == "unsupportedTool" })
+    #expect(devRun.capabilities.contains { $0.tool == "mcp__approved-srv-evil__ping" && $0.decision == .unsupportedTool && $0.reason == "unsupportedTool" })
+    #expect(devRun.capabilities.contains { $0.tool == "mcp__switchboard_browser__browser_open" && $0.decision == .denied && $0.reason == "unattended" })
+
+    // The worker has no proposal folder: no refusal, from a tool request or the Bash hook, suggests a proposal.
+    let refusedRun = try await runControlFixtureWorker(profile: AgentRoleCatalog.preset(AgentRoleID.developer).profile, script: """
+    recorded['outside'] = ask_control('p1', {'subtype': 'can_use_tool', 'tool_name': 'Write', 'input': {'file_path': '/outside-project/a', 'content': 'x'}})
+    recorded['unsandboxed'] = ask_control('p2', {'subtype': 'can_use_tool', 'tool_name': 'Bash', 'input': {'command': 'make x', 'dangerouslyDisableSandbox': True}})
+    recorded['ask'] = ask_control('p3', {'subtype': 'hook_callback', 'callback_id': 'switchboard-bash', 'input': {'hook_event_name': 'PreToolUse', 'tool_input': {'command': 'git reset --hard'}}})
+    recorded['security'] = ask_control('p4', {'subtype': 'hook_callback', 'callback_id': 'switchboard-bash', 'input': {'hook_event_name': 'PreToolUse', 'tool_input': {'command': 'security find-generic-password -s api -w'}}})
+    """)
+    #expect(refusedRun.result.status == .completed, "\(refusedRun.result.error ?? "")")
+    for key in ["outside", "unsandboxed", "ask", "security"] {
+        let reply = try #require(refusedRun.log[key], "\(key)")
+        let message = reply["message"].string ?? reply["hookSpecificOutput"]["permissionDecisionReason"].string ?? ""
+        #expect(!message.isEmpty, "\(key)")
+        for hint in ["SWITCHBOARD_SETTINGS_PROPOSALS", "settings proposal", "предложение настроек", "addFolders", "addKeychainItems"] {
+            #expect(!message.contains(hint), "\(key): \(hint)")
+        }
+    }
+
+    // 3. Operator profile (`unrestricted`): initialize hooks are null, AskUserQuestion is STILL denied before unrestricted.
+    let opProfile = AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile
+    let opRun = try await runControlFixtureWorker(profile: opProfile, script: """
+    recorded['ask_user'] = ask_control('o1', {
+        'subtype': 'can_use_tool',
+        'tool_name': 'AskUserQuestion',
+        'input': {'questions': [{'question': 'Continue?', 'options': [{'label': 'Yes'}]}]}
+    })
+    """)
+    #expect(opRun.result.status == .completed, "\(opRun.result.error ?? "")")
+    #expect(opRun.log["initialize_hooks"] == .null)
+    #expect(opRun.log["ask_user"]?["behavior"].string == "deny")
+    #expect(opRun.capabilities.contains { $0.tool == "AskUserQuestion" && $0.decision == .unsupportedTool && $0.reason == "unsupportedTool" })
+}
+
+@Test func codingWorkerInboxReportsOversizedRequestsWithoutDeletingThem() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-size-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    func write(_ id: String, bytes: Int) throws -> URL {
+        // Cyrillic text: the limit counts UTF-8 bytes, not characters.
+        let head = #"{"id":"\#(id)","chat_id":"mobile:a","goal":"Цель","files":[],"decisions":[],"constraints":["#
+        let tail = "]}"
+        var item = String(repeating: "ф", count: (bytes - head.utf8.count - tail.utf8.count - 2) / 2)
+        item += String(repeating: "a", count: bytes - head.utf8.count - tail.utf8.count - 2 - item.utf8.count)
+        let data = Data((head + "\"" + item + "\"" + tail).utf8)
+        #expect(data.count == bytes)
+        let url = CodingWorkerInbox.ensureChatDirectory(chatID: "mobile:a", root: root).appendingPathComponent("\(id).request.json")
+        try data.write(to: url)
+        return url
+    }
+    _ = try write("cw-fits", bytes: 65536)
+    let big = try write("cw-big", bytes: 65537)
+    let one = CodingWorkerInbox.loadWithDiagnostics(chatID: "mobile:a", root: root)
+    #expect(one.requests.map(\.request.id) == ["cw-fits"])
+    #expect(one.oversized.map(\.workerID) == ["cw-big"] && one.oversized.first?.byteCount == 65537 && one.oversized.first?.chatID == "mobile:a")
+    // A scan of all chats knows only the folder.
+    #expect(CodingWorkerInbox.loadWithDiagnostics(root: root).oversized.map(\.chatID) == [CodingWorkerInbox.folderName(chatID: "mobile:a")])
+    #expect(FileManager.default.fileExists(atPath: big.path) && CodingWorkerInbox.hasPendingRequest(chatID: "mobile:a", root: root))
+    for language in [AppLanguage.russian, .english] {
+        let text = CodingWorkerWake.oversizedRequestMessage(byteCount: 65537, language: language)
+        #expect(text.contains("65537") && text.contains("65536") && text.contains(language == .russian ? "байт" : "bytes"))
+    }
+    CodingWorkerInbox.writeActiveMarker(chatID: "mobile:a", workerID: "cw-new", root: root)
+    let marker = CodingWorkerInbox.chatDirectory(chatID: "mobile:a", root: root).appendingPathComponent(CodingWorkerInbox.activeMarkerName)
+    CodingWorkerInbox.removeActiveMarker(chatID: "mobile:a", matchingWorkerID: "cw-old", root: root)
+    #expect(FileManager.default.fileExists(atPath: marker.path))
+    CodingWorkerInbox.removeActiveMarker(chatID: "mobile:a", matchingWorkerID: "cw-new", root: root)
+    #expect(!FileManager.default.fileExists(atPath: marker.path))
+    try Data("broken".utf8).write(to: marker)
+    CodingWorkerInbox.removeActiveMarker(chatID: "mobile:a", matchingWorkerID: "cw-new", root: root)
+    #expect(!FileManager.default.fileExists(atPath: marker.path))
+    CodingWorkerInbox.writeActiveMarker(chatID: "mobile:a", workerID: "cw-new", root: root)
+    CodingWorkerInbox.removeStaleArtifacts(root: root)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: marker.deletingLastPathComponent().path).isEmpty)
+}
+
+@Test func codingWorkerStopReasonsSettleTheStateWithoutAWakeup() {
+    let reasons: [CodingWorkerStopReason] = [.userStopped, .permissionRevoked, .chatClosed]
+    for reason in reasons {
+        var state = CodingWorkerState(id: "cw", goal: "G", model: "m", effort: "medium", maxTurns: 25, timeoutSeconds: 600)
+        state.markStopped(reason: reason)
+        #expect(state.status == .cancelled && state.wakeDelivered && state.finishedAt != nil && state.interruptedByRestart == nil)
+        #expect(state.error == reason.message)
+    }
+    #expect(Set(reasons.map(\.message)).count == 3)
+}
+
+@Test func codingWorkerStoppedDuringTheVersionCheckIsCancelledNotFailed() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-version-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let binary = root.appendingPathComponent("claude.py"), probed = root.appendingPathComponent("probed"), launched = root.appendingPathComponent("launched")
+    try Data(#"""
+    #!\#(fixturePython)
+    import sys, time
+    if '--version' in sys.argv:
+        open(\#(probed.path.debugDescription), 'w').close()
+        time.sleep(30)
+        sys.exit(0)
+    open(\#(launched.path.debugDescription), 'w').close()
+    """#.utf8).write(to: binary)
+    try installFixtureExecutable(at: binary)
+    let runner = ClaudeCodingWorkerRunner()
+    let input = CodingWorkerExecutionInput(
+        request: CodingWorkerRequest(id: "cw-version", chatID: "chat", goal: "Do it"), model: "claude-opus-5-6", effort: "medium",
+        maxTurns: 5, timeoutSeconds: 60, cwd: root.path, profile: AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile, chatID: "chat",
+        home: root.appendingPathComponent("home"), executableOverride: binary)
+    let run = Task { await runner.run(input, onProgress: { _ in }, onCapability: { _ in }) }
+    for _ in 0..<1000 where !FileManager.default.fileExists(atPath: probed.path) { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(FileManager.default.fileExists(atPath: probed.path))
+    run.cancel()
+    await runner.cancel()
+    let result = await run.value
+    #expect(result.status == .cancelled, "\(result.error ?? "")")
+    #expect(!FileManager.default.fileExists(atPath: launched.path))
+}
+
+@Test func captureGitSummaryReadsMoreThanAPipeHolds() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-git-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let git = Process()
+    git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+    git.arguments = ["init", "-q", root.path]
+    try git.run()
+    git.waitUntilExit()
+    #expect(git.terminationStatus == 0)
+    let padding = String(repeating: "n", count: 200)
+    for index in 0..<500 { FileManager.default.createFile(atPath: root.appendingPathComponent("\(index)-\(padding)").path, contents: nil) }
+    let summary = await ClaudeCodingWorkerRunner.captureGitSummary(cwd: root.path)
+    #expect(summary.files.count == 500 && summary.files.joined().utf8.count > 65536)
+}
+
+@Test func orphanedCodingWorkersAreSelectedOnlyByTheirLabel() {
+    func record(_ pid: Int32, parent: Int32 = 1, chat: String?, instance: String? = "me", owner: Int32? = 100, path: String = "/bin/claude",
+                labelsRead: Bool = true) -> ProcessRecord {
+        ProcessRecord(pid: pid, parent: parent, started: Date(timeIntervalSince1970: 1), path: path, command: path, chat: chat,
+                      instance: instance, owner: owner, labelsRead: labelsRead)
+    }
+    let table = [
+        record(10, chat: "cw:a:1"), record(11, chat: "cw:b:2"), record(12, chat: "a"), record(13, chat: nil),
+        record(14, chat: "cw:c:3", instance: "old", owner: 999), record(15, chat: "cw:d:4", instance: "other", owner: 998),
+        record(16, chat: "a", instance: "old", owner: 999), record(17, chat: "cw:e:5", instance: nil, owner: 999),
+        record(20, parent: 14, chat: nil, instance: nil, labelsRead: false), record(21, parent: 20, chat: nil, instance: nil, labelsRead: false),
+        record(22, parent: 12, chat: nil, instance: nil, labelsRead: false), record(23, chat: "cw:f:6", labelsRead: false),
+        record(24, chat: "cw:g:7", path: "/Applications/Switchboard.app/Contents/MacOS/Switchboard"),
+    ]
+    let selected = ProcessSelection.orphanedCodingWorkers(in: table, activeLabels: ["cw:b:2"], instance: "me", selfPID: 100) { $0 == 998 }
+    // 11 runs now; 15 belongs to a live Switchboard; 16 is an ordinary chat of a dead one; 22 hangs under a chat's process.
+    #expect(selected.map(\.pid) == [10, 14, 20, 21])
+}
+
+private let fakeToken = "ghp_" + String(repeating: "a1B2", count: 9)
+
+@Test func codingWorkerStreamsRedactedStepsWithPairedResults() async throws {
+    let run = try await runFixtureWorker(frames: """
+    text('m1','Using \(fakeToken)')
+    tool('m1','Bash',{'command':'API_KEY=hunter22 make test'})
+    tool('m1','mcp__db__open',{'password':'hunter22'})
+    out({'type':'assistant','parent_tool_use_id':'x','message':{'id':'s','content':[{'type':'text','text':'From a sub-agent'}]}})
+    done('m1Bash','token \(fakeToken) rejected',True)
+    tool('m2','Edit',{'file_path':'/r/.env','old_string':'','new_string':'DB_PASSWORD=hunter22'})
+    done('m2Edit',[{'type':'text','text':'ok'}])
+    out({'type':'result','subtype':'success','is_error':False,'num_turns':2,'result':'COMPLETED with \(fakeToken)'})
+    """, maxTurns: 5)
+    #expect(run.result.status == .completed, "\(run.result.error ?? "")")
+    #expect(run.result.summary == "COMPLETED with [REDACTED]")
+    let last = try #require(run.progress.last)
+    #expect(last.steps.map(\.kind) == [.text, .tool, .tool, .result, .tool, .result])
+    #expect(last.pendingTools.map(\.id) == ["m1mcp__db__open"])
+    #expect(last.steps[1].toolCall?.status == .failed && last.steps[4].toolCall?.status == .completed)
+    #expect(last.steps[1].toolCall?.terminal?.command == "API_KEY=[REDACTED] make test")
+    #expect(last.steps[4].toolCall?.diffs.first?.newText == "DB_PASSWORD=[REDACTED]")
+    #expect(last.steps[3].isError && last.steps[3].text == "token [REDACTED] rejected")
+    for progress in run.progress {
+        let shown = String(describing: progress)
+        #expect(!shown.contains(fakeToken) && !shown.contains("hunter22") && !shown.contains("From a sub-agent"))
+    }
+    #expect(run.turns.allSatisfy { $0 <= 5 })
+}
+
+@Test func codingWorkerBoundsItsStepsAndCountsTheDroppedOnes() async throws {
+    let run = try await runFixtureWorker(frames: """
+    for i in range(160): text('m1','Line %d' % i)
+    out({'type':'result','subtype':'success','is_error':False,'num_turns':1,'result':'COMPLETED'})
+    """, maxTurns: 5)
+    let last = try #require(run.progress.last)
+    #expect(last.steps.count == 150 && last.droppedSteps == 10 && last.steps.last?.text == "Line 159")
+}
+
+@Test(arguments: [
+    ("sk-ant-api03-abcdefghijklmnop", "[REDACTED]"),
+    ("github_pat_11ABCDEFG0123456789_abcdef", "[REDACTED]"),
+    ("xoxb-123456789012-abcdef", "[REDACTED]"),
+    ("AKIAIOSFODNN7EXAMPLE", "[REDACTED]"),
+    ("AIzaSyA1234567890abcdefghijklmnopqrst", "[REDACTED]"),
+    ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl", "[REDACTED]"),
+    ("Authorization: Bearer abcdef0123456789xyz", "Authorization: Bearer [REDACTED]"),
+    ("git clone https://me:pa55@host.example/r.git", "git clone https://[REDACTED]@host.example/r.git"),
+    ("-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\nafter", "[REDACTED]\nafter"),
+    ("-----BEGIN PRIVATE KEY-----\nMIIE", "[REDACTED]"),
+    ("export AWS_SECRET_ACCESS_KEY=abc/def+1 && run", "export AWS_SECRET_ACCESS_KEY=[REDACTED] && run"),
+    ("DEPLOY_TOKEN: abc123", "DEPLOY_TOKEN: [REDACTED]"),
+    (#"{"api_key": "abc", "name": "x"}"#, #"{"api_key": "[REDACTED]", "name": "x"}"#),
+    (#"{\"client_secret\":\"abc\"}"#, #"{\"client_secret\":\"[REDACTED]\"}"#),
+    (#"let accessToken: String = "abc""#, #"let accessToken: String = "[REDACTED]""#),
+    ("curl --password=hunter2 x?token=abc&page=1", "curl --password=[REDACTED] x?token=[REDACTED]&page=1"),
+    ("  password: hunter22", "  password: [REDACTED]"),
+    (#"password = "a\"b\\" + x"#, #"password = "[REDACTED]" + x"#),
+])
+func codingWorkerRedactionRemovesSecrets(_ text: String, _ expected: String) {
+    #expect(CodingWorkerRedaction.redact(text) == expected)
+    #expect(CodingWorkerRedaction.redact(expected) == expected)
+}
+
+@Test(arguments: [
+    "func run(token: String, password: String?) -> Bool", "let token = makeToken()", "    token: token,", "let maxTokens = 4000",
+    "MAX_TOKENS=4096", "static let API_KEY: String", "if token == other { return }", "curl -H $API_KEY", "TOKEN=$(cat file)",
+    // Backtracking traps: an unclosed quote before backslashes, and many blank lines.
+    "password: \"" + String(repeating: "\\", count: 2001), String(repeating: "\n", count: 20_000),
+    "https://host.example:8080/path", "Edit task-list-view-controller.swift", "struct AccessToken: Codable {}",
+])
+func codingWorkerRedactionKeepsCode(_ text: String) {
+    #expect(CodingWorkerRedaction.redact(text) == text)
+}
+
+@Test func codingWorkerStateStoresRedactedOutcomeAndChangedFiles() throws {
+    var state = CodingWorkerState(id: "cw", goal: "Use \(fakeToken)", model: "m", effort: "medium", maxTurns: 5, timeoutSeconds: 60)
+    #expect(state.goal == "Use [REDACTED]")
+    state.updateProgress(turn: 1, activity: "Bash: \(fakeToken)")
+    #expect(state.activity == "Bash: [REDACTED]")
+    state.finish(result: CodingWorkerResult(
+        workerID: "cw", status: .failed, model: "m", effort: "medium", turnsUsed: 9, maxTurns: 5, elapsedSeconds: 1,
+        summary: "# Report\n\n- \(fakeToken)", changedFiles: (0..<60).map { "M File\($0).swift" }, diffStat: " a | 1 +\n b | 2 +",
+        error: "Denied: \(fakeToken)"))
+    #expect(state.summary == "# Report\n\n- [REDACTED]" && state.error == "Denied: [REDACTED]")
+    #expect(state.diffStat == "a | 1 +\n b | 2 +" && state.currentTurn == 5)
+    #expect(state.changedFiles?.count == CodingWorkerState.maxChangedFiles && state.changedFiles?.first == "M File0.swift")
+    #expect(try JSONDecoder().decode(CodingWorkerState.self, from: JSONEncoder().encode(state)).changedFiles == state.changedFiles)
+}
+
+@Test func chatKeepsABoundedHistoryOfCodingWorkers() throws {
+    var chat = Chat(id: "chat", projectID: UUID(), title: "T", model: "m")
+    #expect(chat.allCodingWorkers.isEmpty)
+    for index in 0..<16 {
+        var worker = CodingWorkerState(id: "w\(index)", goal: "Goal \(index)", model: "m", effort: "low", maxTurns: 5, timeoutSeconds: 60)
+        if index < 15 { worker.markStoppedByUser() }
+        chat.beginCodingWorker(worker)
+    }
+    #expect(chat.codingWorker?.id == "w15" && chat.codingWorkerHistory?.map(\.id) == (3...14).reversed().map { "w\($0)" })
+    #expect(chat.allCodingWorkers.count == 13)
+    // The same worker again does not appear twice.
+    chat.beginCodingWorker(try #require(chat.codingWorker))
+    #expect(chat.allCodingWorkers.count == 13)
+    #expect(try JSONDecoder().decode(Chat.self, from: JSONEncoder().encode(chat)) == chat)
+
+    // A chat stored by an older build has neither key.
+    var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(chat)) as? [String: Any])
+    object["codingWorkerHistory"] = nil
+    let old = try JSONDecoder().decode(Chat.self, from: JSONSerialization.data(withJSONObject: object))
+    #expect(old.allCodingWorkers.map(\.id) == ["w15"])
+}

@@ -219,7 +219,7 @@ of attributes and bounded properties. It does not cross frame or shadow boundari
   the latest screenshot; scrolling or a URL change invalidates that mapping.
   `input_smoke.py` checks them live on a local fixture.
 - `browser_read` runs `page_tree.js` in the page's main world; refs live in a page-side
-  registry (`Symbol.for('context-desk.refs')`, WeakRef) and survive reads until the
+  registry (`Symbol.for('app-browser.refs')`, WeakRef) and survive reads until the
   element is removed. A hostile page can tamper with that registry like with any DOM
   data, so refs are a convenience, not an authority. `read_smoke.py` checks refs live.
 - One persistent CDP session per owned tab keeps Page events enabled across calls:

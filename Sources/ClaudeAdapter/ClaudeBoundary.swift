@@ -1,6 +1,6 @@
 import Foundation
 import CryptoKit
-import ContextCore
+import AppCore
 import AgentContract
 
 // Claude Code under the external boundary (PERMISSIONS.md, channel 1; plan phase B2). The nono helper holds the CLI's

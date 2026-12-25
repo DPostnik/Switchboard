@@ -20,6 +20,10 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+from app_identity import DISPLAY
+BUNDLE = DISPLAY['bundleName']
+EXECUTABLE = DISPLAY['executableName']
+BUNDLE_EXECUTABLE = f'{BUNDLE}/Contents/MacOS/{EXECUTABLE}'
 KINDS = {'build', 'native-tests', 'web-build', 'web-tests', 'verification-tests'}
 COMPACT_STATUS_MAX_BYTES = 6000
 WAIT_FETCH_TIMEOUT_SECONDS = 15
@@ -31,7 +35,8 @@ GLOB_CHARS = frozenset(('*?[]'))
 # compares them.
 APP_CODE_DIRS = ('Sources', 'Assets', 'BrowserRuntime', 'ChatDirectoryRuntime', 'MailRuntime', 'NonoRuntime',
                  'SandboxRuntime', 'UserChromeExtension', 'UserChromeRuntime', 'Skills', '.agents/skills/cross-review')
-APP_CODE_FILES = frozenset(('Package.swift', 'Package.resolved', 'VERSION', 'scripts/app-version.py', 'scripts/build-app.sh',
+APP_CODE_FILES = frozenset(('Package.swift', 'Package.resolved', 'VERSION', 'app-identity.json', 'scripts/app-version.py',
+                            'scripts/app_identity.py', 'scripts/build-app.sh',
                             'scripts/build-icon.sh', 'scripts/prepare-nono.py', 'scripts/swift-task.py'))
 NOT_APP_CODE = re.compile(r'(?:^|/)(?:README\.md|test_[^/]+\.py|[^/]+\.test\.js)$')
 BUILD_FROM_MAIN_STEP = 'run `zsh scripts/build-app.sh` from main, then call request_app_restart once'
@@ -1085,7 +1090,7 @@ def confirm_live(queue, state_dir, batch_id, evidence_path=None, requester=None,
             if lease is None or lease['batch_id'] != batch_id or not lease['active']:
                 raise ValueError('cannot auto-assemble live evidence: batch does not hold the active install lease')
             base_repo = repo if repo is not None else ROOT
-            running_executable = (Path(base_repo) / 'build/Switchboard.app/Contents/MacOS/Switchboard').resolve(strict=True)
+            running_executable = (Path(base_repo) / f'build/{BUNDLE_EXECUTABLE}').resolve(strict=True)
             if pid is None:
                 pids = find_running_pids(running_executable)
                 if not pids:
@@ -1099,7 +1104,7 @@ def confirm_live(queue, state_dir, batch_id, evidence_path=None, requester=None,
             if started_at < int(lease['installed_at']):
                 raise ValueError('running process predates install lease (app has not restarted yet)')
             manifest = json.loads((state_dir / 'batches' / batch_id / 'snapshot/manifest.json').read_text())
-            executable = state_dir / 'batches' / batch_id / 'artifact/Switchboard.app/Contents/MacOS/Switchboard'
+            executable = state_dir / 'batches' / batch_id / f'artifact/{BUNDLE_EXECUTABLE}'
             assembled = {
                 'snapshot_digest': manifest['digest'],
                 'executable_sha256': digest(executable),
@@ -1128,7 +1133,7 @@ def _confirm_live(queue, state_dir, batch_id, evidence_path=None, *, evidence_da
         raise ValueError('batch is not awaiting live verification')
     evidence = dict(evidence_data) if evidence_data is not None else json.loads(evidence_path.read_text())
     manifest = json.loads((state_dir / 'batches' / batch_id / 'snapshot/manifest.json').read_text())
-    executable = state_dir / 'batches' / batch_id / 'artifact/Switchboard.app/Contents/MacOS/Switchboard'
+    executable = state_dir / 'batches' / batch_id / f'artifact/{BUNDLE_EXECUTABLE}'
     archived = json.loads((executable.parents[3] / 'identity.json').read_text())
     from verification_snapshot import bundle_digest, verify_build_info
     verify_build_info(executable.parents[2], manifest)
@@ -1271,7 +1276,7 @@ def claim_pending_restart(queue, repo, batch_id, now, take_over=False, directive
     holder that an explicit take-over displaces, or None. Must run under the executor lock."""
     lease = lease_view(queue, now)
     other = lease is not None and lease['batch_id'] != batch_id
-    pending = repo / 'build/.pending/Switchboard.app'
+    pending = repo / f'build/.pending/{BUNDLE}'
     pending_exists = pending.exists() or pending.is_symlink()
     restart_pending = is_fresh_directives(directives, now) and directives.get('_restart_pending') is True
     if take_over:
@@ -1309,7 +1314,7 @@ def running_executables():
 
 def bundle_running_and_supports_staged_swap(destination):
     """True when `destination` is currently running and declares `SwitchboardStagedRestart` in its Info.plist."""
-    executable = destination / 'Contents/MacOS/Switchboard'
+    executable = destination / f'Contents/MacOS/{EXECUTABLE}'
     plist = destination / 'Contents/Info.plist'
     if not executable.is_file() or not plist.is_file():
         return False
@@ -1367,12 +1372,12 @@ def report_installed_app(repo, state_dir, batch_id, result, plan=None):
     if changed_app_code(repo, plan['expected_remote_base'], plan['head']) == []:
         return
     build = repo / 'build'
-    pending = (build / '.pending/Switchboard.app').is_dir()
-    if bundle_contains(repo, build / ('.pending/Switchboard.app' if pending else 'Switchboard.app'), plan['head']):
+    pending = (build / f'.pending/{BUNDLE}').is_dir()
+    if bundle_contains(repo, build / (f'.pending/{BUNDLE}' if pending else BUNDLE), plan['head']):
         result['installed_app'] = {'state': 'restart_pending' if pending else 'installed'}
         return
     directory = state_dir / 'batches' / batch_id
-    installable = (directory / 'artifact/Switchboard.app/Contents/MacOS/Switchboard').is_file() and not (directory / 'install-attempt.json').exists()
+    installable = (directory / f'artifact/{BUNDLE_EXECUTABLE}').is_file() and not (directory / 'install-attempt.json').exists()
     step = (f'run `python3 scripts/verify-project.py install {batch_id}`, then call request_app_restart once'
             if installable else BUILD_FROM_MAIN_STEP)
     note = f'Published, but the installed and running app do not contain this change. Next: {step}.'
@@ -1396,8 +1401,8 @@ def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.ti
         pending_holder = claim_pending_restart(queue, repo, batch_id, ts, take_over, directives)
         displaced = displaced or pending_holder
         directory = state_dir / 'batches' / batch_id
-        artifact = directory / 'artifact/Switchboard.app'
-        executable = artifact / 'Contents/MacOS/Switchboard'
+        artifact = directory / f'artifact/{BUNDLE}'
+        executable = artifact / f'Contents/MacOS/{EXECUTABLE}'
         if not executable.is_file():
             raise ValueError(f"batch {batch_id} is {batch['status']} and has no archived native build"
                              + (f'; {BUILD_FROM_MAIN_STEP}' if batch['status'] == 'published' else ''))
@@ -1421,15 +1426,15 @@ def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.ti
             if displaced:
                 record['displaced'] = displaced
             durable_attempt(marker, record)
-            stage = Path(tempfile.mkdtemp(prefix='verification-install-', dir=build)) / 'Switchboard.app'
+            stage = Path(tempfile.mkdtemp(prefix='verification-install-', dir=build)) / BUNDLE
             clone_bundle(artifact, stage)
             subprocess.run(['codesign', '--verify', '--deep', '--strict', str(stage)], check=True)
             if bundle_digest(stage) != archived['bundle_sha256']:
                 raise ValueError('staged bundle differs from verified archive')
-            destination = build / 'Switchboard.app'
+            destination = build / BUNDLE
             pending_dir = build / '.pending'
-            pending = pending_dir / 'Switchboard.app'
-            backup = build / '.replaced' / ('Switchboard-' + str(time.time_ns()) + '.app')
+            pending = pending_dir / BUNDLE
+            backup = build / '.replaced' / (EXECUTABLE + '-' + str(time.time_ns()) + '.app')
             staged_for_restart = bundle_running_and_supports_staged_swap(destination)
             # Durable lease before the bundle is staged or replaced: a crash after this point still blocks other batches.
             previous_lease = queue.record_install_lease(batch_id, now(), displaced)
@@ -1582,8 +1587,8 @@ def make_runner(repo, state_dir, queue=None):
         if queue is not None:
             cached = queue.cached_result(resolved, batch['checks'], batch['toolchain'], batch['restrictions'])
             if cached:
-                old = state_dir / 'batches' / cached['id'] / 'artifact/Switchboard.app'
-                new = state_dir / 'batches' / batch['id'] / 'artifact/Switchboard.app'
+                old = state_dir / 'batches' / cached['id'] / f'artifact/{BUNDLE}'
+                new = state_dir / 'batches' / batch['id'] / f'artifact/{BUNDLE}'
                 if old.is_dir():
                     clone_bundle(old, new)
                     shutil.copyfile(old.parent / 'identity.json', new.parent / 'identity.json')
@@ -1607,7 +1612,7 @@ def make_runner(repo, state_dir, queue=None):
         log = Path(log_path)
         log.parent.mkdir(parents=True, exist_ok=True)
         start = time.time()
-        record = {'batch_id': batch_id, 'snapshot': manifest, 'fingerprint': identity, 'argv': argv, 'cwd': str(checkout / relative), 'started_at': start, 'artifact': str(checkout / 'build/Switchboard.app'), 'publication': 'not_requested', 'live_verification': 'requires_explicit_publication_and_running_app_check'}
+        record = {'batch_id': batch_id, 'snapshot': manifest, 'fingerprint': identity, 'argv': argv, 'cwd': str(checkout / relative), 'started_at': start, 'artifact': str(checkout / f'build/{BUNDLE}'), 'publication': 'not_requested', 'live_verification': 'requires_explicit_publication_and_running_app_check'}
         metadata = log.with_suffix(log.suffix + '.json')
         metadata.write_text(json.dumps(record, indent=2, default=str))
         try:
@@ -1625,10 +1630,10 @@ def make_runner(repo, state_dir, queue=None):
                 record['exit_code'] = 2
                 return 2
             if process.returncode == 0 and check['kind'] == 'build':
-                artifact = state_dir / 'batches' / batch_id / 'artifact/Switchboard.app'
-                clone_bundle(checkout / 'build/Switchboard.app', artifact)
+                artifact = state_dir / 'batches' / batch_id / f'artifact/{BUNDLE}'
+                clone_bundle(checkout / f'build/{BUNDLE}', artifact)
                 record['artifact'] = str(artifact)
-                record['artifact_sha256'] = digest(artifact / 'Contents/MacOS/Switchboard')
+                record['artifact_sha256'] = digest(artifact / f'Contents/MacOS/{EXECUTABLE}')
                 from verification_snapshot import bundle_digest, verify_build_info
                 verify_build_info(artifact, manifest)
                 (artifact.parent / 'identity.json').write_text(json.dumps({'tree': manifest['tree'], 'bundle_sha256': bundle_digest(artifact), 'executable_sha256': record['artifact_sha256']}))

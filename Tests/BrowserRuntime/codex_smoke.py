@@ -16,7 +16,7 @@ def main():
     parser.add_argument('--resources', type=Path, default=Path(__file__).resolve().parents[2] / 'BrowserRuntime')
     parser.add_argument('--disabled', action='store_true')
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='context-desk-codex-browser-check-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='switchboard-codex-browser-check-') as temporary:
         root = Path(temporary)
         home = root / 'codex'
         home.mkdir()

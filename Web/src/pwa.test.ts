@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { parseHash } from './components/routing'
+import { APP_NAME, WEB_SHORT_NAME, WEB_TITLE } from './identity'
 import type { RemoteDevice } from './protocol/types'
 import {
   attentionBadgeCount,
@@ -35,14 +36,17 @@ describe('pwa', () => {
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
       name: string
       short_name: string
+      description: string
       start_url: string
       display: string
       icons: Array<{ src: string; sizes: string; type: string; purpose?: string }>
-      shortcuts: Array<{ name: string; url: string; icons?: Array<{ src: string }> }>
+      shortcuts: Array<{ name: string; description: string; url: string; icons?: Array<{ src: string }> }>
     }
 
-    expect(manifest.name).toBe('Switchboard')
-    expect(manifest.short_name).toBe('Switchboard')
+    expect(manifest.name).toBe(WEB_TITLE)
+    expect(manifest.short_name).toBe(WEB_SHORT_NAME)
+    expect(manifest.description).toBe(`Remote client for your ${APP_NAME} agent chats`)
+    expect(manifest.shortcuts[0].description).toBe(`Start a new ${APP_NAME} chat`)
     expect(manifest.start_url).toBe('/')
     expect(manifest.display).toBe('standalone')
     expect(manifest.icons.length).toBeGreaterThanOrEqual(2)
@@ -77,6 +81,22 @@ describe('pwa', () => {
     expect(offline).toContain('switchboard.theme')
     expect(offline).toContain('switchboard.language')
     expect(offline).toContain("addEventListener('online'")
+  })
+
+  it('names the app in the static pages as app-identity.json does', () => {
+    const html = readFileSync(resolve(webRoot, 'index.html'), 'utf8')
+    expect(html).toContain(`<title>${WEB_TITLE}</title>`)
+    expect(html).toContain(`<meta name="apple-mobile-web-app-title" content="${WEB_SHORT_NAME}" />`)
+
+    const offline = readFileSync(resolve(publicDir, 'offline.html'), 'utf8')
+    expect(offline).toContain(`<title>${WEB_TITLE}</title>`)
+    expect(offline).toContain(`${APP_NAME} needs a connection to sync with your Mac.`)
+    expect(offline).toContain(`'${APP_NAME} нужен интернет для связи с твоим Mac.`)
+
+    const sw = readFileSync(resolve(publicDir, 'sw.js'), 'utf8')
+    expect(sw).toContain(`<title>${WEB_TITLE}</title>`)
+    expect(sw).toContain(`<h1>${APP_NAME}</h1>`)
+    expect(sw).toContain(`payload.title.trim() ? payload.title : '${APP_NAME}'`)
   })
 
   it('registers /sw.js immediately when loaded, defers on load, and ignores failures', async () => {

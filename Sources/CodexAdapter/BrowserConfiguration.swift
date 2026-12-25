@@ -1,5 +1,5 @@
 import Foundation
-import ContextCore
+import AppCore
 
 /// App-owned MCP launch settings. Never edits either Codex home or project policy.
 public enum BrowserConfiguration {

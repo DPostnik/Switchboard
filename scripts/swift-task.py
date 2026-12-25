@@ -22,7 +22,7 @@ SHOWN = re.compile(r'error:|fatal error|✘|Test run with|Expectation failed|rec
 SHOWN_LIMIT = 60
 FAILED_TEST = re.compile(r'✘ Test (\w+)\(.*\) (?:with \d+ test cases? )?failed after')
 RAN_TESTS = re.compile(r'Test run with [1-9]\d* tests?')
-TEST_TARGETS = ('ContextCoreTests', 'ContextDeskTests')
+TEST_TARGETS = ('AppCoreTests', 'AppUITests')
 CHANGED_FILTER = re.compile(r'^\(\?:\^\|\[/\.\]\)\(\?:([A-Za-z0-9_|]+)\)\\\.swift:$')
 TAGGED_PATTERN = re.compile(r'^\^(' + '|'.join(TEST_TARGETS) + r')\\\.')
 # Swift comments and string literals, blanked before the tag scan so their parentheses and words do not count.
@@ -93,7 +93,7 @@ def run_tests(execute, command, filters, serial=False, skips=()):
     """
     skip_flags = [x for value in skips for x in ('--skip', value)]
     flags = [x for value in filters for x in ('--filter', value)] + skip_flags + (['--no-parallel'] if serial else [])
-    # Tests that build a default DeskModel would otherwise create files in the user's real data folder.
+    # Tests that build a default WorkspaceModel would otherwise create files in the user's real data folder.
     # Opt-in live tests that need the real Codex home can set SWITCHBOARD_DATA_ROOT themselves.
     if 'SWITCHBOARD_DATA_ROOT' not in os.environ:
         os.environ['SWITCHBOARD_DATA_ROOT'] = tempfile.mkdtemp(prefix='switchboard-test-data-')
@@ -328,10 +328,10 @@ def main():
             # A debug app build passes the test build's compiler and linker flags, so both share one build directory and
             # an edit is compiled once for the app and the tests.
             shared = [] if args.release else test_swiftpm_flags
-            command = [swift, 'build', '--sdk', sdk, '-c', configuration, '--product', 'ContextDesk', '--force-resolved-versions'] + index_flags + shared
+            command = [swift, 'build', '--sdk', sdk, '-c', configuration, '--product', 'WorkspaceApp', '--force-resolved-versions'] + index_flags + shared
             run(command)
             bin_path = capture([swift, 'build', '--sdk', sdk, '-c', configuration, '--show-bin-path'] + index_flags + shared)
-            clone(Path(bin_path) / 'ContextDesk', OUT / 'ContextDesk')
+            clone(Path(bin_path) / 'WorkspaceApp', OUT / 'WorkspaceApp')
         else:
             required_targets = targets_for_filters(filters)
             testing_helper = Path(swift).parent.parent / 'libexec/swift/pm/swiftpm-testing-helper'
@@ -369,34 +369,34 @@ def main():
             work = Path(tmp)
             base = [compiler] + macro_flags + ['-sdk', sdk, '-swift-version', '6', '-target', target, '-parse-as-library', '-I', work, '-I', ROOT / 'Sources/CSQLite', '-L', work]
             base += ['-O'] if args.task == 'build' and args.release else ['-Onone', '-enable-testing']
-            modules = [('AgentContract', 'Sources/AgentContract'), ('FringeProtocol', 'Sources/FringeProtocol'), ('ContextCore', 'Sources/ContextCore'), ('CodexAdapter', 'Sources/CodexAdapter'), ('ClaudeAdapter', 'Sources/ClaudeAdapter'), ('ACPAdapter', 'Sources/ACPAdapter'), ('ContextTranscript', 'Sources/ContextTranscript'), ('ContextDesk', 'Sources/ContextDesk')]
+            modules = [('AgentContract', 'Sources/AgentContract'), ('FringeProtocol', 'Sources/FringeProtocol'), ('AppCore', 'Sources/AppCore'), ('CodexAdapter', 'Sources/CodexAdapter'), ('ClaudeAdapter', 'Sources/ClaudeAdapter'), ('ACPAdapter', 'Sources/ACPAdapter'), ('AppTranscript', 'Sources/AppTranscript'), ('AppUI', 'Sources/AppUI')]
             if args.task != 'build':
                 modules.insert(2, ('TOMLDecoder', '.build/checkouts/TOMLDecoder/Sources/TOMLDecoder'))
             for name, folder in modules:
                 if args.task == 'build' or args.verbose:
                     print(f'Compiling {name}', flush=True)
                 execute(base + ['-emit-library', '-static', '-emit-module', '-module-name', name, '-emit-module-path', work / (name + '.swiftmodule'), '-o', work / ('lib' + name + '.a')] + sources(folder))
-            libraries = ['-lContextDesk', '-lACPAdapter', '-lClaudeAdapter', '-lCodexAdapter', '-lContextTranscript', '-lContextCore', '-lAgentContract', '-lFringeProtocol']
+            libraries = ['-lAppUI', '-lACPAdapter', '-lClaudeAdapter', '-lCodexAdapter', '-lAppTranscript', '-lAppCore', '-lAgentContract', '-lFringeProtocol']
             if args.task != 'build':
                 libraries.append('-lTOMLDecoder')
             if args.task == 'build':
-                run(base + ['-module-name', 'ContextDeskMain'] + sources('Sources/ContextDeskMain') + libraries + ['-o', work / 'ContextDesk'])
-                clone(work / 'ContextDesk', OUT / 'ContextDesk')
+                run(base + ['-module-name', 'AppMain'] + sources('Sources/AppMain') + libraries + ['-o', work / 'WorkspaceApp'])
+                clone(work / 'WorkspaceApp', OUT / 'WorkspaceApp')
             else:
                 execute(base + test_flags + ['-emit-library', '-static', '-emit-module', '-module-name', 'TestSupport', '-emit-module-path', work / 'TestSupport.swiftmodule', '-o', work / 'libTestSupport.a'] + sources('Tests/TestSupport'))
-                execute(base + test_flags + ['-emit-library', '-static', '-emit-module', '-module-name', 'ContextCoreTests', '-emit-module-path', work / 'ContextCoreTests.swiftmodule', '-o', work / 'libContextCoreTests.a'] + sources('Tests/ContextCoreTests'))
-                execute(base + test_flags + ['-emit-library', '-static', '-emit-module', '-module-name', 'ContextDeskTests', '-emit-module-path', work / 'ContextDeskTests.swiftmodule', '-o', work / 'libContextDeskTests.a'] + sources('Tests/ContextDeskTests'))
+                execute(base + test_flags + ['-emit-library', '-static', '-emit-module', '-module-name', 'AppCoreTests', '-emit-module-path', work / 'AppCoreTests.swiftmodule', '-o', work / 'libAppCoreTests.a'] + sources('Tests/AppCoreTests'))
+                execute(base + test_flags + ['-emit-library', '-static', '-emit-module', '-module-name', 'AppUITests', '-emit-module-path', work / 'AppUITests.swiftmodule', '-o', work / 'libAppUITests.a'] + sources('Tests/AppUITests'))
                 runner = work / 'Runner.swift'
                 # New Testing releases also expose a CInt-returning overload. Keep
                 # the process-exiting entry point, including its failing exit status.
                 runner.write_text('import Testing\n@main struct Runner { static func main() async { let _: Never = await Testing.__swiftPMEntryPoint() } }\n')
-                execute(base + test_flags + [runner, '-Xlinker', '-force_load', '-Xlinker', work / 'libContextCoreTests.a', '-Xlinker', '-force_load', '-Xlinker', work / 'libContextDeskTests.a', '-lTestSupport'] + libraries + ['-o', work / 'Tests'])
+                execute(base + test_flags + [runner, '-Xlinker', '-force_load', '-Xlinker', work / 'libAppCoreTests.a', '-Xlinker', '-force_load', '-Xlinker', work / 'libAppUITests.a', '-lTestSupport'] + libraries + ['-o', work / 'Tests'])
                 run_tests(execute, [work / 'Tests'], filters, serial=not filters, skips=skips)
     if args.task == 'build':
         digest = hashlib.sha256()
         browser_resources = [ROOT / 'BrowserRuntime' / name for name in
                              ('server.py', 'broker.py', 'assist.py', 'transport.py', 'chrome_host.py', 'profiles.py', 'cdp.py', 'page_input.py', 'install.py', 'cards.js', 'page_read.js', 'page_tree.js', 'runtime.lock.json', 'README.md')]
-        for path in sorted([ROOT / 'Package.swift', ROOT / 'Package.resolved'] + list((ROOT / 'Sources').rglob('*')) + list((ROOT / 'Skills').rglob('*')) + list((ROOT / '.agents/skills/cross-review').rglob('*')) + browser_resources + sorted((ROOT / 'ChatDirectoryRuntime').glob('*.py')) + [ROOT / 'MailRuntime/server.py']):
+        for path in sorted([ROOT / 'Package.swift', ROOT / 'Package.resolved', ROOT / 'app-identity.json', ROOT / 'scripts/app_identity.py'] + list((ROOT / 'Sources').rglob('*')) + list((ROOT / 'Skills').rglob('*')) + list((ROOT / '.agents/skills/cross-review').rglob('*')) + browser_resources + sorted((ROOT / 'ChatDirectoryRuntime').glob('*.py')) + [ROOT / 'MailRuntime/server.py']):
             if path.is_file():
                 digest.update(str(path.relative_to(ROOT)).encode() + b'\0' + path.read_bytes())
         (OUT / 'build-info.json').write_text(json.dumps({'builtAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'compiler': version, 'sdk': str(sdk), 'backend': 'swiftc' if direct else 'SwiftPM', 'configuration': configuration, 'sourceSHA256': digest.hexdigest()}, indent=2) + '\n')

@@ -1,9 +1,9 @@
 import Foundation
 import os
 
-private let approvalLog = Logger(subsystem: "local.daniil.switchboard", category: "approvalProtocol")
+private let approvalLog = Logger(subsystem: AppIdentity.logSubsystem, category: "approvalProtocol")
 import AgentContract
-import ContextCore
+import AppCore
 
 struct CodexCapabilityItemKey: Hashable, Sendable {
     let session: AgentSessionReference

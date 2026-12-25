@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 /// Projects native collaboration items into the shared sub-agent panel. Parent turn completion
 /// does not end children: background agents can outlive it.

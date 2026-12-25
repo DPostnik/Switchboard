@@ -3,7 +3,7 @@
 
 Builds the package in release with testing enabled into a separate scratch directory (never the repo's .build),
 links scripts/perf/MemoryProbe.swift against the module objects and runs one process per scenario, so every
-scenario starts from a clean baseline. The chats go through the app's own path (DeskView, DeskModel.openChat,
+scenario starts from a clean baseline. The chats go through the app's own path (WorkspaceView, WorkspaceModel.openChat,
 AppStore in a temporary directory). Synthetic transcripts only: no agents, network, credentials or app state.
 The probe briefly shows its own window; the running app is untouched.
 
@@ -23,7 +23,7 @@ import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-MODULES = ['ContextDesk', 'AgentContract', 'ContextCore', 'ContextTranscript', 'ClaudeAdapter', 'CodexAdapter',
+MODULES = ['AppUI', 'AgentContract', 'AppCore', 'AppTranscript', 'ClaudeAdapter', 'CodexAdapter',
            'ACPAdapter', 'FringeProtocol']
 
 
@@ -82,20 +82,20 @@ def main():
         # (unused) executable link working.
         if not args.skip_package:
             run(['xcrun', 'swift', 'build', '--sdk', sdk, '-c', 'release', '--scratch-path', scratch, '--force-resolved-versions',
-                 '--product', 'ContextDesk', '-Xswiftc', '-enable-testing',
+                 '--product', 'WorkspaceApp', '-Xswiftc', '-enable-testing',
                  '-Xswiftc', '-Xfrontend', '-Xswiftc', '-entry-point-function-name', '-Xswiftc', '-Xfrontend', '-Xswiftc',
                  'probe_app_main', '-Xlinker', '-alias', '-Xlinker', '_probe_app_main', '-Xlinker', '_main'],
                 cwd=source)
         release = Path(subprocess.check_output(['xcrun', 'swift', 'build', '--sdk', sdk, '-c', 'release', '--scratch-path', scratch,
                                                 '--show-bin-path'], cwd=source, text=True).strip())
-        if (release / 'ContextCore.o').is_file():
-            if (release / 'ContextDesk.o').is_file():
+        if (release / 'AppCore.o').is_file():
+            if (release / 'AppUI.o').is_file():
                 objects = [release / (name + '.o') for name in MODULES]
                 includes = [release]
             else:
-                # Legacy layout when ContextDesk was an executable target.
-                app = scratch / 'out/Intermediates.noindex/ContextDesk.build/Release/ContextDesk-p.build/Objects-normal/arm64'
-                objects = [release / (name + '.o') for name in MODULES if name != 'ContextDesk'] + sorted(app.glob('*.o'))
+                # Legacy layout when AppUI was an executable target.
+                app = scratch / 'out/Intermediates.noindex/WorkspaceApp.build/Release/AppUI-p.build/Objects-normal/arm64'
+                objects = [release / (name + '.o') for name in MODULES if name != 'AppUI'] + sorted(app.glob('*.o'))
                 includes = [release, app]
         else:
             objects = [p for name in MODULES for p in (release / (name + '.build')).glob('*.o')]

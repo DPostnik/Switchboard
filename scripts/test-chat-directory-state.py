@@ -1964,21 +1964,21 @@ class ProjectIdentifierTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
-        folders = {self.MAIN: ("switchboard", "codex-headroom-client"), self.WIKI: ("super-wiki", "super-wiki"),
-                   self.TWIN_A: ("Client A", "a/web"), self.TWIN_B: ("Client B", "b/web"), self.GONE: ("gone", "c/codex-headroom-client")}
+        folders = {self.MAIN: ("switchboard", "workspace-repo"), self.WIKI: ("super-wiki", "super-wiki"),
+                   self.TWIN_A: ("Client A", "a/web"), self.TWIN_B: ("Client B", "b/web"), self.GONE: ("gone", "c/workspace-repo")}
         self.projects = []
         for pid, (name, folder) in folders.items():
             (self.root / folder).mkdir(parents=True)
             self.projects.append({"id": pid, "name": name, "path": str(self.root / folder), "removed": pid == self.GONE})
-        (self.root / "link").symlink_to(self.root / "codex-headroom-client")
+        (self.root / "link").symlink_to(self.root / "workspace-repo")
         create_metadata_db(self.root / "metadata.sqlite", {
             "projects": self.projects, "chats": [{"id": "own", "projectID": self.WIKI}]})
         self.plans, self.inbox = self.root / "plans", self.root / "inbox"
         for folder in (self.plans, self.inbox):
             folder.mkdir(mode=0o700)
         self.handoff_args = ["--root", str(self.root), "--chat", "own", "--handoff-inbox", str(self.inbox), "--handoff-plans", str(self.plans)]
-        self.identifiers = ("switchboard", "SwitchBoard", "Codex-Headroom-Client", self.MAIN.lower(),
-                            str(self.root / "codex-headroom-client") + "/", str(self.root / "link"))
+        self.identifiers = ("switchboard", "SwitchBoard", "Workspace-Repo", self.MAIN.lower(),
+                            str(self.root / "workspace-repo") + "/", str(self.root / "link"))
 
     def call(self, args, *calls):
         replies, _ = run_mcp(RUNTIME_DIR / "server.py", args, [
@@ -2006,7 +2006,7 @@ class ProjectIdentifierTests(unittest.TestCase):
         listed, ambiguous, partial, prepared = self.call(
             self.handoff_args, ("list_projects", {}), ("prepare_handoff", {"project": "web", "title": "T", "prompt": "P"}),
             ("prepare_handoff", {"project": "switch", "title": "T", "prompt": "P"}),
-            ("prepare_handoff", {"project": "codex-headroom-client", "title": "T", "prompt": "P"}))
+            ("prepare_handoff", {"project": "workspace-repo", "title": "T", "prompt": "P"}))
         self.assertEqual([set(p) for p in listed["projects"]], [{"id", "name"}] * 4)
         self.assertIn("ambiguous", ambiguous)
         self.assertIn("Unknown project", partial)
@@ -2021,9 +2021,9 @@ class ProjectIdentifierTests(unittest.TestCase):
         both = ["switchboard", "Client A"]
         self.assertEqual(owner(both), (self.WIKI, "super-wiki"))
         (self.root / "outside.md").write_text("x", encoding="utf-8")
-        (self.root / "codex-headroom-client/escape.md").symlink_to(self.root / "outside.md")
+        (self.root / "workspace-repo/escape.md").symlink_to(self.root / "outside.md")
         self.assertEqual(owner(["switchboard"], "escape.md"), (self.WIKI, "super-wiki"))
-        for folder, expected in (("codex-headroom-client", (self.MAIN, "switchboard")), ("a/web", (self.WIKI, "super-wiki"))):
+        for folder, expected in (("workspace-repo", (self.MAIN, "switchboard")), ("a/web", (self.WIKI, "super-wiki"))):
             (self.root / folder / "docs").mkdir()
             (self.root / folder / "docs/spec.md").write_text("x", encoding="utf-8")
             self.assertEqual(owner(both), expected)
@@ -2047,7 +2047,7 @@ class ProjectIdentifierTests(unittest.TestCase):
         self.assertEqual(stored["steps"][0]["summary"], "я" * 1500)
 
     def test_chat_filters_accept_identifiers_and_still_match_text(self):
-        chats = [("c1", self.MAIN, "switchboard", "/work/codex-headroom-client"), ("c2", self.WIKI, "super-wiki", "/work/super-wiki")]
+        chats = [("c1", self.MAIN, "switchboard", "/work/workspace-repo"), ("c2", self.WIKI, "super-wiki", "/work/super-wiki")]
         create_chat_index_db(self.root / "chat-index.sqlite", [
             (cid, pid, name, path, cid, "Claude", 0, 1700000000.0, "", 1700000000.0, 1700000000.0, 1, "req") for cid, pid, name, path in chats],
             [(cid, 0, "user", 1700000000.0, "hello") for cid, *_ in chats])
@@ -2072,7 +2072,7 @@ class ProjectIdentifierTests(unittest.TestCase):
                 self.assertEqual(listed["hub"]["matched_sections"], [section])
         ambiguous, unknown, added, closed = self.call(
             args, ("list_backlog", {"source": "hub", "project": "web"}), ("add_backlog_item", {"title": "X", "source": "hub", "project": "/nowhere"}),
-            ("add_backlog_item", {"title": "New", "source": "hub", "project": "codex-headroom-client"}),
+            ("add_backlog_item", {"title": "New", "source": "hub", "project": "workspace-repo"}),
             ("close_backlog_item", {"item": "Main task", "source": "hub", "project": self.MAIN}))
         self.assertIn("Ambiguous", ambiguous)
         self.assertIn("Unknown", unknown)
@@ -2080,7 +2080,7 @@ class ProjectIdentifierTests(unittest.TestCase):
         text = (hub / "BACKLOG.md").read_text(encoding="utf-8")
         self.assertLess(text.index("**New**"), text.index("### wiki"))
         self.assertIn("- [x] **Main task**", text)
-        self.assertNotIn("codex-headroom-client", text)
+        self.assertNotIn("workspace-repo", text)
 
 
 if __name__ == "__main__":

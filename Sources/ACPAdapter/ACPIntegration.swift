@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 /// A generic Agent Client Protocol v1 client behind the common contract (Antigravity over ACP).
 ///

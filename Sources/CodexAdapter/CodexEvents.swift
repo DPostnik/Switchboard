@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 public typealias CodexEvent = AgentEvent
 public typealias CodexInteraction = AgentInteraction

@@ -1,7 +1,7 @@
 import Foundation
 import os
 import AgentContract
-import ContextCore
+import AppCore
 
 /// Runs a non-interactive, sandboxed Claude CLI coding worker on behalf of an Antigravity (Gemini) chat.
 ///

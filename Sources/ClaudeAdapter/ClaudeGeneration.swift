@@ -1,6 +1,6 @@
 import Foundation
 import Darwin
-import ContextCore
+import AppCore
 import AgentContract
 
 struct ClaudeGenerationFailure: LocalizedError, Sendable {

@@ -1,4 +1,4 @@
-// Search performance probe: calls the real ContextCore search code (ChatSearchIndex, PaletteSearch, sidebar filters,
+// Search performance probe: calls the real AppCore search code (ChatSearchIndex, PaletteSearch, sidebar filters,
 // ProjectFiles.search) against a synthetic corpus and, when SEARCH_PROBE_REAL_DIR is set, against a COPY of the app's
 // chat-index.sqlite and metadata.sqlite. Built and run by scripts/perf/search-bench.py inside a throwaway copy of the
 // package; never point it at the live files. The report holds timings and counts only, never message text or titles.
@@ -6,7 +6,7 @@ import AgentContract
 import CSQLite
 import Darwin
 import Foundation
-@testable import ContextCore
+@testable import AppCore
 
 // MARK: Measurement helpers
 
@@ -339,8 +339,8 @@ func searchDuringReindex(_ index: ChatSearchIndex, chat: (ChatSearchIndex.ChatIn
 // MARK: In-memory filters (run on the main actor in the app)
 
 func sidebarBody(_ state: SavedState, search: String) -> Int {
-    // DeskView.sidebar and projectEntries: favorites filter, project filter, then per shown project its ordered
-    // chats filtered, plus the per-project badge scans at DeskView.swift:372 and :423.
+    // WorkspaceView.sidebar and projectEntries: favorites filter, project filter, then per shown project its ordered
+    // chats filtered, plus the per-project badge scans at WorkspaceView.swift:372 and :423.
     var rows = state.visiblePinnedChats.filter { state.sidebarShowsFavorite($0, search: search) }.count
     for project in state.visibleProjects.filter({ state.sidebarShowsProject($0, search: search) }) {
         rows += state.orderedChats(projectID: project.id, archived: false).filter { state.sidebarShowsChat($0, in: project, search: search) }.count
@@ -365,7 +365,7 @@ func paletteSections(_ state: SavedState, query: String) -> Int {
 }
 
 func archiveListing(_ state: SavedState, search: String) -> Int {
-    // ArchiveView.listing (ArchiveView.swift:32-54), copied because ContextDesk is an executable module.
+    // ArchiveView.listing (ArchiveView.swift:32-54), copied because AppUI is an executable module.
     var total = 0
     for project in state.projects {
         let archived = state.orderedChats(projectID: project.id, archived: true)
@@ -559,7 +559,7 @@ func real(report: Report, directory: URL, root: URL, repeats: Int) async throws 
     let summaries = (try? await store.loadArchiveSummaries()) ?? [:]
     report.put("real_store.load", ["state_load_ms": ms(t), "chats": state.chats.count, "projects": state.projects.count, "summaries": summaries.count])
 
-    // DeskModel.chatSearchInfos (ChatSearch.swift:13-24) runs on the main actor every 15 s, then compares with the memo.
+    // WorkspaceModel.chatSearchInfos (ChatSearch.swift:13-24) runs on the main actor every 15 s, then compares with the memo.
     func infos() -> [ChatSearchIndex.ChatInfo] {
         let projects = Dictionary(state.projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return state.chats.compactMap { chat in

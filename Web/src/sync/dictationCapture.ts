@@ -1,5 +1,5 @@
 // Browser microphone capture: 16 kHz mono PCM16 LE frames (~100 ms each),
-// mirroring Sources/ContextCore/DictationCapture.swift.
+// mirroring Sources/AppCore/DictationCapture.swift.
 import { Pcm16Resampler } from '../protocol/dictation'
 
 export type DictationCaptureErrorCode =

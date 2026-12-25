@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 /// Rechecked by the transport immediately before writing, including across actor suspension.
 enum CodexDispatchContext { @TaskLocal static var epoch: UUID? }

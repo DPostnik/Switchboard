@@ -1,6 +1,6 @@
 import Foundation
 import os
-import ContextCore
+import AppCore
 
 // Voice dictation through the speech service behind Claude Code's `/voice` (user decision 2026-12-01; PERMISSIONS.md,
 // section 4). The contract is internal to Claude Code and was read from the 2.1.330 binary: its `dictate` control
@@ -9,7 +9,7 @@ import ContextCore
 // and is never logged (invariant 11). Switchboard names itself: no CLI `User-Agent`, no `x-app: cli`.
 // Nothing here is retried: a refusal or a failure is reported as it is (invariant 13).
 
-private let dictationLog = Logger(subsystem: "local.daniil.switchboard", category: "dictation")
+private let dictationLog = Logger(subsystem: AppIdentity.logSubsystem, category: "dictation")
 
 enum ClaudeDictationRequest {
     /// The CLI's own stream settings (2.1.330): 16 kHz mono PCM16, 300 ms endpointing, 1 s utterance end.

@@ -23,7 +23,7 @@ packager (and `build-app.sh`) outside one. `scripts/test-prepare-nono.py` covers
 
 ## How the app uses it
 
-`ExternalSandbox.swift` (ContextCore) verifies the staged helper again before each use (checksum,
+`ExternalSandbox.swift` (AppCore) verifies the staged helper again before each use (checksum,
 Mach-O arm64, signature through the Security framework), compiles a per-worker policy from the role
 profile and the project settings, and `CodexConnection` launches
 `python3 -c setsid … nono run … -- codex app-server …` so the whole tree is one process group.

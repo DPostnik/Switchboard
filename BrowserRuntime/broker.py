@@ -40,7 +40,7 @@ BUILD_REVISION = revision()
 def endpoint(root):
     # macOS Unix sockets have a short pathname limit. The directory is private,
     # checked without following links; the hash separates app/test roots.
-    directory = Path('/tmp') / ('context-desk-browser-' + str(os.getuid()))
+    directory = Path('/tmp') / ('switchboard-browser-' + str(os.getuid()))
     directory.mkdir(mode=0o700, exist_ok=True)
     info = directory.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:

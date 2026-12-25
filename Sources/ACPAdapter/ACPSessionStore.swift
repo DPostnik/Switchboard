@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 /// The app's own record of one ACP session, like the Claude adapter's `contextdesk-sessions` files. ACP v1 agents are not
 /// required to list or replay sessions (Gemini CLI 0.66.0 has no `session/list` and replays only through `session/load`),

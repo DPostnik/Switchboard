@@ -12,7 +12,12 @@ from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import stat
+import sys
 import tempfile
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from app_identity import DISPLAY
 
 
 class SnapshotError(ValueError):
@@ -212,7 +217,7 @@ def verify_build_info(bundle, manifest):
         raise SnapshotError('Artifact build-info does not match snapshot commit')
     if info.get('dirty') is not False:
         raise SnapshotError('Artifact was built from modified snapshot sources')
-    if not (bundle / 'Contents/MacOS/Switchboard').is_file():
+    if not (bundle / f"Contents/MacOS/{DISPLAY['executableName']}").is_file():
         raise SnapshotError('Artifact executable is missing')
     return info
 

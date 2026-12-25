@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 /// One running prompt turn of one session: turns `session/update` notifications into the current contract's events.
 ///

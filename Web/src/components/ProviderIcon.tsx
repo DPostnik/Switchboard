@@ -6,7 +6,7 @@ export interface ProviderSource {
   name?: string | null
 }
 
-/** Exact 24x24 Simple Icons paths ported from Sources/ContextDesk/AgentMark.swift. */
+/** Exact 24x24 Simple Icons paths ported from Sources/AppUI/AgentMark.swift. */
 const claudePath =
   'M4.7144 15.9555 L9.4318 13.3084 L9.5108 13.0777 L9.4318 12.9502 L9.2011 12.9502 L8.4118 12.9016 L5.7162 12.8287 ' +
   'L3.3787 12.7316 L1.1141 12.6102 L0.5434 12.4887 L0.0091 11.7845 L0.0637 11.4323 L0.5434 11.1105 L1.2294 11.1713 ' +

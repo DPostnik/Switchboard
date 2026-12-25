@@ -1,5 +1,5 @@
 import Foundation
-import ContextCore
+import AppCore
 
 public struct SummaryRunFailure: LocalizedError, Sendable {
     public let uncertain: Bool

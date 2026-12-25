@@ -21,7 +21,9 @@ LOG_TIMEOUT = 20
 LOG_LINE_LIMIT = 600
 SUBSYSTEM = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*){1,6}")
 CHAT_ID = re.compile(r"(?:web:)?[A-Za-z0-9-]{1,100}")
-# The app's restart channel (`RestartCommand.notification` in AppRestart.swift; a test keeps them equal).
+# The app's restart channel (`stableIds.legacyRestartNotification` in app-identity.json; tests keep them equal).
+# Legacy name on purpose: a running build from before Step 2 listens only to it, and current builds listen to both names.
+# Step 3 switches this to `stableIds.restartNotification` when no running or staged build predates Step 2.
 RESTART_NOTIFICATION = "local.daniil.contextdesk.restart-when-idle.v1"
 RESTART_STATE = {"requested": False}
 REDACTIONS = [

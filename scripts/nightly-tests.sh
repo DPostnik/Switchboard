@@ -6,8 +6,11 @@
 set -uo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 BRANCH="${SWITCHBOARD_NIGHTLY_BRANCH:-main}"
-WORK="$HOME/Library/Caches/Switchboard/nightly-tests/worktree"
-LOGS="$HOME/Library/Logs/Switchboard/nightly-tests"
+identity() { python3 -B "$REPO/scripts/app_identity.py" --get "$1"; }
+APP_NAME="$(identity display.name)" && APP_EXECUTABLE="$REPO/build/$(identity display.bundleName)/Contents/MacOS/$(identity display.executableName)" &&
+  CACHES_NAME="$(identity stableIds.cachesDirName)" && LOGS_NAME="$(identity stableIds.logsDirName)" || exit 1
+WORK="$HOME/Library/Caches/$CACHES_NAME/nightly-tests/worktree"
+LOGS="$HOME/Library/Logs/$LOGS_NAME/nightly-tests"
 mkdir -p "$LOGS" "${WORK:h}"
 # One line per day of SSD wear counters, before the suite adds its own writes.
 zsh "$REPO/scripts/perf/ssd-wear-log.sh"
@@ -73,14 +76,13 @@ ln -sf "$log" "$LOGS/latest.log"
 ls -1t "$LOGS"/*.log(N) | tail -n +15 | xargs rm -f 2>/dev/null
 
 if [[ $result != passed ]]; then
-  # Posted by Switchboard so a click opens latest.log; osascript (opens Script Editor) is the fallback.
-  app="$REPO/build/Switchboard.app/Contents/MacOS/Switchboard"
-  [[ -x $app ]] && "$app" --nightly-tests-report "$result" "$commit: $summary" >/dev/null 2>&1 ||
-  osascript -e "display notification \"$commit: ${summary//\"/}\" with title \"Switchboard: nightly tests $result\"" >/dev/null 2>&1
+  # Posted by the app so a click opens latest.log; osascript (opens Script Editor) is the fallback.
+  [[ -x $APP_EXECUTABLE ]] && "$APP_EXECUTABLE" --nightly-tests-report "$result" "$commit: $summary" >/dev/null 2>&1 ||
+  osascript -e "display notification \"$commit: ${summary//\"/}\" with title \"$APP_NAME: nightly tests $result\"" >/dev/null 2>&1
 fi
 # Upstream agent CLI check (seconds; skipped on battery). Live no-inference tests only for a newly installed,
 # unverified version and only when the suite built and passed. Writes compat-status next to latest-status.
 live=(); [[ $result != passed ]] && live=(--no-live)
 { echo; echo "Compatibility check, $(date)"; } >>"$log"
-[[ -f "$WORK/scripts/compat-check.py" ]] && python3 -I "$WORK/scripts/compat-check.py" --worktree "$WORK" --app "$REPO/build/Switchboard.app/Contents/MacOS/Switchboard" $live >>"$log" 2>&1
+[[ -f "$WORK/scripts/compat-check.py" ]] && python3 -I "$WORK/scripts/compat-check.py" --worktree "$WORK" --app "$APP_EXECUTABLE" $live >>"$log" 2>&1
 (( $#failures == 0 ))

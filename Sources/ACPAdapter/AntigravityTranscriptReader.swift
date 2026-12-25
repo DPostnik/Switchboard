@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 /// Incremental, read-only tail reader for Antigravity's native `transcript.jsonl`.
 ///

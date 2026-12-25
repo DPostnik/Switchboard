@@ -1,4 +1,4 @@
-import ContextCore
+import AppCore
 import Testing
 
 /// Checks the wire layout before returning the untouched user input, including any inline notes or attachment paths.

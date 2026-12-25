@@ -5,7 +5,7 @@
 // Ref numbers continue from request.floor, so a new document never reuses a ref
 // issued for an earlier one: an old ref is stale instead of pointing elsewhere.
 (request) => {
-  const KEY = Symbol.for('context-desk.refs');
+  const KEY = Symbol.for('app-browser.refs');
   const fresh = !window[KEY];
   const registry = window[KEY] || (window[KEY] = {next: 1, byRef: new Map(), byElement: new WeakMap()});
   // One numbering for every document and frame of the tab: never below refs issued elsewhere.

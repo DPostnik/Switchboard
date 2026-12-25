@@ -1,6 +1,7 @@
 // `switchboard-chat:<chat id>` links in the answers of archive-search chats and copied chat references.
 import { Lexer, type Token, type Tokens } from 'marked'
 import { language, type Language } from '../i18n'
+import { APP_NAME } from '../identity'
 
 export const chatLinkScheme = 'switchboard-chat:'
 
@@ -20,8 +21,8 @@ export function chatReferenceText(
 ): string {
   const title = chat.title.trim() || (lang === 'ru' ? 'Новый чат' : 'New chat')
   const lines = lang === 'ru'
-    ? [`Чат Switchboard: «${title}»`, `ID чата: ${chat.id}`, `Ссылка: ${chatReferenceLink(chat.id)}`]
-    : [`Switchboard chat: "${title}"`, `Chat ID: ${chat.id}`, `Link: ${chatReferenceLink(chat.id)}`]
+    ? [`Чат ${APP_NAME}: «${title}»`, `ID чата: ${chat.id}`, `Ссылка: ${chatReferenceLink(chat.id)}`]
+    : [`${APP_NAME} chat: "${title}"`, `Chat ID: ${chat.id}`, `Link: ${chatReferenceLink(chat.id)}`]
   if (projectName) lines.push((lang === 'ru' ? 'Проект: ' : 'Project: ') + projectName)
   return lines.join('\n')
 }

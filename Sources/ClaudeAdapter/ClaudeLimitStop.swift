@@ -1,5 +1,5 @@
 import Foundation
-import ContextCore
+import AppCore
 
 /// Watches one turn's stream-json messages for a stop on an exhausted plan limit (Claude Code 2.1.292).
 ///

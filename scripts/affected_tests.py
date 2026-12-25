@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 import subprocess
 
-TEST_DIRS = (Path('Tests/ContextCoreTests'), Path('Tests/ContextDeskTests'))
+TEST_DIRS = (Path('Tests/AppCoreTests'), Path('Tests/AppUITests'))
 # Any of these changing can affect every target; run everything.
 GLOBAL = ('Package.swift', 'Package.resolved', 'scripts/swift-task.py', 'scripts/affected_tests.py', 'Sources/CSQLite/', 'Tests/TestSupport/')
 DECL = re.compile(
@@ -31,15 +31,15 @@ PATH_TESTS = {
     'scripts/compat-snapshot.py': ['CompatibilitySnapshotTests', 'ACPSnapshotTests'],
     # Registry behaviour is derived from the profiles' traits (for example `chatSearchAgent` from a trait set), so a
     # profile edit changes it without naming anything the registry tests reference.
-    'Sources/ContextDesk/AgentIntegrationFactory.swift': ['AgentRegistryTests'],
+    'Sources/AppUI/AgentIntegrationFactory.swift': ['AgentRegistryTests'],
     'ChatDirectoryRuntime/': ['ChatDirectoryTests', 'ChatSearchIndexTests', 'AppRestartTests', 'ACPIntegrationTests', 'CodexClientTests', 'ClaudeInteractiveTests', 'AntigravityToolGuidanceTests'],
     'PERMISSIONS.md': ['PermissionsDocSyncTests'],
     'guides/permissions/': ['PermissionsDocSyncTests'],
-    'Sources/ContextCore/AgentRoles.swift': ['PermissionsDocSyncTests'],
-    'Sources/ContextCore/AccessPresets.swift': ['PermissionsDocSyncTests'],
-    'Sources/ContextCore/ExternalSandbox.swift': ['PermissionsDocSyncTests'],
-    'Sources/ContextCore/ChatDirectory.swift': ['PermissionsDocSyncTests'],
-    'Sources/ContextCore/SwitchboardMCPServers.swift': ['PermissionsDocSyncTests'],
+    'Sources/AppCore/AgentRoles.swift': ['PermissionsDocSyncTests'],
+    'Sources/AppCore/AccessPresets.swift': ['PermissionsDocSyncTests'],
+    'Sources/AppCore/ExternalSandbox.swift': ['PermissionsDocSyncTests'],
+    'Sources/AppCore/ChatDirectory.swift': ['PermissionsDocSyncTests'],
+    'Sources/AppCore/SwitchboardMCPServers.swift': ['PermissionsDocSyncTests'],
 }
 COMMON = {'body', 'init', 'main', 'description', 'hash', 'encode', 'decode', 'value', 'state', 'title', 'text', 'name', 'path', 'items', 'error', 'result', 'update', 'start', 'stop', 'reset', 'load', 'save', 'Self'}
 WORD_TOKEN = re.compile(r'\w+')

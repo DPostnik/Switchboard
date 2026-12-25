@@ -1,0 +1,339 @@
+@_spi(NativeProtocol) import CodexAdapter
+import Foundation
+import Testing
+import TestSupport
+import AgentContract
+import AppCore
+@testable import AppUI
+
+@Test @MainActor func restartRequestsCoalesceAndCanBeCancelled() {
+    let restart = AppRestartController()
+    restart.enqueueRestart()
+    restart.enqueueRestart()
+    #expect(restart.requested)
+    restart.cancel()
+    #expect(!restart.requested)
+    restart.terminating = true
+    restart.enqueueRestart()
+    #expect(!restart.requested)
+}
+
+@Test func restartIsAnnouncedToAPhoneOnceBeforeItStarts() {
+    #expect(AppRestartController.nextStep(ready: false, phonePresent: true, announced: false) == .wait)
+    #expect(AppRestartController.nextStep(ready: true, phonePresent: true, announced: false) == .announce)
+    #expect(AppRestartController.nextStep(ready: true, phonePresent: true, announced: true) == .restart)
+    #expect(AppRestartController.nextStep(ready: false, phonePresent: true, announced: true) == .wait)
+    #expect(AppRestartController.nextStep(ready: true, phonePresent: false, announced: false) == .restart)
+}
+
+@Test @MainActor func phonesSeeARequestedRestartUntilItIsCancelled() {
+    let model = WorkspaceModel()
+    model.restartRequested = true
+    #expect(model.mobileRemote.restart == .pending)
+    model.restartRequested = false
+    #expect(model.mobileRemote.restart == nil)
+}
+
+@Test @MainActor func aRestartHeldByNewWorkIsAnnouncedAgain() {
+    let model = WorkspaceModel(), delegate = AppDelegate()
+    delegate.model = model
+    delegate.restart.start(delegate: delegate)
+    delegate.restart.announced = true
+    delegate.restart.terminating = true
+    model.mobileRemote.restart = .restarting
+    delegate.restart.holdForNewWork()
+    #expect(!delegate.restart.terminating)
+    #expect(model.mobileRemote.restart == .pending)
+    #expect(AppRestartController.nextStep(ready: true, phonePresent: true, announced: delegate.restart.announced) == .announce)
+}
+
+@Test(.tags(.critical)) func restartHelperWaitsForOwnerAndPreservesLiteralPaths() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let marker = directory.appendingPathComponent("App ' quoted $(literal).app")
+    let owner = Process()
+    owner.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    owner.arguments = ["1"]
+    try owner.run()
+    let started = ContinuousClock.now
+    let helper = Process()
+    helper.executableURL = URL(fileURLWithPath: "/bin/sh")
+    helper.arguments = ["-c", AppRestartController.helperScript.replacingOccurrences(of: "/usr/bin/open", with: "/usr/bin/touch"),
+                        "test-relaunch", String(owner.processIdentifier), marker.path]
+    try helper.run()
+    try await Task.sleep(for: .milliseconds(200))
+    let reopenedEarly = FileManager.default.fileExists(atPath: marker.path)
+    // A throttled run may wake after the owner exited; then only the final check below applies.
+    if ContinuousClock.now - started < .milliseconds(800) { #expect(!reopenedEarly) }
+    for _ in 0..<60 {
+        if !helper.isRunning { break }
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    #expect(!helper.isRunning)
+    if helper.isRunning { helper.terminate() }
+    #expect(FileManager.default.fileExists(atPath: marker.path))
+}
+
+@Test(.tags(.critical)) func restartHelperDoesNotReopenWhenOwnerStaysAlive() async throws {
+    let marker = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: marker) }
+    let helper = Process()
+    helper.executableURL = URL(fileURLWithPath: "/bin/sh")
+    let script = AppRestartController.helperScript
+        .replacingOccurrences(of: "/usr/bin/open", with: "/usr/bin/touch")
+        .replacingOccurrences(of: "-ge 120", with: "-ge 2")
+        .replacingOccurrences(of: "/bin/sleep 1", with: "/bin/sleep 0.01")
+    helper.arguments = ["-c", script, "test-timeout", String(ProcessInfo.processInfo.processIdentifier), marker.path]
+    try helper.run()
+    for _ in 0..<50 {
+        if !helper.isRunning { break }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(!helper.isRunning)
+    if helper.isRunning { helper.terminate() }
+    else { #expect(helper.terminationStatus == 1) }
+    #expect(!FileManager.default.fileExists(atPath: marker.path))
+}
+
+@Test(.tags(.critical)) func restartContinuationMapsOnlyMatchingUnarchivedChats() {
+    let project = UUID()
+    let claude = Chat(session: .init(connection: .appClaude, nativeID: "claude-1"), projectID: project, title: "c", model: "")
+    let codex = Chat(session: .init(connection: .originalCodex, nativeID: "thread-1"), projectID: project, title: "x", model: "")
+    let antigravity = Chat(session: .init(connection: AgentIntegrationFactory.antigravityProfile.connection, nativeID: "ag-1"), projectID: project, title: "g", model: "")
+    var archived = Chat(session: .init(connection: .appClaude, nativeID: "claude-2"), projectID: project, title: "a", model: "")
+    archived.archived = true
+    var archivedAntigravity = Chat(session: .init(connection: AgentIntegrationFactory.antigravityProfile.connection, nativeID: "ag-2"), projectID: project, title: "ga", model: "")
+    archivedAntigravity.archived = true
+    let chats = [claude, codex, antigravity, archived, archivedAntigravity]
+    let info = RestartContinuation.requesterInfo(environment: ["CLAUDE_CODE_SESSION_ID": "claude-1", "CODEX_THREAD_ID": "", "PATH": "/bin"])
+    #expect(info == [RestartContinuation.claudeSessionKey: "claude-1"])
+    #expect(RestartContinuation.chatID(requestedBy: info, in: chats) == claude.id)
+    #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.codexThreadKey: "thread-1"], in: chats) == codex.id)
+    let agInfo = RestartContinuation.requesterInfo(environment: ["ANTIGRAVITY_CONVERSATION_ID": "ag-1"])
+    #expect(agInfo == [RestartContinuation.antigravityConversationKey: "ag-1"])
+    #expect(RestartContinuation.chatID(requestedBy: agInfo, in: chats) == antigravity.id)
+    // A session ID never matches a chat of the other agent, an archived chat or an unknown session.
+    #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.codexThreadKey: "claude-1"], in: chats) == nil)
+    #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.antigravityConversationKey: "claude-1"], in: chats) == nil)
+    #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.claudeSessionKey: "claude-2"], in: chats) == nil)
+    #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.antigravityConversationKey: "ag-2"], in: chats) == nil)
+    #expect(RestartContinuation.chatID(requestedBy: nil, in: chats) == nil)
+    #expect(RestartContinuation.requesterInfo(environment: ["CLAUDE_CODE_SESSION_ID": String(repeating: "a", count: 129)]).isEmpty)
+    #expect(RestartContinuation.requesterInfo(environment: ["ANTIGRAVITY_CONVERSATION_ID": String(repeating: "a", count: 129)]).isEmpty)
+    // The app-owned restart tool names the chat by its Switchboard ID; unknown, archived and oversized IDs continue nothing.
+    #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.chatKey: codex.id], in: chats) == codex.id)
+    #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.chatKey: archived.id], in: chats) == nil)
+    #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.chatKey: UUID().uuidString], in: chats) == nil)
+    #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.chatKey: "claude-1"], in: chats) == nil)
+    #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.chatKey: String(repeating: "a", count: 129)], in: chats) == nil)
+}
+
+/// The chat directory server posts the app's own restart notification; the name and the requester keys must match.
+@Test @MainActor func restartToolUsesTheAppRestartChannel() throws {
+    let hostTools = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("ChatDirectoryRuntime/host_tools.py"), encoding: .utf8)
+    #expect(hostTools.contains("RESTART_NOTIFICATION = \"\(RestartCommand.outgoingNotification.rawValue)\""))
+    // Both ids wake the app until Step 3 has moved every sender to the new one.
+    #expect(RestartCommand.notification != RestartCommand.legacyNotification)
+    #expect(Set(RestartCommand.observedNotifications) == [RestartCommand.notification, RestartCommand.legacyNotification])
+    #expect(RestartCommand.observedNotifications.contains(RestartCommand.outgoingNotification))
+    #expect(hostTools.contains("{\"\(RestartContinuation.chatKey)\": chat}"))
+    #expect(hostTools.contains("{\"\(RestartContinuation.codexThreadKey)\": thread}"))
+}
+
+@Test(.tags(.critical)) func restartContinuationIsConsumedOnceAndExpires() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let now = Date()
+    try RestartContinuation(chatIDs: ["a", "b"], requestedAt: now).save(to: url)
+    #expect(RestartContinuation.take(from: url, now: now.addingTimeInterval(5)) == ["a", "b"])
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+    #expect(RestartContinuation.take(from: url, now: now).isEmpty)
+    try RestartContinuation(chatIDs: ["a"], requestedAt: now).save(to: url)
+    #expect(RestartContinuation.take(from: url, now: now.addingTimeInterval(RestartContinuation.maximumAge + 1)).isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+}
+
+@Test @MainActor func restartCollectsSeveralRequestingChatsUntilCancelled() {
+    let project = UUID()
+    let first = Chat(session: .init(connection: .appClaude, nativeID: "claude-1"), projectID: project, title: "First", model: "")
+    let second = Chat(id: "thread-2", projectID: project, title: "Second", model: "")
+    let restart = AppRestartController()
+    restart.record(requester: [RestartContinuation.claudeSessionKey: "claude-1"], chats: [first, second])
+    restart.record(requester: [RestartContinuation.codexThreadKey: "thread-2"], chats: [first, second])
+    restart.record(requester: [RestartContinuation.claudeSessionKey: "claude-1"], chats: [first, second])
+    restart.record(requester: [RestartContinuation.codexThreadKey: "unknown"], chats: [first, second])
+    restart.record(requester: nil, chats: [first, second])
+    #expect(restart.requested)
+    #expect(restart.continuationChatIDs == [first.id, second.id])
+    #expect(restart.continuationTitles == [first.id: "First", second.id: "Second"])
+    restart.cancel()
+    #expect(restart.continuationChatIDs.isEmpty && restart.continuationTitles.isEmpty)
+    restart.terminating = true
+    restart.record(requester: [RestartContinuation.codexThreadKey: "thread-2"], chats: [first, second])
+    #expect(restart.continuationChatIDs.isEmpty)
+}
+
+@Test(.tags(.critical)) @MainActor func restartContinuationIsDeliveredToEveryRequestingChat() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let executable = folder.appendingPathComponent("engine.py")
+    try Data(#"""
+    #!\#(fixturePython)
+    import sys, json, os, pathlib
+    calls = pathlib.Path(os.environ['CODEX_HOME']) / 'calls.jsonl'
+    turns = 0
+    for line in sys.stdin:
+        m = json.loads(line)
+        if 'id' not in m: continue
+        method = m['method']
+        result = {'userAgent': 'codex/0.160.0 fixture'}
+        if method == 'turn/start':
+            turns += 1
+            result = {'turn': {'id': 'v' + str(turns)}}
+        if method == 'test/requests':
+            result = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+        else:
+            with calls.open('a') as log: log.write(json.dumps(m) + '\n')
+        print(json.dumps({'id': m['id'], 'result': result}), flush=True)
+    """#.utf8).write(to: executable)
+    try installFixtureExecutable(at: executable)
+    let connection = CodexConnection()
+    let client = CodexClient(transport: connection)
+    try await client.start(executable: executable, home: folder)
+    let integration = CodexIntegration(client: client)
+    defer { Task { await integration.disconnect() } }
+    let model = WorkspaceModel(connection: integration,
+                          store: AppStore(file: folder.appendingPathComponent("state.sqlite")), summaryExecutable: executable, summaryHome: folder)
+    model.state.defaultRoute = .direct
+    let project = Project(path: folder.path)
+    model.state.projects = [project]
+    var archived = Chat(id: "c", projectID: project.id, title: "Archived", model: "")
+    archived.archived = true
+    model.state.chats = [Chat(id: "a", projectID: project.id, title: "A", model: ""),
+                         Chat(id: "b", projectID: project.id, title: "B", model: ""), archived]
+    model.connected = true; model.authenticated = true
+    #expect(!model.hasDeliverableQueue)
+    model.continueAfterRestart(["a", "b", "c", "missing"])
+    #expect(Set(model.queuedMessages.map(\.threadID)) == ["a", "b"])
+    #expect(model.queuedMessages.allSatisfy { $0.text == RestartContinuation.message })
+    // Until the queued continuations are sent, a further restart must wait.
+    #expect(model.hasDeliverableQueue)
+    #expect(model.restartBlockers.contains(L10n.text("Сообщение в очереди: ", "Queued message: ") + "A"))
+    #expect(model.restartBlockers.contains(L10n.text("Сообщение в очереди: ", "Queued message: ") + "B"))
+    var started: [JSONValue] = []
+    for _ in 0..<200 {
+        started = try await connection.request("test/requests").array.filter { $0["method"].string == "turn/start" }
+        if started.count == 2 && model.queuedMessages.isEmpty { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(started.count == 2)
+    #expect(model.queuedMessages.isEmpty)
+    #expect(!model.hasDeliverableQueue)
+}
+
+@Test(.tags(.critical)) func restartHelperPromotesPendingBundleOnlyAfterOwnerExits() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    func makeBundle(at url: URL, marker: String) throws {
+        let macos = url.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: macos, withIntermediateDirectories: true)
+        let exe = macos.appendingPathComponent("Switchboard")
+        try Data("#!/bin/sh\necho \(marker)\n".utf8).write(to: exe)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
+        try Data(marker.utf8).write(to: url.appendingPathComponent("marker.txt"))
+    }
+
+    let live = root.appendingPathComponent("Switchboard.app", isDirectory: true)
+    let pending = AppRestartController.pendingBundleURL(for: live)
+    try makeBundle(at: live, marker: "old")
+    #expect(!AppRestartController.hasPendingBundle(for: live))
+
+    // A symlink at `.pending/Switchboard.app` is rejected by `hasPendingBundle`.
+    try FileManager.default.createDirectory(at: pending.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: pending, withDestinationURL: live)
+    #expect(!AppRestartController.hasPendingBundle(for: live))
+    try FileManager.default.removeItem(at: pending)
+
+    try makeBundle(at: pending, marker: "new")
+    #expect(AppRestartController.hasPendingBundle(for: live))
+
+    let owner = Process()
+    owner.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    owner.arguments = ["1"]
+    try owner.run()
+
+    let reopenMarker = root.appendingPathComponent("reopened.txt")
+    let helper = Process()
+    helper.executableURL = URL(fileURLWithPath: "/bin/sh")
+    let script = AppRestartController.helperScript
+        .replacingOccurrences(of: "/usr/bin/open \"$2\"", with: "/usr/bin/touch \"\(reopenMarker.path)\"")
+    helper.arguments = ["-c", script, "test-promote", String(owner.processIdentifier), live.path, "swap-only"]
+    try helper.run()
+
+    // While owner is alive, live bundle stays untouched.
+    try await Task.sleep(for: .milliseconds(200))
+    if owner.isRunning {
+        #expect((try? String(contentsOf: live.appendingPathComponent("marker.txt"), encoding: .utf8)) == "old")
+    }
+    for _ in 0..<60 {
+        if !helper.isRunning { break }
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    #expect(!helper.isRunning && helper.terminationStatus == 0)
+    #expect(try String(contentsOf: live.appendingPathComponent("marker.txt"), encoding: .utf8) == "new")
+    #expect(!FileManager.default.fileExists(atPath: pending.path))
+    // `swap-only` promotes without reopening the app.
+    #expect(!FileManager.default.fileExists(atPath: reopenMarker.path))
+    let replaced = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent(".replaced"), includingPropertiesForKeys: nil)
+    #expect(replaced.count == 1)
+    #expect(try String(contentsOf: replaced[0].appendingPathComponent("marker.txt"), encoding: .utf8) == "old")
+}
+
+@Test(.tags(.critical)) @MainActor func appRestartIsNotBlockedByAStuckTurnButByEveryOtherOne() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = AppStore(file: root.appendingPathComponent("state.sqlite")), project = Project(path: root.path)
+    var state = SavedState()
+    state.projects = [project]
+    state.chats = [Chat(id: "stuck", projectID: project.id, title: "Stuck", model: "m"), Chat(id: "live", projectID: project.id, title: "Live", model: "m")]
+    try await store.save(state)
+    let model = WorkspaceModel(agents: [], store: store, capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+                          summaryResources: nil, summaryHome: root, jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+    await model.boot()
+    await model.awaitBootReadiness()
+    await model.launchConnectTask?.value
+    #expect(model.readyForRestart)
+    let idle = model.restartBlockers
+    let session = try #require(model.chat("stuck")?.nativeSession)
+    await model.receive(.init(session: session, payload: .started(turn: "t")))
+    #expect(!model.readyForRestart && model.restartBlockers.contains { $0.hasSuffix("Stuck") })
+
+    let later = Date().addingTimeInterval(200)
+    model.turnStallClock.lastCheck = later.addingTimeInterval(-15)
+    model.checkStalledTurns(now: later)
+    #expect(model.isTurnStalled(chatID: "stuck", turnID: "t") && !model.isTurnStalled(chatID: "stuck", turnID: "other"))
+    #expect(model.readyForRestart && model.anyBusy && model.restartBlockers == idle)
+
+    // A send in flight, background work or a live turn elsewhere still holds the restart.
+    model.runs["stuck"]?.sending = true
+    #expect(!model.readyForRestart)
+    model.runs["stuck"]?.sending = false
+    await model.receive(.init(session: session, payload: .backgroundTasks([AgentBackgroundTask(id: "b", kind: .shell, title: "build", startedAt: Date())])))
+    #expect(!model.readyForRestart && !model.isTurnStalled(chatID: "stuck", turnID: "t"))
+    await model.receive(.init(session: session, payload: .backgroundTasks([])))
+    #expect(model.readyForRestart)
+    await model.receive(.init(session: model.chat("live")?.nativeSession, payload: .started(turn: "l")))
+    #expect(!model.readyForRestart)
+    model.finishActiveTurn(threadID: "live", turnID: "l", status: .completed, hasError: false)
+    #expect(model.readyForRestart)
+
+    // New activity makes the turn live again at once.
+    await model.receive(.init(session: session, payload: .delta(turn: "t", item: "a", text: "hi")))
+    #expect(!model.readyForRestart)
+    await model.shutdown()
+}

@@ -1,5 +1,6 @@
 # Only the static web client in Web/ is deployed to Vercel; its build computes the app version
-# with scripts/app-version.py from VERSION and the git history. Vercel applies this file to its own clone too, so `.git`
+# with scripts/app-version.py from VERSION and the git history, and its names
+# come from app-identity.json. Vercel applies this file to its own clone too, so `.git`
 # must stay; see Web/README.md before a manual CLI deploy.
 # Exclude everything else at the repository root (including .build/, build/,
 # Swift sources, docs/, and local artifacts) so Vercel CLI never scans or
@@ -7,6 +8,7 @@
 /*
 !.git
 !VERSION
+!app-identity.json
 !scripts
 scripts/*
 !scripts/app-version.py

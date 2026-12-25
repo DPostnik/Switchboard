@@ -3,10 +3,10 @@ import Combine
 import QuartzCore
 import SwiftUI
 import Darwin
-import ContextCore
+import AppCore
 import AgentContract
-@testable import ContextTranscript
-@testable import ContextDesk
+@testable import AppTranscript
+@testable import AppUI
 
 /// Chat transcript latency probe: chat open / switch, scrolling frame times, streaming into long chats.
 /// Synthetic transcripts only; no agents, network, credentials or app state. Run through
@@ -46,9 +46,9 @@ struct Synth {
         + "streaming appends text to the last answer every seventy five milliseconds so the cost of a tick should not grow "
         + "with the length of the chat вывод агента часто содержит русский текст пути к файлам и фрагменты кода которые "
         + "подсвечиваются при отрисовке").split(separator: " ").map(String.init)
-    static let paths = ["Sources/ContextTranscript/NativeTranscript.swift", "Sources/ContextTranscript/TranscriptMarkdown.swift",
-                        "Sources/ContextDesk/DeskView.swift", "Sources/ContextDesk/DeskModel.swift", "Package.swift",
-                        "docs/performance.md", "Sources/ContextCore/MarkdownBlocks.swift", "scripts/test.sh"]
+    static let paths = ["Sources/AppTranscript/NativeTranscript.swift", "Sources/AppTranscript/TranscriptMarkdown.swift",
+                        "Sources/AppUI/WorkspaceView.swift", "Sources/AppUI/WorkspaceModel.swift", "Package.swift",
+                        "docs/performance.md", "Sources/AppCore/MarkdownBlocks.swift", "scripts/test.sh"]
 
     mutating func sentence(_ count: ClosedRange<Int> = 8...22) -> String {
         var parts: [String] = []
@@ -613,7 +613,7 @@ func stats(_ values: [Double]) -> [String: Any] {
             if phases.contains("open") { try await measureOpen(sizes: sizes, transcripts: transcripts); idle["after_open"] = try await idleCPU() }
             if phases.contains("scroll") { try await measureScroll(sizes: sizes, transcripts: transcripts); idle["after_scroll"] = try await idleCPU() }
             if phases.contains("stream") { try await measureStreaming(sizes: sizes, transcripts: transcripts); idle["after_streaming"] = try await idleCPU() }
-            if phases.contains("desk") { try await measureDeskSwitch(sizes: sizes, transcripts: transcripts); idle["after_desk_switch"] = try await idleCPU() }
+            if phases.contains("desk") { try await measureWorkspaceSwitch(sizes: sizes, transcripts: transcripts); idle["after_desk_switch"] = try await idleCPU() }
             report["idle_cpu_percent"] = idle
         }
         report["date"] = Date().description
@@ -672,7 +672,7 @@ func stats(_ values: [Double]) -> [String: Any] {
             same.merge(median(back).mapValues { $0 as Any }) { $1 }
             rows.append(same)
 
-            // Unchanged items re-published (any DeskModel publication reaches updateNSView).
+            // Unchanged items re-published (any WorkspaceModel publication reaches updateNSView).
             var noop: [Double] = []
             for _ in 0..<50 {
                 let t0 = now()
@@ -799,18 +799,18 @@ func stats(_ values: [Double]) -> [String: Any] {
 
     /// The app's own path: ChatHistoryView swaps in ChatLoadingIndicator while a chat loads, so the transcript
     /// view is rebuilt; then the stored items arrive. Measures from the selection to a drawn transcript.
-    func measureDeskSwitch(sizes: [Int], transcripts: [Int: [TranscriptItem]]) async throws {
+    func measureWorkspaceSwitch(sizes: [Int], transcripts: [Int: [TranscriptItem]]) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("scroll-probe-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
+        let model = WorkspaceModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
                               summaryResources: nil,
                               jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
         let projectRecord = Project(path: project ?? root.path)
         model.state.projects = [projectRecord]; model.projectID = projectRecord.id
         model.state.chats = sizes.map { Chat(id: "desk-\($0)", projectID: projectRecord.id, title: "Probe \($0)", model: "fixture") }
         model.chatID = model.state.chats[0].id
-        let host = NSHostingView(rootView: DeskView(model: model))
+        let host = NSHostingView(rootView: WorkspaceView(model: model))
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(800))
@@ -845,7 +845,7 @@ func stats(_ values: [Double]) -> [String: Any] {
         for size in order {
             let id = "desk-\(size)"
             let start = now(), cpu = cpuSeconds(), published = publications
-            // DeskModel.openChat: selection, loading state, then the stored transcript.
+            // WorkspaceModel.openChat: selection, loading state, then the stored transcript.
             model.transcript.cancelPending()
             model.chatID = id
             model.loadingChat = true; model.items = []
@@ -886,7 +886,7 @@ func stats(_ values: [Double]) -> [String: Any] {
             return ["chat": view.conversationIDForProbe ?? "", "y": Int(y),
                     "from_end": Int(view.transcript.frame.height - view.contentView.bounds.height - y),
                     "position": String(describing: TranscriptReadingPositions.session.values["desk-\(long)"] ?? .end)
-                        .replacingOccurrences(of: "ContextTranscript.TranscriptReadingPositions.Position.", with: "")]
+                        .replacingOccurrences(of: "AppTranscript.TranscriptReadingPositions.Position.", with: "")]
         }
         for scenario in ["idle", "answer away", "two returns"] {
             try await open(long)
@@ -1078,7 +1078,7 @@ func stats(_ values: [Double]) -> [String: Any] {
                     let y = view.contentView.bounds.minY
                     let bottom = view.transcript.frame.height - view.contentView.bounds.height
                     return ["y": Int(y), "from_end": Int(bottom - y), "position": String(describing: positions.values["a"] ?? .end)
-                        .replacingOccurrences(of: "ContextTranscript.TranscriptReadingPositions.Position.", with: "")]
+                        .replacingOccurrences(of: "AppTranscript.TranscriptReadingPositions.Position.", with: "")]
                 }
                 let next = TranscriptScrollView(positions: positions)
                 window.contentView = next; window.contentView?.layoutSubtreeIfNeeded(); view = next

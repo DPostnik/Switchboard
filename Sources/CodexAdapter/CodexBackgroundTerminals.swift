@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 struct CodexBackgroundTerminal: Equatable {
     let processID: String

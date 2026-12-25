@@ -1,10 +1,10 @@
 import AppKit
 import Combine
-import ContextCore
+import AppCore
 import AgentContract
 import SwiftUI
 import Darwin
-@testable import ContextDesk
+@testable import AppUI
 
 @main struct TranscriptCPUProbe {
     @MainActor static func main() {
@@ -21,7 +21,7 @@ import Darwin
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
+        let model = WorkspaceModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
                               summaryResources: nil,
                               jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
         let project = Project(path: root.path)
@@ -30,7 +30,7 @@ import Darwin
         model.chatID = model.state.chats[0].id
         model.items = [.init(id: "user", kind: "user", text: "Синтетический тест / Synthetic test")]
         let sessions = model.state.chats.map { $0.nativeSession! }
-        let host = NSHostingView(rootView: DeskView(model: model))
+        let host = NSHostingView(rootView: WorkspaceView(model: model))
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 1050, height: 720),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.contentView = host; window.orderFront(nil)

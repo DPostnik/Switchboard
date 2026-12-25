@@ -42,6 +42,7 @@ if $dry; then
   exit 0
 fi
 
+app_name="$(python3 -B scripts/app_identity.py --get display.name)"
 python3 scripts/changelog.py rotate "$version"
 print "$version" > VERSION
 git add VERSION CHANGELOG.md
@@ -49,7 +50,7 @@ git commit -q -m "Release $version"
 print "release: committed $(git rev-parse --short HEAD) Release $version"
 
 zsh scripts/build-app.sh --release
-git tag -a "v$version" -m "Switchboard $version"
+git tag -a "v$version" -m "$app_name $version"
 print "release: tagged v$version"
 if $push; then
   git push origin main "v$version"

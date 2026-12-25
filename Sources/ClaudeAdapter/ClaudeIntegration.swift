@@ -1,6 +1,6 @@
 import Foundation
 import Darwin
-import ContextCore
+import AppCore
 import AgentContract
 
 /// Interactive CLI integration using an app-owned configuration/credential namespace.
@@ -1682,7 +1682,8 @@ public actor ClaudeIntegration: AgentIntegration {
     private func reference(_ id: String) -> AgentSessionReference { .init(connection: .appClaude, nativeID: id) }
     private func file(_ id: String) throws -> URL {
         guard let home, UUID(uuidString: id) != nil else { throw ConversationIdentity.unavailable }
-        return home.appendingPathComponent("contextdesk-sessions").appendingPathComponent(id + ".json")
+        // The pre-rename folder name stays because existing session records are there; remove it when a migration moves them.
+        return home.appendingPathComponent(AppIdentity.claudeSessionsDir).appendingPathComponent(id + ".json")
     }
     private func load(_ id: String) throws -> Session {
         if let value = sessions[id] { return value }

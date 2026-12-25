@@ -1,6 +1,12 @@
 #!/bin/zsh
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Names and stable identifiers come from app-identity.json.
+app_name="$(python3 -B scripts/app_identity.py --get display.name)"
+executable_name="$(python3 -B scripts/app_identity.py --get display.executableName)"
+bundle_name="$(python3 -B scripts/app_identity.py --get display.bundleName)"
+bundle_id="$(python3 -B scripts/app_identity.py --get stableIds.bundleId)"
+product_name="$(python3 -B scripts/app_identity.py --get stableIds.swiftProductName)"
 python3 scripts/swift-task.py build "$@"
 # Release identity: the release in VERSION plus a patch step per commit; the commit count is the build number.
 # Read after the Swift build and kept out of its inputs, so a new version never recompiles anything.
@@ -12,9 +18,9 @@ if [[ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]]; then d
 zsh scripts/build-icon.sh
 staging="$(mktemp -d "$PWD/build/app-stage.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
-app="$staging/Switchboard.app"
+app="$staging/$bundle_name"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp -c .build/local-build/ContextDesk "$app/Contents/MacOS/Switchboard" 2>/dev/null || cp .build/local-build/ContextDesk "$app/Contents/MacOS/Switchboard"
+cp -c ".build/local-build/$product_name" "$app/Contents/MacOS/$executable_name" 2>/dev/null || cp ".build/local-build/$product_name" "$app/Contents/MacOS/$executable_name"
 python3 - .build/local-build/build-info.json "$app/Contents/Resources/build-info.json" "$version" "$build" "$commit" "$dirty" <<'PY'
 import json, sys
 source, target, version, build, commit, dirty = sys.argv[1:]
@@ -89,10 +95,10 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>Switchboard</string>
-<key>CFBundleDisplayName</key><string>Switchboard</string>
-<key>CFBundleIdentifier</key><string>local.daniil.switchboard</string>
-<key>CFBundleExecutable</key><string>Switchboard</string>
+<key>CFBundleName</key><string>$app_name</string>
+<key>CFBundleDisplayName</key><string>$app_name</string>
+<key>CFBundleIdentifier</key><string>$bundle_id</string>
+<key>CFBundleExecutable</key><string>$executable_name</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
@@ -103,14 +109,14 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>SwitchboardStagedRestart</key><true/>
-<key>NSMicrophoneUsageDescription</key><string>Switchboard записывает голос только во время диктовки в поле сообщения. / Switchboard records your voice only while you dictate into the message field.</string>
+<key>NSMicrophoneUsageDescription</key><string>$app_name записывает голос только во время диктовки в поле сообщения. / $app_name records your voice only while you dictate into the message field.</string>
 $accent_key
 <key>UTExportedTypeDeclarations</key><array><dict>
-<key>UTTypeIdentifier</key><string>local.daniil.switchboard.project-order</string>
-<key>UTTypeDescription</key><string>Switchboard project order</string>
+<key>UTTypeIdentifier</key><string>$bundle_id.project-order</string>
+<key>UTTypeDescription</key><string>$app_name project order</string>
 <key>UTTypeConformsTo</key><array><string>public.data</string></array>
 </dict><dict>
-<key>UTTypeIdentifier</key><string>local.daniil.switchboard.chat-order</string>
+<key>UTTypeIdentifier</key><string>$bundle_id.chat-order</string>
 <key>UTTypeConformsTo</key><array><string>public.data</string></array>
 </dict></array>
 </dict></plist>
@@ -129,7 +135,7 @@ else
   codesign --force --sign - "$app"
 fi
 codesign --verify --deep --strict "$app"
-python3 - "$app" "$version ($build, $commit)" <<'PY'
+python3 -B - "$app" "$version ($build, $commit)" <<'PY'
 from pathlib import Path
 import ctypes
 import os
@@ -139,15 +145,19 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, 'scripts')
+from app_identity import DISPLAY
+
+BUNDLE, EXECUTABLE = DISPLAY['bundleName'], DISPLAY['executableName']
 staged = Path(sys.argv[1])
-destination = Path('build/Switchboard.app')
+destination = Path('build') / BUNDLE
 # A running app keeps its replaced bundle until it exits: system services (actool,
 # the open panel, TCC) validate the host's code signature from disk and fail with
 # EPERM or hang once the running bundle is moved or overwritten in place.
 replaced = Path('build/.replaced')
 pending_dir = Path('build/.pending')
-pending = pending_dir / 'Switchboard.app'
-backup = replaced / f'Switchboard-{time.time_ns()}.app'
+pending = pending_dir / BUNDLE
+backup = replaced / f'{EXECUTABLE}-{time.time_ns()}.app'
 
 def running_executables():
     # Not pgrep: it skips its own ancestors, and agents run this script under Switchboard. Not ps: it is setuid and
@@ -182,7 +192,7 @@ except OSError as error:
     print(f'Kept replaced bundles: {error}')
     in_use = None
 
-dest_exec = destination / 'Contents/MacOS/Switchboard'
+dest_exec = destination / 'Contents/MacOS' / EXECUTABLE
 if (in_use is not None and dest_exec.is_file()
         and os.path.realpath(dest_exec) in in_use
         and supports_staged_restart(destination)):

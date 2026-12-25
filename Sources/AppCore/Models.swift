@@ -1,0 +1,579 @@
+import Foundation
+import AgentContract
+import os
+
+public struct Project: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var path: String
+    public var accessMode: AccessMode?
+    /// Default for interactive chats, independent of scheduled execution permissions.
+    public var defaultChatAccessMode: AccessMode?
+    /// Role defaults (`AgentRoleID`); nil falls back to the legacy access modes above.
+    public var chatRoleID: String?
+    public var jobRoleID: String?
+    /// Add-ons (`RoleAddOn` raw values; unknown ones are skipped) new chats get on top of the chat role; scheduled jobs never use them.
+    public var chatRoleAddOns: [String]?
+    /// Folders outside the project a `developer` or `routine-operator` role may use; declared here, never by the agent.
+    public var extraRoots: [AgentPermissionProfile.Root]?
+    /// Ticked `AccessPreset` ids; nil until the suggested ones are filled in (`migrateAccessPresets`).
+    public var accessPresets: [String]?
+    /// Shell commands of roles with a shell run in the command sandbox; nil means on.
+    public var commandSandbox: Bool?
+    /// The project's own command prefixes that run outside the sandbox without a prompt.
+    public var sandboxCommands: [String]?
+    /// Named Keychain items this project's agents may read under the external boundary (`KeychainItemRule`); set only by the user.
+    public var keychainItems: [AgentPermissionProfile.KeychainItem]?
+    /// Network-layer proxy credentials injected by `nono` outside the sandbox (`ProxyCredentialRule`); set only by the user.
+    public var proxyCredentials: [AgentPermissionProfile.ProxyCredential]?
+    /// Provenance of project grants (when, by which source/chat, why). Metadata only; never grants rights.
+    public var grantOrigins: [String: GrantOrigin]?
+    /// Whether the Developer role reads this project's development env files under the external boundary; nil means on.
+    /// Set only by the user in the project settings.
+    public var developmentEnvFiles: Bool?
+    /// Optional outbound network domain allowlist for the external boundary (`nono` proxy); nil/empty keeps outbound network open.
+    public var allowedDomains: [String]?
+    /// Sites a `routine-operator` job may import Chrome cookies for.
+    public var cookieSites: [String]?
+    /// Approved servers from the project's `.mcp.json`: name -> fingerprint of the approved entry (`ProjectMCPServers`).
+    public var mcpServers: [String: String]?
+    /// Sidebar visibility only; chats, permissions and scheduled work are retained.
+    public var hidden: Bool?
+    public var isHidden: Bool { hidden == true }
+    /// Deleted by the user: hidden, its chats archived, and left out of the hidden projects menu. The record stays so
+    /// the archive still lists its chats; restoring one of them or adding the folder again brings the project back.
+    public var removed: Bool?
+    public var isRemoved: Bool { removed == true }
+    /// Agent ID -> model and effort new chats of the project start with; a missing field follows the app default.
+    public var chatModels: [String: ModelChoice]?
+    /// Optional per-project override for delegating Antigravity (Gemini) coding tasks to a Claude CLI worker.
+    public var codingWorker: CodingWorkerOverride?
+    /// The Overview module; nil means off. Set only by the user in the project settings.
+    public var overview: OverviewModule?
+    public var hasOverviewModule: Bool { overview?.enabled == true }
+    public init(path: String) {
+        self.id = UUID(); self.path = URL(fileURLWithPath: path).standardizedFileURL.path
+        self.name = URL(fileURLWithPath: path).lastPathComponent
+    }
+}
+/// Model and reasoning effort for new chats at one level (composer pick, project default). A nil field follows the
+/// next level, ending at the app default.
+public struct ModelChoice: Codable, Hashable, Sendable {
+    public var model: String?
+    public var effort: String?
+    public init(model: String? = nil, effort: String? = nil) { self.model = model; self.effort = effort }
+    public var isEmpty: Bool { model == nil && effort == nil }
+    /// Each field from the first level that sets it, most specific level first.
+    public static func resolve(_ levels: [ModelChoice?]) -> ModelChoice {
+        ModelChoice(model: levels.lazy.compactMap { $0?.model }.first, effort: levels.lazy.compactMap { $0?.effort }.first)
+    }
+}
+public extension Project {
+    /// Sets or clears the project's default for `agent`; an empty choice removes it.
+    mutating func setChatModel(_ choice: ModelChoice, agent: String) {
+        var models = chatModels ?? [:]
+        models[agent] = choice.isEmpty ? nil : choice
+        chatModels = models.isEmpty ? nil : models
+    }
+
+    /// Updates `grantOrigins` after changing presets, folders, commands or Keychain items: stamps newly added or widened
+    /// grants with `source`/`chatID`/`reason` and drops entries for removed grants.
+    mutating func reconcileGrantOrigins(previous: Project, source: String, chatID: String? = nil, reason: String? = nil, now: Date = Date()) {
+        let old = previous.grantOrigins ?? [:]
+        let oldPresets = Set(previous.accessPresets ?? [])
+        let oldFolders = Dictionary((previous.extraRoots ?? []).map { ($0.path, $0.writable) }, uniquingKeysWith: { _, new in new })
+        let oldCommands = Set(previous.sandboxCommands ?? [])
+        let oldKeychain = Set(KeychainItemRule.usable(previous.keychainItems ?? []))
+        let oldProxy = Set(ProxyCredentialRule.usable(previous.proxyCredentials ?? []))
+        let trimmedReason = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let origin = GrantOrigin(addedAt: now, source: source, chatID: chatID?.isEmpty == false ? chatID : nil,
+                                 reason: trimmedReason?.isEmpty == false ? trimmedReason : nil)
+        var next: [String: GrantOrigin] = [:]
+        for preset in accessPresets ?? [] {
+            let key = GrantOrigin.presetKey(preset)
+            if oldPresets.contains(preset) { if let existing = old[key] { next[key] = existing } }
+            else { next[key] = origin }
+        }
+        for root in extraRoots ?? [] {
+            let key = GrantOrigin.folderKey(root.path)
+            if let wasWritable = oldFolders[root.path], !(root.writable && !wasWritable) {
+                if let existing = old[key] { next[key] = existing }
+            } else { next[key] = origin }
+        }
+        for command in sandboxCommands ?? [] {
+            let key = GrantOrigin.commandKey(command)
+            if oldCommands.contains(command) { if let existing = old[key] { next[key] = existing } }
+            else { next[key] = origin }
+        }
+        for item in KeychainItemRule.usable(keychainItems ?? []) {
+            let key = GrantOrigin.keychainKey(item)
+            if oldKeychain.contains(item) { if let existing = old[key] { next[key] = existing } }
+            else { next[key] = origin }
+        }
+        for cred in ProxyCredentialRule.usable(proxyCredentials ?? []) {
+            let key = GrantOrigin.proxyKey(cred.name)
+            if oldProxy.contains(cred) { if let existing = old[key] { next[key] = existing } }
+            else { next[key] = origin }
+        }
+        grantOrigins = next.isEmpty ? nil : next
+    }
+}
+
+/// Validates outbound domain allowlist entries for `nono` proxy `network.allow_domain`.
+/// Accepts plain hostnames (`api.github.com`) and single-leading-wildcard domains (`*.googleapis.com`);
+/// rejects schemes, paths, ports, whitespace, control characters and bare wildcards.
+public enum AllowedDomainRule {
+    public static func normalize(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty, trimmed.count <= 253 else { return nil }
+        guard !trimmed.contains("://"), !trimmed.contains("/"), !trimmed.contains(":"),
+              !trimmed.contains(where: { $0.isWhitespace || $0.isNewline }) else { return nil }
+        let host: Substring
+        if trimmed.hasPrefix("*.") {
+            host = trimmed.dropFirst(2)
+            guard !host.isEmpty, !host.contains("*") else { return nil }
+        } else {
+            guard !trimmed.contains("*") else { return nil }
+            host = Substring(trimmed)
+        }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2 else { return nil }
+        for label in labels {
+            guard !label.isEmpty, label.count <= 63,
+                  !label.hasPrefix("-"), !label.hasSuffix("-"),
+                  label.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { return nil }
+        }
+        return trimmed
+    }
+
+    /// Valid, normalized, deduplicated domains in sorted order.
+    public static func usable(_ raw: [String]) -> [String] {
+        Array(Set(raw.compactMap(normalize))).sorted()
+    }
+}
+
+/// Provenance of a project permission grant: when, by which source/chat, and why it was added.
+/// Metadata only; enforcement never reads this (PERMISSIONS.md, invariant 1).
+public struct GrantOrigin: Codable, Hashable, Sendable {
+    public var addedAt: Date
+    public var source: String
+    public var chatID: String?
+    public var reason: String?
+    public init(addedAt: Date = Date(), source: String, chatID: String? = nil, reason: String? = nil) {
+        self.addedAt = addedAt; self.source = source; self.chatID = chatID; self.reason = reason
+    }
+    public static func presetKey(_ id: String) -> String { "preset:\(id)" }
+    public static func folderKey(_ path: String) -> String { "folder:\(path)" }
+    public static func commandKey(_ prefix: String) -> String { "command:\(prefix)" }
+    public static func keychainKey(_ item: AgentPermissionProfile.KeychainItem) -> String {
+        "keychain:\(KeychainItemRule.label(item))"
+    }
+    public static func proxyKey(_ name: String) -> String { "proxy:\(name)" }
+    public func summary(language: AppLanguage = L10n.language) -> String {
+        let day = addedAt.formatted(date: .abbreviated, time: .omitted)
+        let originLabel = source == "proposal"
+            ? L10n.text("из запроса агента", "from agent request", language: language)
+            : L10n.text("в настройках", "in settings", language: language)
+        var text = L10n.text("Добавлено \(day) (\(originLabel))", "Added \(day) (\(originLabel))", language: language)
+        if let reason, !reason.isEmpty { text += ": \(reason)" }
+        return text
+    }
+}
+public enum AccessMode: String, Codable, CaseIterable, Sendable, UnknownTolerantEnum {
+    case standard, fullAccess
+    public static var unknownFallback: Self { .standard }
+
+    public var title: String { self == .fullAccess ? L10n.text("Полный доступ", "Full access") : L10n.text("С подтверждениями", "Ask for approval") }
+
+}
+/// Legacy decode-only provenance kept on `Chat.handoffOrigin` so existing `metadata.sqlite` rows remain readable and downgrade-safe.
+public struct HandoffProvenance: Codable, Hashable, Sendable {
+    public let id: UUID
+    public let conversation: ConversationID
+    public let session: AgentSessionReference
+    public let revision: String
+    public let capturedAt: Date
+    public init(id: UUID = UUID(), conversation: ConversationID, session: AgentSessionReference, revision: String, capturedAt: Date) {
+        self.id = id; self.conversation = conversation; self.session = session
+        self.revision = revision; self.capturedAt = capturedAt
+    }
+}
+
+public struct Chat: Identifiable, Codable, Hashable, Sendable {
+    /// App identity; never pass this value directly to an engine.
+    public var conversationID: ConversationID { ConversationID(id) }
+    public var nativeSession: AgentSessionReference?
+    public var handoffOrigin: HandoffProvenance?
+    /// The Switchboard chat ID that spawned this chat via a cross-project/task handoff card.
+    public var handoffParentChatID: String?
+    /// The latest completion remains unread until its transcript end is visible.
+    public var unreadCompletionID: String?
+    public var hasUnreadResponse: Bool { unreadCompletionID != nil }
+    /// When the user last read an unread answer here; it delays auto-archiving without reordering the chat like `updated`.
+    public var readAt: Date? = nil
+    /// Short line about the latest finished turn (`TurnRecap`), for the sidebar and notifications.
+    public var recap: String?
+    /// The latest turn ended with an error; cleared by the next successful turn.
+    public var lastTurnFailed: Bool?
+    /// The latest turn stopped on an exhausted usage limit; armed once the user asks to continue after the reset.
+    public var limitResume: LimitResume?
+    /// The user let this chat read the other chats through the chat directory tools.
+    public var chatDirectoryAccess: Bool?
+    /// A chat the archive opened to find other chats: its chat tools carry the search recipe.
+    public var chatSearch: Bool?
+    /// Started from the web client or brought back to it (`WebChats`); the web lists the chat while it stays active.
+    public var webSince: Date?
+    public var isWebVisible: Bool {
+        let sharedSince = webSince ?? (id.hasPrefix("mobile:") ? updated : nil)
+        return WebChats.isVisible(updated: updated, webSince: sharedSince, archived: isArchived)
+    }
+    /// The git branch checked out in the project when the chat's latest turn started; nil outside a repository
+    /// or on a detached HEAD.
+    public var turnBranch: String?
+    /// The chat works in its own git worktree instead of the project folder (`workingDirectory(in:)`); nil for the
+    /// project folder.
+    public var worktree: ChatWorktree?
+    /// The user's current or last job for this chat ("done when" criterion and status); nil until one is started.
+    public var job: ChatJob?
+    /// Persistent stage-by-stage progress for `/cross-review`, surviving turn stops and app restarts.
+    public var crossReview: CrossReviewState?
+    /// Live and latest status of a cross-agent coding worker (`run_coding_worker`), persisted for UI and wakeup idempotency.
+    public var codingWorker: CodingWorkerState?
+    /// Earlier coding workers of this chat, newest first.
+    public var codingWorkerHistory: [CodingWorkerState]?
+    static let maxCodingWorkerHistory = 12
+    /// The current or latest worker, then the earlier ones, newest first.
+    public var allCodingWorkers: [CodingWorkerState] {
+        guard let codingWorker else { return codingWorkerHistory ?? [] }
+        return [codingWorker] + (codingWorkerHistory ?? []).filter { $0.id != codingWorker.id }
+    }
+    /// Makes `worker` the current one and keeps the previous one readable.
+    public mutating func beginCodingWorker(_ worker: CodingWorkerState) {
+        let earlier = allCodingWorkers.filter { $0.id != worker.id }.prefix(Self.maxCodingWorkerHistory)
+        codingWorkerHistory = earlier.isEmpty ? nil : Array(earlier)
+        codingWorker = worker
+    }
+    /// Link to the handoff plan and step this chat executes, when launched from a `/handoff-plan` card.
+    public var handoffPlanRef: HandoffPlanRef?
+    public var sidebarOrder: Int?
+    public var pinned: Bool?
+    public var isPinned: Bool { pinned == true }
+    /// When true, the hourly auto-archive pass skips this chat regardless of inactivity.
+    public var keepActive: Bool?
+    public var isProtectedFromAutoArchive: Bool { keepActive == true }
+    /// The check of the latest finished turn; read it through `currentTurnCheck`.
+    public var turnCheck: TurnCheck?
+    /// The check of this version of the chat; nil once a later turn changed it.
+    public var currentTurnCheck: TurnCheck? { turnCheck?.checkedUpdatedAt == updated ? turnCheck : nil }
+    /// The latest question the user marked resolved without writing here. A later turn that only repeats it does not ask again;
+    /// the user's next message in the chat forgets it.
+    public var resolvedQuestion: String?
+    public var archived: Bool?
+    public var isArchived: Bool { archived == true }
+    /// Non-nil when this chat was archived automatically by the hourly pass; cleared on restore or manual archive.
+    public var autoArchivedAt: Date?
+    public var isAutoArchived: Bool { isArchived && autoArchivedAt != nil }
+    /// When this chat last left the archive; it delays auto-archiving without reordering the chat like `updated`.
+    public var restoredAt: Date?
+    /// True once the agent's own history file was reduced to headlines and metadata (`ActivityRetention`), so the
+    /// launch cleanup skips the file without reading it; cleared when the chat leaves the archive.
+    public var historyReduced: Bool?
+    public var route: RequestRoute?
+    /// Read-only record of one Claude scheduled print run (the run ID). No engine session backs it:
+    /// its transcript exists only in local history and it never dispatches or resumes work.
+    public var scheduledRecord: UUID?
+    public var isScheduledRecord: Bool { scheduledRecord != nil }
+    /// The scheduled job whose run started this chat; stays after the job or its run history is gone.
+    public var scheduledJobID: UUID?
+    /// The project's background chat that carries out card actions (`OverviewActionCenter`).
+    public var overviewHandler: Bool?
+    public var isOverviewHandler: Bool { overviewHandler == true }
+    /// The chat at the bottom of Overview (`OverviewCoordinator`). Lists of chats on the Mac leave it out.
+    public var coordinator: Bool?
+    public var isCoordinator: Bool { coordinator == true }
+    /// The user wrote in this scheduled run's or handler chat, so the sidebar lists it like any other chat.
+    public var userJoined: Bool?
+    public var id: String
+    public var projectID: UUID
+    public var title: String
+    public var model: String
+    public var effort: String?
+    /// Explicit choice in the composer; older chats and untouched drafts use the model default.
+    public var useSubagents: Bool?
+    /// Explicit user override for project verify-build workflow (`true` = disabled, `false` = re-enabled, `nil` = default ON).
+    public var skipVerifyBuild: Bool?
+    public var isVerifyBuildDisabled: Bool { skipVerifyBuild == true }
+    /// Missing legacy values do not inherit a folder-wide permission escalation.
+    public var accessMode: AccessMode?
+    /// Only an explicit true inherits; legacy records retain their stored permissions.
+    public var inheritsProjectAccess: Bool?
+    /// Explicit role (`AgentRoleID`); nil with `inheritsProjectAccess` follows the project, otherwise the legacy `accessMode`.
+    public var roleID: String?
+    /// Add-ons on top of the role (`RoleAddOn`); nil follows the project's `chatRoleAddOns`.
+    public var roleAddOns: [String]?
+    /// Derived from the resolved role; kept for the phone protocol and older call sites.
+    public func resolvedAccessMode(in project: Project, catalog: AgentRoleCatalog = AgentRoleCatalog()) -> AccessMode {
+        resolvedRole(in: project, catalog: catalog).legacyAccessMode
+    }
+    public var updated: Date
+    public init(id: String, projectID: UUID, title: String, model: String) {
+        self.id = id; self.projectID = projectID; self.title = title; self.model = model; updated = Date()
+        self.nativeSession = AgentSessionReference(connection: .originalCodex, nativeID: id)
+    }
+    public init(session: AgentSessionReference, projectID: UUID, title: String, model: String) {
+        self.init(id: UUID().uuidString, projectID: projectID, title: title, model: model)
+        nativeSession = session
+    }
+}
+public struct QueuedMessage: Codable, Identifiable, Sendable, Equatable {
+    /// `threadID` is the historical storage name for the app conversation key.
+    public var conversationID: ConversationID { ConversationID(threadID) }
+    public var id: String
+    public var threadID: String
+    public var projectID: UUID
+    public var text: String
+    public var model: String
+    public var effort: String
+    /// Sent while the app was quitting, so nothing reached the agent; the next launch delivers it once the chat's agent is connected.
+    public var heldForRestart: Bool?
+    public init(id: String, threadID: String, projectID: UUID, text: String, model: String, effort: String) {
+        self.id = id; self.threadID = threadID; self.projectID = projectID
+        self.text = text; self.model = model; self.effort = effort
+    }
+}
+public extension Array where Element == QueuedMessage {
+    /// Moves a message to `position` among its own chat's messages; the drain sends each chat's first message next, so this
+    /// is its delivery order. Other chats' messages keep their slots. `pinned` messages are already claimed for delivery:
+    /// nil when one of them would move, or when the message is missing or already there.
+    func movingQueued(_ id: String, toChatPosition position: Int, pinned: Set<String> = []) -> [QueuedMessage]? {
+        guard let message = first(where: { $0.id == id }), !pinned.contains(id) else { return nil }
+        let slots = indices.filter { self[$0].threadID == message.threadID }
+        var chat = slots.map { self[$0] }
+        guard let from = chat.firstIndex(where: { $0.id == id }) else { return nil }
+        let to = Swift.min(Swift.max(position, 0), chat.count - 1)
+        guard to != from else { return nil }
+        chat.insert(chat.remove(at: from), at: to)
+        // A claimed message keeps its place: nothing moves past it.
+        for (offset, item) in chat.enumerated() where pinned.contains(item.id) {
+            guard self[slots[offset]].id == item.id else { return nil }
+        }
+        var result = self
+        for (slot, item) in zip(slots, chat) { result[slot] = item }
+        return result
+    }
+}
+/// Explicit model override for archive summaries.
+public struct ArchiveSummaryModelChoice: Codable, Hashable, Sendable {
+    public var connection: AgentConnectionID
+    public var model: String
+    public init(connection: AgentConnectionID, model: String) {
+        self.connection = connection
+        self.model = model
+    }
+}
+
+/// What the user picked for the Overview coordinator. It also holds for its later conversations.
+public struct CoordinatorModelChoice: Codable, Hashable, Sendable {
+    public var connection: AgentConnectionID
+    /// Absent fields follow the defaults of a new chat.
+    public var choice: ModelChoice
+    public init(connection: AgentConnectionID, choice: ModelChoice = ModelChoice()) {
+        self.connection = connection
+        self.choice = choice
+    }
+}
+
+/// A stored enum that reads a value it does not know as `unknownFallback`. `SavedState` is one JSON value, so otherwise
+/// a single case stored by a newer build would leave an older one with no chats and no projects.
+/// The fallback must be safe to act on: never one that runs, launches, approves or reports success.
+public protocol UnknownTolerantEnum: RawRepresentable, Decodable where RawValue == String {
+    static var unknownFallback: Self { get }
+}
+extension UnknownTolerantEnum {
+    public init(from decoder: any Decoder) throws {
+        if let known = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) { self = known; return }
+        self = .unknownFallback
+        decoder.recordDowngrade()
+    }
+}
+
+/// Set while decoding when a stored value of a newer build was replaced by its fallback: saving the state would then lose it.
+/// `AppStore` passes one under `SavedState.downgradeReportKey`; other decoders have none and record nothing.
+final class DowngradeReport: Sendable {
+    private let lossy = OSAllocatedUnfairLock(initialState: false)
+    var isLossy: Bool { lossy.withLock { $0 } }
+    func record() { lossy.withLock { $0 = true } }
+}
+extension Decoder {
+    func recordDowngrade() { (userInfo[SavedState.downgradeReportKey] as? DowngradeReport)?.record() }
+}
+
+public struct SavedState: Codable, Sendable {
+    static let downgradeReportKey = CodingUserInfoKey(rawValue: "SavedState.downgradeReport")!
+    public var identityVersion: Int? = 2
+    /// `model` and `defaultRoute` belong to this connection, never another engine.
+    public var defaultConnection: AgentConnectionID? = .originalCodex
+    public var claudeModel: String?
+    /// Legacy boolean archive-only opt-in; migrated through `resolvedArchiveSummaryModel`.
+    public var archiveSummariesUseCodex: Bool?
+    /// Explicit archive summary target agent and model. Absent keeps the archived chat's own agent and model.
+    public var archiveSummaryModel: ArchiveSummaryModelChoice?
+    public var resolvedArchiveSummaryModel: ArchiveSummaryModelChoice? {
+        if let archiveSummaryModel { return archiveSummaryModel }
+        if archiveSummariesUseCodex == true {
+            return ArchiveSummaryModelChoice(connection: .originalCodex, model: CodexModelDefaults.model)
+        }
+        return nil
+    }
+    /// Absent until the user picks a model for the coordinator; it then follows the app default like a new chat.
+    public var coordinatorModel: CoordinatorModelChoice?
+    /// The unsent message in the coordinator's field; absent when it is empty.
+    public var coordinatorDraft: String?
+    /// Absent means on: Switchboard checks hourly and archives chats inactive longer than `resolvedAutoArchiveTimeout`.
+    public var autoArchiveInactiveChats: Bool?
+    public var isAutoArchiveEnabled: Bool { autoArchiveInactiveChats != false }
+    /// Inactivity timeout in hours (`AutoArchiveTimeout`); absent defaults to 1 hour.
+    public var autoArchiveTimeoutHours: Int?
+    public var resolvedAutoArchiveTimeout: AutoArchiveTimeout {
+        autoArchiveTimeoutHours.flatMap(AutoArchiveTimeout.init(rawValue:)) ?? .oneHour
+    }
+    /// Default model of new chats for agents whose models come from their sessions (Gemini CLI), by agent ID; absent or
+    /// empty keeps the agent's own default. `model` stays the setting of the first agent with listed models.
+    public var agentModels: [String: String]?
+    /// Empty or absent keeps the CLI default reasoning effort.
+    public var claudeEffort: String?
+    /// Advisor for Claude chats on a weaker main model ("opus", "fable"); absent or empty runs without one.
+    public var claudeAdvisor: String?
+    public var browserEnabled: Bool?
+    /// Absent means on: interactive chats with the My Chrome add-on may use the user's Chrome via the Switchboard extension.
+    public var userChromeEnabled: Bool?
+    /// App-owned IMAP/SMTP mail connector settings (password stays in Keychain under `Switchboard.Mail.v1`).
+    public var mailAccount: MailAccountConfig?
+    public var defaultRoute: RequestRoute?
+    public var queuedMessages: [QueuedMessage]?
+    /// Custom roles; presets always exist.
+    public var roles: AgentRoleCatalog?
+    /// Set once the legacy access modes were mapped to roles.
+    public var roleMigration: RoleMigrationRecord?
+    /// Folders for every project (`SharedRoots`), applied like a project's own folders to roles that accept them.
+    /// Absent means none; older saved states decode without the key.
+    public var sharedRoots: [AgentPermissionProfile.Root]?
+    /// Optional central backlog hub configured by the user (Settings → Advanced → Backlog).
+    /// Passed to app-owned backlog MCP tools (`switchboard_chats`) outside the sandbox; never modified by agents.
+    public var backlogHub: BacklogHubConfig?
+    public var projects: [Project] = []
+    public var chats: [Chat] = []
+    public var model: String = CodexModelDefaults.model
+    /// One-time adoption of the requested app default; later user choices remain authoritative.
+    public var codexSolDefaultApplied: Bool?
+    /// One-time move of GPT-6.1 Sol defaults to GPT-6.2 Sol (`applyCodexSol62Default`).
+    public var codexSol62DefaultApplied: Bool?
+    /// One-time move of Claude Opus 5.5 defaults to Opus 5.6 (`applyClaudeOpus56Default`).
+    public var claudeOpus56DefaultApplied: Bool?
+    /// Actions the user started on project cards, until the project's data shows their result.
+    public var overviewActions: [OverviewActionRecord]?
+    /// App-owned control state for multi-step `/handoff-plan` workflows, keyed by lowercase `planID`.
+    public var handoffPlanControls: [String: HandoffPlanControl]?
+    /// Global default for delegating Antigravity (Gemini) coding tasks to a Claude CLI worker (`run_coding_worker`).
+    public var codingWorker: CodingWorkerSettings?
+    public var resolvedCodingWorker: CodingWorkerSettings { (codingWorker ?? .default).clamped }
+    public init() {}
+
+    /// Move onto a project's position: before it when moving up, after it when moving down.
+    @discardableResult public mutating func moveProject(_ id: UUID, to targetID: UUID) -> Bool {
+        guard id != targetID,
+              let source = projects.firstIndex(where: { $0.id == id }),
+              let target = projects.firstIndex(where: { $0.id == targetID }) else { return false }
+        let project = projects.remove(at: source)
+        projects.insert(project, at: target)
+        return true
+    }
+
+    public func orderedChats(projectID: UUID, archived: Bool) -> [Chat] {
+        Self.sidebarOrdered(chats.filter { $0.projectID == projectID && $0.isArchived == archived })
+    }
+    /// Sidebar order within a project: the saved order, new chats above it, the rest by last update.
+    static func sidebarOrdered(_ chats: [Chat]) -> [Chat] {
+        chats.sorted {
+            switch ($0.sidebarOrder, $1.sidebarOrder) {
+            case let (a?, b?) where a != b: return a < b
+            case (nil, _?): return true // New chats appear above the saved order.
+            case (_?, nil): return false
+            default: return $0.updated == $1.updated ? $0.id < $1.id : $0.updated > $1.updated
+            }
+        }
+    }
+
+    @discardableResult public mutating func moveChat(_ id: String, to targetID: String) -> Bool {
+        guard id != targetID, let source = chats.first(where: { $0.id == id }),
+              let target = chats.first(where: { $0.id == targetID }),
+              source.projectID == target.projectID, source.isArchived == target.isArchived else { return false }
+        var siblings = orderedChats(projectID: source.projectID, archived: source.isArchived)
+        guard let from = siblings.firstIndex(where: { $0.id == id }),
+              let to = siblings.firstIndex(where: { $0.id == targetID }) else { return false }
+        siblings.insert(siblings.remove(at: from), at: to)
+        let ranks = Dictionary(uniqueKeysWithValues: siblings.enumerated().map { ($0.element.id, $0.offset) })
+        for index in chats.indices {
+            if let rank = ranks[chats[index].id] { chats[index].sidebarOrder = rank }
+        }
+        return true
+    }
+
+    @discardableResult public mutating func toggleChatPin(_ id: String) -> Bool {
+        guard let index = chats.firstIndex(where: { $0.id == id }) else { return false }
+        chats[index].pinned = !chats[index].isPinned
+        return true
+    }
+
+    @discardableResult public mutating func toggleChatKeepActive(_ id: String) -> Bool {
+        guard let index = chats.firstIndex(where: { $0.id == id }) else { return false }
+        chats[index].keepActive = chats[index].isProtectedFromAutoArchive ? nil : true
+        return true
+    }
+}
+
+public enum Locations {
+    /// `SWITCHBOARD_DATA_ROOT` replaces the folder; the test runner sets it so tests never touch the user's data.
+    public static var root: URL {
+        if let override { return override }
+        return applicationSupport.appendingPathComponent(AppIdentity.dataDirName, isDirectory: true)
+    }
+    /// The data folder before the rename to Switchboard (2026-10-17). `LegacyDataMigration` moves it to `root`
+    /// once and leaves a symbolic link here, so paths recorded in chats and other projects keep resolving.
+    /// Remove when no stored path uses the old folder.
+    public static var legacyRoot: URL {
+        if let override { return override.deletingLastPathComponent().appendingPathComponent(AppIdentity.legacyDataDirName, isDirectory: true) }
+        return applicationSupport.appendingPathComponent(AppIdentity.legacyDataDirName, isDirectory: true)
+    }
+    private static var override: URL? {
+        guard let path = ProcessInfo.processInfo.environment["SWITCHBOARD_DATA_ROOT"], !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+    private static var applicationSupport: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    }
+    public static var codexHome: URL { root.appendingPathComponent("codex", isDirectory: true) }
+    public static var claudeHome: URL { root.appendingPathComponent("claude", isDirectory: true) }
+    public static var antigravityHome: URL { root.appendingPathComponent("antigravity", isDirectory: true) }
+    /// App-managed agent CLIs installed by `BinaryArchiveInstaller`.
+    public static var agentsHome: URL { root.appendingPathComponent("agents", isDirectory: true) }
+    public static var automations: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/automations") }
+
+}
+
+extension ResponseTiming {
+    public func label(language: AppLanguage = L10n.language) -> String {
+        guard let elapsed = durationSeconds ?? startedAt.map({ completedAt.timeIntervalSince($0) }),
+              elapsed.isFinite, elapsed >= 0, elapsed < Double(Int.max) else {
+            return L10n.text("Работа завершена", "Work finished", language: language)
+        }
+        let duration = Self.duration(Int(elapsed), language: language)
+        return L10n.text("Работал \(duration)", "Worked for \(duration)", language: language)
+    }
+    /// Compact elapsed time shared by finished responses and the live working row.
+    public static func duration(_ seconds: Int, language: AppLanguage = L10n.language) -> String {
+        seconds >= 60
+            ? L10n.text("\(seconds / 60) мин \(seconds % 60) с", "\(seconds / 60)m \(seconds % 60)s", language: language)
+            : L10n.text("\(seconds) с", "\(seconds)s", language: language)
+    }
+}

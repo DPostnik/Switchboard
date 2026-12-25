@@ -8,7 +8,7 @@ class SlugTests(unittest.TestCase):
         self.assertEqual(slugify("Ship Small"), "ship-small")
 
     def test_outer_whitespace(self):
-        self.assertEqual(slugify("  Context Desk  "), "context-desk")
+        self.assertEqual(slugify("  Outer Space  "), "outer-space")
 
     def test_repeated_whitespace(self):
         self.assertEqual(slugify("Ship   Small"), "ship-small")

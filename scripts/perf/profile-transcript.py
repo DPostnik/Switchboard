@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-MODULES = ['ContextDesk', 'AgentContract', 'ContextCore', 'ContextTranscript', 'ClaudeAdapter', 'CodexAdapter',
+MODULES = ['AppUI', 'AgentContract', 'AppCore', 'AppTranscript', 'ClaudeAdapter', 'CodexAdapter',
            'ACPAdapter', 'FringeProtocol']
 
 
@@ -34,15 +34,15 @@ def main():
          '--force-resolved-versions', '--filter', '^$'])
     cap = args.config.capitalize()
     release = ROOT / f'.build/out/Products/{cap}'
-    if (release / 'ContextDesk.o').is_file():
+    if (release / 'AppUI.o').is_file():
         objects = [release / (name + '.o') for name in MODULES]
         includes = [release]
     else:
-        # Legacy layout when ContextDesk was an executable target.
-        intermediate = ROOT / f'.build/out/Intermediates.noindex/ContextDesk.build/{cap}'
-        objects = list(intermediate.glob('ContextDesk--*-testable-t.build/Objects-normal/*/*.o'))
+        # Legacy layout when AppUI was an executable target.
+        intermediate = ROOT / f'.build/out/Intermediates.noindex/WorkspaceApp.build/{cap}'
+        objects = list(intermediate.glob('AppUI--*-testable-t.build/Objects-normal/*/*.o'))
         if objects:
-            objects += [release / (name + '.o') for name in MODULES if name != 'ContextDesk']
+            objects += [release / (name + '.o') for name in MODULES if name != 'AppUI']
             includes = [release]
         else:
             # Standard SwiftPM backend.
@@ -53,7 +53,7 @@ def main():
             includes = [release / 'Modules']
     if not objects or not all(p.is_file() for p in objects):
         raise RuntimeError(f'{cap} object layout unavailable; no measurement was made.')
-    with tempfile.TemporaryDirectory(prefix='context-desk-cpu-') as directory:
+    with tempfile.TemporaryDirectory(prefix='switchboard-cpu-') as directory:
         executable = Path(directory) / 'TranscriptCPUProbe'
         opt = ['-O'] if args.config == 'release' else ['-Onone']
         command = ['xcrun', 'swiftc', '-sdk', sdk, *opt, '-parse-as-library']

@@ -1,5 +1,5 @@
 import Foundation
-import ContextCore
+import AppCore
 import AgentContract
 
 /// Launches only the bounded extension adapter with authority issued by the native app.

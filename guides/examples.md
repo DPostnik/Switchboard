@@ -9,7 +9,7 @@ These examples use synthetic data. Make disposable copies so an agent can edit i
 From the repository root:
 
 ```sh
-DEMO_ROOT="$(mktemp -d /tmp/context-desk-demo.XXXXXX)"
+DEMO_ROOT="$(mktemp -d /tmp/switchboard-demo.XXXXXX)"
 cp -R examples/code-fix "$DEMO_ROOT/code-fix"
 printf 'Open this project in Switchboard: %s\n' "$DEMO_ROOT/code-fix"
 cd "$DEMO_ROOT/code-fix"
@@ -46,7 +46,7 @@ Keep it running. The default address is `http://127.0.0.1:8765/?snapshot=1`. If 
 Create a disposable agent workspace in another terminal:
 
 ```sh
-BROWSER_DEMO="$(mktemp -d /tmp/context-desk-browser-demo.XXXXXX)"
+BROWSER_DEMO="$(mktemp -d /tmp/switchboard-browser-demo.XXXXXX)"
 cp examples/browser-routine/AGENTS.md "$BROWSER_DEMO/AGENTS.md"
 printf '[]\n' > "$BROWSER_DEMO/seen.json"
 printf 'Open this project in Switchboard: %s\n' "$BROWSER_DEMO"

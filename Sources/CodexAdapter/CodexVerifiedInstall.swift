@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 import os
-import ContextCore
+import AppCore
 
 /// A nightly pass applies only to the exact native executable selected inside Switchboard's managed install.
 enum CodexVerifiedInstall {

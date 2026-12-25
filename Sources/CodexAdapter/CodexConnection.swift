@@ -1,6 +1,6 @@
 import Foundation
 import os
-import ContextCore
+import AppCore
 
 /// A reply over the line limit. The request is not retried; a reader may fetch the same data in smaller pages.
 struct CodexReplyTooLarge: LocalizedError, Sendable {
@@ -170,8 +170,10 @@ struct CodexReplyTooLarge: LocalizedError, Sendable {
             for await data in chunks.stream { await self?.ingest(data, token: token) }
         }
         do {
+            // `context_desk` is a legacy alias: Codex puts this name into its user agent. Step 3 renames it after checking that
+            // nothing (threads, rate limits, `serverUserAgent` readers) depends on the old value.
             let initialized = try await request("initialize", params: .object([
-                "clientInfo": .object(["name": .string("context_desk"), "title": .string("Switchboard"), "version": .string("0.1.0")]),
+                "clientInfo": .object(["name": .string("context_desk"), "title": .string(AppIdentity.displayName), "version": .string("0.1.0")]),
                 "capabilities": .object(["experimentalApi": .bool(true)])
             ]))
             serverUserAgent = initialized["userAgent"].string

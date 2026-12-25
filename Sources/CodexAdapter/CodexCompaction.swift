@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 /// Context size around a Codex compaction. In Codex 0.160.0 the `contextCompaction` item carries only its id
 /// (`{ "type": "contextCompaction", id }`) and the deprecated `thread/compacted` notification only thread and turn, so the

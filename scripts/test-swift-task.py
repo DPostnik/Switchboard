@@ -15,23 +15,23 @@ spec.loader.exec_module(swift_task)
 
 
 def test_targets_for_filters():
-    both = ('ContextCoreTests', 'ContextDeskTests')
+    both = ('AppCoreTests', 'AppUITests')
     assert swift_task.targets_for_filters([]) == both
-    assert swift_task.targets_for_filters(['QueueTests']) == ('ContextDeskTests',)
-    assert swift_task.targets_for_filters(['AgentCommandPolicyTests']) == ('ContextCoreTests',)
+    assert swift_task.targets_for_filters(['QueueTests']) == ('AppUITests',)
+    assert swift_task.targets_for_filters(['AgentCommandPolicyTests']) == ('AppCoreTests',)
     assert swift_task.targets_for_filters(['QueueTests', 'AgentCommandPolicyTests']) == both
-    assert swift_task.targets_for_filters(['ContextCoreTests.someTest']) == ('ContextCoreTests',)
-    assert swift_task.targets_for_filters(['ContextDeskTests.someTest']) == ('ContextDeskTests',)
-    assert swift_task.targets_for_filters([r'(?:^|[/.])(?:AgentCommandPolicyTests|ExternalSandboxTests)\.swift:']) == ('ContextCoreTests',)
-    assert swift_task.targets_for_filters([r'(?:^|[/.])(?:QueueTests|MobileInteractionTests)\.swift:']) == ('ContextDeskTests',)
+    assert swift_task.targets_for_filters(['AppCoreTests.someTest']) == ('AppCoreTests',)
+    assert swift_task.targets_for_filters(['AppUITests.someTest']) == ('AppUITests',)
+    assert swift_task.targets_for_filters([r'(?:^|[/.])(?:AgentCommandPolicyTests|ExternalSandboxTests)\.swift:']) == ('AppCoreTests',)
+    assert swift_task.targets_for_filters([r'(?:^|[/.])(?:QueueTests|MobileInteractionTests)\.swift:']) == ('AppUITests',)
     assert swift_task.targets_for_filters([r'(?:^|[/.])(?:QueueTests|AgentCommandPolicyTests)\.swift:']) == both
     # Bare function names, @Suite names, and unknown regexes must safely fall back to all targets.
     assert swift_task.targets_for_filters(['chatControlsDoNotPushTextOutsideNarrowDetail']) == both
     assert swift_task.targets_for_filters(['UnknownFileTests']) == both
     assert swift_task.targets_for_filters([r'[./](?:someFailedTest)\(']) == both
 
-    assert swift_task.targets_for_filters([r'^ContextCoreTests\.a\(', r'^ContextCoreTests\.Suite/']) == ('ContextCoreTests',)
-    assert swift_task.targets_for_filters([r'^ContextCoreTests\.a\(', r'^ContextDeskTests\.b\(']) == both
+    assert swift_task.targets_for_filters([r'^AppCoreTests\.a\(', r'^AppCoreTests\.Suite/']) == ('AppCoreTests',)
+    assert swift_task.targets_for_filters([r'^AppCoreTests\.a\(', r'^AppUITests\.b\(']) == both
 
 
 CORE_FIXTURE = """
@@ -66,21 +66,21 @@ extension Mixed {
 
 def test_tagged_test_patterns():
     with tempfile.TemporaryDirectory() as root:
-        for target, source in [('ContextCoreTests', CORE_FIXTURE), ('ContextDeskTests', DESK_FIXTURE)]:
+        for target, source in [('AppCoreTests', CORE_FIXTURE), ('AppUITests', DESK_FIXTURE)]:
             (Path(root) / target).mkdir()
             (Path(root) / target / 'Fixture.swift').write_text(source)
         critical = swift_task.tagged_test_patterns('critical', root)
         assert critical == [
-            r'^ContextCoreTests\.topLevel\(', r'^ContextCoreTests\.multiLine\(', r'^ContextDeskTests\.WholeSuite/',
-            r'^ContextDeskTests\.Mixed/(?:\w+/)*inside\(', r'^ContextDeskTests\.Mixed/(?:\w+/)*deep\(', r'^ContextDeskTests\.afterSuite\(',
+            r'^AppCoreTests\.topLevel\(', r'^AppCoreTests\.multiLine\(', r'^AppUITests\.WholeSuite/',
+            r'^AppUITests\.Mixed/(?:\w+/)*inside\(', r'^AppUITests\.Mixed/(?:\w+/)*deep\(', r'^AppUITests\.afterSuite\(',
         ], critical
-        assert swift_task.tagged_test_patterns('quarantine', root) == [r'^ContextCoreTests\.multiLine\(']
+        assert swift_task.tagged_test_patterns('quarantine', root) == [r'^AppCoreTests\.multiLine\(']
         matches = lambda test_id: any(re.search(pattern, test_id) for pattern in critical)
-        assert matches('ContextDeskTests.Mixed/Nested/deep(value:)/Fixture.swift:12:9')
-        assert not matches('ContextDeskTests.Mixed/outside()/Fixture.swift:7:5')
-        assert not matches('ContextCoreTests.topLevelOther()/Fixture.swift:4:1')
+        assert matches('AppUITests.Mixed/Nested/deep(value:)/Fixture.swift:12:9')
+        assert not matches('AppUITests.Mixed/outside()/Fixture.swift:7:5')
+        assert not matches('AppCoreTests.topLevelOther()/Fixture.swift:4:1')
         # A tagged test that cannot be resolved must fail loudly, never drop out of the selection.
-        (Path(root) / 'ContextCoreTests/Fixture.swift').write_text('@Test(.tags(.critical)) func `raw name`() {}\n')
+        (Path(root) / 'AppCoreTests/Fixture.swift').write_text('@Test(.tags(.critical)) func `raw name`() {}\n')
         try:
             swift_task.tagged_test_patterns('critical', root)
         except RuntimeError:

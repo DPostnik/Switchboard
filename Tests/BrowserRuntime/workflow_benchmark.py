@@ -33,7 +33,7 @@ def main():
                                  for name in ('server.py', 'cards.js')}}
     def persist():
         (args.output / 'results.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
-    with tempfile.TemporaryDirectory(prefix='context-desk-workflow-pilot-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='switchboard-workflow-pilot-') as tmp:
         root = Path(tmp)
         (root / 'runtime.json').write_bytes((ROOT / 'runtime.json').read_bytes())
         (root / ('chrome-devtools-' + LOCK['version'])).symlink_to(ROOT / ('chrome-devtools-' + LOCK['version']))

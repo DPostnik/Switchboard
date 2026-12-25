@@ -1,5 +1,5 @@
 import Foundation
-import ContextCore
+import AppCore
 import AgentContract
 
 extension CodexClient {

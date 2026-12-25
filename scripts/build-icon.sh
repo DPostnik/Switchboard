@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source_icon="$PWD/Assets/AppIcon/source-v1.png"
-iconset="$PWD/build/ContextDesk.iconset"
+iconset="$PWD/build/AppIcon.iconset"
 mkdir -p "$iconset"
 # Format conversion only: preserve the generated artwork and its alpha channel.
 for size in 16 32 128 256 512; do

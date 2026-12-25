@@ -1,0 +1,279 @@
+import AgentContract
+import AppCore
+import AppTranscript
+import Foundation
+
+/// The chat at the bottom of Overview: one for all projects. The user gives it tasks and asks what is going on; it prepares
+/// launch cards, which only the user starts (PERMISSIONS.md section 4). It is an ordinary chat with the project's own role,
+/// marked `Chat.coordinator`; `CoordinatorNote` tells the agent its part with every message.
+@MainActor final class OverviewCoordinator: ObservableObject {
+    private unowned let model: WorkspaceModel
+    /// The page shows the chat while another one is open, so its messages have their own copy.
+    let transcript = TranscriptPresentation()
+    let composer = ComposerState()
+    /// The first message is creating the chat.
+    @Published private(set) var starting = false
+    /// The user's change of provider is connecting the new agent and closing the old conversation.
+    @Published private(set) var changingAgent = false
+    /// The panel shows its conversation. Only the user's focus, clicks and messages open it, never a reply.
+    @Published var isExpanded = false
+    /// Moves keyboard focus into the message field.
+    @Published private(set) var composerFocusRequest: UUID?
+    /// Counts `open()`, so the click that asked for the panel does not close it (`CoordinatorPanelEvents`).
+    private(set) var openings = 0
+    /// The chat whose messages `transcript` holds.
+    private var loadedChatID: String?
+    /// The project page that was open when a message was written, by message ID: a queued message goes out later.
+    private var pages: [String: String] = [:]
+
+    private var draftTask: Task<Void, Never>?
+    static let draftDelay: Duration = .milliseconds(400)
+
+    init(model: WorkspaceModel) {
+        self.model = model
+        composer.onChange = { [weak self] _ in self?.scheduleDraft() }
+    }
+
+    func open() { openings += 1; isExpanded = true }
+    func focusComposer() { composerFocusRequest = UUID() }
+    /// The panel left the screen: a new one must not take the focus for an old request.
+    func dropFocusRequest() { composerFocusRequest = nil }
+    /// `WorkspaceModel.addDroppedFiles` for the coordinator's draft.
+    func addDroppedFiles(_ urls: [URL]) {
+        let updated = DroppedFiles.appending(DroppedFiles.preserving(urls, in: DroppedFiles.directory), to: composer.text)
+        guard updated != composer.text else { return }
+        composer.text = updated
+        focusComposer()
+    }
+
+    var chat: Chat? {
+        model.activeChats.filter { chat in chat.isCoordinator && model.state.visibleProjects.contains { $0.id == chat.projectID } }.max { $0.updated < $1.updated }
+    }
+    /// The backlog hub knows about every project; without one the coordinator lives in the first project.
+    var home: Project? {
+        let projects = model.state.visibleProjects
+        return projects.first { $0.path == model.backlogHub?.hubPath } ?? projects.first
+    }
+
+    // MARK: Model
+
+    /// The conversation's agent; before the first message, the one that will start it.
+    var agent: AgentConnectionID? {
+        if let connection = chat?.nativeSession?.connection { return connection }
+        let supported = agents
+        return [state.coordinatorModel?.connection, model.backgroundChatAgent].lazy.compactMap { $0 }.first(where: supported.contains) ?? supported.first
+    }
+    /// Installed agents that give the coordinator its chat tools and keep every restriction of its role.
+    var agents: [AgentConnectionID] {
+        guard let project = chat.flatMap({ model.project($0.projectID) }) ?? home else { return [] }
+        let role = chat?.resolvedRole(in: project, catalog: model.roleCatalog) ?? project.chatRole(model.roleCatalog)
+        let permissions = role.profile(for: project, addOns: [], coordinator: true)
+        return model.selectableAgentIDs.filter {
+            model.traits($0).contains(.chatDirectory) && model.agentState($0).descriptor?.permissions.unmet(permissions).isEmpty != false
+        }
+    }
+    /// What the next message is sent with.
+    var selection: (model: String, effort: String) {
+        if let chat { return (model.dispatchModel(chat), model.dispatchEffort(chat)) }
+        guard let agent else { return ("", "") }
+        return newSelection(agent)
+    }
+    /// The user's pick while the agent still runs it, otherwise the defaults of a new chat.
+    private func newSelection(_ agent: AgentConnectionID) -> (model: String, effort: String) {
+        let saved = state.coordinatorModel.flatMap { $0.connection == agent ? $0.choice : nil } ?? ModelChoice()
+        let id = saved.model.flatMap { runs($0, on: agent) ? $0 : nil } ?? model.resolvedDefaultModel(agent, project: home?.id)
+        let effort = saved.effort ?? model.resolvedDefaultEffort(agent, project: home?.id)
+        return (id, model.traits(agent).contains(.sessionModels) ? model.sessionEffort(effort, model: id, agent: agent) : effort)
+    }
+    private func runs(_ id: String, on agent: AgentConnectionID) -> Bool {
+        if let catalog = model.modelCatalog(agent) { return catalog.requirementNote(id) == nil }
+        let listed = model.agentState(agent).models
+        return id.isEmpty || listed.isEmpty || listed.contains { $0.id == id }
+    }
+    private var state: SavedState { model.state }
+
+    var canChangeModel: Bool {
+        !starting && !changingAgent && chat.map { !model.isBusy(threadID: $0.id) && !model.isSending(threadID: $0.id) && !model.isChangingChat($0.id) } != false
+    }
+    func select(model id: String) {
+        guard canChangeModel else { return }
+        if let index = chat.flatMap({ model.chatIndex($0.id) }) { model.setModel(id, chatAt: index) }
+        else { pick(ModelChoice(model: id)) }
+    }
+    func select(effort: String) {
+        guard canChangeModel else { return }
+        if let index = chat.flatMap({ model.chatIndex($0.id) }) { model.setEffort(effort, chatAt: index) }
+        else { pick(ModelChoice(model: selection.model, effort: effort)) }
+    }
+    private func pick(_ choice: ModelChoice) {
+        guard let agent else { return }
+        model.state.coordinatorModel = CoordinatorModelChoice(connection: agent, choice: choice)
+        model.persist()
+    }
+
+    /// Why the conversation cannot be closed now, for another provider or a new conversation; nil when it can.
+    var agentChangeRefusal: String? {
+        guard let chat else { return nil }
+        if model.queuedMessages.contains(where: { $0.threadID == chat.id }) || model.handoffProposalsByChat[chat.id]?.isEmpty == false || model.settingsProposalsByChat[chat.id]?.isEmpty == false {
+            return L10n.text("В этом разговоре есть нерешённая карточка или сообщение в очереди. Сначала разбери их.",
+                             "This conversation has an undecided card or a queued message. Settle it first.")
+        }
+        if model.browserAssist.items.contains(where: { $0.chatID == chat.id }) {
+            return L10n.text("Координатор ждёт тебя во вкладке браузера. Сначала закончи с ней.",
+                             "The coordinator waits for you in a browser tab. Finish there first.")
+        }
+        if model.backgroundWorkChatIDs.contains(chat.id) || model.isCrossReviewActive(chatID: chat.id) || model.codingWorkerHoldsChat(chat.id) {
+            return L10n.text("Координатор ещё ждёт фоновую работу. Разговор можно закрыть, когда она закончится.",
+                             "The coordinator still waits for background work. The conversation can be closed when it ends.")
+        }
+        if chat.limitResume?.isArmed == true || model.restartWaitingChatIDs.contains(chat.id) {
+            return L10n.text("Разговор продолжится сам после восстановления лимита или перезапуска приложения. Сейчас его нельзя закрыть.",
+                             "The conversation continues by itself after the limit resets or the app restarts. It cannot be closed now.")
+        }
+        guard model.canArchiveChat(chat.id) else {
+            return L10n.text("Сейчас разговор нельзя закрыть: координатор отвечает, ждёт тебя или его агент не подключён.",
+                             "The conversation cannot be closed now: the coordinator is replying, waits for you, or its agent is not connected.")
+        }
+        return nil
+    }
+    /// A session belongs to its agent, so another provider needs a new conversation; the current one goes to the archive.
+    /// The new agent must be ready first: a failure leaves everything as it was.
+    func select(agent: AgentConnectionID) async {
+        guard canChangeModel, agent != self.agent, agents.contains(agent), agentChangeRefusal == nil else { return }
+        changingAgent = true; defer { changingAgent = false }
+        do { try await model.requireReadyAgent(agent) }
+        catch { model.error = error.localizedDescription; return }
+        // Connecting takes a while and reports what the agent can enforce.
+        guard agents.contains(agent) else {
+            model.error = L10n.text("Агент \(model.agentName(agent)) не поддерживает роль координатора. Ничего не изменилось.",
+                                    "\(model.agentName(agent)) does not support the coordinator's role. Nothing was changed.")
+            return
+        }
+        if let chat {
+            if let refusal = agentChangeRefusal { model.error = refusal; return }
+            await model.archiveChats([chat.id])
+            // `archiveChats` has shown the reason.
+            guard model.isArchived(chat.id) else { return }
+        }
+        model.state.coordinatorModel = CoordinatorModelChoice(connection: agent)
+        model.persist()
+        await load()
+    }
+
+    // MARK: Messages
+
+    func transcript(of chat: String) -> TranscriptPresentation? { chat == loadedChatID ? transcript : nil }
+    func setPhase(_ id: String, _ phase: String) {
+        guard var item = transcript.items.last(where: { $0.id == id }) else { return }
+        item.phase = phase
+        transcript.merge(item)
+    }
+    func remove(_ id: String) {
+        guard transcript.items.contains(where: { $0.id == id }) else { return }
+        transcript.replace(transcript.items.filter { $0.id != id })
+    }
+
+    /// Loads the saved messages of the current chat once; later ones arrive as events.
+    func load() async {
+        guard !starting, chat?.id != loadedChatID else { return }
+        transcript.cancelPending(); transcript.replace([])
+        loadedChatID = chat?.id
+        guard let id = loadedChatID else { return }
+        let saved = try? await model.store.loadTranscript(conversationID: id)
+        guard loadedChatID == id, let saved else { return }
+        let arrived = transcript.items
+        transcript.replace(LocalHistory.items(saved))
+        arrived.forEach(transcript.merge)
+    }
+
+    /// Taken once: the message goes out with it.
+    func note(for message: String) -> String {
+        CoordinatorNote.text(project: pages.removeValue(forKey: message))
+    }
+
+    /// The message will not go out under its own ID.
+    func forgetPage(for message: String) { pages[message] = nil }
+
+    // MARK: Draft
+
+    /// `WorkspaceModel.state` changes only after a pause: each change of it renders the window again.
+    private func scheduleDraft() {
+        draftTask?.cancel()
+        draftTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.draftDelay)
+            guard !Task.isCancelled else { return }
+            self?.flushDraft()
+        }
+    }
+    func flushDraft() {
+        draftTask?.cancel(); draftTask = nil
+        let draft = composer.hasText ? composer.text : nil
+        guard state.coordinatorDraft != draft else { return }
+        model.state.coordinatorDraft = draft
+        model.persist()
+    }
+    /// After launch; a text typed before the state was loaded wins.
+    func restoreDraft() {
+        guard !composer.hasText, let draft = state.coordinatorDraft else { return }
+        composer.text = draft
+    }
+
+    // MARK: Actions
+
+    /// While the app quits, an existing chat holds the message for the next launch; a new chat cannot be created.
+    var canSend: Bool {
+        composer.hasMessage && !starting && !changingAgent && home != nil && (chat.map { !model.isChangingChat($0.id) } ?? !model.shuttingDown)
+    }
+
+    func send() async {
+        // Loading suspends: the quit may start, or another send may take the text.
+        await load()
+        guard canSend else { return }
+        let text = composer.text, id = "local-user:" + UUID().uuidString
+        composer.text = ""
+        flushDraft()
+        if let page = model.overviewProject?.name { pages[id] = page }
+        do {
+            let chat = if let chat { chat } else { try await create(showing: text, id) }
+            guard let project = model.project(chat.projectID), let agent = chat.nativeSession?.connection else { throw ConversationIdentity.unavailable }
+            if !model.shuttingDown { try await model.requireReadyAgent(agent) }
+            let outcome = await model.sendOrQueue(text, project: project, threadID: chat.id, localID: id, model: model.dispatchModel(chat), effort: model.dispatchEffort(chat))
+            // `deliver` has shown the reason. Nothing was sent, so the text returns to the field.
+            if case .rejected = outcome { takeBack(id, text) }
+        } catch {
+            takeBack(id, text)
+            model.error = error.localizedDescription
+        }
+    }
+    private func takeBack(_ id: String, _ text: String) {
+        pages[id] = nil
+        remove(id)
+        if !composer.hasText { composer.text = text }
+        flushDraft()
+    }
+
+    private func create(showing text: String, _ message: String) async throws -> Chat {
+        guard let project = home, let agent else { throw ConversationIdentity.unavailable }
+        starting = true; defer { starting = false }
+        transcript.merge(TranscriptItem(id: message, kind: "user", text: text, phase: L10n.text("Отправляется…", "Sending…")))
+        try await model.requireReadyAgent(agent)
+        let choice = newSelection(agent)
+        let chat = try await model.createBackgroundChat(in: project, agent: agent, model: choice.model, effort: choice.effort,
+                                                        title: L10n.text("Координатор", "Coordinator"), coordinator: true) {
+            // Auto-archive would end the conversation.
+            $0.keepActive = true
+        }.chat
+        loadedChatID = chat.id
+        return chat
+    }
+
+    func stop() async { if let chat { await model.interruptThread(chat.id) } }
+
+    /// The next message starts a new chat; the old one stays in the archive.
+    var canStartOver: Bool { chat != nil && !starting && !changingAgent && agentChangeRefusal == nil }
+    func startOver() async {
+        guard canStartOver, let chat else { return }
+        await model.archiveChats([chat.id])
+        await load()
+    }
+}

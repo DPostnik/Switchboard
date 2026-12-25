@@ -3,7 +3,7 @@
 Browser access to the agent chats of your Mac: a static single-page app (Vite, React, TypeScript,
 `@supabase/supabase-js`) that talks to the same Supabase project as the iPhone app. The Mac stays the
 only executor: the site reads the published state and inserts commands into `remote_commands`.
-The protocol is described in `docs/web-client-plan.md`; the Swift sources in `Sources/ContextCore/MobileRemote.swift`
+The protocol is described in `docs/web-client-plan.md`; the Swift sources in `Sources/AppCore/MobileRemote.swift`
 and `MobileRealtime.swift` are the source of truth.
 
 ## Setup
@@ -38,7 +38,7 @@ Both are baked into the static build, so they must be set in the Vercel project 
   (`buildVersion.ts`). Vercel clones only the latest commits, so the build first fetches the full history from `origin` or,
   without that remote, from the public GitHub URL. If the version still cannot be computed, the build fails and the previous
   deployment stays live. The build log shows `[switchboard-build] version=... source=... commit=...`.
-- The root `.vercelignore` allowlists `Web/`, `VERSION`, `scripts/app-version.py` and `.git`. Vercel also applies it to its
+- The root `.vercelignore` allowlists `Web/`, `VERSION`, `app-identity.json`, `scripts/app-version.py` and `.git`. Vercel also applies it to its
   own clone, so without `.git` the build has no history to count.
 - Manual CLI deploys are normally unnecessary. Do not run one from the checkout: it would upload the whole local `.git`,
   including unpushed branches. Export the commit and pass its version; use `-p switchboard-web` from the export's root
@@ -46,7 +46,7 @@ Both are baked into the static build, so they must be set in the Vercel project 
 
   ```sh
   export_dir="$(mktemp -d)"
-  git archive HEAD VERSION Web scripts/app-version.py .vercelignore | tar -x -C "$export_dir"
+  git archive HEAD VERSION app-identity.json Web scripts/app-version.py .vercelignore | tar -x -C "$export_dir"
   version="$(python3 -B scripts/app-version.py)"
   (cd "$export_dir" && npx vercel deploy -p switchboard-web --build-env SWITCHBOARD_APP_VERSION="$version")
   ```
@@ -65,8 +65,8 @@ Mac's and the iPhone's sessions, because all clients share the owner account.
   (`RemoteLiveReply.swift`), and the database gets a message once, when it is finished. The tab says `live: 1` in its Presence and
   sends `watch` with the chat on screen; without an answer it drops `live`, and the Mac writes the growing text to the database again.
 - `src/sync/engine.ts` – Realtime channel (`remote:<owner>`, Presence role `phone`), synchronization and command delivery.
-- `src/components/` – the React UI, drawn after the Mac app (`DeskPalette`, sidebar, transcript, composer).
-  `src/styles.css` holds the palette (light from `DeskPalette.swift`, dark from `prefers-color-scheme`). `src/i18n/` – Russian and English strings.
+- `src/components/` – the React UI, drawn after the Mac app (`AppPalette`, sidebar, transcript, composer).
+  `src/styles.css` holds the palette (light from `AppPalette.swift`, dark from `prefers-color-scheme`). `src/i18n/` – Russian and English strings.
 - `src/preview/` – dev-only sample data: `npm run dev`, then open `/?preview=1` (add `&lang=ru|en`, `&theme=dark`,
   `&screen=signin`, `&mac=offline`, `&restart=pending|restarting`, `&server=offline`). It uses an in-memory engine, never creates a Supabase client and sends nothing; the dev server
   swaps the entry (`vite.config.ts`, `apply: 'serve'`), so production builds do not contain it.

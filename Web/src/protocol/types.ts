@@ -1,5 +1,5 @@
 // Wire types of the Switchboard remote protocol (snapshot version 1).
-// Source of truth: Sources/ContextCore/MobileRemote.swift and MobileRealtime.swift.
+// Source of truth: Sources/AppCore/MobileRemote.swift and MobileRealtime.swift.
 // Unknown fields are ignored; every field added after the first version is optional.
 
 export interface RemoteModelOption {

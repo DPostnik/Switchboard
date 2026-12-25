@@ -1,5 +1,5 @@
 import Foundation
-@testable import ContextCore
+@testable import AppCore
 
 /// A Realtime server for one connection: it accepts joins and heartbeats and keeps what the client sent.
 @MainActor package final class ScriptedRemoteSocket: RemoteSocket {

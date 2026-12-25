@@ -47,7 +47,7 @@ function run(args) {
         http = ThreadingHTTPServer(('127.0.0.1', 0), Page)
         threading.Thread(target=http.serve_forever, daemon=True).start()
         try:
-            with tempfile.TemporaryDirectory(prefix='context-desk-visibility-') as directory:
+            with tempfile.TemporaryDirectory(prefix='switchboard-visibility-') as directory:
                 browser = Browser(Path(directory), installation_root=ROOT)
                 try:
                     opened = browser.open(f'http://127.0.0.1:{http.server_port}/')

@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 /// Claude Code tool calls, plans, commands, settings and stop reasons in the ACP-shaped model (stage C, 2026-11-02).
 /// Tool inputs follow `@anthropic-ai/claude-agent-sdk@0.3.292` `sdk-tools.d.ts` (claudeCodeVersion 2.1.292): Bash

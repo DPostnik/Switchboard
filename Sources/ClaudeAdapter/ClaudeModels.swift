@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 /// The exact Claude Code build this app was verified on, checked before it dispatches anything.
 ///

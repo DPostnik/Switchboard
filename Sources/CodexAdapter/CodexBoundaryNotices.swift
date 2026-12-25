@@ -1,5 +1,5 @@
 import Foundation
-import ContextCore
+import AppCore
 import AgentContract
 
 /// The chat notice when a Codex worker runs on the native sandbox instead of the external boundary (invariant 9): once per

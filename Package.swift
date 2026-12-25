@@ -2,10 +2,10 @@
 import PackageDescription
 
 let package = Package(
-    name: "ContextDesk",
+    name: "WorkspaceApp",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "ContextDesk", targets: ["ContextDeskMain"])
+        .executable(name: "WorkspaceApp", targets: ["AppMain"])
     ],
     dependencies: [.package(url: "https://github.com/dduan/TOMLDecoder.git", exact: "0.4.5")],
     targets: [
@@ -13,16 +13,16 @@ let package = Package(
         // Vendored from github.com/DPostnik/fringe Packages/FringeProtocol; protocol version pinned by FringeProtocol.version.
         .target(name: "FringeProtocol"),
         .systemLibrary(name: "CSQLite"),
-        .target(name: "ContextCore", dependencies: ["AgentContract", "CSQLite"]),
-        .target(name: "ClaudeAdapter", dependencies: ["AgentContract", "ContextCore"]),
-        .target(name: "CodexAdapter", dependencies: ["AgentContract", "ContextCore"]),
+        .target(name: "AppCore", dependencies: ["AgentContract", "CSQLite"]),
+        .target(name: "ClaudeAdapter", dependencies: ["AgentContract", "AppCore"]),
+        .target(name: "CodexAdapter", dependencies: ["AgentContract", "AppCore"]),
         // Generic Agent Client Protocol v1 client (Gemini CLI first); imported only by the app's AgentIntegrationFactory.
-        .target(name: "ACPAdapter", dependencies: ["AgentContract", "ContextCore"]),
-        .target(name: "ContextTranscript", dependencies: ["ContextCore"]),
-        .target(name: "ContextDesk", dependencies: ["ContextCore", "ContextTranscript", "CodexAdapter", "ClaudeAdapter", "ACPAdapter", "FringeProtocol"]),
-        .executableTarget(name: "ContextDeskMain", dependencies: ["ContextDesk"]),
-        .target(name: "TestSupport", dependencies: ["AgentContract", "ContextCore", "CodexAdapter"], path: "Tests/TestSupport"),
-        .testTarget(name: "ContextCoreTests", dependencies: ["AgentContract", "ContextCore", "CodexAdapter", "ClaudeAdapter", "ACPAdapter", "ContextTranscript", "FringeProtocol", "TOMLDecoder", "TestSupport"]),
-        .testTarget(name: "ContextDeskTests", dependencies: ["AgentContract", "ContextCore", "CodexAdapter", "ClaudeAdapter", "ACPAdapter", "ContextTranscript", "ContextDesk", "FringeProtocol", "TestSupport"])
+        .target(name: "ACPAdapter", dependencies: ["AgentContract", "AppCore"]),
+        .target(name: "AppTranscript", dependencies: ["AppCore"]),
+        .target(name: "AppUI", dependencies: ["AppCore", "AppTranscript", "CodexAdapter", "ClaudeAdapter", "ACPAdapter", "FringeProtocol"]),
+        .executableTarget(name: "AppMain", dependencies: ["AppUI"]),
+        .target(name: "TestSupport", dependencies: ["AgentContract", "AppCore", "CodexAdapter"], path: "Tests/TestSupport"),
+        .testTarget(name: "AppCoreTests", dependencies: ["AgentContract", "AppCore", "CodexAdapter", "ClaudeAdapter", "ACPAdapter", "AppTranscript", "FringeProtocol", "TOMLDecoder", "TestSupport"]),
+        .testTarget(name: "AppUITests", dependencies: ["AgentContract", "AppCore", "CodexAdapter", "ClaudeAdapter", "ACPAdapter", "AppTranscript", "AppUI", "FringeProtocol", "TestSupport"])
     ]
 )

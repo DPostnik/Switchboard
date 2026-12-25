@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 /// Live text of Codex reasoning items. Codex 0.160.0 starts a `reasoning` item with empty `summary` and `content`,
 /// streams `item/reasoning/summaryTextDelta` (`itemId`, `delta`, `summaryIndex`) and `item/reasoning/textDelta`

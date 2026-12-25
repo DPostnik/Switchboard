@@ -1,5 +1,5 @@
 import Foundation
-import ContextCore
+import AppCore
 import AgentContract
 
 /// Follows one CLI session's sub-agents from its stream-json frames: `system/task_*` lifecycle events

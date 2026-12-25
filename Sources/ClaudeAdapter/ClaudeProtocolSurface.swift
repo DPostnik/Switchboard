@@ -1,5 +1,5 @@
 import Foundation
-import ContextCore
+import AppCore
 
 /// The stream-json protocol of the pinned Claude Code as this adapter knows it, in one place.
 ///

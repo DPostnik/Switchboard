@@ -24,7 +24,7 @@ DATABASES = ['chat-index.sqlite', 'metadata.sqlite']
 CACHE = Path(os.environ.get('SWITCHBOARD_PERF_CACHE', str(ROOT / '.build/perf-cache'))) / 'search-bench'
 
 PROBE_TARGET = '''
-package.targets.append(.executableTarget(name: "SearchProbe", dependencies: ["AgentContract", "ContextCore", "CSQLite"], path: "Probe"))
+package.targets.append(.executableTarget(name: "SearchProbe", dependencies: ["AgentContract", "AppCore", "CSQLite"], path: "Probe"))
 '''
 
 

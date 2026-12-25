@@ -1,5 +1,5 @@
 import Foundation
-import ContextCore
+import AppCore
 
 /// Native payload decoding stays private to the Codex integration.
 enum CodexDecoding {

@@ -64,8 +64,8 @@ def check(version, active, work, root, probe_only=False):
             if run([previous / 'codex', '--version'], capture_output=True, text=True).stdout.strip() != 'codex-cli ' + active:
                 return 'skipped: active installation changed'
             fingerprint = hashlib.sha256()
-            for pattern in ('Sources/CodexAdapter/*.swift', 'Tests/ContextCoreTests/CodexCompatibilityTests.swift',
-                            'Sources/AgentContract/*.swift', 'Sources/ContextCore/*.swift', 'Tests/ContextCoreTests/CompatibilitySnapshotTests.swift',
+            for pattern in ('Sources/CodexAdapter/*.swift', 'Tests/AppCoreTests/CodexCompatibilityTests.swift',
+                            'Sources/AgentContract/*.swift', 'Sources/AppCore/*.swift', 'Tests/AppCoreTests/CompatibilitySnapshotTests.swift',
                             'scripts/codex-candidate.py', 'scripts/compat-snapshot.py'):
                 for file in sorted(work.glob(pattern)):
                     fingerprint.update(file.read_bytes())

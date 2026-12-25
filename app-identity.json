@@ -1,0 +1,36 @@
+{
+  "display": {
+    "name": "Switchboard",
+    "executableName": "Switchboard",
+    "bundleName": "Switchboard.app",
+    "webTitle": "Switchboard",
+    "webShortName": "Switchboard",
+    "extensionName": "Switchboard for Chrome",
+    "extensionNameRu": "Switchboard для Chrome",
+    "webDomain": "switchboard.daniilpostnik.com"
+  },
+  "stableIds": {
+    "swiftPackageName": "WorkspaceApp",
+    "swiftProductName": "WorkspaceApp",
+    "bundleId": "local.daniil.switchboard",
+    "logSubsystem": "local.daniil.switchboard",
+    "dataDirName": "Switchboard",
+    "legacyDataDirName": "Context Desk",
+    "sandboxDirName": "Switchboard-sandbox",
+    "cachesDirName": "Switchboard",
+    "legacyCachesDirName": "Context Desk",
+    "logsDirName": "Switchboard",
+    "worktreesDirName": ".switchboard/worktrees",
+    "worktreeBranchPrefix": "switchboard/",
+    "nativeMessagingHost": "local.daniil.switchboard.browser",
+    "mcpPrefix": "switchboard",
+    "envPrefix": "SWITCHBOARD",
+    "keychainPrefix": "Switchboard",
+    "mobileRemoteKeychainService": "ContextDesk.MobileRemote.v1",
+    "restartNotification": "local.daniil.switchboard.restart-when-idle.v1",
+    "legacyRestartNotification": "local.daniil.contextdesk.restart-when-idle.v1",
+    "legacyPreferencesDomain": "local.daniil.contextdesk",
+    "claudeSessionsDir": "contextdesk-sessions",
+    "browserIpcPrefix": "switchboard-browser-"
+  }
+}

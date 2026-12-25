@@ -1,5 +1,5 @@
 import Foundation
-import ContextCore
+import AppCore
 import AgentContract
 
 /// Follows one CLI session's background commands, watchers and workflows (every task that is not a sub-agent):

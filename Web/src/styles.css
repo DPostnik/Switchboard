@@ -1,5 +1,5 @@
-/* Switchboard web client, aligned with the Mac app's three themes (Sources/ContextTranscript/DeskPalette.swift)
-   and T3 Code composer geometry (Sources/ContextDesk/DeskView.swift).
+/* Switchboard web client, aligned with the Mac app's three themes (Sources/AppTranscript/AppPalette.swift)
+   and T3 Code composer geometry (Sources/AppUI/WorkspaceView.swift).
    Text greys stay at WCAG AA (>= 4.5:1) across all surfaces. */
 
 :root,
@@ -946,7 +946,7 @@ button:disabled { cursor: default; }
 .restore-button:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-deep) 18%, var(--accent-wash)); }
 .restore-button:disabled { background: var(--subtle); color: var(--muted); }
 
-/* Dock: aligned with the 760 px readable column (T3 Code / Mac DeskView) */
+/* Dock: aligned with the 760 px readable column (T3 Code / Mac WorkspaceView) */
 .dock {
   flex: none; width: 100%; max-width: calc(var(--column) + 48px); margin: 0 auto;
   padding: 6px 24px calc(14px + var(--mobile-bottom-space));

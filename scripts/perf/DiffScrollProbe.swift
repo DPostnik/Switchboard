@@ -6,9 +6,9 @@ import QuartzCore
 import SwiftUI
 import Darwin
 import AgentContract
-@testable import ContextCore
-@testable import ContextTranscript
-@testable import ContextDesk
+@testable import AppCore
+@testable import AppTranscript
+@testable import AppUI
 
 // MARK: Measurement
 
@@ -212,8 +212,8 @@ struct ReplicaRow: View {
     let line: DiffLine
     let variant: Variant
     @State private var hovering = false
-    private static let added = Color(nsColor: DeskPalette.ns.accent.withAlphaComponent(0.13))
-    private static let removed = Color(nsColor: DeskPalette.ns.problem.withAlphaComponent(0.11))
+    private static let added = Color(nsColor: AppPalette.ns.accent.withAlphaComponent(0.13))
+    private static let removed = Color(nsColor: AppPalette.ns.problem.withAlphaComponent(0.11))
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -221,13 +221,13 @@ struct ReplicaRow: View {
                 numbers
                 Group {
                     if variant.contains(.signGroup), hovering { Image(systemName: "plus.bubble").font(.system(size: 9.5)) }
-                    else { Text(sign).foregroundStyle(DeskPalette.muted) }
+                    else { Text(sign).foregroundStyle(AppPalette.muted) }
                 }
                 .frame(width: 16, alignment: .center)
             }
             .modifier(DiffColumn.Selection(on: false, applies: variant.contains(.codeOnlySelection)))
             Text(verbatim: line.text.isEmpty ? " " : line.text)
-                .foregroundStyle(line.kind == .hunk || line.kind == .note ? DeskPalette.muted : DeskPalette.ink)
+                .foregroundStyle(line.kind == .hunk || line.kind == .note ? AppPalette.muted : AppPalette.ink)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(.system(size: 12, design: .monospaced))
@@ -237,7 +237,7 @@ struct ReplicaRow: View {
 
     @ViewBuilder private var numbers: some View {
         let base = HStack(spacing: 0) { number(line.old); number(line.new) }
-            .background(hovering ? DeskPalette.subtle : .clear)
+            .background(hovering ? AppPalette.subtle : .clear)
             .contentShape(Rectangle())
         let hovered = Group {
             if variant.contains(.hover) { base.onHover { hovering = $0 } } else { base }
@@ -256,12 +256,12 @@ struct ReplicaRow: View {
         switch line.kind {
         case .added: Self.added
         case .removed: Self.removed
-        case .hunk: DeskPalette.subtle
+        case .hunk: AppPalette.subtle
         case .context, .note: .clear
         }
     }
     private func number(_ value: Int?) -> some View {
-        Text(value.map(String.init) ?? "").foregroundStyle(DeskPalette.muted.opacity(0.75))
+        Text(value.map(String.init) ?? "").foregroundStyle(AppPalette.muted.opacity(0.75))
             .frame(width: 44, alignment: .trailing).padding(.trailing, 6)
     }
 }
@@ -313,7 +313,7 @@ struct DiffColumn: View {
     view.textContainer?.lineFragmentPadding = 0
     let mono = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     let text = NSMutableAttributedString()
-    let added = DeskPalette.ns.accent.withAlphaComponent(0.13), removed = DeskPalette.ns.problem.withAlphaComponent(0.11)
+    let added = AppPalette.ns.accent.withAlphaComponent(0.13), removed = AppPalette.ns.problem.withAlphaComponent(0.11)
     for line in lines {
         let number = { (value: Int?) in value.map { String($0).leftPad(5) } ?? "     " }
         let sign = line.kind == .added ? "+" : line.kind == .removed ? "−" : " "
@@ -384,7 +384,7 @@ extension String {
         let repo = try Fixture.repository(at: root.appendingPathComponent("repo"))
         let data = root.appendingPathComponent("data")
         try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
-        let model = DeskModel(store: AppStore(file: data.appendingPathComponent("state.sqlite")),
+        let model = WorkspaceModel(store: AppStore(file: data.appendingPathComponent("state.sqlite")),
                               capabilityLedger: CapabilityLedger(file: data.appendingPathComponent("ledger.sqlite")),
                               summaryResources: nil, summaryHome: data, claudeHome: data,
                               jobStore: JobStore(file: data.appendingPathComponent("jobs.json")))
@@ -449,7 +449,7 @@ extension String {
             if expandBlocks, let storage = view.transcript.textStorage {
                 var toggles: [(String, Int)] = []
                 storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
-                    if let link = value as? String, link.hasPrefix("contextdesk-toggle:") { toggles.append((link, range.location)) }
+                    if let link = value as? String, link.hasPrefix("app-toggle:") { toggles.append((link, range.location)) }
                 }
                 for (link, index) in toggles { _ = view.textView(view.transcript, clickedOnLink: link, at: index) }
             }

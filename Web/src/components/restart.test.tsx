@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
+import { APP_NAME } from '../identity'
 import { PreviewEngine } from '../preview/PreviewEngine'
 import type { MacRestart } from '../protocol/realtime'
 import type { EngineState } from '../sync/engine'
@@ -13,7 +14,7 @@ import { WorkspaceShell } from './Workspace'
 const noop = () => {}
 const theme: ThemeController = { preference: 'system', resolved: 'swiss-zinc', isDark: false, setPreference: noop }
 const pending = 'Restart soon: waiting for chats to finish'
-const restarting = 'Switchboard is restarting…'
+const restarting = `${APP_NAME} is restarting…`
 
 let host: HTMLElement
 let root: Root

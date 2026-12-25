@@ -1,6 +1,6 @@
 import Foundation
 import AgentContract
-import ContextCore
+import AppCore
 
 struct ACPGenerationFailure: LocalizedError, Sendable {
     let delivery: AgentFailure.Delivery

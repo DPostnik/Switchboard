@@ -20,7 +20,7 @@ import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-MODULES = ['ContextDesk', 'AgentContract', 'ContextCore', 'ContextTranscript', 'ClaudeAdapter', 'CodexAdapter',
+MODULES = ['AppUI', 'AgentContract', 'AppCore', 'AppTranscript', 'ClaudeAdapter', 'CodexAdapter',
            'ACPAdapter', 'FringeProtocol']
 
 
@@ -77,21 +77,21 @@ def main():
         # The app's entry point is renamed so its objects link into the probe; the alias keeps the app's own
         # (unused) executable link working.
         run(['xcrun', 'swift', 'build', '--sdk', sdk, '-c', args.config, *sandbox, '--scratch-path', scratch, '--force-resolved-versions',
-             '--product', 'ContextDesk', '-Xswiftc', '-enable-testing',
+             '--product', 'WorkspaceApp', '-Xswiftc', '-enable-testing',
              '-Xswiftc', '-Xfrontend', '-Xswiftc', '-entry-point-function-name', '-Xswiftc', '-Xfrontend', '-Xswiftc', 'probe_app_main',
              '-Xlinker', '-alias', '-Xlinker', '_probe_app_main', '-Xlinker', '_main'],
             cwd=source)
         release = Path(subprocess.check_output(['xcrun', 'swift', 'build', '--sdk', sdk, '-c', args.config, *sandbox, '--scratch-path', scratch,
                                                 '--show-bin-path'], cwd=source, text=True).strip())
         cap = args.config.capitalize()
-        if (release / 'ContextCore.o').is_file():
-            if (release / 'ContextDesk.o').is_file():
+        if (release / 'AppCore.o').is_file():
+            if (release / 'AppUI.o').is_file():
                 objects = [release / (name + '.o') for name in MODULES]
                 includes = [release]
             else:
-                # Legacy layout when ContextDesk was an executable target.
-                app = scratch / f'out/Intermediates.noindex/ContextDesk.build/{cap}/ContextDesk-p.build/Objects-normal/arm64'
-                objects = [release / (name + '.o') for name in MODULES if name != 'ContextDesk'] + sorted(app.glob('*.o'))
+                # Legacy layout when AppUI was an executable target.
+                app = scratch / f'out/Intermediates.noindex/WorkspaceApp.build/{cap}/AppUI-p.build/Objects-normal/arm64'
+                objects = [release / (name + '.o') for name in MODULES if name != 'AppUI'] + sorted(app.glob('*.o'))
                 includes = [release, app]
         else:
             objects = [p for name in MODULES for p in (release / (name + '.build')).glob('*.o')]
