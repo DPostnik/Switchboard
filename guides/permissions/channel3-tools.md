@@ -58,6 +58,14 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   (`--handoff-inbox`, outside every sandbox) create no chat, execute nothing, and grant no
   cross-project access (invariants 1 and 5); the user clicks Launch or Dismiss on
   `HandoffProposalCard`, consuming the staged file once durably saved (invariant 13).
+- **Replacing an unlaunched card or plan (2026-12-25):** the optional `replaces` of `prepare_handoff`
+  and `create_handoff_plan` names a `proposal_id` or `plan_id` of the same chat. It only withdraws
+  what waits for the user and grants nothing. The server refuses targets of another chat and
+  launched, closed, cancelled, finished or already replaced ones, and a plan with a launched
+  unfinished step. It writes the new files first, then `replacedAt`/`replacedByID` into the old
+  file, so a failure keeps the old target. The app turns `replacedAt` of a plan into
+  `HandoffPlanControl.closedAt` once; only the user can restore the plan. The launch gate rejects a
+  replaced card or plan. Both tools return `open_cards`.
 - **Multi-step handoff plans & opt-in `autoAdvance` (2026-12-19, 2026-12-20):** `create_handoff_plan`
   and `complete_handoff_step` (`additionalProperties: False` rejects `auto_advance`, add-on/permission
   grants, or unknown fields; `steps_json` exclusive with `steps`; optional per-step `model`/`effort`

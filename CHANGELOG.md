@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- `prepare_handoff` and `create_handoff_plan` can now replace an earlier unlaunched card or plan of the same chat via `replaces`, withdrawing the old card, marking replaced plans as closed (`Replaced`) in Overview and the plan bar (while keeping finished steps of a partly run plan in history and refusing launched, running, or other chats' cards), and listing remaining `open_cards` in the result.
+
 - Dragging files onto the Overview coordinator panel now ignores drops while the command palette or image viewer covers the panel, keeps the drop highlight non-interactive so clicks and text selection never block, and is verified across the full expanded panel, handoff cards, and collapsed bar.
 
 - Chat links with `mobile:` and `web:` IDs now open active and archived chats from plain text, inline code and Markdown links across the Mac app (including the Overview coordinator) and the web client, ignore trailing punctuation, and show a short reason when a chat cannot be opened.

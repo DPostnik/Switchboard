@@ -189,13 +189,14 @@ import ContextCore
                 let prevKey = loadedPlan.steps[stepIndex - 1].id.lowercased()
                 return control.manualStepCompletions[prevKey] != nil
             }()
-            guard !control.isWithdrawn,
+            let withdrawn = control.isWithdrawn || loadedPlan.unhandledReplacement(control: control) != nil
+            guard !withdrawn,
                   proposal.id == expectedID,
                   (step.status == .staged || stepManuallyStaged),
                   control.stepLaunchStates[stepKey] == nil,
                   !state.chats.contains(where: { $0.handoffPlanRef == HandoffPlanRef(planID: planKey, stepID: stepKey) }) else {
                 if isAutoAdvance {
-                    let reason: HandoffPlanPauseReason = control.isWithdrawn ? .planCancelled : .proposalMismatch
+                    let reason: HandoffPlanPauseReason = withdrawn ? .planCancelled : .proposalMismatch
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: reason)
                 }
                 if reportUIError {
@@ -354,6 +355,21 @@ import ContextCore
         if let snap = planSnapshot {
             let prevInfo = await previousWorktreeInfoForPlanStep(plan: snap.plan, stepID: snap.step.id, targetProject: targetProject)
             previousWorktreeBranch = prevInfo.branch
+        }
+
+        // An agent may have replaced the card or plan while the provider connected.
+        await refreshHandoffProposalsAsync()
+        let withdrawnMeanwhile = planSnapshot.map { snap in
+            let control = handoffPlanControl(for: snap.plan.id)
+            return control.isWithdrawn
+                || HandoffPlanStore.load(id: snap.plan.id, directory: handoffPlansDirectory)?.unhandledReplacement(control: control) != nil
+        } ?? !handoffProposals.contains { $0.id == id }
+        guard !withdrawnMeanwhile else {
+            await rollbackPreparing()
+            if reportUIError {
+                self.error = L10n.text("Эту карточку заменили или закрыли.", "This card was replaced or closed.")
+            }
+            return .rejected
         }
 
         var worktree: ChatWorktree?

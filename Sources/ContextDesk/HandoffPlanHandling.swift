@@ -852,6 +852,7 @@ enum HandoffModelValidationOutcome: Equatable {
         if loaded != handoffPlans {
             handoffPlans = loaded
         }
+        closeReplacedHandoffPlans(loaded)
         logHandoffPlanStates()
         let actions = planHandoffPlanReconciliation(plans: loaded, currentProposals: currentProposals)
         guard !actions.removeIDs.isEmpty || !actions.writeProposals.isEmpty else { return }
@@ -879,6 +880,7 @@ enum HandoffModelValidationOutcome: Equatable {
         if loaded != handoffPlans {
             handoffPlans = loaded
         }
+        closeReplacedHandoffPlans(loaded)
         logHandoffPlanStates()
         reconcileHandoffPlanProposals(plans: loaded)
     }
@@ -1160,6 +1162,28 @@ enum HandoffModelValidationOutcome: Equatable {
         logHandoffPlanStates()
         mobileRemote.requestPublication(immediate: true)
         return closable
+    }
+
+    /// Closes each plan that an agent replaced since the last refresh; `restoreHandoffPlan` undoes it like any other closing.
+    private func closeReplacedHandoffPlans(_ plans: [HandoffPlan]) {
+        var changed = false
+        for plan in plans {
+            let planKey = plan.id.lowercased()
+            guard let replacedAt = plan.unhandledReplacement(control: handoffPlanControl(for: planKey)) else { continue }
+            cancelHandoffPlanCountdown(planID: planKey)
+            mutateHandoffPlanControl(for: planKey) { control in
+                control.closedAt = control.closedAt ?? replacedAt
+                control.replacedAt = replacedAt
+                control.autoAdvanceEnabled = false
+                control.pausedReason = nil
+            }
+            withdrawHandoffPlanProposals(planKey)
+            changed = true
+        }
+        guard changed else { return }
+        persist()
+        refreshHandoffProposals()
+        mobileRemote.requestPublication(immediate: true)
     }
 
     /// Returns a closed plan and its staged card. Auto-advance stays off until the user approves the steps again.

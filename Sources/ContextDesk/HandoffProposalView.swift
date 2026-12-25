@@ -212,6 +212,14 @@ struct HandoffProposalCard: View {
                 }
             }
 
+            if let replacement = proposal.replacementCaption() {
+                Text(replacement)
+                    .font(.ui(.caption))
+                    .foregroundStyle(DeskPalette.muted)
+                    .lineLimit(1)
+                    .help(replacement)
+            }
+
             if let countdown = model.handoffPlanCountdown(forProposalID: proposal.id) {
                 VStack(alignment: .leading, spacing: .ui(6)) {
                     HStack(spacing: .ui(6)) {

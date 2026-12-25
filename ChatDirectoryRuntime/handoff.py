@@ -73,6 +73,9 @@ def state_value(root, key):
 HANDOFF_MAX_TITLE = 160
 HANDOFF_MAX_PROMPT_BYTES = 65536
 HANDOFF_MAX_PENDING_PER_CHAT = 10
+HANDOFF_MAX_ID_BYTES = 128
+HANDOFF_CARD_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
+HANDOFF_STEP_CARD_ID = re.compile(r"hp-[0-9a-f]{1,12}-[0-9a-f]{1,12}")
 HANDOFF_PLAN_MAX_MODEL_BYTES = 128
 HANDOFF_PLAN_MAX_EFFORT_BYTES = 32
 HANDOFF_LAST_NS = 0
@@ -277,7 +280,7 @@ def _next_step_selection(options, step, control, app):
 def prepare_handoff(options, arguments):
     if not handoff_available(options):
         raise ValueError("Handoff is unavailable in this chat")
-    if arguments.keys() - {"project", "title", "prompt", "worktree", "model", "effort"}:
+    if arguments.keys() - {"project", "title", "prompt", "worktree", "model", "effort", "replaces"}:
         raise ValueError("Unexpected arguments")
     raw_project = arguments.get("project")
     raw_title = arguments.get("title")
@@ -293,6 +296,7 @@ def prepare_handoff(options, arguments):
         raise ValueError("worktree must be a boolean")
     model = _sanitize_optional_single_line(arguments.get("model"), HANDOFF_PLAN_MAX_MODEL_BYTES, "model")
     effort = _sanitize_optional_single_line(arguments.get("effort"), HANDOFF_PLAN_MAX_EFFORT_BYTES, "effort")
+    replaces = _sanitize_optional_single_line(arguments.get("replaces"), HANDOFF_MAX_ID_BYTES, "replaces")
     target = raw_project.strip()
     title = raw_title.strip()
     prompt = raw_prompt.strip()
@@ -315,20 +319,7 @@ def prepare_handoff(options, arguments):
         names = ", ".join(p["name"] for p in projects) or "(none)"
         raise ValueError(f"Unknown project '{target}'. Use list_projects; available: {names}")
     inbox = Path(options.handoff_inbox)
-    if inbox.is_symlink():
-        raise ValueError("Invalid handoff inbox")
-    os.makedirs(inbox, mode=0o700, exist_ok=True)
-    if inbox.is_symlink() or not inbox.is_dir():
-        raise ValueError("Invalid handoff inbox")
-    pending_for_chat = 0
-    for entry in inbox.iterdir():
-        if entry.name.startswith(".") or entry.suffix != ".json" or entry.is_symlink() or not entry.is_file():
-            continue
-        existing = load(entry)
-        if isinstance(existing, dict) and existing.get("sourceChatID") == options.chat:
-            pending_for_chat += 1
-    if pending_for_chat >= HANDOFF_MAX_PENDING_PER_CHAT:
-        raise ValueError(f"Too many pending handoffs for this chat (max {HANDOFF_MAX_PENDING_PER_CHAT})")
+    _ensure_owner_dir(inbox, "handoff inbox")
     global HANDOFF_LAST_NS
     now_ns = max(time.time_ns(), HANDOFF_LAST_NS + 1)
     HANDOFF_LAST_NS = now_ns
@@ -348,20 +339,9 @@ def prepare_handoff(options, arguments):
         payload["model"] = model
     if effort is not None:
         payload["effort"] = effort
-    encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    temp_path = inbox / f".{proposal_id}.tmp"
-    final_path = inbox / f"{proposal_id}.json"
-    descriptor = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(encoded)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp_path, final_path)
-    except OSError:
-        with contextlib.suppress(OSError):
-            os.unlink(temp_path)
-        raise
+    with _exclusive_file_lock(_create_lock_path(inbox, options.chat)), _locked_replacement(options, inbox, replaces) as replaced:
+        _check_pending_limit(inbox, options.chat, replaced)
+        _write_replacing(inbox, replaced, proposal_id, payload)
     return {
         "prepared": True,
         "proposal_id": proposal_id,
@@ -371,6 +351,7 @@ def prepare_handoff(options, arguments):
         "worktree": worktree,
         **_resolve_selection(options, matched["id"], model, effort),
         "parent_chat_reference": "switchboard-chat:" + options.chat,
+        **_replacement_result(inbox, options.chat, replaced),
         "status": "awaiting_user_confirmation",
         "message": "Handoff card added to this chat. Nothing has been launched yet; wait for the user to confirm.",
     }
@@ -528,17 +509,22 @@ def _exclusive_file_lock(lock_path):
             os.close(descriptor)
 
 
-def _count_pending_handoffs(inbox, chat_id, exclude_id=None):
-    count = 0
+def _open_cards(inbox, chat_id):
+    """Cards of the chat that still wait for the user; a replaced card stays on disk for history but is not open."""
+    cards = []
     for entry in inbox.iterdir():
         if entry.name.startswith(".") or entry.suffix != ".json" or entry.is_symlink() or not entry.is_file():
             continue
-        if exclude_id and entry.stem == exclude_id:
-            continue
-        existing = load(entry)
-        if isinstance(existing, dict) and existing.get("sourceChatID") == chat_id:
-            count += 1
-    return count
+        card = load(entry)
+        if isinstance(card, dict) and card.get("sourceChatID") == chat_id and card.get("replacedAt") is None:
+            cards.append((entry.stem, card))
+    return sorted(cards, key=lambda item: (str(item[1].get("createdAt")), item[0]))
+
+
+def _check_pending_limit(inbox, chat_id, replaced=None, exclude_id=None):
+    excluded = {exclude_id, *(replaced["card_ids"] if replaced else ())}
+    if sum(card_id not in excluded for card_id, _ in _open_cards(inbox, chat_id)) >= HANDOFF_MAX_PENDING_PER_CHAT:
+        raise ValueError(f"Too many pending handoffs for this chat (max {HANDOFF_MAX_PENDING_PER_CHAT})")
 
 
 def _lookup_plan_control(app, plan_id):
@@ -554,15 +540,160 @@ def _lookup_plan_control(app, plan_id):
 
 
 def _plan_is_finished(plan, control):
+    return control.get("cancelledAt") is not None or not _unfinished_step_ids(plan, control)
+
+
+def _unfinished_step_ids(plan, control):
+    """IDs of the steps that are neither completed (by the agent or manually) nor skipped."""
+    closed = {k.lower() for key in ("manualStepCompletions", "skippedStepIDs") for k in (control.get(key) or ()) if isinstance(k, str)}
+    return [sid for sid, status in ((str(step.get("id") or "").lower(), step.get("status")) for step in plan.get("steps") or [])
+            if status != "completed" and sid not in closed]
+
+
+def _timestamp(value):
+    """Unix time of a date in a plan file (ISO 8601) or in the app state (Swift's seconds since 2001)."""
+    if isinstance(value, str):
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    return value + 978_307_200 if value is not None else None
+
+
+def _plan_is_replaced(plan, control):
+    """Replaced and not restored by the user since; the app records the replacement it has handled in `control.replacedAt`."""
+    replaced_at = _timestamp(plan.get("replacedAt"))
+    return replaced_at is not None and (control.get("closedAt") is not None or replaced_at != _timestamp(control.get("replacedAt")))
+
+
+def _plan_is_withdrawn(plan, control):
+    return control.get("closedAt") is not None or _plan_is_replaced(plan, control)
+
+
+def _step_ids_with_chat(app, plan_id):
+    refs = [chat.get("handoffPlanRef") for chat in app.get("chats") or [] if isinstance(chat, dict)]
+    return {str(ref["stepID"]).lower() for ref in refs
+            if isinstance(ref, dict) and str(ref.get("planID") or "").lower() == plan_id and ref.get("stepID")}
+
+
+def _create_lock_path(inbox, chat_id):
+    return inbox / f".create-{chat_id}.lock"
+
+
+def _card_to_replace(options, inbox, card_id):
+    path = inbox / f"{card_id}.json"
+    card = load(path) if HANDOFF_CARD_ID.fullmatch(card_id) and path.is_file() and not path.is_symlink() else None
+    if not isinstance(card, dict):
+        raise ValueError(f"Cannot replace '{card_id}': no such open handoff. It was launched or dismissed, or the ID is wrong")
+    if card.get("sourceChatID") != options.chat:
+        raise ValueError(f"Cannot replace '{card_id}': it belongs to another chat")
+    if card.get("replacedAt") is not None:
+        raise ValueError(f"Cannot replace '{card_id}': it was already replaced by {card.get('replacedByID')}")
+    return {"kind": "card", "id": card_id, "title": card.get("title"), "path": path, "payload": card, "card_ids": [card_id]}
+
+
+def _plan_to_replace(options, inbox, plan_id, step_card_id=None):
+    """The plan must be read under its own lock."""
+    label = step_card_id or plan_id
+    path = Path(options.handoff_plans) / f"{plan_id}.json"
+    plan = load(path) if path.is_file() and not path.is_symlink() else None
+    if not isinstance(plan, dict) or plan.get("version") != 1 or not isinstance(plan.get("steps"), list):
+        raise ValueError(f"Cannot replace '{label}': no such handoff plan")
+    if plan.get("sourceChatID") != options.chat:
+        raise ValueError(f"Cannot replace '{label}': it belongs to another chat")
+    app = state_value(options.root, "app")
+    if not isinstance(app, dict):
+        raise ValueError("Switchboard state is unavailable")
+    control = _lookup_plan_control(app, plan_id)
     if control.get("cancelledAt") is not None:
-        return True
-    manual = {k.lower() for k in (control.get("manualStepCompletions") or {}).keys() if isinstance(k, str)}
-    skipped = {k.lower() for k in (control.get("skippedStepIDs") or []) if isinstance(k, str)}
-    for step in plan.get("steps") or []:
-        sid = str(step.get("id") or "").lower()
-        if step.get("status") != "completed" and sid not in manual and sid not in skipped:
-            return False
-    return True
+        raise ValueError(f"Cannot replace '{label}': the user cancelled this plan")
+    if _plan_is_replaced(plan, control):
+        raise ValueError(f"Cannot replace '{label}': the plan was already replaced by {plan.get('replacedByID')}")
+    if control.get("closedAt") is not None:
+        raise ValueError(f"Cannot replace '{label}': the user closed this plan")
+    unfinished = _unfinished_step_ids(plan, control)
+    if not unfinished:
+        raise ValueError(f"Cannot replace '{label}': the plan is already finished")
+    launched = _step_ids_with_chat(app, plan_id).union(
+        str(key).lower() for field in ("stepLaunchStates", "stepChatIDs") for key in (control.get(field) or {}))
+    step_ids = [str(step.get("id") or "").lower() for step in plan["steps"]]
+    card_ids = [_deterministic_proposal_id(plan_id, step_id) for step_id in step_ids]
+    if step_card_id:
+        named = step_ids[card_ids.index(step_card_id)]
+        if named in launched or named not in unfinished:
+            raise ValueError(f"Cannot replace '{label}': this step was already launched or finished")
+    running = [step_ids.index(step_id) + 1 for step_id in unfinished if step_id in launched]
+    if running:
+        raise ValueError(f"Cannot replace '{label}': step {running[0]} of the plan was launched and is not finished")
+    return {"kind": "plan", "id": plan_id, "title": plan.get("title"), "path": path, "payload": plan,
+            "card_ids": [card_id for card_id in card_ids if (inbox / f"{card_id}.json").is_file()]}
+
+
+@contextlib.contextmanager
+def _locked_replacement(options, inbox, target):
+    """The checked target of `replaces` (None without one). A plan stays locked until its replacement is on disk."""
+    if target is None:
+        yield None
+        return
+    plan_id, step_card_id = _normalize_uuid(target), target if HANDOFF_STEP_CARD_ID.fullmatch(target) else None
+    if plan_id is None and step_card_id is None:
+        yield _card_to_replace(options, inbox, target)
+        return
+    if not handoff_plans_available(options):
+        raise ValueError("Handoff plans are unavailable in this chat")
+    plans_dir = Path(options.handoff_plans)
+    _ensure_owner_dir(plans_dir, "handoff plans directory")
+    if step_card_id:
+        for entry in plans_dir.glob("*.json"):
+            plan = load(entry) if entry.is_file() and not entry.is_symlink() else None
+            steps = plan.get("steps") if isinstance(plan, dict) else None
+            if isinstance(steps, list) and any(_deterministic_proposal_id(entry.stem, str(step.get("id"))) == step_card_id for step in steps):
+                plan_id = entry.stem
+                break
+    if plan_id is None or not (plans_dir / f"{plan_id}.json").is_file():
+        raise ValueError(f"Cannot replace '{target}': no such handoff plan")
+    with _exclusive_file_lock(plans_dir / f"{plan_id}.lock"):
+        yield _plan_to_replace(options, inbox, plan_id, step_card_id)
+
+
+def _write_replacing(inbox, replaced, new_id, card, plan_file=None):
+    """Writes the new plan and card, then withdraws the replaced target; a failure leaves only the old target."""
+    if replaced:
+        card.update(replacesID=replaced["id"], replacesTitle=replaced["title"], replacesKind=replaced["kind"])
+    card_path = inbox / f"{card['id']}.json"
+    try:
+        if plan_file:
+            _atomic_write_json(*plan_file)
+        _atomic_write_json(card_path, json.dumps(card, ensure_ascii=False).encode("utf-8"))
+        if replaced:
+            if not replaced["path"].is_file():
+                raise ValueError(f"Cannot replace '{replaced['id']}': it was launched or dismissed just now")
+            replaced["payload"].update(replacedAt=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), replacedByID=new_id)
+            _atomic_write_json(replaced["path"], json.dumps(replaced["payload"], ensure_ascii=False).encode("utf-8"))
+    except (OSError, ValueError):
+        for path in [card_path] + ([plan_file[0]] if plan_file else []):
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+        raise
+    if replaced and replaced["kind"] == "plan":
+        # The plan file already says it is replaced, so the app removes a card that stays here.
+        for card_id in replaced["card_ids"]:
+            with contextlib.suppress(OSError):
+                os.unlink(inbox / f"{card_id}.json")
+
+
+def _replacement_result(inbox, chat_id, replaced):
+    cards = []
+    for card_id, card in _open_cards(inbox, chat_id):
+        item = {"proposal_id": card_id, "title": card.get("title"), "target_project": card.get("targetProjectName"),
+                "kind": "plan" if card.get("planID") else "card"}
+        if card.get("planID"):
+            item.update(plan_id=card["planID"], step_position=card.get("stepPosition"), total_steps=card.get("totalSteps"))
+        cards.append(item)
+    result = {"open_cards": cards}
+    if replaced:
+        result["replaced"] = {"id": replaced["id"], "kind": replaced["kind"], "title": replaced["title"], "status": "replaced",
+                              "withdrawn_proposal_ids": replaced["card_ids"]}
+        if replaced["kind"] == "plan":
+            result["replaced"]["plan_id"] = replaced["id"]
+    return result
 
 
 def _build_plan_proposal(plan_id, step, step_position, total_steps, source_chat_id, created_at):
@@ -656,7 +787,7 @@ def _extract_handoff_plan_steps(arguments):
 def create_handoff_plan(options, arguments):
     if not handoff_plans_available(options):
         raise ValueError("Handoff plans are unavailable in this chat")
-    if arguments.keys() - {"title", "steps", "steps_json", "document_path", "shared_context", "skip_verify_build"}:
+    if arguments.keys() - {"title", "steps", "steps_json", "document_path", "shared_context", "skip_verify_build", "replaces"}:
         raise ValueError("Unexpected arguments")
     title = _sanitize_single_line(arguments.get("title"), HANDOFF_PLAN_MAX_TITLE_BYTES, "title")
     document_path = _sanitize_document_path(arguments.get("document_path"))
@@ -664,6 +795,7 @@ def create_handoff_plan(options, arguments):
     plan_skip_verify_build = arguments.get("skip_verify_build", False)
     if not isinstance(plan_skip_verify_build, bool):
         raise ValueError("skip_verify_build must be boolean")
+    replaces = _sanitize_optional_single_line(arguments.get("replaces"), HANDOFF_MAX_ID_BYTES, "replaces")
     raw_steps, used_steps_json = _extract_handoff_plan_steps(arguments)
 
     app = state_value(options.root, "app")
@@ -767,11 +899,8 @@ def create_handoff_plan(options, arguments):
     _ensure_owner_dir(inbox, "handoff inbox")
 
     first_proposal = _build_plan_proposal(plan_id, steps[0], 1, len(steps), options.chat, now_iso)
-    encoded_proposal = json.dumps(first_proposal, ensure_ascii=False).encode("utf-8")
-
-    create_lock = plans_dir / f".create-{options.chat}.lock"
     plan_lock = plans_dir / f"{plan_id}.lock"
-    with _exclusive_file_lock(create_lock):
+    with _exclusive_file_lock(_create_lock_path(inbox, options.chat)), _locked_replacement(options, inbox, replaces) as replaced:
         # Count active plans for this chat before writing anything.
         active_plans = 0
         for entry in plans_dir.iterdir():
@@ -782,15 +911,15 @@ def create_handoff_plan(options, arguments):
                 continue
             existing_id = str(existing_plan.get("id") or "").lower()
             existing_control = _lookup_plan_control(app, existing_id)
+            if replaced and existing_id == replaced["id"] or _plan_is_withdrawn(existing_plan, existing_control):
+                continue
             if not _plan_is_finished(existing_plan, existing_control):
                 active_plans += 1
         if active_plans >= HANDOFF_PLAN_MAX_ACTIVE_PER_CHAT:
             raise ValueError(f"Too many active handoff plans for this chat (max {HANDOFF_PLAN_MAX_ACTIVE_PER_CHAT})")
-        if _count_pending_handoffs(inbox, options.chat) >= HANDOFF_MAX_PENDING_PER_CHAT:
-            raise ValueError(f"Too many pending handoffs for this chat (max {HANDOFF_MAX_PENDING_PER_CHAT})")
+        _check_pending_limit(inbox, options.chat, replaced)
         with _exclusive_file_lock(plan_lock):
-            _atomic_write_json(plans_dir / f"{plan_id}.json", encoded_plan)
-            _atomic_write_json(inbox / f"{first_proposal['id']}.json", encoded_proposal)
+            _write_replacing(inbox, replaced, plan_id, first_proposal, (plans_dir / f"{plan_id}.json", encoded_plan))
 
     selections = _resolve_step_selections(options, steps, app)
     return {
@@ -802,6 +931,7 @@ def create_handoff_plan(options, arguments):
         "proposal_id": first_proposal["id"],
         **selections[0],
         "steps": [{"step_id": step["id"], "title": step["title"], **selection} for step, selection in zip(steps, selections)],
+        **_replacement_result(inbox, options.chat, replaced),
         "status": "awaiting_user_confirmation",
         "message": "Handoff plan created and Step 1 card staged. Nothing has been launched yet; wait for the user to confirm.",
     }
@@ -874,13 +1004,7 @@ def complete_handoff_step(options, arguments):
         skipped_ids = {k.lower() for k in (control.get("skippedStepIDs") or []) if isinstance(k, str)}
         dismissed_ids = {k.lower() for k in (control.get("dismissedStepIDs") or []) if isinstance(k, str)}
         launch_states = {str(k).lower(): str(v) for k, v in (control.get("stepLaunchStates") or {}).items()}
-        launched_step_ids = set()
-        for chat_entry in (app.get("chats") or []):
-            if not isinstance(chat_entry, dict):
-                continue
-            cref = chat_entry.get("handoffPlanRef")
-            if isinstance(cref, dict) and str(cref.get("planID") or "").lower() == plan_id and cref.get("stepID"):
-                launched_step_ids.add(str(cref["stepID"]).lower())
+        launched_step_ids = _step_ids_with_chat(app, plan_id)
 
         next_index = None
         for idx in range(current_index + 1, len(steps)):
@@ -899,7 +1023,8 @@ def complete_handoff_step(options, arguments):
         )
         next_dismissed = bool(next_step_id and next_step_id in dismissed_ids)
         det_id = _deterministic_proposal_id(plan_id, next_step_id) if next_step_id else None
-        should_stage_card = bool(next_step is not None and not next_already_launched and not next_dismissed)
+        should_stage_card = bool(next_step is not None and not next_already_launched and not next_dismissed
+                                 and not _plan_is_withdrawn(plan, control))
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         if current_step.get("status") == "completed":
@@ -908,8 +1033,7 @@ def complete_handoff_step(options, arguments):
             if should_stage_card:
                 card_path = inbox / f"{det_id}.json"
                 if not card_path.is_file():
-                    if _count_pending_handoffs(inbox, options.chat, exclude_id=det_id) >= HANDOFF_MAX_PENDING_PER_CHAT:
-                        raise ValueError(f"Too many pending handoffs for this chat (max {HANDOFF_MAX_PENDING_PER_CHAT})")
+                    _check_pending_limit(inbox, options.chat, exclude_id=det_id)
                     proposal = _build_plan_proposal(plan_id, next_step, next_index + 1, len(steps), options.chat, now_iso)
                     _atomic_write_json(card_path, json.dumps(proposal, ensure_ascii=False).encode("utf-8"))
                 card_staged = True
@@ -930,8 +1054,7 @@ def complete_handoff_step(options, arguments):
 
         # First completion: check pending card limit and 1 MiB plan budget BEFORE mutating plan.json.
         if should_stage_card:
-            if _count_pending_handoffs(inbox, options.chat, exclude_id=det_id) >= HANDOFF_MAX_PENDING_PER_CHAT:
-                raise ValueError(f"Too many pending handoffs for this chat (max {HANDOFF_MAX_PENDING_PER_CHAT})")
+            _check_pending_limit(inbox, options.chat, exclude_id=det_id)
 
         current_step["status"] = "completed"
         current_step["result"] = result

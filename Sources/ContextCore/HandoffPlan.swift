@@ -129,6 +129,8 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     public var finishedAt: Date?
     /// The user closed the unfinished plan; restoring clears it, unlike `cancelledAt`.
     public var closedAt: Date?
+    /// `HandoffPlan.replacedAt` that already closed the plan, so a plan the user restored stays open.
+    public var replacedAt: Date?
     /// Cancelled or closed: nothing of the plan may be staged or launched.
     public var isWithdrawn: Bool { cancelledAt != nil || closedAt != nil }
     public var autoAdvanceEnabled: Bool
@@ -180,7 +182,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case stepChatIDs, stepLaunchStates, dismissedStepIDs, skippedStepIDs, manualStepCompletions, cancelledAt, finishedAt, closedAt
+        case stepChatIDs, stepLaunchStates, dismissedStepIDs, skippedStepIDs, manualStepCompletions, cancelledAt, finishedAt, closedAt, replacedAt
         case autoAdvanceEnabled, autoAdvanceOpenChat, planImmutableDigest, approvedSteps, stepOverrides, pausedReason, pausedDetail, evaluatedAutoAdvanceStepIDs
     }
 
@@ -194,6 +196,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         cancelledAt = try container.decodeIfPresent(Date.self, forKey: .cancelledAt)
         finishedAt = try container.decodeIfPresent(Date.self, forKey: .finishedAt)
         closedAt = try container.decodeIfPresent(Date.self, forKey: .closedAt)
+        replacedAt = try container.decodeIfPresent(Date.self, forKey: .replacedAt)
         autoAdvanceEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoAdvanceEnabled) ?? false
         autoAdvanceOpenChat = try container.decodeIfPresent(Bool.self, forKey: .autoAdvanceOpenChat) ?? false
         planImmutableDigest = try container.decodeIfPresent(String.self, forKey: .planImmutableDigest)
@@ -300,6 +303,9 @@ public struct HandoffPlan: Codable, Identifiable, Equatable, Sendable {
     public var steps: [HandoffPlanStep]
     public var createdAt: Date
     public var updatedAt: Date
+    /// When a newer plan or card of the same chat replaced this plan, and its ID.
+    public var replacedAt: Date?
+    public var replacedByID: String?
 
     public init(
         id: String = UUID().uuidString.lowercased(),
@@ -410,6 +416,16 @@ public struct HandoffPlan: Codable, Identifiable, Equatable, Sendable {
                 || control?.skippedStepIDs.contains(key) == true
                 || control?.skippedStepIDs.contains(step.id) == true
         }
+    }
+
+    /// The replacement date the app has not applied to `control` yet.
+    public func unhandledReplacement(control: HandoffPlanControl?) -> Date? {
+        replacedAt == control?.replacedAt ? nil : replacedAt
+    }
+
+    /// Replaced and not restored by the user since.
+    public func isReplaced(control: HandoffPlanControl?) -> Bool {
+        replacedAt != nil && (control?.closedAt != nil || unhandledReplacement(control: control) != nil)
     }
 
     /// Steps to show as done; a step reported as not done is finished but does not count.

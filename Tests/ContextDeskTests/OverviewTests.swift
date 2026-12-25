@@ -744,6 +744,36 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
     #expect(!reopened.handoffPlanControl(for: plan.id).autoAdvanceEnabled && reopened.remoteHandoffPlan(for: source)?.closed == nil)
 }
 
+@Test @MainActor func aReplacedPlanIsAnOldPlanAlsoAfterARestart() async throws {
+    let fixture = try OverviewFixture(enabled: false), source = fixture.chat("source")
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let step = HandoffPlanStep(title: "S1", targetProjectID: fixture.project.id, targetProjectName: "project", prompt: "p", status: .staged)
+    var plan = HandoffPlan(sourceChatID: source.id, title: "Outdated", steps: [step])
+    plan.replacedAt = Date(timeIntervalSince1970: 1_798_000_000); plan.replacedByID = "new"
+    func isReplaced(_ progress: OverviewPlanProgress?) -> Bool {
+        progress?.isOld == true && progress?.isReplaced == true && progress?.canClose == false && progress?.closedAt == plan.replacedAt
+            && progress?.reason == L10n.text("Заменён", "Replaced")
+    }
+    // Before the app has handled the replacement.
+    #expect(isReplaced(.make(plan, control: HandoffPlanControl(), chatStates: [:], chat: { _ in source })))
+
+    let model = try planFixture([plan], chats: [source], in: fixture)
+    #expect(model.overviewPlans.isEmpty && isReplaced(model.overviewUnfinishedPlans().first) && model.handoffProposals.isEmpty)
+    #expect(model.handoffPlanLogLines().contains { $0.contains(" replaced 0/1 ") })
+
+    await model.flushPersist()
+    let store = AppStore(file: fixture.root.appendingPathComponent("store.sqlite"))
+    let reopened = DeskModel(store: store, summaryResources: nil, jobStore: JobStore(file: fixture.root.appendingPathComponent("jobs.json")))
+    reopened.state = try await store.load()
+    reopened.handoffPlansDirectory = model.handoffPlansDirectory; reopened.handoffProposalDirectory = model.handoffProposalDirectory
+    #expect(reopened.handoffPlanControl(for: plan.id).replacedAt == plan.replacedAt)
+    reopened.refreshHandoffPlans()
+    #expect(isReplaced(reopened.overviewUnfinishedPlans().first) && reopened.handoffProposals.isEmpty)
+    #expect(reopened.restoreHandoffPlan(plan.id))
+    reopened.refreshHandoffPlans()
+    #expect(reopened.overviewPlans.map(\.id) == [plan.id] && reopened.overviewPlans.first?.isReplaced == false && reopened.handoffProposals.count == 1)
+}
+
 @Test @MainActor func projectStatusNamesTheLatestChatAndOpensHiddenProjects() throws {
     let fixture = try OverviewFixture(enabled: false), model = fixture.model, now = Date()
     defer { try? FileManager.default.removeItem(at: fixture.root) }

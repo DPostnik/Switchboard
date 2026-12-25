@@ -64,6 +64,7 @@ private struct HandoffPlanRow: View {
                         .truncationMode(.tail)
                     Text(cancelled
                          ? L10n.text("отменён", "cancelled")
+                         : plan.isReplaced(control: control) ? L10n.text("заменён", "replaced")
                          : withdrawn ? L10n.text("закрыт", "closed")
                          : "\(completed)/\(plan.steps.count)")
                         .font(.ui(.caption2).weight(.medium))
@@ -271,6 +272,11 @@ struct HandoffPlanPopover: View {
             if cancelled {
                 Text(L10n.text("План отменён. Оставшиеся шаги не будут выставляться.",
                                "This plan was cancelled. Remaining steps will not be staged."))
+                    .font(.ui(.caption))
+                    .foregroundStyle(DeskPalette.muted)
+            } else if plan.isReplaced(control: control) {
+                Text(L10n.text("План заменён новой версией. Его шаги не запускаются, пока ты не вернёшь план.",
+                               "This plan was replaced by a newer version. Its steps do not start until you restore it."))
                     .font(.ui(.caption))
                     .foregroundStyle(DeskPalette.muted)
             } else if withdrawn {

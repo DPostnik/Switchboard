@@ -28,6 +28,13 @@ public struct HandoffProposal: Codable, Identifiable, Equatable, Sendable {
     /// Model and reasoning effort the user named for this handoff, as the agent passed them (aliases allowed).
     public var model: String?
     public var effort: String?
+    /// When a newer card or plan of the same chat replaced this card, and its ID.
+    public var replacedAt: Date?
+    public var replacedByID: String?
+    /// The earlier card or plan ("card" or "plan") this one replaced.
+    public var replacesID: String?
+    public var replacesTitle: String?
+    public var replacesKind: String?
 
     public init(id: String = UUID().uuidString, sourceChatID: String, targetProjectID: UUID, targetProjectName: String,
                 title: String, prompt: String, useWorktree: Bool? = nil, createdAt: Date = Date(),
@@ -53,6 +60,13 @@ public struct HandoffProposal: Codable, Identifiable, Equatable, Sendable {
 
     public var wantsWorktree: Bool { useWorktree == true }
     public var isPlanStep: Bool { planID != nil && stepID != nil }
+
+    /// Names the earlier card or plan this one replaced.
+    public func replacementCaption(language: AppLanguage = L10n.language) -> String? {
+        guard let title = replacesTitle, !title.isEmpty else { return nil }
+        return replacesKind == "plan" ? L10n.text("Заменён план: \(title)", "Replaced plan: \(title)", language: language)
+            : L10n.text("Заменена: \(title)", "Replaced: \(title)", language: language)
+    }
 
     /// Builds the first user message for the launched handoff chat, always attaching a `switchboard-chat:<UUID>`
     /// reference to the parent chat so the new agent can look up extra context via `inspect_chat` / `read_messages`.
@@ -253,7 +267,8 @@ public enum HandoffProposalInbox {
             && id.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" }
     }
 
-    public static func load(state: SavedState, directory: URL = directory, manager: FileManager = .default) -> [HandoffProposal] {
+    /// The cards that wait for the user. A replaced card stays on disk for `HandoffPlan.retentionDays` and is not listed.
+    public static func load(state: SavedState, directory: URL = directory, manager: FileManager = .default, now: Date = Date()) -> [HandoffProposal] {
         Perf.recordMainThreadIO("HandoffProposalInbox.load")
         guard let entries = try? manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
                                                              options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]) else { return [] }
@@ -277,6 +292,10 @@ public enum HandoffProposalInbox {
                   activeChats[proposal.sourceChatID] != nil,
                   let targetProject = projects[proposal.targetProjectID] else {
                 try? manager.removeItem(at: file); continue
+            }
+            if let replacedAt = proposal.replacedAt {
+                if now.timeIntervalSince(replacedAt) > Double(HandoffPlan.retentionDays) * 86_400 { try? manager.removeItem(at: file) }
+                continue
             }
             let title = proposal.title.trimmingCharacters(in: .whitespacesAndNewlines)
             let prompt = proposal.prompt.trimmingCharacters(in: .whitespacesAndNewlines)

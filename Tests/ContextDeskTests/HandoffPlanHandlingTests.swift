@@ -1948,3 +1948,31 @@ func coordinatorHandoffsStartWithTheTargetProjectsDefault(coordinatorAgent: Agen
     #expect(launched.skipVerifyBuild == true && launched.roleAddOns == ["mail"])
     #expect((model.chatID == launched.id) == opensChat)
 }
+
+@MainActor
+@Test func aReplacedPlanClosesOnceAndStaysOpenAfterRestore() async throws {
+    let fixture = try PlanFixture(), model = fixture.model; defer { fixture.remove() }
+    fixture.enable()
+    let card = try #require(model.handoffProposals.first), file = HandoffPlanStore.planURL(id: fixture.plan.id, directory: model.handoffPlansDirectory)
+    var replaced = try #require(HandoffPlanStore.load(id: fixture.plan.id, directory: model.handoffPlansDirectory))
+    replaced.replacedAt = Date(timeIntervalSince1970: 1_798_000_000); replaced.replacedByID = "new"
+    let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(replaced).write(to: file)
+
+    // The card is still on screen, but it no longer launches.
+    let launched = await model.launchHandoffProposal(card.id, projectID: fixture.project.id, agent: .appClaude, title: card.title, prompt: card.prompt,
+                                                     useWorktree: false, openAfterLaunch: false)
+    #expect(launched == nil && model.error != nil && fixture.control.stepLaunchStates.isEmpty && fixture.control.closedAt == nil)
+
+    await model.refreshHandoffPlansAsync()
+    #expect(fixture.control.closedAt == replaced.replacedAt && fixture.control.replacedAt == replaced.replacedAt)
+    #expect(!fixture.control.autoAdvanceEnabled && fixture.control.pausedReason == nil && model.handoffProposals.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: model.handoffProposalDirectory.appendingPathComponent(card.id + ".json").path))
+    #expect(!model.isChatProtectedByActiveHandoffPlan(fixture.creator))
+
+    #expect(model.restoreHandoffPlan(fixture.plan.id))
+    await model.refreshHandoffPlansAsync()
+    model.refreshHandoffPlans()
+    #expect(fixture.control.closedAt == nil && model.handoffProposals.map(\.id) == [card.id])
+    #expect(model.handoffPlan(id: fixture.plan.id)?.isReplaced(control: fixture.control) == false)
+}

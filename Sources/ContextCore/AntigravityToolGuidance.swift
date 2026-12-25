@@ -69,7 +69,7 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "inspect_chat",
                 required: ["id"],
-                shape: #"inspect_chat: {"id*":"switchboard-chat:<UUID>","events":40,"before":0,"kinds":["user","tool_call"],"query":"","message_chars":50000,"tool_chars":50000,"include_diagnostics":false}"#
+                shape: #"inspect_chat: {"id*":"<UUID>","events":40,"before":0,"kinds":["user","tool_call"],"query":"","message_chars":50000,"tool_chars":50000,"include_diagnostics":false}"#
             ))
         }
         if capabilities.diagnostics {
@@ -84,7 +84,7 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "app_log",
                 enums: ["category": appLogCategories, "level": ["default", "info", "debug"]],
-                shape: #"app_log: {"minutes":"5 (1..60, <=15)","category":"","level":"default|info|debug","limit":100}"#
+                shape: #"app_log: {"minutes":5,"category":"","level":"default|info|debug","limit":100}"#
             ))
         }
         if capabilities.hostRestart {
@@ -101,14 +101,14 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "prepare_handoff",
                 required: ["project", "title", "prompt"],
-                shape: #"prepare_handoff: {"project*":"","title*":"","prompt*":"","worktree":false,"model":"","effort":""}"#
+                shape: #"prepare_handoff: {"project*":"","title*":"","prompt*":"","worktree":false,"model":"","effort":"","replaces":""}"#
             ))
         }
         if capabilities.handoffPlan {
             specs.append(ToolSpec(
                 tool: "create_handoff_plan",
                 required: ["title"],
-                shape: #"create_handoff_plan: {"title*":"","steps_json":"[{\"project*\":\"\",\"title*\":\"\",\"prompt*\":\"\",\"worktree\":false,\"acceptance_criteria\":\"\",\"model\":\"\",\"effort\":\"\"}]","document_path":"","shared_context":""}"#
+                shape: #"create_handoff_plan: {"title*":"","steps_json":"[{\"project*\":\"\",\"title*\":\"\",\"prompt*\":\"\",\"worktree\":false,\"acceptance_criteria\":\"\",\"model\":\"\",\"effort\":\"\"}]","document_path":"","shared_context":"","replaces":""}"#
             ))
             specs.append(ToolSpec(
                 tool: "complete_handoff_step",

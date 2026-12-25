@@ -1905,3 +1905,198 @@ func scheduledRunsGetDiagnosticsAndTheLogOnly(connection: AgentConnectionID) thr
     #expect(model.chatDirectoryArguments(for: chat.id, scheduled: true, script: directoryServer) == nil && initial(AgentRoleID.reader, scheduled: true) == nil)
     #expect(model.chatDirectoryArguments(for: chat.id, script: directoryServer) != nil)
 }
+
+/// A source chat with the handoff tools of `server.py` over a real `metadata.sqlite`.
+private struct ReplaceFixture {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("handoff-replace-\(UUID().uuidString)", isDirectory: true)
+    let inbox: URL, plans: URL, project: Project
+    var state = SavedState()
+
+    init() async throws {
+        inbox = root.appendingPathComponent("handoff-proposals", isDirectory: true)
+        plans = root.appendingPathComponent("handoff-plans", isDirectory: true)
+        for folder in [inbox, plans] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        project = Project(path: root.appendingPathComponent("alpha").path)
+        state.projects = [project]
+        state.chats = ["source", "other", "step"].map { Chat(id: $0, projectID: project.id, title: $0, model: "m") }
+        try await save()
+    }
+    func save() async throws { try await AppStore(file: root.appendingPathComponent("metadata.sqlite")).save(state) }
+    func call(_ name: String, _ arguments: [String: Any], chat: String = "source") throws -> [String: Any]? {
+        try serve([["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": name, "arguments": arguments]]],
+                  arguments: ["--root", root.path, "--chat", chat, "--handoff-inbox", inbox.path, "--handoff-plans", plans.path])[1]
+    }
+    func card(_ title: String, replaces: String? = nil, chat: String = "source", project name: String? = nil) throws -> [String: Any]? {
+        var arguments: [String: Any] = ["project": name ?? project.name, "title": title, "prompt": "Do it"]
+        arguments["replaces"] = replaces
+        return try call("prepare_handoff", arguments, chat: chat)
+    }
+    func plan(_ title: String, steps: Int = 2, replaces: String? = nil, project name: String? = nil) throws -> [String: Any]? {
+        var arguments: [String: Any] = ["title": title, "steps": (1...steps).map { ["project": name ?? project.name, "title": "\(title) \($0)", "prompt": "Do \($0)"] }]
+        arguments["replaces"] = replaces
+        return try call("create_handoff_plan", arguments)
+    }
+    func openCards() -> [HandoffProposal] { HandoffProposalInbox.load(state: state, directory: inbox) }
+    func stored(_ id: String) -> HandoffPlan? { HandoffPlanStore.load(id: id, directory: plans) }
+    func files() throws -> [String: Data] {
+        var result: [String: Data] = [:]
+        for folder in [inbox, plans] {
+            for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) where file.pathExtension == "json" {
+                result[file.lastPathComponent] = try Data(contentsOf: file)
+            }
+        }
+        return result
+    }
+    func remove() { try? FileManager.default.removeItem(at: root) }
+}
+private func failure(_ reply: [String: Any]?) -> String {
+    guard isError(reply) else { return "" }
+    return ((reply?["result"] as? [String: Any])?["content"] as? [[String: Any]])?.first?["text"] as? String ?? ""
+}
+
+@Test func replacingACardWithdrawsItAndFreesItsPlaceInTheLimit() async throws {
+    let fixture = try await ReplaceFixture(); defer { fixture.remove() }
+    let first = try #require(text(try fixture.card("First"))["proposal_id"] as? String)
+    for index in 2...10 { #expect(!isError(try fixture.card("Card \(index)"))) }
+    #expect(failure(try fixture.card("One too many")).contains("Too many pending"))
+
+    let reply = text(try fixture.card("Corrected", replaces: first)), second = try #require(reply["proposal_id"] as? String)
+    let replaced = try #require(reply["replaced"] as? [String: Any])
+    #expect(replaced["id"] as? String == first && replaced["kind"] as? String == "card" && replaced["title"] as? String == "First")
+    #expect(replaced["status"] as? String == "replaced" && replaced["withdrawn_proposal_ids"] as? [String] == [first])
+    let open = try #require(reply["open_cards"] as? [[String: Any]]), ids = open.compactMap { $0["proposal_id"] as? String }
+    #expect(ids.count == 10 && ids.contains(second) && !ids.contains(first))
+    #expect(open.allSatisfy { $0["kind"] as? String == "card" && $0["target_project"] as? String == fixture.project.name })
+
+    let cards = fixture.openCards(), card = try #require(cards.first { $0.id == second })
+    #expect(cards.count == 10 && !cards.contains { $0.id == first })
+    #expect(card.replacesID == first && card.replacementCaption(language: .russian) == "Заменена: First" && card.replacementCaption(language: .english) == "Replaced: First")
+    // The replaced file stays for 30 days.
+    let old = fixture.inbox.appendingPathComponent(first + ".json")
+    let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: old)) as? [String: Any])
+    #expect(json["replacedByID"] as? String == second && json["replacedAt"] != nil)
+    _ = HandoffProposalInbox.load(state: fixture.state, directory: fixture.inbox, now: Date().addingTimeInterval(31 * 86_400))
+    #expect(!FileManager.default.fileExists(atPath: old.path) && fixture.openCards().count == 10)
+}
+
+@Test func plansAndCardsReplaceEachOther() async throws {
+    let fixture = try await ReplaceFixture(); defer { fixture.remove() }
+    let card = try #require(text(try fixture.card("Card"))["proposal_id"] as? String)
+    let first = text(try fixture.plan("First", replaces: card)), firstID = try #require(first["plan_id"] as? String)
+    let open = try #require(first["open_cards"] as? [[String: Any]])
+    #expect(open.count == 1 && open[0]["plan_id"] as? String == firstID && open[0]["kind"] as? String == "plan")
+    #expect(open[0]["step_position"] as? Int == 1 && open[0]["total_steps"] as? Int == 2)
+
+    // The step card's ID names its plan.
+    let stepCard = try #require(first["proposal_id"] as? String)
+    let second = text(try fixture.plan("Second", replaces: stepCard)), secondID = try #require(second["plan_id"] as? String)
+    let replaced = try #require(second["replaced"] as? [String: Any])
+    #expect(replaced["plan_id"] as? String == firstID && replaced["kind"] as? String == "plan" && replaced["withdrawn_proposal_ids"] as? [String] == [stepCard])
+    #expect(fixture.stored(firstID)?.replacedByID == secondID && fixture.stored(firstID)?.steps.count == 2)
+    #expect(fixture.openCards().map(\.planID) == [secondID] && fixture.openCards()[0].replacementCaption(language: .russian) == "Заменён план: First")
+
+    let last = text(try fixture.card("Last", replaces: secondID)), lastID = try #require(last["proposal_id"] as? String)
+    #expect(fixture.stored(secondID)?.replacedByID == lastID && fixture.openCards().map(\.id) == [lastID])
+    // Replaced plans do not use up the limit of active plans.
+    var previous = lastID
+    for index in 1...12 { previous = try #require(text(try fixture.plan("Again \(index)", steps: 1, replaces: previous))["plan_id"] as? String) }
+    #expect(!isError(try fixture.plan("Another")))
+}
+
+@Test func aPartlyRunPlanIsReplacedOnlyWhenNoStepIsOpen() async throws {
+    var fixture = try await ReplaceFixture(); defer { fixture.remove() }
+    let created = text(try fixture.plan("Partly", steps: 3)), planID = try #require(created["plan_id"] as? String)
+    let steps = try #require(fixture.stored(planID)?.steps), firstCard = try #require(created["proposal_id"] as? String)
+    let stepChat = try #require(fixture.state.chats.firstIndex { $0.id == "step" })
+
+    // Each sign of a launch is enough for a refusal, and nothing is written.
+    let before = try fixture.files()
+    for state in [HandoffPlanStepLaunchState.preparing, .launching, .launched, .uncertain] {
+        fixture.state.handoffPlanControls = [planID: HandoffPlanControl(stepLaunchStates: [steps[0].id: state])]
+        try await fixture.save()
+        #expect(failure(try fixture.plan("New", replaces: planID)).contains("step 1"))
+    }
+    fixture.state.handoffPlanControls = [planID: HandoffPlanControl(stepChatIDs: [steps[0].id: "step"])]
+    try await fixture.save()
+    #expect(failure(try fixture.card("New", replaces: planID)).contains("step 1"))
+    fixture.state.handoffPlanControls = nil
+    fixture.state.chats[stepChat].handoffPlanRef = HandoffPlanRef(planID: planID, stepID: steps[0].id)
+    try await fixture.save()
+    #expect(failure(try fixture.card("New", replaces: planID)).contains("step 1"))
+    #expect(try fixture.files() == before)
+
+    // Step 1 is finished; the card of step 2 waits in the step's chat.
+    fixture.state.handoffPlanControls = [planID: HandoffPlanControl(stepChatIDs: [steps[0].id: "step"], stepLaunchStates: [steps[0].id: .launched])]
+    try await fixture.save()
+    let stepCard = try #require(text(try fixture.call("complete_handoff_step", ["summary": "Done"], chat: "step"))["next_proposal_id"] as? String)
+    HandoffProposalInbox.remove(firstCard, directory: fixture.inbox)
+    #expect(failure(try fixture.plan("New", replaces: firstCard)).contains("already launched or finished"))
+    #expect(failure(try fixture.card("New", replaces: stepCard, chat: "step")).contains("another chat"))
+    let reply = text(try fixture.plan("New", replaces: planID)), newID = try #require(reply["plan_id"] as? String)
+    #expect((reply["replaced"] as? [String: Any])?["withdrawn_proposal_ids"] as? [String] == [stepCard])
+    let old = try #require(fixture.stored(planID))
+    #expect(old.replacedByID == newID && old.steps[0].summary == "Done" && fixture.openCards().map(\.planID) == [newID])
+    // A repeated completion must not bring the withdrawn card back.
+    #expect(text(try fixture.call("complete_handoff_step", ["summary": "Done"], chat: "step"))["next_step_staged"] as? Bool == false)
+    #expect(fixture.openCards().map(\.planID) == [newID])
+
+    // The app handled the replacement: a closed plan is refused, a restored one may be replaced again.
+    var control = try #require(fixture.state.handoffPlanControls?[planID])
+    control.replacedAt = old.replacedAt; control.closedAt = old.replacedAt
+    fixture.state.handoffPlanControls = [planID: control]
+    try await fixture.save()
+    #expect(failure(try fixture.plan("Newer", replaces: planID)).contains("already replaced by \(newID)"))
+    control.closedAt = nil
+    fixture.state.handoffPlanControls = [planID: control]
+    try await fixture.save()
+    #expect(!isError(try fixture.plan("Newer", replaces: planID)))
+}
+
+@Test func refusedReplacementsChangeNothing() async throws {
+    var fixture = try await ReplaceFixture(); defer { fixture.remove() }
+    let foreign = try #require(text(try fixture.card("Foreign", chat: "other"))["proposal_id"] as? String)
+    let old = try #require(text(try fixture.card("Old"))["proposal_id"] as? String)
+    #expect(!isError(try fixture.card("New", replaces: old)))
+    var plans: [String] = []
+    for title in ["Cancelled", "Closed", "Finished"] { plans.append(try #require(text(try fixture.plan(title, steps: 1))["plan_id"] as? String)) }
+    let finishedStep = try #require(fixture.stored(plans[2])?.steps[0].id)
+    fixture.state.handoffPlanControls = [
+        plans[0]: HandoffPlanControl(cancelledAt: Date()), plans[1]: HandoffPlanControl(closedAt: Date()),
+        plans[2]: HandoffPlanControl(manualStepCompletions: [finishedStep: .init()]),
+    ]
+    try await fixture.save()
+    let before = try fixture.files()
+    for (target, reason) in [(foreign, "another chat"), (old, "already replaced"), ("1-missing", "no such"), ("../" + foreign, "no such"),
+                             (UUID().uuidString, "no such"), ("hp-000000000000-000000000000", "no such"),
+                             (plans[0], "cancelled"), (plans[1], "closed"), (plans[2], "finished")] {
+        #expect(failure(try fixture.card("X", replaces: target)).contains(reason), "\(target)")
+        #expect(failure(try fixture.plan("X", replaces: target)).contains(reason), "\(target)")
+    }
+    #expect(try fixture.files() == before)
+}
+
+@Test func aFailedCreationKeepsTheOldCardAndPlan() async throws {
+    let fixture = try await ReplaceFixture(), manager = FileManager.default; defer { fixture.remove() }
+    let card = try #require(text(try fixture.card("Card"))["proposal_id"] as? String)
+    let plan = try #require(text(try fixture.plan("Plan"))["plan_id"] as? String)
+    let before = try fixture.files()
+    for target in [card, plan] {
+        #expect(isError(try fixture.card("New", replaces: target, project: "nowhere")))
+        #expect(isError(try fixture.plan("New", replaces: target, project: "nowhere")))
+    }
+    #expect(try fixture.files() == before)
+    // The new plan file is written, its card is not.
+    try manager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: fixture.inbox.path)
+    let blocked = try fixture.plan("New", replaces: plan)
+    try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fixture.inbox.path)
+    #expect(isError(blocked))
+    #expect(try fixture.files() == before)
+    // The new files are written, the old one cannot be marked.
+    for (target, file) in [(card, fixture.inbox.appendingPathComponent(card + ".json")), (plan, HandoffPlanStore.planURL(id: plan, directory: fixture.plans))] {
+        try manager.setAttributes([.immutable: true], ofItemAtPath: file.path)
+        let replies = try [fixture.card("New", replaces: target), fixture.plan("New", replaces: target)]
+        try manager.setAttributes([.immutable: false], ofItemAtPath: file.path)
+        #expect(replies.allSatisfy { isError($0) })
+        #expect(try fixture.files() == before)
+    }
+}

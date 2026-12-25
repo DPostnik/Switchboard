@@ -147,11 +147,14 @@ struct OverviewPlanProgress: Identifiable, Equatable {
     let lastActivity: Date
     let staleReason: OverviewPlanStaleReason?
     let closedAt: Date?
+    /// Closed because an agent prepared a newer version.
+    var isReplaced = false
 
     var isOld: Bool { closedAt != nil || staleReason != nil }
     var canClose: Bool { closedAt == nil && !Self.isBusy(steps) }
     /// Why the plan is in "Old plans" or can be closed.
     var reason: String {
+        if isReplaced { return L10n.text("Заменён", "Replaced") }
         if closedAt != nil { return L10n.text("Закрыт", "Closed") }
         return staleReason?.title ?? detail ?? health.title
     }
@@ -188,9 +191,9 @@ struct OverviewPlanProgress: Identifiable, Equatable {
         control.manualStepCompletions[step.id.lowercased()] ?? control.manualStepCompletions[step.id]
     }
 
-    private static func staleReason(_ plan: HandoffPlan, control: HandoffPlanControl, steps: [OverviewPlanStep], lastActivity: Date,
+    private static func staleReason(_ plan: HandoffPlan, control: HandoffPlanControl, closedAt: Date?, steps: [OverviewPlanStep], lastActivity: Date,
                                     chat: (String) -> Chat?, now: Date) -> OverviewPlanStaleReason? {
-        guard control.closedAt == nil, !isBusy(steps) else { return nil }
+        guard closedAt == nil, !isBusy(steps) else { return nil }
         let started = !control.stepLaunchStates.isEmpty || !control.stepChatIDs.isEmpty || steps.contains { if case .open = $0.status { false } else { true } }
         if !started, chat(plan.sourceChatID)?.isArchived != false { return .neverLaunchedInArchivedChat }
         return now.timeIntervalSince(lastActivity) >= 7 * 86_400 ? .inactiveForWeek : nil
@@ -199,7 +202,8 @@ struct OverviewPlanProgress: Identifiable, Equatable {
     /// Nil for a finished or cancelled plan; a closed one stays, so that it can be restored.
     static func make(_ plan: HandoffPlan, control: HandoffPlanControl, chatStates: [String: ChatState], chat: (String) -> Chat?,
                      now: Date = Date()) -> OverviewPlanProgress? {
-        guard control.cancelledAt == nil, control.closedAt != nil || (control.finishedAt == nil && !plan.isFinished(control: control)) else { return nil }
+        let closedAt = control.closedAt ?? plan.unhandledReplacement(control: control)
+        guard control.cancelledAt == nil, closedAt != nil || (control.finishedAt == nil && !plan.isFinished(control: control)) else { return nil }
         let entries = Self.steps(of: plan, control: control, chatStates: chatStates, chat: chat), details = entries.map(\.detail)
         var steps = entries.map(\.step)
         // A step that has started wins over an earlier one that has not.
@@ -227,8 +231,8 @@ struct OverviewPlanProgress: Identifiable, Equatable {
         return OverviewPlanProgress(id: plan.id, title: plan.title, targetProjectID: plan.steps[index].targetProjectID,
                                     currentStepNumber: index + 1, totalSteps: steps.count, completedSteps: steps.count { $0.status == .completed },
                                     currentStepTitle: steps[index].title, nextStep: next, mode: mode, health: health, detail: detail, steps: steps, lastActivity: lastActivity,
-                                    staleReason: staleReason(plan, control: control, steps: steps, lastActivity: lastActivity, chat: chat, now: now),
-                                    closedAt: control.closedAt)
+                                    staleReason: staleReason(plan, control: control, closedAt: closedAt, steps: steps, lastActivity: lastActivity, chat: chat, now: now),
+                                    closedAt: closedAt, isReplaced: plan.isReplaced(control: control))
     }
 
     /// `HandoffPlan.effectiveStatus` calls a step running while its chat is active, so the chat's state decides.
@@ -467,7 +471,7 @@ extension DeskModel {
             "Handoff plan \(id.prefix(8)) [\(self.project(project)?.name ?? "?")] \(status) \(done)/\(total) \(date.formatted(.iso8601.year().month().day())) \(title.prefix(60))"
         }
         let unfinished = overviewUnfinishedPlans(now: now).map { plan in
-            let status = plan.closedAt != nil ? "closed" : plan.staleReason.map { "stale:\($0.rawValue)" } ?? "active:\(plan.health)"
+            let status = plan.isReplaced ? "replaced" : plan.closedAt != nil ? "closed" : plan.staleReason.map { "stale:\($0.rawValue)" } ?? "active:\(plan.health)"
             return line(plan.id, plan.targetProjectID, status, plan.completedSteps, plan.totalSteps, plan.closedAt ?? plan.lastActivity, plan.title)
         }
         var seen: Set<UUID> = []

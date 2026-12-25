@@ -277,7 +277,7 @@ import TestSupport
         #expect(TranscriptItem(id: "1", kind: "user", text: both).text == "Fix it")
         #expect(note.contains("Shop") == (project != nil))
         for token in ["add_backlog_item", "list_backlog", "list_projects", "list_chats", "prepare_handoff", "create_handoff_plan",
-                      "inspect_chat", "include_diagnostics", "tool_chars", "truncation_hint", "pending_close", "model", "effort", "neon", "selection_issue", "sleep",
+                      "inspect_chat", "include_diagnostics", "tool_chars", "truncation_hint", "pending_close", "model", "effort", "neon", "selection_issue", "sleep", "`replaces`", "open_cards",
                       "archive_chat", "allow_unfinished_plan_step", "unarchive_chat", "search_chats", "switchboard-chat:"] {
             #expect(note.contains(token), "missing \(token)")
         }
