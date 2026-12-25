@@ -17,21 +17,64 @@ export function isCoarsePointer(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
 }
 
-/** Tracks `window.visualViewport` height and top offset on mobile browsers so the fixed shell always matches the visible area above the keyboard. */
-export function useVisualViewportHeight(active: boolean): void {
+/** Smallest height loss that counts as the on-screen keyboard; a collapsing URL bar takes less. */
+const keyboardMinHeight = 120
+const keylessInputTypes = new Set(['button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit'])
+
+/** Whether focus on the element opens the on-screen keyboard. */
+export function isEditableElement(element: Element | null): boolean {
+  if (element instanceof HTMLInputElement) return !keylessInputTypes.has(element.type)
+  return element instanceof HTMLTextAreaElement || (element instanceof HTMLElement && element.isContentEditable)
+}
+
+export interface KeyboardState {
+  width: number
+  /** The tallest viewport seen at this width, i.e. without the keyboard. */
+  baselineHeight: number
+  open: boolean
+}
+
+/** Compares with the tallest viewport, not `innerHeight`: Android Chrome shrinks both (`interactive-widget=resizes-content`). */
+export function nextKeyboardState(
+  previous: KeyboardState | null,
+  { width, height, editable, keyboardHeight }: { width: number; height: number; editable: boolean; keyboardHeight: number },
+): KeyboardState {
+  const same = previous?.width === width ? previous : null
+  const baselineHeight = Math.max(same?.baselineHeight ?? 0, height)
+  const covered = baselineHeight - height >= keyboardMinHeight || keyboardHeight > 0
+  // The keyboard is still on screen for a moment after the field loses focus.
+  return { width, baselineHeight, open: covered && (editable || same?.open === true) }
+}
+
+/**
+ * Tracks `window.visualViewport` on mobile browsers. `active` pins the fixed shell to the visible area above the keyboard;
+ * `trackKeyboard` marks the document while the keyboard is open, so the bottom space collapses.
+ */
+export function useVisualViewportHeight(active: boolean, trackKeyboard = active): void {
   useEffect(() => {
     const root = document.documentElement
     const viewport = window.visualViewport
-    if (!active || !viewport) {
-      root.style.removeProperty('--app-height')
-      root.style.removeProperty('--app-top')
-      return
-    }
+    if ((!active && !trackKeyboard) || !viewport) return
+    let keyboard: KeyboardState | null = null
     let raf = 0
     const timers: number[] = []
     const sync = () => {
-      root.style.setProperty('--app-height', `${Math.round(viewport.height)}px`)
-      root.style.setProperty('--app-top', `${Math.max(0, Math.round(viewport.offsetTop))}px`)
+      if (active) {
+        root.style.setProperty('--app-height', `${Math.round(viewport.height)}px`)
+        root.style.setProperty('--app-top', `${Math.max(0, Math.round(viewport.offsetTop))}px`)
+      }
+      if (trackKeyboard) {
+        const { virtualKeyboard } = navigator as Navigator & { virtualKeyboard?: { boundingRect: DOMRect } }
+        // Multiplied by the scale, so zoom (iOS zooms into small fields on focus) does not look like a resize.
+        keyboard = nextKeyboardState(keyboard, {
+          width: Math.round(viewport.width * viewport.scale),
+          height: Math.round(viewport.height * viewport.scale),
+          editable: isEditableElement(document.activeElement),
+          keyboardHeight: virtualKeyboard?.boundingRect.height ?? 0,
+        })
+        if (keyboard.open) root.dataset.keyboardOpen = 'true'
+        else delete root.dataset.keyboardOpen
+      }
     }
     const schedule = () => {
       sync()
@@ -66,6 +109,7 @@ export function useVisualViewportHeight(active: boolean): void {
       window.removeEventListener('focusout', onFocusChange)
       root.style.removeProperty('--app-height')
       root.style.removeProperty('--app-top')
+      delete root.dataset.keyboardOpen
     }
-  }, [active])
+  }, [active, trackKeyboard])
 }

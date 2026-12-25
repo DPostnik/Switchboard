@@ -64,6 +64,8 @@ export function Workspace({ client, owner, lang, theme, onToggleLanguage }: Prop
 
 /** Narrow windows show the sidebar as a drawer over the content. */
 const narrowQuery = '(max-width: 900px)'
+/** Large phones in landscape are wider than the drawer layout but still have an on-screen keyboard. */
+const phoneLandscapeQuery = '(max-width: 950px) and (max-height: 500px)'
 
 interface ShellProps {
   engine: EngineLike
@@ -86,7 +88,8 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
     checkResult: s.checkResult,
   }), shallowEqual)
   const narrow = useMediaQuery(narrowQuery)
-  useVisualViewportHeight(narrow)
+  const phoneLandscape = useMediaQuery(phoneLandscapeQuery)
+  useVisualViewportHeight(narrow, narrow || phoneLandscape)
   const [sidebarHidden, setSidebarHidden] = useState(() => stored('switchboard.sidebar') === 'hidden')
   const [drawerOpen, setDrawerOpen] = useState(false)
   const sidebarVisible = narrow ? drawerOpen : !sidebarHidden
