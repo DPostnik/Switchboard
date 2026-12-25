@@ -5,12 +5,12 @@ import Testing
 @Suite struct RunningBuildTests {
     @Test func appCodeIsWhatTheBuildScriptReads() {
         for path in ["Sources/ContextDesk/AppVersion.swift", "Package.swift", "VERSION", "scripts/build-app.sh", "Skills/verify-app/SKILL.md",
-                     "BrowserRuntime/server.py", ".agents/skills/cross-review/SKILL.md"] {
+                     "BrowserRuntime/server.py", ".agents/skills/cross-review/SKILL.md", "scripts/app-version.py"] {
             #expect(RunningBuild.isAppCode(path), "\(path)")
         }
         for path in ["docs/a.md", "README.md", "AGENTS.md", "CHANGELOG.md", "Tests/ContextCoreTests/CoreTests.swift", "scripts/verify-project.py",
                      ".github/workflows/ci.yml", "Web/src/version.ts", "MailRuntime/README.md", "MailRuntime/test_server.py",
-                     "UserChromeExtension/page.test.js", "SourcesOther/a.swift"] {
+                     "UserChromeExtension/page.test.js", "SourcesOther/a.swift", "scripts/test-app-version.py"] {
             #expect(!RunningBuild.isAppCode(path), "\(path)")
         }
     }

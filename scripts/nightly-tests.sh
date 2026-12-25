@@ -61,6 +61,7 @@ rm -rf "$data_root"
 suite "BrowserRuntime" python3 -B -m unittest discover -s Tests/BrowserRuntime -p 'test_*.py'
 suite "UserChromeRuntime" python3 -B -m unittest discover -s UserChromeRuntime -p 'test_transport.py'
 suite "SandboxRuntime" python3 -B SandboxRuntime/test_mcp_host.py
+suite "app version" python3 -B scripts/test-app-version.py
 # Needs Python 3.11+; launchd's PATH finds the system Python 3.9 first.
 suite "verification" env PATH="/opt/homebrew/bin:$PATH" python3 -B scripts/test-verification.py
 if (( $#failures )); then

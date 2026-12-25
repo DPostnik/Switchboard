@@ -7,9 +7,9 @@
 #   zsh scripts/release.sh 1.1.0 --dry-run   # checks and the rotated changelog, no changes
 #
 # Preconditions: on main, clean working tree, "## [Unreleased]" in CHANGELOG.md is not empty,
-# the version is greater than VERSION and tag vX.Y.Z does not exist. A failed build leaves the
-# release commit in place without a tag or push; fix forward and rerun with the same version
-# only after `git reset --soft HEAD~1` (the script refuses an existing VERSION).
+# the version is greater than the current one (scripts/app-version.py) and tag vX.Y.Z does not
+# exist. A failed build leaves the release commit in place without a tag or push; fix forward
+# and rerun with the same version only after `git reset --soft HEAD~1` (the script refuses the current version).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -25,8 +25,8 @@ done
 if [[ ! "$version" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]]; then
   print -u2 "usage: zsh scripts/release.sh X.Y.Z [--no-push] [--dry-run]"; exit 2
 fi
-current="$(tr -d '[:space:]' < VERSION)"
-if [[ "$version" == "$current" ]]; then print -u2 "release: VERSION is already $version"; exit 1; fi
+current="$(python3 -B scripts/app-version.py)"
+if [[ "$version" == "$current" ]]; then print -u2 "release: the current version is already $version"; exit 1; fi
 if [[ "$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -1)" != "$version" ]]; then
   print -u2 "release: $version is not newer than $current"; exit 1
 fi

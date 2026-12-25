@@ -1,8 +1,10 @@
 # Changelog
 
-User-visible changes to Switchboard, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html): MAJOR for breaking changes to stored data, the Fringe or mobile protocols or the plugin and skill contracts; MINOR for new behavior; PATCH for fixes. The version of the working tree is in `VERSION`; `zsh scripts/release.sh X.Y.Z` cuts a release. Development notes and validation records stay in the local `docs/` directory.
+User-visible changes to Switchboard, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html): MAJOR for breaking changes to stored data, the Fringe or mobile protocols or the plugin and skill contracts; MINOR for new behavior; PATCH for fixes. `VERSION` holds the latest release, and every later commit on `main` adds one to the patch number automatically (`python3 scripts/app-version.py` prints the current version); `zsh scripts/release.sh X.Y.Z` cuts a release. Development notes and validation records stay in the local `docs/` directory.
 
 ## [Unreleased]
+
+- The app version now grows by one patch number with every commit since the last release (for example 1.2.165 instead of a constant 1.2.0), so each build is recognizable by its version; a new release such as 2.0.0 starts again at patch 0.
 
 - Turns without visible progress now show a bilingual banner naming since when and on what they are stuck, with Stop and Retry buttons (Retry never replays automatically or on uncertain outcomes); large or streaming tool arguments show their live size and duration, clearly runaway output (65,536 single-step output tokens or 128 KiB of streaming tool arguments) stops automatically without replaying, long legitimate tool calls and active coding workers/background tasks are never marked stuck, and stuck turns no longer block a pending app restart forever.
 

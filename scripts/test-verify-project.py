@@ -107,10 +107,11 @@ class AppCodeTests(unittest.TestCase):
 
     def test_app_code_classification(self):
         for path in ('Sources/ContextDesk/ChatView.swift', 'Package.swift', 'VERSION', 'ChatDirectoryRuntime/server.py',
-                     'Skills/verify-app/SKILL.md', '.agents/skills/cross-review/SKILL.md', 'scripts/build-app.sh'):
+                     'Skills/verify-app/SKILL.md', '.agents/skills/cross-review/SKILL.md', 'scripts/build-app.sh',
+                     'scripts/app-version.py'):
             self.assertTrue(module.is_app_code(path), path)
         for path in ('Tests/ContextCoreTests/CoreTests.swift', 'scripts/verify-project.py', 'scripts/test.sh', 'AGENTS.md', 'CHANGELOG.md',
-                     'Web/src/App.tsx', '.github/workflows/ci.yml', 'SandboxRuntime/test_mcp_host.py', 'SandboxRuntime/README.md',
+                     'scripts/test-app-version.py', 'Web/src/App.tsx', '.github/workflows/ci.yml', 'SandboxRuntime/test_mcp_host.py', 'SandboxRuntime/README.md',
                      'UserChromeExtension/controller.test.js', '.agents/skills/access-review/SKILL.md', 'SourcesOld/x.swift'):
             self.assertFalse(module.is_app_code(path), path)
 

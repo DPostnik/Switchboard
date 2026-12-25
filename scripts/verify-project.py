@@ -31,8 +31,8 @@ GLOB_CHARS = frozenset(('*?[]'))
 # compares them.
 APP_CODE_DIRS = ('Sources', 'Assets', 'BrowserRuntime', 'ChatDirectoryRuntime', 'MailRuntime', 'NonoRuntime',
                  'SandboxRuntime', 'UserChromeExtension', 'UserChromeRuntime', 'Skills', '.agents/skills/cross-review')
-APP_CODE_FILES = frozenset(('Package.swift', 'Package.resolved', 'VERSION', 'scripts/build-app.sh', 'scripts/build-icon.sh',
-                            'scripts/prepare-nono.py', 'scripts/swift-task.py'))
+APP_CODE_FILES = frozenset(('Package.swift', 'Package.resolved', 'VERSION', 'scripts/app-version.py', 'scripts/build-app.sh',
+                            'scripts/build-icon.sh', 'scripts/prepare-nono.py', 'scripts/swift-task.py'))
 NOT_APP_CODE = re.compile(r'(?:^|/)(?:README\.md|test_[^/]+\.py|[^/]+\.test\.js)$')
 BUILD_FROM_MAIN_STEP = 'run `zsh scripts/build-app.sh` from main, then call request_app_restart once'
 

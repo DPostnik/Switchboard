@@ -2,8 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 python3 scripts/swift-task.py build "$@"
-# Release identity: VERSION is the semantic version, the commit count is the build number.
-version="$(tr -d '[:space:]' < VERSION)"
+# Release identity: the release in VERSION plus a patch step per commit; the commit count is the build number.
+# Read after the Swift build and kept out of its inputs, so a new version never recompiles anything.
+version="$(python3 -B scripts/app-version.py)"
 build="$(git rev-list --count HEAD 2>/dev/null || echo 0)"
 commit="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 dirty=false

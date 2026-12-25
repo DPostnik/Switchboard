@@ -7,8 +7,8 @@ public enum RunningBuild {
     /// (`RunningBuildTests` compares them).
     static let appCodeFolders = ["Sources", "Assets", "BrowserRuntime", "ChatDirectoryRuntime", "MailRuntime", "NonoRuntime",
                                  "SandboxRuntime", "UserChromeExtension", "UserChromeRuntime", "Skills", ".agents/skills/cross-review"]
-    static let appCodeFiles: Set<String> = ["Package.swift", "Package.resolved", "VERSION", "scripts/build-app.sh", "scripts/build-icon.sh",
-                                            "scripts/prepare-nono.py", "scripts/swift-task.py"]
+    static let appCodeFiles: Set<String> = ["Package.swift", "Package.resolved", "VERSION", "scripts/app-version.py", "scripts/build-app.sh",
+                                            "scripts/build-icon.sh", "scripts/prepare-nono.py", "scripts/swift-task.py"]
 
     /// Whether a repo-relative path changes the built app. Docs and tests inside the runtime folders do not.
     public static func isAppCode(_ path: String) -> Bool {

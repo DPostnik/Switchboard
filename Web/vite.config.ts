@@ -17,8 +17,15 @@ const preview: Plugin = {
 }
 
 function buildVersion(): string {
+  const repoRoot = resolve(import.meta.dirname, '..')
   try {
-    return readFileSync(resolve(import.meta.dirname, '../VERSION'), 'utf8').trim()
+    return execFileSync('python3', ['-B', 'scripts/app-version.py', '--allow-shallow-fallback'],
+      { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  } catch {
+    // No Python, git history or script, as in a Vercel build: show the release number.
+  }
+  try {
+    return readFileSync(resolve(repoRoot, 'VERSION'), 'utf8').trim()
   } catch {
     return 'dev'
   }

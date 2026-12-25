@@ -3,8 +3,9 @@ import ContextCore
 import ContextTranscript
 import SwiftUI
 
-/// The release identity of the running app: the semantic version from `VERSION` and the commit count
-/// that `scripts/build-app.sh` writes into the bundle, plus the build record left next to the binary.
+/// The release identity of the running app: the version from `scripts/app-version.py` (the release in `VERSION`
+/// plus a patch step per commit) and the commit count that `scripts/build-app.sh` writes into the bundle,
+/// with the build record left next to the binary.
 struct AppVersion: Equatable {
     static let repository = "https://github.com/DPostnik/Switchboard"
     static let current = AppVersion(bundle: .main)
