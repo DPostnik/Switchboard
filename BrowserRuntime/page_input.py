@@ -3,7 +3,9 @@ import re
 
 MAX_IMAGE_SIDE = 1280
 QUALITY = 70
-ACTIONS = ('click', 'double_click', 'right_click', 'hover', 'drag', 'scroll', 'scroll_to', 'key', 'type', 'select', 'upload', 'dialog', 'wait')
+ACTIONS = ('click', 'double_click', 'right_click', 'hover', 'drag', 'scroll', 'scroll_to', 'key', 'type', 'select', 'upload', 'dialog', 'wait', 'batch')
+BATCH_ACTIONS = frozenset(('click', 'double_click', 'type', 'key', 'select'))
+MAX_BATCH_STEPS = 15
 # Consequence classes that require the observed expectedURL and explicit confirmation.
 RISKY = frozenset(('submit', 'navigation', 'dialog', 'upload'))
 MAX_FILES = 10
@@ -20,8 +22,11 @@ LONG_REQUEST = 2.0
 DIFF_SOURCE_CHARS = 60000
 # Seconds a page may take to run a trivial script before it counts as blocked.
 RESPONSIVE = 3
+# Screenshots are read-only, so a stalled one fails sooner than a command that may change the page.
+SCREENSHOT_TIMEOUT = 8
 DIFF_CHARS = 4000
 REF = re.compile(r'\[(ref_\d+)\]')
+REF_ID = re.compile(r'ref_\d{1,9}')
 POINTER = frozenset(('click', 'double_click', 'right_click', 'hover', 'drag'))
 MAX_TEXT = 5000
 
@@ -128,6 +133,44 @@ def mouse_events(action, start, end=None, delta=(0, 0)):
         return [move, {'type': 'mousePressed', 'x': x, 'y': y, 'button': 'left', 'buttons': 1, 'clickCount': 1}] + steps + [
             {'type': 'mouseReleased', 'x': ex, 'y': ey, 'button': 'left', 'buttons': 0, 'clickCount': 1}]
     raise ValueError(action)
+
+
+def input_events(action, start=None, in_frame=False, key=None, text=None, end=None, delta=(0, 0)):
+    """Ordered (CDP method, parameters) pairs of one pointer, key or type action."""
+    if action == 'key':
+        return [('Input.dispatchKeyEvent', e) for e in key_events(key)]
+    if action == 'type':
+        # Script focus cannot move keyboard focus into another process's frame: click it.
+        focus = mouse_events('click', start) if in_frame else []
+        return [('Input.dispatchMouseEvent', e) for e in focus] + [('Input.insertText', {'text': text})]
+    return [('Input.dispatchMouseEvent', e) for e in mouse_events(action, start, end, delta)]
+
+
+def batch_error(steps):
+    """Why a batch is invalid, or None. Checked as a whole, so an invalid step dispatches nothing."""
+    if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_BATCH_STEPS:
+        return 'invalid_batch_steps'
+    for index, step in enumerate(steps):
+        def text_field(name, limit):
+            return isinstance(step.get(name), str) and 0 < len(step[name]) <= limit
+        problem = None
+        if not isinstance(step, dict) or set(step) - {'action', 'ref', 'text', 'key', 'value'}:
+            problem = 'invalid_step'
+        elif not isinstance(step.get('action'), str) or step['action'] not in BATCH_ACTIONS:
+            problem = 'step_action_not_allowed'
+        elif 'ref' in step and not (isinstance(step['ref'], str) and REF_ID.fullmatch(step['ref'])):
+            problem = 'invalid_ref'
+        elif step['action'] in ('click', 'double_click', 'select') and 'ref' not in step:
+            problem = 'ref_required'
+        elif step['action'] == 'type' and not text_field('text', MAX_TEXT):
+            problem = 'invalid_text'
+        elif step['action'] == 'key' and not key_events(step.get('key')):
+            problem = 'invalid_key'
+        elif step['action'] == 'select' and not text_field('value', 500):
+            problem = 'invalid_select_value'
+        if problem:
+            return 'invalid_batch_steps: steps[' + str(index) + '] ' + problem
+    return None
 
 
 def dialog_info(params):

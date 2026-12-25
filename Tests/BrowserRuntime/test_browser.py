@@ -761,6 +761,44 @@ class BrowserTests(unittest.TestCase):
                 'arguments': {},
             })
 
+    def test_navigate_page_reload_needs_no_url_and_accepts_a_short_action_id(self):
+        def navigate(action_id, **arguments):
+            return dispatch(self.browser, 'browser_action', {
+                'session': 'owner', 'actionID': action_id, 'expectedURL': 'https://example.test/',
+                'name': 'navigate_page', 'arguments': arguments})
+        self.assertEqual(navigate('nav-1', type='reload')['actionID'], 'nav-1')
+        for arguments in ({'type': 'back'}, {'type': 'url'}, {'type': 'reload', 'url': 'file:///etc/hosts'}, {'type': ['url']}):
+            with self.assertRaises(Rejected):
+                navigate('nav-2', **arguments)
+        for action_id in ('', 'x' * 101, '../x', 'a b'):
+            with self.assertRaisesRegex(Rejected, 'invalid_action_id'):
+                navigate(action_id, type='reload')
+        self.assertEqual([a for n, a in self.calls if n == 'navigate_page'], [{'type': 'reload', 'pageId': 7}])
+
+    def test_verify_accepts_a_selector_alone_and_validates_given_conditions(self):
+        page = {'url': 'https://example.test/', 'found': True, 'visible': True, 'text': 'Saved'}
+        self.browser.injected = lambda *_: envelope(page)
+
+        def verify(**conditions):
+            return dispatch(self.browser, 'browser_verify', {'session': 'owner', 'selector': '#done', 'timeout': 1, **conditions})
+        self.assertTrue(verify()['verified'])
+        self.assertTrue(verify(text='Saved', url='https://example.test/')['verified'])
+        for conditions in ({'text': ''}, {'text': 'x' * 2001}, {'text': 1}, {'url': ''}, {'url': 1}):
+            with self.assertRaisesRegex(Rejected, 'invalid_postcondition'):
+                verify(**conditions)
+        self.browser.stopped.wait = lambda _: time.sleep(0.25)
+        page['visible'] = False
+        self.assertFalse(verify()['verified'])
+
+    def test_catalog_matches_action_id_and_batch_rules(self):
+        tools = {t['name']: t['inputSchema']['properties'] for t in server.catalog()}
+        for name in ('browser_action', 'browser_next', 'browser_input', 'browser_eval'):
+            self.assertEqual(tools[name]['actionID'], {'type': 'string', 'minLength': 1, 'maxLength': 100, 'pattern': '^[a-zA-Z0-9_-]{1,100}$'})
+        steps = tools['browser_input']['steps']
+        self.assertEqual((steps['minItems'], steps['maxItems'], steps['items']['additionalProperties']), (1, 15, False))
+        self.assertEqual(set(steps['items']['properties']['action']['enum']), {'click', 'double_click', 'type', 'key', 'select'})
+        self.assertIn('batch', tools['browser_input']['action']['enum'])
+
 
 class TransportTests(unittest.TestCase):
     def test_install_verification_rejects_changed_and_extra_files(self):

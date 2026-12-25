@@ -61,15 +61,15 @@ public enum BrowserGuidance {
                  shape: "browser_read: {\"session\":\"...\",\"mode\":\"tree|inspect|text\",\"filter\":\"interactive\",\"selector\":\"...\",\"ref\":\"...\",\"maxChars\":4000,\"limit\":50}"),
         ToolSpec(tool: "browser_find", topLevelKeys: ["session", "query", "limit"],
                  shape: "browser_find: {\"session\":\"...\",\"query\":\"...\",\"limit\":20}"),
-        ToolSpec(tool: "browser_input", topLevelKeys: ["session", "action", "expectedURL", "ref", "text", "value", "key", "files", "x", "y"],
-                 shape: "browser_input: {\"session\":\"...\",\"action\":\"click|type|key|select|upload\",\"expectedURL\":\"...\",\"ref\":\"...\",\"text\":\"...\",\"value\":\"...\",\"key\":\"Enter\",\"files\":[\"/abs/file\"],\"x\":0,\"y\":0}"),
+        ToolSpec(tool: "browser_input", topLevelKeys: ["session", "action", "expectedURL", "ref", "text", "value", "key", "files", "x", "y", "steps"],
+                 shape: "browser_input: {\"session\":\"...\",\"action\":\"click|type|key|select|upload|batch\",\"expectedURL\":\"...\",\"ref\":\"...\",\"text\":\"...\",\"value\":\"...\",\"key\":\"Enter\",\"files\":[\"/abs/file\"],\"x\":0,\"y\":0,\"steps\":[{\"action\":\"type\",\"ref\":\"...\",\"text\":\"...\"}]}"),
         ToolSpec(tool: "browser_verify", topLevelKeys: ["session", "url", "selector", "text"],
                  shape: "browser_verify: {\"session\":\"...\",\"url\":\"...\",\"selector\":\"...\",\"text\":\"...\"}"),
         ToolSpec(tool: "browser_screenshot", topLevelKeys: ["session"], shape: "browser_screenshot: {\"session\":\"...\"}"),
         ToolSpec(tool: "browser_eval", topLevelKeys: ["session", "expectedURL", "expression", "timeout"],
                  shape: "browser_eval: {\"session\":\"...\",\"expectedURL\":\"...\",\"expression\":\"...\",\"timeout\":5}"),
         ToolSpec(tool: "browser_assist", topLevelKeys: ["action", "session", "reason", "seconds"],
-                 shape: "browser_assist: {\"action\":\"park|status|wait|resume\",\"session\":\"...\",\"reason\":\"...\",\"seconds\":60}"),
+                 shape: "browser_assist: {\"action\":\"park|status|wait|resume\",\"session\":\"...\",\"reason\":\"...\"}"),
         ToolSpec(tool: "browser_close", topLevelKeys: ["session"], shape: "browser_close: {\"session\":\"...\"}"),
     ]
 
@@ -110,8 +110,8 @@ public enum BrowserGuidance {
         return """
             Built-in browser (`switchboard_browser`):
             - DOM first: use `browser_cards`, `browser_read(mode="tree", filter="interactive")`, `browser_find`, and `browser_read(mode="inspect", selector=...)` instead of `browser_eval`.
-            - Keep `browser_eval` short and non-blocking: never await navigation or dynamic iframes inside it, and never call two `browser_eval`s in parallel.
-            - Use `changes` returned by `browser_input` instead of extra reads. Screenshots (`media_*.jpg`) cost 2 turns — use them only for canvas or visual checks. Upload files via `browser_input(action="upload")`. Close tabs with `browser_close`.
+            - Keep `browser_eval` short and non-blocking: never await navigation or dynamic iframes in it or run two in parallel.
+            - Use `changes` returned by `browser_input` instead of extra reads. Screenshots (`media_*.jpg`) cost 2 turns: only for canvas or visual checks. Upload files via `browser_input(action="upload")`. Close tabs with `browser_close`.
             - Cheat-sheet `ServerName="switchboard_browser"`:
             \(sheet)
             """

@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import Mock
 
 import os as _os, sys as _sys
 from pathlib import Path as _Path
@@ -27,6 +28,7 @@ class FakePage:
     def __init__(self, url='https://example.test/', fail_on=None):
         self.url, self.fail_on = url, fail_on
         self.sent = []
+        self.timeouts = {}  # method -> seconds of its last call.
         self.closed = 0
         self.model = {'quiet': {'armed': True, 'idleMs': 1000}}  # op -> page_tree.js result
         self.requests = []
@@ -58,6 +60,7 @@ class FakePage:
 
     def send(self, method, params=None, seconds=None, interrupt=None, session=None):
         self.sent.append((method, params))
+        self.timeouts[method] = seconds
         if self.opens_dialog and method == 'Input.dispatchMouseEvent' and params['type'] == 'mousePressed':
             event = {'method': 'Page.javascriptDialogOpening', 'params': self.opens_dialog}
             self.events.append(event)
@@ -157,6 +160,34 @@ class BrowserInputTests(unittest.TestCase):
         self.assertNotIn('_image', json.loads(blocks[0]['text']))
         with self.assertRaises(Rejected):
             self.browser.screenshot('other')
+
+    def test_stalled_screenshot_is_recoverable(self):
+        self.page.fail_on = 'Page.captureScreenshot'
+        for error, code in (('cdp_deadline_outcome_may_be_unknown', 'screenshot_timeout: '),
+                            ('cdp_connection_lost_outcome_may_be_unknown', 'screenshot_unavailable: ')):
+            self.page.fail_error = cdp.CDPTransportError(error)
+            connection = self.browser.cdp = Mock()
+            with self.assertRaises(Rejected) as raised:
+                self.browser.screenshot('owner')
+            self.assertTrue(str(raised.exception).startswith(code))
+            self.assertNotIn('outcome_may_be_unknown', str(raised.exception))
+            connection.shutdown.assert_called_once()
+            self.assertIsNone(self.browser.cdp)
+            self.assertEqual((self.browser.uncertain, self.browser.failed), (False, False))
+        self.assertIs(dict(self.page.sent)['Page.captureScreenshot']['fromSurface'], True)
+        self.assertEqual(self.page.timeouts['Page.captureScreenshot'], page_input.SCREENSHOT_TIMEOUT)
+        # A screenshot requested with an action never hides that the action was sent.
+        self.page.fail_error = cdp.CDPTransportError('cdp_deadline_outcome_may_be_unknown')
+        result = self.browser.input('owner', 'key', key='Tab', screenshot=True)
+        self.assertIn('screenshot_timeout', result['detail'])
+        self.assertFalse(self.browser.uncertain)
+        self.page.fail_on = None
+        self.assertEqual(self.browser.screenshot('owner')['width'], 640)
+
+    def test_screenshot_recovers_when_connecting_fails(self):
+        self.browser.open_page = Mock(side_effect=cdp.CDPTransportError('cdp_deadline_outcome_may_be_unknown'))
+        with self.assertRaisesRegex(Rejected, '^screenshot_timeout: '):
+            self.browser.screenshot('owner')
 
     def test_click_maps_screenshot_pixels_and_journals_once(self):
         with self.assertRaises(Rejected):  # Coordinates need a screenshot first.
@@ -499,6 +530,164 @@ class SettleTests(unittest.TestCase):
         result = self.browser.input('owner', 'click', ref='ref_1')
         self.assertEqual(result['newTabs'], [self.url + 'help'])
         self.assertEqual(chrome.hidden, [False, True, False])  # Was hidden: hidden again, then rechecked.
+
+
+class BatchTests(unittest.TestCase):
+    setUp, tearDown = SettleTests.setUp, SettleTests.tearDown
+    TYPE = {'action': 'type', 'ref': 'ref_1', 'text': 'Ann'}
+    CLICK = {'action': 'click', 'ref': 'ref_2'}
+
+    def batch(self, *steps, **options):
+        return dispatch(self.browser, 'browser_input', {'session': 'owner', 'action': 'batch', 'steps': list(steps), **options})
+
+    def inputs(self):
+        return [(m, p) for m, p in self.page.sent if m.startswith('Input.')]
+
+    def typed(self):
+        return [p['text'] for m, p in self.inputs() if m == 'Input.insertText']
+
+    def records(self):
+        return [json.loads(p.read_text()) for p in (Path(self.directory.name) / 'records').glob('action-*.json')]
+
+    def resolve(self, **by_ref):
+        """Per-ref `resolve` results; other refs keep the default."""
+        original = self.page.send
+
+        def send(method, params=None, seconds=None, interrupt=None, session=None):
+            value = original(method, params, seconds, interrupt, session)
+            if method == 'Runtime.evaluate' and self.page.requests and params['expression'].startswith('(' + server.PAGE_TREE):
+                request = self.page.requests[-1]
+                if request['op'] == 'resolve' and request['ref'] in by_ref:
+                    return {'result': {'value': by_ref[request['ref']]}}
+            return value
+        self.page.send = send
+
+    def test_steps_run_in_order_with_one_record_and_one_observation(self):
+        self.page.model['select'] = {'selected': 'Large'}
+        self.page.model['read'] = {'tree': '- textbox "Name" [ref_1]'}
+        result = self.batch(self.TYPE, {'action': 'key', 'key': 'Tab'}, {'action': 'select', 'ref': 'ref_3', 'value': 'Large'},
+                            self.CLICK, {'action': 'double_click', 'ref': 'ref_4'}, actionID='form-1')
+        self.assertEqual((result['completed'], result['total'], result['actionID']), (5, 5, 'form-1'))
+        self.assertFalse({'stoppedAt', 'stoppedReason', 'stepError'} & set(result))
+        self.assertEqual([m for m, _ in self.inputs()][:3], ['Input.insertText', 'Input.dispatchKeyEvent', 'Input.dispatchKeyEvent'])
+        self.assertEqual(sum(p.get('type') == 'mousePressed' for _, p in self.inputs()), 3)
+        self.assertEqual(sum(r['op'] == 'select' for r in self.page.requests), 1)
+        self.assertEqual(sum(r['op'] == 'read' for r in self.page.requests), 2)  # Once before and once after.
+        record, = self.records()
+        self.assertEqual([record[k] for k in ('tool', 'state', 'completed', 'total')],
+                         ['input:batch', 'dispatched_observe_result', 5, 5])
+        sent = len(self.inputs())
+        with self.assertRaisesRegex(Rejected, 'already_used'):
+            self.batch(self.TYPE, actionID='form-1')
+        self.assertEqual(len(self.inputs()), sent)
+
+    def test_invalid_batches_send_and_record_nothing(self):
+        bad = ({'action': 'upload', 'ref': 'ref_1'}, {'action': 'dialog', 'value': 'accept'}, {'action': 'batch'}, {'action': ['click']},
+               {'action': 'click'}, {'action': 'double_click'}, {'action': 'click', 'ref': 'button'}, {'action': 'click', 'ref': 'ref_1', 'x': 1},
+               {'action': 'type', 'ref': 'ref_1'}, {'action': 'type', 'text': ''}, {'action': 'type', 'text': 'x' * (page_input.MAX_TEXT + 1)},
+               {'action': 'key', 'key': 'nope+x'}, {'action': 'key'}, {'action': 'select', 'value': 'A'}, {'action': 'select', 'ref': 'ref_1'},
+               {'action': 'select', 'ref': 'ref_1', 'value': 'x' * 501}, 'click')
+        for step in bad:
+            with self.subTest(step=str(step)[:60]), self.assertRaisesRegex(Rejected, r'steps\[1\]'):
+                self.batch(self.TYPE, step)
+        for steps in ([], [self.TYPE] * 16, None, 'click'):
+            with self.assertRaisesRegex(Rejected, 'invalid_batch_steps'):
+                self.browser.input('owner', 'batch', steps=steps)
+        for name, value in (('ref', 'ref_1'), ('x', 1), ('y', 1), ('toRef', 'ref_1'), ('toX', 1), ('toY', 1), ('key', 'Tab'),
+                            ('text', 'a'), ('value', 'a'), ('files', ['a']), ('seconds', 1)):
+            with self.subTest(name=name), self.assertRaises(Rejected):
+                self.batch(self.TYPE, **{name: value})
+        with self.assertRaisesRegex(Rejected, 'steps_require_action_batch'):
+            self.browser.input('owner', 'click', ref='ref_1', steps=[self.TYPE])
+        with self.assertRaisesRegex(Rejected, 'page_changed_before_action'):
+            self.batch(self.TYPE, expectedURL='https://other.test/')
+        self.assertEqual((self.page.sent and self.inputs(), self.records()), ([], []))
+
+    def test_stale_ref_or_missing_option_stops_the_batch(self):
+        self.resolve(ref_9={'error': 'stale_ref'})
+        result = self.batch(self.TYPE, {'action': 'click', 'ref': 'ref_9'}, self.TYPE)
+        self.assertEqual((result['completed'], result['total'], result['stoppedAt']), (1, 3, 1))
+        self.assertIn('Stale', result['stepError'])
+        self.assertEqual(self.typed(), ['Ann'])
+        self.page.model['select'] = {'error': 'option_not_found', 'options': ['Small']}
+        result = self.batch({'action': 'select', 'ref': 'ref_3', 'value': 'Huge'}, self.TYPE)
+        self.assertEqual((result['completed'], result['stoppedAt'], result['stepError']), (0, 0, 'option_not_found: Small'))
+        self.assertEqual(self.typed(), ['Ann'])
+        self.assertFalse(self.browser.uncertain)
+
+    def test_navigation_stops_the_batch(self):
+        original = self.page.send
+
+        def send(method, params=None, seconds=None, interrupt=None, session=None):
+            if method == 'Input.dispatchMouseEvent' and params['type'] == 'mouseReleased':
+                self.page.url = self.url + 'next'
+            return original(method, params, seconds, interrupt, session)
+        self.page.send = send
+        result = self.batch(self.CLICK, self.TYPE)
+        self.assertEqual((result['completed'], result['stoppedAt'], result['stoppedReason']), (1, 1, 'navigation'))
+        self.assertEqual((self.typed(), result['url']), ([], self.url + 'next'))
+
+    def test_started_navigation_stops_before_the_address_changes(self):
+        self.page.queued = [{'method': 'Page.frameStartedLoading', 'params': {'frameId': 'MAIN'}},
+                            {'method': 'Page.frameStoppedLoading', 'params': {'frameId': 'MAIN'}}]
+        result = self.batch(self.CLICK, self.TYPE)
+        self.assertEqual((result['stoppedReason'], result['navigated'], self.typed()), ('navigation', True, []))
+
+    def test_risky_step_needs_expected_url_and_ends_the_batch(self):
+        self.resolve(ref_2={'x': 1, 'y': 1, 'risk': 'submit'}, ref_5={'x': 1, 'y': 1, 'risk': 'upload'})
+        result = self.batch(self.TYPE, self.CLICK, self.TYPE)
+        self.assertEqual([result[k] for k in ('completed', 'stoppedAt', 'stoppedReason', 'risk')], [1, 1, 'risk_requires_expected_url', 'submit'])
+        self.assertEqual([m for m, _ in self.inputs()], ['Input.insertText'])
+        result = self.batch(self.TYPE, self.CLICK, self.TYPE, expectedURL=self.url)
+        self.assertEqual([result[k] for k in ('completed', 'stoppedAt', 'stoppedReason', 'risk')], [2, 1, 'risky_action', 'submit'])
+        self.assertIn('verification', result)
+        self.assertEqual(self.typed(), ['Ann', 'Ann'])
+        result = self.batch(self.TYPE, self.CLICK, expectedURL=self.url)  # A final submit completes the batch.
+        self.assertEqual((result['completed'], result['risk'], 'stoppedAt' in result), (2, 'submit', False))
+        sent = len(self.inputs())
+        result = self.batch({'action': 'click', 'ref': 'ref_5'}, expectedURL=self.url)
+        self.assertEqual((result['completed'], result['stoppedAt']), (0, 0))
+        self.assertIn('action=upload', result['stepError'])
+        self.assertEqual(len(self.inputs()), sent)
+
+    def test_enter_that_submits_is_risky_and_key_ref_takes_focus(self):
+        self.page.model['classify'] = {'risk': 'submit'}
+        result = self.batch({'action': 'key', 'ref': 'ref_1', 'key': 'Enter'})
+        self.assertEqual((result['stoppedReason'], self.inputs()), ('risk_requires_expected_url', []))
+        self.assertIn({'op': 'resolve', 'ref': 'ref_1', 'focus': True}, self.page.requests)
+
+    def test_dialog_stops_the_batch(self):
+        self.page.opens_dialog = {'type': 'alert', 'message': 'Saved', 'url': self.url}
+        result = self.batch(self.TYPE, self.CLICK, self.TYPE)
+        self.assertEqual((result['completed'], result['stoppedAt'], result['stoppedReason']), (1, 1, 'dialog'))
+        self.assertEqual((result['dialog']['message'], self.typed()), ('Saved', ['Ann']))
+        self.assertFalse(self.browser.uncertain)
+
+    def test_dialog_between_steps_stops_before_the_next_step(self):
+        self.page.queued = [{'method': 'Page.javascriptDialogOpening', 'params': {'type': 'alert', 'message': 'Late', 'url': self.url}}]
+        result = self.batch(self.CLICK, self.TYPE)
+        self.assertEqual((result['completed'], result['stoppedAt'], result['stoppedReason']), (1, 1, 'dialog'))
+        self.assertEqual((result['dialog']['message'], self.typed()), ('Late', []))
+
+    def test_lost_step_is_unknown_and_never_replayed(self):
+        self.page.fail_on = 'Input.dispatchMouseEvent'
+        for error in (cdp.CDPTransportError('cdp_deadline_outcome_may_be_unknown'), cdp.CDPError('Internal error')):
+            self.browser.uncertain, self.page.fail_error, self.page.sent = False, error, []
+            name = 'lost-' + type(error).__name__
+            with self.assertRaisesRegex(Rejected, 'input_outcome_unknown_no_replay'):
+                self.batch(self.TYPE, self.CLICK, self.TYPE, actionID=name)
+            self.assertEqual((self.browser.uncertain, self.browser.failed), (True, False))
+            self.assertEqual([m for m, _ in self.inputs()], ['Input.insertText', 'Input.dispatchMouseEvent'])
+            with self.assertRaisesRegex(Rejected, 'already_used'):
+                self.batch(self.TYPE, self.CLICK, self.TYPE, actionID=name)
+            self.assertEqual(len(self.inputs()), 2)
+        self.assertEqual([r['state'] for r in self.records()], ['outcome_unknown'] * 2)
+
+    def test_lost_read_between_steps_is_not_reported_as_nothing_sent(self):
+        self.browser.page_state = Mock(side_effect=[{'url': self.url}, cdp.CDPTransportError('cdp_deadline_outcome_may_be_unknown')])
+        with self.assertRaisesRegex(Rejected, 'input_outcome_unknown_no_replay'):
+            self.batch(self.TYPE, self.CLICK)
+        self.assertTrue(self.browser.uncertain)
 
 
 class StageFourTests(unittest.TestCase):

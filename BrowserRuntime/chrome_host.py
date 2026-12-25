@@ -81,6 +81,8 @@ def chrome_command(executable, profile, port):
             '--no-first-run', '--no-default-browser-check',
             '--disable-background-networking', '--disable-component-update',
             '--disable-breakpad', '--metrics-recording-only',
+            # A hidden or covered window must keep drawing frames, or screenshots never complete.
+            '--disable-backgrounding-occluded-windows',
             '--disk-cache-size=' + str(PROFILE_DISK_CACHE_LIMIT_BYTES),
             'about:blank']
 

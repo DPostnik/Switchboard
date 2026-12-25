@@ -382,6 +382,22 @@ class AssistTests(unittest.TestCase):
             with self.assertRaises(Rejected):
                 remote.call('browser_assist', arguments)
 
+    def test_guidance_ends_unattended_runs_instead_of_looping_wait(self):
+        self.addCleanup(setattr, server, 'LANGUAGE', server.LANGUAGE)
+        for language, no_loop, old in (('en', r'(without looping|not loop) (action=)?wait', 'repeat|must wait|Wait with'),
+                                       ('ru', r'(без цикла|в цикле) (action=)?wait', 'повторя|должен дождаться|Жди через')):
+            server.LANGUAGE = language
+            browser = self.browser()
+            session = browser.open(FORM)['session']
+            parked = self.call(browser, action='park', session=session, reason='Solve the CAPTCHA')['next']
+            waiting = assist.observe(self.root, {'action': 'status', 'session': session}, threading.Event())['next']
+            with self.assertRaises(Rejected) as raised:
+                self.call(browser, action='resume', session=session)
+            described = next(t['description'] for t in server.catalog() if t['name'] == 'browser_assist')
+            for text in (parked, waiting, str(raised.exception), described):
+                self.assertRegex(text, no_loop)
+                self.assertNotRegex(text, old)
+
     def test_another_chat_cannot_see_or_resume_the_tab(self):
         session = self.parked(self.browser())
         self.app(session, doneAt=time.time())

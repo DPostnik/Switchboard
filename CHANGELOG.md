@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The agent browser takes screenshots reliably while its window is hidden or covered, and a stalled screenshot now fails after 8 seconds without blocking the session; `browser_input` accepts `action="batch"` with up to 15 form steps in one call, unattended runs end after parking a tab for you instead of waiting up to 10 minutes, `browser_verify` can check that an element is visible without text or URL, short action IDs work, and `navigate_page` can reload the page.
+
 - Moving a project folder via "Choose moved folder..." now also relocates Antigravity/ACP sessions and copies the project's Claude `memory/` folder alongside transcripts, and `scripts/relocate-repo.py` provides a dry-run, apply, verify, and rollback workflow for renaming the local repository folder.
 
 - Centralized Switchboard's display names and stable identifiers in `app-identity.json` (synced with Swift, Python scripts, Web, Chrome extension, and CI checks via `scripts/check-app-identity.py`), renamed internal Swift modules and symbols to brand-free neutral names (`AppCore`, `AppTranscript`, `AppUI`, `AppMain`, `WorkspaceModel`, `AppPalette`), added `ContextDesk.MobileRemote.v1`, `Switchboard.WebPush.v1`, and `Switchboard.BrowserImportPolicy.v1` to reserved Keychain items, enabled dual-listening on the Switchboard restart notification, and added `guides/renaming.md`.

@@ -116,8 +116,8 @@ def observe(root, arguments, stopped):
         hint = tr('Пользователь закончил: освободи свою текущую вкладку (browser_close или park) и вызови action=resume с этой session.',
                   'The user finished: free your current tab (browser_close or park), then call action=resume with that session.')
     elif 'waiting' in states:
-        hint = tr('Пользователь ещё не закончил. Перед концом запуска без присмотра повторяй action=wait, пока вкладка не станет done или не закроется.',
-                  'The user has not finished. Before an unattended run ends, repeat action=wait until the tab is done or closed.')
+        hint = tr('Пользователь ещё не закончил. Закончи независимую работу и заверши запуск или ход, не ожидая в цикле action=wait: карточка останется в Switchboard. В обычный чат приложение напишет после «Готово».',
+                  'The user has not finished. Finish independent work, then end the run or turn without looping action=wait: the card stays in Switchboard. The app messages an ordinary chat after Done.')
     else:
         hint = tr('Ждать нечего: открытых припаркованных вкладок нет.', 'Nothing to wait for: no parked tab is open.')
     return {'tabs': tabs, 'next': hint}

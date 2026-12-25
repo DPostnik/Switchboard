@@ -54,6 +54,7 @@ class ChromeHostTests(unittest.TestCase):
         self.assertIn('--remote-debugging-port=9233', command)
         for required in ('--disable-background-networking', '--disable-component-update',
                          '--disable-breakpad', '--metrics-recording-only',
+                         '--disable-backgrounding-occluded-windows',
                          '--disk-cache-size=' + str(PROFILE_DISK_CACHE_LIMIT_BYTES)):
             self.assertIn(required, command)
         with self.assertRaises(ValueError):
