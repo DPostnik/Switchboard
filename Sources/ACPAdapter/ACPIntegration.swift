@@ -773,6 +773,54 @@ public actor ACPIntegration: AgentIntegration {
         return ActivityDetail.oneLine(raw, limit: 160)
     }
 
+    /// Maximum automatic in-turn continuations when an ACP agent ends a turn silently right after an app-side
+    /// permission refusal (Antigravity 1.5.26/1.6.2 aborts the cascade on `reject_once`). Strictly bounded and never
+    /// repeated for the same refusal or on scheduled/cancelled turns.
+    static let maxRefusalContinuations = 2
+
+    /// Agent-facing system prompt sent inside the same turn after Antigravity silently ends on `reject_once`, so the
+    /// model can explain the restriction or finish answering without dying silently.
+    static func refusalContinuationPrompt(_ refusal: ACPTurn.AppRefusal) -> String {
+        let rule: String = switch refusal.reason {
+        case "shellOff":
+            "Shell commands (`run_command`) are disabled in this chat's role."
+        case "outsideBoundary", "outsideRoots":
+            "Writing or modifying files outside the role's allowed folders is disabled in this chat's role."
+        case "denyList":
+            "That command is blocked by this chat's role deny list."
+        case "network":
+            "Network access is disabled in this chat's role."
+        default:
+            "That action was refused by this chat's policy (\(refusal.reason))."
+        }
+        return """
+        [Switchboard: your previous tool call was refused (\(refusal.reason): \(refusal.target)). \(rule)
+        Do not retry or work around the refused action. Continue answering the user without performing it, or explain clearly that this role does not allow it.]
+        """
+    }
+
+    static func validatedScratchFolder(_ scratch: String?) -> String? {
+        scratch.flatMap { $0.isEmpty || $0.hasPrefix("/") || $0.split(separator: "/").contains("..") ? nil : $0 }
+    }
+
+    /// Explicit role-limit guidance appended to Antigravity's system prompt when shell or file writes are disabled,
+    /// since `antigravity acp` still advertises `run_command`/`write_file`/`edit_file` in its tool schema.
+    static func roleLimitsGuidance(readOnly: Bool, scratchFolder: String?, shellEnabled: Bool) -> String? {
+        var lines: [String] = []
+        if !shellEnabled {
+            lines.append("- Shell commands (`run_command`) are disabled in this role; do not call `run_command`.")
+        }
+        if readOnly {
+            if let scratchFolder, !scratchFolder.isEmpty {
+                lines.append("- Project file writes are disabled outside `\(scratchFolder)/`; do not call `write_file` or `edit_file` on other project files.")
+            } else {
+                lines.append("- This role is strictly read-only: do not call `write_file` or `edit_file` on project files.")
+            }
+        }
+        guard !lines.isEmpty else { return nil }
+        return "Role limits in Switchboard (enforced by the app; calling a forbidden tool is refused):\n" + lines.joined(separator: "\n")
+    }
+
     /// User-visible RU/EN notice when an ACP agent ends a turn with `end_turn` right after an app-side permission
     /// refusal without emitting any assistant reply (Antigravity 1.5.26 cancels the cascade on `reject_once`).
     static func refusalNotice(_ refusal: ACPTurn.AppRefusal, language: AppLanguage = L10n.language) -> String {
@@ -1291,6 +1339,8 @@ public actor ACPIntegration: AgentIntegration {
             let mcp = try Self.mcpServers(servers: servers, projectServers: projectServers, plan: decision.launch?.plan)
             let promptContext = Self.promptContext(boundary: decision.launch != nil,
                                                    shellEnabled: roleProfile.map { $0.effective.shell == .on } ?? true,
+                                                   readOnly: roleProfile?.effective.filesystem == .readOnly,
+                                                   scratchFolder: Self.validatedScratchFolder(roleProfile?.effective.scratch),
                                                    scheduled: request.kind == .scheduled,
                                                    servers: servers, mailGrant: request.mailGrant)
             let (systemPrompt, meta) = sessionSystemPromptMeta(promptContext)
@@ -1385,6 +1435,8 @@ public actor ACPIntegration: AgentIntegration {
                                          mailGrant: request.mailGrant, chatDirectory: request.chatDirectory)
             let promptContext = Self.promptContext(boundary: workers[id] != nil,
                                                    shellEnabled: roleProfile.map { $0.effective.shell == .on } ?? true,
+                                                   readOnly: roleProfile?.effective.filesystem == .readOnly,
+                                                   scratchFolder: Self.validatedScratchFolder(roleProfile?.effective.scratch),
                                                    scheduled: request.kind == .scheduled,
                                                    servers: servers, mailGrant: request.mailGrant)
             let (systemPrompt, meta) = sessionSystemPromptMeta(promptContext)
@@ -1405,7 +1457,8 @@ public actor ACPIntegration: AgentIntegration {
             records[id] = record
             try store.save(record) // Durable uncertain claim, including the prompt, before a byte of the turn is sent.
             if let profile = intent.profile { sessionProfiles[id] = profile } else { sessionProfiles[id] = nil }
-            turns[id] = ACPTurn(id: turn, cwd: record.cwd, prompt: prompt, attended: attended(request, permissions: intent))
+            turns[id] = ACPTurn(id: turn, cwd: record.cwd, prompt: prompt, attended: attended(request, permissions: intent),
+                                interactive: request.kind == .interactive)
             prepareTranscriptReader(session: id, home: home)
             generatedImageBaselines[id] = Set(generatedImages(sessionID: id).map(\.url.lastPathComponent))
             let handle = AgentExecutionHandle(context: request.model.context, requestID: request.id, session: session, turnID: turn)
@@ -1455,18 +1508,23 @@ public actor ACPIntegration: AgentIntegration {
     struct SystemPromptContext: Equatable {
         let boundary: Bool
         let shellEnabled: Bool
+        let readOnly: Bool
+        let scratchFolder: String?
         let scheduled: Bool
         let browserAttached: Bool
         let userChromeAttached: Bool
         let chatDirectory: ChatDirectory.Capabilities?
         let mail: AntigravityToolGuidance.MailCapability?
 
-        init(boundary: Bool, shellEnabled: Bool = true, scheduled: Bool = false,
+        init(boundary: Bool, shellEnabled: Bool = true, readOnly: Bool = false, scratchFolder: String? = nil,
+             scheduled: Bool = false,
              browserAttached: Bool, userChromeAttached: Bool,
              chatDirectory: ChatDirectory.Capabilities? = nil,
              mail: AntigravityToolGuidance.MailCapability? = nil) {
             self.boundary = boundary
             self.shellEnabled = shellEnabled
+            self.readOnly = readOnly
+            self.scratchFolder = scratchFolder
             self.scheduled = scheduled
             self.browserAttached = browserAttached
             self.userChromeAttached = userChromeAttached
@@ -1475,7 +1533,8 @@ public actor ACPIntegration: AgentIntegration {
         }
     }
 
-    static func promptContext(boundary: Bool, shellEnabled: Bool = true, scheduled: Bool = false,
+    static func promptContext(boundary: Bool, shellEnabled: Bool = true, readOnly: Bool = false, scratchFolder: String? = nil,
+                              scheduled: Bool = false,
                               servers: [String: ExternalSandboxServer],
                               mailGrant: AgentMailGrant?) -> SystemPromptContext {
         let chatCaps = servers[ChatDirectory.serverName]
@@ -1486,6 +1545,8 @@ public actor ACPIntegration: AgentIntegration {
             : nil
         return SystemPromptContext(boundary: boundary,
                                    shellEnabled: shellEnabled,
+                                   readOnly: readOnly,
+                                   scratchFolder: scratchFolder,
                                    scheduled: scheduled,
                                    browserAttached: servers[Self.browserServerName] != nil,
                                    userChromeAttached: servers[Self.userChromeServerName] != nil,
@@ -1511,6 +1572,9 @@ public actor ACPIntegration: AgentIntegration {
             claudeBoundary: false
         )
         var parts = [AgentAutonomy.instructions(autonomyContext)]
+        if let limits = Self.roleLimitsGuidance(readOnly: context.readOnly, scratchFolder: context.scratchFolder, shellEnabled: context.shellEnabled) {
+            parts.append(limits)
+        }
         if context.boundary { parts.append(SettingsProposalInbox.instructions(shellEnabled: context.shellEnabled)) }
         if context.boundary, context.shellEnabled { parts.append(AntigravityToolGuidance.antigravityResearchSubagent()) }
         if context.userChromeAttached { parts.append(BrowserGuidance.userChrome(style: .antigravity)) }
@@ -1600,6 +1664,32 @@ public actor ACPIntegration: AgentIntegration {
             switch reason {
             case ACPStopReason.endTurn:
                 if let refusal = turns[id]?.silentRefusal {
+                    if let activeTurn = turns[id],
+                       activeTurn.interactive,
+                       !activeTurn.cancelRequested,
+                       refusal.reason != "unattended",
+                       activeTurn.refusalCount > activeTurn.lastContinuedRefusalCount,
+                       activeTurn.refusalContinuations < Self.maxRefusalContinuations,
+                       let active = workers[id]?.connection ?? transport,
+                       await active.isRunning {
+                        turns[id]?.lastContinuedRefusalCount = activeTurn.refusalCount
+                        turns[id]?.refusalContinuations += 1
+                        let continuation = Self.refusalContinuationPrompt(refusal)
+                        do {
+                            let params = try ACPCodec.encode(ACPPromptRequest(sessionId: id, prompt: [.text(continuation)]))
+                            let requestID = try await active.dispatch("session/prompt", params: params, timeout: nil, ordered: true)
+                            let key = RequestKey(connection: ObjectIdentifier(active), id: requestID)
+                            if let early = unclaimed.removeValue(forKey: key), (workers[id]?.connection ?? self.transport) === active {
+                                await completed(id, turn: turn, result: early.mapError { $0 as any Error })
+                            } else {
+                                prompts[key] = (id, turn)
+                            }
+                            return
+                        } catch {
+                            finish(id, outcome: .failed, error: Self.refusalNotice(refusal), stopReason: .refusal)
+                            return
+                        }
+                    }
                     finish(id, outcome: .failed, error: Self.refusalNotice(refusal), stopReason: .refusal)
                 } else {
                     finish(id, outcome: .completed, error: nil, stopReason: stop)

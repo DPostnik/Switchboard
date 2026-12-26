@@ -176,6 +176,20 @@ for line in sys.stdin:
                     f.write(json.dumps({'step_index': 1, 'type': 'PLANNER_RESPONSE', 'model': 'gemini-4-neon', 'input_tokens': tok, 'cache_read_tokens': 0, 'output_tokens': 10}) + '\n')
             update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'ok'}})
             reply(i, {'stopReason': 'end_turn'})
+        elif text.startswith('[Switchboard: your previous tool call was refused'):
+            if config.get('silentAfterContinuation'):
+                reply(i, {'stopReason': 'end_turn'})
+            elif config.get('repeatRefusalOnContinuation'):
+                call = {'sessionUpdate': 'tool_call', 'toolCallId': 'x2', 'title': 'Run command', 'kind': 'execute', 'status': 'pending',
+                        'rawInput': {'CommandLine': 'sudo whoami'}}
+                update(session, call)
+                asked['p2'] = (session, i, 'x2'); pending[session] = i
+                send({'jsonrpc': '2.0', 'id': 'p2', 'method': 'session/request_permission', 'params': {
+                    'sessionId': session, 'toolCall': {'toolCallId': 'x2'},
+                    'options': [{'optionId': 'yes', 'name': 'Allow', 'kind': 'allow_once'}, {'optionId': 'no', 'name': 'Reject', 'kind': 'reject_once'}]}})
+            else:
+                update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'Continued after refusal notice.'}})
+                reply(i, {'stopReason': 'end_turn'})
         else:
             update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'ok'}})
             reply(i, {'stopReason': 'end_turn'})
@@ -1899,7 +1913,8 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
 
 @Test func acpSilentEndTurnAfterAppRefusalFailsWithLocalizedReasonAndPreservesRejectedStatus() async throws {
     let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]],
-                                  "inProgressBeforeFail": true],
+                                  "inProgressBeforeFail": true,
+                                  "silentAfterContinuation": true],
                                  roleRequirements: AntigravityProfile.roleRequirements,
                                  enforcedRules: [.commandInspection])
     defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -1919,10 +1934,16 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     #expect(completion.stopReason == .refusal)
     #expect(completion.error?.contains("denyList") == true)
     #expect(completion.error?.contains("sudo ls") == true)
+    // Continuation was attempted at most once for the same refusal (no retry loop when still silent).
+    let promptsSent = fixture.received().filter { $0["method"].string == "session/prompt" }
+    #expect(promptsSent.count == 2)
+    #expect(promptsSent[1]["params"]["prompt"].array.first?["text"].string?.contains("denyList: sudo ls") == true)
     // Tool call stays `.rejected` even when the agent sends `in_progress` before `failed`.
     #expect(await events.calls()["x1"]?.status == .rejected)
     let savedTurns = try await adapter.history(session, context: descriptor.context).value()
     #expect(savedTurns.last?.items.first(where: { $0.toolCall?.id == "x1" })?.toolCall?.status == .rejected)
+    // Continuation prompt never adds a fake user message to the chat transcript.
+    #expect(savedTurns.last?.items.filter { $0.kind == "user" }.count == 1)
 
     // Both RU and EN copy name the reason and target.
     let sample = ACPTurn.AppRefusal(reason: "denyList", target: "sudo ls")
@@ -1930,6 +1951,80 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     let en = ACPIntegration.refusalNotice(sample, language: .english)
     #expect(ru.contains("denyList") && ru.contains("sudo ls") && ru != en)
     #expect(en.contains("denyList") && en.contains("sudo ls"))
+    await adapter.disconnect()
+}
+
+@Test func acpSilentRefusalContinuesInTurnSoAgentCanExplainInsteadOfStoppingSilently() async throws {
+    let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]],
+                                  "inProgressBeforeFail": true],
+                                 roleRequirements: AntigravityProfile.roleRequirements,
+                                 enforcedRules: [.commandInspection])
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let (adapter, events, reader, descriptor) = try await fixture.start()
+    defer { reader.cancel() }
+
+    let project = Project(path: fixture.project.path)
+    let developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
+    let session = try await adapter.prepare(fixture.request(descriptor, permissions: .profile(developer, root: fixture.project.path))).value()
+
+    // Interactive turn: Antigravity aborts silently on reject_once -> adapter sends one in-turn continuation -> model replies cleanly.
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "exec:sudo ls", session: session,
+                                                 permissions: .profile(developer, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 1 }
+    let completion = try #require(await events.completions().first)
+    #expect(completion.status == .completed && !completion.hasError)
+    #expect(await events.deltas().joined().contains("Continued after refusal notice."))
+    #expect(await events.calls()["x1"]?.status == .rejected)
+    let savedTurns = try await adapter.history(session, context: descriptor.context).value()
+    #expect(savedTurns.last?.items.filter { $0.kind == "user" }.count == 1)
+
+    // Scheduled (non-interactive) turns never send a continuation and fail immediately.
+    let beforeScheduled = fixture.received().filter { $0["method"].string == "session/prompt" }.count
+    let scheduled = AgentExecutionRequest(
+        conversation: ConversationID(), session: session, kind: .scheduled, prompt: "exec:sudo ls",
+        projectPath: fixture.project.path, permissions: .profile(developer, root: fixture.project.path),
+        model: .init(context: descriptor.context, model: ""), route: .direct
+    )
+    _ = try await adapter.submit(scheduled).value()
+    try await waitFor { await events.completions().count == 2 }
+    let scheduledCompletion = try #require(await events.completions().last)
+    #expect(scheduledCompletion.status == .failed && scheduledCompletion.stopReason == .refusal)
+    #expect(fixture.received().filter { $0["method"].string == "session/prompt" }.count == beforeScheduled + 1)
+
+    // System prompt role-limits guidance names disabled shell and read-only constraints.
+    let strictReader = ACPIntegration.systemPromptAppend(.init(boundary: true, shellEnabled: false, readOnly: true, scratchFolder: nil,
+                                                               browserAttached: true, userChromeAttached: false))
+    #expect(strictReader.contains("do not call `run_command`") && strictReader.contains("strictly read-only"))
+    let scratchReader = ACPIntegration.systemPromptAppend(.init(boundary: true, shellEnabled: false, readOnly: true, scratchFolder: "research",
+                                                                browserAttached: true, userChromeAttached: false))
+    #expect(scratchReader.contains("outside `research/`"))
+    let devPrompt = ACPIntegration.systemPromptAppend(.init(boundary: true, shellEnabled: true, readOnly: false, scratchFolder: nil,
+                                                            browserAttached: true, userChromeAttached: false))
+    #expect(!devPrompt.contains("Role limits in Switchboard"))
+    await adapter.disconnect()
+}
+
+@Test func acpRepeatedSilentRefusalsStopAtContinuationCap() async throws {
+    let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]],
+                                  "repeatRefusalOnContinuation": true],
+                                 roleRequirements: AntigravityProfile.roleRequirements,
+                                 enforcedRules: [.commandInspection])
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let (adapter, events, reader, descriptor) = try await fixture.start()
+    defer { reader.cancel() }
+
+    let project = Project(path: fixture.project.path)
+    let developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
+    let session = try await adapter.prepare(fixture.request(descriptor, permissions: .profile(developer, root: fixture.project.path))).value()
+
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "exec:sudo ls", session: session,
+                                                 permissions: .profile(developer, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 1 }
+    let completion = try #require(await events.completions().first)
+    #expect(completion.status == .failed && completion.stopReason == .refusal)
+    // Original prompt + at most maxRefusalContinuations (2) continuations.
+    let promptsSent = fixture.received().filter { $0["method"].string == "session/prompt" }
+    #expect(promptsSent.count == 1 + ACPIntegration.maxRefusalContinuations)
     await adapter.disconnect()
 }
 

@@ -6,6 +6,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Web client rendering is faster and drops unnecessary re-renders: Overview no longer re-renders on unrelated chat streams and caches its derived lists, Sidebar preserves `ProjectGroup` memoization on chat switches, open coordinator/progress/cross-review cards stay memoized during streaming with isolated countdown timers, and Composer typing no longer re-attaches window/viewport listeners on every keystroke.
 
+- Antigravity sessions with shell off or read-only roles now explain those limits in the system prompt, and interactive Antigravity turns automatically continue once in-turn after a role refusal instead of stopping silently without a reply.
+
 - The Overview coordinator is now strictly read-only on Claude, Codex and Antigravity (no shell, file writes or connectors) and keeps all its chat, backlog, plan and archive tools; the Reader role now also works with Antigravity, only inside the external boundary.
 
 - Redesigned Mac Overview pages: Projects shows only the projects in progress with their waiting, running and unread chats and a short plan chip, Needs you is grouped by project with a "Done in the last hour" list, a project's page has one-line chats with an auto-archive countdown and foldable plans and build queue, and the coordinator stays at the bottom of every Overview page.

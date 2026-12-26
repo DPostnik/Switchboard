@@ -18,6 +18,9 @@ struct ACPTurn {
     let startedAt: Date
     /// Approval behavior of the turn's role: forward prompts to the user, or refuse every prompt.
     let attended: Bool
+    /// Whether this turn came from an interactive chat (vs scheduled run); only interactive turns get in-turn
+    /// continuation prompts after an Antigravity silent `end_turn` refusal.
+    let interactive: Bool
     private(set) var items: [TranscriptItem]
     var cancelRequested = false
     private var segment = 0
@@ -28,18 +31,23 @@ struct ACPTurn {
     private var compactionSummaries: [String: String] = [:]
     /// The latest app-side permission refusal during this turn (`denyList`, `outsideBoundary`, `shellOff`, `network`,
     /// `unattended`). Cleared as "silent" once the agent emits assistant text after it, so an agent that ends the turn
-    /// immediately on `reject_once` without replying (Antigravity 1.5.26) never looks like a clean silent completion.
+    /// immediately on `reject_once` without replying (Antigravity 1.5.26/1.6.2) can be prompted once to finish answering
+    /// instead of ending silently.
     struct AppRefusal: Equatable {
         let reason: String
         let target: String
     }
     private(set) var lastRefusal: AppRefusal?
+    private(set) var refusalCount = 0
+    var lastContinuedRefusalCount = 0
+    var refusalContinuations = 0
     private var hadAssistantTextAfterRefusal = false
     /// Non-nil when an app-side refusal occurred and no assistant message followed it in this turn.
     var silentRefusal: AppRefusal? { hadAssistantTextAfterRefusal ? nil : lastRefusal }
 
     mutating func recordRefusal(reason: String, target: String) {
         lastRefusal = AppRefusal(reason: reason, target: target)
+        refusalCount += 1
         hadAssistantTextAfterRefusal = false
     }
 
@@ -74,8 +82,8 @@ struct ACPTurn {
         }
     }
 
-    init(id: String, cwd: String, prompt: TranscriptItem, attended: Bool, startedAt: Date = Date()) {
-        self.id = id; self.cwd = cwd; self.attended = attended; self.startedAt = startedAt; items = [prompt]
+    init(id: String, cwd: String, prompt: TranscriptItem, attended: Bool, interactive: Bool = true, startedAt: Date = Date()) {
+        self.id = id; self.cwd = cwd; self.attended = attended; self.interactive = interactive; self.startedAt = startedAt; items = [prompt]
     }
 
     static func userItem(turn: String, text: String) -> TranscriptItem {

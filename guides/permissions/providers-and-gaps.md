@@ -73,9 +73,13 @@ another worktree. Nothing answers a request from this verdict yet.
   per-chat `nono` workers (same `ExternalSandboxPlanner` policy as Codex and Claude; `--sandbox` not
   passed inside `nono`, invariant 8). `ACPIntegration.decide` enforces `denyList` (with mediated
   `security find-identity` and Keychain-item exemptions), `askList`, and `outsideBoundary`, allowing
-  ordinary inside-boundary requests with `allow_once` (`boundary`). On `reject_once`, `ACPIntegration`
-  surfaces Antigravity 1.5.26's silent `end_turn` cancellation as `.failed` (`stopReason: .refusal`)
-  with RU/EN explanation.
+  ordinary inside-boundary requests with `allow_once` (`boundary`). On `reject_once`, Antigravity
+  1.5.26/1.6.2 cancels the cascade silently with `end_turn`; on interactive turns, `ACPIntegration`
+  sends up to 2 bounded in-turn continuation prompts naming the refusal so the agent can explain or
+  finish replying without retrying the refused action (never on scheduled/cancelled turns or repeated
+  silent replies), and surfaces unrecovered silent refusals as `.failed` (`stopReason: .refusal`)
+  with RU/EN explanation. Shell-off and read-only sessions also receive explicit role-limit guidance
+  in `_meta.antigravity.systemPrompt.append`.
 - **Scheduled jobs & Routine operator:** Antigravity declares `scheduledExecution` and
   `enforcesAuditRoles` (when boundary is active), running `Routine operator` as written (`running`)
   and refusing ask-list/unattended actions (`unattended`, never `allow_always`). Scheduled runs
