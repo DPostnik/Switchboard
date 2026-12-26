@@ -325,6 +325,19 @@ import AppCore
     try await wait { sockets.count == 2 && channel.state == .connected }
     await host.disable()
     #expect(host.activity == nil && channel.state == .stopped)
+
+    var failSetup = true
+    let failingChannel = RemoteRealtime(role: "mac", device: UUID().uuidString.lowercased(), credentials: {
+        RemoteRealtimeCredentials(url: URL(string: "wss://example.invalid")!, owner: UUID().uuidString, token: "test")
+    }, ready: { if failSetup { throw RemoteFailure.realtimeSetup } },
+       factory: { _ in ScriptedRemoteSocket() }, monitorNetwork: false)
+    host.attachForTesting(model: model, api: api, realtime: failingChannel)
+    failingChannel.start()
+    try await wait { failingChannel.state == .failed }
+    failSetup = false
+    host.displayDidWake()
+    try await wait { failingChannel.state == .connected }
+    await host.disable()
 }
 
 @Test @MainActor func remoteHostAllowsNewChatVoiceOnlyForEnabledPublishedProjects() {

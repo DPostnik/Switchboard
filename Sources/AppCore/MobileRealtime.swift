@@ -307,7 +307,8 @@ public enum RemoteRealtimeEvent: Equatable, Sendable {
         guard let error = error as? RemoteFailure else { return nil }
         switch error {
         case .signedOut, .request(401): return .authenticationRequired
-        case .configuration, .realtimeSetup, .realtimeProtocol, .request(403), .keychain: return .failed
+        // Transient `phx_join` rejections, malformed frames, and 403 blips retry with backoff instead of ending the worker.
+        case .configuration, .realtimeSetup, .keychain: return .failed
         default: return nil
         }
     }
@@ -347,9 +348,14 @@ public enum RemoteRealtimeEvent: Equatable, Sendable {
         peers = [:]; updatePresence()
         setState(available ? .retrying : .offline)
     }
-    /// Checks the connection now: an immediate heartbeat, or a reconnect without the rest of the backoff.
+    /// Checks the connection now: an immediate heartbeat, a reconnect without the rest of the backoff,
+    /// or a fresh start when the channel stopped in `.failed`.
     public func probe() {
-        guard worker != nil, online else { return }
+        if worker == nil {
+            if state == .failed { start() }
+            return
+        }
+        guard online else { return }
         retrySleep?.cancel(); heartbeatSleep?.cancel()
     }
     private func noteDisconnect(_ reason: RemoteDisconnectReason) {

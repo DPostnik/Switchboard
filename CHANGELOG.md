@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Mobile remote on Mac no longer stops reconnecting permanently after a transient Supabase Realtime join error, malformed frame, or 403 response, and waking the display now restarts a remote channel that stopped in a failed state (logging its state in `remote`).
+
 - Completed, closed, replaced and stale handoff plans now leave the Overview project rows at once and open from one Plan archive row on the project's page, with search, steps, chat links and Restore; done chats are now auto-archived after 20 minutes by default (checked every 5 minutes; a stored 1-hour timeout moves to 20 minutes once, longer ones stay).
 
 - A restart requested by an agent no longer waits forever for the same chat: after 2 minutes of silence the app stops that chat's hung turn or leftover background tasks, 30 seconds later it stops waiting for them, and the `lifecycle` log names what holds a pending restart.

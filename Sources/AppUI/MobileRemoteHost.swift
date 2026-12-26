@@ -318,7 +318,8 @@ import UniformTypeIdentifiers
                 guard let self else { return }
                 if value != .connected { endVoice() }
                 connectionState = value; status = value.text
-                if value == .failed || value == .authenticationRequired { statusFailed = true }
+                if value == .connected { statusFailed = false }
+                else if value == .failed || value == .authenticationRequired { statusFailed = true }
                 AppLog.remote.notice("Remote connection: \(String(describing: value), privacy: .public)")
                 if value == .connecting { publication.cancel() }
                 if value == .connected {
@@ -1007,7 +1008,7 @@ import UniformTypeIdentifiers
     /// The Mac kept running with its display off; someone is back, so a dead connection must not wait for the next heartbeat.
     func displayDidWake() {
         guard enabled, !sleeping else { return }
-        AppLog.remote.notice("Display woke, checking the remote channel")
+        AppLog.remote.notice("Display woke, checking the remote channel (state: \(String(describing: self.realtime?.state), privacy: .public))")
         realtime?.probe()
     }
     private func updateActivity() {

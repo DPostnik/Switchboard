@@ -308,8 +308,47 @@ private let remoteTestDevice = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     try await Task.sleep(for: .milliseconds(30))
     #expect(attempts == 1)
     #expect(RemoteRealtime.terminalState(for: RemoteFailure.realtimeSetup) == .failed)
+    #expect(RemoteRealtime.terminalState(for: RemoteFailure.realtimeProtocol) == nil)
+    #expect(RemoteRealtime.terminalState(for: RemoteFailure.request(403)) == nil)
     #expect(RemoteRealtime.terminalState(for: RemoteFailure.request(503)) == nil)
     for attempt in 0...100 { #expect((0.8...30).contains(RemoteRealtime.retryDelay(attempt: attempt))) }
+}
+
+@Test @MainActor func realtimeRetriesAfterRejectedJoinInsteadOfStoppingForever() async throws {
+    var sockets: [ScriptedRemoteSocket] = []; var events: [RemoteRealtimeEvent] = []
+    let client = RemoteRealtime(role: "mac", device: remoteTestDevice, credentials: { credentials() }, ready: {}, factory: { _ in
+        let socket = ScriptedRemoteSocket()
+        if sockets.isEmpty { socket.acknowledgeJoin = false }
+        sockets.append(socket)
+        return socket
+    }, monitorNetwork: false)
+    client.onEvent = { events.append($0) }
+    client.start(); defer { client.stop() }
+    try await eventually { sockets.count == 1 && !sockets[0].join.isEmpty }
+    try sockets[0].push(event: "phx_reply", payload: ["status": "error", "response": ["reason": "timeout"]], reference: sockets[0].join)
+    try await eventually { client.state == .retrying }
+    client.probe()
+    try await eventually { sockets.count == 2 && client.state == .connected }
+    #expect(events == [.disconnected(reason: .channelError), .connected(attempt: 2)])
+}
+
+@Test @MainActor func realtimeProbeRestartsFailedChannelButNeverStoppedOrSignedOut() async throws {
+    var shouldFail = true
+    let client = RemoteRealtime(role: "mac", device: remoteTestDevice, credentials: { credentials() }, ready: {
+        if shouldFail { throw RemoteFailure.realtimeSetup }
+    }, factory: { _ in ScriptedRemoteSocket() }, monitorNetwork: false)
+    client.start(); defer { client.stop() }
+    try await eventually { client.state == .failed }
+    shouldFail = false
+    client.probe()
+    try await eventually { client.state == .connected }
+
+    let signedOut = RemoteRealtime(role: "mac", device: remoteTestDevice, credentials: { throw RemoteFailure.signedOut },
+                                   ready: {}, monitorNetwork: false)
+    signedOut.start(); defer { signedOut.stop() }
+    try await eventually { signedOut.state == .authenticationRequired }
+    signedOut.probe()
+    #expect(signedOut.state == .authenticationRequired)
 }
 
 @Test @MainActor func eventWorkRetainsChangesArrivingDuringReadAndStopsWhenClean() async throws {
