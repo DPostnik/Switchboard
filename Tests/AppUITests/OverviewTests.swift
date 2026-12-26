@@ -1123,3 +1123,82 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
     model.codingWorkers = [:]; model.stoppingWorkers = [:]
     #expect(model.chatStateContext().background.isEmpty && state("coded") == .done)
 }
+
+@Test @MainActor func cachedPlansFollowThePlansTheirControlsAndTheirChats() throws {
+    let fixture = try OverviewFixture(enabled: false)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    func plan(_ title: String) -> HandoffPlan {
+        HandoffPlan(sourceChatID: "source", title: title, steps: (1...2).map {
+            HandoffPlanStep(title: "S\($0)", targetProjectID: fixture.project.id, targetProjectName: "project", prompt: "p")
+        })
+    }
+    let first = plan("First"), second = plan("Second")
+    let model = try planFixture([first], chats: [fixture.chat("source"), fixture.chat("step")], in: fixture)
+    #expect(model.overviewUnfinishedPlans().map(\.title) == ["First"] && model.overviewCompletedPlans.isEmpty)
+    let key = try #require(model.overviewCompletedPlansCache?.key)
+    #expect(model.overviewCompletedPlans.isEmpty && model.overviewCompletedPlansCache?.key == key)
+
+    // The plans themselves, without a change of the saved state.
+    let revision = model.stateRevision
+    model.handoffPlans = [first, second]
+    #expect(model.stateRevision == revision && Set(model.overviewUnfinishedPlans().map(\.title)) == ["First", "Second"])
+    // The saved control.
+    model.mutateHandoffPlanControl(for: first.id) { $0.stepChatIDs = [first.steps[0].id: "step"] }
+    func health() -> OverviewPlanHealth? { model.overviewUnfinishedPlans().first { $0.id == first.id }?.health }
+    #expect(health() == .stopped)
+    // The run of a step's chat.
+    model.runs["step", default: ChatRunState()].running = true
+    #expect(health() == .running)
+    model.runs["step"]?.running = false
+    #expect(health() == .stopped)
+    model.mutateHandoffPlanControl(for: second.id) { $0.finishedAt = Date() }
+    #expect(model.overviewUnfinishedPlans().map(\.title) == ["First"] && model.overviewCompletedPlans.map(\.title) == ["Second"])
+    // An exact time is never answered from the cache.
+    #expect(model.overviewUnfinishedPlans(now: Date().addingTimeInterval(8 * 86_400)).map(\.staleReason) == [.inactiveForWeek])
+    #expect(model.overviewUnfinishedPlans().map(\.staleReason) == [nil])
+}
+
+@Test @MainActor func archiveAllDoneKeepsTheSameChatsAsThePlanProtectionOfOneChat() throws {
+    let fixture = try OverviewFixture(enabled: false)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    func plan(_ title: String) -> HandoffPlan {
+        HandoffPlan(sourceChatID: "\(title)-source", title: title, steps: (1...3).map {
+            HandoffPlanStep(title: "S\($0)", targetProjectID: fixture.project.id, targetProjectName: "project", prompt: "p", status: $0 < 3 ? .completed : .pending)
+        })
+    }
+    let plans = ["open", "closed", "finished"].map(plan)
+    let chats = plans.flatMap { plan in
+        [fixture.chat("\(plan.title)-source")] + plan.steps.enumerated().map { index, step in
+            fixture.chat("\(plan.title)-\(index)") { $0.handoffPlanRef = HandoffPlanRef(planID: plan.id, stepID: step.id) }
+        }
+    } + [fixture.chat("plain"), fixture.chat("lost") { $0.handoffPlanRef = HandoffPlanRef(planID: "missing", stepID: "s") }]
+    let model = try planFixture(plans, chats: chats, in: fixture)
+    model.claudeConnected = true
+    // The first step has handed over to the second one; the second is still the start of the third.
+    model.mutateHandoffPlanControl(for: plans[0].id) { $0.stepChatIDs = [plans[0].steps[1].id: "open-1"] }
+    model.mutateHandoffPlanControl(for: plans[1].id) { $0.closedAt = Date() }
+    model.mutateHandoffPlanControl(for: plans[2].id) { $0.skippedStepIDs = [plans[2].steps[2].id] }
+
+    let archivable = Set(model.archivableDoneChats(chats.map(\.id)))
+    #expect(archivable == Set(chats.filter { !model.isChatProtectedByActiveHandoffPlan($0) }.map(\.id)))
+    #expect(Set(chats.map(\.id)).subtracting(archivable) == ["open-source", "open-1", "open-2"])
+}
+
+@Test @MainActor func theProjectPageChangesOnlyWithWhatItShows() throws {
+    let fixture = try OverviewFixture(enabled: false), model = fixture.model
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    model.claudeConnected = true
+    model.state.chats = [fixture.chat("shown") { $0.recap = "Before" }, fixture.chat("elsewhere", in: fixture.other)]
+    let now = Date()
+    func page() -> ProjectPageSnapshot { model.projectPageSnapshot(fixture.project, waiting: model.overviewWaiting, now: now) }
+    let initial = page()
+    #expect(initial.chats.map(\.id) == ["shown"] && initial.archivable == ["shown"] && initial.chats[0].canArchive)
+    model.objectWillChange.send()
+    model.runs["elsewhere", default: ChatRunState()].running = true
+    model.state.chats[1].title = "Renamed"
+    #expect(page() == initial)
+    model.state.chats[0].recap = "After"
+    #expect(page().chats[0].detail == "After" && page() != initial)
+    model.runs["shown", default: ChatRunState()].running = true
+    #expect(page().chats[0].entry.state == .inProgress(.running) && page().archivable.isEmpty)
+}

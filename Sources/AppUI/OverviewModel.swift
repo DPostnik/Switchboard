@@ -171,9 +171,10 @@ struct OverviewPlanProgress: Identifiable, Equatable {
     var stepLabel: String { L10n.text("Шаг \(currentStepNumber) из \(totalSteps)", "Step \(currentStepNumber) of \(totalSteps)") }
 
     /// Every step with the reason it does not move. `chatStates` has the active chats only; `chat` also knows the archived ones.
-    fileprivate static func steps(of plan: HandoffPlan, control: HandoffPlanControl, chatStates: [String: ChatState],
+    /// `activeChatIDs` are the keys of `chatStates`, which a caller with many plans collects once.
+    fileprivate static func steps(of plan: HandoffPlan, control: HandoffPlanControl, chatStates: [String: ChatState], activeChatIDs: Set<String>?,
                                   chat: (String) -> Chat?) -> [(step: OverviewPlanStep, detail: String?)] {
-        let active = Set(chatStates.keys)
+        let active = activeChatIDs ?? Set(chatStates.keys)
         return plan.steps.enumerated().map { index, step in
             let chatID = chatID(of: step, control), stepChat = chatID.flatMap(chat)
             var (status, detail) = status(plan.effectiveStatus(for: step, control: control, activeChatIDs: active), chat: chatID.flatMap { chatStates[$0] })
@@ -200,11 +201,11 @@ struct OverviewPlanProgress: Identifiable, Equatable {
     }
 
     /// Nil for a finished or cancelled plan; a closed one stays, so that it can be restored.
-    static func make(_ plan: HandoffPlan, control: HandoffPlanControl, chatStates: [String: ChatState], chat: (String) -> Chat?,
-                     now: Date = Date()) -> OverviewPlanProgress? {
+    static func make(_ plan: HandoffPlan, control: HandoffPlanControl, chatStates: [String: ChatState], activeChatIDs: Set<String>? = nil,
+                     chat: (String) -> Chat?, now: Date = Date()) -> OverviewPlanProgress? {
         let closedAt = control.closedAt ?? plan.unhandledReplacement(control: control)
         guard control.cancelledAt == nil, closedAt != nil || (control.finishedAt == nil && !plan.isFinished(control: control)) else { return nil }
-        let entries = Self.steps(of: plan, control: control, chatStates: chatStates, chat: chat), details = entries.map(\.detail)
+        let entries = Self.steps(of: plan, control: control, chatStates: chatStates, activeChatIDs: activeChatIDs, chat: chat), details = entries.map(\.detail)
         var steps = entries.map(\.step)
         // A step that has started wins over an earlier one that has not.
         let started = steps.firstIndex { if case .open(let health) = $0.status { health != .waiting } else { false } }
@@ -279,15 +280,15 @@ struct OverviewCompletedPlan: Identifiable, Equatable {
     func summary(now: Date = Date()) -> String { "\(statusLabel) · \(L10n.shortDate(finishedAt, now: now))" }
 
     /// Nil for an unfinished, cancelled or closed plan.
-    static func make(_ plan: HandoffPlan, control: HandoffPlanControl, chatStates: [String: ChatState], chat: (String) -> Chat?,
-                     hasProject: (UUID) -> Bool) -> OverviewCompletedPlan? {
+    static func make(_ plan: HandoffPlan, control: HandoffPlanControl, chatStates: [String: ChatState], activeChatIDs: Set<String>? = nil,
+                     chat: (String) -> Chat?, hasProject: (UUID) -> Bool) -> OverviewCompletedPlan? {
         guard !control.isWithdrawn, control.finishedAt != nil || plan.isFinished(control: control), let first = plan.steps.first else { return nil }
         let projects = plan.steps.map(\.targetProjectID).filter(hasProject)
         let counts = Dictionary(projects.map { ($0, 1) }, uniquingKeysWith: +), most = counts.values.max()
         let dates = plan.steps.compactMap { $0.completedAt ?? OverviewPlanProgress.manualCompletion(of: $0, control)?.completedAt }
         return OverviewCompletedPlan(id: plan.id, title: plan.title, projectID: projects.last { counts[$0] == most } ?? first.targetProjectID,
                                      finishedAt: control.finishedAt ?? dates.max() ?? plan.updatedAt,
-                                     steps: OverviewPlanProgress.steps(of: plan, control: control, chatStates: chatStates, chat: chat).map(\.step))
+                                     steps: OverviewPlanProgress.steps(of: plan, control: control, chatStates: chatStates, activeChatIDs: activeChatIDs, chat: chat).map(\.step))
     }
 }
 
@@ -367,6 +368,58 @@ struct OverviewChatsMemoKey: Equatable {
     let background: Set<String>
 }
 
+/// Everything the Overview plans are built from.
+struct OverviewPlansMemoKey: Equatable {
+    let chats: OverviewChatsMemoKey
+    let handoffPlansRevision: UInt64
+    /// The current minute for plans that grow old; nil when time changes nothing.
+    var timeBucket: Int?
+}
+
+/// Everything a project's page snapshot depends on, for O(1) reuse across unrelated model publishes.
+struct ProjectPageMemoKey: Equatable {
+    let project: Project
+    let plans: OverviewPlansMemoKey
+    let agentStatesRevision: UInt64
+    let sidebarInputsRevision: UInt64
+    let noticesRevision: UInt64
+    let openAttentionCount: Int
+    let resolvedIDs: [UUID]
+    let pullRequestAlertIDs: [UUID]
+    let browserAssistIDs: [String]
+    let overview: ProjectOverview?
+    let notices: [String]
+    let activeChatID: String?
+    let composerHasMessage: Bool
+    let summarizingIDs: Set<String>
+    let backgroundActivityIDs: Set<String>
+    let day: Date
+}
+
+/// The project page as values; see `WorkspaceModel.projectPageSnapshot`.
+struct ProjectPageSnapshot: Equatable {
+    struct ChatRow: Identifiable, Equatable {
+        let entry: OverviewChat
+        /// The second line; nil while the chat runs, because the row then follows its live action.
+        let detail: String?
+        let canArchive: Bool
+        let archiveBlockReason: String?
+        var id: String { entry.id }
+    }
+    let project: Project
+    let chats: [ChatRow]
+    /// The chats "Archive all done" takes.
+    let archivable: [String]
+    let notices: [String]
+    /// The project has cards, messages or resolved messages; the section reads them itself.
+    let showsWaiting: Bool
+    let unfinishedPlans: [OverviewPlanProgress]
+    let completedPlans: [OverviewCompletedPlan]
+    let overview: ProjectOverview?
+    /// Rows show the time of today's chats and the date of older ones.
+    let day: Date
+}
+
 /// One entry of "Waiting for you", with the project it belongs to when that is known.
 enum OverviewWaitingItem {
     case card(ProjectOverview.Card), browser(BrowserAssistCenter.Item), chat(Chat, ChatState.Waiting)
@@ -383,6 +436,8 @@ enum OverviewWaitingItem {
         case .notice(let notice): "notice:\(notice.id)"
         }
     }
+
+    var isChat: Bool { if case .chat = self { true } else { false } }
 
     var chatID: String? {
         switch self {
@@ -445,12 +500,26 @@ extension WorkspaceModel {
     /// The plans in progress, without the old and the closed ones; the newest first.
     var overviewPlans: [OverviewPlanProgress] { overviewUnfinishedPlans().filter { !$0.isOld } }
 
-    /// Unfinished handoff plans, the old and the closed ones included; the newest first.
-    func overviewUnfinishedPlans(now: Date = Date()) -> [OverviewPlanProgress] {
+    /// Unfinished handoff plans, the old and the closed ones included; the newest first. Built once per change and minute.
+    func overviewUnfinishedPlans() -> [OverviewPlanProgress] {
         guard !handoffPlans.isEmpty else { return [] }
-        let states = overviewPlanChatStates
+        let now = Date(), key = overviewPlansMemoKey(timeBucket: Int(now.timeIntervalSince1970 / 60))
+        if let cached = overviewUnfinishedPlansCache, cached.key == key { return cached.value }
+        let computed = overviewUnfinishedPlans(now: now)
+        overviewUnfinishedPlansCache = (key, computed)
+        return computed
+    }
+
+    private func overviewPlansMemoKey(timeBucket: Int? = nil) -> OverviewPlansMemoKey {
+        OverviewPlansMemoKey(chats: overviewChatsMemoKey, handoffPlansRevision: proposalsStore.handoffPlansRevision, timeBucket: timeBucket)
+    }
+
+    /// The same for an exact time, never cached.
+    func overviewUnfinishedPlans(now: Date) -> [OverviewPlanProgress] {
+        guard !handoffPlans.isEmpty else { return [] }
+        let states = overviewPlanChatStates, active = Set(states.keys)
         return handoffPlans.compactMap { plan in
-            var progress = OverviewPlanProgress.make(plan, control: handoffPlanControl(for: plan.id), chatStates: states, chat: chat, now: now)
+            var progress = OverviewPlanProgress.make(plan, control: handoffPlanControl(for: plan.id), chatStates: states, activeChatIDs: active, chat: chat, now: now)
             if let target = progress?.targetProjectID, project(target) == nil, let first = plan.steps.first { progress?.targetProjectID = first.targetProjectID }
             return progress
         }
@@ -459,10 +528,14 @@ extension WorkspaceModel {
     /// Completed handoff plans, the latest first.
     var overviewCompletedPlans: [OverviewCompletedPlan] {
         guard !handoffPlans.isEmpty else { return [] }
-        let states = overviewPlanChatStates
-        return handoffPlans.compactMap { plan in
-            OverviewCompletedPlan.make(plan, control: handoffPlanControl(for: plan.id), chatStates: states, chat: chat) { project($0)?.isRemoved == false }
+        let key = overviewPlansMemoKey()
+        if let cached = overviewCompletedPlansCache, cached.key == key { return cached.value }
+        let states = overviewPlanChatStates, active = Set(states.keys)
+        let computed = handoffPlans.compactMap { plan in
+            OverviewCompletedPlan.make(plan, control: handoffPlanControl(for: plan.id), chatStates: states, activeChatIDs: active, chat: chat) { project($0)?.isRemoved == false }
         }.sorted { $0.finishedAt > $1.finishedAt }
+        overviewCompletedPlansCache = (key, computed)
+        return computed
     }
 
     /// One line per unfinished plan and per project's latest completed plan, for the app log.
@@ -516,11 +589,87 @@ extension WorkspaceModel {
     /// The chats of a project's page, which a hidden project has too.
     func overviewChats(for project: Project) -> [OverviewChat] { allOverviewChats.filter { $0.chat.projectID == project.id } }
 
-    /// Active chats of all projects, newest first. Finished routine chats the sidebar hides stay in their routines block.
-    private var allOverviewChats: [OverviewChat] {
-        let key = OverviewChatsMemoKey(chats: AttentionChatsMemoKey(
+    private var overviewChatsMemoKey: OverviewChatsMemoKey {
+        OverviewChatsMemoKey(chats: AttentionChatsMemoKey(
             stateRevision: stateRevision, pendingRevision: pendingRevision, runsRevision: runsRevision,
             proposalsRevision: proposalsStore.attentionInputsRevision, signals: chatStateSignals), background: chatStateBackground)
+    }
+
+    /// Cached project page snapshot for the current time; avoids rebuilding and deeply comparing rows on unrelated publishes.
+    func projectPageSnapshot(_ project: Project) -> ProjectPageSnapshot {
+        let now = Date(), day = Calendar.current.startOfDay(for: now)
+        var backgroundActivityIDs: Set<String> = []
+        for (id, list) in activity.subagents where list.contains(where: { $0.status == .running }) { backgroundActivityIDs.insert(id) }
+        for (id, list) in activity.backgroundTasks where list.contains(where: { $0.status == .running }) { backgroundActivityIDs.insert(id) }
+        for (id, count) in activity.backgroundWaits where count > 0 { backgroundActivityIDs.insert(id) }
+        let overview = project.hasOverviewModule ? projectOverviews.snapshots[project.id]?.overview : nil
+        let notices = project.hasOverviewModule ? overviewModuleNotices(project) : []
+        let key = ProjectPageMemoKey(
+            project: project,
+            plans: overviewPlansMemoKey(timeBucket: Int(now.timeIntervalSince1970 / 60)),
+            agentStatesRevision: agentStatesRevision,
+            sidebarInputsRevision: sidebarInputsRevision,
+            noticesRevision: attentionState.noticesRevision,
+            openAttentionCount: attentionState.openAttentionCount,
+            resolvedIDs: attention.resolved.map(\.id),
+            pullRequestAlertIDs: pullRequests.openAlerts.map(\.id),
+            browserAssistIDs: browserAssist.items.map(\.id),
+            overview: overview,
+            notices: notices,
+            activeChatID: chatID,
+            composerHasMessage: composer.hasMessage,
+            summarizingIDs: Set(activeArchiveSummaries.values.map(\.threadID)),
+            backgroundActivityIDs: backgroundActivityIDs,
+            day: day
+        )
+        if let cached = overviewProjectPageCache, cached.key == key { return cached.value }
+        let snapshot = projectPageSnapshot(project, waiting: nil, now: now, notices: notices, overview: overview)
+        overviewProjectPageCache = (key, snapshot)
+        return snapshot
+    }
+
+    /// Everything the project page shows from plain values. A publication that changes none of them leaves the page alone.
+    func projectPageSnapshot(_ project: Project, waiting: [(project: UUID?, item: OverviewWaitingItem)]?, now: Date = Date(),
+                             notices: [String]? = nil, overview: ProjectOverview?? = nil) -> ProjectPageSnapshot {
+        let chats = OverviewChat.ordered(overviewChats(for: project))
+        let hasWaitingCards: Bool = if let waiting {
+            waiting.contains { $0.project == project.id && !$0.item.isChat }
+        } else {
+            (project.hasOverviewModule && !project.isHidden && !(projectOverviews.snapshots[project.id]?.cards ?? []).isEmpty)
+                || browserAssist.items.contains { $0.chatID.flatMap(chat)?.projectID == project.id }
+                || pullRequests.openAlerts.contains { chat($0.chatID)?.projectID == project.id }
+                || overviewAttention.contains { projectID(of: $0) == project.id }
+                || attentionNotices.contains { chat($0.threadID)?.projectID == project.id }
+        }
+        let resolvedOverview = overview ?? (project.hasOverviewModule ? projectOverviews.snapshots[project.id]?.overview : nil)
+        return ProjectPageSnapshot(
+            project: project,
+            chats: chats.map { entry in
+                let done = entry.state == .done, reason = done ? archiveBlockReason(entry.id) : nil
+                return ProjectPageSnapshot.ChatRow(entry: entry, detail: entry.state == .inProgress(.running) ? nil : attentionDetail(entry.chat),
+                                                   canArchive: done && reason == nil && canExplicitlyDeleteChat(entry.id), archiveBlockReason: reason)
+            },
+            archivable: chats.contains { $0.state == .done } ? archivableDoneChats(chats.map(\.id)) : [],
+            notices: notices ?? overviewModuleNotices(project),
+            // The list of chats names the waiting ones, so the section above it keeps only the cards.
+            showsWaiting: attention.resolved.contains { projectID(of: $0) == project.id } || hasWaitingCards,
+            unfinishedPlans: overviewUnfinishedPlans().filter { $0.targetProjectID == project.id },
+            completedPlans: overviewCompletedPlans.filter { $0.projectID == project.id },
+            overview: resolvedOverview,
+            day: Calendar.current.startOfDay(for: now))
+    }
+
+    /// Why the data of a project, or of every project when nil, is missing, old or incomplete.
+    func overviewModuleNotices(_ project: Project?) -> [String] {
+        overviewModuleProjects.filter { project == nil || $0.id == project?.id }.flatMap { entry in
+            (projectOverviews.snapshots[entry.id]?.notices(file: entry.overview?.resolvedDataFile ?? "") ?? [])
+                .map { project == nil ? "\(entry.name): \($0)" : $0 }
+        }
+    }
+
+    /// Active chats of all projects, newest first. Finished routine chats the sidebar hides stay in their routines block.
+    private var allOverviewChats: [OverviewChat] {
+        let key = overviewChatsMemoKey
         if let cached = overviewChatsCache, cached.key == key { return cached.value }
         let context = chatStateContext()
         let computed = activeChats.compactMap { chat -> OverviewChat? in
@@ -535,15 +684,28 @@ extension WorkspaceModel {
     /// The chats "Archive all done" takes: done, not kept by the user or a plan, and not an unread answer that nobody
     /// has checked for a question yet.
     func archivableDoneChats(_ ids: [String]) -> [String] {
-        let wanted = Set(ids)
+        let wanted = Set(ids), isKept = activePlanProtection()
         return allOverviewChats.compactMap { entry in
             let chat = entry.chat
             guard wanted.contains(chat.id), entry.state == .done,
                   !chat.isPinned, !chat.isProtectedFromAutoArchive, chat.job?.isActive != true,
-                  !(chat.id == chatID && composer.hasMessage), !isChatProtectedByActiveHandoffPlan(chat),
+                  !(chat.id == chatID && composer.hasMessage), !isKept(chat),
                   !chat.hasUnreadResponse || chat.currentTurnCheck != nil || isRoutineChat(chat.id),
                   canArchiveChat(chat.id) else { return nil }
             return chat.id
+        }
+    }
+
+    /// `isChatProtectedByActiveHandoffPlan` for many chats: the plans are read once, not once per chat.
+    private func activePlanProtection() -> (Chat) -> Bool {
+        let active = handoffPlans.filter { plan in
+            let control = handoffPlanControl(for: plan.id)
+            return control.closedAt == nil && !plan.isFinished(control: control)
+        }
+        let sources = Set(active.map(\.sourceChatID)), planIDs = Set(active.map { $0.id.lowercased() })
+        return { chat in
+            sources.contains(chat.id)
+                || chat.handoffPlanRef.map { planIDs.contains($0.planID.lowercased()) } == true && self.isChatInActiveHandoffPlan(chat)
         }
     }
 

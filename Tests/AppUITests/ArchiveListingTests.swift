@@ -162,3 +162,87 @@ private func archive() -> (SavedState, Project, Project) {
     #expect(width("All (3)") > 80 && width("All (3)") < 180)
     #expect(abs(width(String(repeating: "long name ", count: 12)) - 220) < 1)
 }
+
+@Test func archiveListGrowsByPagesAndSearchesTheWholeArchive() {
+    let project = Project(path: "/tmp/pages"), base = Date(timeIntervalSince1970: 1_800_000_000)
+    var state = SavedState()
+    state.projects = [project]
+    state.chats = (0..<120).map { index in
+        var chat = Chat(id: "c\(index)", projectID: project.id, title: index == 110 ? "Needle" : "Chat \(index)", model: "fixture-model")
+        chat.archived = true; chat.updated = base.addingTimeInterval(Double(-index))
+        return chat
+    }
+    let listing = ArchiveView.listing(state, project: nil, search: "")
+    var count = ArchiveView.initialPageSize, counts = [count], shown: [String] = []
+    while true {
+        let page = ArchiveView.page(listing, start: 0, size: count, searching: false), ids = page.entries.map(\.id)
+        // A longer page keeps every row above it in place.
+        #expect(!page.hasBefore && ids.count == count && Array(ids.prefix(shown.count)) == shown)
+        shown = ids
+        guard page.hasAfter else { break }
+        count = ArchiveView.nextVisibleCount(current: count, total: listing.chats.count); counts.append(count)
+    }
+    #expect(counts == [40, 90, 120])
+    #expect(ArchiveView.nextVisibleCount(current: 40, total: 10) == 40 && ArchiveView.nextVisibleCount(current: 5, total: 100, step: 3) == 8)
+
+    // The chat lies far below the first page.
+    #expect(listing.chats.firstIndex { $0.id == "c110" } == 110)
+    let found = ArchiveView.page(ArchiveView.listing(state, project: nil, search: "needle"), start: 0, size: ArchiveView.initialPageSize, searching: true)
+    #expect(found.entries.contains { $0.id == "archived:c110" } && !found.hasAfter)
+}
+
+@Test @MainActor func archiveListLoadsMoreAndKeepsItsPositionBehindAnOpenedChat() async throws {
+    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("archive-scroll-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = WorkspaceModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil,
+                               jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+    let project = Project(path: root.path)
+    model.state.browserEnabled = false
+    model.state.projects = [project]
+    model.state.chats = (0..<200).map { index in
+        var chat = Chat(id: "c\(index)", projectID: project.id, title: "Chat \(index)", model: "fixture-model")
+        chat.archived = true; chat.updated = Date().addingTimeInterval(Double(-index * 60))
+        return chat
+    }
+    model.projectID = project.id
+    model.showingArchive = true
+    _ = NSApplication.shared
+    let host = NSHostingView(rootView: ArchiveView(model: model))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false; window.contentView = host
+    defer { window.contentView = nil }
+    func scrollViews(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrollViews) }
+    func height(_ scroll: NSScrollView) -> CGFloat { scroll.documentView?.frame.height ?? 0 }
+    func eventually(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<200 {
+            host.layoutSubtreeIfNeeded()
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        return false
+    }
+    func scroll(_ list: NSScrollView, to y: CGFloat) {
+        list.contentView.scroll(to: NSPoint(x: 0, y: y)); list.reflectScrolledClipView(list.contentView)
+    }
+    #expect(await eventually { scrollViews(host).contains { height($0) > 1500 } })
+    let list = try #require(scrollViews(host).max { height($0) < height($1) })
+
+    // Reaching the end appends the next page below the rows.
+    let firstPage = height(list)
+    #expect(await eventually {
+        scroll(list, to: height(list) - list.contentView.bounds.height)
+        return height(list) > firstPage * 1.5
+    })
+    scroll(list, to: 1200)
+    try await Task.sleep(for: .milliseconds(200))
+    let before = list.contentView.bounds.origin.y, loaded = height(list)
+    #expect(before > 1000)
+
+    model.chatID = "c20"
+    model.archiveViewingChat = true
+    #expect(await eventually { scrollViews(host).count > 1 })
+    model.archiveViewingChat = false
+    #expect(await eventually { scrollViews(host).count == 1 })
+    #expect(scrollViews(host).first === list && abs(list.contentView.bounds.origin.y - before) < 1 && abs(height(list) - loaded) < loaded * 0.1)
+}

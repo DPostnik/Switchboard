@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Overview project pages and the normal-mode Chat Archive now scroll smoothly without frame drops even during background chat activity: Overview project pages flatten plans and chats into a lazy value-compared list with cached plan state and single-pass plan rows, while the Archive loads incrementally (40 chats initially, +50 on scroll or via "Show more"), searches across the entire archive, and preserves your exact scroll position after opening and closing an archived chat.
+
 - With the new Launch tasks switch (off by default, next to Autonomy), the Overview coordinator can at your request launch handoff cards and plans, start next steps, pause, resume and change plans; launches stay within 6 an hour and 20 a day, need 20% of the limit, skip projects with Operator, your Chrome, mail, the Keychain or no sandbox, and the chats carry a Coordinator badge.
 
 - Paired Chrome profiles now reconnect automatically within seconds (including after a timed-out browser action settles or a stale native port stops answering), log connect and disconnect events with their reason in the `browser` app log, and return a clear recovery hint when disconnected. Update extension files in Settings > Browser and reload the Switchboard extension in Chrome to apply.

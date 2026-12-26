@@ -16,12 +16,10 @@ struct ArchiveView: View {
     @State private var textMatches: (query: String, matches: [String: String]) = ("", [:])
     @State private var matchesRevision = 0
     @State private var cache = ListingCache()
-    /// Position of the first chat the list holds; the window of `windowSize` chats moves while scrolling (`page`).
-    @State private var windowStart = 0
-    /// Set while the window moves and the list scrolls back to the row it showed, so the edge rows do not move it again.
-    @State private var shifting = false
+    /// How many chats the list holds; it grows by `pageStep` and starts over with a new search or filter.
+    @State private var visibleCount = Self.initialPageSize
 
-    /// Everything the list needs, computed once per render: the archive can hold hundreds of chats,
+    /// Everything the list needs, computed once per change (`ListingCache`): the archive can hold thousands of chats,
     /// and the body reruns on every model change.
     struct Listing {
         var chats: [Chat] = []
@@ -44,6 +42,7 @@ struct ArchiveView: View {
         var result = Listing()
         // One pass over the chats instead of one per project; positions, so no chat is copied before it matches.
         var archivedByProject: [UUID: [Int]] = [:], activeByProject: [UUID: [Int]] = [:]
+        var archivedPositions: [Int] = [], activePositions: [Int] = []
         for (position, chat) in state.chats.enumerated() {
             if chat.isArchived {
                 archivedByProject[chat.projectID, default: []].append(position)
@@ -61,25 +60,28 @@ struct ArchiveView: View {
             guard filter == nil || filter == project.id else { continue }
             let projectMatches = search.isEmpty || project.name.localizedCaseInsensitiveContains(search)
                 || project.path.localizedCaseInsensitiveContains(search)
-            func matching(_ positions: [Int], autoOnly: Bool = false) -> [Chat] {
-                positions.compactMap { position in
+            func matching(_ positions: [Int], autoOnly: Bool = false) -> [Int] {
+                positions.filter { position in
                     let chat = state.chats[position]
-                    if autoOnly && !chat.isAutoArchived { return nil }
-                    if projectMatches || chat.title.localizedCaseInsensitiveContains(search) { return chat }
-                    guard let snippet = textMatches[chat.id] else { return nil }
+                    if autoOnly && !chat.isAutoArchived { return false }
+                    if projectMatches || chat.title.localizedCaseInsensitiveContains(search) { return true }
+                    guard let snippet = textMatches[chat.id] else { return false }
                     result.snippets[chat.id] = snippet
-                    return chat
-                }.sorted(by: sidebarOrder)
+                    return true
+                }.sorted { sidebarOrder(state.chats[$0], state.chats[$1]) }
             }
-            result.chats += matching(archived, autoOnly: autoArchivedOnly)
-            if !search.isEmpty && !autoArchivedOnly { result.active += matching(activeByProject[project.id] ?? []) }
+            archivedPositions += matching(archived, autoOnly: autoArchivedOnly)
+            if !search.isEmpty && !autoArchivedOnly { activePositions += matching(activeByProject[project.id] ?? []) }
         }
         if autoArchivedOnly {
-            result.chats.sort { a, b in
+            archivedPositions.sort { left, right in
+                let a = state.chats[left], b = state.chats[right]
                 let da = a.autoArchivedAt ?? a.updated, db = b.autoArchivedAt ?? b.updated
                 return da == db ? a.id < b.id : da > db
             }
         }
+        result.chats = archivedPositions.map { state.chats[$0] }
+        result.active = activePositions.map { state.chats[$0] }
         return result
     }
 
@@ -93,22 +95,70 @@ struct ArchiveView: View {
         }
     }
 
-    /// The last listing and what it was built from; a class, so reusing it during a body run changes no view state.
-    private final class ListingCache {
-        struct Key: Equatable { let state: Int; let filter: UUID?; let autoArchivedOnly: Bool; let search: String; let matches: Int }
-        var key: Key?
+    /// What the list pane shows.
+    private struct Snapshot {
         var listing = Listing()
+        var rows: [ArchiveRow] = []
+        /// Chats of the listing below the loaded ones.
+        var remaining = 0
+        var hasWaitingSummaries = false
+    }
+
+    /// The last listing and rows with what they were built from; a class, so reusing them during a body run changes no view state.
+    private final class ListingCache {
+        struct Key: Equatable {
+            let state, summaries, agents: UInt64
+            let queueUpdating: Bool
+            let filter: UUID?
+            let autoArchivedOnly: Bool
+            let search: String
+            let matches: Int
+        }
+        /// What the rows need besides the listing: runs, requests and changes that lock a chat.
+        struct RowsKey: Equatable {
+            let listing: Key
+            let visibleCount: Int
+            let runs, pending, changing: UInt64
+            let summarizing: Set<String>
+        }
+        var key: Key?
+        var rowsKey: RowsKey?
+        /// Nil until the list is shown for the first time.
+        var snapshot: Snapshot?
+    }
+
+    /// The model's revisions decide what is built again, so a publication that changes no chat (streaming in another one) costs a comparison.
+    private func makeSnapshot() -> Snapshot {
+        let key = ListingCache.Key(state: model.stateRevision, summaries: model.archiveSummariesRevision, agents: model.agentStatesRevision,
+                                   queueUpdating: model.archiveSummaryQueueUpdating, filter: projectFilter, autoArchivedOnly: autoArchivedOnly,
+                                   search: search, matches: matchesRevision)
+        let rowsKey = ListingCache.RowsKey(listing: key, visibleCount: visibleCount, runs: model.runsRevision, pending: model.pendingRevision,
+                                           changing: model.sidebarInputsRevision, summarizing: Set(model.activeArchiveSummaries.values.map(\.threadID)))
+        if cache.rowsKey == rowsKey, let snapshot = cache.snapshot { return snapshot }
+        var snapshot = cache.snapshot ?? Snapshot()
+        if cache.key != key {
+            snapshot.listing = makeListing()
+            cache.key = key
+        }
+        let listing = snapshot.listing
+        let page = Self.page(listing, start: 0, size: visibleCount, searching: !search.isEmpty)
+        snapshot.rows = page.entries.map { entry in
+            switch entry {
+            case let .section(title, count): .section(title, count: count)
+            case let .archived(chat): .chat(rowContent(chat, listing, archived: true))
+            case let .active(chat): .chat(rowContent(chat, listing, archived: false))
+            }
+        }
+        snapshot.remaining = page.hasAfter ? listing.chats.count + listing.active.count - visibleCount : 0
+        snapshot.hasWaitingSummaries = model.hasWaitingArchiveSummaries
+        cache.rowsKey = rowsKey
+        cache.snapshot = snapshot
+        return snapshot
     }
 
     private func makeListing() -> Listing {
-        // Model publications that leave the chats alone (streaming in another chat) reuse the last listing.
-        let key = ListingCache.Key(state: model.state.listingFingerprint, filter: projectFilter, autoArchivedOnly: autoArchivedOnly, search: search, matches: matchesRevision)
-        if cache.key != key {
-            cache.key = key
-            cache.listing = Self.listing(model.state, project: projectFilter, autoArchivedOnly: autoArchivedOnly, search: search,
-                                         textMatches: search.isEmpty || textMatches.query != search ? [:] : textMatches.matches)
-        }
-        var result = cache.listing
+        var result = Self.listing(model.state, project: projectFilter, autoArchivedOnly: autoArchivedOnly, search: search,
+                                  textMatches: search.isEmpty || textMatches.query != search ? [:] : textMatches.matches)
         // The same chats `queueMissingArchiveSummaries` queues: every archived one, not just the search results.
         result.missing = model.state.chats.count(where: { $0.isArchived && model.supportsSummaries($0) && model.archiveSummaries[$0.id] == nil })
         for chat in result.chats where model.archiveSummaries[chat.id] == nil {
@@ -120,90 +170,36 @@ struct ArchiveView: View {
 
     private static let contentMaxWidth: CGFloat = 920
 
+    /// What the scroll view shows: each search and filter starts at its top.
+    private struct ListID: Hashable { let search: String, project: UUID?, autoArchivedOnly: Bool }
+
     var body: some View {
         let viewingChat = model.archiveViewingChat && model.selectedChatIsArchived
-        VStack(spacing: 0) {
+        // The list stays mounted behind an open chat, so it keeps its scroll position. It is not built again meanwhile,
+        // because the body reruns on every streamed event of the chat.
+        let snapshot = viewingChat ? cache.snapshot : makeSnapshot()
+        ZStack {
+            if let snapshot {
+                listPane(snapshot)
+                    .opacity(viewingChat ? 0 : 1)
+                    .disabled(viewingChat)
+                    .allowsHitTesting(!viewingChat)
+                    .accessibilityHidden(viewingChat)
+            }
             if viewingChat {
-                chatTopBar
-                AppPalette.border.frame(height: 1)
-                ChatView(model: model)
-            } else {
-                // Built only for the list: while an archived chat is open, the body reruns on every streamed event.
-                let listing = makeListing()
-                listTopBar(listing)
-                AppPalette.border.frame(height: 1)
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                            Section {
-                                if listing.chats.isEmpty && listing.active.isEmpty {
-                                    EmptyState(icon: "archivebox", title: search.isEmpty ? L10n.text("Архив пуст", "Archive is empty") : L10n.text("Ничего не найдено", "No results"),
-                                               text: search.isEmpty ? L10n.text("Архивные чаты всех проектов появятся здесь.", "Archived chats from all projects will appear here.") : L10n.text("Попробуй другие слова или «Найти с агентом»: он учитывает синонимы и даты.", "Try other words or \"Find with agent\": it understands synonyms and dates."))
-                                        .padding(.vertical, .ui(48))
-                                } else {
-                                    let page = Self.page(listing, start: windowStart, size: Self.windowSize, searching: !search.isEmpty)
-                                    // `LazyVStack` materializes only visible rows, and it never holds more than `windowSize` chats:
-                                    // reaching an edge moves the window by `windowStep` and scrolls back to the row that was at that edge.
-                                    if page.hasBefore {
-                                        edgeRow { moveWindow(to: page.start - Self.windowStep, anchor: page.entries.first?.id, edge: .top, proxy) }
-                                    }
-                                    ForEach(page.entries) { entry in
-                                        entryView(entry, listing)
-                                            .frame(maxWidth: Self.contentMaxWidth, alignment: .leading)
-                                            .padding(.horizontal, .ui(20))
-                                            .padding(.vertical, .ui(4))
-                                            .frame(maxWidth: .infinity)
-                                    }
-                                    if page.hasAfter {
-                                        edgeRow { moveWindow(to: page.start + Self.windowStep, anchor: page.entries.last?.id, edge: .bottom, proxy) }
-                                    }
-                                }
-                            } header: {
-                                // Kept inside the same ScrollView as the rows so the search field, filters,
-                                // and chat cards share the exact same horizontal bounds regardless of scrollbar width.
-                                VStack(alignment: .leading, spacing: 0) {
-                                    HStack(spacing: .ui(8)) {
-                                        AppSearchField(
-                                            prompt: projectFilter.flatMap { listing.projects[$0] }.map { L10n.text("Найти чат в проекте \($0.name)", "Find a chat in \($0.name)") }
-                                                ?? L10n.text("Найти чат или проект", "Find a chat or project"),
-                                            text: $search,
-                                            clearable: true
-                                        )
-                                        filters(listing)
-                                        if !search.trimmingCharacters(in: .whitespaces).isEmpty {
-                                            findWithAgentButton
-                                        }
-                                    }
-                                    .padding(.top, .ui(14))
-                                    .padding(.bottom, .ui(10))
-                                    .task(id: search) {
-                                        // Debounced: the index query runs after typing pauses.
-                                        let query = search
-                                        guard !query.isEmpty else { textMatches = ("", [:]); matchesRevision &+= 1; return }
-                                        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-                                        let matches = await model.chatTextMatches(query)
-                                        // A newer search replaced this one while it ran: its matches would show under other text.
-                                        guard !Task.isCancelled, query == search else { return }
-                                        textMatches = (query, matches); matchesRevision &+= 1
-                                    }
-                                }
-                                .frame(maxWidth: Self.contentMaxWidth)
-                                .padding(.horizontal, .ui(20))
-                                .frame(maxWidth: .infinity)
-                                .background(AppPalette.canvas)
-                            }
-                        }
-                        .padding(.bottom, .ui(12))
-                    }
+                VStack(spacing: 0) {
+                    chatTopBar
+                    AppPalette.border.frame(height: 1)
+                    ChatView(model: model)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppPalette.canvas)
         // A new search or project starts from the first page again.
-        .onChange(of: search) { windowStart = 0 }
-        .onChange(of: projectFilter) { windowStart = 0 }
-        .onChange(of: autoArchivedOnly) { windowStart = 0 }
+        .onChange(of: search) { visibleCount = Self.initialPageSize }
+        .onChange(of: projectFilter) { visibleCount = Self.initialPageSize }
+        .onChange(of: autoArchivedOnly) { visibleCount = Self.initialPageSize }
         .sheet(item: $summary) { record in
             ArchiveSummaryDetail(record: record) {
                 summary = nil
@@ -212,6 +208,51 @@ struct ArchiveView: View {
                 }
             }
         }
+    }
+
+    private func listPane(_ snapshot: Snapshot) -> some View {
+        let shown = visibleCount, total = shown + snapshot.remaining
+        return VStack(spacing: 0) {
+            listTopBar(snapshot)
+            AppPalette.border.frame(height: 1)
+            searchHeader(snapshot.listing)
+            ArchiveList(rows: snapshot.rows, remaining: snapshot.remaining, searching: !search.isEmpty, maxWidth: Self.contentMaxWidth, model: model,
+                        showSummary: { summary = $0 },
+                        // One footer asks for one page, however often it appears or is clicked.
+                        showMore: { if visibleCount == shown { visibleCount = Self.nextVisibleCount(current: shown, total: total) } })
+                .equatable()
+                .id(ListID(search: search, project: projectFilter, autoArchivedOnly: autoArchivedOnly))
+        }
+    }
+
+    private func searchHeader(_ listing: Listing) -> some View {
+        HStack(spacing: .ui(8)) {
+            AppSearchField(
+                prompt: projectFilter.flatMap { listing.projects[$0] }.map { L10n.text("Найти чат в проекте \($0.name)", "Find a chat in \($0.name)") }
+                    ?? L10n.text("Найти чат или проект", "Find a chat or project"),
+                text: $search,
+                clearable: true
+            )
+            filters(listing)
+            if !search.trimmingCharacters(in: .whitespaces).isEmpty {
+                findWithAgentButton
+            }
+        }
+        .padding(.top, .ui(14))
+        .padding(.bottom, .ui(10))
+        .task(id: search) {
+            // Debounced: the index query runs after typing pauses.
+            let query = search
+            guard !query.isEmpty else { textMatches = ("", [:]); matchesRevision &+= 1; return }
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            let matches = await model.chatTextMatches(query)
+            // A newer search replaced this one while it ran: its matches would show under other text.
+            guard !Task.isCancelled, query == search else { return }
+            textMatches = (query, matches); matchesRevision &+= 1
+        }
+        .frame(maxWidth: Self.contentMaxWidth)
+        .padding(.horizontal, .ui(20))
+        .frame(maxWidth: .infinity)
     }
 
     private var chatTopBar: some View {
@@ -247,8 +288,9 @@ struct ArchiveView: View {
         .padding(.horizontal, .ui(16)).padding(.vertical, .ui(10))
     }
 
-    private func listTopBar(_ listing: Listing) -> some View {
-        HStack(spacing: .ui(10)) {
+    private func listTopBar(_ snapshot: Snapshot) -> some View {
+        let listing = snapshot.listing
+        return HStack(spacing: .ui(10)) {
             Button {
                 model.closeArchive()
             } label: {
@@ -266,7 +308,7 @@ struct ArchiveView: View {
                     .background(AppPalette.subtle, in: Capsule())
             }
             Spacer(minLength: .ui(12))
-            if model.hasWaitingArchiveSummaries {
+            if snapshot.hasWaitingSummaries {
                 Button {
                     confirmingSummaryCancellation = true
                 } label: {
@@ -451,26 +493,11 @@ struct ArchiveView: View {
                   : L10n.text("Подключи Claude, чтобы искать с агентом.", "Connect Claude to search with an agent.")))
     }
 
-    /// The most chats the list holds at once.
-    static let windowSize = 100
-    /// How far the window moves when the list reaches one of its edges.
-    static let windowStep = 50
+    /// The chats the list holds at first, and how many "Show more" adds.
+    nonisolated static let initialPageSize = 40
+    nonisolated static let pageStep = 50
 
-    private func edgeRow(_ reached: @escaping () -> Void) -> some View {
-        ProgressView().controlSize(.small).frame(maxWidth: .infinity)
-            .padding(.vertical, .ui(8))
-            .onAppear { if !shifting { reached() } }
-    }
-
-    private func moveWindow(to start: Int, anchor: Entry.ID?, edge: UnitPoint, _ proxy: ScrollViewProxy) {
-        shifting = true
-        windowStart = max(0, start)
-        // After the rows change, keep the row that was at the edge where it was on screen.
-        DispatchQueue.main.async {
-            if let anchor { proxy.scrollTo(anchor, anchor: edge) }
-            DispatchQueue.main.async { shifting = false }
-        }
-    }
+    nonisolated static func nextVisibleCount(current: Int, total: Int, step: Int = pageStep) -> Int { max(current, min(total, current + step)) }
 
     /// One row of the archive list: a section title or a chat.
     enum Entry: Identifiable, Equatable {
@@ -520,28 +547,6 @@ struct ArchiveView: View {
         return page
     }
 
-    @ViewBuilder private func entryView(_ entry: Entry, _ listing: Listing) -> some View {
-        switch entry {
-        case let .section(title, count):
-            HStack(spacing: .ui(6)) {
-                Text(title)
-                    .font(.ui(.callout).weight(.semibold))
-                    .foregroundStyle(AppPalette.ink)
-                Text("\(count)")
-                    .font(.ui(.caption).weight(.medium))
-                    .foregroundStyle(AppPalette.muted)
-                    .monospacedDigit()
-                    .padding(.horizontal, .ui(7)).padding(.vertical, .ui(2))
-                    .background(AppPalette.subtle, in: Capsule())
-            }
-            .padding(.top, .ui(8)).padding(.bottom, .ui(2))
-        case let .archived(chat):
-            ArchiveChatRow(content: rowContent(chat, listing, archived: true), actions: rowActions(chat)).equatable()
-        case let .active(chat):
-            ArchiveChatRow(content: rowContent(chat, listing, archived: false), actions: rowActions(chat)).equatable()
-        }
-    }
-
     private func rowContent(_ chat: Chat, _ listing: Listing, archived: Bool) -> ArchiveChatRow.Content {
         let project = listing.projects[chat.projectID]
         let profile = model.profile(chat.nativeSession?.connection)
@@ -552,15 +557,6 @@ struct ArchiveView: View {
             summary: archived ? model.archiveSummaries[chat.id] : nil, changing: archived && model.isChangingChat(chat.id),
             canRestore: archived && model.canExplicitlyDeleteChat(chat.id),
             canGenerate: archived && !model.archiveSummaryQueueUpdating && model.canGenerateSummary(chat))
-    }
-
-    private func rowActions(_ chat: Chat) -> ArchiveChatRow.Actions {
-        let model = model
-        return ArchiveChatRow.Actions(
-            open: { Task { await model.openChat(chat) } },
-            showSummary: { summary = $0 },
-            retrySummary: { Task { await model.retryArchiveSummary(chat.id) } },
-            restore: { Task { await model.setChatArchived(chat.id, archived: false) } })
     }
 
     nonisolated static func chatCount(_ count: Int, language: AppLanguage = L10n.language) -> String {
@@ -593,6 +589,94 @@ extension SavedState {
             hasher.combine(chat.sidebarOrder); hasher.combine(chat.updated); hasher.combine(chat.isScheduledRecord); hasher.combine(chat.chatSearch); hasher.combine(chat.autoArchivedAt)
         }
         return hasher.finalize()
+    }
+}
+
+/// A row of the archive list with everything it shows.
+private enum ArchiveRow: Identifiable, Equatable {
+    case section(String, count: Int)
+    case chat(ArchiveChatRow.Content)
+
+    var id: String {
+        switch self {
+        case let .section(title, _): "section:" + title
+        case let .chat(content): (content.archived ? "archived:" : "active:") + content.chat.id
+        }
+    }
+}
+
+/// The scrolled rows. Compared by value, so publications of the model that change no row skip the list; unchanged rows
+/// share their storage, which makes the comparison immediate.
+private struct ArchiveList: View, Equatable {
+    let rows: [ArchiveRow]
+    let remaining: Int
+    let searching: Bool
+    let maxWidth: CGFloat
+    let model: WorkspaceModel
+    let showSummary: (ArchiveSummaryRecord) -> Void
+    let showMore: () -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.rows == rhs.rows && lhs.remaining == rhs.remaining && lhs.searching == rhs.searching && lhs.model === rhs.model
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                if rows.isEmpty {
+                    EmptyState(icon: "archivebox", title: searching ? L10n.text("Ничего не найдено", "No results") : L10n.text("Архив пуст", "Archive is empty"),
+                               text: searching ? L10n.text("Попробуй другие слова или «Найти с агентом»: он учитывает синонимы и даты.", "Try other words or \"Find with agent\": it understands synonyms and dates.") : L10n.text("Архивные чаты всех проектов появятся здесь.", "Archived chats from all projects will appear here."))
+                        .padding(.vertical, .ui(48))
+                }
+                ForEach(rows) { row in
+                    rowView(row)
+                        .frame(maxWidth: maxWidth, alignment: .leading)
+                        .padding(.horizontal, .ui(20))
+                        .padding(.vertical, .ui(4))
+                        .frame(maxWidth: .infinity)
+                }
+                if remaining > 0 {
+                    Button(L10n.text("Показать ещё (\(remaining))", "Show more (\(remaining))"), action: showMore)
+                        .buttonStyle(AppButtonStyle(compact: true)).monospacedDigit()
+                        .padding(.vertical, .ui(10))
+                        .frame(maxWidth: .infinity)
+                        .onAppear(perform: showMore)
+                        // Every page has a footer of its own, so the next one appears anew.
+                        .id("more:\(remaining)")
+                }
+            }
+            .padding(.bottom, .ui(12))
+            .background(OverlayScrollers())
+        }
+    }
+
+    @ViewBuilder private func rowView(_ row: ArchiveRow) -> some View {
+        switch row {
+        case let .section(title, count):
+            HStack(spacing: .ui(6)) {
+                Text(title)
+                    .font(.ui(.callout).weight(.semibold))
+                    .foregroundStyle(AppPalette.ink)
+                Text("\(count)")
+                    .font(.ui(.caption).weight(.medium))
+                    .foregroundStyle(AppPalette.muted)
+                    .monospacedDigit()
+                    .padding(.horizontal, .ui(7)).padding(.vertical, .ui(2))
+                    .background(AppPalette.subtle, in: Capsule())
+            }
+            .padding(.top, .ui(8)).padding(.bottom, .ui(2))
+        case let .chat(content):
+            ArchiveChatRow(content: content, actions: actions(content.chat)).equatable()
+        }
+    }
+
+    private func actions(_ chat: Chat) -> ArchiveChatRow.Actions {
+        let model = model
+        return ArchiveChatRow.Actions(
+            open: { Task { await model.openChat(chat) } },
+            showSummary: showSummary,
+            retrySummary: { Task { await model.retryArchiveSummary(chat.id) } },
+            restore: { Task { await model.setChatArchived(chat.id, archived: false) } })
     }
 }
 

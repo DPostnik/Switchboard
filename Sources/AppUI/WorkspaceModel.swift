@@ -261,8 +261,13 @@ struct ChatRunState: Equatable {
     private(set) var pendingRevision: UInt64 = 0
     private(set) var runsRevision: UInt64 = 0
     private(set) var sidebarInputsRevision: UInt64 = 0
+    private(set) var archiveSummariesRevision: UInt64 = 0
+    private(set) var agentStatesRevision: UInt64 = 0
     var attentionChatsCache: (key: AttentionChatsMemoKey, value: [(chat: Chat, waiting: ChatState.Waiting)])?
     var overviewChatsCache: (key: OverviewChatsMemoKey, value: [OverviewChat])?
+    var overviewUnfinishedPlansCache: (key: OverviewPlansMemoKey, value: [OverviewPlanProgress])?
+    var overviewCompletedPlansCache: (key: OverviewPlansMemoKey, value: [OverviewCompletedPlan])?
+    var overviewProjectPageCache: (key: ProjectPageMemoKey, value: ProjectPageSnapshot)?
     var attentionNoticesCache: (key: AttentionNoticesMemoKey, value: [AppNotice])?
     var sidebarSnapshotCache: (key: SidebarSnapshotMemoKey, value: SidebarSnapshot)?
     /// Narrow `@Observable` slice read by `ChatHistoryView` instead of observing `WorkspaceModel.objectWillChange`.
@@ -379,7 +384,9 @@ struct ChatRunState: Equatable {
     var scheduleControlWatcher: DispatchSourceFileSystemObject?
     var processingScheduleControl = false
     var pendingScheduleControlDrain = false
-    @Published var archiveSummaries: [String: ArchiveSummaryRecord] = [:]
+    @Published var archiveSummaries: [String: ArchiveSummaryRecord] = [:] {
+        didSet { archiveSummariesRevision &+= 1 }
+    }
     @Published var archiveSummaryQueueUpdating = false
     var archiveSummaryCancellationIDs: Set<String> = [] {
         didSet { sidebarInputsRevision &+= 1 }
@@ -573,7 +580,9 @@ struct ChatRunState: Equatable {
     private let slots: [AgentConnectionID: AgentConnectionSlot]
     /// Connection, sign-in, descriptor, models and limits of every registered connection. One dictionary of values, so
     /// every change publishes the model as the separate per-agent properties did.
-    @Published var agentStates: [AgentConnectionID: AgentConnectionState]
+    @Published var agentStates: [AgentConnectionID: AgentConnectionState] {
+        didSet { agentStatesRevision &+= 1 }
+    }
     func agentState(_ id: AgentConnectionID?) -> AgentConnectionState { id.flatMap { agentStates[$0] } ?? AgentConnectionState() }
     func client(_ id: AgentConnectionID) -> AgentClient? { slots[id]?.client }
     /// The connection's runner for isolated generation (archive summaries).

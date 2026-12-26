@@ -31,6 +31,8 @@ import AppCore
     /// Tracked revision bumped whenever `settingsProposals` or `handoffProposals` changes,
     /// allowing memoized `WorkspaceModel.attentionChats` to stay O(1) while preserving Observation tracking.
     private(set) var attentionInputsRevision: UInt64 = 0
+    /// Tracked revision bumped whenever `handoffPlans` changes, for the memoized Overview plans.
+    private(set) var handoffPlansRevision: UInt64 = 0
     @ObservationIgnored let changes = PassthroughSubject<Void, Never>()
 
     func replaceSettingsProposals(_ value: [SettingsProposalReview]) {
@@ -62,6 +64,7 @@ import AppCore
     func replaceHandoffPlans(_ value: [HandoffPlan]) {
         guard handoffPlans != value else { return }
         handoffPlans = value
+        handoffPlansRevision &+= 1
         changed("handoffPlans")
     }
 
