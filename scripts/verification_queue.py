@@ -538,6 +538,24 @@ class VerificationQueue:
                         self._displace_slot_tx(reason, 'host_directive', now, reserve_next=True, preferred_entry_id=preferred)
                         break
 
+        # The app took these builds back after a failed restart, so nobody can confirm them live. The host repeats an item
+        # until it sees the result; without tasks awaiting confirmation there is nothing left to end.
+        rolled_back = directives.get('rolledBackBatches')
+        for item in rolled_back if isinstance(rolled_back, list) else ():
+            batch_id = item.get('batch_id') if isinstance(item, dict) else None
+            if not isinstance(batch_id, str) or not batch_id:
+                continue
+            reason = item.get('reason')
+            detail = 'Rolled back: ' + (reason[:200] if isinstance(reason, str) and reason else 'unknown')
+            if not self.db.execute("UPDATE tasks SET status='blocked', detail=? WHERE batch_id=? AND status='awaiting_live'",
+                                   (detail, batch_id)).rowcount:
+                continue
+            self.db.execute("UPDATE batches SET status='blocked', detail=? WHERE id=?", (detail, batch_id))
+            self.db.execute('DELETE FROM install_lease WHERE batch_id=?', (batch_id,))
+            if self.db.execute('DELETE FROM release_slot WHERE batch_id=?', (batch_id,)).rowcount:
+                self._bump_generation_tx()
+                self._reserve_next_tx(now, preferred_entry_id=preferred)
+
         # Pause awaiting_restart TTL while app reports a pending restart.
         slot = self.release_slot(now)
         if slot and slot['stage'] == 'awaiting_restart' and directives.get('_restart_pending'):

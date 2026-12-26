@@ -468,3 +468,40 @@ private func decodeStatus(_ json: String) throws -> VerificationStatus {
     for id in ["main", "worktree", "other", "missing"] { observer.turnEnded(in: id, stopped: false) }
     #expect(observer.runningBuild.activeChats == ["main", "worktree"])
 }
+
+@Test func verificationPolicyKeepsARolledBackBatchUntilTheQueueEndsIt() throws {
+    let entry = "11111111-1111-1111-1111-111111111111"
+    func status(_ task: String) throws -> VerificationStatus {
+        try decodeStatus("""
+        {
+          "schemaVersion": 1, "slot_generation": 4,
+          "tasks": [{"id": "t", "status": "\(task)", "batch_id": "b"}],
+          "release_slot": {"slot_id": "22222222-2222-2222-2222-222222222222", "generation": 4, "holder_title": "T", "batch_id": "b",
+                           "stage": "awaiting_restart", "acquired_at": 1, "stage_updated_at": 1, "expires_at": 9000000},
+          "waitlist": [{"id": "\(entry)", "kind": "live", "requester": {"claudeSession": "s"}, "title": "Next", "queued_at": 10, "attempts": 0, "status": "waiting"}]
+        }
+        """)
+    }
+    func evaluate(_ task: String, now: TimeInterval) throws -> VerificationWakeDecision {
+        VerificationQueuePolicy.evaluate(
+            projectID: "p", status: try status(task),
+            hostState: VerificationHostProjectState(rolledBackBatches: [.init(batch_id: "b", reason: "crash_loop", at: 1000)]),
+            now: now, restartRequested: false, executorLocked: false, buildingFreeSince: nil,
+            resolveChat: { _ in (chatID: "next", isBusy: false, isAvailable: true) }, hasQueuedLocalID: { _ in false })
+    }
+    // The slot of the batch counts as free, so the next chat is woken for the coming generation.
+    let waiting = try evaluate("awaiting_live", now: 1010)
+    #expect(waiting.updatedState.rolledBackBatches.map(\.batch_id) == ["b"] && waiting.wakes.map(\.chatID) == ["next"])
+    #expect(waiting.updatedState.reservedWaitlist?.generation == 5)
+    let ended = try evaluate("blocked", now: 1010)
+    #expect(ended.updatedState.rolledBackBatches.isEmpty && ended.directivesChanged && ended.wakes.isEmpty)
+    #expect(try evaluate("awaiting_live", now: 1000 + 24 * 3600 + 1).updatedState.rolledBackBatches.isEmpty)
+}
+
+@Test func verificationHostStateOfAnOlderBuildStillLoads() throws {
+    let old = #"{"projects": {"p": {"forceReleasedSlots": [], "removedWaitlistIds": ["w"], "demotedWaitlistIds": [], "deliveredWakes": {"k": 1}, "lastWakeByChat": {}}}}"#
+    let state = try JSONDecoder().decode(VerificationHostState.self, from: Data(old.utf8))
+    #expect(state.projects["p"] == VerificationHostProjectState(removedWaitlistIds: ["w"], deliveredWakes: ["k": 1]))
+    let new = VerificationHostState(projects: ["p": .init(rolledBackBatches: [.init(batch_id: "b", reason: "r", at: 1)])])
+    #expect(try JSONDecoder().decode(VerificationHostState.self, from: JSONEncoder().encode(new)) == new)
+}

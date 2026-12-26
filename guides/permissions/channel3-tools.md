@@ -288,6 +288,26 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     incident returns from `triaging` to `detected`.
   - Diagnoses are in `autonomy-ledger.sqlite` (`incident_diagnoses`). Capability ledger: `source: autonomy`, tool
     `autonomy_triage`, reason `autonomyTriageRun`, one row per diagnosis.
+- **Watchdog, snapshot and protected paths (E2.1, 2026-12-26, `AutonomyWatchdog`, `AutonomyWatchdogHandling`,
+  `WatchdogRuntime/switchboard-watchdog.sh`):** the way back from a self-made build. Nothing starts such a restart yet.
+  - Only the user's click in Settings installs the script. Its SHA-256 is `SavedState.autonomyWatchdogSHA256`; the app
+    launches only those bytes, owned by the user with mode 0500. There is no MCP tool for the installation.
+  - `RestartKind.manual` (`request_app_restart`, menu, phone, Cmd+Q) uses the helper script and `build/.pending`. It never
+    reads, promotes or deletes `watchdog/pending/<bootNonce>/`. It replaces a waiting `RestartKind.autonomousWatchdog`.
+  - Before shutdown the app checks the script, the bundle hash and signature and `readyForRestart`, and copies its data
+    (`takeSnapshot`). Any error keeps the app open, deletes the staged build, ends the batch and moves the incident to
+    `quarantined`; the circuit breaker does not count it.
+  - A start is confirmed after the state loaded, the coordinator has a project, a connected agent answers and 10 s passed.
+    A quit before that writes `clean-quit-<nonce>`, so the script does not take it for a crash.
+  - `rollback-report.json` is deleted only after `autonomy-ledger.sqlite` holds the result. `crash_loop` and
+    `handshake_timeout` record a P0 incident (crash report redacted, text only with `autonomyMode` on) and open
+    `autonomyCircuitBreaker`; other reasons only quarantine the incident.
+  - `rolledBackBatches` in `host-directives.json`: the queue moves tasks awaiting live confirmation to `blocked`, and
+    frees their install lease and release slot. It grants nothing.
+  - `guides/permissions/protected-paths.json` lists files an autonomous change must not touch
+    (`AutonomyProtectedPaths`); the base commit must hold the same list as the build.
+  - Capability ledger, `source: autonomy`: `autonomySelfBrickRolledBack` (tool `autonomy_watchdog`) and
+    `autonomyProtectedPathBlocked` (tool `autonomy_protected_paths`, `denied`).
 - **Modular prompt delivery (`AgentAutonomy`):** compact core + capability-gated addenda
   (`heavyWork`, `browsers`, granular `switchboardTools` with split `hostLog`/`hostRestart`,
   `hasSettingsProposalInbox`, `claudeBoundary`), synced with `AntigravityToolGuidance` and

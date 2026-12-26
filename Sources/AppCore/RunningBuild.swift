@@ -6,8 +6,10 @@ public enum RunningBuild {
     /// The inputs of `scripts/build-app.sh`, the same list as `is_app_code` in `scripts/verify-project.py`
     /// (`RunningBuildTests` compares them).
     static let appCodeFolders = ["Sources", "Assets", "BrowserRuntime", "ChatDirectoryRuntime", "MailRuntime", "NonoRuntime",
-                                 "SandboxRuntime", "UserChromeExtension", "UserChromeRuntime", "Skills", ".agents/skills/cross-review"]
-    static let appCodeFiles: Set<String> = ["Package.swift", "Package.resolved", "VERSION", "app-identity.json", "scripts/app-version.py",
+                                 "SandboxRuntime", "UserChromeExtension", "UserChromeRuntime", "WatchdogRuntime", "Skills",
+                                 ".agents/skills/cross-review"]
+    static let appCodeFiles: Set<String> = ["Package.swift", "Package.resolved", "VERSION", "app-identity.json",
+                                            "guides/permissions/protected-paths.json", "scripts/app-version.py",
                                             "scripts/app_identity.py", "scripts/build-app.sh",
                                             "scripts/build-icon.sh", "scripts/prepare-nono.py", "scripts/swift-task.py"]
 

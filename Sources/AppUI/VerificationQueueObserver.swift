@@ -35,6 +35,12 @@ struct VerificationHostDirectives: Codable, Equatable, Sendable {
         let generation: Int
         let expires_at: Double
     }
+    /// A build that the app took back, or never started, after the queue handed it over.
+    struct RolledBackBatch: Codable, Equatable, Sendable {
+        let batch_id: String
+        let reason: String
+        let at: Double
+    }
     var schemaVersion: Int = 1
     var appPid: Int32
     var supportsQueueWake: Bool = true
@@ -47,6 +53,7 @@ struct VerificationHostDirectives: Codable, Equatable, Sendable {
     var reservedWaitlist: ReservedWaitlist?
     /// Heavy jobs on this Mac, sampled at or after `observerAliveAt`. The queue cannot run `ps` under the external boundary.
     var heavyJobCount: Int?
+    var rolledBackBatches: [RolledBackBatch] = []
 }
 
 struct VerificationHostProjectState: Codable, Equatable, Sendable {
@@ -59,6 +66,21 @@ struct VerificationHostProjectState: Codable, Equatable, Sendable {
     /// Key: "<projectID>:<chatID>" -> last automatic wake timestamp (60s rate limit)
     var lastWakeByChat: [String: Double] = [:]
     var runningBuild: RunningBuildMemory?
+    var rolledBackBatches: [VerificationHostDirectives.RolledBackBatch] = []
+}
+extension VerificationHostProjectState {
+    /// A file of another build may lack a field; one missing field must not lose the state of every project.
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(forceReleasedSlots: try values.decodeIfPresent([VerificationHostDirectives.ForceRelease].self, forKey: .forceReleasedSlots) ?? [],
+                  removedWaitlistIds: try values.decodeIfPresent([String].self, forKey: .removedWaitlistIds) ?? [],
+                  demotedWaitlistIds: try values.decodeIfPresent([VerificationHostDirectives.DemotedEntry].self, forKey: .demotedWaitlistIds) ?? [],
+                  reservedWaitlist: try values.decodeIfPresent(VerificationHostDirectives.ReservedWaitlist.self, forKey: .reservedWaitlist),
+                  deliveredWakes: try values.decodeIfPresent([String: Double].self, forKey: .deliveredWakes) ?? [:],
+                  lastWakeByChat: try values.decodeIfPresent([String: Double].self, forKey: .lastWakeByChat) ?? [:],
+                  runningBuild: try values.decodeIfPresent(RunningBuildMemory.self, forKey: .runningBuild),
+                  rolledBackBatches: try values.decodeIfPresent([VerificationHostDirectives.RolledBackBatch].self, forKey: .rolledBackBatches) ?? [])
+    }
 }
 
 struct VerificationHostState: Codable, Equatable, Sendable {
@@ -273,6 +295,7 @@ enum VerificationQueuePolicy {
     static let perChatRateLimitSeconds: TimeInterval = 60
     static let crashedBuildingGraceSeconds: TimeInterval = 10
     static let wakeRetentionSeconds: TimeInterval = 24 * 3600
+    static let rolledBackRetentionSeconds: TimeInterval = 24 * 3600
 
     static func evaluate(
         projectID: String,
@@ -302,6 +325,11 @@ enum VerificationQueuePolicy {
         let beforeForced = state.forceReleasedSlots
         state.forceReleasedSlots.removeAll { $0.slot_id != activeSlotID && (now - $0.at) > wakeRetentionSeconds }
         if state.forceReleasedSlots != beforeForced { decision.directivesChanged = true }
+        // The queue shows its result by moving the batch out of `awaiting_live`.
+        let awaitingLive = Set(status.tasks.filter { $0.status == "awaiting_live" }.compactMap(\.batch_id))
+        let beforeRolledBack = state.rolledBackBatches
+        state.rolledBackBatches.removeAll { !awaitingLive.contains($0.batch_id) || (now - $0.at) > rolledBackRetentionSeconds }
+        if state.rolledBackBatches != beforeRolledBack { decision.directivesChanged = true }
         state.deliveredWakes = state.deliveredWakes.filter { key, wokenAt in
             let parts = key.split(separator: ":")
             let entryID = parts.last.map(String.init) ?? ""
@@ -356,6 +384,7 @@ enum VerificationQueuePolicy {
         // 2. Check whether the live release slot is open (free, reserved, expired, or force-released).
         let slotForceReleased = status.release_slot.map { slot in
             state.forceReleasedSlots.contains(where: { $0.slot_id == slot.slot_id })
+                || state.rolledBackBatches.contains(where: { $0.batch_id == slot.batch_id })
         } ?? false
         let slotBusyHolder: Bool = {
             guard let slot = status.release_slot,
@@ -783,7 +812,8 @@ enum VerificationQueuePolicy {
                     removedWaitlistIds: projectState.removedWaitlistIds,
                     demotedWaitlistIds: projectState.demotedWaitlistIds,
                     reservedWaitlist: projectState.reservedWaitlist,
-                    heavyJobCount: heavyJobCount
+                    heavyJobCount: heavyJobCount,
+                    rolledBackBatches: projectState.rolledBackBatches
                 )
                 let rev = nextDirectivesRevision(for: path)
                 await writeHostDirectives(projectPath: path, directives: directives, revision: rev)
@@ -830,6 +860,20 @@ enum VerificationQueuePolicy {
             await persistHostState(hostState, revision: hostStateRevision)
         }
         for wake in wakes { deliverWake(wake, in: model) }
+    }
+
+    /// Tells the queue that nobody can confirm this batch any more. Stored before it is sent, and repeated until the queue ends the batch.
+    func recordRolledBackBatch(projectPath: String, batchID: String, reason: String) async {
+        await ensureHostStateLoaded()
+        guard let project = model?.state.projects.first(where: { $0.path == projectPath }) else { return }
+        let key = project.id.uuidString
+        if hostState.projects[key]?.rolledBackBatches.contains(where: { $0.batch_id == batchID }) != true {
+            hostState.projects[key, default: VerificationHostProjectState()].rolledBackBatches
+                .append(.init(batch_id: batchID, reason: reason, at: Date().timeIntervalSince1970))
+            hostStateRevision &+= 1
+            await persistHostState(hostState, revision: hostStateRevision)
+        }
+        await reconcileAllAsync(forceWritePaths: [projectPath])
     }
 
     // MARK: - User-initiated UI controls

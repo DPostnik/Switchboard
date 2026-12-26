@@ -45,6 +45,9 @@ import Observation
     func finishTriage(_ id: UUID, _ diagnosis: AutonomyDiagnosis?) async { _ = await write { try await $0.finishTriage(id, diagnosis) }.value }
     func returnTriaging() { write { try await $0.returnTriaging() } }
 
+    /// A write in the order of all others, whose result the caller needs; nil when it failed.
+    func commit<Result: Sendable>(_ change: @escaping @Sendable (AutonomyLedger) async throws -> Result) async -> Result? { await write(change).value }
+
     // MARK: - Consent
 
     private enum Attribution { case project(UUID), system }

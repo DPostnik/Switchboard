@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Settings can install the watchdog, a separate script that will take back a build made by Switchboard itself, with the previous build and data, when that build does not start; ordinary restarts work as before, and automatic repair is still not available.
+
 - New opt-in shadow mode (off by default, next to Autonomy in Settings): an isolated model without tools names the likely cause of the problems listed in Overview, within 6 an hour and 24 a day and only with 20% of the limit left, trying Antigravity, Codex and Claude in an order you can change; it changes and starts nothing, and automatic repair is not available yet.
 
 - Overview now lists problems Switchboard noticed in its own work (stalled background tasks, stuck or failed turns, failed scheduled tasks and builds, repeated denials, restart recoveries) for projects with autonomy on, plus internal app errors without any text; background tasks of Antigravity and Claude now track their progress, and one that is silent for 20 minutes no longer hides a stuck turn while a restart waits. Nothing is stopped automatically.

@@ -169,5 +169,10 @@ public struct AutonomyCircuitBreaker: Codable, Hashable, Sendable {
         openedAt = now
         return true
     }
+    /// Opens at once: a self-made build that did not start is proof enough.
+    public mutating func trip(at now: Date = Date()) {
+        failures = failures.filter { now.timeIntervalSince($0) < Self.window } + [now]
+        openedAt = openedAt ?? now
+    }
     public mutating func reset() { self = Self() }
 }

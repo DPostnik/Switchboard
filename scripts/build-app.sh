@@ -53,6 +53,9 @@ mkdir -p "$app/Contents/Resources/UserChromeRuntime" "$app/Contents/Resources/Us
 cp UserChromeRuntime/server.py "$app/Contents/Resources/UserChromeRuntime/"
 cp UserChromeExtension/{manifest.json,worker.js,controller.js,page.js,popup.html,popup.js,popup.css} "$app/Contents/Resources/UserChromeExtension/"
 cp -R UserChromeExtension/_locales "$app/Contents/Resources/UserChromeExtension/"
+/bin/sh -n WatchdogRuntime/switchboard-watchdog.sh
+cp WatchdogRuntime/switchboard-watchdog.sh "$app/Contents/Resources/"
+cp guides/permissions/protected-paths.json "$app/Contents/Resources/"
 cp -R Skills "$app/Contents/Resources/Skills"
 cp -R .agents/skills/cross-review "$app/Contents/Resources/Skills/"
 # MCP servers run under /usr/bin/python3; a source it cannot read breaks every chat at startup.
@@ -144,6 +147,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 
 sys.path.insert(0, 'scripts')
 from app_identity import DISPLAY
@@ -176,6 +180,18 @@ def running_executables():
         if libproc.proc_pidpath(pid, buffer, len(buffer)) > 0:
             paths.add(os.path.realpath(buffer.value.decode()))
     return paths
+
+def is_watchdog_backup(bundle):
+    # The watchdog names its backup after the boot nonce, a UUID, and may still need it to undo a failed start.
+    # `AutonomyWatchdog.sweep` deletes the old ones.
+    prefix = EXECUTABLE + '-'
+    if not (bundle.name.startswith(prefix) and bundle.suffix == '.app'):
+        return False
+    nonce = bundle.stem[len(prefix):]
+    try:
+        return str(uuid.UUID(nonce)) == nonce.lower()
+    except ValueError:
+        return False
 
 def supports_staged_restart(bundle):
     plist = bundle / 'Contents/Info.plist'
@@ -227,6 +243,8 @@ else:
 
 if replaced.exists() and in_use is not None:
     for bundle in replaced.iterdir():
+        if is_watchdog_backup(bundle):
+            continue
         prefix = os.path.realpath(bundle) + os.sep
         if not any(path.startswith(prefix) for path in in_use):
             shutil.rmtree(bundle, ignore_errors=True)

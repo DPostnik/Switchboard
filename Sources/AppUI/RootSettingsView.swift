@@ -359,6 +359,9 @@ struct SettingsView: View {
 /// The user's switch for everything the coordinator's automation does by itself (`CoordinatorEventRouter.swift`).
 struct CoordinatorAutonomySettings: View {
     @ObservedObject var model: WorkspaceModel
+    @State private var watchdogStatus = AutonomyWatchdogStatus.notInstalled
+    /// Read once: the bundle of a running app does not change.
+    private static let bundledWatchdog = AutonomyWatchdog.bundledSHA256()
 
     static var summary: String {
         L10n.text("Когда включено, координатор без уведомлений показывает сводку по завершённым чатам, которые он запустил, и один раз продолжает замолчавший ход. Простые запросы на очистку временных папок и кэша сборки он проверяет в режиме, выбранном ниже. Выключение сразу останавливает такую работу. Твои просьбы координатору выполняются и без автономии.",
@@ -395,7 +398,38 @@ struct CoordinatorAutonomySettings: View {
                 .pointingHandCursor().disabled(!model.state.isCoordinatorAutonomyEnabled)
             Text(Self.shadowSummary).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             providerOrder
+            Divider()
+            watchdog
         }
+    }
+
+    static var watchdogSummary: String {
+        L10n.text("Отдельный скрипт, который ставит сборку, сделанную самим Switchboard, и возвращает прежнюю сборку и данные, если новая не запустилась. Он работает только при таком перезапуске. Установи его сам: Switchboard запустит только файл с этой контрольной суммой.",
+                  "A separate script that installs a build made by Switchboard itself and brings back the previous build and data when the new one does not start. It runs only for such a restart. You install it yourself: Switchboard starts only the file with this checksum.")
+    }
+
+    private var watchdog: some View {
+        VStack(alignment: .leading, spacing: .ui(6)) {
+            Text(verbatim: "Watchdog")
+            Text(Self.watchdogSummary).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let hash = Self.bundledWatchdog {
+                HStack(spacing: .ui(6)) {
+                    Text(verbatim: "SHA-256")
+                    Text(verbatim: String(hash.prefix(16)) + "…").monospaced().help(hash).accessibilityLabel(hash)
+                }.font(.ui(.caption)).foregroundStyle(.secondary)
+            }
+            Label(watchdogStatus.title(), systemImage: watchdogStatus == .current ? "checkmark.circle" : "exclamationmark.circle")
+                .font(.ui(.caption)).foregroundStyle(watchdogStatus == .changed ? AppPalette.attentionInk : .secondary)
+            if let error = model.autonomyWatchdogError {
+                Label(error, systemImage: "exclamationmark.triangle").font(.ui(.caption)).foregroundStyle(AppPalette.attentionInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if watchdogStatus != .current {
+                Button(watchdogStatus.installTitle()) { model.installAutonomyWatchdog(); watchdogStatus = model.autonomyWatchdogStatus() }
+                    .buttonStyle(AppButtonStyle(compact: true)).disabled(Self.bundledWatchdog == nil)
+            }
+        }
+        .onAppear { watchdogStatus = model.autonomyWatchdogStatus() }
     }
 
     static var shadowTitle: String { L10n.text("Выяснять причины сбоев (теневой режим)", "Find the causes of problems (shadow mode)") }

@@ -460,6 +460,9 @@ struct ChatRunState: Equatable {
     let coordinatorAutomation = CoordinatorAutomationRuntime()
     let coordinatorAccess = CoordinatorAccessRuntime()
     let autonomyTriage = AutonomyTriageRuntime()
+    let autonomyWatchdog: AutonomyWatchdogRuntime
+    /// Why the last installation of the watchdog failed; shown in Settings.
+    @Published var autonomyWatchdogError: String?
     var turnTriageOverride: (@MainActor (Chat) async -> TurnTriage.Outcome)?
     var autoArchiveInactivityThreshold: TimeInterval { state.resolvedAutoArchiveTimeout.interval }
     /// One-time launch pass that reduces the tool bodies of archived chats (`ActivityCleanup.swift`).
@@ -844,6 +847,7 @@ struct ChatRunState: Equatable {
         // Beside the job store like the files above, so a model with its own test folder never writes to the app's data.
         self.autonomyIntake = AutonomyIncidentIntake(
             ledger: autonomyLedger ?? AutonomyLedger(file: jobStore.file.deletingLastPathComponent().appendingPathComponent(AutonomyLedger.fileName)))
+        self.autonomyWatchdog = AutonomyWatchdogRuntime(dataFolder: jobStore.file.deletingLastPathComponent())
         self.summaryResources = summaryResources; self.summaryHome = summaryHome
         autonomyIntake.attach(to: self)
         composer.onChange = { [weak self] text in self?.storeDraft(text) }
@@ -946,6 +950,7 @@ struct ChatRunState: Equatable {
     }
     func boot() async {
         guard !booted else { return }; booted = true
+        markWatchdogStart()
         // Each step's duration is logged so a slow launch names the step that held it up.
         let clock = ContinuousClock(); var mark = clock.now
         func step(_ name: String) {
@@ -1014,6 +1019,7 @@ struct ChatRunState: Equatable {
             overviewActions.recoverAfterRestart()
             projectOverviews.start(model: self)
         }
+        startWatchdogFollowUp()
         photoCleanupTask = Task { [weak self] in
             while !Task.isCancelled {
                 self?.cleanTemporaryPhotos()
@@ -2826,6 +2832,7 @@ struct ChatRunState: Equatable {
         func step(_ name: String) { log.notice("Shutdown step: \(name, privacy: .public)") }
         flushDeltas()
         coordinator.flushDraft()
+        autonomyWatchdog.task?.cancel(); autonomyWatchdog.task = nil
         launchConnectTask?.cancel(); launchConnectTask = nil
         handoffReadyTask?.cancel(); handoffReadyTask = nil
         schedulerReadyTask?.cancel(); schedulerReadyTask = nil

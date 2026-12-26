@@ -6,12 +6,13 @@ import Testing
     @Test func appCodeIsWhatTheBuildScriptReads() {
         for path in ["Sources/AppUI/AppVersion.swift", "Package.swift", "VERSION", "scripts/build-app.sh", "Skills/verify-app/SKILL.md",
                      "BrowserRuntime/server.py", ".agents/skills/cross-review/SKILL.md", "scripts/app-version.py",
-                     "app-identity.json", "scripts/app_identity.py"] {
+                     "app-identity.json", "scripts/app_identity.py", "WatchdogRuntime/switchboard-watchdog.sh",
+                     "guides/permissions/protected-paths.json"] {
             #expect(RunningBuild.isAppCode(path), "\(path)")
         }
         for path in ["docs/a.md", "README.md", "AGENTS.md", "CHANGELOG.md", "Tests/AppCoreTests/CoreTests.swift", "scripts/verify-project.py",
                      ".github/workflows/ci.yml", "Web/src/version.ts", "MailRuntime/README.md", "MailRuntime/test_server.py",
-                     "UserChromeExtension/page.test.js", "SourcesOther/a.swift", "scripts/test-app-version.py"] {
+                     "UserChromeExtension/page.test.js", "guides/permissions/channel3-tools.md", "SourcesOther/a.swift", "scripts/test-app-version.py"] {
             #expect(!RunningBuild.isAppCode(path), "\(path)")
         }
     }

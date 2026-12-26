@@ -49,9 +49,24 @@ import UserNotifications
         AppLog.lifecycle.notice("Quit started (restart: \(restarting, privacy: .public))")
         // The window stays responsive for the seconds the shutdown takes; a message sent now is held for the next launch.
         model?.shuttingDown = true
-        armShutdownDeadline()
+        let autonomous: AutonomousRestart? = if restarting, case .autonomousWatchdog(let value) = restart.kind { value } else { nil }
+        // Checks and the data copy of an autonomous restart have their own limits, and nothing is shut down yet.
+        if autonomous == nil { armShutdownDeadline() }
         Task {
-            if restarting {
+            var handOver: AutonomyWatchdogHandOver?
+            if let autonomous {
+                do {
+                    guard let model else { throw RestartFailure.unavailable }
+                    let prepared = try await model.prepareAutonomousRestart(autonomous)
+                    handOver = prepared
+                    armShutdownDeadline { try? prepared.launch() }
+                } catch {
+                    await model?.abandonAutonomousRestart(autonomous)
+                    stayOpen(after: error)
+                    sender.reply(toApplicationShouldTerminate: false)
+                    return
+                }
+            } else if restarting {
                 do {
                     guard let model else { throw RestartFailure.unavailable }
                     try await model.store.save(model.state)
@@ -69,42 +84,58 @@ import UserNotifications
                     }
                     restart.saveContinuation()
                     try restart.launchHelper()
+                    model.markWatchdogCleanQuit()
                 } catch {
-                    restart.terminating = false
-                    restart.cancel()
                     try? FileManager.default.removeItem(at: RestartContinuation.file)
-                    disarmShutdownDeadline("restart preparation failed")
-                    model?.shuttingDown = false
-                    model?.releaseQueueHeldForRestart()
-                    model?.error = L10n.text("Не удалось подготовить перезапуск: ", "Could not prepare restart: ") + error.localizedDescription
+                    stayOpen(after: error)
                     sender.reply(toApplicationShouldTerminate: false)
                     return
                 }
             } else {
+                model?.markWatchdogCleanQuit()
                 restart.launchPendingSwapOnQuit()
             }
             await model?.shutdown()
             // State changes and items that arrived while shutting down are still pending.
             await model?.flushPersist()
             await model?.store.flushTranscripts()
+            if let handOver, let autonomous {
+                shutdownDeadline?.cancel()
+                do { try handOver.launch() } catch {
+                    AppLog.lifecycle.error("Watchdog did not start: \(error.localizedDescription, privacy: .public)")
+                    await model?.abandonAutonomousRestart(autonomous, reason: "watchdog_launch_failed")
+                    do { try restart.launchHelper(.reopenOnly) } catch { AppLog.lifecycle.error("Reopen helper failed: \(error.localizedDescription, privacy: .public)") }
+                }
+            }
             let elapsedMs = Int(quitStarted.duration(to: .now) / .milliseconds(1))
             AppLog.lifecycle.notice("Quit finished in \(elapsedMs, privacy: .public) ms")
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
     }
+    private func stayOpen(after error: any Error) {
+        restart.terminating = false
+        restart.cancel()
+        disarmShutdownDeadline("restart preparation failed")
+        model?.shuttingDown = false
+        model?.releaseQueueHeldForRestart()
+        model?.error = L10n.text("Не удалось подготовить перезапуск: ", "Could not prepare restart: ") + error.localizedDescription
+    }
     // Quit runs in terminateLater state where the app ignores input and Cmd+Q, so a stalled
     // shutdown step would otherwise need Force Quit. The deadline runs off the main thread.
-    private func armShutdownDeadline() {
+    private func armShutdownDeadline(beforeExit: @escaping @Sendable () -> Void = {}) {
         shutdownDeadline?.cancel()
-        let item = DispatchWorkItem(block: Self.exitAfterStalledShutdown)
+        let item = Self.stalledShutdownExit(beforeExit)
         shutdownDeadline = item
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 15, execute: item)
     }
     // Nonisolated so the off-main deadline never asserts main-actor isolation.
-    nonisolated private static func exitAfterStalledShutdown() {
-        AppLog.lifecycle.fault("Shutdown did not finish within 15 s; exiting without the remaining steps")
-        _exit(0)
+    nonisolated private static func stalledShutdownExit(_ beforeExit: @escaping @Sendable () -> Void) -> DispatchWorkItem {
+        DispatchWorkItem {
+            AppLog.lifecycle.fault("Shutdown did not finish within 15 s; exiting without the remaining steps")
+            beforeExit()
+            _exit(0)
+        }
     }
     private func disarmShutdownDeadline(_ reason: String) {
         shutdownDeadline?.cancel(); shutdownDeadline = nil

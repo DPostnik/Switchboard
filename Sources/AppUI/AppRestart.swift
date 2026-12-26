@@ -3,11 +3,24 @@ import AgentContract
 import AppCore
 
 enum RestartFailure: LocalizedError {
-    case unavailable
+    case unavailable, busy
     var errorDescription: String? {
-        L10n.text("Перезапуск доступен только из собранного приложения.", "Restart is available only from the built app bundle.")
+        switch self {
+        case .unavailable: L10n.text("Перезапуск доступен только из собранного приложения.", "Restart is available only from the built app bundle.")
+        case .busy: L10n.text("Появилась новая работа.", "New work arrived.")
+        }
     }
 }
+
+/// A restart into a self-made build in `watchdog/pending/<bootNonce>/`. A manual restart uses only `build/.pending`.
+struct AutonomousRestart: Equatable, Sendable {
+    let bootNonce: String
+    let incidentID: UUID?
+    let batchID: String
+    let treeSHA: String
+    let bundleSHA256: String
+}
+enum RestartKind: Equatable, Sendable { case manual, autonomousWatchdog(AutonomousRestart) }
 
 /// The chat whose agent requested a restart gets one fixed continuation message once the app is back.
 /// Only IDs travel: agent session IDs from a CLI request, or the Switchboard chat ID the app gave the chat directory
@@ -103,6 +116,7 @@ struct RestartContinuation: Codable, Equatable {
     private weak var delegate: AppDelegate?
     private var timer: Timer?
     @Published private(set) var requested = false
+    private(set) var kind = RestartKind.manual
     var terminating = false
     /// True only while the idle timer calls terminate(); a user's Cmd+Q is a plain quit even with a request pending.
     private(set) var restartingNow = false
@@ -147,7 +161,7 @@ struct RestartContinuation: Codable, Equatable {
     dir="$(/usr/bin/dirname "$2")"
     name="$(/usr/bin/basename "$2")"
     pending="$dir/.pending/$name"
-    if [ -d "$pending" ] && [ ! -L "$pending" ] && [ -x "$pending/Contents/MacOS/\(AppIdentity.executableName)" ]; then
+    if [ "${3:-open}" != "reopen-only" ] && [ -d "$pending" ] && [ ! -L "$pending" ] && [ -x "$pending/Contents/MacOS/\(AppIdentity.executableName)" ]; then
         replaced="$dir/.replaced"
         backup="$replaced/Switchboard-$(/bin/date +%s)-$$.app"
         /bin/mkdir -p "$replaced" || exit 1
@@ -157,7 +171,7 @@ struct RestartContinuation: Codable, Equatable {
             exit 1
         fi
     fi
-    if [ "${3:-open}" = "open" ]; then
+    if [ "${3:-open}" != "swap-only" ]; then
         /usr/bin/open "$2"
     fi
     """
@@ -207,8 +221,22 @@ struct RestartContinuation: Codable, Equatable {
         enqueueRestart(now: now)
     }
 
+    /// A restart that a person or a chat asked for. It takes the place of a waiting autonomous one, whose files stay as they are.
     func enqueueRestart(now: Date = Date()) {
-        guard !requested, !terminating else { return }
+        guard !terminating else { return }
+        if kind != .manual { AppLog.lifecycle.notice("A manual restart replaces the waiting autonomous one") }
+        kind = .manual
+        enqueue(now: now)
+    }
+    /// False when another restart waits, or the watchdog has not confirmed the running build yet.
+    @discardableResult func enqueueAutonomousRestart(_ restart: AutonomousRestart, now: Date = Date()) -> Bool {
+        guard !requested, !terminating, let model = delegate?.model, model.autonomyWatchdog.boot == nil else { return false }
+        kind = .autonomousWatchdog(restart)
+        enqueue(now: now)
+        return true
+    }
+    private func enqueue(now: Date) {
+        guard !requested else { return }
         requested = true
         restartRequestedAt = now
         delegate?.model?.restartRequested = true
@@ -226,7 +254,7 @@ struct RestartContinuation: Codable, Equatable {
         if requested {
             AppLog.lifecycle.notice("Restart request cancelled; it waited for: \(self.blockers.joined(separator: "; "), privacy: .public)")
         }
-        requested = false; announced = false; timer?.invalidate(); timer = nil
+        requested = false; kind = .manual; announced = false; timer?.invalidate(); timer = nil
         continuationChatIDs = []; continuationTitles = [:]; blockers = []
         continuationRequestedAt = [:]; initiatorRecoveryAttemptedAt = [:]; initiatorProtectedAt = [:]
         restartRequestedAt = nil; awakeSince = nil; lastTick = nil
@@ -339,7 +367,12 @@ struct RestartContinuation: Codable, Equatable {
         return phonePresent && !announced ? .announce : .restart
     }
 
-    func launchHelper(reopen: Bool = true) throws {
+    enum HelperMode: String {
+        case open, swapOnly = "swap-only"
+        /// Starts the installed build again and leaves a staged one alone.
+        case reopenOnly = "reopen-only"
+    }
+    func launchHelper(_ mode: HelperMode = .open) throws {
         let bundle = Bundle.main.bundleURL
         guard bundle.pathExtension == "app", FileManager.default.isExecutableFile(
             atPath: bundle.appendingPathComponent("Contents/MacOS/\(AppIdentity.executableName)").path) else { throw RestartFailure.unavailable }
@@ -347,18 +380,18 @@ struct RestartContinuation: Codable, Equatable {
         helper.executableURL = URL(fileURLWithPath: "/bin/sh")
         helper.arguments = ["-c", Self.helperScript, AppIdentity.relaunchArgv0,
                             String(ProcessInfo.processInfo.processIdentifier), bundle.path,
-                            reopen ? "open" : "swap-only"]
+                            mode.rawValue]
         helper.standardInput = FileHandle.nullDevice
         helper.standardOutput = FileHandle.nullDevice
         helper.standardError = FileHandle.nullDevice
         try helper.run()
-        if reopen { timer?.invalidate(); timer = nil }
+        if mode != .swapOnly { timer?.invalidate(); timer = nil }
     }
 
     /// Promotes a staged `.pending/Switchboard.app` after a manual quit (Cmd+Q) without reopening the app.
     func launchPendingSwapOnQuit() {
         guard Self.hasPendingBundle(for: Bundle.main.bundleURL) else { return }
-        do { try launchHelper(reopen: false) }
+        do { try launchHelper(.swapOnly) }
         catch { AppLog.lifecycle.error("Pending bundle swap helper failed: \(error.localizedDescription, privacy: .public)") }
     }
 }

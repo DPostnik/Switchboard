@@ -34,8 +34,10 @@ GLOB_CHARS = frozenset(('*?[]'))
 # the new build installed and the app restarted. `RunningBuild.isAppCode` in the app has the same list; a Swift test
 # compares them.
 APP_CODE_DIRS = ('Sources', 'Assets', 'BrowserRuntime', 'ChatDirectoryRuntime', 'MailRuntime', 'NonoRuntime',
-                 'SandboxRuntime', 'UserChromeExtension', 'UserChromeRuntime', 'Skills', '.agents/skills/cross-review')
-APP_CODE_FILES = frozenset(('Package.swift', 'Package.resolved', 'VERSION', 'app-identity.json', 'scripts/app-version.py',
+                 'SandboxRuntime', 'UserChromeExtension', 'UserChromeRuntime', 'WatchdogRuntime', 'Skills',
+                 '.agents/skills/cross-review')
+APP_CODE_FILES = frozenset(('Package.swift', 'Package.resolved', 'VERSION', 'app-identity.json',
+                            'guides/permissions/protected-paths.json', 'scripts/app-version.py',
                             'scripts/app_identity.py', 'scripts/build-app.sh',
                             'scripts/build-icon.sh', 'scripts/prepare-nono.py', 'scripts/swift-task.py'))
 NOT_APP_CODE = re.compile(r'(?:^|/)(?:README\.md|test_[^/]+\.py|[^/]+\.test\.js)$')

@@ -321,6 +321,60 @@ public actor AppStore {
         return target
     }
 
+    /// Copies the database to `destination` before a restart that may be rolled back. The caller writes pending items first.
+    /// The copy is complete or absent: it gets its name only after every page is written.
+    public func backupForRestart(to destination: URL, timeout: Duration = .seconds(10), minimumFreeBytes: Int64? = nil,
+                                 availableSpace: (@Sendable (URL) -> Int64?)? = nil) throws {
+        let clock = ContinuousClock(), deadline = clock.now + timeout, manager = FileManager.default
+        let folder = destination.deletingLastPathComponent()
+        let timedOut = ClientFailure(L10n.text("Копия данных перед перезапуском не готова за отведённое время",
+                                               "The data backup before the restart took too long"))
+        let failed = ClientFailure(L10n.text("Не удалось сделать копию данных перед перезапуском", "Could not back up the data before the restart"))
+        try withDatabase { conn in
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            func size(_ path: String) -> Int64 { ((try? manager.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.int64Value ?? 0 }
+            let required = max(3 * (size(file.path) + size(file.path + "-wal")) + 512 * 1024 * 1024, minimumFreeBytes ?? 0)
+            let free = availableSpace.map { $0(folder) }
+                ?? ((try? manager.attributesOfFileSystem(forPath: folder.path))?[.systemFreeSize] as? NSNumber)?.int64Value
+            guard let free, free >= required else {
+                throw ClientFailure(L10n.text("Мало места на диске для копии данных перед перезапуском",
+                                              "Not enough disk space to back up the data before the restart"))
+            }
+            // Another reader may block the checkpoint; the copy includes the write-ahead log either way.
+            sqlite3_busy_timeout(conn.db, 1000)
+            sqlite3_exec(conn.db, "PRAGMA wal_checkpoint(TRUNCATE)", nil, nil, nil)
+            sqlite3_busy_timeout(conn.db, 5000)
+
+            let partial = destination.appendingPathExtension("partial-" + UUID().uuidString)
+            var finished = false
+            defer {
+                if !finished { for suffix in ["", "-journal", "-wal", "-shm"] { try? manager.removeItem(atPath: partial.path + suffix) } }
+            }
+            guard manager.createFile(atPath: partial.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { throw failed }
+            var handle: OpaquePointer?
+            let opened = sqlite3_open(partial.path, &handle)
+            var copyIsOpen = true
+            defer { if copyIsOpen { sqlite3_close(handle) } }
+            guard opened == SQLITE_OK, let copy = handle, let backup = sqlite3_backup_init(copy, "main", conn.db, "main") else { throw failed }
+            var step = SQLITE_OK
+            while step != SQLITE_DONE {
+                guard clock.now < deadline else { sqlite3_backup_finish(backup); throw timedOut }
+                step = sqlite3_backup_step(backup, 1024)
+                switch step {
+                case SQLITE_OK, SQLITE_DONE: break
+                case SQLITE_BUSY, SQLITE_LOCKED: usleep(10_000)
+                default: sqlite3_backup_finish(backup); throw failed
+                }
+            }
+            let copied = sqlite3_backup_finish(backup) == SQLITE_OK
+            copyIsOpen = false
+            guard sqlite3_close(copy) == SQLITE_OK, copied else { throw failed }
+            guard clock.now < deadline else { throw timedOut }
+            guard rename(partial.path, destination.path) == 0 else { throw failed }
+            finished = true
+        }
+    }
+
     /// All old IDs become app IDs without renaming. Existing job JSON references
     /// therefore remain valid throughout the SQLite transaction, including a crash.
     /// Runs once per connection and seeds the state cache.

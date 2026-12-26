@@ -98,6 +98,48 @@ public actor AutonomyLedger {
         try withDatabase { try Self.incidents($0, where: "id = ?", [.text(id.uuidString)]).first }
     }
 
+    // MARK: - Deployments
+
+    /// Stores a restart before it starts. A boot nonce is used once, so a second record of it fails.
+    public func recordDeployment(_ deployment: AutonomyDeployment) throws {
+        try transaction { db in
+            try Self.run(db, "INSERT INTO deployments (boot_nonce, incident, batch_id, tree_sha, bundle_sha256, state, issued, updated) VALUES (?,?,?,?,?,?,?,?)",
+                         [.text(deployment.bootNonce), .text(deployment.incidentID?.uuidString), .text(deployment.batchID), .text(deployment.treeSHA),
+                          .text(deployment.bundleSHA256), .text(deployment.state.rawValue), .real(deployment.issued), .real(deployment.updated)])
+        }
+    }
+    /// Stores how an issued restart ended; false for an unknown nonce or one that already has a result.
+    @discardableResult public func finishDeployment(_ bootNonce: String, _ state: AutonomyDeploymentState, now: Date = Date()) throws -> Bool {
+        try transaction { db in
+            try Self.run(db, "UPDATE deployments SET state = ?, updated = ? WHERE boot_nonce = ? AND state = ?",
+                         [.text(state.rawValue), .real(now), .text(bootNonce), .text(AutonomyDeploymentState.restartIssued.rawValue)])
+            return sqlite3_changes(db) > 0
+        }
+    }
+    public func deployment(_ bootNonce: String) throws -> AutonomyDeployment? {
+        try withDatabase { try Self.deployments($0, where: "boot_nonce = ?", [.text(bootNonce)]).first }
+    }
+    /// Latest first.
+    public func deployments(limit: Int = 20) throws -> [AutonomyDeployment] {
+        try withDatabase { try Self.deployments($0, where: "1 ORDER BY issued DESC LIMIT ?", [.int(limit)]) }
+    }
+    private static func deployments(_ db: OpaquePointer, where condition: String, _ values: [Value]) throws -> [AutonomyDeployment] {
+        let statement = try prepare(db, """
+            SELECT boot_nonce, incident, batch_id, tree_sha, bundle_sha256, state, issued, updated FROM deployments WHERE \(condition)
+            """, values)
+        defer { sqlite3_finalize(statement) }
+        func text(_ index: Int32) -> String { sqlite3_column_text(statement, index).map { String(cString: $0) } ?? "" }
+        func date(_ index: Int32) -> Date { Date(timeIntervalSince1970: sqlite3_column_double(statement, index)) }
+        var result: [AutonomyDeployment] = []
+        while true {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { return result }
+            guard step == SQLITE_ROW else { throw failure }
+            result.append(AutonomyDeployment(bootNonce: text(0), incidentID: UUID(uuidString: text(1)), batchID: text(2), treeSHA: text(3), bundleSHA256: text(4),
+                                             state: AutonomyDeploymentState(rawValue: text(5)) ?? .unknownFallback, issued: date(6), updated: date(7)))
+        }
+    }
+
     /// Start-up maintenance. Deletes by the closed states, so open incidents stay, also those in a state of a newer build.
     public func sweep(now: Date = Date()) throws {
         try transaction { db in

@@ -418,6 +418,34 @@ struct PermissionsDocSyncTests {
 
     // MARK: - Proof that sync checks fail in both directions
 
+    /// The files that keep agents inside their limits and take a bad build back must never change without the user.
+    @Test func protectedPathsCoverEveryEnforcementFile() throws {
+        let paths = try AutonomyProtectedPaths(url: Self.repoRoot.appendingPathComponent(AutonomyProtectedPaths.repositoryPath))
+        let named = [
+            "PERMISSIONS.md", "AGENTS.md", "app-identity.json", AutonomyProtectedPaths.repositoryPath,
+            "Sources/AppCore/AppStore.swift", "Sources/AppCore/CapabilityLedger.swift",
+            "Sources/AppCore/AutonomyLedger.swift", "Sources/AppCore/AutonomyModels.swift",
+            "Sources/AppCore/AutonomyProtectedPaths.swift", "Sources/AppCore/AutonomyWatchdog.swift",
+            "Sources/AppUI/AppRestart.swift", "Sources/AppUI/AutonomyIncidentIntake.swift", "Sources/AppUI/AutonomyWatchdogHandling.swift",
+            "Sources/AppUI/RootSettingsView.swift", "Sources/AppUI/VerificationQueueObserver.swift", "Sources/AppUI/WorkspaceApp.swift",
+            "WatchdogRuntime/switchboard-watchdog.sh", "Tests/AppCoreTests/PermissionsDocSyncTests.swift",
+            "Tests/AppCoreTests/AutonomyWatchdogTests.swift", "Tests/AppUITests/AutonomyWatchdogTests.swift",
+        ]
+        for path in named {
+            #expect(FileManager.default.fileExists(atPath: Self.repoRoot.appendingPathComponent(path).path), "\(path) moved: update this list and protected-paths.json")
+            #expect(paths.pattern(covering: path) != nil, "\(path)")
+        }
+        let prefix = Self.repoRoot.path + "/"
+        func files(in folder: String) throws -> [String] {
+            try #require(FileManager.default.enumerator(at: Self.repoRoot.appendingPathComponent(folder), includingPropertiesForKeys: nil))
+                .compactMap { ($0 as? URL)?.path }.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
+        }
+        let adapters = try files(in: "Sources").filter { $0.hasSuffix("Integration.swift") && $0.contains("Adapter/") }
+        #expect(adapters.count >= 3)
+        let folders = try ["scripts", "WatchdogRuntime", "NonoRuntime", "SandboxRuntime", "guides/permissions", ".agents/skills/access-review"].flatMap(files)
+        for path in adapters + folders { #expect(paths.pattern(covering: path) != nil, "\(path)") }
+    }
+
     @Test func syncValidatorsFailWhenDocOrCodeDriftsInEitherDirection() throws {
         let core = try String(contentsOf: Self.repoRoot.appendingPathComponent("PERMISSIONS.md"), encoding: .utf8)
         let nonoGuide = try String(contentsOf: Self.repoRoot.appendingPathComponent("guides/permissions/nono-mediation.md"), encoding: .utf8)

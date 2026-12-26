@@ -293,6 +293,30 @@ class ReleaseSlotAndWaitlistTests(unittest.TestCase):
         path.write_text(' ' * (module.HOST_DIRECTIVES_MAX_BYTES + 10))
         self.assertIsNone(module.read_host_directives(self.temp.name, now=self.t))
 
+    def test_rolled_back_batch_is_blocked_and_frees_the_slot_once(self):
+        def verified_batch(name):
+            self.queue.submit(dict(id=name, base='base', snapshot_id='s-' + name, checks=[dict(kind='build')], needs_live=True))
+            return self.queue.execute_next(lambda *args: 0)['id']
+        batch, other = verified_batch('one'), verified_batch('two')
+        self.queue.record_install_lease(batch, self.t)
+        self.queue.db.execute('DELETE FROM release_slot')
+        self.queue.acquire_slot(self.req_a, 'Task A', now=self.t, stage='awaiting_restart', batch_id=batch)
+        waiting = self.queue.acquire_slot(self.req_b, 'Task B', now=self.t + 1)['entry']
+        generation = self.queue.release_slot(self.t)['generation']
+        directives = {'rolledBackBatches': ['junk', {'batch_id': 7}, {'batch_id': 'unknown', 'reason': 'x', 'at': 1},
+                                            {'batch_id': batch, 'reason': 'crash_loop', 'at': self.t + 2}]}
+        self.queue.reconcile_directives(directives, now=self.t + 2)
+        self.assertEqual((self.queue.status('one')['status'], self.queue.status('one')['detail']), ('blocked', 'Rolled back: crash_loop'))
+        self.assertEqual((self.queue.batch(batch)['status'], self.queue.batch(batch)['detail']), ('blocked', 'Rolled back: crash_loop'))
+        self.assertEqual(self.queue.batch(other)['status'], 'awaiting_live')
+        self.assertIsNone(self.queue.install_lease(self.t + 2))
+        slot = self.queue.release_slot(self.t + 2)
+        self.assertEqual((slot['stage'], slot['reserved_entry_id']), ('reserved', waiting['id']))
+        self.assertGreater(slot['generation'], generation)
+        # The app repeats the directive until it sees the result.
+        self.queue.reconcile_directives(directives, now=self.t + 3)
+        self.assertEqual(self.queue.release_slot(self.t + 3), slot)
+
     def test_v1_migration_synthesizes_slot_from_install_lease(self):
         with tempfile.TemporaryDirectory() as d:
             q1 = module.VerificationQueue(d)

@@ -146,4 +146,24 @@ struct AutonomyLedgerTests {
         #expect(!breaker.isOpen)
         #expect(ProjectAutonomyMode.allCases == ProjectAutonomyMode.allCases.sorted())
     }
+
+    @Test func aDeploymentIsStoredOnceAndEndsOnce() async throws {
+        try await withLedger { ledger, file in
+            let incident = UUID()
+            var first = AutonomyDeployment(bootNonce: "one", incidentID: incident, batchID: "batch", treeSHA: "tree", bundleSHA256: "hash", issued: now)
+            try await ledger.recordDeployment(first)
+            await #expect(throws: ClientFailure.self) { try await ledger.recordDeployment(first) }
+            let second = AutonomyDeployment(bootNonce: "two", incidentID: nil, batchID: "batch", treeSHA: "tree", bundleSHA256: "hash", issued: now.addingTimeInterval(1))
+            try await ledger.recordDeployment(second)
+            #expect(try await ledger.finishDeployment("one", .rolledBack, now: now.addingTimeInterval(5)))
+            #expect(try await !ledger.finishDeployment("one", .healthy, now: now))
+            #expect(try await !ledger.finishDeployment("none", .healthy, now: now))
+            first.state = .rolledBack; first.updated = now.addingTimeInterval(5)
+            // Another process finds the same state.
+            let other = AutonomyLedger(file: file)
+            #expect(try await other.deployment("one") == first)
+            #expect(try await other.deployments() == [second, first])
+            #expect(try await other.deployment("none") == nil)
+        }
+    }
 }

@@ -19,11 +19,11 @@ PRESETS_SOURCE = REPOSITORY / 'Sources/AppCore/AccessPresets.swift'
 RECORD_SOURCE = REPOSITORY / 'Sources/AgentContract/AgentRuntimeEvents.swift'
 COLUMNS = {'id', 'date', 'chat', 'run', 'project', 'role', 'agent', 'tool', 'capability', 'target', 'decision', 'turn', 'audit'}
 SKIPPED = ('used', 'allowed')
-# The app's own rows, of the Overview coordinator and of its incident diagnoses: decisions, never another request.
+# The app's own rows, of the Overview coordinator and of its autonomous work: decisions, never another request.
 COORDINATOR_REASONS = ('coordinatorAllowOnce', 'coordinatorManualDeny', 'coordinatorEscalated', 'coordinatorTrialAllow', 'coordinatorTrialEscalate',
                        'coordinatorLaunchHandoff', 'coordinatorLaunchPlan', 'coordinatorAdvancePlan', 'coordinatorPausePlan', 'coordinatorResumePlan',
                        'coordinatorEnableAutoAdvance', 'coordinatorDisableAutoAdvance', 'coordinatorEditPlan', 'coordinatorLaunchRefused',
-                       'autonomyTriageRun')
+                       'autonomyTriageRun', 'autonomySelfBrickRolledBack', 'autonomyProtectedPathBlocked')
 PATH_CAPABILITIES = {'read', 'writeInProject', 'writeOutside'}
 WRITE_CAPABILITIES = {'writeInProject', 'writeOutside'}
 FILE_TOOLS = {'Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob'}
