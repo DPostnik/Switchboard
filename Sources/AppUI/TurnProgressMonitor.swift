@@ -4,7 +4,7 @@ import AppCore
 
 /// Live turn progress monitor for long-running Antigravity turns.
 /// Keeps a bounded in-memory buffer per running turn, surfaces zero-token live state (steps checklist,
-/// active tool, elapsed timer) to `ChatActivityStore.turnProgress` (consumed by macOS `TurnProgressBar`
+/// active tool, elapsed timer) to `ChatActivityStore.turnProgress` (consumed by macOS `ChatActivityStrip`
 /// and Web remote sync), and supports on-demand AI digests plus opt-in periodic auto-summaries.
 @MainActor extension WorkspaceModel {
     func supportsLiveProgressSummary(for chatID: String) -> Bool {

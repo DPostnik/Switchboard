@@ -154,14 +154,15 @@ import AppTranscript
 
 /// The chat's files at its top right: a small summary tile while hidden ("3 changed +120 −8 · 12 mentioned") that
 /// grows into the files panel and shrinks back. It floats over the chat's right margin instead of narrowing the chat,
-/// so opening it never reflows the transcript. Observes the files model so the chat view itself does not.
+/// so opening it never reflows the transcript. The chat window has no tile: the "…" and View menus open the panel. Observes the files model so the chat view itself does not.
 struct ChatFilesOverlay: View {
     @ObservedObject var files: ChatFilesModel
     let model: WorkspaceModel
     let open: (URL, Int?) -> Void
     let addToMessage: (URL) -> Void
+    var showsFloatingTile = true
     @State private var expandedChats: Set<String> = []
-    /// Hides the tile and the panel in every chat; View → Show Chat Files brings them back.
+    /// Hides the tile and its panel in every chat.
     @AppStorage(ChatFilesVisibility.hiddenKey) private var hidden = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -170,7 +171,7 @@ struct ChatFilesOverlay: View {
     var body: some View {
         GeometryReader { proxy in
         ZStack(alignment: .topTrailing) {
-            if let chatID = model.chatID, files.chatID == chatID, !files.isEmpty, !hidden {
+            if let chatID = model.chatID, files.chatID == chatID, !files.isEmpty, !hidden || !showsFloatingTile {
                 if panelOpen {
                     ChatFilesSidebar(files: files, model: model, open: open, addToMessage: addToMessage,
                                      maxHeight: max(160, proxy.size.height - 130)) { toggle(false, chatID: chatID) }
@@ -179,9 +180,9 @@ struct ChatFilesOverlay: View {
                         .overlay(shape.stroke(AppPalette.border, lineWidth: 1))
                         .clipShape(shape)
                         .shadow(color: AppPalette.shadow, radius: 16, y: 6)
-                        .contextMenu { hideButton }
+                        .contextMenu { if showsFloatingTile { hideButton } }
                         .transition(panelTransition)
-                } else {
+                } else if showsFloatingTile {
                     ChatFilesTile(files: files) { toggle(true, chatID: chatID) }
                         .background(shape.fill(AppPalette.canvas))
                         .overlay(shape.stroke(AppPalette.border, lineWidth: 1))
@@ -197,6 +198,7 @@ struct ChatFilesOverlay: View {
         .padding(.top, 10).padding(.trailing, 12)
         .animation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.36, dampingFraction: 0.86), value: panelOpen)
         .animation(.easeOut(duration: 0.15), value: hidden)
+        .onReceive(model.navigation.chatFilesToggle) { if let id = model.chatID { toggle(!panelOpen, chatID: id) } }
     }
 
     private var hideButton: some View {
@@ -218,17 +220,22 @@ struct ChatFilesOverlay: View {
     }
 }
 
-/// Whether the chat files tile and panel are shown at all, shared by the overlay and the View menu.
+/// Whether the chat files tile and its panel are shown at all.
 enum ChatFilesVisibility {
     static let hiddenKey = "chatFilesHidden"
 }
 
-/// View menu toggle for the chat files tile and panel.
-struct ChatFilesMenuItem: View {
-    @AppStorage(ChatFilesVisibility.hiddenKey) private var hidden = false
+/// View menu: the side panels of the open chat and its terminal, with the shortcuts of the "…" menu.
+struct ChatPanelCommands: View {
+    let model: WorkspaceModel
+    @ObservedObject var menu: AppMenuState
 
     var body: some View {
-        Toggle(L10n.text("Показывать файлы чата", "Show Chat Files"), isOn: Binding(get: { !hidden }, set: { hidden = !$0 }))
+        Group {
+            Button(L10n.text("Файлы чата", "Chat Files")) { model.toggleChatFiles() }
+            Button(L10n.text("Файлы проекта", "Project Files")) { model.toggleProjectFiles() }.keyboardShortcut("e", modifiers: [.command, .shift])
+            Button(L10n.text("Терминал в папке чата", "Terminal in the Chat’s Folder")) { model.openChatTerminal() }.keyboardShortcut("t", modifiers: [.command, .control])
+        }.disabled(!menu.ready || !menu.hasProject)
     }
 }
 
@@ -266,8 +273,7 @@ private struct ChatFilesTile: View {
         .buttonStyle(.plain)
         .onHover { value in withAnimation(.easeOut(duration: 0.12)) { hovering = value } }
         .pointingHandCursor()
-        .help(L10n.text("Показать файлы чата. Убрать плашку совсем: правый клик или Вид → Показывать файлы чата",
-                        "Show chat files. To remove the tile, right-click it or use View → Show Chat Files"))
+        .help(L10n.text("Показать файлы чата. Убрать плашку совсем: правый клик", "Show chat files. To remove the tile, right-click it"))
         .accessibilityLabel(L10n.text("Файлы чата", "Chat files"))
     }
 }

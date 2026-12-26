@@ -203,7 +203,8 @@ import Testing
     #expect(ChatKey.action(keyCode: 33, modifiers: [.command, .shift]) == .adjacent(-1))
     #expect(ChatKey.action(keyCode: 30, modifiers: [.command, .shift]) == .adjacent(1))
     // Cmd+[ without Shift stays with the document preview; other modifiers and plain digits are left alone.
-    #expect(ChatKey.action(keyCode: 33, modifiers: .command) == nil)
+    #expect(ChatKey.action(keyCode: 33, modifiers: .command) == .history(-1))
+    #expect(ChatKey.action(keyCode: 30, modifiers: .command) == .history(1))
     #expect(ChatKey.action(keyCode: 18, modifiers: [.command, .option]) == nil)
     #expect(ChatKey.action(keyCode: 18, modifiers: []) == nil)
 }

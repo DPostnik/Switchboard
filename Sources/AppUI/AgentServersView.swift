@@ -101,7 +101,7 @@ struct ChatServersBar: View {
             }
             .buttonStyle(.plain).pointingHandCursor()
             .help(L10n.text("Открыть \(server.url.absoluteString) в браузере", "Open \(server.url.absoluteString) in the browser")
-                  + "\n" + details(server))
+                  + "\n" + Self.details(server))
             Button { monitor.stop(server) } label: {
                 Image(systemName: stopping ? "hourglass" : "stop.fill").font(.system(size: 9)).foregroundStyle(.secondary)
                     .frame(width: 14, height: 14).contentShape(Rectangle())
@@ -137,7 +137,7 @@ struct ChatServersBar: View {
         Button(L10n.text("Остановить сервер", "Stop the Server")) { monitor.stop(server) }.disabled(stopping)
     }
 
-    private func details(_ server: AgentServer) -> String {
+    static func details(_ server: AgentServer) -> String {
         var lines = [server.record.command.isEmpty ? server.record.path : server.record.command,
                      L10n.text("Процесс \(server.record.pid)", "Process \(server.record.pid)")]
         if server.ports.count > 1 {

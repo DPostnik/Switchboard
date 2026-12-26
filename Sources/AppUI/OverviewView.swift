@@ -37,7 +37,7 @@ struct OverviewView: View {
                     else if let project { projectPage(project) }
                     else if tab == .needsYou { needsYouTab(everything) }
                     else { projectsTab(everything) }
-                }.frame(maxWidth: Self.contentWidth, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(16)).frame(maxWidth: .infinity)
+                }.frame(maxWidth: Self.contentWidth, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(16)).frame(maxWidth: .infinity, alignment: .leading)
                 .background(OverlayScrollers())
             }
             .id(PageID(project: project?.id, planArchive: showsPlanArchive, tab: tab))
@@ -651,7 +651,7 @@ private struct OverviewTabBar: View {
             } else { tabs }
         }
         .frame(maxWidth: OverviewView.contentWidth, alignment: .leading)
-        .padding(.horizontal, .ui(24)).padding(.top, .ui(8)).frame(maxWidth: .infinity)
+        .padding(.horizontal, .ui(24)).padding(.top, .ui(8)).frame(maxWidth: .infinity, alignment: .leading)
         .background(alignment: .bottom) { AppPalette.border.frame(height: 1) }
         .accessibilityElement(children: .contain).accessibilityLabel(L10n.text("Разделы Обзора", "Overview sections"))
     }
@@ -1094,6 +1094,97 @@ struct OverviewCardStyle: ButtonStyle {
                 .contentShape(shape)
                 .onHover { hovering = $0 }
                 .pointingHandCursor()
+        }
+    }
+}
+
+/// The left column in Overview: all projects first, then those with something to do or read, then the quiet ones.
+struct OverviewSidebarView: View {
+    @ObservedObject var model: WorkspaceModel
+    @State private var search = ""
+
+    var body: some View {
+        let query = search.trimmingCharacters(in: .whitespaces)
+        let unread = Set(model.overviewUnreadDone.map(\.chat.projectID))
+        let tiles = model.overviewTiles(model.overviewWaiting).filter { query.isEmpty || $0.project.name.localizedCaseInsensitiveContains(query) }
+        let active = tiles.filter { !$0.isQuiet || unread.contains($0.id) }, quiet = tiles.filter { $0.isQuiet && !unread.contains($0.id) }
+        let chats = query.isEmpty ? [] : model.activeChats.filter { $0.title.localizedCaseInsensitiveContains(query) }.sorted { $0.updated > $1.updated }.prefix(20)
+        VStack(spacing: .ui(12)) {
+            AppSearchField(prompt: L10n.text("Найти проект или чат", "Find a project or chat"), text: $search, clearable: true)
+                .padding(.horizontal, .ui(12)).padding(.top, .ui(8))
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: .ui(2)) {
+                    if query.isEmpty {
+                        row(L10n.text("Все проекты", "All projects"), weight: .semibold, selected: model.showingAttention && model.overviewProject == nil,
+                            waiting: model.needsYouCount) { model.openAttention(tab: .projects) }
+                    }
+                    if !active.isEmpty {
+                        Text(L10n.text("В работе", "In progress")).sidebarSectionHeader()
+                        ForEach(active) { tile in
+                            project(tile, unread: unread.contains(tile.id))
+                        }
+                    }
+                    if !quiet.isEmpty {
+                        Text(L10n.text("Остальные", "Other")).sidebarSectionHeader()
+                        ForEach(quiet) { project($0, unread: false, muted: true) }
+                    }
+                    if !chats.isEmpty {
+                        Text(L10n.text("Чаты", "Chats")).sidebarSectionHeader()
+                        ForEach(chats) { chat in row(chat.title, selected: false) { Task { await model.openChat(chat) } } }
+                    }
+                    if !query.isEmpty, tiles.isEmpty, chats.isEmpty {
+                        Text(L10n.text("Ничего не найдено", "Nothing found")).font(.ui(.callout)).foregroundStyle(.secondary).padding(.horizontal, .ui(8))
+                    }
+                }
+                .padding(.horizontal, .ui(12)).padding(.bottom, .ui(8)).background(OverlayScrollers())
+            }
+        }
+    }
+
+    private func project(_ tile: OverviewTile, unread: Bool, muted: Bool = false) -> some View {
+        let shown = model.showingAttention ? model.overviewProject?.id : model.showingPage ? nil : model.projectID
+        return row(tile.project.name, muted: muted, selected: shown == tile.id, waiting: tile.waiting,
+                   working: tile.allRows.contains { $0.state == .inProgress(.running) }, unread: unread) { model.openOverviewProject(tile.id) }
+            .help(tile.project.path)
+    }
+
+    /// One mark at the trailing edge: what waits for the user, else work in progress, else an unread answer.
+    private func row(_ title: String, weight: Font.Weight = .regular, muted: Bool = false, selected: Bool, waiting: Int = 0, working: Bool = false,
+                     unread: Bool = false, open: @escaping () -> Void) -> some View {
+        Button(action: open) {
+            HStack(spacing: .ui(8)) {
+                Text(verbatim: title).font(.ui(.callout).weight(weight)).lineLimit(1).foregroundStyle(muted && !selected ? AppPalette.muted : AppPalette.ink)
+                Spacer(minLength: 0)
+                if waiting > 0 {
+                    Text(verbatim: "\(waiting)").font(.ui(.caption2).weight(.semibold)).monospacedDigit().foregroundStyle(AppPalette.attentionBadgeText)
+                        .padding(.horizontal, .ui(6)).padding(.vertical, .ui(1)).background(AppPalette.attention, in: Capsule())
+                        .accessibilityLabel(L10n.text("Ждёт тебя: \(waiting)", "Needs you: \(waiting)"))
+                } else if working {
+                    ProgressView().uiSmallSpinner().accessibilityLabel(L10n.text("Чаты в работе", "Running chats"))
+                } else if unread {
+                    Circle().fill(AppPalette.unread).frame(width: .ui(7), height: .ui(7)).accessibilityLabel(L10n.text("Есть непрочитанные ответы", "Unread responses"))
+                }
+            }
+        }
+        .buttonStyle(OverviewSidebarRowStyle(selected: selected)).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct OverviewSidebarRowStyle: ButtonStyle {
+    let selected: Bool
+    func makeBody(configuration: Configuration) -> some View { StyledBody(configuration: configuration, selected: selected) }
+
+    private struct StyledBody: View {
+        let configuration: ButtonStyleConfiguration
+        let selected: Bool
+        @State private var hovering = false
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: 10)
+            configuration.label
+                .padding(.horizontal, .ui(8)).frame(minHeight: .ui(32))
+                .background(configuration.isPressed ? AppPalette.selection : selected ? AppPalette.surface : hovering ? AppPalette.rowHover : .clear, in: shape)
+                .overlay(shape.strokeBorder(selected ? AppPalette.border : .clear, lineWidth: 1))
+                .contentShape(shape).onHover { hovering = $0 }.pointingHandCursor()
         }
     }
 }

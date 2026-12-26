@@ -2,8 +2,8 @@ import AppKit
 import AppCore
 import SwiftUI
 
-/// The main window's mode. Overview hides the sidebar and opens chats, the schedule and the archive in place of its
-/// tiles; Chats is the sidebar with the open chat. `WorkspaceAttentionStore` keeps the mode and what belongs to it.
+/// The main window's mode. Both have the left column with the same footer: Overview lists the projects there and opens chats, the
+/// schedule and the archive in place of its tiles; Chats lists the chats beside the open one. `WorkspaceAttentionStore` keeps the mode and what belongs to it.
 enum WorkspaceMode: Hashable { case overview, chats }
 
 /// Where Back leads in Overview.
@@ -74,7 +74,7 @@ extension WorkspaceModel {
     }
 }
 
-/// "Overview | Chats" at the start of the title bar, with the number of entries that wait for the user.
+/// Overview and Chats as two icons at the start of the title bar, with the number of entries that wait for the user.
 /// A leaf view, so a change of that number renders only the switch.
 struct WorkspaceModeSwitch: View {
     @ObservedObject var model: WorkspaceModel
@@ -90,11 +90,11 @@ struct WorkspaceModeSwitch: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { model.showMode(target); chosen = nil }
             }),
             options: [
-                AppSelectOption(value: .overview, title: L10n.text("Обзор", "Overview"), badge: count,
-                                 help: L10n.text("Что ждёт тебя, что в работе и что готово (⌃⌘1)", "What waits for you, what is in progress and what is done (⌃⌘1)"),
+                AppSelectOption(value: .overview, title: L10n.text("Обзор", "Overview"), symbol: "square.grid.2x2", badge: count,
+                                 help: L10n.text("Обзор: что ждёт тебя, что в работе и что готово (⌃⌘1)", "Overview: what waits for you, what is in progress and what is done (⌃⌘1)"),
                                  accessibilityLabel: count > 0 ? L10n.text("Обзор, ждёт тебя: \(count)", "Overview, waiting for you: \(count)") : nil),
-                AppSelectOption(value: .chats, title: L10n.text("Чаты", "Chats"),
-                                 help: L10n.text("Боковая панель и открытый чат (⌃⌘2)", "The sidebar and the open chat (⌃⌘2)")),
+                AppSelectOption(value: .chats, title: L10n.text("Чаты", "Chats"), symbol: "list.bullet",
+                                 help: L10n.text("Чаты: список чатов и открытый чат (⌃⌘2)", "Chats: the chat list and the open chat (⌃⌘2)")),
             ],
             inToolbar: true
         ).fixedSize().transaction { $0.animation = nil }
@@ -108,7 +108,7 @@ struct WorkspaceModeCommands: View {
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         Group {
-            // Cmd+digit opens recent chats; Cmd+[ is Back of a document preview.
+            // Cmd+digit opens recent chats.
             Button(L10n.text("Обзор", "Overview")) { show { model.showMode(.overview) } }.keyboardShortcut("1", modifiers: [.command, .control])
             Button(L10n.text("Чаты", "Chats")) { show { model.showMode(.chats) } }.keyboardShortcut("2", modifiers: [.command, .control])
             Button(L10n.text("Назад в обзоре", "Back in Overview")) { show { model.goBackInOverview() } }.keyboardShortcut(.leftArrow, modifiers: [.command, .control])

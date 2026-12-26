@@ -143,32 +143,42 @@ enum RunningBuildText {
     }
 }
 
-/// Bottom line of the sidebar: the running build, whether it lacks app code from `main` and, while a restart waits, the
-/// build that starts next.
-struct SidebarVersionLine: View {
+/// Bottom of the left column in both modes: the page icons with the running version. A line above them appears only while the
+/// build lacks app code from `main` or a restart waits.
+struct SidebarFooter<Pages: View>: View {
     @ObservedObject var restart: AppRestartController
     @ObservedObject var monitor: RunningBuildMonitor
+    @ViewBuilder var pages: Pages
     @State private var pending: AppVersion?
 
     var body: some View {
         let app = AppVersion.current
-        let built = app.builtAt.map { " · " + AppVersion.formatted($0, language: L10n.language) } ?? ""
         let next = pending.map { L10n.text("После перезапуска: \($0.summary())", "After restart: \($0.summary())") }
         let running = L10n.text("Работает \(app.report())", "Running \(app.report())")
         let main = monitor.comparison.flatMap { RunningBuildText.line($0) }
         let mainHelp = monitor.comparison.flatMap { RunningBuildText.help($0) }
-        SettingsLink {
-            VStack(alignment: .leading, spacing: .ui(1)) {
-                Text(app.label + built)
-                if let main { Text(main).foregroundStyle(monitor.comparison == .unknown ? Color.secondary : AppPalette.attention) }
-                if let next { Text(next).foregroundStyle(AppPalette.attention) }
+        let help = [running, main, mainHelp, next].compactMap { $0 }.joined(separator: "\n")
+        let behind = if case .behind = monitor.comparison { main } else { String?.none }
+        let waiting = restart.requested ? next ?? L10n.text("Ждёт перезапуска", "Restart pending") : nil
+        VStack(alignment: .leading, spacing: .ui(4)) {
+            if let alert = waiting ?? behind {
+                SettingsLink {
+                    Text(alert).font(.ui(.caption2)).monospacedDigit().foregroundStyle(AppPalette.attention).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }
+                .buttonStyle(PointerButtonStyle(base: .plain)).help(help).padding(.horizontal, .ui(8))
             }
-            .font(.ui(.caption2)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            HStack(spacing: .ui(2)) {
+                pages
+                Spacer(minLength: .ui(4))
+                SettingsLink {
+                    Text(app.label).font(.ui(.caption2)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PointerButtonStyle(base: .plain)).help(help)
+                .accessibilityLabel([running, main, next].compactMap { $0 }.joined(separator: ". "))
+            }
         }
-        .buttonStyle(PointerButtonStyle(base: .plain))
-        .help([running, mainHelp, next].compactMap { $0 }.joined(separator: "\n"))
-        .accessibilityLabel([running, main, next].compactMap { $0 }.joined(separator: ". "))
         .task(id: restart.requested) {
             // Another chat can stage a newer build while the restart waits for idle chats.
             while restart.requested, !Task.isCancelled {

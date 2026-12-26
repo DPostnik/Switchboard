@@ -14,7 +14,15 @@ import SwiftUI
     let requests = PassthroughSubject<WorkspaceViewRequest, Never>()
     /// Shows or hides the project's files beside the open chat; `ChatView` owns that panel.
     let filesToggle = PassthroughSubject<Void, Never>()
+    /// Shows or hides the open chat's files; `ChatFilesOverlay` owns that panel.
+    let chatFilesToggle = PassthroughSubject<Void, Never>()
+    /// Files the open chat changed or cited, for the "…" menu; written by `ChatView`.
+    @Published var chatFilesCount = 0
+    /// Where the window was; Back and Forward.
+    @Published var history = WorkspaceNavigationHistory()
     fileprivate var keyMonitor: Any?
+    fileprivate var swipeMonitor: Any?
+    fileprivate var swipe = SmartSwipeTracker()
     /// The main window, set by `WorkspaceView`; Esc in other windows is theirs.
     weak var window: NSWindow?
 }
@@ -73,9 +81,27 @@ extension WorkspaceModel {
             case .escape: return handleEscape(event) ? nil : event
             case .recent(let number): openRecentChat(number: number)
             case .adjacent(let offset): openAdjacentChat(offset: offset)
+            case .history(let step):
+                if documentTakesHistoryKeys(in: event.window) { return event }
+                navigateHistory(step)
             }
             return nil
         }
+        navigation.swipeMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self, event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty else { return event }
+            if let step = navigation.swipe.step(phase: event.phase, deltaX: event.scrollingDeltaX, deltaY: event.scrollingDeltaY,
+                                                inverted: event.isDirectionInvertedFromDevice, taken: { self.swipeIsTaken(event) }) {
+                navigateHistory(step)
+            }
+            return event
+        }
+    }
+
+    /// The panels of the open chat, from the "…" menu and the View menu.
+    func toggleChatFiles() { if !showingPage { navigation.chatFilesToggle.send() } }
+    func toggleProjectFiles() { if !showingPage { navigation.filesToggle.send() } }
+    func openChatTerminal() {
+        if !showingPage, let folder = selectedWorkingDirectory { EditorLauncher.openTerminal(folder) }
     }
 
     /// Cmd+F: the find bar of the focused document preview or of the open chat.
@@ -100,6 +126,9 @@ struct NavigationCommands: View {
         Divider()
         WorkspaceModeCommands(model: model, menu: menu)
         Divider()
+        Button(L10n.text("Назад", "Back")) { step(-1) }.keyboardShortcut("[", modifiers: .command).disabled(!menu.ready)
+        Button(L10n.text("Вперёд", "Forward")) { step(1) }.keyboardShortcut("]", modifiers: .command).disabled(!menu.ready)
+        Divider()
         // "{" and "}" are what Shift+[ and Shift+] type; AppKit matches the typed character, shown as ⇧⌘[ and ⇧⌘].
         Button(L10n.text("Предыдущий чат", "Previous Chat")) { model.openAdjacentChat(offset: -1) }
             .keyboardShortcut("{", modifiers: .command).disabled(!menu.ready)
@@ -112,6 +141,10 @@ struct NavigationCommands: View {
             }
         }.disabled(!menu.ready)
     }
+    /// The key equivalent also arrives here when a document preview has no history of its own.
+    private func step(_ step: Int) {
+        if !model.documentTakesHistoryKeys(in: NSApp.keyWindow) { model.navigateHistory(step) }
+    }
 }
 
 /// Edit menu: Cmd+F searches the conversation (or the focused document preview).
@@ -122,11 +155,13 @@ struct FindCommand: View {
     }
 }
 
-/// The navigation shortcuts by physical key: Cmd+1…9 (recent chats), Cmd+Shift+[ / ] (previous / next chat)
-/// and Esc (back in Overview).
+/// The navigation shortcuts by physical key: Cmd+1…9 (recent chats), Cmd+Shift+[ / ] (previous / next chat),
+/// Cmd+[ / ] (back / forward) and Esc (back in Overview).
 enum ChatKey: Equatable {
     case recent(Int)
     case adjacent(Int)
+    /// Back (-1) or forward (1) in the window's history.
+    case history(Int)
     /// Back in Overview.
     case escape
 
@@ -135,6 +170,10 @@ enum ChatKey: Equatable {
     static func action(keyCode: Int, modifiers: NSEvent.ModifierFlags) -> ChatKey? {
         let flags = modifiers.intersection([.command, .shift, .option, .control])
         if flags == .command, let index = digits.firstIndex(of: keyCode) { return .recent(index + 1) }
+        if flags == .command {
+            if keyCode == kVK_ANSI_LeftBracket { return .history(-1) }
+            if keyCode == kVK_ANSI_RightBracket { return .history(1) }
+        }
         if flags.isEmpty, keyCode == kVK_Escape { return .escape }
         if flags == [.command, .shift] {
             if keyCode == kVK_ANSI_LeftBracket { return .adjacent(-1) }

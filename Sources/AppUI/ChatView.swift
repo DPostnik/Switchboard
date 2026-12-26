@@ -287,7 +287,7 @@ struct ChatView: View {
     @State private var inspectorShown = false
     @State private var inspectorChangedAt = Date.distantPast
     @State private var inspectorSettle: Task<Void, Never>?
-    /// Files the open chat changed or cited, in a column on the chat's right; it appears once the chat has any.
+    /// Files the open chat changed or cited, in a column on the chat's right; the "…" and View menus open it.
     /// Held without observing it: only `ChatFilesOverlay` redraws when the lists change, not the whole chat.
     @State private var chatFiles = ChatFilesModel()
     /// The composer's `/` skill list, held without observing it like `chatFiles`: only its menu redraws as it changes.
@@ -330,7 +330,7 @@ struct ChatView: View {
         .animation(AppMotion.standard(reduceMotion), value: model.currentHandoffProposal?.id)
         .overlay(alignment: .topTrailing) {
             ChatFilesOverlay(files: chatFiles, model: model, open: openPreview,
-                             addToMessage: { model.addDroppedFiles([$0]) })
+                             addToMessage: { model.addDroppedFiles([$0]) }, showsFloatingTile: false)
         }
         .background(AppPalette.canvas)
         // The whole chat accepts dropped files, such as a screenshot thumbnail, and adds their paths to the draft.
@@ -377,8 +377,7 @@ struct ChatView: View {
         .task(id: showingFiles ? model.selectedWorkingDirectory : nil) {
             if showingFiles { await files.load(model.selectedWorkingDirectory, force: true) }
         }
-        // The column appears by itself once the chat has files, so its lists follow the transcript; the update is
-        // throttled and parses only changed messages.
+        // The "…" menu counts the files, so the lists follow the transcript; the update is throttled and parses only changed messages.
         .onChange(of: model.chatID, initial: true) { _, _ in refreshChatFiles(immediately: true) }
         .onChange(of: model.chatID) { _, _ in skillSuggestions.reset(); dictation.cancel() }
         .onChange(of: model.currentAgent, initial: true) { _, agent in
@@ -387,6 +386,10 @@ struct ChatView: View {
         // Project skills follow the chat's working folder; a new chat's draft uses the selected project's folder.
         .onChange(of: model.selectedWorkingDirectory, initial: true) { _, path in skillSuggestions.setProject(path) }
         .onReceive(model.transcript.$items) { _ in refreshChatFiles() }
+        .onReceive(chatFiles.$files.combineLatest(chatFiles.$changed)) { files, changed in
+            let count = Set(files.map(\.path)).union(changed.map(\.absolutePath)).count
+            if model.navigation.chatFilesCount != count { model.navigation.chatFilesCount = count }
+        }
         .overlay {
             ZStack {
                 if preview.expanded, let current = preview.current {
@@ -420,20 +423,6 @@ struct ChatView: View {
                         Button(L10n.text("Проверить вход", "Check sign-in")) { Task { await model.refreshAccount(model.currentAgent) } }
                     }
                 }.padding()
-            }
-            if let chat = model.selectedChat {
-                HandoffPlanBar(model: model, chat: chat)
-                HandoffNavigationBar(model: model, chat: chat)
-            }
-            if let notice = model.localHistoryNotice {
-                Text(notice).font(.ui(.caption)).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(8))
-            }
-            if let origin = model.selectedChat?.handoffOrigin {
-                HStack {
-                    Text(L10n.text("Контекст из чата", "Context from chat") + ": " + origin.conversation.value)
-                        .font(.ui(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
-                }.padding(.horizontal, .ui(24))
             }
         }
         // What the pane has no room for is cut, not drawn over its neighbors.
@@ -484,28 +473,6 @@ struct ChatView: View {
             }
             if let chat = model.selectedChat { CrossReviewBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
             if let chat = model.selectedChat { TurnStallBanner(model: model, chatID: chat.id, columnWidth: columnWidth) }
-            if let chat = model.selectedChat { TurnProgressBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
-            if let chat = model.selectedChat { SubagentsBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
-            if let chat = model.selectedChat {
-                ChatServersBar(label: chat.nativeSession?.nativeID, folder: model.selectedWorkingDirectory, columnWidth: columnWidth)
-            }
-            if let chat = model.selectedChat, let notice = model.backgroundWaitNotice(chat.id) {
-                HStack(alignment: .firstTextBaseline, spacing: .ui(12)) {
-                    Label(notice, systemImage: "hourglass").foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                    if model.canStopBackgroundTasks(chat.id) {
-                        Button { Task { await model.stopBackgroundTasks(threadID: chat.id) } } label: {
-                            Label(L10n.text("Остановить фоновые задачи", "Stop background tasks"), systemImage: "stop.circle")
-                        }
-                        .controlSize(.small).fixedSize()
-                        .disabled(model.stoppingTasks.contains(WorkspaceModel.stopKey(threadID: chat.id, task: nil)))
-                        .help(L10n.text("Остановить все фоновые задачи и подагентов этого чата. Чат останется открытым.",
-                                        "Stop all background tasks and sub-agents of this chat. The chat stays open."))
-                    }
-                }
-                .font(.ui(.callout))
-                .frame(maxWidth: columnWidth, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(8))
-            }
             if let chat = model.selectedChat { LimitResumeBar(model: model, chat: chat, columnWidth: columnWidth) }
             if model.selectedChatIsArchived, let chat = model.selectedChat {
                 HStack {
@@ -515,9 +482,12 @@ struct ChatView: View {
                         .buttonStyle(AppButtonStyle(kind: .text)).disabled(!model.canExplicitlyDeleteChat(chat.id))
                 }.frame(maxWidth: columnWidth).padding(.horizontal, .ui(24)).padding(.vertical, .ui(12))
             }
-            QueuePanel(model: model, columnWidth: columnWidth,
-                       fileDrop: ChatFileDrop(enabled: true, targeted: $fileDropTargeted) { model.addDroppedFiles($0) })
             BranchChangeBanner(model: model, width: columnWidth)
+            if let chat = model.selectedChat {
+                ChatActivityStrip(model: model, chatID: chat.id, serverLabel: chat.nativeSession?.nativeID, folder: model.selectedWorkingDirectory, columnWidth: columnWidth,
+                                  fileDrop: ChatFileDrop(enabled: true, targeted: $fileDropTargeted) { model.addDroppedFiles($0) })
+                    .id(chat.id)
+            }
         }
         .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top).clipped()
     }

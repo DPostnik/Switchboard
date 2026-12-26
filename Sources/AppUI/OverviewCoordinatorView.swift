@@ -75,7 +75,7 @@ struct OverviewCoordinatorView: View {
             field(chat)
         }
         .frame(maxWidth: contentWidth)
-        .padding(.horizontal, .ui(24)).padding(.top, .ui(8)).padding(.bottom, .ui(14)).frame(maxWidth: .infinity)
+        .padding(.horizontal, .ui(24)).padding(.top, .ui(8)).padding(.bottom, .ui(14)).frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .top) { AppPalette.borderStrong.frame(height: 1) }
         // A strip of constant size: a blurred shadow would be drawn again in every frame of the movement and reach the sidebar.
         .overlay(alignment: .top) {

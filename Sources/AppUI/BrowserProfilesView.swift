@@ -124,35 +124,46 @@ struct BrowserProfilesView: View {
     }
 }
 
-struct NewChatBrowserProfilePicker: View {
-    let project: String
-    let connection: AgentConnectionID
-    let ownerName: (String) -> String?
-    @Binding var selection: UUID?
-    @State private var profiles: [BrowserProfile] = []
-    @State private var error: String?
-    var body: some View {
-        QuietFooterMenu(
-            title: selection.flatMap { id in profiles.first { $0.id == id }?.name } ?? L10n.text("Отдельный браузер", "Separate browser"),
-            systemImage: "globe"
-        ) {
-            Button(L10n.text("Новый отдельный профиль", "New separate profile")) { selection = nil }
-            ForEach(profiles) { profile in
-                Button((profile.name ?? "") + " · " + String(profile.id.uuidString.prefix(8)) +
-                       (profile.owner.flatMap(ownerName).map { L10n.text(" — чат: ", " — chat: ") + $0 } ?? "")) { selection = profile.id }
-                    .disabled(profile.state != .available || profile.owner != nil)
-            }
-            if let error { Text(error) }
-            Button(L10n.text("Обновить профили", "Refresh profiles")) { reload() }
-            Text(L10n.text("Для одного нового чата. Занятый профиль сначала освободи в его чате.",
-                           "For one new chat. Release an occupied profile in its owning chat first."))
-        }
-        .onAppear { reload() }
-        .onChange(of: project) { _, _ in reload() }
-        .onChange(of: connection) { _, _ in reload() }
+/// The browser profile of a new chat, in its "…" menu. The profiles are read when the menu is built for the project.
+@MainActor @Observable final class NewChatBrowserProfiles {
+    private(set) var profiles: [BrowserProfile] = []
+    private(set) var error: String?
+    private(set) var project = ""
+    private(set) var connection = AgentConnectionID.unregistered
+
+    func load(project: String, connection: AgentConnectionID) {
+        self.project = project; self.connection = connection
+        reload()
     }
-    private func reload() {
+    func reload() {
         do { profiles = try BrowserProfileStore().profiles(project: project, connection: connection); error = nil }
         catch { self.error = error.localizedDescription }
+    }
+}
+
+struct NewChatBrowserProfileMenu: View {
+    let store: NewChatBrowserProfiles
+    let ownerName: (String) -> String?
+    @Binding var selection: UUID?
+
+    var body: some View {
+        Menu {
+            choice(L10n.text("Новый отдельный профиль", "New separate profile"), nil)
+            ForEach(store.profiles) { profile in
+                choice((profile.name ?? "") + " · " + String(profile.id.uuidString.prefix(8)) +
+                       (profile.owner.flatMap(ownerName).map { L10n.text(" — чат: ", " — chat: ") + $0 } ?? ""), profile.id)
+                    .disabled(profile.state != .available || profile.owner != nil)
+            }
+            if let error = store.error { Text(error) }
+            Button(L10n.text("Обновить профили", "Refresh profiles")) { store.reload() }
+            Text(L10n.text("Для одного нового чата. Занятый профиль сначала освободи в его чате.",
+                           "For one new chat. Release an occupied profile in its owning chat first."))
+        } label: {
+            Label(L10n.text("Браузер агента", "Agent browser"), systemImage: "globe")
+        }
+    }
+
+    private func choice(_ title: String, _ id: UUID?) -> some View {
+        Toggle(title, isOn: Binding(get: { selection == id }, set: { _ in selection = id }))
     }
 }

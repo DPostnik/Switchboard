@@ -177,7 +177,7 @@ struct WorkspaceApp: App {
                 Divider()
                 InterfaceZoomMenu()
                 Divider()
-                ChatFilesMenuItem()
+                ChatPanelCommands(model: model, menu: model.menu)
                 Divider()
             }
             CommandMenu(L10n.text("Браузеры", "Browsers")) {

@@ -6,7 +6,7 @@ import AppTranscript
 
 struct WorkspaceView: View {
     @ObservedObject var model: WorkspaceModel
-    /// Observed only by the version line; the default is an idle controller for hosts without an app delegate.
+    /// Observed only by the footer; the default is an idle controller for hosts without an app delegate.
     var restart = AppRestartController()
     @State private var search = ""
     /// The search the list applies: the field's text 100 ms after the last key, so typing a word filters once.
@@ -43,8 +43,8 @@ struct WorkspaceView: View {
     @State private var limitsAnchor = ScreenFrameProbe()
     @State private var managedChrome = ManagedChromeInventory()
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    /// The sidebar state before a document preview was expanded, restored when it collapses.
-    @State private var sidebarBeforeDocument: NavigationSplitViewVisibility?
+    /// The user brought the left column back beside an expanded document preview, which hides it.
+    @State private var sidebarOverDocument = false
     /// In steps, so resizing the window does not render the shell for every point.
     @State private var windowWidth: CGFloat = 1120
     /// The conversation is built when it first shows, then kept.
@@ -52,23 +52,30 @@ struct WorkspaceView: View {
     @State private var sidebarViewportHeight: CGFloat = 0
     @State private var sidebarContentHeight: CGFloat = 0
 
-    /// Overview always hides the sidebar; `columnVisibility` keeps the user's choice for Chats meanwhile.
+    /// Overview always shows the left column; `columnVisibility` is the user's choice for Chats.
+    private var sidebarShown: Bool {
+        model.documentExpanded ? sidebarOverDocument : model.mode == .overview || columnVisibility != .detailOnly
+    }
     private var sidebarVisibility: Binding<NavigationSplitViewVisibility> {
-        Binding(get: { model.mode == .overview ? .detailOnly : columnVisibility },
+        Binding(get: { sidebarShown ? .all : .detailOnly },
                 // The split view reports its own collapse too, after the mode has changed.
-                set: { if model.mode == .chats { columnVisibility = $0 } })
+                set: { if model.mode == .chats, !model.documentExpanded { columnVisibility = $0 } })
+    }
+    private func toggleSidebar() { // `WorkspacePageMotion` moves the page.
+        if model.documentExpanded { sidebarOverDocument.toggle() }
+        else { columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
     }
 
     /// The columns with the window's toolbar; apart from `body`, which the compiler cannot type-check as one expression.
     private var window: some View {
         NavigationSplitView(columnVisibility: sidebarVisibility) {
             // The system toggle lives in the sidebar column (and moves into the detail toolbar when the
-            // sidebar is hidden); removing it only on the split view left it next to our own button.
+            // sidebar is hidden); removing it only on the split view left it next to our own button (`TitlebarModeSwitch`).
             sidebar.toolbar(removing: .sidebarToggle)
         } detail: {
             SplitColumn(minimumHeight: 320) { detail } // The lowest window.
                 .background(AppPalette.canvas)
-                .background(WorkspacePageMotion(page: page, sidebar: sidebarVisibility.wrappedValue != .detailOnly, reduceMotion: reduceMotion))
+                .background(WorkspacePageMotion(page: page, sidebar: sidebarShown, reduceMotion: reduceMotion))
         }
         .onGeometryChange(for: CGFloat.self) { ($0.size.width / 20).rounded(.down) * 20 } action: { windowWidth = $0 }
         // Images open over the whole window, not in the side preview.
@@ -79,17 +86,18 @@ struct WorkspaceView: View {
         .environment(managedChrome)
         .task(id: managedChrome.presentedChatID) { await managedChrome.watch() }
         .toolbar {
-            // The mode switch stands before the button when there is no sidebar under it, and clears it if the switch extends past a narrow sidebar.
+            // At the edge of the left column in both modes; without the column they clear the mode switch.
             ToolbarItem(placement: .navigation) {
-                HStack(spacing: 0) {
-                    if model.mode == .chats { sidebarToggle } else if let back = model.overviewBack { backButton(back) }
+                HStack(spacing: 6) {
+                    if model.mode == .chats, !sidebarShown { SidebarToggle(action: toggleSidebar) }
+                    HistoryArrows(model: model, navigation: model.navigation)
                 }.padding(.leading, navigationLeadingPadding)
             }.plainItem()
         }
         .tint(AppPalette.accent)
         .background(WindowReader { model.navigation.window = $0 })
-        .background(TitlebarModeSwitch(model: model))
-        // The hidden sidebar must not keep a selection: its Esc shortcut would still clear it.
+        .background(TitlebarModeSwitch(model: model, sidebarEdge: model.mode == .chats && sidebarShown ? .ui(285) : nil, toggleSidebar: toggleSidebar))
+        // The hidden chat list must not keep a selection: its Esc shortcut would still clear it.
         .onChange(of: model.mode) { selection.clear() }
     }
 
@@ -99,6 +107,7 @@ struct WorkspaceView: View {
             if let projectID { expandedProjects.insert(projectID) }
         }
         .onAppear { model.installNavigationKeys() }
+        .onChange(of: model.currentLocation, initial: true) { model.recordLocation() }
         .task(id: search) {
             if !search.isEmpty {
                 try? await Task.sleep(for: .milliseconds(100))
@@ -112,15 +121,7 @@ struct WorkspaceView: View {
             }
             revealSelectedChat()
         }
-        .onChange(of: model.documentExpanded) { _, expanded in
-            if expanded {
-                sidebarBeforeDocument = columnVisibility
-                columnVisibility = .detailOnly
-            } else if let previous = sidebarBeforeDocument {
-                columnVisibility = previous
-                sidebarBeforeDocument = nil
-            }
-        }
+        .onChange(of: model.documentExpanded) { sidebarOverDocument = false }
         .onChange(of: activeChatIDs) { _, ids in
             selection.prune(keeping: ids)
         }
@@ -161,33 +162,11 @@ struct WorkspaceView: View {
         }
         .modifier(WorktreeRemovalAlert(model: model))
     }
-    private var sidebarToggle: some View {
-        Button {
-            columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly // `WorkspacePageMotion` moves the page.
-        } label: {
-            Image(systemName: "sidebar.left")
-        }
-        .buttonStyle(PointerButtonStyle(base: .plain))
-        .help(L10n.text("Показать или скрыть боковую панель", "Show or hide sidebar"))
-        .accessibilityLabel(L10n.text("Показать или скрыть боковую панель", "Show or hide sidebar"))
-    }
-    private func backButton(_ back: OverviewBack) -> some View {
-        Button { model.goBackInOverview() } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold))
-                WidthCap(width: Self.backTitleMaxWidth) { Text(verbatim: back.title).font(.system(size: 13)).lineLimit(1).truncationMode(.tail) }
-            }.foregroundStyle(AppPalette.ink).padding(.horizontal, 6).contentShape(Rectangle())
-        }
-        .buttonStyle(PointerButtonStyle(base: .plain))
-        .help(L10n.text("Назад: \(back.title) (Esc)", "Back: \(back.title) (Esc)"))
-        .accessibilityLabel(L10n.text("Назад: \(back.title)", "Back: \(back.title)"))
-    }
     private func open(_ request: WorkspaceViewRequest) {
         switch request {
         case .usage:
-            // The usage popover hangs from the sidebar dock.
-            model.showMode(.chats)
-            if columnVisibility == .detailOnly { columnVisibility = .all }
+            // The usage popover hangs from the footer of the left column.
+            if !sidebarShown { toggleSidebar() }
             DispatchQueue.main.async { limitsPlacement = limitsAnchor.placement; showingLimits = true }
         case .projectSettings(let id):
             permissionsProject = model.state.projects.first { $0.id == id }
@@ -196,12 +175,25 @@ struct WorkspaceView: View {
     private var sidebar: some View {
             SplitColumn {
             VStack(spacing: .ui(12)) {
-                HStack {
-                    Text("Switchboard").font(.ui(.headline))
-                    Spacer()
-                }.padding(.horizontal, .ui(16)).padding(.top, .ui(16))
+                ZStack {
+                    // The chat list stays built under Overview, so a switch of the mode does not build it again. It stands outside the
+                    // column meanwhile: its native rows would still show their tooltips.
+                    chatList.offset(x: model.mode == .overview ? -.ui(600) : 0).opacity(model.mode == .overview ? 0 : 1)
+                        .disabled(model.mode == .overview).allowsHitTesting(model.mode == .chats).accessibilityHidden(model.mode == .overview)
+                    if model.mode == .overview { OverviewSidebarView(model: model) }
+                }.clipped()
+                SidebarFooter(restart: restart, monitor: model.verificationObserver.runningBuild) { footerPages }
+                    .padding(.horizontal, .ui(10)).padding(.bottom, .ui(8))
+            }
+            }.background(AppPalette.sidebar)
+                .animation(sidebarAnimation, value: selection.isEmpty)
+                .navigationSplitViewColumnWidth(.ui(285))
+                .background(FixedSidebarWidth(width: .ui(285), shown: sidebarShown))
+    }
+    private var chatList: some View {
+            VStack(spacing: .ui(12)) {
                 AppSearchField(prompt: L10n.text("Найти проект или чат", "Find a project or chat"), text: $search, clearable: true)
-                    .padding(.horizontal, .ui(12))
+                    .padding(.horizontal, .ui(12)).padding(.top, .ui(8))
                 ScrollView {
                     // Rendered from values only: a publication that changes neither skips every row (`SidebarSnapshot`).
                     SidebarRowsList(snapshot: model.sidebarSnapshot(sidebarListing), state: sidebarListState) { snapshot, list in
@@ -221,13 +213,7 @@ struct WorkspaceView: View {
                 // The edge line only marks where the list scrolls under the controls below it.
                 AppPalette.border.frame(height: 0.5).opacity(sidebarContentHeight > sidebarViewportHeight ? 1 : 0)
                 if !selection.isEmpty { selectionBar.transition(AppMotion.slide(from: .bottom, reduceMotion)) }
-                sidebarDock
-                SidebarVersionLine(restart: restart, monitor: model.verificationObserver.runningBuild).padding(.horizontal, .ui(16)).padding(.bottom, .ui(10))
             }
-            }.background(AppPalette.sidebar)
-                .animation(sidebarAnimation, value: selection.isEmpty)
-                .navigationSplitViewColumnWidth(.ui(285))
-                .background(FixedSidebarWidth(width: .ui(285), shown: model.mode == .chats))
     }
     private var sidebarListState: SidebarListState {
         SidebarListState(selection: selection, menuRowID: menuRowID, dropTargetProjectID: dropTargetProjectID,
@@ -301,76 +287,38 @@ struct WorkspaceView: View {
         }
         .padding(.leading, .ui(8)).padding(.trailing, .ui(2)).padding(.top, .ui(4)).padding(.bottom, .ui(2))
     }
-    /// Pages and status in one row: schedule, archive, usage, settings, then the account.
-    private var sidebarDock: some View {
+    /// The pages of the shared footer: schedule, archive, usage, settings and the theme.
+    @ViewBuilder private var footerPages: some View {
         let jobs = model.showingJobs && !model.showingArchive
-        let agent = model.currentAgent, agentState = model.agentState(agent)
-        let account = model.profile(agent)?.accountLine(agentState) ?? agentState.accountLabel
-        let versionWarning = EngineCompatibility.warning(name: model.profile(agent)?.productName ?? model.currentAgentName, engine: agentState.descriptor?.engine)
-        let status = versionWarning.map { account + "\n" + $0 } ?? account
-        return HStack(spacing: .ui(2)) {
-            Button { model.openSchedule() } label: {
-                Image(systemName: "calendar")
-            }
-            .buttonStyle(SidebarIconButtonStyle(selected: jobs))
-            .help(L10n.text("По расписанию", "Scheduled jobs"))
-            .accessibilityLabel(L10n.text("По расписанию", "Scheduled jobs"))
-            .accessibilityAddTraits(jobs ? .isSelected : [])
-            Button { model.openArchive() } label: {
-                Image(systemName: "archivebox")
-            }
-            .buttonStyle(SidebarIconButtonStyle(selected: model.showingArchive))
-            .help(L10n.text("Архив", "Archive"))
-            .accessibilityLabel(L10n.text("Архив", "Archive"))
-            .accessibilityAddTraits(model.showingArchive ? .isSelected : [])
-            Button { limitsPlacement = limitsAnchor.placement; showingLimits = true } label: {
-                Image(systemName: "chart.bar")
-            }
-            .buttonStyle(SidebarIconButtonStyle(selected: showingLimits))
-            .background(ScreenFrameReader(probe: limitsAnchor))
-            .help(L10n.text("Usage и лимиты", "Usage and limits"))
-            .accessibilityLabel(L10n.text("Usage и лимиты", "Usage and limits"))
-            .popover(isPresented: $showingLimits, arrowEdge: limitsPlacement.edge) {
-                AccountLimitsView(model: model, maxListHeight: limitsPlacement.listHeight)
-            }
-            SettingsLink { Image(systemName: "gearshape") }
-                .buttonStyle(SidebarIconButtonStyle())
-                .help(L10n.text("Настройки", "Settings"))
-                .accessibilityLabel(L10n.text("Настройки", "Settings"))
-            SidebarThemeButton()
-            Spacer(minLength: .ui(4))
-            HStack(spacing: .ui(5)) {
-                agentConnectionIndicator(connected: model.currentAgentConnected, authenticated: model.currentAgentAuthenticated)
-                Text(model.currentAgentName).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(1)
-                if versionWarning != nil {
-                    Image(systemName: "exclamationmark.triangle.fill").font(.ui(.caption2)).foregroundStyle(AppPalette.attention)
-                }
-            }
-            .padding(.horizontal, .ui(6))
-            .help(status)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(status)
+        Button { model.openSchedule() } label: {
+            Image(systemName: "calendar")
         }
-        .padding(.horizontal, .ui(10)).padding(.bottom, .ui(4))
-    }
-
-    /// Distinguishes connected, sign-in required, and offline states by shape as well as colour.
-    @ViewBuilder private func agentConnectionIndicator(connected: Bool, authenticated: Bool) -> some View {
-        if !connected {
-            if differentiateWithoutColor {
-                Image(systemName: "slash.circle").font(.ui(size: 9, weight: .semibold)).foregroundStyle(AppPalette.muted)
-            } else {
-                Circle().strokeBorder(AppPalette.muted, lineWidth: 1.5).frame(width: .ui(7), height: .ui(7))
-            }
-        } else if authenticated {
-            if differentiateWithoutColor {
-                Image(systemName: "checkmark.circle.fill").font(.ui(size: 9)).foregroundStyle(AppPalette.positive)
-            } else {
-                Circle().fill(AppPalette.positive).frame(width: .ui(7), height: .ui(7))
-            }
-        } else {
-            Image(systemName: "exclamationmark.circle.fill").font(.ui(size: 9)).foregroundStyle(AppPalette.attention)
+        .buttonStyle(SidebarIconButtonStyle(selected: jobs))
+        .help(L10n.text("По расписанию", "Scheduled jobs"))
+        .accessibilityLabel(L10n.text("По расписанию", "Scheduled jobs"))
+        .accessibilityAddTraits(jobs ? .isSelected : [])
+        Button { model.openArchive() } label: {
+            Image(systemName: "archivebox")
         }
+        .buttonStyle(SidebarIconButtonStyle(selected: model.showingArchive))
+        .help(L10n.text("Архив", "Archive"))
+        .accessibilityLabel(L10n.text("Архив", "Archive"))
+        .accessibilityAddTraits(model.showingArchive ? .isSelected : [])
+        Button { limitsPlacement = limitsAnchor.placement; showingLimits = true } label: {
+            Image(systemName: "chart.bar")
+        }
+        .buttonStyle(SidebarIconButtonStyle(selected: showingLimits))
+        .background(ScreenFrameReader(probe: limitsAnchor))
+        .help(L10n.text("Usage и лимиты", "Usage and limits"))
+        .accessibilityLabel(L10n.text("Usage и лимиты", "Usage and limits"))
+        .popover(isPresented: $showingLimits, arrowEdge: limitsPlacement.edge) {
+            AccountLimitsView(model: model, maxListHeight: limitsPlacement.listHeight)
+        }
+        SettingsLink { Image(systemName: "gearshape") }
+            .buttonStyle(SidebarIconButtonStyle())
+            .help(L10n.text("Настройки", "Settings"))
+            .accessibilityLabel(L10n.text("Настройки", "Settings"))
+        SidebarThemeButton()
     }
 
     @ViewBuilder static func unreadStatusIndicator(differentiateWithoutColor: Bool) -> some View {
@@ -440,8 +388,8 @@ struct WorkspaceView: View {
                     ToolbarItem(placement: .primaryAction) { WorkspaceToolbarButtons(model: model) }.hiddenItem(!WorkspaceToolbarButtons.shown(model))
                 }
                 .toolbarBackground(AppPalette.canvas, for: .windowToolbar)
-                .modifier(ToolbarBreadcrumbTitle(project: detailBreadcrumbProject, title: model.showingAttention ? "" : detailTitle, note: detailBreadcrumbNote,
-                                                 maxWidth: titleMaxWidth))
+                .modifier(ToolbarBreadcrumbTitle(project: breadcrumb.parent, title: breadcrumb.title, note: detailBreadcrumbNote, maxWidth: titleMaxWidth,
+                                                 plan: plannedChat.map { (model, $0) }))
     }
     private var page: WorkspacePage {
         if model.showingArchive { return .archive }
@@ -451,24 +399,31 @@ struct WorkspaceView: View {
     private var detailTitle: String {
         model.showingArchive ? L10n.text("Архив", "Archive") : model.showingAttention ? L10n.text("Обзор", "Overview") : model.showingJobs ? L10n.text("Расписание", "Schedule") : (model.selectedChat?.title ?? L10n.text("Новый чат", "New chat"))
     }
-    /// Leading room in the navigation toolbar item so the sidebar or back button never collides with the mode switch.
+    /// The page's name with what it belongs to.
+    private var breadcrumb: (parent: String?, title: String) {
+        if model.showingAttention, let project = model.overviewProject {
+            return model.attentionState.overviewShowingPlanArchive ? (project.name, L10n.text("Архив планов", "Plan archive")) : (detailTitle, project.name)
+        }
+        return (model.showingPage ? nil : model.selectedProject?.name, detailTitle)
+    }
+    /// Leading room in the navigation toolbar item, so what stands there never collides with the mode switch.
     private var navigationLeadingPadding: CGFloat {
-        sidebarVisibility.wrappedValue == .detailOnly ? TitlebarModeSwitch.width : max(0, 74 + TitlebarModeSwitch.width - .ui(285))
+        sidebarShown ? max(0, 74 + TitlebarModeSwitch.width - .ui(285)) : TitlebarModeSwitch.width
     }
     /// The room between what stands before the title and the buttons at the trailing edge.
+    /// Capped below the minimum window's toolbar width (900 pt) so shrinking a wide window at once never evicts the
+    /// `.keptVisible()` item into the overflow menu, where AppKit stops delivering SwiftUI layout updates.
     private var titleMaxWidth: CGFloat {
         let scale = min(InterfaceZoom.shared.scale, 1.25)
         let switchEnd = 90 + TitlebarModeSwitch.width
-        let leading = model.mode == .chats ? max(switchEnd, .ui(285)) + 60
-            : switchEnd + (model.overviewBack.map { 60 + min(Self.backTitleMaxWidth, ($0.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width) } ?? 0)
+        let leading = (sidebarShown ? max(switchEnd, .ui(285)) : switchEnd + (model.mode == .chats ? 34 : 0)) + 90
         let chrome = model.chatID.map { managedChrome.tabsByChat[$0]?.isEmpty == false } ?? false
-        return max(0, windowWidth - leading - 130 * scale - (WorkspaceToolbarButtons.showsBrowser(model) ? 130 * scale : 0) - (chrome ? 190 * scale : 0))
+        return min(680, max(0, windowWidth - leading - (model.showingPage ? 20 : 70 * scale) - (chrome ? 190 * scale : 0)))
     }
-    private static let backTitleMaxWidth: CGFloat = 160
-    private var detailBreadcrumbProject: String? {
-        // The Back button already names the project it leads to.
-        guard !model.showingPage, let project = model.selectedProject, model.overviewBack != .project(project) else { return nil }
-        return project.name
+    /// The open chat whose handoff plan the toolbar shows.
+    private var plannedChat: Chat? {
+        guard !model.showingPage, let chat = model.selectedChat, !model.handoffPlans(forChat: chat).isEmpty else { return nil }
+        return chat
     }
     private var detailBreadcrumbNote: String? {
         guard !model.showingPage else { return nil }
@@ -514,7 +469,6 @@ struct WorkspaceView: View {
             SidebarProjectHeaderView(
                 model: model,
                 entry: entry,
-                isSelectedProject: snapshot.projectID == project.id,
                 isExpanded: isExpanded,
                 projectRowID: projectRowID,
                 projectMenuOpen: projectMenuOpen,
@@ -819,16 +773,15 @@ struct WorkspaceView: View {
                         .foregroundStyle(active ? AppPalette.ink : AppPalette.muted)
                         .frame(width: .ui(16))
                 }
-                SidebarChatTitleView(
-                    chat: chat,
-                    favorite: favorite,
-                    busy: row.busy,
-                    workingDirectory: row.workingDirectory,
-                    active: active,
-                    projectName: row.projectName,
-                    projectPath: row.projectPath,
-                    gitStatus: model.gitStatus
-                )
+                VStack(alignment: .leading, spacing: .ui(3)) {
+                    Text(chat.title).lineLimit(2).frame(minHeight: .ui(20), alignment: .leading)
+                        // Keep font weight constant across active/inactive states so selecting a chat never reflows title wrapping.
+                        .foregroundStyle(active ? AppPalette.ink : AppPalette.inkSoft)
+                    if favorite, let name = row.projectName {
+                        Text(name).font(.ui(.caption2)).foregroundStyle(.secondary).lineLimit(1)
+                            .help(row.projectPath ?? "")
+                    }
+                }
                 if chat.startedOnWeb {
                     Image(systemName: "safari").font(.ui(.caption2)).foregroundStyle(.secondary)
                         .help(L10n.text("Чат начат в веб-клиенте", "This chat was started in the web client"))
@@ -851,7 +804,6 @@ struct WorkspaceView: View {
                         .accessibilityLabel(L10n.text("Не архивировать автоматически", "Keep from auto-archiving"))
                 }
                 Spacer(minLength: 0)
-                SidebarChatCountdownBadge(store: model.handoffPlanCountdownStore, chatID: chat.id)
                 // Amber exclamation: the chat waits for the user or for the app restart. Unread dot: an unread response.
                 if row.restartWaiting {
                     Image(systemName: "arrow.clockwise.circle.fill").font(.ui(.caption)).foregroundStyle(AppPalette.attention)
@@ -929,7 +881,6 @@ private struct SidebarDisclosure<Content: View>: View {
 private struct SidebarProjectHeaderView: View {
     let model: WorkspaceModel
     let entry: SidebarProjectRow
-    let isSelectedProject: Bool
     let isExpanded: Bool
     let projectRowID: String
     let projectMenuOpen: Bool
@@ -968,7 +919,6 @@ private struct SidebarProjectHeaderView: View {
                     .animation(sidebarAnimation, value: isExpanded)
                     .frame(width: .ui(10), height: .ui(16))
                     .foregroundStyle(.secondary)
-                Image(systemName: isSelectedProject ? "folder.fill" : "folder")
                 ProjectTitleLayout {
                     Text(project.name).fontWeight(.semibold).lineLimit(1)
                     if let git = model.gitStatus.status(for: project.path) {
@@ -1004,61 +954,6 @@ private struct SidebarProjectHeaderView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, .ui(8)).padding(.vertical, .ui(4))
             .contentShape(Rectangle())
-        }
-    }
-}
-
-/// Leaf view for a chat row's title and git branch chip so `gitStatus` updates only re-render this leaf.
-private struct SidebarChatTitleView: View {
-    let chat: Chat
-    let favorite: Bool
-    let busy: Bool
-    let workingDirectory: String?
-    let active: Bool
-    let projectName: String?
-    let projectPath: String?
-    let gitStatus: GitStatusStore
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: .ui(3)) {
-            ChatRowTitle(title: chat.title, branch: favorite || busy ? nil
-                         : gitStatus.branchChange(for: chat, projectPath: workingDirectory)?.from,
-                         worktreeBranch: chat.worktree.map { gitStatus.status(for: $0.workingDirectory)?.displayName ?? WorktreeText.name($0) })
-                // Keep font weight constant across active/inactive states so selecting a chat never reflows title wrapping.
-                .foregroundStyle(active ? AppPalette.ink : AppPalette.inkSoft)
-            if favorite, let name = projectName {
-                Text(name).font(.ui(.caption2)).foregroundStyle(.secondary).lineLimit(1)
-                    .help(projectPath ?? "")
-            }
-        }
-    }
-}
-
-/// Leaf view for a chat row's handoff auto-advance countdown badge; 1 s ticks re-render only affected rows.
-private struct SidebarChatCountdownBadge: View {
-    let store: HandoffPlanCountdownStore
-    let chatID: String
-
-    var body: some View {
-        let secs: Int? = store.countdowns.values.reduce(nil) { best, countdown in
-            guard countdown.sourceChatID == chatID || countdown.creatorChatID == chatID else { return best }
-            return best.map { min($0, countdown.remainingSeconds) } ?? countdown.remainingSeconds
-        }
-        if let secs {
-            HStack(spacing: .ui(3)) {
-                Image(systemName: "timer")
-                    .font(.ui(.caption2).weight(.semibold))
-                Text(L10n.text("\(secs)с", "\(secs)s"))
-                    .font(.ui(.caption2).weight(.semibold).monospacedDigit())
-            }
-            .foregroundStyle(AppPalette.accentDeep)
-            .padding(.horizontal, .ui(5))
-            .padding(.vertical, .ui(1))
-            .background(AppPalette.accentWash, in: Capsule())
-            .help(L10n.text("Автозапуск следующего шага плана через \(secs) с",
-                            "Auto-launching next plan step in \(secs)s"))
-            .accessibilityLabel(L10n.text("Автозапуск шага через \(secs) с",
-                                          "Auto-launching step in \(secs)s"))
         }
     }
 }

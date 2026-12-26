@@ -94,6 +94,8 @@ extension View {
 struct AppSelectOption<Value: Hashable>: Identifiable {
     let value: Value
     let title: String
+    /// Shown by `AppSegmentedControl` instead of the title, which then only names the segment for VoiceOver.
+    var symbol: String?
     var disabled: Bool = false
     /// Entries that wait for the user; shown by `AppSegmentedControl`.
     var badge = 0
@@ -262,12 +264,17 @@ struct AppSegmentedControl<Selection: Hashable>: View {
                     }
                 } label: {
                     HStack(spacing: px(6)) {
-                        Text(option.title)
-                            .font(.system(size: px(inToolbar ? 13 : 12), weight: selected ? .semibold : .regular))
-                            .foregroundStyle(selected ? AppPalette.ink : AppPalette.muted)
-                            .lineLimit(1)
-                            // As wide as when selected, so the segments keep their places.
-                            .frame(minWidth: inToolbar ? selectedWidth(option.title) : nil)
+                        if let symbol = option.symbol {
+                            Image(systemName: symbol).font(.system(size: px(13), weight: .medium))
+                                .foregroundStyle(selected ? AppPalette.ink : AppPalette.muted).frame(width: px(18))
+                        } else {
+                            Text(option.title)
+                                .font(.system(size: px(inToolbar ? 13 : 12), weight: selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? AppPalette.ink : AppPalette.muted)
+                                .lineLimit(1)
+                                // As wide as when selected, so the segments keep their places.
+                                .frame(minWidth: inToolbar ? selectedWidth(option.title) : nil)
+                        }
                         if option.badge > 0 {
                             Text("\(option.badge)").font(.system(size: px(10), weight: .semibold)).monospacedDigit()
                                 .foregroundStyle(AppPalette.attentionBadgeText)
@@ -276,7 +283,7 @@ struct AppSegmentedControl<Selection: Hashable>: View {
                                 .contentTransition(.numericText())
                         }
                     }
-                        .padding(.horizontal, px(inToolbar ? 20 : 10))
+                        .padding(.horizontal, px(inToolbar && option.symbol == nil ? 20 : 10))
                         .frame(height: px(inToolbar ? 30 : 26))
                         .frame(maxWidth: .infinity)
                         .background {

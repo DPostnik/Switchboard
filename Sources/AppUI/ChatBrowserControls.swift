@@ -2,56 +2,20 @@ import AppKit
 import SwiftUI
 import AppCore
 
-/// Controls are bound to the saved native session, never the currently focused window.
-struct ChatBrowserControls: View {
+/// The agent browser of one chat. Bound to the saved native session, never the currently focused window. It outlives the menu that
+/// shows it, whose content goes away with a click.
+@MainActor @Observable final class ChatBrowserState {
     let session: AgentSessionReference
-    let project: String
-    let busy: Bool
-    let ownerName: (String) -> String?
-    let changeProfile: (BrowserProfileAction) async throws -> Void
-    @State private var running: Bool?
-    @State private var operating = false
-    @State private var error: String?
-    @State private var importingCookies = false
-    @State private var showingProfiles = false
+    fileprivate(set) var running: Bool?
+    fileprivate(set) var operating = false
+    var error: String?
+    var importingCookies = false
+    var showingProfiles = false
 
-    var body: some View {
-        Menu {
-            Text(running == true ? L10n.text("Браузер открыт", "Browser is open") :
-                 running == false ? L10n.text("Браузер закрыт", "Browser is closed") :
-                 L10n.text("Состояние не проверено", "Status not checked"))
-            Button(L10n.text("Показать браузер", "Show browser")) { perform(show: true) }
-            Button(L10n.text("Скрыть браузер", "Hide browser")) { perform(hide: true) }
-            Button(L10n.text("Проверить состояние", "Check status")) { perform() }
-            Button(L10n.text("Закрыть браузер", "Close browser")) { perform(close: true) }
-                .disabled(busy)
-            Divider()
-            Button(L10n.text("Профили и управление…", "Profiles and control…")) { showingProfiles = true }
-                .disabled(busy)
-            Button(L10n.text("Импортировать только cookies…", "Import cookies only…")) { importingCookies = true }
-                .disabled(busy)
-            Text(L10n.text("Следующее обращение агента откроет новый сеанс с тем же профилем.",
-                           "The next explicit browser open starts a new session with the same profile."))
-        } label: {
-            Label(L10n.text("Браузер", "Browser"), systemImage: "globe")
-        }
-        .menuStyle(.borderlessButton).fixedSize().pointingHandCursor()
-        .disabled(operating)
-        .id(session)
-        .sheet(isPresented: $importingCookies) {
-            ChromeCookieImportView(session: session) { perform() }
-        }
-        .sheet(isPresented: $showingProfiles) {
-            BrowserProfilesView(session: session, project: project, ownerName: ownerName, change: changeProfile)
-        }
-        .alert(L10n.text("Браузер чата", "Chat browser"), isPresented: Binding(
-            get: { error != nil }, set: { if !$0 { error = nil } })) {
-                Button(L10n.text("Закрыть", "Dismiss")) { error = nil }
-            } message: { Text(error ?? "") }
-    }
+    init(session: AgentSessionReference) { self.session = session }
 
-    private func perform(show: Bool = false, hide: Bool = false, close: Bool = false) {
-        guard !operating, !close || !busy else { return }
+    func perform(show: Bool = false, hide: Bool = false, close: Bool = false) {
+        guard !operating else { return }
         operating = true
         let reference = session
         let resources = Bundle.main.resourceURL
@@ -97,5 +61,55 @@ struct ChatBrowserControls: View {
                 running = nil
             }
         }
+    }
+}
+
+/// The agent browser's submenu of the chat's "…" menu; `ChatBrowserSheets` shows what it opens.
+struct ChatBrowserMenu: View {
+    let state: ChatBrowserState
+    let busy: Bool
+
+    var body: some View {
+        Menu {
+            Text(state.running == true ? L10n.text("Браузер открыт", "Browser is open") :
+                 state.running == false ? L10n.text("Браузер закрыт", "Browser is closed") :
+                 L10n.text("Состояние не проверено", "Status not checked"))
+            Button(L10n.text("Показать браузер", "Show browser")) { state.perform(show: true) }
+            Button(L10n.text("Скрыть браузер", "Hide browser")) { state.perform(hide: true) }
+            Button(L10n.text("Проверить состояние", "Check status")) { state.perform() }
+            Button(L10n.text("Закрыть браузер", "Close browser")) { state.perform(close: true) }
+                .disabled(busy)
+            Divider()
+            Button(L10n.text("Профили и управление…", "Profiles and control…")) { state.showingProfiles = true }
+                .disabled(busy)
+            Button(L10n.text("Импортировать только cookies…", "Import cookies only…")) { state.importingCookies = true }
+                .disabled(busy)
+            Text(L10n.text("Следующее обращение агента откроет новый сеанс с тем же профилем.",
+                           "The next explicit browser open starts a new session with the same profile."))
+        } label: {
+            Label(L10n.text("Браузер агента", "Agent browser"), systemImage: "globe")
+        }
+        .disabled(state.operating)
+    }
+}
+
+struct ChatBrowserSheets: ViewModifier {
+    @Bindable var state: ChatBrowserState
+    let project: String
+    let ownerName: (String) -> String?
+    let changeProfile: (BrowserProfileAction) async throws -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $state.importingCookies) {
+                ChromeCookieImportView(session: state.session) { state.perform() }
+            }
+            .sheet(isPresented: $state.showingProfiles) {
+                BrowserProfilesView(session: state.session, project: project, ownerName: ownerName, change: changeProfile)
+            }
+            .alert(L10n.text("Браузер чата", "Chat browser"), isPresented: Binding(
+                get: { state.error != nil }, set: { if !$0 { state.error = nil } })) {
+                    Button(L10n.text("Закрыть", "Dismiss")) { state.error = nil }
+                } message: { Text(state.error ?? "") }
     }
 }

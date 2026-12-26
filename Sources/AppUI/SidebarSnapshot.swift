@@ -13,7 +13,7 @@ struct SidebarChatRow: Equatable, Identifiable {
     let browserOpen: Bool
     /// Being deleted, archived or reconfigured: the row is disabled.
     let changing: Bool
-    /// The folder the chat works in, for the branch it left (`GitStatusStore.branchChange`).
+    /// The folder the chat works in.
     let workingDirectory: String?
     /// Favorites name their project.
     let projectName: String?

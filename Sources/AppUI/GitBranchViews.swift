@@ -114,33 +114,6 @@ struct ProjectTitleLayout: Layout {
     }
 }
 
-/// A chat row's title; when the chat works in its own worktree, or last worked on another branch than the
-/// project's current one, the title keeps one line and that branch appears under it.
-struct ChatRowTitle: View {
-    let title: String
-    let branch: String?
-    /// The branch of the chat's own worktree; takes the place of `branch`.
-    var worktreeBranch: String? = nil
-
-    var body: some View {
-        Group {
-            if let line = worktreeBranch ?? branch {
-                VStack(alignment: .leading, spacing: .ui(1)) {
-                    Text(title).lineLimit(1)
-                    HStack(spacing: .ui(3)) {
-                        Image(systemName: worktreeBranch == nil ? GitBranchText.symbol : WorktreeText.symbol).imageScale(.small)
-                        Text(line).lineLimit(1).truncationMode(.middle)
-                    }
-                    .font(.ui(.caption2)).foregroundStyle(.secondary)
-                }
-            } else {
-                Text(title).lineLimit(2)
-            }
-        }
-        .frame(minHeight: .ui(20), alignment: .leading)
-    }
-}
-
 /// Above the composer: the chat's last turn started on another branch than the project is on now.
 struct BranchChangeBanner: View {
     @ObservedObject var model: WorkspaceModel

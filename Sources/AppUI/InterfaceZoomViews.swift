@@ -43,7 +43,7 @@ struct InterfaceZoomSettings: View {
     }
 }
 
-/// Single-line breadcrumb (`project / chat title`, or the page title alone) in the detail toolbar; an empty title shows nothing.
+/// Single-line breadcrumb (`project / chat title`, or the page title alone) in the detail toolbar, then the chip of the chat's handoff plan.
 /// The navigation title stays set for the Window menu and Mission Control.
 struct ToolbarBreadcrumbTitle: ViewModifier {
     let project: String?
@@ -51,6 +51,7 @@ struct ToolbarBreadcrumbTitle: ViewModifier {
     let note: String?
     /// The room before the trailing buttons: a longer title would push them into the overflow menu.
     let maxWidth: CGFloat
+    var plan: (model: WorkspaceModel, chat: Chat)?
 
     func body(content: Content) -> some View {
         if #available(macOS 26, *) {
@@ -77,15 +78,14 @@ struct ToolbarBreadcrumbTitle: ViewModifier {
         func width(_ text: String, _ size: CGFloat, _ weight: NSFont.Weight = .regular) -> CGFloat {
             ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: weight)]).width) + 1
         }
+        let chipWidth = plan.map { min(ToolbarPlanChip.naturalWidth($0.model, $0.chat, scale: scale), maxWidth * 0.42) } ?? 0
+        let titleRoom = maxWidth - (chipWidth > 0 ? chipWidth + spacing * 2 : 0)
         let widths = ToolbarBreadcrumbLayout.widths(
             project: project.map { width($0, size) }, title: width(title, size, .semibold),
-            separators: noteSize * 1.6 + width("/", size) + spacing * 3,
-            available: max(maxWidth - (noteText.map { width($0, noteSize) + spacing } ?? 0), maxWidth * ToolbarBreadcrumbLayout.titleShare))
-        return WidthCap(width: maxWidth) { HStack(spacing: spacing) {
+            separators: width("/", size) + spacing * 2,
+            available: max(titleRoom - (noteText.map { width($0, noteSize) + spacing } ?? 0), titleRoom * ToolbarBreadcrumbLayout.titleShare))
+        return WidthCap(width: maxWidth) { HStack(spacing: spacing * 2) { HStack(spacing: spacing) {
             if let project, let projectWidth = widths.project {
-                Image(systemName: "folder")
-                    .font(.system(size: noteSize, weight: .regular))
-                    .foregroundStyle(AppPalette.muted)
                 Text(project)
                     .font(.system(size: size, weight: .regular))
                     .foregroundStyle(AppPalette.muted)
@@ -109,10 +109,11 @@ struct ToolbarBreadcrumbTitle: ViewModifier {
                     .foregroundStyle(AppPalette.muted)
                     .lineLimit(1)
             }
-        } }
+        }
         .help(project.map { "\($0) / \(title)" } ?? title)
         .accessibilityElement(children: .combine)
-        .accessibilityHidden(title.isEmpty)
+            if let plan { ToolbarPlanChip(model: plan.model, chat: plan.chat, width: chipWidth, scale: scale).id(plan.chat.id) }
+        } }
     }
 }
 
@@ -139,7 +140,7 @@ enum ToolbarBreadcrumbLayout {
     /// A project cut below this width says nothing, so it is hidden.
     static let minimumProjectWidth: CGFloat = 48
 
-    /// `project` and `title` are full text widths; `separators` is the folder icon, the slash and the gaps, used only with a project.
+    /// `project` and `title` are full text widths; `separators` is the slash and the gaps, used only with a project.
     static func widths(project: CGFloat?, title: CGFloat, separators: CGFloat, available: CGFloat) -> (project: CGFloat?, title: CGFloat) {
         let alone = (project: CGFloat?.none, title: min(title, max(0, available)))
         guard let project else { return alone }
@@ -167,7 +168,7 @@ struct WidthCap: Layout {
 /// Apply the fixed width to the native split item as well, including after restoring a window or changing zoom.
 struct FixedSidebarWidth: NSViewRepresentable {
     let width: CGFloat
-    /// A window that starts in Overview gets its sidebar only later; the change applies the width then.
+    /// A sidebar that comes back later gets the width with this change.
     let shown: Bool
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {

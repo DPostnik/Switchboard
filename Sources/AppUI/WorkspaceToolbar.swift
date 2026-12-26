@@ -1,18 +1,21 @@
 import SwiftUI
 import AppCore
 
-/// The buttons at the trailing edge of the window's toolbar: those of the open chat, or the sidebar's search and pages
-/// while Overview hides it. They share one toolbar item whose content changes: AppKit lays out the whole toolbar again
-/// for every item that comes or goes, which took more than half of a switch between Overview and a chat.
+/// The trailing edge of the window's toolbar: the user's Chrome tabs while the open chat controls them, and one "…" menu with
+/// everything else of the chat. One toolbar item whose content changes: AppKit lays out the whole toolbar again for every item that
+/// comes or goes, which took more than half of a switch between Overview and a chat.
 struct WorkspaceToolbarButtons: View {
     @ObservedObject var model: WorkspaceModel
+    @ObservedObject var navigation: WorkspaceNavigation
     @Environment(ManagedChromeInventory.self) private var managedChrome: ManagedChromeInventory?
     @State private var showingJob = false
+    @State private var browser: ChatBrowserState?
+    @State private var newChatProfiles = NewChatBrowserProfiles()
 
-    /// In Chats the sidebar has the buttons of the pages.
-    @MainActor static func shown(_ model: WorkspaceModel) -> Bool {
-        model.showingPage ? model.mode == .overview : model.selectedProject != nil
-    }
+    init(model: WorkspaceModel) { self.model = model; navigation = model.navigation }
+
+    /// The pages have their buttons in the left column.
+    @MainActor static func shown(_ model: WorkspaceModel) -> Bool { !model.showingPage && model.selectedProject != nil }
 
     /// The browser menu of a chat, or the profile picker of a new one.
     @MainActor static func showsBrowser(_ model: WorkspaceModel) -> Bool {
@@ -21,69 +24,92 @@ struct WorkspaceToolbarButtons: View {
         return model.isRegistered(model.currentAgent) && model.selectedProject.map { model.newChatWorkspaces[$0.id] == nil } ?? false
     }
 
+    private struct NewChatScope: Equatable { let project: String, connection: AgentConnectionID }
+    private var newChatScope: NewChatScope? {
+        guard model.selectedChat == nil, Self.showsBrowser(model), let project = model.selectedProject else { return nil }
+        return NewChatScope(project: project.path, connection: model.currentAgent)
+    }
+
     var body: some View {
         HStack(spacing: 4) {
-            if model.showingPage { pageButtons } else { chatButtons }
+            if !model.showingPage, model.selectedProject != nil {
+                if let chat = model.selectedChat, let managedChrome {
+                    ManagedChromeTabButton(model: model, monitor: managedChrome, chatID: chat.id)
+                }
+                if let browser, let chat = model.selectedChat {
+                    more.modifier(ChatBrowserSheets(state: browser, project: model.selectedWorkingDirectory ?? "", ownerName: model.browserProfileOwnerName) { action in
+                        try await model.changeBrowserProfile(chatID: chat.id, action: action)
+                    })
+                } else { more }
+            }
         }
         .labelStyle(.iconOnly)
         .onChange(of: model.chatID) { showingJob = false }
-    }
-
-    /// An open chat has its own buttons here; the Go menu and the command palette open the same pages from it.
-    @ViewBuilder private var pageButtons: some View {
-        Button { model.navigation.paletteShown = true } label: { Label(L10n.text("Поиск", "Search"), systemImage: "magnifyingglass") }
-            .help(L10n.text("Найти чат, проект или команду (⌘K)", "Find a chat, project or command (⌘K)")).pointingHandCursor()
-        Button { model.openSchedule() } label: { Label(L10n.text("По расписанию", "Scheduled jobs"), systemImage: "calendar") }
-            .help(L10n.text("По расписанию", "Scheduled jobs")).pointingHandCursor()
-        Button { model.openArchive() } label: { Label(L10n.text("Архив", "Archive"), systemImage: "archivebox") }
-            .help(L10n.text("Архив", "Archive")).pointingHandCursor()
-    }
-
-    @ViewBuilder private var chatButtons: some View {
-        if let folder = model.selectedWorkingDirectory {
-            Button { model.navigation.filesToggle.send() } label: {
-                Label(L10n.text("Файлы проекта", "Project files"), systemImage: "folder")
-            }
-            .pointingHandCursor()
-            .help(L10n.text("Файлы проекта (⇧⌘E)", "Project files (⇧⌘E)"))
-            .keyboardShortcut("e", modifiers: [.command, .shift])
-            OpenTerminalButton(folder: folder)
+        .onChange(of: Self.showsBrowser(model) ? model.selectedChat?.nativeSession : nil, initial: true) { _, session in
+            browser = session.map(ChatBrowserState.init)
         }
-        if let chat = model.selectedChat {
-            if let managedChrome {
-                ManagedChromeTabButton(model: model, monitor: managedChrome, chatID: chat.id)
-            }
-            if Self.showsBrowser(model), let session = chat.nativeSession {
-                ChatBrowserControls(session: session, project: model.selectedWorkingDirectory ?? "",
-                                    busy: model.isBusy(threadID: chat.id) || model.isChangingChat(chat.id),
-                                    ownerName: model.browserProfileOwnerName) { action in
-                    try await model.changeBrowserProfile(chatID: chat.id, action: action)
+        .onChange(of: newChatScope, initial: true) { _, scope in
+            if let scope { newChatProfiles.load(project: scope.project, connection: scope.connection) }
+        }
+    }
+
+    private var more: some View {
+        Menu {
+            Group {
+                if let chat = model.selectedChat, navigation.chatFilesCount > 0 {
+                    Button { model.toggleChatFiles() } label: {
+                        Label(L10n.text("Файлы чата · \(navigation.chatFilesCount)", "Chat files · \(navigation.chatFilesCount)"), systemImage: "doc.on.doc")
+                    }.id(chat.id)
                 }
-                .id(session.nativeID)
-            }
-            if !chat.isScheduledRecord { more(chat) }
-        } else if Self.showsBrowser(model), let project = model.selectedProject { // A worktree chat starts with its own browser profile.
-            NewChatBrowserProfilePicker(project: project.path, connection: model.currentAgent, ownerName: model.browserProfileOwnerName, selection: Binding(
-                get: { model.newChatBrowserProfiles[project.id] },
-                set: { model.newChatBrowserProfiles[project.id] = $0 }))
-                .disabled(model.sending)
+                if let folder = model.selectedWorkingDirectory {
+                    Button { model.toggleProjectFiles() } label: { Label(L10n.text("Файлы проекта (⇧⌘E)", "Project files (⇧⌘E)"), systemImage: "folder") }
+                    OpenTerminalMenu(folder: folder)
+                }
+                if let chat = model.selectedChat {
+                    if let browser { ChatBrowserMenu(state: browser, busy: model.isBusy(threadID: chat.id) || model.isChangingChat(chat.id)) }
+                    if !chat.isScheduledRecord { job(chat) }
+                    relatedChats(chat)
+                } else if newChatScope != nil, let project = model.selectedProject { // A worktree chat starts with its own browser profile.
+                    NewChatBrowserProfileMenu(store: newChatProfiles, ownerName: model.browserProfileOwnerName, selection: Binding(
+                        get: { model.newChatBrowserProfiles[project.id] },
+                        set: { model.newChatBrowserProfiles[project.id] = $0 }))
+                        .disabled(model.sending)
+                }
+            }.labelStyle(.titleAndIcon)
+        } label: {
+            Label(L10n.text("Ещё", "More"), systemImage: "ellipsis")
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().pointingHandCursor()
+        .help(L10n.text("Файлы, терминал, браузер агента и задача чата", "Files, terminal, agent browser and chat job"))
+        .accessibilityLabel(L10n.text("Ещё", "More"))
+        .popover(isPresented: $showingJob, arrowEdge: .bottom) {
+            if let chat = model.selectedChat { ChatJobPanel(model: model, chatID: chat.id, transcript: model.transcript) }
         }
     }
 
-    private func more(_ chat: Chat) -> some View {
-        let jobActive = model.chat(chat.id)?.job?.isActive == true
-        return Menu {
-            Button { showingJob = true } label: {
-                Label(jobActive ? L10n.text("Задача чата (активна)…", "Chat job (active)…") : L10n.text("Задача чата…", "Chat job…"),
-                      systemImage: jobActive ? "flag.fill" : "flag")
+    private func job(_ chat: Chat) -> some View {
+        let active = chat.job?.isActive == true
+        return Button { showingJob = true } label: {
+            Label(active ? L10n.text("Задача чата (активна)…", "Chat job (active)…") : L10n.text("Задача чата…", "Chat job…"),
+                  systemImage: active ? "flag.fill" : "flag")
+        }
+    }
+
+    /// A chat with a plan shows them in the plan's popover instead.
+    @ViewBuilder private func relatedChats(_ chat: Chat) -> some View {
+        if model.handoffPlans(forChat: chat).isEmpty, case let links = HandoffNavigationBar.links(model: model, chat: chat), links.parentID != nil || !links.children.isEmpty {
+            Menu {
+                if let id = links.parentID {
+                    if let parent = model.chat(id) { open(parent, L10n.text("Откуда: ", "From: "), "arrow.turn.up.left") }
+                    else { Text(verbatim: "switchboard-chat:\(id)") }
+                }
+                ForEach(links.children) { open($0, L10n.text("Продолжение: ", "Continued in: "), "arrow.turn.down.right") }
+            } label: {
+                Label(L10n.text("Связанные чаты", "Related chats"), systemImage: "link")
             }
-        } label: {
-            Label(L10n.text("Ещё", "More"), systemImage: "ellipsis.circle")
         }
-        .menuStyle(.borderlessButton).fixedSize().pointingHandCursor()
-        .help(L10n.text("Задача чата", "Chat job"))
-        .popover(isPresented: $showingJob, arrowEdge: .bottom) {
-            ChatJobPanel(model: model, chatID: chat.id, transcript: model.transcript)
-        }
+    }
+    private func open(_ chat: Chat, _ role: String, _ symbol: String) -> some View {
+        Button { Task { await model.openChat(chat) } } label: { Label(role + model.handoffChatLabel(chat), systemImage: symbol) }
     }
 }

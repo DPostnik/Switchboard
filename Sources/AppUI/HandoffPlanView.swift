@@ -200,6 +200,104 @@ private struct HandoffPlanRow: View {
     }
 }
 
+/// The open chat's handoff plan after its title in the toolbar; a click opens the steps and the related chats.
+struct ToolbarPlanChip: View {
+    @ObservedObject var model: WorkspaceModel
+    let chat: Chat
+    let width: CGFloat
+    /// The toolbar's own zoom, which stops where its fixed height ends.
+    let scale: CGFloat
+    @State private var showing = false
+    @State private var chosenPlanID: String?
+
+    struct Summary: Equatable {
+        let progress: String, short: String, title: String
+        var status: String?
+        var paused = false
+    }
+
+    /// The first plan still at work; without one, the chat's own.
+    @MainActor static func plan(_ plans: [HandoffPlan], _ model: WorkspaceModel) -> HandoffPlan? {
+        plans.first { plan in
+            let control = model.handoffPlanControl(for: plan.id)
+            return !control.isWithdrawn && control.cancelledAt == nil && !plan.isFinished(control: control)
+        } ?? plans.first
+    }
+
+    @MainActor static func summary(_ plan: HandoffPlan, chat: Chat, model: WorkspaceModel) -> Summary {
+        let control = model.handoffPlanControl(for: plan.id), total = plan.steps.count
+        let closed = control.cancelledAt != nil ? L10n.text("План отменён", "Plan cancelled")
+            : plan.isReplaced(control: control) ? L10n.text("План заменён", "Plan replaced")
+            : control.isWithdrawn ? L10n.text("План закрыт", "Plan closed") : nil
+        if let closed { return Summary(progress: closed, short: closed, title: plan.title) }
+        let activeChatIDs = Set(model.activeChats.lazy.filter { !$0.isScheduledRecord }.map(\.id))
+        guard let index = plan.highlightedStepIndex(chat: chat, control: control, activeChatIDs: activeChatIDs) else {
+            let done = plan.completedCount(control: control)
+            return Summary(progress: L10n.text("План: \(done) из \(total)", "Plan: \(done) of \(total)"), short: "\(done)/\(total)", title: plan.title)
+        }
+        var summary = Summary(progress: L10n.text("Шаг \(index + 1) из \(total)", "Step \(index + 1) of \(total)"), short: "\(index + 1)/\(total)", title: plan.steps[index].title)
+        if control.autoAdvanceEnabled, !plan.isFinished(control: control) {
+            summary.paused = control.pausedReason != nil
+            summary.status = summary.paused ? L10n.text("Пауза", "Paused") : "Auto"
+        }
+        return summary
+    }
+
+    /// The room for the whole text. Without the countdown, whose ticks must not lay out the toolbar.
+    @MainActor static func naturalWidth(_ model: WorkspaceModel, _ chat: Chat, scale: CGFloat) -> CGFloat {
+        guard let plan = plan(model.handoffPlans(forChat: chat), model) else { return 0 }
+        let summary = summary(plan, chat: chat, model: model)
+        let text = ([summary.progress, summary.title] + [summary.status].compactMap { $0 }).joined(separator: " · ")
+        return ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: fontSize(scale), weight: .medium)]).width) + 52 * scale
+    }
+    private static func fontSize(_ scale: CGFloat) -> CGFloat { (11.5 * scale).rounded() }
+
+    var body: some View {
+        let plans = model.handoffPlans(forChat: chat)
+        if let plan = Self.plan(plans, model) {
+            let summary = Self.summary(plan, chat: chat, model: model)
+            let countdown = model.handoffPlanCountdowns[plan.id.lowercased()]
+            let roomy = width >= 190 * scale
+            Button { showing.toggle() } label: {
+                HStack(spacing: 5 * scale) {
+                    Image(systemName: "list.number").foregroundStyle(AppPalette.accentDeep)
+                    if let countdown {
+                        Text(L10n.text("Шаг \(countdown.nextStepPosition) через \(countdown.remainingSeconds) с", "Step \(countdown.nextStepPosition) in \(countdown.remainingSeconds)s"))
+                            .monospacedDigit().foregroundStyle(AppPalette.accentDeep).fixedSize()
+                    } else {
+                        Text(roomy ? summary.progress : summary.short).foregroundStyle(AppPalette.ink).lineLimit(1).layoutPriority(1)
+                    }
+                    if roomy {
+                        Text(verbatim: "· " + summary.title).lineLimit(1).truncationMode(.tail)
+                        if countdown == nil, let status = summary.status {
+                            Text(verbatim: "· " + status).foregroundStyle(summary.paused ? AppPalette.attentionInk : AppPalette.positive).fixedSize()
+                        }
+                    }
+                }
+                .font(.system(size: Self.fontSize(scale), weight: .medium)).foregroundStyle(AppPalette.inkSoft)
+                .padding(.horizontal, 10 * scale).padding(.vertical, 3 * scale)
+                .background(AppPalette.subtle, in: Capsule()).contentShape(Capsule())
+            }
+            .buttonStyle(PointerButtonStyle(base: .plain))
+            .frame(maxWidth: width, alignment: .leading)
+            .help(plan.title + "\n" + ([summary.progress, summary.title] + [summary.status].compactMap { $0 }).joined(separator: " · ") + "\n"
+                  + L10n.text("Открыть шаги плана и связанные чаты", "Open the plan’s steps and related chats"))
+            .accessibilityLabel(([summary.progress, summary.title] + [summary.status].compactMap { $0 }).joined(separator: ", "))
+            .popover(isPresented: $showing, arrowEdge: .bottom) {
+                let shown = plans.first { $0.id == chosenPlanID } ?? plan
+                VStack(alignment: .leading, spacing: 0) {
+                    if plans.count > 1 {
+                        AppSelect(title: L10n.text("План", "Plan"), selection: Binding(get: { shown.id }, set: { chosenPlanID = $0 }),
+                                  options: plans.map { AppSelectOption(value: $0.id, title: $0.title) }, fullWidth: true)
+                            .padding([.horizontal, .top], 14)
+                    }
+                    HandoffPlanPopover(model: model, plan: shown, chat: chat).id(shown.id)
+                }.frame(width: 440)
+            }
+        }
+    }
+}
+
 extension HandoffPlan {
     /// The step named in the plan strip: the chat's own step, else the one at work, else one that needs the user, else the next pending one.
     func highlightedStepIndex(chat: Chat, control: HandoffPlanControl, activeChatIDs: Set<String>) -> Int? {
@@ -239,6 +337,7 @@ struct HandoffPlanPopover: View {
         let remainingSteps = model.remainingStepsForAutoAdvanceReview(plan: plan)
         let operatorBlocked = model.operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat.id)
         let parentIDs = plan.parentChatIDs(for: chat)
+        let children = HandoffNavigationBar.links(model: model, chat: chat).children
         let currentIndex = plan.highlightedStepIndex(chat: chat, control: control, activeChatIDs: activeChatIDs)
 
         VStack(alignment: .leading, spacing: .ui(10)) {
@@ -436,10 +535,21 @@ struct HandoffPlanPopover: View {
                 .background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: 8))
             }
 
-            if !parentIDs.isEmpty {
+            if !parentIDs.isEmpty || !children.isEmpty {
                 VStack(alignment: .leading, spacing: .ui(6)) {
-                    sectionTitle(L10n.text("Родительский чат", "Parent chat"))
-                    ForEach(parentIDs, id: \.self) { parentCard($0) }
+                    sectionTitle(L10n.text("Связанные чаты", "Related chats"))
+                    BoundedVerticalScroll(maxHeight: .ui(170)) {
+                        VStack(alignment: .leading, spacing: .ui(6)) {
+                            ForEach(parentIDs, id: \.self) { id in
+                                relatedCard(id, role: id == plan.sourceChatID
+                                            ? (model.chat(id)?.isCoordinator == true
+                                               ? L10n.text("Координатор · создатель плана", "Coordinator · plan creator")
+                                               : L10n.text("Создатель плана", "Plan creator"))
+                                            : L10n.text("Запущено из этого чата", "Launched from this chat"))
+                            }
+                            ForEach(children) { relatedCard($0.id, role: L10n.text("Продолжение вне плана", "Continued outside the plan")) }
+                        }
+                    }
                 }
             }
 
@@ -640,14 +750,9 @@ struct HandoffPlanPopover: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func parentCard(_ id: String) -> some View {
+    private func relatedCard(_ id: String, role: String) -> some View {
         let parent = model.chat(id)
         let label = parent.map(model.handoffChatLabel) ?? "switchboard-chat:\(id)"
-        let role = id == plan.sourceChatID
-            ? (parent?.isCoordinator == true
-               ? L10n.text("Координатор · создатель плана", "Coordinator · plan creator")
-               : L10n.text("Создатель плана", "Plan creator"))
-            : L10n.text("Запущено из этого чата", "Launched from this chat")
         return HStack(spacing: .ui(8)) {
             VStack(alignment: .leading, spacing: .ui(2)) {
                 Group {

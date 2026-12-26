@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- One window shell for Overview and Chats: the same left column with projects or chats and one footer, a compact icon switch, ‹ › with ⌘[ / ⌘] and a two-finger swipe through the visited pages; chats have a plan chip and one "…" menu in the header, and a single status line above the message field
+
 - Mobile remote on Mac no longer stops reconnecting permanently after a transient Supabase Realtime join error, malformed frame, or 403 response, and waking the display now restarts a remote channel that stopped in a failed state (logging its state in `remote`).
 
 - Completed, closed, replaced and stale handoff plans now leave the Overview project rows at once and open from one Plan archive row on the project's page, with search, steps, chat links and Restore; done chats are now auto-archived after 20 minutes by default (checked every 5 minutes; a stored 1-hour timeout moves to 20 minutes once, longer ones stay).

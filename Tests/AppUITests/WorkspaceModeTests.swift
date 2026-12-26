@@ -323,8 +323,8 @@ import AppTranscript
     }
 }
 
-/// In the middle of the window the switch was under the screen's notch; it stands after the window buttons in both modes. A sidebar
-/// shown at launch did not come back from Overview, because its own collapse was saved as the user's choice.
+/// In the middle of the window the switch was under the screen's notch; it stands after the window buttons in both modes. Both
+/// modes show the left column; only an expanded document hides it.
 @Test @MainActor func theSwitchStaysByTheWindowButtonsAndTheSidebarComesBack() async throws {
     _ = NSApplication.shared
     let fixture = ModeFixture(), model = fixture.model; defer { fixture.remove() }
@@ -349,7 +349,7 @@ import AppTranscript
     #expect(try #require(switchFrame()).width <= TitlebarModeSwitch.width)
     for _ in 0..<2 {
         model.showMode(.overview)
-        #expect(await fixture.eventually { sidebarShown() == false })
+        #expect(await fixture.eventually { sidebarShown() == true })
         #expect(atTheStart())
         model.showMode(.chats)
         #expect(await fixture.eventually { sidebarShown() == true })
@@ -379,7 +379,6 @@ import AppTranscript
 }
 
 /// The whole window with its toolbar: SWITCHBOARD_OVERVIEW_CAPTURE=<folder> SWITCHBOARD_OVERVIEW_LANGUAGE=ru|en.
-/// The sidebar must keep the user's choice of Chats across Overview.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["SWITCHBOARD_OVERVIEW_CAPTURE"] != nil))
 @MainActor func workspaceModeCapture() async throws {
     let environment = ProcessInfo.processInfo.environment
@@ -448,13 +447,31 @@ import AppTranscript
     model.documentExpanded = true
     try await Task.sleep(for: .milliseconds(700)); #expect(sidebarShown() == false)
     model.showMode(.overview); try await Task.sleep(for: .milliseconds(700)); #expect(sidebarShown() == false)
-    model.documentExpanded = false; try await Task.sleep(for: .milliseconds(700)); #expect(sidebarShown() == false)
+    model.documentExpanded = false; try await Task.sleep(for: .milliseconds(700)); #expect(sidebarShown() == true)
     model.showMode(.chats); try await Task.sleep(for: .milliseconds(700)); #expect(sidebarShown() == true)
     model.showMode(.overview); model.openAttention()
     AppThemeStore.shared.set(.midnightSlate); window.appearance = AppTheme.midnightSlate.nsAppearance; InterfaceZoom.shared.set(1.4)
     try await shot("7-tiles-dark-zoom"); state("zoom")
     model.showMode(.chats)
     try await shot("8-chats-dark-zoom"); state("chats zoom")
+}
+
+/// The line above the composer shows only what is active, in one row of a constant height.
+@Test @MainActor func theActivityStripIsOneLineAndDisappearsWhenIdle() async {
+    let fixture = ModeFixture(), model = fixture.model; defer { fixture.remove() }
+    #expect(ChatActivityStrip.segments(busy: false, work: false, servers: 0, queued: 0).isEmpty)
+    #expect(ChatActivityStrip.segments(busy: true, work: false, servers: 2, queued: 1) == [.turn, .servers, .queue])
+    func height(width: CGFloat) -> CGFloat {
+        let strip = ChatActivityStrip(model: model, chatID: "a", serverLabel: nil, folder: nil, columnWidth: 720,
+                                      fileDrop: ChatFileDrop(enabled: true, targeted: .constant(false)) { _ in }, serversOverride: [])
+        return NSHostingController(rootView: strip).sizeThatFits(in: CGSize(width: width, height: 1000)).height
+    }
+    #expect(height(width: 800) == 0)
+    model.state.queuedMessages = (0..<3).map {
+        QueuedMessage(id: "q\($0)", threadID: "a", projectID: fixture.first.id, text: longLine, model: "claude", effort: "")
+    }
+    let shown = height(width: 800)
+    #expect(shown > 0 && shown <= .ui(32) && height(width: 420) == shown)
 }
 
 private let longLine = String(repeating: "A long line about /Users/example/project/file.swift. ", count: 30)
