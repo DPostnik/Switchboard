@@ -48,6 +48,7 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
     /// `sharedRoots` are the app-level folders for every project (`SavedState.sharedRoots`); they join the project's own
     /// folders for roles that accept extra roots and never reach the Editor or the Reader.
     public func profile(for project: Project, sharedRoots: [AgentPermissionProfile.Root] = []) -> AgentPermissionProfile {
+        if id == AgentRoleID.autonomyFixWorker { return fixWorkerProfile(for: project) }
         var result = profile
         if case .project = result.filesystem {
             let roots = acceptsExtraRoots ? SharedRoots.merged(project: project, shared: sharedRoots) : []
@@ -79,9 +80,39 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
             return result
         }
         var result = profile(for: project, sharedRoots: sharedRoots)
+        if id == AgentRoleID.autonomyFixWorker { return result }
         for addOn in addOns { addOn.apply(to: &result) }
         return result
     }
+    /// Access sets that reach a sign-in or the Keychain; the autonomous worker never gets them or their commands.
+    static let fixWorkerExcludedPresets = ["github", "apple-signing"]
+    /// The autonomous worker gets its own project folder and toolchain sets only: nothing the user granted to the project for
+    /// attended work (folders, credentials, sockets, MCP servers), no network, and always the command sandbox.
+    private func fixWorkerProfile(for project: Project) -> AgentPermissionProfile {
+        // Audit mode runs unrestricted, so a stored profile with it is refused like one this build cannot read.
+        guard case .project = profile.filesystem, !profile.audit else { return Self.unreadableProfile }
+        var own = project
+        own.commandSandbox = true
+        own.accessPresets = project.accessPresets?.filter { !Self.fixWorkerExcludedPresets.contains($0) }
+        own.keychainItems = nil; own.proxyCredentials = nil
+        var result = profile
+        result.filesystem = .project(extraRoots: [])
+        result.network = false; result.webSearch = false; result.allowedDomains = nil
+        result.browser = .off; result.connectors = .off; result.cookieImport = .none
+        result.subagentRole = nil; result.mcpServers = nil; result.developmentEnvFiles = nil
+        result.commandSandbox = result.shell == .on ? own.commandSandbox(extraRoots: []) : nil
+        // A daemon socket would reach the network and other folders past the sandbox.
+        result.commandSandbox?.unixSockets = nil
+        let excluded = Self.fixWorkerExcludedPresets.compactMap(AccessPresetCatalog.preset).flatMap(\.unsandboxed).map(Self.commandWords)
+        result.commandSandbox?.unsandboxed.removeAll { command in
+            var words = Self.commandWords(command)
+            if let executable = words.first { words[0] = (executable as NSString).lastPathComponent }
+            // Either way round: "git" would also trust "git push".
+            return excluded.contains { $0.starts(with: words) || words.starts(with: $0) }
+        }
+        return result
+    }
+    private static func commandWords(_ command: String) -> [String] { command.split(whereSeparator: \.isWhitespace).map(String.init) }
 }
 
 /// An extra permission a chat adds to its role instead of switching to a wider one.
@@ -126,6 +157,10 @@ public enum RoleAddOn: String, Codable, CaseIterable, Identifiable, Sendable {
 
 public enum AgentRoleID {
     public static let reader = "reader", editor = "editor", developer = "developer", routineOperator = "routine-operator", fullOperator = "operator"
+    /// Internal: only the app starts chats with it.
+    public static let autonomyFixWorker = "autonomy-fix-worker"
+    /// Internal roles of any build start with this.
+    static let internalPrefix = "autonomy-"
     public static let order = [reader, editor, developer, routineOperator, fullOperator]
 }
 
@@ -164,8 +199,31 @@ public struct AgentRoleCatalog: Codable, Hashable, Sendable {
                   profile: .unrestricted)
     ]
 
-    public var all: [AgentRole] { Self.presets + custom.filter { role in !Self.presets.contains { $0.id == role.id } } }
-    public func role(_ id: String?) -> AgentRole? { id.flatMap { key in all.first { $0.id == key } } }
+    /// Roles the app itself assigns. No picker, project setting or scheduled job offers them.
+    public static let internalRoles: [AgentRole] = [
+        AgentRole(id: AgentRoleID.autonomyFixWorker, titleRU: "Автоисправление", titleEN: "Autonomous fix",
+                  summaryRU: "Служебная роль Switchboard: правит только файлы проекта и запускает проверки. Без сети, браузера, коннекторов и секретов.",
+                  summaryEN: "Internal Switchboard role: edits only project files and runs checks. No network, browser, connectors or secrets.",
+                  profile: .init(filesystem: .project(extraRoots: []), network: false, webSearch: false, shell: .on, projectWrites: .silent, browser: .off,
+                                 connectors: .off, cookieImport: .none, approvals: .ask,
+                                 commandInspection: .init(deny: preset(AgentRoleID.developer).profile.commandInspection.deny + ["git push", "gh ", "codesign"],
+                                                          ask: preset(AgentRoleID.developer).profile.commandInspection.ask)),
+                  acceptsExtraRoots: false)
+    ]
+    public static func internalRole(_ id: String) -> AgentRole? { internalRoles.first { $0.id == id } }
+
+    public var all: [AgentRole] { Self.presets + custom.filter { role in !(Self.presets + Self.internalRoles).contains { $0.id == role.id } } }
+    /// An internal role this build does not know stays closed: without a role a chat would fall back to its project's default.
+    /// Any other missing role is a deleted custom one and returns nil.
+    public func role(_ id: String?) -> AgentRole? {
+        guard let id else { return nil }
+        if let known = Self.internalRole(id) ?? all.first(where: { $0.id == id }) { return known }
+        guard id.hasPrefix(AgentRoleID.internalPrefix) else { return nil }
+        return AgentRole(id: id, titleRU: "Неизвестная служебная роль", titleEN: "Unknown internal role",
+                         summaryRU: "Эту роль создала другая версия Switchboard. Доступно только чтение проекта.",
+                         summaryEN: "Another version of Switchboard created this role. Only reading the project is allowed.",
+                         profile: AgentRole.unreadableProfile, acceptsExtraRoots: false)
+    }
     public static func preset(_ id: String) -> AgentRole { presets.first { $0.id == id }! }
     /// Roles the composer offers for an interactive chat.
     public var interactive: [AgentRole] { all }

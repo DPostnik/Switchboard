@@ -8,6 +8,8 @@ struct AutonomyIncidentsView: View {
     let model: WorkspaceModel
     let intake: AutonomyIncidentIntake
     var projectID: UUID?
+    @State private var actionError: [UUID: String] = [:]
+    @State private var busyIncidents: Set<UUID> = []
     static var maxHeight: CGFloat { .ui(190) }
 
     var body: some View {
@@ -40,8 +42,22 @@ struct AutonomyIncidentsView: View {
                     Text(verbatim: Self.diagnosisText(outcome)).font(.ui(.callout)).foregroundStyle(AppPalette.ink).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let error = actionError[incident.id] {
+                    Text(verbatim: error).font(.ui(.caption)).foregroundStyle(AppPalette.attentionInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         } buttons: {
+            if incident.state == .installedUnpublished {
+                Button(L10n.text("Повторить публикацию", "Retry publish")) {
+                    runIncidentAction(incident.id) { try await model.autonomyEngine.retryUnpublishedPublish(incident.id) }
+                }
+                .buttonStyle(AppButtonStyle(compact: true)).disabled(busyIncidents.contains(incident.id)).fixedSize()
+                Button(L10n.text("Откатить на прошлую сборку", "Revert to previous build")) {
+                    runIncidentAction(incident.id) { try await model.autonomyEngine.revertToPreviousBuild(incident.id) }
+                }
+                .buttonStyle(AppButtonStyle(compact: true)).disabled(busyIncidents.contains(incident.id)).fixedSize()
+            }
             if let chat {
                 Button(L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } }
                     .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).fixedSize()
@@ -53,14 +69,40 @@ struct AutonomyIncidentsView: View {
         .accessibilityLabel(title)
     }
 
+    private func runIncidentAction(_ id: UUID, _ action: @escaping () async throws -> Void) {
+        guard !busyIncidents.contains(id) else { return }
+        busyIncidents.insert(id)
+        actionError[id] = nil
+        Task {
+            defer { busyIncidents.remove(id) }
+            do { try await action() } catch { actionError[id] = error.localizedDescription }
+        }
+    }
+
     private func caption(_ incident: AutonomyIncident) -> String {
         var parts = [incident.projectID.flatMap(model.project)?.name ?? "Switchboard", incident.lastSeen.formatted(date: .abbreviated, time: .shortened)]
         if incident.occurrences > 1 { parts.append(L10n.text("повторялось: \(incident.occurrences)", "seen \(incident.occurrences) times")) }
-        if incident.state == .triaging { parts.append(L10n.text("выясняю причину", "finding the cause")) }
+        if let stateLabel = Self.stateLabel(incident.state) { parts.append(stateLabel) }
         if let diagnosis = incident.diagnosis {
             parts.append(L10n.text("диагноз: ", "diagnosed by ") + LocalHistory.agentName(for: AgentID(rawValue: diagnosis.agent)) + ", " + diagnosis.model)
         }
         return parts.joined(separator: " · ")
+    }
+
+    static func stateLabel(_ state: AutonomyIncidentState, language: AppLanguage = L10n.language) -> String? {
+        switch state {
+        case .triaging: L10n.text("выясняю причину", "finding the cause", language: language)
+        case .fixing: L10n.text("готовлю исправление", "preparing a fix", language: language)
+        case .verifying: L10n.text("проверяю в песочнице", "verifying in sandbox", language: language)
+        case .evaluating: L10n.text("независимая проверка", "independent evaluation", language: language)
+        case .awaitingWindow: L10n.text("жду окно перезапуска", "waiting for restart window", language: language)
+        case .installing: L10n.text("ставлю сборку", "installing build", language: language)
+        case .restartIssued: L10n.text("перезапускаю приложение", "restarting app", language: language)
+        case .postRestartSoak: L10n.text("контрольное наблюдение (10 мин)", "post-restart soak (10 min)", language: language)
+        case .publishing: L10n.text("публикую изменения", "publishing changes", language: language)
+        case .installedUnpublished: L10n.text("установлено, не опубликовано", "installed, not published", language: language)
+        case .detected, .quarantined, .resolved, .ignored: nil
+        }
     }
 
     /// The likely cause, what the diagnosis suggests, and its advice, each on a line. The texts are a model's and shown as plain text.
@@ -86,6 +128,8 @@ struct AutonomyIncidentsView: View {
 
     static func tag(_ incident: AutonomyIncident) -> OverviewTag {
         if incident.state == .quarantined { return OverviewTag(title: L10n.text("Ждёт решения", "Needs a decision"), tone: .attention) }
+        if incident.state == .installedUnpublished { return OverviewTag(title: L10n.text("Не опубликовано", "Unpublished"), tone: .attention) }
+        if incident.state == .postRestartSoak { return OverviewTag(title: L10n.text("Наблюдение", "Soaking"), tone: .neutral) }
         return switch incident.severity {
         case .p0: OverviewTag(title: L10n.text("Критично", "Critical"), tone: .problem)
         case .p1: OverviewTag(title: L10n.text("Ошибка", "Error"), tone: .problem)

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Opt-in live self-healing for Switchboard (`off` / `shadow` / `live` in Settings, with Overview status and Retry Publish / Revert controls for unpublished builds): runs a narrow `autonomy-fix-worker`, verifies fixes in three separate `nono` stages with independent evaluation, restarts via the Watchdog in idle windows, and publishes only after a 10-minute post-restart soak.
+
 - Settings can install the watchdog, a separate script that will take back a build made by Switchboard itself, with the previous build and data, when that build does not start; ordinary restarts work as before, and automatic repair is still not available.
 
 - New opt-in shadow mode (off by default, next to Autonomy in Settings): an isolated model without tools names the likely cause of the problems listed in Overview, within 6 an hour and 24 a day and only with 20% of the limit left, trying Antigravity, Codex and Claude in an order you can change; it changes and starts nothing, and automatic repair is not available yet.

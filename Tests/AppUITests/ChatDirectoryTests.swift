@@ -308,6 +308,31 @@ private func writeState(_ rows: [String: Any], to url: URL) throws {
     }
 }
 
+@Test(arguments: [AgentConnectionID.appClaude, .originalCodex, AgentIntegrationFactory.antigravityProfile.connection]) @MainActor
+func theFixWorkerControlsNeitherTheAppNorOtherChats(connection: AgentConnectionID) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = WorkspaceModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
+    let project = Project(path: root.path)
+    var chat = Chat(session: .init(connection: connection, nativeID: UUID().uuidString), projectID: project.id, title: "Fix", model: "")
+    chat.roleID = AgentRoleID.autonomyFixWorker
+    model.state.projects = [project]; model.state.chats = [chat]
+    defer { ChatReferences.remove(chat: chat.id) }
+    let role = chat.resolvedRole(in: project, catalog: model.roleCatalog)
+    let forbidden = [ChatDirectory.Flag.handoffInbox, ChatDirectory.Flag.handoffPlans, ChatDirectory.Flag.crossReviewInbox, ChatDirectory.Flag.codingWorker, ChatDirectory.Flag.appState,
+                     ChatDirectory.Flag.scheduleControl, ChatDirectory.Flag.chatArchive, ChatDirectory.Flag.chatControl]
+    let sent = try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer))
+    for coordinator in [false, true] {
+        let reserved = try #require(model.initialChatDirectoryArguments(id: chat.id, agent: connection, projectPath: root.path, permissions: role.profile(for: project),
+                                                                        roleID: role.id, coordinator: coordinator, script: directoryServer))
+        #expect(coordinator || reserved == sent)
+        for flag in forbidden { #expect(!reserved.contains(flag), "\(flag)") }
+    }
+    for flag in forbidden { #expect(!sent.contains(flag), "\(flag)") }
+    #expect(sent.contains(ChatDirectory.Flag.diagnosticsProject))
+}
+
 @Test(arguments: [AgentConnectionID.appClaude, .originalCodex]) @MainActor
 func reservedChatToolScopeMatchesItsFirstSend(connection: AgentConnectionID) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

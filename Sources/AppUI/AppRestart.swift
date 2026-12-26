@@ -224,7 +224,10 @@ struct RestartContinuation: Codable, Equatable {
     /// A restart that a person or a chat asked for. It takes the place of a waiting autonomous one, whose files stay as they are.
     func enqueueRestart(now: Date = Date()) {
         guard !terminating else { return }
-        if kind != .manual { AppLog.lifecycle.notice("A manual restart replaces the waiting autonomous one") }
+        if case .autonomousWatchdog(let restart) = kind {
+            AppLog.lifecycle.notice("A manual restart replaces the waiting autonomous one")
+            delegate?.model?.autonomyEngine.restartWithdrawn(restart)
+        }
         kind = .manual
         enqueue(now: now)
     }
@@ -254,6 +257,7 @@ struct RestartContinuation: Codable, Equatable {
         if requested {
             AppLog.lifecycle.notice("Restart request cancelled; it waited for: \(self.blockers.joined(separator: "; "), privacy: .public)")
         }
+        if case .autonomousWatchdog(let restart) = kind { delegate?.model?.autonomyEngine.restartWithdrawn(restart) }
         requested = false; kind = .manual; announced = false; timer?.invalidate(); timer = nil
         continuationChatIDs = []; continuationTitles = [:]; blockers = []
         continuationRequestedAt = [:]; initiatorRecoveryAttemptedAt = [:]; initiatorProtectedAt = [:]
@@ -305,6 +309,7 @@ struct RestartContinuation: Codable, Equatable {
     func evaluatePendingRestart(now: Date = Date()) -> Step {
         guard requested, !terminating, let model = delegate?.model else { return .wait }
         for chatID in continuationChatIDs { recoverInitiator(chatID, model: model, now: now) }
+        model.autonomyEngine.stopStalledTasksForRestart(now: now)
         let reasons = model.restartBlockers
         if reasons != blockers {
             blockers = reasons

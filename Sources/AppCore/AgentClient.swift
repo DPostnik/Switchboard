@@ -270,4 +270,23 @@ public actor AgentGenerationRunner {
             Task { await integration.cancelGeneration(request.id) }
         }
     }
+    /// One isolated opinion about a candidate fix; `input` comes from `AutonomyFixEvaluator.encode`. Cancelling the calling task stops it.
+    public func autonomyFixEvaluate(input: String, model: String, route: RequestRoute, environment: AgentGenerationEnvironment,
+                                    language: AppLanguage = L10n.language) async throws -> (outcome: AutonomyFixEvaluator.Outcome, usage: AgentUsage?) {
+        let context = try await integration.descriptor().value().context
+        let request = AgentGenerationRequest(source: nil, recipe: .autonomyFixEvaluateV1, historicalInput: input,
+            model: .init(context: context, model: model), route: route.agentRoute, language: language.rawValue)
+        try Task.checkCancellation()
+        active = request.id; defer { active = nil }
+        return try await withTaskCancellationHandler {
+            let result = await integration.generate(request, environment: environment, willStart: { try Task.checkCancellation() })
+            try Task.checkCancellation()
+            guard case .autonomyFixEvaluate(let outcome, let usage) = try result.value() else {
+                throw AgentOperationFailure(rejection: .invalidResponse, failure: nil)
+            }
+            return (outcome, usage)
+        } onCancel: { [integration] in
+            Task { await integration.cancelGeneration(request.id) }
+        }
+    }
 }

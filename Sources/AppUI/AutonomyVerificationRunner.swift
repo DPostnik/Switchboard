@@ -1,0 +1,558 @@
+import AgentContract
+import AppCore
+import CryptoKit
+import Darwin
+import Foundation
+
+/// The candidate of one autonomous fix, named by git objects only.
+struct AutonomyCandidate: Equatable, Sendable {
+    let incidentID: UUID
+    let baseSHA: String
+    let tree: String
+    let title: String
+}
+struct AutonomyStagedBuild: Equatable, Sendable {
+    let bootNonce: String
+    let batchID: String
+    let bundleSHA256: String
+}
+
+enum AutonomyVerificationFailure: Error, Equatable, Sendable {
+    /// The project does not allow this stage now; the text names what is missing.
+    case notAllowed(String)
+    /// The rights changed or autonomy was switched off while a stage ran.
+    case revoked
+    case boundary(String), git(String), files(String)
+    case staleBase, tampered, queueBusy, noTests
+    case testsFailed(log: String), commandFailed(status: Int32, log: String)
+    case timedOut, processesAlive
+    case bundle(String)
+    /// The push may have reached the remote. Never repeat it without a look at the remote.
+    case uncertain(String)
+
+    /// Stable text for the ledger; never the output of a command.
+    var code: String {
+        switch self {
+        case .notAllowed(let what): "not_allowed_" + what
+        case .revoked: "revoked"
+        case .boundary: "boundary_unavailable"
+        case .git: "git_failed"
+        case .files: "files_failed"
+        case .staleBase: "stale_base"
+        case .tampered: "git_folder_changed"
+        case .queueBusy: "verification_queue_busy"
+        case .noTests: "no_tests_selected"
+        case .testsFailed: "tests_failed"
+        case .commandFailed: "command_failed"
+        case .timedOut: "timed_out"
+        case .processesAlive: "processes_alive"
+        case .bundle(let what): "bundle_" + what
+        case .uncertain: "push_uncertain"
+        }
+    }
+}
+
+/// What the engine needs from the verification; tests replace it.
+@MainActor protocol AutonomyVerifying: AnyObject {
+    func runTests(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String
+    func build(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> AutonomyStagedBuild
+    func publish(_ candidate: AutonomyCandidate, batchID: String, bundleSHA256: String, gitIntegrity: String) async throws(AutonomyVerificationFailure) -> String
+    /// Ends the running stage; a push that already started goes on, and its outcome counts as uncertain.
+    func stop()
+}
+
+/// Host-side git for autonomous work. Settings of the repository can neither run a program nor change an answer.
+enum AutonomyGit {
+    static func run(_ arguments: [String], in directory: String, input: Data? = nil, environment: [String: String] = [:],
+                    timeout: TimeInterval = 120) async throws(AutonomyVerificationFailure) -> Data {
+        let runner = GitRunner(timeout: timeout, environment: AutonomyProtectedPaths.hardenedEnvironment.merging(environment) { _, new in new })
+        let result: GitRunner.Result
+        do { result = try await runner.run(AutonomyProtectedPaths.hardenedArguments + arguments, in: directory, input: input) }
+        catch { throw .git("\(arguments.first ?? ""): \(error)") }
+        guard result.succeeded else { throw .git("\(arguments.first ?? ""): \(result.errors.prefix(300))") }
+        return result.output
+    }
+    private static func line(_ data: Data) -> String { String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    static func main(in repository: String) async throws(AutonomyVerificationFailure) -> String {
+        line(try await run(["rev-parse", "--verify", "refs/heads/main^{commit}"], in: repository))
+    }
+    static func patch(from base: String, to tree: String, in repository: String) async throws(AutonomyVerificationFailure) -> Data {
+        try await run(["diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-relative", "--no-color",
+                       "--src-prefix=a/", "--dst-prefix=b/", base, tree, "--"], in: repository)
+    }
+    /// The files of `worktree` as a tree, through a private index: the worker's own index and commits decide nothing.
+    static func snapshot(of worktree: String, base: String) async throws(AutonomyVerificationFailure) -> String {
+        try await withIndex { index async throws(AutonomyVerificationFailure) in
+            _ = try await run(["read-tree", base], in: worktree, environment: index)
+            _ = try await run(["add", "-A", "--", "."], in: worktree, environment: index)
+            return line(try await run(["write-tree"], in: worktree, environment: index))
+        }
+    }
+    /// The same change on a newer base; fails on a conflict.
+    static func rebase(_ tree: String, from base: String, onto newBase: String, in repository: String) async throws(AutonomyVerificationFailure) -> String {
+        let change = try await patch(from: base, to: tree, in: repository)
+        return try await withIndex { index async throws(AutonomyVerificationFailure) in
+            _ = try await run(["read-tree", newBase], in: repository, environment: index)
+            _ = try await run(["apply", "--cached", "--3way", "--whitespace=nowarn", "-"], in: repository, input: change, environment: index)
+            return line(try await run(["write-tree"], in: repository, environment: index))
+        }
+    }
+    private static func withIndex(_ body: ([String: String]) async throws(AutonomyVerificationFailure) -> String) async throws(AutonomyVerificationFailure) -> String {
+        let index = FileManager.default.temporaryDirectory.appendingPathComponent("autonomy-index-" + UUID().uuidString).path
+        defer { unlink(index); unlink(index + ".lock") }
+        return try await body(["GIT_INDEX_FILE": index])
+    }
+    /// The commit `main` has on the remote; nil when it cannot be read. Without a credential helper, so only for a readable remote.
+    static func remoteMain(in repository: String) async -> String? {
+        guard let output = try? await run(["ls-remote", "--refs", "origin", "refs/heads/main"], in: repository, timeout: 30) else { return nil }
+        let lines = String(decoding: output, as: UTF8.self).split(separator: "\n")
+        return lines.count == 1 ? lines[0].split(whereSeparator: \.isWhitespace).first.map(String.init) : nil
+    }
+    /// One hash over the repository settings and hooks, which `git push` would run with the user's sign-in.
+    static func integrity(of repository: String) throws(AutonomyVerificationFailure) -> String {
+        let folder = URL(fileURLWithPath: repository).appendingPathComponent(".git"), manager = FileManager.default
+        var info = stat()
+        guard lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { throw .tampered }
+        var hash = SHA256()
+        for name in ["config", "config.worktree"] {
+            let file = folder.appendingPathComponent(name).path
+            guard lstat(file, &info) == 0 else { hash.update(data: Data("\(name) missing\0".utf8)); continue }
+            guard info.st_mode & S_IFMT == S_IFREG, let data = manager.contents(atPath: file) else { throw .tampered }
+            hash.update(data: Data("\(name) \(data.count)\0".utf8) + data)
+        }
+        let hooks = folder.appendingPathComponent("hooks")
+        if lstat(hooks.path, &info) == 0 {
+            guard info.st_mode & S_IFMT == S_IFDIR, let tree = try? AutonomyWatchdog.bundleSHA256(at: hooks) else { throw .tampered }
+            hash.update(data: Data(tree.utf8))
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// Verifies, builds and publishes a candidate in three separate sandboxes, without any model. Each one is planned from the
+/// project's settings at that moment, and a stage whose rights change while it runs is ended at once.
+@MainActor final class AutonomyVerificationRunner: AutonomyVerifying {
+    enum Stage: String, CaseIterable, Sendable {
+        /// The candidate's own tests: untrusted code without network, signing, GitHub or the repository.
+        case tests
+        /// Trusted build scripts with the signing identity; no candidate code runs.
+        case build
+        /// The only stage with GitHub.
+        case publish
+    }
+    struct Sandbox: Hashable, Sendable {
+        let launch: ExternalSandboxLaunch
+        let blocksNetwork: Bool
+        func command(_ executable: String, _ arguments: [String]) -> (executable: URL, arguments: [String]) {
+            var command = launch.command(provider: URL(fileURLWithPath: executable), arguments: arguments)
+            // A plan without domains leaves the network open, so the tests need nono's own switch.
+            if blocksNetwork, let helper = command.arguments.firstIndex(of: launch.helper.executable.path) {
+                command.arguments.insert("--block-net", at: helper + 2)
+            }
+            return command
+        }
+    }
+    struct Command: Sendable {
+        let stage: Stage
+        let sandbox: Sandbox
+        let executable: String
+        let arguments: [String]
+        let directory: String
+        let timeout: TimeInterval
+        /// False only for the push.
+        var interruptible = true
+    }
+    struct Completion: Equatable, Sendable {
+        let status: Int32
+        let log: String
+    }
+
+    static let testTimeout: TimeInterval = 2700, buildTimeout: TimeInterval = 3600, publishTimeout: TimeInterval = 300
+    private weak var model: WorkspaceModel?
+    private let project: () -> Project?
+    /// Tests answer themselves instead of starting a process.
+    var execute: (@MainActor (Command) async throws(AutonomyVerificationFailure) -> Completion)?
+    /// A new value ends whatever ran before it.
+    private var session = UUID()
+    private(set) var isPushing = false
+    private var stoppedWhilePushing = false
+
+    init(model: WorkspaceModel, project: @escaping () -> Project?) { self.model = model; self.project = project }
+
+    func stop() {
+        if isPushing { stoppedWhilePushing = true } else { session = UUID() }
+    }
+
+    // MARK: - Sandboxes
+
+    /// The rights of a stage out of the project's current settings; never more than the Developer role has there.
+    static func profile(_ stage: Stage, for project: Project) throws(AutonomyVerificationFailure) -> AgentPermissionProfile {
+        guard project.commandSandbox != false else { throw .notAllowed("command_sandbox") }
+        let needed = stage == .build ? "apple-signing" : "github", other = stage == .build ? "github" : "apple-signing"
+        var own = project
+        own.keychainItems = nil; own.proxyCredentials = nil
+        guard stage != .tests else {
+            guard let role = AgentRoleCatalog.internalRole(AgentRoleID.autonomyFixWorker) else { throw .notAllowed("role") }
+            var result = role.profile(for: own)
+            // The planner refuses a role without network; `Sandbox.blocksNetwork` closes it.
+            result.network = true
+            return result
+        }
+        guard own.accessPresets?.contains(needed) == true else { throw .notAllowed(needed) }
+        own.accessPresets = own.accessPresets?.filter { $0 != other }
+        var result = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: own)
+        guard case .project = result.filesystem, result.shell == .on, result.commandSandbox != nil else { throw .notAllowed("role") }
+        result.filesystem = .project(extraRoots: [])
+        result.mcpServers = nil; result.developmentEnvFiles = nil; result.audit = false
+        result.commandSandbox?.unixSockets = nil
+        // The user may also trust these commands one by one, outside the access sets.
+        let refused: Set<String> = stage == .build ? ["git", "gh"] : ["codesign", "security"]
+        result.commandSandbox?.unsandboxed.removeAll { command in
+            command.split(whereSeparator: \.isWhitespace).first.map { refused.contains(($0 as NSString).lastPathComponent) } ?? true
+        }
+        return result
+    }
+
+    static func sandbox(_ stage: Stage, project: Project, workspace: String, reads: [String], closed: [String], workerID: String,
+                        helper: Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>, resources: URL?) throws(AutonomyVerificationFailure) -> Sandbox {
+        var project = project
+        // A role may write to its project's folder; for the tests that is the copy, never the repository.
+        if stage == .tests { project.path = workspace }
+        let profile = try profile(stage, for: project)
+        var input = ExternalSandboxPlanner.Input(project: workspace, profile: profile,
+            providerHome: ExternalSandboxLocations.workers.appendingPathComponent(workerID + "/tmp", isDirectory: true),
+            providerExecutable: URL(fileURLWithPath: "/usr/bin/env"), resources: resources, workerID: workerID)
+        input.attachmentDirectories = []
+        input.appServers = false
+        input.extraReads = reads
+        let plan: ExternalSandboxPlan
+        switch ExternalSandboxPlanner.plan(input, helper: helper) {
+        case .failure(let reason): throw .boundary(reason.description())
+        case .success(let value): plan = value
+        }
+        guard case .success(let verified) = helper else { throw .boundary("helper") }
+        // Whatever the settings say, no stage writes where the next one looks.
+        let closed = closed.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+        for grant in plan.grants where grant.mode == .allow || grant.mode == .allowFile {
+            guard !closed.contains(where: { $0 == grant.path || $0.hasPrefix(grant.path + "/") || grant.path.hasPrefix($0 + "/") }) else { throw .notAllowed("folder") }
+        }
+        let mediated = Set(plan.commands.map(\.name))
+        let forbidden: Set<String> = switch stage {
+        case .tests: ["codesign", "security", "git", "gh"]
+        case .build: ["git", "gh"]
+        case .publish: ["codesign", "security"]
+        }
+        guard mediated.isDisjoint(with: forbidden) else { throw .notAllowed("command") }
+        if stage == .build, !mediated.contains("codesign") { throw .notAllowed("apple-signing") }
+        if stage == .publish, !mediated.contains("git") { throw .notAllowed("github") }
+        return Sandbox(launch: .init(plan: plan, helper: verified), blocksNetwork: stage == .tests)
+    }
+
+    private struct Workspace { let stage: Stage; let path: String; let reads: [String]; let workerID: String }
+    private func currentProject() throws(AutonomyVerificationFailure) -> Project {
+        guard let project = project() else { throw .notAllowed("project") }
+        return project
+    }
+    private func sandbox(_ workspace: Workspace) throws(AutonomyVerificationFailure) -> Sandbox {
+        guard let model else { throw .revoked }
+        let project = try currentProject(), watchdog = model.autonomyWatchdog.watchdog.folder.path
+        let closed = workspace.stage == .tests ? [project.path, model.autonomyWatchdog.dataFolder.path, model.hostBundle.bundle.path] : [watchdog]
+        return try Self.sandbox(workspace.stage, project: project, workspace: workspace.path, reads: workspace.reads, closed: closed,
+                                workerID: workspace.workerID, helper: model.proposalBoundaryHelper(), resources: model.proposalBoundaryResources)
+    }
+
+    // MARK: - Processes
+
+    /// Runs one command to its end. The result is read only after every process of the stage is gone.
+    private func run(_ workspace: Workspace, _ executable: String, _ arguments: [String], timeout: TimeInterval, session: UUID,
+                     interruptible: Bool = true) async throws(AutonomyVerificationFailure) -> Completion {
+        guard session == self.session, !Task.isCancelled else { throw .revoked }
+        let command = Command(stage: workspace.stage, sandbox: try sandbox(workspace), executable: executable, arguments: arguments,
+                              directory: workspace.path, timeout: timeout, interruptible: interruptible)
+        let completion = if let execute { try await execute(command) } else { try await start(command, workspace, session: session) }
+        guard !interruptible || (session == self.session && !Task.isCancelled) else { throw .revoked }
+        return completion
+    }
+
+    private func start(_ command: Command, _ workspace: Workspace, session: UUID) async throws(AutonomyVerificationFailure) -> Completion {
+        let plan = command.sandbox.launch.plan, authority = plan.authority, settings = project()
+        let label = "autonomy:" + plan.workerID, log = plan.worker.appendingPathComponent("output.log")
+        let child = Process()
+        defer { plan.removeWorkerFolder() }
+        do {
+            try plan.materialize()
+            try Data().write(to: log)
+            // A file outside the sandbox's grants: the process can only append to it.
+            let output = try FileHandle(forWritingTo: log)
+            child.standardOutput = output; child.standardError = output
+        } catch { throw .files(error.localizedDescription) }
+        let launch = command.sandbox.command(command.executable, command.arguments)
+        child.executableURL = launch.executable; child.arguments = launch.arguments
+        child.currentDirectoryURL = URL(fileURLWithPath: command.directory)
+        child.standardInput = FileHandle.nullDevice
+        var environment = ProcessInfo.processInfo.environment.filter { ["HOME", "USER", "LOGNAME", "LANG", "SHELL"].contains($0.key) }
+        environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        environment.merge(plan.environment) { _, new in new }
+        environment.merge(ProcessLabels.environment(chat: label)) { _, new in new }
+        child.environment = environment
+        ProcessSweeper.shared.begin(chat: label)
+        defer { ProcessSweeper.shared.end(chat: label) }
+        do { try child.run() } catch { throw .files(error.localizedDescription) }
+        let group = child.processIdentifier, deadline = Date().addingTimeInterval(command.timeout)
+        var failure: AutonomyVerificationFailure?, checked = settings
+        while child.isRunning {
+            let now = project()
+            if now != checked {
+                checked = now
+                // Any other setting of the project may change without ending the stage.
+                if (try? sandbox(workspace))?.launch.plan.authority != authority { failure = .revoked; break }
+            }
+            if command.interruptible, session != self.session || Task.isCancelled { failure = .revoked; break }
+            if Date() > deadline { failure = .timedOut; break }
+            // A cancelled task does not sleep; a push goes on without keeping the CPU busy.
+            await Task.detached { try? await Task.sleep(for: .milliseconds(100)) }.value
+        }
+        guard await Self.confirmExit(of: child, group: group, label: label) else { throw .processesAlive }
+        if let failure { throw failure }
+        return Completion(status: child.terminationReason == .exit ? child.terminationStatus : 128 + child.terminationStatus, log: Self.tail(log))
+    }
+
+    /// Ends what is left of the stage and returns true once nothing of it runs any more.
+    static func confirmExit(of child: Process, group: Int32, label: String, limit: Duration = .seconds(15)) async -> Bool {
+        ProcessGroupTerminator.terminate(group: group)
+        let deadline = ContinuousClock.now + limit
+        while ContinuousClock.now < deadline {
+            // The label also finds a process that left the group.
+            let left = await Task.detached { ProcessTable.current().filter { $0.chat == label }.map(\.pid) }.value
+            if !child.isRunning, killpg(group, 0) != 0, errno == ESRCH, left.isEmpty { return true }
+            for pid in left where pid != group { kill(pid, SIGKILL) }
+            await Task.detached { try? await Task.sleep(for: .milliseconds(200)) }.value
+        }
+        return false
+    }
+
+    static func tail(_ file: URL, limit: Int = AutonomyFixEvaluator.maximumLogBytes) -> String {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return "" }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0, window = UInt64(limit * 8)
+        try? handle.seek(toOffset: size > window ? size - window : 0)
+        var data = (try? handle.readToEnd()) ?? Data()
+        // A secret cut in half would no longer look like one, so the first, partial line goes.
+        if size > window { data = data.firstIndex(of: UInt8(ascii: "\n")).map { data.suffix(from: $0 + 1) } ?? Data() }
+        let text = CodingWorkerRedaction.redact(String(decoding: data, as: UTF8.self))
+        return String(decoding: text.utf8.suffix(limit).drop { $0 & 0xC0 == 0x80 }, as: UTF8.self)
+    }
+
+    // MARK: - Files
+
+    private static func createFolder(_ url: URL) throws(AutonomyVerificationFailure) {
+        do {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        } catch { throw .files(error.localizedDescription) }
+    }
+    static func extract(_ paths: [String], of commit: String, from repository: String, to folder: URL) async throws(AutonomyVerificationFailure) {
+        let archive = try await AutonomyGit.run(["archive", "--format=tar", commit, "--"] + paths, in: repository)
+        try createFolder(folder)
+        let tar = GitRunner(executable: "/usr/bin/tar", timeout: 120, passesDirectoryFlag: false)
+        guard let result = try? await tar.run(["-xf", "-"], in: folder.path, input: archive), result.succeeded else { throw .files("tar") }
+    }
+    /// The verification scripts of the base commit in a folder that no agent can write. Made anew each time.
+    func materializeScripts(_ baseSHA: String, repository: String) async throws(AutonomyVerificationFailure) -> URL {
+        guard let model else { throw .revoked }
+        let root = model.autonomyWatchdog.watchdog.folder.appendingPathComponent("verify-scripts", isDirectory: true)
+        let target = root.appendingPathComponent(baseSHA, isDirectory: true), partial = root.appendingPathComponent(".partial-" + UUID().uuidString, isDirectory: true)
+        try Self.createFolder(root)
+        // Folders of older bases have no use.
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] { try? FileManager.default.removeItem(at: root.appendingPathComponent(name)) }
+        try await Self.extract(["scripts", "app-identity.json"], of: baseSHA, from: repository, to: partial)
+        guard rename(partial.path, target.path) == 0 else { throw .files("rename") }
+        return target
+    }
+
+    // MARK: - V1: tests
+
+    /// Names of the tests in the test files that the candidate changes.
+    static func testFilter(_ candidate: AutonomyCandidate, in repository: String) async throws(AutonomyVerificationFailure) -> String {
+        let names = String(decoding: try await AutonomyGit.run(["diff", "--name-only", "--no-renames", "--no-ext-diff", "--diff-filter=AM", "-z", candidate.baseSHA, candidate.tree,
+                                                               "--", "Tests"], in: repository), as: UTF8.self)
+        var tests: Set<String> = []
+        for path in names.split(separator: "\0") where path.hasSuffix(".swift") {
+            let text = String(decoding: try await AutonomyGit.run(["show", candidate.tree + ":" + path], in: repository), as: UTF8.self)
+            // The attribute and its function may stand on different lines.
+            for match in text.matches(of: #/@Test\b(?:(?!@Test\b)[\s\S])*?\bfunc\s+(\w+)/#) { tests.insert(String(match.1)) }
+            for match in text.matches(of: #/\bfunc\s+(test\w+)\s*\(/#) { tests.insert(String(match.1)) }
+        }
+        guard !tests.isEmpty else { throw .noTests }
+        return "[./](" + tests.sorted().joined(separator: "|") + ")(\\(|$)"
+    }
+
+    func runTests(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String {
+        let session = session, repository = try currentProject().path
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("autonomy-test-" + UUID().uuidString.lowercased(), isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let filter = try await Self.testFilter(candidate, in: repository)
+        try await Self.extract([], of: candidate.baseSHA, from: repository, to: folder)
+        let patch = try await AutonomyGit.patch(from: candidate.baseSHA, to: candidate.tree, in: repository)
+        // Outside a repository `git apply` changes plain files; the ceiling keeps it from finding one above.
+        _ = try await AutonomyGit.run(["apply", "--whitespace=nowarn", "-"], in: folder.path, input: patch,
+                                      environment: ["GIT_CEILING_DIRECTORIES": folder.deletingLastPathComponent().path])
+        let workspace = Workspace(stage: .tests, path: folder.path, reads: [], workerID: Self.workerID())
+        let result = try await run(workspace, "/usr/bin/xcrun", ["swift", "test", "--disable-sandbox", "--filter", filter], timeout: Self.testTimeout, session: session)
+        guard result.status == 0 else { throw .testsFailed(log: result.log) }
+        guard result.log.firstMatch(of: #/Test run with [1-9]\d* tests?\b/#) != nil else { throw .noTests }
+        return result.log
+    }
+    private static func workerID() -> String { "verify-" + UUID().uuidString.lowercased().prefix(8) }
+
+    // MARK: - V2: build
+
+    private struct Manifest: Encodable {
+        struct Check: Encodable { let kind: String; let filters: [String] }
+        let id: String, title: String, base: String, patch: String, checks: [Check], needs_live: Bool, restrictions: [String: Bool]
+    }
+    /// A folder of the host with the files that a stage reads.
+    private func withWorkFolder<Output>(_ body: (URL) async throws(AutonomyVerificationFailure) -> Output) async throws(AutonomyVerificationFailure) -> Output {
+        guard let model else { throw .revoked }
+        let folder = model.autonomyWatchdog.watchdog.folder.appendingPathComponent("verify-work-" + UUID().uuidString, isDirectory: true)
+        try Self.createFolder(folder)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        return try await body(folder)
+    }
+    private static func queueArguments(_ scripts: URL, _ repository: String) -> [String] {
+        ["python3", "-I", "-B", scripts.appendingPathComponent("scripts/verify-project.py").path, "--repo", repository, "--state-dir", repository + "/.build/verification"]
+    }
+
+    func build(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> AutonomyStagedBuild {
+        let session = session, repository = try currentProject().path
+        guard let model else { throw .revoked }
+        guard try await AutonomyGit.main(in: repository) == candidate.baseSHA else { throw .staleBase }
+        // The queue runs its oldest task first; another chat's tests must never run with these rights. A batch that awaits its live
+        // check runs nothing; the slot tells whether somebody still works on it.
+        let before = VerificationQueueIO.readStatus(projectPath: repository)
+        let isUnused = !FileManager.default.fileExists(atPath: repository + "/.build/verification/status.json")
+        guard isUnused || before.status != nil, before.status?.tasks.contains(where: { ["queued", "ready", "waiting", "waiting_dependencies", "planned", "running"].contains($0.status) }) != true,
+              before.status?.release_slot.map({ $0.isExpired() }) != false else { throw .queueBusy }
+        let scripts = try await materializeScripts(candidate.baseSHA, repository: repository)
+        let task = "autonomy-" + UUID().uuidString.lowercased().prefix(12)
+        return try await withWorkFolder { folder async throws(AutonomyVerificationFailure) in
+            let patch = folder.appendingPathComponent("candidate.patch"), manifest = folder.appendingPathComponent("task.json")
+            let bytes = try await AutonomyGit.patch(from: candidate.baseSHA, to: candidate.tree, in: repository)
+            do {
+                try bytes.write(to: patch)
+                try JSONEncoder().encode(Manifest(id: task, title: candidate.title, base: candidate.baseSHA, patch: patch.path, checks: [.init(kind: "build", filters: [])],
+                                                  needs_live: true, restrictions: ["allow_tests": false])).write(to: manifest)
+            } catch { throw .files(error.localizedDescription) }
+            let workspace = Workspace(stage: .build, path: repository, reads: [scripts.path, folder.path], workerID: Self.workerID())
+            let queue = Self.queueArguments(scripts, repository)
+            for arguments in [["submit", manifest.path], ["run"]] {
+                let result = try await run(workspace, "/usr/bin/env", queue + arguments, timeout: Self.buildTimeout, session: session)
+                guard result.status == 0 else { throw .commandFailed(status: result.status, log: result.log) }
+            }
+            guard let entry = VerificationQueueIO.readStatus(projectPath: repository).status?.tasks.first(where: { $0.id == task }),
+                  entry.status == "awaiting_live", let batch = entry.batch_id, Self.isPlainName(batch) else { throw .bundle("not_built") }
+            return try await stage(batch, repository: repository, model: model)
+        }
+    }
+    private static func isPlainName(_ name: String) -> Bool { !name.isEmpty && !name.hasPrefix(".") && name.utf8.allSatisfy { $0 != 0 && $0 != UInt8(ascii: "/") } }
+
+    /// Copies the built bundle out of the repository, then checks the copy, which no agent can reach.
+    private func stage(_ batchID: String, repository: String, model: WorkspaceModel) async throws(AutonomyVerificationFailure) -> AutonomyStagedBuild {
+        let runtime = model.autonomyWatchdog, nonce = UUID().uuidString
+        let built = URL(fileURLWithPath: repository).appendingPathComponent(".build/verification/batches/\(batchID)/artifact/\(AppIdentity.bundleName)", isDirectory: true)
+        let staged = runtime.watchdog.pendingBundle(nonce), folder = staged.deletingLastPathComponent()
+        guard built.resolvingSymlinksInPath().path == URL(fileURLWithPath: repository).resolvingSymlinksInPath().path + "/.build/verification/batches/\(batchID)/artifact/\(AppIdentity.bundleName)" else {
+            throw .bundle("path")
+        }
+        try Self.createFolder(folder.deletingLastPathComponent())
+        try Self.createFolder(folder)
+        do {
+            try await Task.detached { try FileManager.default.copyItem(at: built, to: staged) }.value
+            let signature = try await runtime.readSignature(staged), running = try await runtime.readSignature(model.hostBundle.bundle)
+            guard signature.teamID == running.teamID else { throw AutonomyVerificationFailure.bundle("team") }
+            let hash = try await Task.detached { try AutonomyWatchdog.bundleSHA256(at: staged) }.value
+            return AutonomyStagedBuild(bootNonce: nonce, batchID: batchID, bundleSHA256: hash)
+        } catch {
+            runtime.watchdog.discard(nonce)
+            throw error as? AutonomyVerificationFailure ?? .bundle("signature")
+        }
+    }
+
+    // MARK: - V3: publish
+
+    private struct Evidence: Encodable {
+        let snapshot_digest: String, executable_sha256: String, running_executable: String, pid: Int32, verified_by: String, checks: [String]
+    }
+    /// The fields of two files of the queue, each of which has one of them.
+    private struct BatchIdentity: Decodable { let digest: String?, executable_sha256: String? }
+    private struct Attempt: Decodable {
+        struct Plan: Decodable { let head: String }
+        let state: String, plan: Plan
+    }
+    private static func batchFolder(_ batchID: String, _ repository: String) -> URL {
+        URL(fileURLWithPath: repository).appendingPathComponent(".build/verification/batches/\(batchID)", isDirectory: true)
+    }
+    /// The commit that a publication of this batch pushed or tried to push; nil before the first try.
+    static func attemptedCommit(_ batchID: String, repository: String) -> (commit: String, confirmed: Bool)? {
+        guard isPlainName(batchID), let data = try? Data(contentsOf: batchFolder(batchID, repository).appendingPathComponent("publication-attempt.json")),
+              let attempt = try? JSONDecoder().decode(Attempt.self, from: data) else { return nil }
+        return (attempt.plan.head, attempt.state == "published")
+    }
+    /// Lets the user publish again after the remote showed that the earlier push did not arrive. The old record is kept.
+    static func setAsideAttempt(_ batchID: String, repository: String) {
+        guard isPlainName(batchID) else { return }
+        let file = batchFolder(batchID, repository).appendingPathComponent("publication-attempt.json")
+        try? FileManager.default.moveItem(at: file, to: file.deletingLastPathComponent().appendingPathComponent("publication-attempt-\(UUID().uuidString).json"))
+    }
+
+    func publish(_ candidate: AutonomyCandidate, batchID: String, bundleSHA256: String, gitIntegrity: String) async throws(AutonomyVerificationFailure) -> String {
+        let session = session, repository = try currentProject().path
+        guard let model else { throw .revoked }
+        guard Self.isPlainName(batchID) else { throw .bundle("batch") }
+        guard try await AutonomyGit.main(in: repository) == candidate.baseSHA else { throw .staleBase }
+        let running = model.hostBundle.bundle
+        guard let hash = try? await Task.detached(operation: { try AutonomyWatchdog.bundleSHA256(at: running) }).value, hash == bundleSHA256 else { throw .bundle("not_running") }
+        guard try AutonomyGit.integrity(of: repository) == gitIntegrity else { throw .tampered }
+        let scripts = try await materializeScripts(candidate.baseSHA, repository: repository), batch = Self.batchFolder(batchID, repository)
+        func text(_ file: String, _ key: KeyPath<BatchIdentity, String?>) throws(AutonomyVerificationFailure) -> String {
+            guard let data = try? Data(contentsOf: batch.appendingPathComponent(file)),
+                  let value = (try? JSONDecoder().decode(BatchIdentity.self, from: data))?[keyPath: key] else { throw .bundle("identity") }
+            return value
+        }
+        let evidence = Evidence(snapshot_digest: try text("snapshot/manifest.json", \.digest), executable_sha256: try text("artifact/identity.json", \.executable_sha256),
+                                running_executable: running.appendingPathComponent("Contents/MacOS/\(AppIdentity.executableName)").path,
+                                pid: getpid(), verified_by: "autonomy", checks: ["Started under the watchdog", "No serious incident during the observation time"])
+        return try await withWorkFolder { folder async throws(AutonomyVerificationFailure) in
+            let file = folder.appendingPathComponent("evidence.json")
+            do { try JSONEncoder().encode(evidence).write(to: file) } catch { throw .files(error.localizedDescription) }
+            let workspace = Workspace(stage: .publish, path: repository, reads: [scripts.path, folder.path], workerID: Self.workerID())
+            let queue = Self.queueArguments(scripts, repository)
+            // A second try after a failed push finds the batch already confirmed.
+            if VerificationQueueIO.readStatus(projectPath: repository).status?.tasks.first(where: { $0.batch_id == batchID })?.status == "awaiting_live" {
+                let confirmed = try await run(workspace, "/usr/bin/env", queue + ["confirm-live", batchID, file.path], timeout: Self.publishTimeout, session: session)
+                guard confirmed.status == 0 else { throw .commandFailed(status: confirmed.status, log: confirmed.log) }
+            }
+            // The step before may have taken a while.
+            guard try AutonomyGit.integrity(of: repository) == gitIntegrity else { throw .tampered }
+            guard session == self.session, !Task.isCancelled else { throw .revoked }
+            isPushing = true; stoppedWhilePushing = false
+            defer { isPushing = false }
+            do {
+                let pushed = try await run(workspace, "/usr/bin/env", queue + ["publish", batchID, "--message", candidate.title, "--expected-remote-base", candidate.baseSHA],
+                                           timeout: Self.publishTimeout, session: session, interruptible: false)
+                let attempt = Self.attemptedCommit(batchID, repository: repository)
+                guard !stoppedWhilePushing else { throw AutonomyVerificationFailure.uncertain("stopped") }
+                if pushed.status == 0, let attempt, attempt.confirmed { return attempt.commit }
+                // Without a record the script refused before it pushed.
+                throw attempt == nil ? AutonomyVerificationFailure.commandFailed(status: pushed.status, log: pushed.log) : .uncertain("unconfirmed")
+            } catch {
+                let failure = error as? AutonomyVerificationFailure ?? .uncertain("unknown")
+                switch failure {
+                case .revoked, .timedOut, .processesAlive: throw .uncertain(failure.code)
+                default: throw failure
+                }
+            }
+        }
+    }
+}

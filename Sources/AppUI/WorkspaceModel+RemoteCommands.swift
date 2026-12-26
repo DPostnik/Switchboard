@@ -111,6 +111,7 @@ import AgentContract
     }
     func executeRemote(_ command: RemoteCommand) async throws -> String {
         try command.validate()
+        userActivityClock.recordRemoteActivity(at: Date())
         if command.kind == "search" { return try await startRemoteChatSearch(command) }
         if command.kind == "restore" { return try await restoreWebChat(command) }
         if command.createsChat { return try await createRemoteChat(command) }

@@ -75,12 +75,12 @@ public struct AutonomyProtectedPaths: Sendable {
     // MARK: Git
 
     /// Repository settings must not run programs or change what a read-only command shows.
-    static let hardenedArguments = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.sshCommand=false",
+    public static let hardenedArguments = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.sshCommand=false",
                                     "-c", "core.pager=cat", "-c", "credential.helper="]
-    static let hardenedEnvironment = ["GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_OPTIONAL_LOCKS": "0",
+    public static let hardenedEnvironment = ["GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_OPTIONAL_LOCKS": "0",
                                       "GIT_NO_REPLACE_OBJECTS": "1"]
 
-    private static func git(_ arguments: [String], in repository: String) async throws(Failure) -> Data {
+    static func git(_ arguments: [String], in repository: String) async throws(Failure) -> Data {
         let result: GitRunner.Result
         do { result = try await GitRunner(environment: hardenedEnvironment).run(hardenedArguments + arguments, in: repository) } catch { throw .git }
         guard result.succeeded else { throw .git }

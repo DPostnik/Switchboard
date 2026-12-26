@@ -143,10 +143,15 @@ extension WorkspaceModel {
     /// Called only after the saved state was loaded, so a build that cannot read it is never confirmed.
     func startWatchdogFollowUp() {
         let runtime = autonomyWatchdog
-        guard runtime.boot != nil || FileManager.default.fileExists(atPath: runtime.watchdog.folder.path) else { return }
+        guard runtime.boot != nil || FileManager.default.fileExists(atPath: runtime.watchdog.folder.path) else {
+            Task { [weak self] in await self?.autonomyEngine.start() }
+            return
+        }
         runtime.task = Task { [weak self] in
             await self?.ingestWatchdogReport()
             await self?.settleOldDeployments()
+            // After the results of earlier restarts are stored, before this start is confirmed.
+            await self?.autonomyEngine.start()
             await self?.confirmWatchdogStart()
         }
     }
@@ -229,6 +234,7 @@ extension WorkspaceModel {
         runtime.boot = nil
         AppLog.lifecycle.notice("The new build works; the watchdog keeps it")
         _ = await autonomyIntake.commit { try await $0.finishDeployment(boot.nonce, .healthy) }
+        await autonomyEngine.deploymentHealthy(boot.nonce)
     }
     /// The coordinator can open, and one connected agent answers; without an agent to connect at launch the app alone decides.
     private func worksAfterStart() async -> Bool {
@@ -253,7 +259,7 @@ extension WorkspaceModel {
         await recordAutonomyDecision(tool: "autonomy_protected_paths", target: violations.map(\.path).joined(separator: " "), decision: .denied, outcome: nil,
                                      reason: "autonomyProtectedPathBlocked", requestID: incidentID?.uuidString, projectID: projectID, chatID: chatID)
     }
-    private func recordAutonomyDecision(tool: String, target: String, decision: AgentCapabilityRecord.Decision, outcome: AgentCapabilityRecord.Outcome?,
+    func recordAutonomyDecision(tool: String, target: String, decision: AgentCapabilityRecord.Decision, outcome: AgentCapabilityRecord.Outcome?,
                                         reason: String, requestID: String?, projectID: UUID?, chatID: String?) async {
         let record = AgentCapabilityRecord(tool: tool, capability: .other, target: target, decision: decision, requestID: requestID,
                                            source: "autonomy", stage: decision == .denied ? .requested : .completed, outcome: outcome, reason: reason)

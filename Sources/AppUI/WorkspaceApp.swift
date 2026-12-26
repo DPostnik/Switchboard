@@ -261,6 +261,7 @@ private struct MainWindowContent: View {
                 delegate.model = model
                 model.verificationObserver.onCancelPendingRestart = { [weak delegate] in delegate?.restart.cancel() }
                 model.restartRequested = delegate.restart.requested
+                model.requestAutonomousWatchdogRestart = { [weak delegate] in delegate?.restart.enqueueAutonomousRestart($0) ?? false }
                 model.mobileRemote.requestRestart = { [weak delegate] in delegate?.restart.enqueueRestart() }
                 TranscriptFlushTriggers.install(model)
                 MemoryPressureRelief.install(model)

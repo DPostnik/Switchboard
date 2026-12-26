@@ -47,6 +47,60 @@ private func settings(_ args: [String]) throws -> JSONValue {
     #expect(preset(AgentRoleID.fullOperator).profile(for: project) == .unrestricted)
 }
 
+@Test func theFixWorkerRoleIsInternalAndNarrowerThanTheDeveloper() throws {
+    let id = AgentRoleID.autonomyFixWorker
+    let role = try #require(catalog.role(id)), developer = preset(AgentRoleID.developer).profile
+    #expect(role == AgentRoleCatalog.internalRole(id) && role.legacyAccessMode == .standard && !role.acceptsExtraRoots)
+    #expect(role.title(language: .russian) != role.title(language: .english) && role.summary(language: .russian) != role.summary(language: .english))
+    for listed in [AgentRoleCatalog.presets, catalog.all, catalog.interactive, catalog.scheduled] { #expect(!listed.contains { $0.id == id }) }
+    #expect(role.profile.commandInspection.ask == developer.commandInspection.ask && Set(role.profile.commandInspection.deny).isSuperset(of: developer.commandInspection.deny))
+
+    // Everything the user granted to the project for attended work stays out.
+    var project = project("/tmp/fix-worker", extraRoots: [.init(path: "/Users/me/data", writable: true)], cookieSites: ["example.com"])
+    project.accessPresets = ["github", "swift", "apple-signing", "docker"]; project.commandSandbox = false
+    project.sandboxCommands = ["/opt/homebrew/bin/gh pr", "git", "git push origin", "codesign", "zsh scripts/test.sh"]
+    project.keychainItems = [.init(service: "service")]; project.allowedDomains = ["example.com"]; project.mcpServers = ["server": "fingerprint"]
+    project.proxyCredentials = [.init(name: "api", upstream: "https://api.example.com", keychainService: "service", envVar: "API_TOKEN")]
+    let profile = role.profile(for: project, addOns: Set(RoleAddOn.allCases), sharedRoots: [.init(path: "/Users/me/shared", writable: true)])
+    #expect(profile == role.profile(for: project))
+    #expect(profile.filesystem == .project(extraRoots: []) && profile.shell == .on && profile.projectWrites == .silent && profile.approvals == .ask)
+    #expect(!profile.network && !profile.webSearch && profile.browser == .off && profile.connectors == .off && profile.cookieImport == .none)
+    #expect(profile.mcpServers == nil && profile.allowedDomains == nil && profile.developmentEnvFiles == nil && profile.subagentRole == nil)
+    let sandbox = try #require(profile.commandSandbox)
+    #expect(sandbox.unsandboxed == AccessPresetCatalog.baseUnsandboxed + ["swift build", "swift test", "swift run", "swift package", "xcodebuild", "zsh scripts/test.sh"])
+    #expect(sandbox.keychainItems == nil && sandbox.proxyCredentials == nil && sandbox.unixSockets == nil)
+    #expect(!(sandbox.read + sandbox.write).contains { $0.contains("/Users/me") || $0.contains(".gitconfig") || $0.contains("Provisioning") })
+    // The external boundary takes it with the provider's own hosts only.
+    #expect(ExternalSandboxPlanner.eligibility(profile, modelDomains: ["api.example.com"]) == nil && ExternalSandboxPlanner.eligibility(profile) == .networkOff)
+
+    func inspect(_ command: String) -> AgentCommandPolicy.CommandRestriction { AgentCommandPolicy.inspectRestriction(command: command, profile: profile, cwd: project.path, boundary: true) }
+    for command in ["swift test --disable-sandbox", "swift build --disable-sandbox", "zsh scripts/test.sh --filter A", "git diff", "git commit -m x"] { #expect(inspect(command) == .allow, "\(command)") }
+    for command in ["git push", "git push origin main", "gh pr create", "codesign -s - x", "security dump-keychain", "launchctl list", "sudo ls", "defaults write a b c", "diskutil list", "osascript -e x"] {
+        guard case .deny = inspect(command) else { Issue.record("Not denied: \(command)"); continue }
+    }
+    #expect(inspect("git reset --hard") == .ask && inspect("curl https://example.com") == .network("curl"))
+}
+
+@Test func anUnknownOrUnreadableInternalRoleStaysClosed() throws {
+    let id = AgentRoleID.autonomyFixWorker, project = project()
+    // A stored role cannot take the place of the internal one, and a wide or unreadable profile under its name grants nothing.
+    var wide = preset(AgentRoleID.fullOperator); wide.id = id; wide.builtin = false
+    #expect(AgentRoleCatalog(custom: [wide]).role(id) == AgentRoleCatalog.internalRole(id) && AgentRoleCatalog(custom: [wide]).all == catalog.all)
+    var audited = try #require(AgentRoleCatalog.internalRole(id)); audited.profile.audit = true
+    var unreadable = audited; unreadable.profile = AgentRole.unreadableProfile
+    for role in [wide, audited, unreadable] { #expect(role.profile(for: project, addOns: Set(RoleAddOn.allCases)) == AgentRole.unreadableProfile) }
+
+    var open = project; open.chatRoleID = AgentRoleID.fullOperator
+    var chat = Chat(id: "a", projectID: open.id, title: "", model: ""); chat.inheritsProjectAccess = true; chat.accessMode = .fullAccess
+    chat.roleID = "autonomy-fix-worker-v2"
+    #expect(chat.resolvedRole(in: open, catalog: catalog).profile == AgentRole.unreadableProfile)
+    chat.roleID = id
+    #expect(chat.resolvedRole(in: open, catalog: catalog).id == id)
+    // A deleted custom role still falls back to the project.
+    chat.roleID = "deleted-custom"
+    #expect(catalog.role("deleted-custom") == nil && chat.resolvedRole(in: open, catalog: catalog).id == AgentRoleID.fullOperator)
+}
+
 @Test func legacyStateMigratesToRolesOnceWithoutChangingBehaviour() throws {
     var state = SavedState()
     var full = Project(path: "/tmp/full"); full.accessMode = .fullAccess; full.defaultChatAccessMode = .fullAccess

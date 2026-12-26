@@ -98,7 +98,7 @@ public enum AutonomyIncidentTriage {
         return Outcome(action: action, closeTail: closeTail, rootCause: rootCause, targetFiles: paths, regressionTestPlan: plan, recommendedUserAction: advice)
     }
 
-    private static func line(_ text: String) -> String {
+    static func line(_ text: String) -> String {
         let line = CodingWorkerRedaction.redact(text)
             .split { $0.isWhitespace || $0.unicodeScalars.allSatisfy(CharacterSet.controlCharacters.contains) }.joined(separator: " ")
         return line.count > maximumTextLength ? String(line.prefix(maximumTextLength - 1)) + "…" : line

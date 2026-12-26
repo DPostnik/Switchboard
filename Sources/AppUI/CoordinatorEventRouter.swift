@@ -47,7 +47,8 @@ import Foundation
         cancelCoordinatorAccessTriage()
         persist()
         AppLog.lifecycle.notice("Coordinator autonomy \(enabled ? "on" : "off", privacy: .public)")
-        if enabled { reconcileCoordinatorDigests(); reconcileAutonomyTriage(); return }
+        if enabled { reconcileCoordinatorDigests(); reconcileAutonomyTriage(); autonomyEngine.reconcile(); return }
+        autonomyEngine.cancel()
         cancelAutonomyTriage()
         pauseCoordinatorManagedPlans()
         cancelCoordinatorDigestWork()
@@ -82,6 +83,7 @@ import Foundation
         cancelCoordinatorDigestWork()
         await runner?.stop()
         await stopCoordinatorAccessTriage()
+        await autonomyEngine.stop()
         await stopAutonomyTriage()
     }
 
@@ -104,6 +106,9 @@ import Foundation
         }
         if state.isCoordinatorLaunchMandateEnabled, !budget.allows(.taskLaunch, now: now) {
             reasons.append(L10n.text("исчерпан бюджет запусков", "launch budget spent"))
+        }
+        if state.autonomyCircuitBreaker?.isOpen == true {
+            reasons.append(L10n.text("сработал предохранитель самопочинки", "self-healing circuit breaker open"))
         }
         return reasons.isEmpty ? nil : L10n.text("Пауза: ", "Paused: ") + reasons.joined(separator: ", ")
     }

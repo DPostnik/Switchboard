@@ -394,9 +394,29 @@ struct CoordinatorAutonomySettings: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text(CoordinatorAccessModeSelect.trialSummary(model.state)).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
-            Toggle(Self.shadowTitle, isOn: Binding(get: { model.state.isAutonomyShadowEnabled }, set: { model.setAutonomyShadowEnabled($0) }))
-                .pointingHandCursor().disabled(!model.state.isCoordinatorAutonomyEnabled)
-            Text(Self.shadowSummary).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: .ui(10)) {
+                Text(Self.selfHealingTitle)
+                Picker("", selection: Binding(get: { model.state.autonomySelfHealingMode ?? .off },
+                                              set: { model.setAutonomySelfHealingMode($0) })) {
+                    Text(L10n.text("Выключено", "Off")).tag(AutonomySelfHealingMode.off)
+                    Text(L10n.text("Теневой (диагноз)", "Shadow (diagnose)")).tag(AutonomySelfHealingMode.shadow)
+                    Text(L10n.text("Боевой (самопочинка)", "Live (self-healing)")).tag(AutonomySelfHealingMode.live)
+                }
+                .labelsHidden().pickerStyle(.menu).frame(maxWidth: .ui(220))
+                .disabled(!model.state.isCoordinatorAutonomyEnabled)
+            }
+            Text(Self.selfHealingSummary(model.state.autonomySelfHealingMode ?? .off))
+                .font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if model.state.autonomyCircuitBreaker?.isOpen == true {
+                HStack(spacing: .ui(8)) {
+                    Label(L10n.text("Предохранитель открыт: самопочинка на паузе после серии сбоев.",
+                                    "Circuit breaker open: self-healing paused after repeated failures."),
+                          systemImage: "exclamationmark.triangle")
+                        .font(.ui(.caption)).foregroundStyle(AppPalette.attentionInk)
+                    Button(L10n.text("Сбросить", "Reset")) { model.resetAutonomyCircuitBreaker() }
+                        .buttonStyle(AppButtonStyle(compact: true))
+                }
+            }
             providerOrder
             Divider()
             watchdog
@@ -432,11 +452,22 @@ struct CoordinatorAutonomySettings: View {
         .onAppear { watchdogStatus = model.autonomyWatchdogStatus() }
     }
 
-    static var shadowTitle: String { L10n.text("Выяснять причины сбоев (теневой режим)", "Find the causes of problems (shadow mode)") }
-    static var shadowSummary: String {
-        L10n.text("Когда включено вместе с автономией, модель без инструментов называет вероятную причину сбоев из Обзора: до 6 в час и 24 в сутки, при остатке лимита от 20 %. Ей уходит очищенное от секретов описание сбоя и, если нужно, до трёх файлов проекта. Проекты без автономии не участвуют. Режим ничего не меняет и не запускает. Автоматическое исправление пока недоступно.",
-                  "When on together with autonomy, a model without tools names the likely cause of the problems in Overview: up to 6 an hour and 24 a day, with at least 20% of the limit left. It gets a description of the problem without secrets and, if needed, up to three project files. Projects without autonomy take no part. This mode changes and starts nothing. Automatic repair is not available yet.")
+    static var selfHealingTitle: String { L10n.text("Самовосстановление Switchboard", "Switchboard self-healing") }
+    static func selfHealingSummary(_ mode: AutonomySelfHealingMode) -> String {
+        switch mode {
+        case .off:
+            L10n.text("Выключено: сбои только показываются в Обзоре.",
+                      "Off: problems are only listed in Overview.")
+        case .shadow:
+            L10n.text("Теневой режим: модель без инструментов называет вероятную причину сбоев (до 6 в час и 24 в сутки, при остатке лимита от 20 %). Ничего не меняет и не запускает.",
+                      "Shadow mode: a model without tools names the likely cause of problems (up to 6 an hour and 24 a day, with at least 20% quota left). Changes and starts nothing.")
+        case .live:
+            L10n.text("Боевой режим (только проект switchboard): узкий воркер готовит фикс в worktree, 3 стадии nono проверяют и собирают его, независимая модель оценивает дифф, Watchdog ставит сборку в окно простоя, а публикация идёт после 10 минут стабильной работы. Защищённые файлы и запросы доступа уходят тебе.",
+                      "Live mode (switchboard project only): a narrow worker prepares a fix in a worktree, 3 nono stages test and build it, an independent model evaluates the diff, Watchdog installs it in the idle window, and publish runs after 10 minutes of stable operation. Protected files and approval prompts go to you.")
+        }
     }
+    static var shadowTitle: String { L10n.text("Выяснять причины сбоев (теневой режим)", "Find the causes of problems (shadow mode)") }
+    static var shadowSummary: String { selfHealingSummary(.shadow) }
     static var orderTitle: String { L10n.text("Порядок провайдеров", "Provider order") }
 
     /// The first provider with enough of its limit left is asked.

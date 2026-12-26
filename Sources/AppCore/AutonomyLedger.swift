@@ -140,6 +140,43 @@ public actor AutonomyLedger {
         }
     }
 
+    // MARK: - Fixes
+
+    public func saveFixRun(_ run: AutonomyFixRun, now: Date = Date()) throws {
+        let text = String(decoding: try JSONEncoder().encode(run), as: UTF8.self)
+        try transaction { db in
+            try Self.run(db, "INSERT OR REPLACE INTO fix_runs (incident, updated, run) VALUES (?,?,?)", [.text(run.incidentID.uuidString), .real(now), .text(text)])
+        }
+    }
+    /// Latest first. A run that this build cannot read is left out; its incident then waits for the user.
+    public func fixRuns(limit: Int = 100) throws -> [AutonomyFixRun] {
+        try withDatabase { db in
+            let statement = try Self.prepare(db, "SELECT run FROM fix_runs ORDER BY updated DESC LIMIT ?", [.int(limit)])
+            defer { sqlite3_finalize(statement) }
+            var result: [AutonomyFixRun] = []
+            while true {
+                let step = sqlite3_step(statement)
+                if step == SQLITE_DONE { return result }
+                guard step == SQLITE_ROW else { throw Self.failure }
+                if let text = sqlite3_column_text(statement, 0), let run = try? JSONDecoder().decode(AutonomyFixRun.self, from: Data(String(cString: text).utf8)) {
+                    result.append(run)
+                }
+            }
+        }
+    }
+    /// Takes one attempt of `kind` for a problem; false when all of them are used.
+    public func consumeAttempt(_ kind: String, fingerprint: String, limit: Int, now: Date = Date()) throws -> Bool {
+        try transaction { db in
+            let statement = try Self.prepare(db, "SELECT COUNT(*) FROM fix_attempts WHERE kind = ? AND fingerprint = ?", [.text(kind), .text(fingerprint)])
+            let step = sqlite3_step(statement), used = Int(sqlite3_column_int64(statement, 0))
+            sqlite3_finalize(statement)
+            guard step == SQLITE_ROW else { throw Self.failure }
+            guard used < limit else { return false }
+            try Self.run(db, "INSERT INTO fix_attempts (kind, fingerprint, date) VALUES (?,?,?)", [.text(kind), .text(fingerprint), .real(now)])
+            return true
+        }
+    }
+
     /// Start-up maintenance. Deletes by the closed states, so open incidents stay, also those in a state of a newer build.
     public func sweep(now: Date = Date()) throws {
         try transaction { db in
@@ -148,7 +185,8 @@ public actor AutonomyLedger {
             try Self.run(db, "DELETE FROM incident_events WHERE incident IN (\(old))", [cutoff])
             try Self.run(db, "DELETE FROM incidents WHERE id IN (\(old))", [cutoff])
             // Also those of incidents that an older build swept, which does not know this table.
-            try Self.run(db, "DELETE FROM incident_diagnoses WHERE incident NOT IN (SELECT id FROM incidents)", [])
+            for table in ["incident_diagnoses", "fix_runs"] { try Self.run(db, "DELETE FROM \(table) WHERE incident NOT IN (SELECT id FROM incidents)", []) }
+            try Self.run(db, "DELETE FROM fix_attempts WHERE date < ?", [cutoff])
         }
         try flush()
     }
@@ -259,6 +297,8 @@ public actor AutonomyLedger {
                 model TEXT NOT NULL, outcome TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS deployments (boot_nonce TEXT PRIMARY KEY, incident TEXT, batch_id TEXT NOT NULL, tree_sha TEXT NOT NULL,
                 bundle_sha256 TEXT NOT NULL, state TEXT NOT NULL, issued REAL NOT NULL, updated REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS fix_runs (incident TEXT PRIMARY KEY, updated REAL NOT NULL, run TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS fix_attempts (kind TEXT NOT NULL, fingerprint TEXT NOT NULL, date REAL NOT NULL);
             """)
         connection = opened
         return db

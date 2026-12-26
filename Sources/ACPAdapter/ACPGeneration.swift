@@ -12,13 +12,13 @@ struct ACPGenerationRejection: Error, Sendable {
     let reason: AgentRejection
 }
 
-/// Dedicated, read-only, tool-free ACP generation worker for Antigravity live progress digests, isolated plan reviews and incident diagnoses.
+/// Dedicated, read-only, tool-free ACP generation worker for Antigravity live progress digests, isolated plan reviews, incident diagnoses and fix evaluations.
 /// Runs inside a minimal `nono` external boundary when available (empty `0o700` workspace, no project access,
 /// no shell, no MCP servers, no Keychain) and fails closed on any tool call or permission prompt.
 actor ACPGenerationRunner {
     /// What the worker generates: limits, output contract and user-facing wording.
     enum Purpose: Sendable {
-        case turnProgress, planReview, autonomyIncidentTriage
+        case turnProgress, planReview, autonomyIncidentTriage, autonomyFixEvaluate
 
         /// One worker, one session and exactly the requested model for one request.
         var isOneShot: Bool { self != .turnProgress }
@@ -26,7 +26,7 @@ actor ACPGenerationRunner {
             switch self {
             case .turnProgress: .seconds(45)
             case .planReview: .seconds(600)
-            case .autonomyIncidentTriage: .seconds(90)
+            case .autonomyIncidentTriage, .autonomyFixEvaluate: .seconds(90)
             }
         }
         var maxOutputBytes: Int {
@@ -34,6 +34,7 @@ actor ACPGenerationRunner {
             case .turnProgress: TurnProgress.maxOutputBytes
             case .planReview: PlanReview.maximumFindingsBytes
             case .autonomyIncidentTriage: AutonomyIncidentTriage.maximumOutputBytes
+            case .autonomyFixEvaluate: AutonomyFixEvaluator.maximumOutputBytes
             }
         }
         /// The input's heading in the prompt, with and without the instructions in the system prompt.
@@ -42,6 +43,7 @@ actor ACPGenerationRunner {
             case .turnProgress: ("Summarize the following turn observation JSON into the required JSON object:", "Turn observation JSON:")
             case .planReview: ("Review the implementation plan in the following JSON and answer with the findings only:", "Plan review JSON:")
             case .autonomyIncidentTriage: ("Diagnose the incident in the following evidence block and answer with the required JSON object only:", "Incident evidence:")
+            case .autonomyFixEvaluate: ("Evaluate the candidate fix in the following evidence blocks and answer with the required JSON object only:", "Candidate fix evidence:")
             }
         }
         var ru: (name: String, genitive: String) {
@@ -49,6 +51,7 @@ actor ACPGenerationRunner {
             case .turnProgress: ("Сводка хода", "сводки хода")
             case .planReview: ("Проверка плана", "проверки плана")
             case .autonomyIncidentTriage: ("Диагностика сбоя", "диагностики сбоя")
+            case .autonomyFixEvaluate: ("Проверка исправления", "проверки исправления")
             }
         }
         var en: (name: String, inline: String) {
@@ -56,6 +59,7 @@ actor ACPGenerationRunner {
             case .turnProgress: ("Progress summary", "progress summary")
             case .planReview: ("Plan review", "plan review")
             case .autonomyIncidentTriage: ("Incident diagnosis", "incident diagnosis")
+            case .autonomyFixEvaluate: ("Fix evaluation", "fix evaluation")
             }
         }
         func validate(_ text: String) throws {
@@ -63,6 +67,7 @@ actor ACPGenerationRunner {
             case .turnProgress: _ = try TurnProgress.validate(text)
             case .planReview: _ = try PlanReview.validatedFindings(text)
             case .autonomyIncidentTriage: _ = try ACPGenerationRunner.diagnosis(text)
+            case .autonomyFixEvaluate: _ = try ACPGenerationRunner.evaluation(text)
             }
         }
     }
@@ -70,6 +75,9 @@ actor ACPGenerationRunner {
     /// The agent has no structured output, so its JSON may come inside a Markdown fence.
     static func diagnosis(_ text: String) throws -> AgentIncidentDiagnosis {
         try AutonomyIncidentTriage.validate(TurnProgress.extractJSONObject(from: text))
+    }
+    static func evaluation(_ text: String) throws -> AgentFixEvaluation {
+        try AutonomyFixEvaluator.validate(TurnProgress.extractJSONObject(from: text))
     }
 
     static let defaultIdleTimeout: Duration = .seconds(180)

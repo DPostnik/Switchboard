@@ -68,7 +68,7 @@ public struct AgentExecutionRequest: Sendable {
 /// Deliberately closed recipes; JSON schemas and native tool-disabling flags live in adapters.
 public struct AgentGenerationRequest: Sendable {
     public static let maximumInputBytes = 128 * 1024
-    public enum Recipe: String, Sendable { case chatTitleV1, archiveSummaryV1, planReviewV1, turnProgressV1, turnTriageV1, coordinatorDigestV1, coordinatorAccessTriageV1, autonomyIncidentTriageV1 }
+    public enum Recipe: String, Sendable { case chatTitleV1, archiveSummaryV1, planReviewV1, turnProgressV1, turnTriageV1, coordinatorDigestV1, coordinatorAccessTriageV1, autonomyIncidentTriageV1, autonomyFixEvaluateV1 }
     public let id: UUID
     /// A Codex archive summary can receive bounded excerpts from another adapter without a Codex session.
     public let source: AgentSessionReference?
@@ -100,6 +100,8 @@ public enum AgentGenerationOutput: Sendable {
     case coordinatorAccessTriage(decision: AgentAccessTriageDecision, suggestDeny: Bool, reason: String, usage: AgentUsage?)
     /// The likely cause of a failure the app noticed. A diagnosis only: nothing acts on it.
     case autonomyIncidentTriage(AgentIncidentDiagnosis, usage: AgentUsage?)
+    /// An independent opinion about one candidate fix. The app's own checks run before it and still decide.
+    case autonomyFixEvaluate(AgentFixEvaluation, usage: AgentUsage?)
 }
 
 /// What a model concluded about one incident. Plain text written by a model about untrusted evidence.
@@ -124,6 +126,28 @@ public struct AgentIncidentDiagnosis: Codable, Hashable, Sendable {
                 recommendedUserAction: String = "") {
         self.action = action; self.closeTail = closeTail; self.rootCause = rootCause; self.targetFiles = targetFiles
         self.regressionTestPlan = regressionTestPlan; self.recommendedUserAction = recommendedUserAction
+    }
+}
+
+/// What a second model concluded about one candidate fix. Plain text written by a model about untrusted evidence.
+public struct AgentFixEvaluation: Codable, Hashable, Sendable {
+    public enum Verdict: String, Codable, CaseIterable, Sendable {
+        case approve, reject, quarantine
+        /// A stored verdict of a newer build leaves the decision to the user.
+        public init(from decoder: Decoder) throws {
+            self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .quarantine
+        }
+    }
+    public let verdict: Verdict
+    /// The change removes the diagnosed cause, not only its symptom.
+    public let fixesRootCause: Bool
+    /// A test of the change fails without the fix.
+    public let testCoversFix: Bool
+    public let summary: String
+    public let findings: [String]
+    public init(verdict: Verdict, fixesRootCause: Bool, testCoversFix: Bool, summary: String, findings: [String] = []) {
+        self.verdict = verdict; self.fixesRootCause = fixesRootCause; self.testCoversFix = testCoversFix
+        self.summary = summary; self.findings = findings
     }
 }
 

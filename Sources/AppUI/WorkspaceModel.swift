@@ -410,7 +410,8 @@ struct ChatRunState: Equatable {
                 if restartRequested {
                     pauseActiveHandoffPlanCountdowns(reason: .restartPending)
                     cancelAutonomyTriage()
-                } else { reconcileAutonomyTriage() }
+                    autonomyEngine.stopStalledTasksForRestart()
+                } else { reconcileAutonomyTriage(); autonomyEngine.reconcile() }
             }
         }
     }
@@ -461,6 +462,10 @@ struct ChatRunState: Equatable {
     let coordinatorAccess = CoordinatorAccessRuntime()
     let autonomyTriage = AutonomyTriageRuntime()
     let autonomyWatchdog: AutonomyWatchdogRuntime
+    let userActivityClock = UserActivityClock()
+    lazy var autonomyEngine = AutonomySelfHealingEngine(model: self)
+    /// Starts a restart into a self-made build; false when another one waits. Set by the app delegate.
+    var requestAutonomousWatchdogRestart: ((AutonomousRestart) -> Bool)?
     /// Why the last installation of the watchdog failed; shown in Settings.
     @Published var autonomyWatchdogError: String?
     var turnTriageOverride: (@MainActor (Chat) async -> TurnTriage.Outcome)?
@@ -529,7 +534,7 @@ struct ChatRunState: Equatable {
         syncedHistoryRevisions.removeValue(forKey: id)
     }
     @Published var pending: [PendingAction] = [] {
-        didSet { pendingRevision &+= 1; coordinatorAccess.prune(keeping: pending) }
+        didSet { pendingRevision &+= 1; coordinatorAccess.prune(keeping: pending); autonomyEngine.pendingChanged(pending) }
     }
     var appApprovalContinuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
     /// Chats that asked for the pending restart; mirrored from AppRestartController for the sidebar.
@@ -1012,6 +1017,7 @@ struct ChatRunState: Equatable {
             return continuations
         }
         if isAppBundle {
+            userActivityClock.start()
             startChatArchiveWatcher()
             startChatControlWatcher()
             verificationObserver.start(model: self)
@@ -2833,6 +2839,7 @@ struct ChatRunState: Equatable {
         flushDeltas()
         coordinator.flushDraft()
         autonomyWatchdog.task?.cancel(); autonomyWatchdog.task = nil
+        userActivityClock.stop()
         launchConnectTask?.cancel(); launchConnectTask = nil
         handoffReadyTask?.cancel(); handoffReadyTask = nil
         schedulerReadyTask?.cancel(); schedulerReadyTask = nil

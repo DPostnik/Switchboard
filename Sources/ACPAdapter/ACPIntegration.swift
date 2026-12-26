@@ -2041,6 +2041,7 @@ public actor ACPIntegration: AgentIntegration {
         case .turnProgressV1: purpose = .turnProgress
         case .planReviewV1: purpose = .planReview
         case .autonomyIncidentTriageV1: purpose = .autonomyIncidentTriage
+        case .autonomyFixEvaluateV1: purpose = .autonomyFixEvaluate
         default: return .rejected(.unsupported(.isolatedGeneration))
         }
         guard case .success(let desc) = descriptor() else { return .unavailable }
@@ -2060,6 +2061,7 @@ public actor ACPIntegration: AgentIntegration {
         case .turnProgress: (instructions, defaultEffort) = (TurnProgress.instructions(language: language), AntigravityProfile.progressSummaryEffort)
         case .planReview: (instructions, defaultEffort) = (PlanReview.plainTextInstructions(language: language), "high")
         case .autonomyIncidentTriage: (instructions, defaultEffort) = (AutonomyIncidentTriage.instructions(language: language), AntigravityProfile.defaultEffort)
+        case .autonomyFixEvaluate: (instructions, defaultEffort) = (AutonomyFixEvaluator.instructions(language: language), AntigravityProfile.defaultEffort)
         }
         let id = request.id
         let check: @Sendable () async throws -> Void = { [weak self] in
@@ -2093,6 +2095,7 @@ public actor ACPIntegration: AgentIntegration {
             case .turnProgress: return .success(.turnProgress(text))
             case .planReview: return .success(.planReview(try PlanReview.validatedFindings(text)))
             case .autonomyIncidentTriage: return .success(.autonomyIncidentTriage(try ACPGenerationRunner.diagnosis(text), usage: nil))
+            case .autonomyFixEvaluate: return .success(.autonomyFixEvaluate(try ACPGenerationRunner.evaluation(text), usage: nil))
             }
         } catch is CancellationError {
             return .failed(.init(delivery: .uncertain, diagnostic:

@@ -21,11 +21,31 @@ import Foundation
     // MARK: Settings
 
     func setAutonomyShadowEnabled(_ enabled: Bool) {
-        guard enabled != state.isAutonomyShadowEnabled else { return }
-        state.autonomySelfHealingMode = enabled ? .shadow : .off
+        setAutonomySelfHealingMode(enabled ? .shadow : .off)
+    }
+
+    func setAutonomySelfHealingMode(_ mode: AutonomySelfHealingMode) {
+        guard mode != (state.autonomySelfHealingMode ?? .off) else { return }
+        state.autonomySelfHealingMode = mode
         persist()
-        AppLog.lifecycle.notice("Incident diagnosis \(enabled ? "on" : "off", privacy: .public)")
-        if enabled { reconcileAutonomyTriage() } else { cancelAutonomyTriage() }
+        AppLog.lifecycle.notice("Self-healing mode \(mode.rawValue, privacy: .public)")
+        if mode == .off {
+            cancelAutonomyTriage()
+            autonomyEngine.cancel()
+        } else {
+            reconcileAutonomyTriage()
+            if mode == .live { autonomyEngine.reconcile() } else { autonomyEngine.cancel() }
+        }
+    }
+
+    func resetAutonomyCircuitBreaker() {
+        guard state.autonomyCircuitBreaker?.isOpen == true else { return }
+        var breaker = state.autonomyCircuitBreaker ?? .init()
+        breaker.reset()
+        state.autonomyCircuitBreaker = breaker
+        persist()
+        AppLog.lifecycle.notice("Autonomy circuit breaker reset by user")
+        autonomyEngine.reconcile()
     }
 
     /// Moves a provider one place up (`-1`) or down (`1`) in the order of autonomous work.
@@ -103,7 +123,7 @@ import Foundation
     }
 
     /// Connected providers with enough quota, best first, each with the model it is asked for.
-    private func autonomyTargets(now: Date) async -> [TurnTriageTarget] {
+    func autonomyTargets(now: Date) async -> [TurnTriageTarget] {
         var candidates: [AutonomyQuotaRouter.Candidate] = []
         for connection in agentIDs {
             let status = agentState(connection)

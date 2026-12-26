@@ -25,7 +25,7 @@ All channel 3 servers run outside the external boundary behind the MCP relay (`S
 | `--diagnostics-project` | Roles with shell (`Developer`, `Routine operator`, `Operator`) | `project_diagnostics` (`preflight`, `all`, `load`, `heavy_tasks`, `app`, `<= 8 000` B) |
 | `--host-app` | Project containing running app bundle or verified git worktree | Enables host tools (`app_log`; `request_app_restart` unless `--no-restart`) |
 | `--log-subsystem` | Paired with `--host-app` | Unified log subsystem for `app_log` |
-| `--no-restart` | `scheduled == true` (2026-12-25) | Keeps `app_log`, removes and refuses `request_app_restart` |
+| `--no-restart` | `scheduled == true` (2026-12-25) or internal `autonomy-fix-worker` (2026-12-26) | Keeps `app_log`, removes and refuses `request_app_restart` |
 | `--handoff-inbox` | Regular interactive chats | `list_projects`, `prepare_handoff` (staging card only) |
 | `--handoff-plans` | Regular interactive chats (with `--handoff-inbox` + `--root`) | `create_handoff_plan`, `complete_handoff_step` |
 | `--cross-review-inbox` | Interactive Antigravity/Claude/Codex chats | `start_cross_review` (queues `/cross-review` on clean turn end) |
@@ -308,6 +308,30 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     (`AutonomyProtectedPaths`); the base commit must hold the same list as the build.
   - Capability ledger, `source: autonomy`: `autonomySelfBrickRolledBack` (tool `autonomy_watchdog`) and
     `autonomyProtectedPathBlocked` (tool `autonomy_protected_paths`, `denied`).
+- **Autonomous fix worker and evaluation (E2.2 slice 1, 2026-12-26, `AgentRoleCatalog.internalRoles`,
+  `AutonomyFixEvaluator`):** building blocks only. Nothing starts such a chat, evaluation or restart yet.
+  - `autonomy-fix-worker` is an internal role, absent from every picker, project setting and scheduled job. Its profile
+    has no extra or shared folders, network, web search, browser, connectors, add-ons, project MCP servers,
+    subagents, development env files, Keychain items, proxy credentials or sockets, and always has the command sandbox.
+    The `github` and `apple-signing` sets and trusted commands that match theirs are dropped.
+  - A profile under its name that is unreadable, unrestricted or in audit mode, and an unknown role ID that starts
+    with `autonomy-`, become `AgentRole.unreadableProfile` instead of the project's default role.
+  - Its chat directory server has `--no-restart` and no handoff, plan, cross-review, coding worker, app-state,
+    schedule, archive or chat-control flags (`chatDirectoryArguments`, `initialChatDirectoryArguments`).
+  - `AutonomyFixEvaluator.check` refuses protected paths, a source or script change without a test, weaker tests,
+    `L10n.text` without two literals, more than 32 768 bytes and any redaction hit, before a model sees the diff.
+    `autonomyFixEvaluateV1` has no tools and 90 s. Another provider judges; the worker's own one only up to
+    16 384 bytes (`sameProviderFallback`).
+- **Autonomous self-healing engine (E2.2, 2026-12-26, `AutonomyVerificationRunner`, `AutonomyFixEvaluator`, `AutonomyIdleWindow`, `UserActivityClock`, `AutonomySelfHealingEngine`):**
+  opt-in (`SavedState.autonomySelfHealingMode == .live` together with `coordinatorAutonomyEnabled`, Switchboard project `autonomyMode` in `.branchOnly` or `.fullCycle`, circuit breaker closed).
+  - **Narrow internal role (`autonomy-fix-worker`):** built-in internal role in `AgentRoles.swift` (excluded from presets/pickers; unknown `autonomy-*` IDs and unreadable profiles fail closed to `unreadableProfile` on downgrade). Strictly narrower than `Developer`: no `github`, `apple-signing`, extra roots, Keychain items, proxy credentials, add-ons, connectors, browser, web search, subagents, project MCP servers, or development `.env` files; `WorkspaceModel+ChatDirectory.swift` forces `--no-restart` and strips handoff, plan, cross-review, coding-worker, app-state, schedule-control, archive and chat-control flags in both functions. Any `PendingAction` opened by the worker stops it and quarantines the incident.
+  - **3-stage deterministic verification (`AutonomyVerificationRunner`):** non-LLM host runner executing scripts materialized from `git archive <baseSHA>` into `watchdog/verify-scripts/<baseSHA>/` (`0700`) under 3 separate `nono` sandboxes compiled from live project settings before each stage (instant `ProcessGroupTerminator` revocation on settings/role/switch change):
+    - **V1 (candidate tests):** clean `<baseSHA>` + patch in `$TMPDIR`, no network, no `apple-signing`, no `github`, zero writes to `.build/verification/` or `build/`; host reads exit status and redacted log (`<= 8 KiB`) only after process group exit.
+    - **V2 (clean build & sign):** `apple-signing`, no `github`, 0 candidate test execution; host verifies `codesign` CDHash/Team ID + full recursive `bundle_sha256` and stages to `watchdog/pending/<bootNonce>/Switchboard.app` (`0700`).
+    - **V3 (live publish after soak):** mediated `github` only here, after verifying `main == baseSHA`, running ancestry, and `.git/config` + `.git/hooks/` SHA-256 snapshot integrity; push section is non-interruptible by soft stop (soft stop during push records `uncertain` -> `.installedUnpublished`).
+  - **Independent evaluation (`AutonomyFixEvaluator`, `autonomyFixEvaluateV1`):** deterministic Swift checks first (protected paths, >= 1 added/modified test when `Sources/` or `scripts/` touched without weakening existing assertions, RU+EN `L10n.text` literals, diff `<= 32 KiB`, 0 redaction hits), then isolated 0-tool evaluation preferring another provider via `AutonomyQuotaRouter.select(excluding:)` (same-provider fallback only when diff `<= 16 KiB` with `sameProviderFallback: true`; V1 logs wrapped in `<candidate-test-log-<12hex> untrusted-data="true">`).
+  - **Idle window, soak & recovery (`AutonomyIdleWindow`, `UserActivityClock`, `AutonomySelfHealingEngine`):** max 1 Fix Worker on `switchboard`, `attempts <= 2`, `recursionDepth <= 1`, triage hypothesis in `<triage-hypothesis-<12hex> untrusted-data="true">`; `closeTail` only on scheduled/autonomous chats after `GitRunner.isAncestor` on `main`; `retrySameWorkspace` max 1 when `outcome != .uncertain`; deterministic stop of confirmed stalled background tasks on `restartRequested` (`autonomyStalledTaskStopped`); daytime 08:00–01:00 requires >= 10 min user idle + `readyForRestart`, night 01:00–08:00 immediate on `readyForRestart`; 10-minute `.postRestartSoak` before V3 publish; 30-minute post-deploy attribution window; `.installedUnpublished` exposes Retry Publish / Revert to Previous Build in Overview; `.publishing` reconciles on startup via `status.json` + read-only `git ls-remote`. Normal coordinator keeps `CoordinatorWakeupBudget.Bucket.taskLaunch`.
+  - **Capability ledger (`source: autonomy`):** `autonomyFixLaunched` (`autonomy_fix`), `autonomyFixQuarantined` (`autonomy_fix`, `denied`), `autonomyAutoPublishAllowed` (`autonomy_publish`), `autonomyCircuitBreakerTripped` (`autonomy_breaker`, `denied`), `autonomyStalledTaskStopped` (`autonomy_stalled_task`, `used`).
 - **Modular prompt delivery (`AgentAutonomy`):** compact core + capability-gated addenda
   (`heavyWork`, `browsers`, granular `switchboardTools` with split `hostLog`/`hostRestart`,
   `hasSettingsProposalInbox`, `claudeBoundary`), synced with `AntigravityToolGuidance` and

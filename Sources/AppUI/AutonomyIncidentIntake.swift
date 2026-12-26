@@ -83,6 +83,7 @@ import Observation
                 let result = try await change(ledger), open = try await ledger.open()
                 if let self, self.incidents != open { self.incidents = open }
                 self?.model?.reconcileAutonomyTriage()
+                self?.model?.autonomyEngine.reconcile()
                 return result
             } catch { self?.log(error); return nil }
         }

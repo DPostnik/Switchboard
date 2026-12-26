@@ -197,13 +197,14 @@ Do not reopen these without the user. Full specifications live in the topic guid
   It answers no other approval and never gets `run_coding_worker`, diagnostics or restart. Accepted
   residual risk: Codex only approximates the missing shell (read-only sandbox). Details:
   [`guides/permissions/channel3-tools.md`](guides/permissions/channel3-tools.md).
-- **Incident diagnosis (2026-12-26):** shadow mode only (default off, needs the autonomy switch): an isolated
-  model without tools names a likely cause. No role, grant, file change, command or chat message; projects
-  without `autonomyMode` never take part. Details: `guides/permissions/channel3-tools.md`.
-- **Other standing decisions:** sub-agents inherit parent rights; stored rights from newer builds
-  fail closed on downgrade; voice dictation, Web remote access/attachments/Overview, handoffs/plans,
-  cross-review, coding worker, backlog, app-state/schedule tools, parked tabs, card actions, and
-  retired surfaces are specified in the section 5 guides.
+- **Autonomous self-healing (2026-12-26):** opt-in (`off`/`shadow`/`live`, needs autonomy; `off` projects
+  excluded). `shadow` diagnoses without tools; `live` (Switchboard only) runs `autonomy-fix-worker` (no
+  `github`/`apple-signing`/extra roots/Keychain/add-ons/restart; fail-closed downgrade), 3 `nono` stages
+  from `git archive <baseSHA>`, independent evaluation, Watchdog idle restart, and 10-min soak before
+  publish; protected paths or `PendingAction` quarantine (`channel3-tools.md`, `nono-mediation.md`).
+- **Other standing decisions:** sub-agents inherit parent rights; newer stored rights fail closed on
+  downgrade; voice dictation, Web remote/Overview, handoffs/plans, cross-review, coding worker, backlog,
+  app-state/schedule tools, parked tabs, card actions and retired surfaces live in section 5 guides.
 
 ## 5. Current state and topic guides
 

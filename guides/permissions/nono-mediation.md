@@ -134,6 +134,10 @@ Retained until 7-day Wave 7 soak completes (Wave 4A-4):
   `source`, optional `chatID` and `reason` (metadata only, invariant 1), shown in Project Settings
   and audited by `access-review`. `ProcessGroupTerminator` snapshots and terminates both the worker
   process group and separate-group descendants (verifying start times before `SIGKILL`).
+- **Git worktree & 3-stage autonomous verification (`AutonomyVerificationRunner`, `AutonomyProtectedPaths`, 2026-12-26):**
+  - Host `git` calls pass `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.sshCommand=false -c core.pager=cat -c credential.helper= -c filter.*.clean= -c filter.*.smudge= -c diff.*.textconv=` with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, and `GIT_OPTIONAL_LOCKS=0`.
+  - Autonomous verification runs in 3 separate `nono` sandboxes compiled from live project settings before each stage, executing scripts materialized by the host from `git archive <baseSHA>` into `watchdog/verify-scripts/<baseSHA>/` (`0700`): V1 (candidate tests: no network, no `apple-signing`, no `github`, no writes to `.build/verification/` or `build/`), V2 (clean build & sign: `apple-signing`, no `github`, no candidate tests), V3 (publish after 10-minute soak: mediated `github` only here).
+  - Before V3 runs `publish`, the host compares SHA-256 snapshots of `<mainRepo>/.git/config` and `<mainRepo>/.git/hooks/` against the pre-launch snapshot and refuses to publish on any mismatch.
 - **Stored rights of a newer build fail closed (2026-12-24):** `AgentPermissionProfile` stays
   strictly typed. Only `AgentRole` decoding replaces a profile it cannot read, as a whole, with a
   read-only one (no network, shell, browser, connectors or cookies; approvals `blocked`), and an

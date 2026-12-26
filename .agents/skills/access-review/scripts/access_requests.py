@@ -23,7 +23,9 @@ SKIPPED = ('used', 'allowed')
 COORDINATOR_REASONS = ('coordinatorAllowOnce', 'coordinatorManualDeny', 'coordinatorEscalated', 'coordinatorTrialAllow', 'coordinatorTrialEscalate',
                        'coordinatorLaunchHandoff', 'coordinatorLaunchPlan', 'coordinatorAdvancePlan', 'coordinatorPausePlan', 'coordinatorResumePlan',
                        'coordinatorEnableAutoAdvance', 'coordinatorDisableAutoAdvance', 'coordinatorEditPlan', 'coordinatorLaunchRefused',
-                       'autonomyTriageRun', 'autonomySelfBrickRolledBack', 'autonomyProtectedPathBlocked')
+                       'autonomyTriageRun', 'autonomySelfBrickRolledBack', 'autonomyProtectedPathBlocked',
+                       'autonomyFixLaunched', 'autonomyFixQuarantined', 'autonomyAutoPublishAllowed',
+                       'autonomyCircuitBreakerTripped', 'autonomyStalledTaskStopped')
 PATH_CAPABILITIES = {'read', 'writeInProject', 'writeOutside'}
 WRITE_CAPABILITIES = {'writeInProject', 'writeOutside'}
 FILE_TOOLS = {'Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob'}

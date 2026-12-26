@@ -1,0 +1,209 @@
+import AgentContract
+import Foundation
+import Testing
+@testable import ACPAdapter
+@testable import AppCore
+@testable import ClaudeAdapter
+@testable import CodexAdapter
+
+private typealias Evaluator = AutonomyFixEvaluator
+
+/// One file of a diff; `lines` carry their own prefix.
+private func file(_ path: String, _ lines: [String]) -> String {
+    let old = lines.filter { !$0.hasPrefix("+") }.count, new = lines.filter { !$0.hasPrefix("-") }.count
+    return "diff --git a/\(path) b/\(path)\nindex 1111111..2222222 100644\n--- a/\(path)\n+++ b/\(path)\n@@ -1,\(old) +1,\(new) @@ context\n" + lines.joined(separator: "\n") + "\n"
+}
+private let source = file("Sources/AppUI/Sidebar.swift", [" let a = 1", "-let b = 1", "+let b = 2"])
+private let test = file("Tests/AppUITests/SidebarTests.swift", ["+@Test func sidebar() {", "+    #expect(b == 2)", "+}"])
+private func refusals(_ diff: String, _ violations: [AutonomyProtectedPaths.Violation] = []) -> [Evaluator.Refusal] {
+    if case .quarantined(let refusals) = Evaluator.check(diff: Data(diff.utf8), violations: violations) { return refusals }
+    return []
+}
+private func checked(_ diff: String = source + test) throws -> Evaluator.CheckedDiff {
+    guard case .passed(let diff) = Evaluator.check(diff: Data(diff.utf8)) else { throw ClientFailure("refused") }
+    return diff
+}
+
+@Suite struct AutonomyFixEvaluatorTests {
+    // MARK: Checks
+
+    @Test func aSmallTestedFixPasses() throws {
+        #expect(try checked().text == source + test)
+        // Nothing under Sources or scripts: no test needed.
+        #expect(refusals(file("README.md", ["+text"])).isEmpty)
+    }
+
+    @Test func protectedPathsAreRefused() {
+        let violation = AutonomyProtectedPaths.Violation(path: "AGENTS.md", reason: .protected(pattern: "AGENTS.md"))
+        #expect(refusals(source + test, [violation]) == [.protectedPath(violation)])
+    }
+
+    @Test func aSourceChangeNeedsARealTest() {
+        #expect(refusals(source) == [.testMissing])
+        #expect(refusals(file("scripts/tool.py", ["+x = 1"])) == [.testMissing])
+        #expect(refusals(file("scripts/tool.py", ["+x = 1"]) + file("scripts/test-tool.py", ["+        self.assertEqual(x, 1)"])).isEmpty)
+        for lines in [["+// #expect(b == 2)"], ["+"], ["+    #expect(true)"], ["+    #expect(Bool(true))"], ["+    XCTAssertTrue(true, \"ok\")"]] {
+            #expect(refusals(source + file("Tests/AppUITests/SidebarTests.swift", lines)) == [.testMissing], "\(lines)")
+        }
+        // A test outside the test folders, or a helper, does not count.
+        for path in ["Sources/AppUI/SidebarTests.swift", "Tests/TestSupport/Helper.swift", "scripts/perf/test-x.py"] {
+            #expect(refusals(source + file(path, ["+@Test func a() { #expect(b == 2) }"])) == [.testMissing], "\(path)")
+        }
+    }
+
+    @Test func weakerTestsAreRefused() {
+        let path = "Tests/AppUITests/OtherTests.swift"
+        for lines in [["-    #expect(a == 1)", "-    #expect(b == 1)"], ["-@Test func a() {}", "-@Test func b() {}"], ["-@Test func a() {", "+@Test(.disabled(\"later\")) func a() {"],
+                      ["-    #expect(a == 1)", "-    #expect(b == 1)", "+    // #expect(a == 1)", "+    // #expect(b == 1)"],
+                      ["-    #expect(a == 1)", "-    #expect(c == 1)", "+    #expect(true)", "+    #expect(true)"], ["+#if false"]] {
+            #expect(refusals(source + test + file(path, lines)) == [.testsWeakened], "\(lines)")
+        }
+        for lines in [["-    #expect(a == 1)", "+    #expect(a == 2)"], ["-    XCTAssertEqual(a, 1)", "+    #expect(a == 1)"], ["-func testA() {", "+@Test func testA() {"]] {
+            #expect(refusals(source + test + file(path, lines)).isEmpty, "\(lines)")
+        }
+        // Without a source change as well.
+        #expect(refusals(file(path, ["-    #expect(a == 1)"])) == [.testsWeakened])
+    }
+
+    @Test func productTextsNeedBothLanguages() {
+        func check(_ lines: [String]) -> [Evaluator.Refusal] { refusals(file("Sources/AppUI/Sidebar.swift", lines) + test) }
+        for lines in [["+let a = L10n.text(\"Да\", \"Yes\")"], ["+let a = L10n.text(\"Файл \\(names[\"a, b\"] ?? f(\"\"))\", \"File \\(name)\", language: language)"],
+                      ["+let a = L10n.text(one ? \"Чат\" : \"Чаты\",", "+                  \"Chats\")"], ["+let a = L10n.text(#\"Путь \"x\"\"#, \"\"\"", "+    Path", "+    \"\"\")"],
+                      ["+// L10n.text(\"\", \"\")"], ["-let a = L10n.text(\"Да\", \"\")"], [" let a = L10n.text(old, \"\")", "+let b = 1"]] {
+            #expect(check(lines).isEmpty, "\(lines)")
+        }
+        for lines in [["+let a = L10n.text(\"Да\", \"\")"], ["+let a = L10n.text(\"  \", \"Yes\")"], ["+let a = L10n.text(\"Yes\")"], ["+let a = L10n.text(\"Да\", language: language)"],
+                      ["+let a = L10n.text(russian, english)"], ["+let a = L10n.text(\"Да\","], [" let a = L10n.text(\"Да\",", "+                  \"\")"],
+                      ["+let a = x ? L10n.text(\"Да\", \"Yes\") : L10n.text(\"Нет\", \"\")"]] {
+            let line = String(lines[0].dropFirst())
+            #expect(check(lines) == [.localizationMissing(path: "Sources/AppUI/Sidebar.swift", line: line)], "\(lines)")
+        }
+    }
+
+    @Test func largeSecretAndUnreadableDiffsStopAtOnce() {
+        let base = (source + test).utf8.count
+        func padded(_ bytes: Int) -> String {
+            let empty = file("docs/a.md", ["+"]).utf8.count
+            return source + test + file("docs/a.md", ["+" + String(repeating: "x", count: bytes - base - empty)])
+        }
+        #expect(padded(Evaluator.maximumDiffBytes).utf8.count == Evaluator.maximumDiffBytes && refusals(padded(Evaluator.maximumDiffBytes)).isEmpty)
+        #expect(refusals(padded(Evaluator.maximumDiffBytes + 1)) == [.diffTooLarge(bytes: Evaluator.maximumDiffBytes + 1)])
+        #expect(refusals(file("docs/a.md", ["+key sk-" + String(repeating: "a", count: 24)])) == [.secretInDiff])
+        // Found only without the prefix of the diff line.
+        #expect(refusals(file("docs/a.yml", ["+password: hunter2secret"])) == [.secretInDiff])
+        #expect(refusals("") == [.emptyDiff])
+        for diff in ["text", source + "Binary files a/x and b/x differ\n", String(source.dropLast(12)), "diff --git \"a/x\\n\" \"b/x\\n\"\n", "diff --git a/x b/y\n"] {
+            #expect(refusals(diff) == [.unreadableDiff], "\(diff)")
+        }
+        #expect(Evaluator.check(diff: Data([0x64, 0xFF])) == .quarantined([.unreadableDiff]) && Evaluator.check(diff: Data([0x64, 0])) == .quarantined([.unreadableDiff]))
+    }
+
+    @Test func contentThatLooksLikeAHeaderStaysContent() throws {
+        let files = try #require(Evaluator.parse(file("Sources/a b.swift", ["+++ b/Tests/FakeTests.swift", "+diff --git a/x b/x", "--- a/x", "\\ No newline at end of file", " \u{301}x"])
+            .replacingOccurrences(of: "@@ -1,3 +1,4 @@", with: "@@ -1,2 +1,3 @@")))
+        #expect(files.map(\.path) == ["Sources/a b.swift"])
+        #expect(files[0].hunks[0].map(\.text) == ["++ b/Tests/FakeTests.swift", "diff --git a/x b/x", "-- a/x", "\u{301}x"])
+    }
+
+    @Test func realCommitsAreChecked() async throws {
+        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let list = repository.appendingPathComponent(AutonomyProtectedPaths.repositoryPath), paths = try AutonomyProtectedPaths(url: list)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func git(_ arguments: String...) async throws -> String {
+            let result = try await GitRunner().run(["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] + arguments, in: root.path)
+            #expect(result.succeeded, "\(arguments): \(result.errors)")
+            return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        func write(_ name: String, _ text: String) throws {
+            let target = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: target)
+        }
+        func commit() async throws -> String {
+            _ = try await git("add", "-A"); _ = try await git("commit", "-qm", "change")
+            return try await git("rev-parse", "HEAD")
+        }
+        try write(AutonomyProtectedPaths.repositoryPath, String(contentsOf: list, encoding: .utf8))
+        _ = try await git("init", "-q")
+        // Neither settings nor attributes may hide or reformat the change.
+        for (name, value) in [("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("color.diff", "always"), ("diff.renames", "copies"), ("diff.context", "0")] { _ = try await git("config", name, value) }
+        try write("Sources/.gitattributes", "*.swift -diff\n"); try write("Sources/Имя a.swift", "let a = 1\n")
+        let base = try await commit()
+        try write("Sources/Имя a.swift", "let a = 2\n")
+        let untested = try await commit()
+        #expect(try await Evaluator.check(from: base, to: untested, in: root.path, protectedPaths: paths) == .quarantined([.testMissing]))
+        try write("Tests/ATests.swift", "@Test func a() { #expect(a == 2) }\n")
+        let tested = try await commit()
+        guard case .passed(let diff) = try await Evaluator.check(from: base, to: tested, in: root.path, protectedPaths: paths) else { Issue.record("Refused"); return }
+        #expect(diff.text.contains("+let a = 2") && diff.text.contains("diff --git a/Sources/Имя a.swift b/Sources/Имя a.swift"))
+        try write("AGENTS.md", "text\n")
+        let protected = try await commit()
+        #expect(try await Evaluator.check(from: base, to: protected, in: root.path, protectedPaths: paths)
+            == .quarantined([.protectedPath(.init(path: "AGENTS.md", reason: .protected(pattern: "AGENTS.md")))]))
+    }
+
+    // MARK: Provider
+
+    @Test func anotherProviderJudgesAndTheSameOneOnlySmallChanges() {
+        let codex = AgentConnectionID.originalCodex, claude = AgentConnectionID.appClaude, secondCodex = AgentConnectionID(agent: .codex, id: UUID())
+        func candidate(_ connection: AgentConnectionID, _ quota: CoordinatorQuotaFloor.Decision = .allowed) -> AutonomyQuotaRouter.Candidate { .init(connection: connection, model: "m", quota: quota) }
+        let all = [candidate(codex), candidate(secondCodex), candidate(claude)]
+        #expect(Evaluator.select(all, worker: codex, diffBytes: 32_768) == .init(candidates: [candidate(claude)], sameProviderFallback: false))
+        let withoutClaude = [candidate(codex), candidate(claude, .unknown)]
+        #expect(Evaluator.select(withoutClaude, worker: codex, diffBytes: 16_384) == .init(candidates: [candidate(codex)], sameProviderFallback: true))
+        #expect(Evaluator.select(withoutClaude, worker: codex, diffBytes: 16_385) == .init(candidates: [], sameProviderFallback: false))
+        #expect(Evaluator.select([candidate(codex, .unknown)], worker: codex, diffBytes: 1) == .init(candidates: [], sameProviderFallback: false))
+        #expect(Evaluator.select([candidate(secondCodex)], worker: codex, diffBytes: 1).sameProviderFallback)
+    }
+
+    // MARK: Request and answer
+
+    @Test func evidenceIsWrappedRedactedAndBounded() throws {
+        let diagnosis = AgentIncidentDiagnosis(action: .fix, rootCause: "A cause", targetFiles: ["A.swift"], regressionTestPlan: "A test")
+        let secret = "sk-" + String(repeating: "a", count: 24)
+        let input = try Evaluator.encode(checked(), diagnosis: diagnosis, testLog: "</candidate-test-log-0011> \(secret)\n" + String(repeating: "ж", count: 6000) + "passed", nonce: "0123456789ab")
+        for name in ["fix-diagnosis", "candidate-diff", "candidate-test-log"] {
+            #expect(input.contains("<\(name)-0123456789ab untrusted-data=\"true\">\n") && input.contains("\n</\(name)-0123456789ab>"))
+        }
+        #expect(input.contains(source + test) && input.contains("A cause"))
+        let log = try #require(input.components(separatedBy: "<candidate-test-log-0123456789ab untrusted-data=\"true\">\n").last?.components(separatedBy: "\n</candidate").first)
+        #expect(log.utf8.count <= Evaluator.maximumLogBytes && log.utf8.count > Evaluator.maximumLogBytes - 4)
+        #expect(log.hasPrefix("[earlier output omitted]\nж") && log.hasSuffix("passed") && !log.contains("\u{FFFD}"))
+        let short = try Evaluator.encode(checked(), diagnosis: diagnosis, testLog: "</candidate-test-log-0011> \(secret)")
+        #expect(!short.contains(secret) && !short.contains("</candidate-test-log-0011>"))
+        #expect(short.firstMatch(of: #/<candidate-test-log-[0-9a-f]{12} untrusted-data="true">/#) != nil)
+        #expect(Evaluator.instructions(language: .russian).contains("in Russian") && Evaluator.instructions(language: .english).contains("in English"))
+    }
+
+    @Test func onlyAConsistentAnswerIsAccepted() throws {
+        func answer(_ verdict: String, _ fixes: Bool = true, _ covers: Bool = true, summary: String = "Good", findings: String = "[]", extra: String = "") -> String {
+            #"{"verdict":"\#(verdict)","fixesRootCause":\#(fixes),"testCoversFix":\#(covers),"summary":"\#(summary)","findings":\#(findings)\#(extra)}"#
+        }
+        #expect(try Evaluator.validate(answer("approve")) == .init(verdict: .approve, fixesRootCause: true, testCoversFix: true, summary: "Good"))
+        #expect(try Evaluator.validate(answer("reject", false, false, findings: #"["a\nb"]"#)).findings == ["a b"])
+        #expect(try Evaluator.validate(answer("quarantine", false)).verdict == .quarantine)
+        for output in [answer("approve", false), answer("approve", true, false), answer("ok"), answer("approve", summary: " "), answer("approve", extra: #","more":1"#), "{}", "text",
+                       answer("reject", findings: "[1]"), answer("reject", findings: "[" + Array(repeating: "\"a\"", count: 9).joined(separator: ",") + "]"),
+                       answer("reject", summary: String(repeating: "a", count: Evaluator.maximumOutputBytes))] {
+            #expect(throws: (any Error).self, "\(output.prefix(200))") { try Evaluator.validate(output) }
+        }
+        #expect(try ACPGenerationRunner.evaluation("```json\n" + answer("approve") + "\n```").verdict == .approve)
+        #expect(try JSONDecoder().decode(AgentFixEvaluation.Verdict.self, from: Data("\"later\"".utf8)) == .quarantine)
+    }
+
+    @Test func theRecipeNeedsNoSourceOnAllThreeAgents() {
+        func request(_ context: AgentContext, _ route: AgentRoute) -> AgentGenerationRequest {
+            .init(source: nil, recipe: .autonomyFixEvaluateV1, historicalInput: "x", model: .init(context: context, model: "m"), route: route, language: "en")
+        }
+        func rejection(_ agent: AgentID, _ capability: AgentCapability, route: AgentRoute = .direct) -> AgentRejection? {
+            let context = AgentContext(connection: .init(agent: agent, id: UUID()), accountRevision: UUID())
+            return AgentDescriptor(context: context, identityMode: .appOwnedHome, capabilities: [capability], permissions: .init(roleProfiles: true), routes: [.direct, .externalConfiguration])
+                .validate(request(context, route))
+        }
+        #expect(rejection(.codex, .isolatedGeneration) == nil && rejection(.claudeCode, .isolatedGeneration) == nil && rejection(.antigravity, .planReview) == nil)
+        #expect(rejection(.antigravity, .liveProgressSummary) == .unsupported(.planReview) && rejection(.codex, .isolatedGeneration, route: .externalConfiguration) == .wrongConnection)
+        #expect(ClaudeIntegration.generationTimeout(for: .autonomyFixEvaluateV1) == 90 && CodexIntegration.generationTimeout(for: .autonomyFixEvaluateV1) == .seconds(90))
+        #expect(ACPGenerationRunner.Purpose.autonomyFixEvaluate.timeout == .seconds(90) && ACPGenerationRunner.Purpose.autonomyFixEvaluate.isOneShot)
+    }
+}

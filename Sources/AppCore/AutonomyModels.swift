@@ -176,3 +176,49 @@ public struct AutonomyCircuitBreaker: Codable, Hashable, Sendable {
     }
     public mutating func reset() { self = Self() }
 }
+
+/// Everything one autonomous fix must remember over a restart. Its phase is the state of its incident.
+public struct AutonomyFixRun: Codable, Hashable, Sendable {
+    /// Attempts per problem; the next one is the user's decision.
+    public static let maximumAttempts = 2
+    public static let soak: TimeInterval = 600
+    /// A new serious incident this soon after a deployment counts against it.
+    public static let attribution: TimeInterval = 1800
+
+    public let incidentID: UUID
+    public let fingerprint: String
+    /// The commit the worktree was made from; the worker's files are always compared with this one.
+    public let workerBaseSHA: String
+    /// The commit that the verified candidate belongs to.
+    public var baseSHA: String
+    public var worktreePath: String?
+    public var branch: String?
+    public var chatID: String?
+    /// `AgentConnectionID` of the worker; the evaluation prefers another provider.
+    public var connection: AgentConnectionID?
+    /// `.git/config` and hooks before the worker started.
+    public var gitIntegrity: String?
+    public var candidateTree: String?
+    public var batchID: String?
+    public var bootNonce: String?
+    public var bundleSHA256: String?
+    public var sameProviderFallback: Bool?
+    /// The watchdog confirmed the build.
+    public var healthyAt: Date?
+    public var soakStartedAt: Date?
+    public var publishedCommit: String?
+    /// A serious incident was already counted against this deployment.
+    public var failureAttributed: Bool?
+    /// The restart back to the previous build.
+    public var revertNonce: String?
+    public init(incidentID: UUID, fingerprint: String, baseSHA: String) {
+        self.incidentID = incidentID; self.fingerprint = fingerprint; self.workerBaseSHA = baseSHA; self.baseSHA = baseSHA
+    }
+
+    /// The incident counts against this deployment: it is serious and new, or it is the very problem the fix should have removed.
+    public func isBlamed(for incident: AutonomyIncident) -> Bool {
+        guard let healthyAt, failureAttributed != true, incident.severity == .p0 || incident.severity == .p1 || incident.id == incidentID else { return false }
+        let seen = incident.id == incidentID ? incident.lastSeen : incident.firstSeen
+        return seen > healthyAt && seen <= healthyAt.addingTimeInterval(Self.attribution)
+    }
+}
