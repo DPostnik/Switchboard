@@ -68,7 +68,7 @@ public struct AgentExecutionRequest: Sendable {
 /// Deliberately closed recipes; JSON schemas and native tool-disabling flags live in adapters.
 public struct AgentGenerationRequest: Sendable {
     public static let maximumInputBytes = 128 * 1024
-    public enum Recipe: String, Sendable { case chatTitleV1, archiveSummaryV1, planReviewV1, turnProgressV1, turnTriageV1, coordinatorDigestV1, coordinatorAccessTriageV1, autonomyIncidentTriageV1, autonomyFixEvaluateV1 }
+    public enum Recipe: String, Sendable { case chatTitleV1, archiveSummaryV1, planReviewV1, turnProgressV1, turnTriageV1, coordinatorDigestV1, coordinatorAccessTriageV1, autonomyIncidentTriageV1, autonomyFixEvaluateV1, autonomyBacklogGroomV1 }
     public let id: UUID
     /// A Codex archive summary can receive bounded excerpts from another adapter without a Codex session.
     public let source: AgentSessionReference?
@@ -102,6 +102,8 @@ public enum AgentGenerationOutput: Sendable {
     case autonomyIncidentTriage(AgentIncidentDiagnosis, usage: AgentUsage?)
     /// An independent opinion about one candidate fix. The app's own checks run before it and still decide.
     case autonomyFixEvaluate(AgentFixEvaluation, usage: AgentUsage?)
+    /// A proposal for one raw backlog item. The app's own checks decide what becomes of it.
+    case autonomyBacklogGroom(AgentBacklogGroomingOutcome, usage: AgentUsage?)
 }
 
 /// What a model concluded about one incident. Plain text written by a model about untrusted evidence.
@@ -148,6 +150,41 @@ public struct AgentFixEvaluation: Codable, Hashable, Sendable {
     public init(verdict: Verdict, fixesRootCause: Bool, testCoversFix: Bool, summary: String, findings: [String] = []) {
         self.verdict = verdict; self.fixesRootCause = fixesRootCause; self.testCoversFix = testCoversFix
         self.summary = summary; self.findings = findings
+    }
+}
+
+/// What a model proposed for one raw backlog item. Plain text written by a model about untrusted text.
+public struct AgentBacklogGroomingOutcome: Codable, Hashable, Sendable {
+    public enum Action: String, Codable, CaseIterable, Sendable {
+        case groomed, needsCodeContext = "needs_code_context", needsDecision = "needs_decision"
+        /// A stored action of a newer build leaves the decision to the user.
+        public init(from decoder: Decoder) throws {
+            self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .needsDecision
+        }
+    }
+    public struct Question: Codable, Hashable, Sendable {
+        public let question: String
+        public let options: [String]
+        public let recommendation: String?
+        public init(question: String, options: [String] = [], recommendation: String? = nil) {
+            self.question = question; self.options = options; self.recommendation = recommendation
+        }
+    }
+    public let action: Action
+    public let summary: String
+    /// Names given by the model, relative to the project folder. Never a proof that such a file exists or may be read.
+    public let predictedFiles: [String]
+    public let touchedModules: [String]
+    /// Files that the model wants to see before it answers.
+    public let requestedFiles: [String]
+    public let decisionQuestions: [Question]
+    public let requiresDevEnvFiles: Bool
+    public let effort: String?
+    public init(action: Action, summary: String, predictedFiles: [String] = [], touchedModules: [String] = [], requestedFiles: [String] = [],
+                decisionQuestions: [Question] = [], requiresDevEnvFiles: Bool = false, effort: String? = nil) {
+        self.action = action; self.summary = summary; self.predictedFiles = predictedFiles; self.touchedModules = touchedModules
+        self.requestedFiles = requestedFiles; self.decisionQuestions = decisionQuestions
+        self.requiresDevEnvFiles = requiresDevEnvFiles; self.effort = effort
     }
 }
 

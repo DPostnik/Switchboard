@@ -44,6 +44,8 @@ import Observation
     func beginTriage(_ id: UUID) async -> Bool { await write { try await $0.beginTriage(id) }.value ?? false }
     func finishTriage(_ id: UUID, _ diagnosis: AutonomyDiagnosis?) async { _ = await write { try await $0.finishTriage(id, diagnosis) }.value }
     func returnTriaging() { write { try await $0.returnTriaging() } }
+    /// Queued at once, so a claim that comes later stays.
+    func returnGrooming() { write { try await $0.returnGrooming() } }
 
     /// A write in the order of all others, whose result the caller needs; nil when it failed.
     func commit<Result: Sendable>(_ change: @escaping @Sendable (AutonomyLedger) async throws -> Result) async -> Result? { await write(change).value }

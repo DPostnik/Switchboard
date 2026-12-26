@@ -746,6 +746,15 @@ extension WorkspaceModel {
         persist()
     }
 
+    /// The user's choice in the project's settings.
+    func updateProjectAutonomyMode(_ id: UUID, _ mode: ProjectAutonomyMode) {
+        guard let index = state.projects.firstIndex(where: { $0.id == id }), state.projects[index].resolvedAutonomyMode != mode else { return }
+        state.projects[index].autonomyMode = mode == .off ? nil : mode
+        persist()
+        AppLog.lifecycle.notice("Project autonomy mode \(mode.rawValue, privacy: .public)")
+        if mode == .off { dropBacklogGrooming(of: id) } else { reconcileAutonomyBacklogGrooming(); reconcileAutonomyTriage(); autonomyEngine.reconcile() }
+    }
+
     func updateProjectOverview(_ id: UUID, _ module: OverviewModule) {
         guard let index = state.projects.firstIndex(where: { $0.id == id }), state.projects[index].overview != module.normalized else { return }
         state.projects[index].overview = module.normalized

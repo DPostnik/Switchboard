@@ -230,7 +230,7 @@ public actor AutonomyLedger {
 
     /// Compares the rows of one backlog with every open item that it holds now. A new item takes over the row of a vanished one
     /// with the same content in the same section, if both are the only ones. The tag in the file never changes what the user or
-    /// the groomer decided, and a decision keeps the content it was made about.
+    /// the groomer decided, and a decision keeps the content it was made about. New content undoes only what the groomer did.
     public func reconcileBacklogSnapshot(projectID: UUID, source: String, items: [AutonomyBacklogSnapshotEntry], now: Date = Date()) throws {
         struct Content: Hashable {
             let section: String, hash: String
@@ -257,14 +257,65 @@ public actor AutonomyLedger {
                 // Two items with one title share a key, so neither can be told apart. An item without a tag has no status to store.
                 guard entries.count == 1, let entry = entries.first, let tag = entry.fileTag else { continue }
                 if let row = rows[key] {
-                    guard row.statusProvenance == .fileTag, row.backlogStatus != tag || row.contentHash != entry.contentHash else { continue }
-                    try Self.run(db, "UPDATE backlog_work_items SET backlog_status = ?, content_hash = ?, updated_at = ? WHERE item_key = ?",
-                                 [.text(tag.rawValue), .text(entry.contentHash), .real(now), .text(key)])
+                    guard !row.statusProvenance.isUserConfirmed else { continue }
+                    if row.contentHash != entry.contentHash {
+                        try Self.run(db, """
+                            UPDATE backlog_work_items SET backlog_status = ?, status_provenance = ?, content_hash = ?, phase = ?, attempt_count = 0,
+                                spec_json = NULL, groomed_at = NULL, updated_at = ? WHERE item_key = ?
+                            """, [.text(tag.rawValue), .text(AutonomyBacklogProvenance.fileTag.rawValue), .text(entry.contentHash),
+                                  .text(AutonomyBacklogPhase.pending.rawValue), .real(now), .text(key)])
+                    } else if row.statusProvenance == .fileTag, row.backlogStatus != tag, row.phase == .pending || tag != .raw {
+                        // The file keeps `[raw]` after grooming, so that tag says nothing new. Any other one ends the grooming, also a running one.
+                        try Self.run(db, "UPDATE backlog_work_items SET backlog_status = ?, phase = ?, updated_at = ? WHERE item_key = ?",
+                                     [.text(tag.rawValue), .text(AutonomyBacklogPhase.pending.rawValue), .real(now), .text(key)])
+                    }
                 } else {
                     try Self.upsert(db, AutonomyBacklogWorkItem(itemKey: key, projectID: projectID, source: source, section: entry.section, title: entry.title,
                                                                 contentHash: entry.contentHash, backlogStatus: tag, statusProvenance: .fileTag, updatedAt: now))
                 }
             }
+        }
+    }
+
+    /// Failed attempts per content of an item.
+    public static let maximumGroomingAttempts = 2
+
+    /// Claims an item for one grooming pass. False: another pass has it, its content changed, or it is not a raw item any more.
+    public func beginBacklogGrooming(itemKey: String, expectedContentHash: String, now: Date = Date()) throws -> Bool {
+        try transaction { db in
+            try Self.run(db, """
+                UPDATE backlog_work_items SET phase = ?, updated_at = ? WHERE item_key = ? AND content_hash = ? AND phase = ? AND attempt_count < ?
+                    AND backlog_status = ? AND status_provenance = ? AND orphaned_at IS NULL
+                """, [.text(AutonomyBacklogPhase.grooming.rawValue), .real(now), .text(itemKey), .text(expectedContentHash),
+                      .text(AutonomyBacklogPhase.pending.rawValue), .int(Self.maximumGroomingAttempts),
+                      .text(AutonomyBacklogStatus.raw.rawValue), .text(AutonomyBacklogProvenance.fileTag.rawValue)])
+            return sqlite3_changes(db) > 0
+        }
+    }
+    /// Stores the result of a pass. False and unchanged when the content changed or the user decided meanwhile.
+    public func finishBacklogGrooming(itemKey: String, expectedContentHash: String, evaluation: AutonomyBacklogGroomer.Evaluation, now: Date = Date()) throws -> Bool {
+        let spec = String(decoding: try JSONEncoder().encode(evaluation.spec), as: UTF8.self)
+        return try finishGrooming(itemKey, expectedContentHash, "backlog_status = ?, status_provenance = ?, phase = ?, spec_json = ?, groomed_at = ?, updated_at = ?",
+                                  [.text(evaluation.status.rawValue), .text(evaluation.provenance.rawValue), .text(AutonomyBacklogPhase.groomed.rawValue),
+                                   .text(spec), .real(now), .real(now)])
+    }
+    /// Counts a failed pass; the last one leaves the item `failed` until its content changes.
+    public func failBacklogGrooming(itemKey: String, expectedContentHash: String, now: Date = Date()) throws -> Bool {
+        try finishGrooming(itemKey, expectedContentHash, "phase = CASE WHEN attempt_count + 1 >= ? THEN ? ELSE ? END, attempt_count = attempt_count + 1, updated_at = ?",
+                           [.int(Self.maximumGroomingAttempts), .text(AutonomyBacklogPhase.failed.rawValue), .text(AutonomyBacklogPhase.pending.rawValue), .real(now)])
+    }
+    private func finishGrooming(_ itemKey: String, _ contentHash: String, _ assignments: String, _ values: [Value]) throws -> Bool {
+        try transaction { db in
+            try Self.run(db, "UPDATE backlog_work_items SET \(assignments) WHERE item_key = ? AND content_hash = ? AND phase = ? AND status_provenance = ?",
+                         values + [.text(itemKey), .text(contentHash), .text(AutonomyBacklogPhase.grooming.rawValue), .text(AutonomyBacklogProvenance.fileTag.rawValue)])
+            return sqlite3_changes(db) > 0
+        }
+    }
+    /// Gives back items whose grooming was cancelled, or ended with the app. It counts as no attempt.
+    public func returnGrooming(now: Date = Date()) throws {
+        try transaction { db in
+            try Self.run(db, "UPDATE backlog_work_items SET phase = ?, updated_at = ? WHERE phase = ?",
+                         [.text(AutonomyBacklogPhase.pending.rawValue), .real(now), .text(AutonomyBacklogPhase.grooming.rawValue)])
         }
     }
 

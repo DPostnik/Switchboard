@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- With autonomy on for a project (new choice in Project settings, Overview), an isolated model without tools prepares its `raw` backlog items without changing files, and Overview lists the items that wait for you, with one-click Ready, Defer, Waiting external and Reply in Coordinator.
+
 - Backlog items now have five open statuses (`raw`, `needs_decision`, `waiting_external`, `ready`, `deferred`), agents can change a status or add details with the new `update_backlog_item` tool, which refuses changed or ambiguous items, and only you can move an item from `needs_decision` to `ready`.
 
 - The Overview coordinator can now queue a plan behind another one at your request ("start B after A"): Switchboard starts it by itself when the first plan ends well, one plan at a time in a project and also after a restart, waits out a low limit or busy agents, and tells you once in the coordinator chat and the attention badge when a queued plan cannot start; the plan and Overview show "Queued" with "Remove from queue" and "Launch now manually".

@@ -1,0 +1,386 @@
+import AgentContract
+import AppCore
+import Combine
+import Foundation
+
+/// An open backlog item that waits for the user: a decision, or the confirmation of a prepared one.
+struct AutonomyBacklogDecisionEntry: Identifiable, Equatable, Sendable {
+    let projectID: UUID
+    let projectName: String
+    let item: BacklogHostItem
+    /// What the groomer prepared for this very content.
+    let spec: AutonomyTaskSpec?
+    /// The file says `[ready]`, but the app did not see the user decide it.
+    let isUnconfirmedReady: Bool
+    var id: String { item.itemKey }
+}
+
+/// Open items that share a title, so neither can be told apart.
+struct AutonomyBacklogDuplicateWarning: Identifiable, Equatable, Sendable {
+    let projectID: UUID
+    let projectName: String
+    let itemKey: String
+    let title: String
+    /// Section and file, whichever is known.
+    let place: String
+    let count: Int
+    var id: String { itemKey }
+}
+
+/// Running preparation of raw backlog items and what Overview shows of the backlogs. What must survive a restart is in
+/// `AutonomyLedger` and `SavedState.autonomyGroomingBudget`.
+@MainActor final class AutonomyBacklogGroomingRuntime: ObservableObject {
+    static let maxConcurrentRuns = 2
+
+    @Published fileprivate(set) var decisions: [AutonomyBacklogDecisionEntry] = []
+    /// Nothing is left to decide but the start itself.
+    @Published fileprivate(set) var groomerReady: [AutonomyBacklogDecisionEntry] = []
+    @Published fileprivate(set) var duplicateWarnings: [AutonomyBacklogDuplicateWarning] = []
+
+    var pollInterval: Duration = .seconds(300)
+    var script = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/backlog.py")
+    /// Tests answer themselves, list a backlog without Python, and have no app bundle with the list of protected paths.
+    var generationOverride: (@MainActor (WorkspaceModel.TurnTriageTarget, String) async throws -> AutonomyBacklogGroomer.Outcome)?
+    var listOverride: (@MainActor (Project) async throws -> BacklogHostSnapshot)?
+    var protectedPathsOverride: (@Sendable () throws -> AutonomyProtectedPaths)?
+
+    fileprivate struct Run {
+        let projectID: UUID
+        var task: Task<Void, Never>?
+        var runner: AgentGenerationRunner?
+        /// The budget has not counted it yet.
+        var isUncounted = true
+    }
+    fileprivate var runs: [UUID: Run] = [:]
+    var runningCount: Int { runs.count }
+
+    fileprivate var pollTask: Task<Void, Never>?
+    fileprivate var scanTask: Task<Void, Never>?
+    fileprivate var needsAnotherScan = false
+    /// The backlogs as the last look saw them, by project.
+    fileprivate var snapshots: [UUID: (hash: String, items: [BacklogHostItem])] = [:]
+    /// Raw items that may be prepared, by project.
+    fileprivate var candidates: [UUID: [BacklogHostItem]] = [:]
+    /// Taken since the last look, so a failed item waits for the next one.
+    fileprivate var attempted: Set<String> = []
+    /// Projects without a provider that may be asked; the next look tries them again.
+    fileprivate var blocked: Set<UUID> = []
+    /// Only the latest read of a backlog, and the latest list built from all of them, count.
+    fileprivate var readings: [UUID: UUID] = [:]
+    fileprivate var listing = UUID()
+
+    /// Nothing is being read or prepared.
+    var isSettled: Bool { scanTask == nil && runs.isEmpty }
+
+    /// For the coordinator's next user turn.
+    func coordinatorDecisionSummaries() -> [CoordinatorDigestContext.BacklogDecisionSummary] {
+        func summary(_ entry: AutonomyBacklogDecisionEntry, isReady: Bool) -> CoordinatorDigestContext.BacklogDecisionSummary {
+            .init(project: entry.projectName, title: entry.item.title, summary: entry.spec?.summary ?? entry.item.details ?? "",
+                  questionCount: entry.spec?.decisionQuestions.count ?? 0, isGroomerReady: isReady)
+        }
+        return decisions.map { summary($0, isReady: false) } + groomerReady.map { summary($0, isReady: true) }
+    }
+
+    func start(model: WorkspaceModel) {
+        guard pollTask == nil else { return }
+        // Items whose preparation ended with the app.
+        model.autonomyIntake.returnGrooming()
+        pollTask = Task { [weak self, weak model] in
+            while !Task.isCancelled, let interval = self?.pollInterval {
+                model?.reconcileAutonomyBacklogGrooming()
+                do { try await Task.sleep(for: interval) } catch { return }
+            }
+        }
+    }
+}
+
+/// Read-only preparation of raw backlog items: an isolated model without tools proposes, the app checks the proposal, and the
+/// ledger keeps it. It never changes a file, and a backlog of a project without autonomy is not even read.
+@MainActor extension WorkspaceModel {
+    // MARK: Schedule
+
+    private func groomableProject(_ id: UUID) -> Project? {
+        project(id).flatMap { !$0.isRemoved && $0.resolvedAutonomyMode != .off ? $0 : nil }
+    }
+    private var mayGroomBacklog: Bool {
+        !shuttingDown && !restartRequested && state.isCoordinatorAutonomyEnabled && state.autonomyCircuitBreaker?.isOpen != true
+    }
+
+    /// Reads the backlogs, and prepares raw items if autonomy may work now. Safe to call at any event.
+    func reconcileAutonomyBacklogGrooming() {
+        let runtime = autonomyBacklogGrooming
+        guard !shuttingDown, !restartRequested else { return }
+        guard runtime.scanTask == nil else { runtime.needsAnotherScan = true; return }
+        runtime.scanTask = Task { [weak self] in
+            await self?.scanBacklogs()
+            // Whoever cancels this task also cleans up after it.
+            guard !Task.isCancelled else { return }
+            runtime.scanTask = nil
+            if runtime.needsAnotherScan { runtime.needsAnotherScan = false; self?.reconcileAutonomyBacklogGrooming() }
+        }
+    }
+
+    private func scanBacklogs() async {
+        let runtime = autonomyBacklogGrooming
+        runtime.attempted = []; runtime.blocked = []
+        for project in state.projects where groomableProject(project.id) != nil {
+            await readBacklog(project.id)
+            guard !Task.isCancelled else { return }
+        }
+        await refreshBacklogDecisions()
+        guard !Task.isCancelled else { return }
+        startBacklogGrooming()
+    }
+
+    /// Reads one backlog again and brings the ledger up to date if it changed. A backlog that cannot be read stays as it was.
+    private func readBacklog(_ id: UUID, script: URL? = nil) async {
+        guard let project = groomableProject(id) else { return }
+        let runtime = autonomyBacklogGrooming, reading = UUID()
+        runtime.readings[id] = reading
+        do {
+            let snapshot: BacklogHostSnapshot
+            if let list = runtime.listOverride { snapshot = try await list(project) }
+            else if let script = script ?? runtime.script { snapshot = try await BacklogHostReader(script: script).list(project: project, hub: backlogHub) }
+            else { return }
+            // The project may have withdrawn its consent meanwhile.
+            guard !Task.isCancelled, runtime.readings[id] == reading, groomableProject(id) != nil else { return }
+            let hash = snapshot.hash
+            guard runtime.snapshots[id]?.hash != hash else { return }
+            let stored: Bool? = await autonomyIntake.commit { ledger in
+                for source in snapshot.sources {
+                    let entries = snapshot.items.filter { $0.source == source }.map {
+                        AutonomyBacklogSnapshotEntry(itemKey: $0.itemKey, section: $0.section, title: $0.title, contentHash: $0.contentHash, fileTag: $0.fileTag)
+                    }
+                    try await ledger.reconcileBacklogSnapshot(projectID: id, source: source, items: entries)
+                }
+                return true
+            }
+            guard stored == true, runtime.readings[id] == reading, groomableProject(id) != nil else { return }
+            runtime.snapshots[id] = (hash, snapshot.items)
+        } catch {
+            AutonomyDiagnostics.log.warning("Backlog not read: \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    /// After a change that the app made itself, so Overview does not show the old state until the next look.
+    func refreshBacklog(_ projectID: UUID, script: URL?) async {
+        guard groomableProject(projectID) != nil else { return }
+        await readBacklog(projectID, script: script)
+        await refreshBacklogDecisions()
+    }
+
+    /// Sorts every open item by the status that counts. Only what waits for the user is shown.
+    private func refreshBacklogDecisions() async {
+        let runtime = autonomyBacklogGrooming, listing = UUID()
+        runtime.listing = listing
+        var rows: [String: AutonomyBacklogWorkItem] = [:]
+        for id in runtime.snapshots.keys {
+            for row in (try? await autonomyIntake.ledger.backlogWorkItems(projectID: id)) ?? [] { rows[row.itemKey] = row }
+        }
+        guard runtime.listing == listing else { return }
+        var decisions: [AutonomyBacklogDecisionEntry] = [], ready: [AutonomyBacklogDecisionEntry] = [], warnings: [AutonomyBacklogDuplicateWarning] = []
+        runtime.candidates = [:]
+        for project in state.projects where groomableProject(project.id) != nil {
+            for (key, items) in runtime.snapshots[project.id]?.items.groupedByKey() ?? [] {
+                let item = items[0]
+                if items.count > 1 || item.duplicateTitle {
+                    guard items.contains(where: { [.raw, .needsDecision, .ready].contains($0.fileTag) }) else { continue }
+                    warnings.append(.init(projectID: project.id, projectName: project.name, itemKey: key, title: item.title,
+                                          place: [item.section, item.file].compactMap(\.self).joined(separator: " · "), count: items.count))
+                    continue
+                }
+                // A note already asks to close it.
+                guard !item.pendingClose else { continue }
+                let row = rows[key].flatMap { $0.contentHash == item.contentHash ? $0 : nil }
+                switch AutonomyBacklogWorkItem.effectiveStatus(fileTag: item.fileTag, fileChecked: false, currentContentHash: item.contentHash, ledgerItem: row) {
+                case .raw:
+                    // `effectiveStatus` of an item without a tag comes from the ledger alone.
+                    if item.fileTag == .raw, let row, row.phase == .pending, row.attemptCount < AutonomyLedger.maximumGroomingAttempts {
+                        runtime.candidates[project.id, default: []].append(item)
+                    }
+                case .needsDecision where item.fileTag != nil:
+                    let entry = AutonomyBacklogDecisionEntry(projectID: project.id, projectName: project.name, item: item, spec: row?.spec,
+                                                             isUnconfirmedReady: item.fileTag == .ready)
+                    if item.fileTag == .raw, row?.statusProvenance == .groomerReady { ready.append(entry) } else { decisions.append(entry) }
+                default: break
+                }
+            }
+        }
+        if runtime.decisions != decisions { runtime.decisions = decisions }
+        if runtime.groomerReady != ready { runtime.groomerReady = ready }
+        if runtime.duplicateWarnings != warnings { runtime.duplicateWarnings = warnings }
+    }
+
+    /// Forgets the backlog of a project whose autonomy was switched off, and stops what runs. The other projects go on.
+    func dropBacklogGrooming(of projectID: UUID) {
+        let runtime = autonomyBacklogGrooming
+        runtime.snapshots[projectID] = nil; runtime.candidates[projectID] = nil; runtime.readings[projectID] = nil
+        runtime.listing = UUID()
+        runtime.decisions.removeAll { $0.projectID == projectID }
+        runtime.groomerReady.removeAll { $0.projectID == projectID }
+        runtime.duplicateWarnings.removeAll { $0.projectID == projectID }
+        if runtime.runs.values.contains(where: { $0.projectID == projectID }) { cancelAutonomyBacklogGrooming() }
+        reconcileAutonomyBacklogGrooming()
+    }
+
+    /// Stops at once; the items wait again as if they had not been looked at.
+    func cancelAutonomyBacklogGrooming() {
+        let runtime = autonomyBacklogGrooming, runs = runtime.runs.values
+        guard !runs.isEmpty else { return }
+        runtime.runs = [:]
+        for run in runs {
+            run.task?.cancel()
+            if let runner = run.runner { Task { await runner.stop() } }
+        }
+        autonomyIntake.returnGrooming()
+    }
+
+    func stopAutonomyBacklogGrooming() async {
+        let runtime = autonomyBacklogGrooming, runners = runtime.runs.values.compactMap(\.runner)
+        runtime.pollTask?.cancel(); runtime.pollTask = nil
+        runtime.scanTask?.cancel(); runtime.scanTask = nil; runtime.needsAnotherScan = false
+        cancelAutonomyBacklogGrooming()
+        for runner in runners { await runner.stop() }
+        await autonomyIntake.settle()
+    }
+
+    // MARK: Preparation
+
+    /// Fills the free places. The project that waited longest comes first, also counting what runs now.
+    private func startBacklogGrooming() {
+        let runtime = autonomyBacklogGrooming
+        while mayGroomBacklog, runtime.runs.count < AutonomyBacklogGroomingRuntime.maxConcurrentRuns {
+            var budget = state.autonomyGroomingBudget ?? .init()
+            let now = Date()
+            for run in runtime.runs.values where run.isUncounted { _ = budget.consume(run.projectID, now: now) }
+            guard budget.allows(now: now) else { return }
+            func next(_ id: UUID) -> BacklogHostItem? { runtime.candidates[id]?.first { !runtime.attempted.contains($0.itemKey) } }
+            let waiting = state.projects.map(\.id).filter { groomableProject($0) != nil && !runtime.blocked.contains($0) && next($0) != nil }
+            guard let projectID = budget.orderedProjects(waiting).first, let item = next(projectID) else { return }
+            runtime.attempted.insert(item.itemKey)
+            let id = UUID()
+            runtime.runs[id] = .init(projectID: projectID)
+            runtime.runs[id]?.task = Task { [weak self] in
+                await self?.groom(item, projectID: projectID, run: id)
+                await self?.refreshBacklogDecisions()
+                // Whoever cancels this task also cleans up after it.
+                guard !Task.isCancelled else { return }
+                runtime.runs[id] = nil
+                self?.startBacklogGrooming()
+            }
+        }
+    }
+
+    private func groom(_ item: BacklogHostItem, projectID: UUID, run: UUID) async {
+        let runtime = autonomyBacklogGrooming
+        guard let project = groomableProject(projectID), let evidence = backlogEvidence(item, projectID) else { return }
+        // The coordinator belongs to no project, so its agent says nothing about this one.
+        let used = Set(state.chats.filter { $0.projectID == projectID && !$0.isCoordinator }.compactMap { $0.nativeSession?.connection.agent })
+        let allowed = AutonomyBacklogGroomer.allowedProviders(for: project, chatAgents: used)
+        guard !allowed.isEmpty else { runtime.blocked.insert(projectID); return }
+        let targets = await autonomyTargets(now: Date()).filter { allowed.contains($0.connection.agent) }
+        guard !Task.isCancelled else { return }
+        // Without the list nothing could be judged, so nothing is asked either.
+        let load = runtime.protectedPathsOverride ?? { try AutonomyProtectedPaths() }
+        let protectedPaths = await Task.detached(priority: .utility) { try? load() }.value
+        guard !Task.isCancelled, let protectedPaths, !targets.isEmpty else { runtime.blocked.insert(projectID); return }
+        // Asking for the limits takes time; the switches or the project may have changed.
+        guard mayGroomBacklog, groomableProject(projectID) != nil else { return }
+        let key = item.itemKey, hash = item.contentHash
+        guard await autonomyIntake.commit({ try await $0.beginBacklogGrooming(itemKey: key, expectedContentHash: hash) }) == true, !Task.isCancelled else { return }
+        var budget = state.autonomyGroomingBudget ?? .init()
+        guard budget.consume(projectID, now: Date()) else { return cancelAutonomyBacklogGrooming() }
+        state.autonomyGroomingBudget = budget
+        runtime.runs[run]?.isUncounted = false
+        persist()
+
+        var asked = targets[0]
+        do {
+            let (outcome, files) = try await proposal(for: item, evidence, project: project, targets: targets, run: run) { asked = $0 }
+            try Task.checkCancellation()
+            // A project that withdrew its consent meanwhile gets nothing stored either.
+            guard let current = groomableProject(projectID) else {
+                await recordBacklogGrooming(item, projectID, asked, status: nil, .cancelled)
+                return Task.isCancelled ? () : cancelAutonomyBacklogGrooming()
+            }
+            let evaluation = await Task.detached(priority: .utility) {
+                AutonomyBacklogGroomer.evaluate(outcome: outcome, project: current, title: item.title, details: item.details, files: files, protectedPaths: protectedPaths)
+            }.value
+            try Task.checkCancellation()
+            let stored = await autonomyIntake.commit { try await $0.finishBacklogGrooming(itemKey: key, expectedContentHash: hash, evaluation: evaluation) }
+            await recordBacklogGrooming(item, projectID, asked, status: stored == true ? evaluation.status : nil, .succeeded)
+        } catch {
+            guard !Task.isCancelled else { return await recordBacklogGrooming(item, projectID, asked, status: nil, .cancelled) }
+            AutonomyDiagnostics.log.warning("Backlog grooming failed: \(error.localizedDescription, privacy: .private)")
+            _ = await autonomyIntake.commit { try await $0.failBacklogGrooming(itemKey: key, expectedContentHash: hash) }
+            await recordBacklogGrooming(item, projectID, asked, status: nil, .failed)
+        }
+    }
+
+    /// Nil when the project does not allow autonomy now, or the item is not a raw one.
+    private func backlogEvidence(_ item: BacklogHostItem, _ projectID: UUID, files: [AutonomyCodeContext.File]? = nil) -> AutonomyBacklogGroomer.Evidence? {
+        groomableProject(projectID).flatMap {
+            .init(project: $0, title: item.title, section: item.section, details: item.details, status: item.fileTag, duplicateTitle: item.duplicateTitle, files: files)
+        }
+    }
+
+    /// One request, and one more with the named files when the first asks for them. The second goes to the same model or not at all.
+    private func proposal(for item: BacklogHostItem, _ evidence: AutonomyBacklogGroomer.Evidence, project: Project, targets: [TurnTriageTarget], run: UUID,
+                          asked: (TurnTriageTarget) -> Void) async throws -> (AutonomyBacklogGroomer.Outcome, [AutonomyCodeContext.File]) {
+        var used = targets[0]
+        let first = try await requestProposal(evidence, targets: targets, run: run) { used = $0; asked($0) }
+        guard first.action == .needsCodeContext else { return (first, []) }
+        let paths = first.requestedFiles, root = project.path
+        let files = await Task.detached(priority: .utility) { AutonomyCodeContext.read(paths, root: root) }.value
+        try Task.checkCancellation()
+        guard files.contains(where: { $0.content != nil }), let more = backlogEvidence(item, project.id, files: files),
+              coordinatorQuota(used.connection, model: used.model, now: Date()) == .allowed else { return (first, files) }
+        do { return (try await requestProposal(more, targets: [used], run: run) { _ in }, files) }
+        catch {
+            try Task.checkCancellation()
+            return (first, files)
+        }
+    }
+
+    private func requestProposal(_ evidence: AutonomyBacklogGroomer.Evidence, targets: [TurnTriageTarget], run: UUID,
+                                 asked: (TurnTriageTarget) -> Void) async throws -> AutonomyBacklogGroomer.Outcome {
+        let input = try AutonomyBacklogGroomer.encode(evidence), runtime = autonomyBacklogGrooming
+        return try await runCoordinatorGeneration(targets) { target in
+            try Task.checkCancellation()
+            asked(target)
+            if let answer = runtime.generationOverride { return try await answer(target, input) }
+            guard let client = client(target.connection) else { return nil }
+            let runner = AgentGenerationRunner(integration: client.integration)
+            runtime.runs[run]?.runner = runner
+            return try await runner.autonomyBacklogGroom(input: input, model: target.model, route: target.route,
+                                                         environment: generationEnvironment(connection: target.connection, workspace: ".backlog-groom-workspace")).outcome
+        }
+    }
+
+    private func recordBacklogGrooming(_ item: BacklogHostItem, _ projectID: UUID, _ target: TurnTriageTarget, status: AutonomyBacklogStatus?,
+                                       _ outcome: AgentCapabilityRecord.Outcome) async {
+        let title = CodingWorkerRedaction.redact(String(item.title.prefix(160)))
+        let record = AgentCapabilityRecord(tool: "autonomy_backlog_groom", capability: .read, target: [status?.rawValue, target.model, title].compactMap(\.self).joined(separator: " "),
+                                           decision: .allowed, requestID: UUID().uuidString, source: "autonomy", stage: .completed, outcome: outcome,
+                                           reason: AgentCapabilityRecord.Reason.autonomyBacklogGroomed)
+        await capabilityLedger.record(CapabilityDecision(chatID: nil, runID: nil, projectID: projectID, roleID: AgentRoleID.reader,
+                                                         agent: profile(target.connection)?.engine.rawValue ?? target.connection.agent.rawValue, record: record, audit: false))
+    }
+
+    // MARK: Decisions of the user
+
+    /// One click in Overview.
+    func decideBacklogItem(_ entry: AutonomyBacklogDecisionEntry, _ status: AutonomyBacklogStatus) async throws {
+        try await updateBacklogItem(.init(projectID: entry.projectID, item: entry.item.title, status: status, expectedContentHash: entry.item.contentHash, source: entry.item.source),
+                                    origin: .userUI, script: autonomyBacklogGrooming.script)
+    }
+}
+
+private extension [BacklogHostItem] {
+    /// In the order of the file.
+    func groupedByKey() -> [(key: String, items: [BacklogHostItem])] {
+        let groups = Dictionary(grouping: self, by: \.itemKey)
+        var seen: Set<String> = []
+        return compactMap { seen.insert($0.itemKey).inserted ? ($0.itemKey, groups[$0.itemKey] ?? []) : nil }
+    }
+}

@@ -101,6 +101,34 @@ private func diagnosisFixture(answer: String, runsCommand: Bool = false) throws 
     #expect(CodexIntegration.generationTimeout(for: .autonomyIncidentTriageV1) == .seconds(90))
 }
 
+@Test func codexGroomsABacklogItemWithoutToolsAndRefusesOtherAnswers() async throws {
+    let answer = #"{"action":"needs_decision","summary":"S","predictedFiles":["a.swift"],"touchedModules":[],"requestedFiles":[],"decisionQuestions":[{"question":"Q","options":["A"],"recommendation":"A"}],"requiresDevEnvFiles":true,"effort":"heavy"}"#
+    func groom(_ answer: String, runsCommand: Bool = false) async throws -> (AgentResult<AgentGenerationOutput>, [JSONValue]) {
+        let (root, executable) = try diagnosisFixture(answer: answer, runsCommand: runsCommand)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let adapter: any AgentIntegration = CodexIntegration()
+        let descriptor = try await adapter.connect(.init(executable: executable, home: root)).value()
+        let request = AgentGenerationRequest(source: nil, recipe: .autonomyBacklogGroomV1, historicalInput: "<backlog-item-1>",
+                                             model: .init(context: descriptor.context, model: "fixture"), route: .direct, language: "en")
+        let result = await adapter.generate(request, environment: .init(executable: executable, home: root, workspace: root.appendingPathComponent("work")), willStart: {})
+        await adapter.disconnect()
+        let lines = try String(contentsOf: root.appendingPathComponent("requests.jsonl"), encoding: .utf8).split(separator: "\n")
+        return (result, try lines.map { try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) })
+    }
+    let (result, requests) = try await groom(answer)
+    guard case .autonomyBacklogGroom(let outcome, _) = try result.value() else { Issue.record("No proposal"); return }
+    #expect(outcome == .init(action: .needsDecision, summary: "S", predictedFiles: ["a.swift"], decisionQuestions: [.init(question: "Q", options: ["A"], recommendation: "A")],
+                             requiresDevEnvFiles: true, effort: "heavy"))
+    let thread = try #require(requests.first { $0["method"].string == "thread/start" })["params"]
+    #expect(thread["sandbox"].string == "read-only" && thread["dynamicTools"].array.isEmpty && thread["model"].string == "fixture")
+    #expect(thread["developerInstructions"].string == AutonomyBacklogGroomer.instructions(language: .english))
+    #expect(requests.first { $0["method"].string == "turn/start" }?["params"]["outputSchema"] == AutonomyBacklogGroomer.schema)
+    guard case .failed(let invalid) = try await groom(#"{"action":"groomed"}"#).0 else { Issue.record("Accepted an incomplete answer"); return }
+    #expect(invalid.delivery == .confirmed)
+    guard case .failed = try await groom(answer, runsCommand: true).0 else { Issue.record("Accepted a command"); return }
+    #expect(CodexIntegration.generationTimeout(for: .autonomyBacklogGroomV1) == .seconds(90))
+}
+
 @Test(arguments: ["999.0", "0.161.0", "0.159.2", "0.158.0-alpha.2.1", "1.160.0", "0.160.00", "999.0 metadata/0.160.0"])
 func contractRuntimeRejectsUnverifiedVersionsBeforeSessionDispatch(version: String) async throws {
     let (root, executable) = try contractFixture(version: version)

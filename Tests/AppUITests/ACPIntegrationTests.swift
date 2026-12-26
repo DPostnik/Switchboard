@@ -145,10 +145,10 @@ for line in sys.stdin:
         elif text == 'hang': pending[session] = i
         elif text == 'exit': sys.exit(3)
         elif text == 'refuse': reply(i, {'stopReason': 'refusal'})
-        elif config.get('incidentToolCall') and 'Incident evidence:' in text:
+        elif config.get('incidentToolCall') and ('Incident evidence:' in text or 'Backlog item block:' in text):
             update(session, {'sessionUpdate': 'tool_call', 'toolCallId': 'bad4', 'title': 'Read log', 'kind': 'read', 'status': 'in_progress'})
             pending[session] = i
-        elif config.get('incidentResponse') and 'Incident evidence:' in text:
+        elif config.get('incidentResponse') and ('Incident evidence:' in text or 'Backlog item block:' in text):
             update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': config['incidentResponse']}})
             reply(i, {'stopReason': 'end_turn'})
         elif config.get('reviewToolCall') and 'Plan review JSON' in text:
@@ -2555,6 +2555,61 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     let openContext = try await open.connect(.init(executable: good.executable, home: good.home)).value().context
     guard case .rejected(.unsupported(.planReview)) = await open.generate(request(openContext), environment: environment, willStart: {}) else {
         Issue.record("Expected no diagnosis without the boundary"); return
+    }
+    await open.disconnect()
+    let bounded = ACPIntegration(profile: good.profile, drift: good.drift, boundaryHelper: { .failure(.missing("test")) })
+    let context = try await bounded.connect(.init(executable: good.executable, home: good.home)).value().context
+    guard case .failed(let failure) = await bounded.generate(request(context), environment: environment, willStart: {}) else {
+        Issue.record("Expected a boundary failure"); return
+    }
+    #expect(failure.delivery == .notSent && good.methods().filter { $0 == "session/prompt" }.count == 1)
+    await bounded.disconnect()
+}
+
+@Test func acpBacklogGroomingPinsTheModelAndNeedsTheBoundary() async throws {
+    let configOptions: [[String: Any]] = [
+        ["id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "gemini-helium",
+         "options": [["value": "gemini-4-neon", "name": "Gemini Neon"], ["value": "gemini-helium", "name": "Gemini Helium"]]],
+        ["id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select", "currentValue": "low",
+         "options": [["value": "low", "name": "Low"], ["value": "medium", "name": "Medium"]]]
+    ]
+    let answer = #"{"action":"groomed","summary":"S","predictedFiles":["a.swift"],"touchedModules":[],"requestedFiles":[],"decisionQuestions":[],"requiresDevEnvFiles":false,"effort":"light"}"#
+    let info = ACPImplementation(name: "SwitchboardTest", version: "1.0")
+    func fixture(_ values: [String: Any]) throws -> ACPFixture {
+        let fixture = try ACPFixture(values.merging(["configOptions": configOptions]) { old, _ in old }, connection: AntigravityProfile.connection, supportsExternalBoundary: true)
+        try ACPAccountState(authenticated: true).save(home: fixture.home)
+        return fixture
+    }
+    func groom(_ fixture: ACPFixture, model: String = "gemini-4-neon") async throws -> AgentBacklogGroomingOutcome {
+        let runner = ACPGenerationRunner(purpose: .autonomyBacklogGroom, profile: fixture.profile, clientInfo: info)
+        let result: Result<String, any Error>
+        do {
+            result = .success(try await runner.generate(
+                id: UUID(), input: "<backlog-item-1>", instructions: AutonomyBacklogGroomer.instructions(language: .english), model: model, effort: "medium",
+                home: fixture.home, executable: fixture.executable, workspace: fixture.root.appendingPathComponent("work"), resources: nil, boundaryHelper: nil, willStart: {}))
+        } catch { result = .failure(error) }
+        await runner.stop()
+        return try ACPGenerationRunner.grooming(result.get())
+    }
+    let good = try fixture(["incidentResponse": "```json\n\(answer)\n```"]), incomplete = try fixture(["incidentResponse": #"{"action":"groomed"}"#])
+    let tool = try fixture(["incidentToolCall": true])
+    defer { for fixture in [good, incomplete, tool] { try? FileManager.default.removeItem(at: fixture.root) } }
+    #expect(try await groom(good) == .init(action: .groomed, summary: "S", predictedFiles: ["a.swift"], effort: "light"))
+    #expect(good.received().filter { $0["method"].string == "session/set_config_option" }.compactMap { $0["params"]["value"].string } == ["gemini-4-neon", "medium"])
+    // Another model is never asked instead, and nothing was sent to it.
+    await #expect(throws: ACPGenerationFailure.self) { try await groom(good, model: "gemini-4-carbon") }
+    #expect(good.methods().filter { $0 == "session/prompt" }.count == 1)
+    await #expect(throws: (any Error).self) { try await groom(incomplete) }
+    await #expect(throws: ACPGenerationFailure.self) { try await groom(tool) }
+
+    let environment = AgentGenerationEnvironment(executable: good.executable, home: good.home, workspace: good.root.appendingPathComponent("work"))
+    func request(_ context: AgentContext) -> AgentGenerationRequest {
+        .init(source: nil, recipe: .autonomyBacklogGroomV1, historicalInput: "{}", model: .init(context: context, model: "gemini-4-neon"), route: .direct, language: "en")
+    }
+    let open = ACPIntegration(profile: good.profile, drift: good.drift, boundaryHelper: nil)
+    let openContext = try await open.connect(.init(executable: good.executable, home: good.home)).value().context
+    guard case .rejected(.unsupported(.planReview)) = await open.generate(request(openContext), environment: environment, willStart: {}) else {
+        Issue.record("Expected no grooming without the boundary"); return
     }
     await open.disconnect()
     let bounded = ACPIntegration(profile: good.profile, drift: good.drift, boundaryHelper: { .failure(.missing("test")) })

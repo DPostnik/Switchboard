@@ -39,6 +39,19 @@ import Foundation
 
     func open() { openings += 1; isExpanded = true }
     func focusComposer() { composerFocusRequest = UUID() }
+    /// Starts the user's answer about a backlog item. Nothing is sent, and a text the user already wrote stays.
+    func prefillBacklogDecisionReply(projectName: String, title: String, questions: [String]) {
+        // The texts come from a file or a model: each stays on one line of the draft.
+        func line(_ text: String, _ limit: Int) -> String { String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(limit)) }
+        let name = line(title, 200), project = line(projectName, 80)
+        var draft = [L10n.text("По задаче бэклога «\(name)» (проект \(project)):", "About the backlog item “\(name)” (project \(project)):")]
+        draft += questions.prefix(AutonomyBacklogGroomer.maximumQuestions).map { "- " + line($0, 300) }
+        draft.append(L10n.text("Моё решение: ", "My decision: "))
+        let text = draft.joined(separator: "\n")
+        composer.text = composer.hasText ? composer.text + "\n\n" + text : text
+        open()
+        focusComposer()
+    }
     /// The panel left the screen: a new one must not take the focus for an old request.
     func dropFocusRequest() { composerFocusRequest = nil }
     /// `WorkspaceModel.addDroppedFiles` for the coordinator's draft.

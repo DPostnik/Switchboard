@@ -65,6 +65,104 @@ struct BacklogUpdateResult: Codable, Hashable, Sendable {
     }
 }
 
+/// One open item of `backlog.py --host-list`.
+struct BacklogHostItem: Decodable, Hashable, Sendable {
+    /// `local` or `hub`; the script groups the items by it.
+    var source = ""
+    var title: String
+    var details: String?
+    var readiness: String?
+    var effort: String?
+    var section: String?
+    var file: String?
+    var itemKey: String
+    var contentHash: String
+    var duplicateTitle = false
+    /// An inbox note already asks the hub to close it.
+    var pendingClose = false
+    /// The `[tag]` of its status; nil without one.
+    var fileTag: AutonomyBacklogStatus? { readiness.flatMap(AutonomyBacklogStatus.init(rawValue:)) }
+
+    init(source: String, title: String, details: String? = nil, readiness: String?, effort: String? = nil, section: String? = nil, file: String? = nil,
+         itemKey: String, contentHash: String, duplicateTitle: Bool = false) {
+        self.source = source; self.title = title; self.details = details; self.readiness = readiness; self.effort = effort; self.section = section
+        self.file = file; self.itemKey = itemKey; self.contentHash = contentHash; self.duplicateTitle = duplicateTitle
+    }
+    private enum CodingKeys: String, CodingKey {
+        case title, details, readiness, effort, section, file, itemKey = "item_key", contentHash = "content_hash"
+        case duplicateTitle = "duplicate_title", pendingClose = "pending_close"
+    }
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        title = try values.decode(String.self, forKey: .title)
+        details = try values.decodeIfPresent(String.self, forKey: .details)
+        readiness = try values.decodeIfPresent(String.self, forKey: .readiness)
+        effort = try values.decodeIfPresent(String.self, forKey: .effort)
+        section = try values.decodeIfPresent(String.self, forKey: .section)
+        file = try values.decodeIfPresent(String.self, forKey: .file)
+        itemKey = try values.decode(String.self, forKey: .itemKey)
+        contentHash = try values.decode(String.self, forKey: .contentHash)
+        duplicateTitle = try values.decodeIfPresent(Bool.self, forKey: .duplicateTitle) ?? false
+        pendingClose = try values.decodeIfPresent(Bool.self, forKey: .pendingClose) ?? false
+    }
+}
+
+/// Every open item of one project. `sources` names the backlogs that were really read: a hub that is missing now has not lost its items.
+struct BacklogHostSnapshot: Equatable, Sendable {
+    var items: [BacklogHostItem] = []
+    var sources: Set<String> = ["local"]
+    /// Changes with any item, its status or its place.
+    var hash: String {
+        AutonomyBacklogKey.lengthPrefixedSHA256(sources.sorted() + items.flatMap {
+            [$0.source, $0.itemKey, $0.contentHash, $0.title, $0.readiness ?? "", $0.effort ?? "", $0.file ?? "", "\($0.duplicateTitle) \($0.pendingClose)"]
+        })
+    }
+}
+
+/// Reads the backlog of one project through `ChatDirectoryRuntime/backlog.py`, outside of any chat. It changes nothing.
+struct BacklogHostReader: Sendable {
+    static let pageSize = 200, maximumPages = 50
+    var script: URL
+    var timeout: TimeInterval = 20
+
+    private struct Page: Decodable {
+        struct Local: Decodable { var items: [BacklogHostItem] }
+        /// `items` is missing when the hub is not set up or not available.
+        struct Hub: Decodable { var items: [BacklogHostItem]? }
+        var local: Local
+        var hub: Hub?
+        var nextOffset: Int?
+        enum CodingKeys: String, CodingKey { case local, hub, nextOffset = "next_offset" }
+    }
+    private struct Request: Encodable { var source = "all", status = "all", view = "full", limit = BacklogHostReader.pageSize, offset: Int }
+
+    static func arguments(script: URL, project: Project, hub: BacklogHubConfig?) -> [String] {
+        BacklogHostWriter.arguments(script: script, project: project, ownerID: project.id, hub: hub, allowPromotion: false, action: "--host-list")
+    }
+
+    func list(project: Project, hub: BacklogHubConfig?) async throws -> BacklogHostSnapshot {
+        let runner = GitRunner(executable: SwitchboardMCPServers.pythonExecutable, timeout: timeout, passesDirectoryFlag: false)
+        let failure = ClientFailure(L10n.text("Не удалось прочитать бэклог", "Could not read the backlog"))
+        var snapshot = BacklogHostSnapshot(), offset = 0
+        for _ in 0..<Self.maximumPages {
+            let output = try await runner.run(Self.arguments(script: script, project: project, hub: hub), in: script.deletingLastPathComponent().path,
+                                              input: JSONEncoder().encode(Request(offset: offset)))
+            try Task.checkCancellation()
+            guard output.succeeded else { throw failure }
+            let page = try JSONDecoder().decode(Page.self, from: output.output)
+            func add(_ items: [BacklogHostItem], _ source: String) { snapshot.items += items.map { var item = $0; item.source = source; return item } }
+            // The hub's own project also finds the hub file as a local one, with the items of every other project in it.
+            add(page.local.items.filter { !(hub?.hubPath == project.path && hub?.backlogFile == $0.file) }, "local")
+            if let items = page.hub?.items { snapshot.sources.insert("hub"); add(items, "hub") }
+            guard let next = page.nextOffset else { return snapshot }
+            guard next > offset else { throw failure }
+            offset = next
+        }
+        // A cut list would look as if the other items were gone.
+        throw failure
+    }
+}
+
 /// Runs the only writer of backlog files, `ChatDirectoryRuntime/backlog.py`, outside of any chat.
 struct BacklogHostWriter: Sendable {
     static let tool = "autonomy_backlog"
@@ -72,8 +170,9 @@ struct BacklogHostWriter: Sendable {
     var timeout: TimeInterval = 20
     private struct Refusal: Decodable { var error: String; var code: String }
 
-    static func arguments(script: URL, project: Project, ownerID: UUID, hub: BacklogHubConfig?, allowPromotion: Bool) -> [String] {
-        var arguments = ["-I", "-B", script.path, "--host-update", "--project-dir", project.path, "--project-name=" + project.name,
+    static func arguments(script: URL, project: Project, ownerID: UUID, hub: BacklogHubConfig?, allowPromotion: Bool,
+                          action: String = "--host-update") -> [String] {
+        var arguments = ["-I", "-B", script.path, action, "--project-dir", project.path, "--project-name=" + project.name,
                          "--project-id", ownerID.uuidString.lowercased()]
         if let hub {
             arguments += ["--hub-dir", hub.hubPath, "--hub-file=" + hub.backlogFile]
@@ -174,6 +273,7 @@ extension WorkspaceModel {
             throw ClientFailure(L10n.text("Бэклог изменён, но решение не сохранено, поэтому задача всё ещё ждёт решения.",
                                           "The backlog was changed, but the decision was not stored, so the item still waits for one."))
         }
+        await refreshBacklog(owner.id, script: script)
         return result
     }
 

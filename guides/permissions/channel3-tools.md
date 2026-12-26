@@ -358,6 +358,28 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     incident returns from `triaging` to `detected`.
   - Diagnoses are in `autonomy-ledger.sqlite` (`incident_diagnoses`). Capability ledger: `source: autonomy`, tool
     `autonomy_triage`, reason `autonomyTriageRun`, one row per diagnosis.
+- **Backlog grooming (E3.4, 2026-12-26, `AutonomyBacklogGroomer`, `AutonomyBacklogGroomingHandling`):** read-only
+  preparation of `raw` backlog items, with `coordinatorAutonomyEnabled` and a project `autonomyMode` that is not `off`
+  (Project settings, Overview). An `off` project is never read.
+  - Every 5 minutes the app lists the backlogs with `backlog.py --host-list`. An unchanged backlog costs no ledger write;
+    prepared, failed and decided items cost no tokens.
+  - `autonomyBacklogGroomV1` has no tools, 90 s, output up to 16 KiB in a strict schema, and input in
+    `<backlog-item-<nonce> untrusted-data="true">`. Only an item tagged `[raw]` with a unique title is sent. A
+    `needs_code_context` answer may get up to 3 files, once, from the same model (`AutonomyCodeContext`).
+  - Providers: `Project.autonomyAllowedProviders`, or else the agents the project already uses, and of them those with 20% of
+    the limit left (`AutonomyQuotaRouter`).
+  - `AutonomyGroomingBudget`: 10 items an hour, 40 a day over all projects; the project that waited longest comes first.
+    At most 2 at once. Two failures of the same content end in `failed`.
+  - The app decides, not the model: predicted files must exist or have an existing folder inside the project. An outside or
+    protected file, a question, `.env*` or a Keychain service named in the item gives `needs_decision`. The Keychain check
+    is local; service names are never added to the request. Without `protected-paths.json` nothing is asked.
+  - The result is only in `backlog_work_items` (`spec_json`): no repository file changes. `groomerReady` is not `ready`:
+    the user confirms it in `AutonomyDecisionsView`, whose clicks go through `backlog.py --host-update` as `userUI`.
+    The coordinator gets the waiting items as untrusted data with a user turn (`CoordinatorDigestContext`).
+  - It never holds a restart. A requested restart, shutdown, the autonomy switch or `autonomyMode` `off` cancels it, and the
+    items return to `pending` without an attempt. An open circuit breaker starts nothing.
+  - Capability ledger: `source: autonomy`, tool `autonomy_backlog_groom`, capability `read`, reason
+    `autonomyBacklogGroomed`, one row per item asked about.
 - **Watchdog, snapshot and protected paths (E2.1, 2026-12-26, `AutonomyWatchdog`, `AutonomyWatchdogHandling`,
   `WatchdogRuntime/switchboard-watchdog.sh`):** the way back from a self-made build. Nothing starts such a restart yet.
   - Only the user's click in Settings installs the script. Its SHA-256 is `SavedState.autonomyWatchdogSHA256`; the app

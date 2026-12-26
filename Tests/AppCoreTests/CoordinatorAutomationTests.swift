@@ -264,6 +264,16 @@ import Testing
             #expect(item.text == "Go on" && item.origin == nil)
         }
         #expect(CoordinatorDigestContext.note([]) == nil)
+
+        // Backlog items share the block with the digests and never push them out, nor the other way round.
+        let items = (0..<40).map { CoordinatorDigestContext.BacklogDecisionSummary(project: "Shop", title: "Item \($0)", summary: hostile, questionCount: 2, isGroomerReady: $0 == 0) }
+        for digests in [[], [CoordinatorDigestRecord.Delivery(text: hostile, deliveredAt: now)]] {
+            let note = try #require(CoordinatorDigestContext.note(digests, backlogDecisions: items, nonce: "abc"))
+            #expect(note.utf8.count <= 2_048 && note.hasSuffix("</untrusted-data-abc>]") && note.components(separatedBy: "untrusted-data-abc").count == 3)
+            #expect(note.contains("Backlog (ready to start, needs confirmation): Shop / Item 0:") && note.contains("questions: 2): Shop / Item 1:"))
+            #expect(note.contains("\n---\nDone") == !digests.isEmpty && note.contains("Chats you started have finished") == !digests.isEmpty)
+            #expect(TranscriptItem(id: "u", kind: "user", text: CoordinatorDigestContextNote.applying(note, to: "Go on")).text == "Go on")
+        }
     }
 
     // MARK: Persistence

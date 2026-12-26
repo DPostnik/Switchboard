@@ -267,6 +267,97 @@ struct AutonomyLedgerTests {
         }
     }
 
+    private func evaluation(_ status: AutonomyBacklogStatus, _ provenance: AutonomyBacklogProvenance) -> AutonomyBacklogGroomer.Evaluation {
+        .init(spec: .init(summary: "S", predictedFiles: ["a.swift"]), status: status, provenance: provenance)
+    }
+
+    @Test func aGroomedItemKeepsItsResultUntilItsContentChanges() async throws {
+        for (status, provenance) in [(AutonomyBacklogStatus.needsDecision, AutonomyBacklogProvenance.fileTag), (.ready, .groomerReady)] {
+            try await withLedger { ledger, _ in
+                let raw = entry("Fix", .raw), edited = entry("Fix", .raw, details: "new")
+                func reconcile(_ entry: AutonomyBacklogSnapshotEntry) async throws -> AutonomyBacklogWorkItem? {
+                    try await ledger.reconcileBacklogSnapshot(projectID: project, source: "local", items: [entry], now: now)
+                    return try await ledger.backlogWorkItem(key: entry.itemKey)
+                }
+                _ = try await reconcile(raw)
+                #expect(try await !ledger.beginBacklogGrooming(itemKey: raw.itemKey, expectedContentHash: edited.contentHash, now: now))
+                #expect(try await ledger.beginBacklogGrooming(itemKey: raw.itemKey, expectedContentHash: raw.contentHash, now: now))
+                #expect(try await !ledger.beginBacklogGrooming(itemKey: raw.itemKey, expectedContentHash: raw.contentHash, now: now))
+                #expect(try await reconcile(raw)?.phase == .grooming)
+                #expect(try await ledger.finishBacklogGrooming(itemKey: raw.itemKey, expectedContentHash: raw.contentHash, evaluation: evaluation(status, provenance), now: now))
+                var groomed = item(raw, status, provenance)
+                groomed.phase = .groomed; groomed.groomedAt = now; groomed.spec = evaluation(status, provenance).spec
+                #expect(try await reconcile(raw) == groomed)
+                #expect(try await !ledger.beginBacklogGrooming(itemKey: raw.itemKey, expectedContentHash: raw.contentHash, now: now))
+                #expect(try await reconcile(edited) == item(edited, .raw, .fileTag))
+                // A result about the old content comes too late.
+                #expect(try await ledger.beginBacklogGrooming(itemKey: raw.itemKey, expectedContentHash: edited.contentHash, now: now))
+                #expect(try await !ledger.finishBacklogGrooming(itemKey: raw.itemKey, expectedContentHash: raw.contentHash, evaluation: evaluation(status, provenance), now: now))
+            }
+        }
+    }
+
+    @Test func twoFailedGroomingsEndTheAttemptsAndAnInterruptionIsNone() async throws {
+        try await withLedger { ledger, _ in
+            let raw = entry("Fix", .raw), edited = entry("Fix", .raw, details: "new")
+            func begin(_ entry: AutonomyBacklogSnapshotEntry) async throws -> Bool { try await ledger.beginBacklogGrooming(itemKey: entry.itemKey, expectedContentHash: entry.contentHash, now: now) }
+            func fail() async throws -> Bool { try await ledger.failBacklogGrooming(itemKey: raw.itemKey, expectedContentHash: raw.contentHash, now: now) }
+            func state() async throws -> [String] { try await ledger.backlogWorkItem(key: raw.itemKey).map { [$0.phase.rawValue, "\($0.attemptCount)"] } ?? [] }
+            func reconcile(_ entry: AutonomyBacklogSnapshotEntry) async throws { try await ledger.reconcileBacklogSnapshot(projectID: project, source: "local", items: [entry], now: now) }
+            try await reconcile(raw)
+            #expect(try await !fail())
+            #expect(try await begin(raw))
+            try await ledger.returnGrooming(now: now)
+            #expect(try await state() == ["pending", "0"])
+            #expect(try await begin(raw))
+            #expect(try await fail())
+            #expect(try await state() == ["pending", "1"])
+            #expect(try await begin(raw))
+            #expect(try await fail())
+            try await ledger.returnGrooming(now: now)
+            try await reconcile(raw)
+            #expect(try await state() == ["failed", "2"])
+            #expect(try await !begin(raw))
+            try await reconcile(edited)
+            #expect(try await state() == ["pending", "0"])
+            #expect(try await begin(edited))
+        }
+    }
+
+    @Test func groomingNeverTouchesWhatTheUserOrTheFileDecided() async throws {
+        try await withLedger { ledger, _ in
+            let raw = entry("Fix", .raw)
+            func reconcile(_ entry: AutonomyBacklogSnapshotEntry) async throws { try await ledger.reconcileBacklogSnapshot(projectID: project, source: "local", items: [entry], now: now) }
+            func begin() async throws -> Bool { try await ledger.beginBacklogGrooming(itemKey: raw.itemKey, expectedContentHash: raw.contentHash, now: now) }
+            func finish() async throws -> Bool {
+                try await ledger.finishBacklogGrooming(itemKey: raw.itemKey, expectedContentHash: raw.contentHash, evaluation: evaluation(.ready, .groomerReady), now: now)
+            }
+            for (status, provenance) in [(AutonomyBacklogStatus.raw, AutonomyBacklogProvenance.userUI), (.deferred, .fileTag), (.waitingExternal, .fileTag), (.needsDecision, .fileTag), (.ready, .fileTag)] {
+                try await ledger.upsertBacklogWorkItem(item(raw, status, provenance))
+                #expect(try await !begin(), "\(status)")
+            }
+            // The user decides while the request runs.
+            try await ledger.upsertBacklogWorkItem(item(raw, .raw, .fileTag))
+            #expect(try await begin())
+            var decided = item(raw, .deferred, .userUI); decided.phase = .grooming
+            try await ledger.upsertBacklogWorkItem(decided)
+            #expect(try await !finish())
+            #expect(try await ledger.backlogWorkItem(key: raw.itemKey) == decided)
+            // The file gets another tag while the request runs, and later the old one again.
+            try await ledger.upsertBacklogWorkItem(item(raw, .raw, .fileTag))
+            #expect(try await begin())
+            try await reconcile(entry("Fix", .deferred))
+            #expect(try await !finish())
+            #expect(try await ledger.backlogWorkItem(key: raw.itemKey)?.backlogStatus == .deferred)
+            try await reconcile(raw)
+            #expect(try await begin())
+            // An item that left its file is not groomed.
+            try await ledger.returnGrooming(now: now)
+            try await ledger.reconcileBacklogSnapshot(projectID: project, source: "local", items: [], now: now)
+            #expect(try await !begin())
+        }
+    }
+
     /// The content hash holds the title too, so a new key with the old hash needs a title that differs only in a status tag.
     @Test func aRenamedItemKeepsItsDecisionOnlyWhenItIsUnique() async throws {
         let old = entry("Fix [raw] login", .raw), new = entry("Fix login", .raw)

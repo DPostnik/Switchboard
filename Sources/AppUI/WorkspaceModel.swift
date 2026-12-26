@@ -415,8 +415,9 @@ struct ChatRunState: Equatable {
                 if restartRequested {
                     pauseActiveHandoffPlanCountdowns(reason: .restartPending)
                     cancelAutonomyTriage()
+                    cancelAutonomyBacklogGrooming()
                     autonomyEngine.stopStalledTasksForRestart()
-                } else { reconcileAutonomyTriage(); autonomyEngine.reconcile(); planQueue.reconcile() }
+                } else { reconcileAutonomyTriage(); autonomyEngine.reconcile(); planQueue.reconcile(); reconcileAutonomyBacklogGrooming() }
             }
         }
     }
@@ -466,6 +467,7 @@ struct ChatRunState: Equatable {
     let coordinatorAutomation = CoordinatorAutomationRuntime()
     let coordinatorAccess = CoordinatorAccessRuntime()
     let autonomyTriage = AutonomyTriageRuntime()
+    let autonomyBacklogGrooming = AutonomyBacklogGroomingRuntime()
     let autonomyWatchdog: AutonomyWatchdogRuntime
     let userActivityClock = UserActivityClock()
     lazy var autonomyEngine = AutonomySelfHealingEngine(model: self)
@@ -1030,6 +1032,7 @@ struct ChatRunState: Equatable {
             browserAssist.start(model: self)
             overviewActions.recoverAfterRestart()
             projectOverviews.start(model: self)
+            autonomyBacklogGrooming.start(model: self)
         }
         startWatchdogFollowUp()
         photoCleanupTask = Task { [weak self] in
@@ -1408,6 +1411,7 @@ struct ChatRunState: Equatable {
             apply(limits: result, error: nil)
             reconcileCoordinatorDigests()
             planQueue.reconcile()
+            reconcileAutonomyBacklogGrooming()
         } catch let failure as AgentOperationFailure where failure.rejection == .staleContext {
             return
         } catch let failure as AgentOperationFailure where failure.rejection == .unsupported(.accountLimits) && slot.profile.noLimitsNotice != nil {
@@ -2450,7 +2454,7 @@ struct ChatRunState: Equatable {
             var digestIDs: Set<String> = []
             if chat(id)?.isCoordinator == true, coordinator.trigger(for: localID) == .user {
                 let digests = CoordinatorDigestOutbox(state.coordinatorDigestOutbox).pendingContext(coordinatorChatID: id)
-                if let note = CoordinatorDigestContext.note(digests) {
+                if let note = CoordinatorDigestContext.note(digests, backlogDecisions: autonomyBacklogGrooming.coordinatorDecisionSummaries()) {
                     outgoing = CoordinatorDigestContextNote.applying(note, to: outgoing)
                     digestIDs = Set(digests.map(\.digestID))
                 }
@@ -2728,6 +2732,7 @@ struct ChatRunState: Equatable {
         if hasChat(threadID), !isCodingWorkerActive(chatID: threadID) { scheduleTurnCheck(threadID) }
         reconcileCoordinatorDigests()
         planQueue.reconcile()
+        reconcileAutonomyBacklogGrooming()
         scheduleQueue(threadID: threadID)
     }
     private func setDelivery(_ id: String, phase: String) {

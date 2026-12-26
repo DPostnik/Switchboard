@@ -1748,6 +1748,28 @@ private func completedClaudeSession(_ adapter: ClaudeIntegration, binary: URL, h
     await adapter.disconnect()
 }
 
+@Test func claudeGroomsABacklogItemWithoutASourceSession() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let binary = try interactiveFixture(root), home = root.appendingPathComponent("home")
+    let adapter = ClaudeIntegration()
+    let (descriptor, _, _) = try await completedClaudeSession(adapter, binary: binary, home: home, root: root)
+    let request = AgentGenerationRequest(source: nil, recipe: .autonomyBacklogGroomV1, historicalInput: "<backlog-item-1>",
+                                         model: .init(context: descriptor.context, model: "claude-test"), route: .direct, language: "ru")
+    let environment = AgentGenerationEnvironment(executable: nil, home: home, workspace: root.appendingPathComponent("workspace"))
+    guard case .autonomyBacklogGroom(let outcome, let usage) = try await adapter.generate(request, environment: environment, willStart: {}).value() else {
+        Issue.record("No proposal"); return
+    }
+    #expect(outcome == .init(action: .groomed, summary: "Fixture summary", effort: "light"))
+    #expect(usage == AgentUsage(input: 100, cachedInput: 70, output: 5))
+    // The fixture itself refuses a call with tools, MCP servers or settings.
+    let call = try #require(generatedCalls(home).first)
+    #expect(call["input"].string == "<backlog-item-1>")
+    #expect(call["args"].array.contains { $0.string?.contains("untrusted data") == true && $0.string?.contains("in Russian") == true })
+    #expect(ClaudeIntegration.generationTimeout(for: .autonomyBacklogGroomV1) == 90 && ClaudeIntegration.generationEffort(for: request) == .low)
+    await adapter.disconnect()
+}
+
 @Test(arguments: ["error", "invalid", "hang"]) func claudeIsolatedGenerationFailuresAreReportedWithoutRetry(_ mode: String) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

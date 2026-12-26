@@ -202,6 +202,7 @@ Do not reopen these without the user. Full specifications live in the topic guid
   `github`/`apple-signing`/extra roots/Keychain/add-ons/restart; fail-closed downgrade), 3 `nono` stages
   from `git archive <baseSHA>`, independent evaluation, Watchdog idle restart, and 10-min soak before
   publish; protected paths or `PendingAction` quarantine (`channel3-tools.md`, `nono-mediation.md`).
+- **Backlog grooming (2026-12-26):** `autonomyBacklogGroomV1` has no tools and writes no file (10/hour, 40/day; `off` projects are never read); only the user (a click in Overview or a coordinator turn) makes an item `ready`.
 - **Other standing decisions:** sub-agents inherit parent rights; newer stored rights fail closed on
   downgrade; other surfaces (dictation, Web, plans, cross-review, backlog, cards) live in section 5 guides.
 

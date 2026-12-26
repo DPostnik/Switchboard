@@ -82,6 +82,7 @@ struct ProjectSettingsView: View {
     @State private var chatModels: [String: ModelChoice]
     @State private var codingWorkerOverride: CodingWorkerOverride
     @State private var overview: OverviewModule
+    @State private var autonomyMode: ProjectAutonomyMode
 
     init(model: WorkspaceModel, project: Project, section: Pane = .roles) {
         self.model = model; self.project = project
@@ -104,6 +105,7 @@ struct ProjectSettingsView: View {
         _chatModels = State(initialValue: project.chatModels ?? [:])
         _codingWorkerOverride = State(initialValue: project.codingWorker ?? CodingWorkerOverride())
         _overview = State(initialValue: project.overview ?? OverviewModule())
+        _autonomyMode = State(initialValue: project.resolvedAutonomyMode)
         projectServers = ProjectMCPServers.servers(projectPath: project.path)
     }
 
@@ -440,6 +442,14 @@ struct ProjectSettingsView: View {
     private var overviewPane: some View {
         VStack(alignment: .leading, spacing: .ui(14)) {
             VStack(alignment: .leading, spacing: .ui(6)) {
+                row(L10n.text("Автономность", "Autonomy"), L10n.text("Что приложение делает в этом проекте само", "What the app does in this project by itself")) {
+                    AppSelect(title: L10n.text("Автономность", "Autonomy"), selection: $autonomyMode,
+                              options: ProjectAutonomyMode.allCases.map { AppSelectOption(value: $0, title: Self.title($0)) })
+                }
+                hint(Self.hint(autonomyMode) + " " + L10n.text("Работает, только если включена автономность координатора.", "Works only while the coordinator's autonomy is on."))
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: .ui(6)) {
                 Toggle(L10n.text("Модуль обзора", "Overview module"), isOn: $overview.enabled).toggleStyle(.switch).pointingHandCursor()
                 hint(L10n.text("Страница «Обзор» показывает карточки, показатели и события из файла проекта и его рутины. Чаты рутин скрыты из боковой панели, пока ты не закрепишь такой чат или не напишешь в нём. Ошибки и запросы одобрения остаются в «Ждёт тебя». Выключение вернёт чаты и ничего не удалит.",
                                "The Overview page shows cards, metrics and events from the project's file, and its routines. Routine chats are hidden from the sidebar until you pin one or write in it. Failures and approval requests stay in Waiting for you. Turning this off brings the chats back and deletes nothing."))
@@ -455,6 +465,26 @@ struct ProjectSettingsView: View {
             }
         }
         .settingsAnchor("overview.module", highlighted: highlightedAnchor, cornerRadius: 10)
+    }
+
+    static func title(_ mode: ProjectAutonomyMode, language: AppLanguage = L10n.language) -> String {
+        switch mode {
+        case .off: L10n.text("Выключена", "Off", language: language)
+        case .groomingOnly: L10n.text("Только разбор бэклога", "Backlog grooming only", language: language)
+        case .branchOnly: L10n.text("Исправления в ветке", "Fixes on a branch", language: language)
+        case .fullCycle: L10n.text("Полный цикл", "Full cycle", language: language)
+        }
+    }
+    static func hint(_ mode: ProjectAutonomyMode, language: AppLanguage = L10n.language) -> String {
+        switch mode {
+        case .off: L10n.text("Приложение не читает бэклог проекта и ничего не делает само.", "The app does not read the project's backlog and does nothing by itself.", language: language)
+        case .groomingOnly: L10n.text("Модель без инструментов готовит задачи `raw` из бэклога и не меняет файлы. Решения ждут тебя в «Обзоре». Текст задач и до трёх файлов проекта получает только агент, который уже работает в проекте.",
+                                      "A model without tools prepares `raw` backlog items and changes no file. Decisions wait for you in Overview. Only an agent the project already uses gets the item text and up to three project files.", language: language)
+        case .branchOnly: L10n.text("Разбор бэклога, а самовосстановление готовит исправление в отдельной ветке и останавливается.",
+                                    "Backlog grooming, and self-healing prepares a fix on a separate branch and stops there.", language: language)
+        case .fullCycle: L10n.text("Разбор бэклога, а самовосстановление само проверяет, устанавливает и публикует исправление.",
+                                   "Backlog grooming, and self-healing verifies, installs and publishes a fix by itself.", language: language)
+        }
     }
 
     private func overviewPath(_ title: String, _ value: Binding<String?>, default standard: String, allowsEmpty: Bool) -> some View {
@@ -889,6 +919,7 @@ struct ProjectSettingsView: View {
         model.updateProjectChatModels(project.id, chatModels)
         model.updateProjectCodingWorker(project.id, codingWorkerOverride.isEmpty ? nil : codingWorkerOverride)
         model.updateProjectOverview(project.id, overview)
+        model.updateProjectAutonomyMode(project.id, autonomyMode)
         dismiss()
     }
 

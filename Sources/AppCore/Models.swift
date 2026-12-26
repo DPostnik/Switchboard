@@ -54,6 +54,8 @@ public struct Project: Identifiable, Codable, Hashable, Sendable {
     /// How far the app may act on its own in this project; absent means off.
     public var autonomyMode: ProjectAutonomyMode?
     public var resolvedAutonomyMode: ProjectAutonomyMode { autonomyMode ?? .off }
+    /// Agent IDs that may see this project's backlog without the user; absent means the agents the project already uses.
+    public var autonomyAllowedProviders: [String]?
     public init(path: String) {
         self.id = UUID(); self.path = URL(fileURLWithPath: path).standardizedFileURL.path
         self.name = URL(fileURLWithPath: path).lastPathComponent
@@ -573,6 +575,7 @@ public struct SavedState: Codable, Sendable {
         AutonomyConcurrencyPolicy.clamp(maxConcurrentAutonomousWorkers ?? AutonomyConcurrencyPolicy.defaultLimit)
     }
     public var autonomyQueueBudget: AutonomyQueueBudget?
+    public var autonomyGroomingBudget: AutonomyGroomingBudget?
     public init() {}
 
     /// Move onto a project's position: before it when moving up, after it when moving down.

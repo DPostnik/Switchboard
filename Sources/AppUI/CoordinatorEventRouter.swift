@@ -49,9 +49,10 @@ import Foundation
         cancelCoordinatorAccessTriage()
         persist()
         AppLog.lifecycle.notice("Coordinator autonomy \(enabled ? "on" : "off", privacy: .public)")
-        if enabled { reconcileCoordinatorDigests(); reconcileAutonomyTriage(); autonomyEngine.reconcile(); planQueue.reconcile(); return }
+        if enabled { reconcileCoordinatorDigests(); reconcileAutonomyTriage(); autonomyEngine.reconcile(); planQueue.reconcile(); reconcileAutonomyBacklogGrooming(); return }
         autonomyEngine.cancel()
         cancelAutonomyTriage()
+        cancelAutonomyBacklogGrooming()
         planQueue.cancelEnrichment()
         pauseCoordinatorManagedPlans()
         cancelCoordinatorDigestWork()
@@ -90,6 +91,7 @@ import Foundation
         await autonomyEngine.stop()
         planQueue.stop()
         await stopAutonomyTriage()
+        await stopAutonomyBacklogGrooming()
     }
 
     /// Why autonomy does less than usual now; nil while it is off or nothing holds it.
@@ -114,6 +116,9 @@ import Foundation
         }
         if state.isCoordinatorLaunchMandateEnabled, state.autonomyQueueBudget?.allows(now: now) == false {
             reasons.append(L10n.text("исчерпан бюджет автозапуска планов", "plan auto-advance budget spent"))
+        }
+        if state.autonomyGroomingBudget?.allows(now: now) == false, state.projects.contains(where: { !$0.isRemoved && $0.resolvedAutonomyMode != .off }) {
+            reasons.append(L10n.text("исчерпан бюджет разбора бэклога", "backlog grooming budget spent"))
         }
         if let breaker = state.autonomyCircuitBreaker, breaker.isOpen {
             reasons.append(breaker.isCorrupt ? L10n.text("состояние предохранителя автономии повреждено", "autonomy circuit breaker state damaged")
