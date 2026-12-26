@@ -16,6 +16,9 @@ const MAX_INLINE_UPLOAD_BYTES = 512 * 1024;
 const MAX_STAGED_UPLOAD_BYTES = 15 * 1024 * 1024;
 const MAX_UPLOAD_FILES = 10;
 const MAX_UPLOAD_CHUNKS_PER_FILE = 100;
+// Fast retries while the worker is alive. The repeating alarm continues after them and after a worker restart.
+const RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10000];
+const RECONNECT_ALARM = {delayInMinutes: 0.5, periodInMinutes: 0.5};
 const PAGE_ERRORS = new Set([
   'stale_document', 'stale_ref', 'sensitive_input', 'file_input_use_upload',
   'element_unavailable', 'element_obscured', 'ref_is_not_select', 'option_not_found',
@@ -41,7 +44,7 @@ function pageError(exceptionDetails) {
 export const websiteURL = value => { try { return ['http:', 'https:'].includes(new URL(value).protocol); } catch { return false; } };
 
 export class Controller {
-  constructor(chrome, {operationTimeoutMs = 30000, fileChooserTimeoutMs = 3000} = {}) {
+  constructor(chrome, {operationTimeoutMs = 30000, fileChooserTimeoutMs = 3000, heartbeatTimeoutMs = 5000, reconnectDelaysMs = RECONNECT_DELAYS_MS} = {}) {
     this.chrome = chrome;
     this.session = null;
     this.leases = new Map();
@@ -67,6 +70,13 @@ export class Controller {
     this.error = null;
     this.operationTimeoutMs = operationTimeoutMs;
     this.fileChooserTimeoutMs = fileChooserTimeoutMs;
+    this.heartbeatTimeoutMs = heartbeatTimeoutMs;
+    this.reconnectDelaysMs = reconnectDelaysMs;
+    this.reconnectAttempt = 0;
+    this.reconnectTimer = null;
+    this.pongTimer = null;
+    // Safe code of the first failure since the last welcome; later failed attempts do not replace it.
+    this.lastDisconnectReason = null;
     this.quarantined = false;
   }
   async initialize() {
@@ -79,7 +89,8 @@ export class Controller {
     this.journal = stored.journal || {};
     await this.chrome.storage.local.set({profileId: this.profileId, profileName: this.profileName});
   }
-  hello() { return {type: 'hello', version: VERSION, revision: REVISION, profileId: this.profileId, profileName: this.profileName, pairingCode: this.pairingCode, ...(this.pairingSecret ? {pairingSecret: this.pairingSecret} : {})}; }
+  hello() { return {type: 'hello', version: VERSION, revision: REVISION, profileId: this.profileId, profileName: this.profileName, pairingCode: this.pairingCode, ...(this.pairingSecret ? {pairingSecret: this.pairingSecret} : {}),
+    ...(this.lastDisconnectReason ? {lastDisconnectReason: this.lastDisconnectReason} : {})}; }
   async welcome(message) {
     if (this.quarantined) throw fail('previous_operation_still_pending');
     if (message.version !== VERSION || message.profileId !== this.profileId) throw fail('protocol_mismatch');
@@ -91,6 +102,8 @@ export class Controller {
     this.session = message.paired === true && identifier(message.sessionId) && identifier(message.capability)
       ? {sessionId: message.sessionId, capability: message.capability, runtimeRevision: message.runtimeRevision || 1} : null;
     this.error = null;
+    this.lastDisconnectReason = null;
+    this.clearReconnect();
   }
   status() {
     return {profileId: this.profileId, profileName: this.profileName, pairingCode: this.session ? null : this.pairingCode,
@@ -105,22 +118,56 @@ export class Controller {
     return this.status();
   }
   async connect() {
-    if (this.quarantined) { this.error = 'previous_operation_still_pending'; return; }
+    if (this.quarantined) { this.error = 'previous_operation_still_pending'; this.scheduleReconnect(); return; }
     if (this.port) return;
     try {
       const port = this.chrome.runtime.connectNative(HOST);
       this.port = port;
-      port.onMessage.addListener(message => this.receive(message));
+      port.onMessage.addListener(message => { if (this.port === port) this.receive(message); });
       port.onDisconnect.addListener(() => {
-        if (this.port !== port) return;
-        this.error = this.chrome.runtime.lastError?.message || 'native_disconnected';
-        this.port = null; this.session = null;
-        void this.revoke();
-        // Reconnection only re-establishes transport. No request or mutation is retried.
-        void this.chrome.alarms.create('reconnect', {delayInMinutes: 0.5});
+        const message = this.chrome.runtime.lastError?.message;
+        if (this.port === port) this.dropPort('native_disconnected', message);
       });
       port.postMessage(this.hello());
-    } catch (error) { this.error = error.message; this.port = null; }
+    } catch (error) { this.dropPort('connect_error', error.message); }
+  }
+  dropPort(reason, message = reason) {
+    const port = this.port;
+    this.port = null; this.session = null;
+    this.error = message;
+    this.lastDisconnectReason ||= reason;
+    this.clearPongTimer();
+    try { port?.disconnect(); } catch { /* Already disconnected. */ }
+    void this.revoke();
+    this.scheduleReconnect();
+  }
+  // Reconnection only re-establishes transport. No request or mutation is retried.
+  scheduleReconnect() {
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    if (this.reconnectAttempt < this.reconnectDelaysMs.length) {
+      this.reconnectTimer = setTimeout(() => { void this.connect(); }, this.reconnectDelaysMs[this.reconnectAttempt++]);
+      this.reconnectTimer.unref?.();
+    }
+    void this.chrome.alarms.create('reconnect', RECONNECT_ALARM);
+  }
+  clearReconnect() {
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.reconnectAttempt = 0;
+    void this.chrome.alarms.clear('reconnect');
+  }
+  clearPongTimer() {
+    clearTimeout(this.pongTimer);
+    this.pongTimer = null;
+  }
+  // A port can stay open while nothing answers behind it. Coordinators before revision 9 reject ping.
+  async heartbeat() {
+    if (!this.port) return this.connect();
+    if (this.pongTimer || (this.session?.runtimeRevision || 0) < 9) return;
+    this.pongTimer = setTimeout(() => this.dropPort('heartbeat_timeout'), this.heartbeatTimeoutMs);
+    this.pongTimer.unref?.();
+    try { this.send({type: 'ping'}); } catch { this.dropPort('heartbeat_timeout'); }
   }
   send(message) {
     if (JSON.stringify(message).length > MAX_FRAME) throw fail('message_too_large');
@@ -131,7 +178,11 @@ export class Controller {
     if (message.type === 'welcome') {
       // Queue negotiation with requests, so old queued work cannot see new authority.
       this.generation++;
-      this.queue = this.queue.then(() => this.welcome(message)).catch(error => { this.error = error.code || error.message; });
+      const port = this.port;
+      // A welcome that waited behind a hung operation may outlive its port.
+      this.queue = this.queue.then(() => { if (this.port === port) return this.welcome(message); }).catch(error => { this.error = error.code || error.message; });
+    } else if (message.type === 'pong') {
+      this.clearPongTimer();
     } else if (message.type === 'request') {
       if (this.pending >= 32 || JSON.stringify(message).length > MAX_FRAME) {
         if (this.authenticated(message) && identifier(message.id)) this.send({type: 'response', id: message.id, error: {code: 'queue_full', message: 'queue_full'}});
@@ -150,11 +201,9 @@ export class Controller {
         this.pending--;
         try { this.send(reply); } catch { /* Lost response remains in journal; never replay. */ }
         if (reply.error?.code === 'operation_timeout_unknown_outcome') {
-          // Deliver the explicit failure first, then release the coordinator's pending requests. Reconnection must
-          // remain manual and impossible until the original Chrome call settles; it cannot be cancelled safely.
-          const port = this.port;
-          this.port = null;
-          try { port?.disconnect(); } catch {}
+          // Deliver the explicit failure first, then release the coordinator's pending requests. Reconnection stays
+          // impossible until the original Chrome call settles; it cannot be cancelled safely.
+          this.dropPort('operation_timeout_unknown_outcome');
         }
       });
     } else if (message.type === 'upload-chunk') {
@@ -213,7 +262,11 @@ export class Controller {
           this.error = 'operation_timeout_unknown_outcome';
           const cleanup = this.revoke(undefined, undefined, false);
           // Cleanup may itself await a Chrome callback. Neither late completion restores session authority.
-          void Promise.allSettled([operation, cleanup]).then(() => { this.quarantined = false; });
+          void Promise.allSettled([operation, cleanup]).then(() => {
+            this.quarantined = false;
+            this.reconnectAttempt = 0;
+            if (!this.port) this.scheduleReconnect();
+          });
           reject(fail('operation_timeout_unknown_outcome'));
         }, this.operationTimeoutMs);
       })]);

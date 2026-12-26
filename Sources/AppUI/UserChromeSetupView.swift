@@ -226,6 +226,7 @@ struct UserChromeSetupView: View {
         currentComponents = [
             ("UserChromeRuntime/server.py", "runtime/server.py"),
             ("UserChromeExtension/manifest.json", "extension/manifest.json"),
+            ("UserChromeExtension/worker.js", "extension/worker.js"),
             ("UserChromeExtension/controller.js", "extension/controller.js"),
             ("UserChromeExtension/page.js", "extension/page.js"),
             ("UserChromeExtension/popup.js", "extension/popup.js")

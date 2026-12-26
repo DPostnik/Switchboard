@@ -132,7 +132,9 @@ class CLI(unittest.TestCase):
                 result = server.call(root, {'type': 'control', 'command': 'shutdown-if-idle', 'controlToken': 'c' * 32})
                 self.assertTrue(result['shuttingDown'])
                 process.wait(timeout=2)
-                self.assertEqual(process.returncode, 0, process.stderr.read())
+                log = process.stderr.read()
+                self.assertEqual(process.returncode, 0, log)
+                self.assertEqual(json.loads(log), {'event': 'coordinator_started', 'revision': server.RUNTIME_REVISION})
                 self.assertFalse((root / 'coordinator.sock').exists())
             finally:
                 if process.poll() is None:
@@ -188,6 +190,7 @@ class Transport(unittest.TestCase):
         (self.root / 'control-token').write_text(self.token)
         (self.root / 'control-token').chmod(0o600)
         self.coordinator = server.Coordinator(self.root, 'a' * 32)
+        self.coordinator.log_stream = io.StringIO()
         self.coordinator.state['enabled'] = True
         self.coordinator.state['profiles']['profile'] = {'name': 'Fixture', 'pairingSecret': 'fixture-secret' }
         self.coordinator.state['selectedProfileId'] = 'profile'
@@ -714,6 +717,141 @@ class Transport(unittest.TestCase):
         with self.assertRaisesRegex(server.Rejected, 'paired_profile_disconnected'):
             self.coordinator.execute(self.request('open'))
         self.assertLess(time.monotonic() - started, 1)
+
+    def events(self, name):
+        found = [json.loads(line) for line in self.coordinator.log_stream.getvalue().splitlines()]
+        return [event for event in found if event['event'] == name]
+
+    def reconnect(self, **hello):
+        client, remote = socket.socketpair()
+        thread = threading.Thread(target=self.coordinator.client, args=(client,), daemon=True)
+        thread.start()
+        stream = remote.makefile('rwb', buffering=0)
+        def close():
+            try:
+                remote.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            stream.close()
+            remote.close()
+            thread.join(1)
+        self.addCleanup(close)
+        server.write_frame(stream, {'type': 'native', 'origin': 'chrome-extension://' + 'a' * 32 + '/',
+            'hello': {'type': 'hello', 'version': 1, 'profileId': 'profile', 'profileName': 'Fixture', 'pairingCode': '123456',
+                      'pairingSecret': 'fixture-secret', **hello}})
+        return stream, server.read_frame(stream)
+
+    def test_ping_is_answered_with_pong(self):
+        server.write_frame(self.stream, {'type': 'ping'})
+        self.assertEqual(server.read_frame(self.stream), {'type': 'pong'})
+        self.assertEqual(self.welcome['runtimeRevision'], 9)
+
+    def test_paired_reconnect_replaces_a_stale_link(self):
+        _, opened = self.execute_fake(self.request('open', 'first'), {'tabId': 5})
+        self.assertIn('result', opened)
+        output = {}
+        def run():
+            try:
+                self.coordinator.execute(self.request('list', 'hung'))
+            except server.Rejected as error:
+                output['error'] = str(error)
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        server.read_frame(self.stream)
+        stream, welcome = self.reconnect(lastDisconnectReason='heartbeat_timeout')
+        self.assertEqual(welcome['type'], 'welcome')
+        self.assertNotEqual(welcome['sessionId'], self.welcome['sessionId'])
+        worker.join(1)
+        self.assertEqual(output['error'], 'unknown_outcome_do_not_replay')
+        self.thread.join(1)
+        self.assertFalse(self.thread.is_alive())
+        self.assertIsNone(server.read_frame(self.stream))
+        self.assertEqual(self.coordinator.state['leases'], {})
+        self.assertEqual(self.coordinator.links['profile']['sessionId'], welcome['sessionId'])
+        server.write_frame(stream, {'type': 'ping'})
+        self.assertEqual(server.read_frame(stream), {'type': 'pong'})
+        lost, = self.events('profile_disconnected')
+        self.assertEqual((lost['reason'], lost['droppedLeases']), ('replaced_by_reconnect', 1))
+        self.assertEqual(self.events('profile_connected')[-1]['lastDisconnectReason'], 'heartbeat_timeout')
+
+    def test_a_stale_link_is_kept_without_the_pairing_proof(self):
+        _, denied = self.reconnect(pairingSecret='wrong')
+        self.assertEqual(denied['error']['code'], 'profile_pairing_proof_required')
+        self.assertEqual(self.reconnect(profileId='new')[1]['type'], 'welcome')
+        _, denied = self.reconnect(profileId='new')
+        self.assertEqual(denied['error']['code'], 'profile_already_connected')
+        self.assertEqual(self.coordinator.links['profile']['sessionId'], self.welcome['sessionId'])
+        self.assertEqual([event['reason'] for event in self.events('profile_connect_rejected')],
+                         ['profile_pairing_proof_required', 'profile_already_connected'])
+
+    def test_a_failed_welcome_does_not_leave_a_dead_link(self):
+        self.disconnect()
+        with unittest.mock.patch.object(self.coordinator, 'welcome', side_effect=BrokenPipeError):
+            self.reconnect()
+        self.assertNotIn('profile', self.coordinator.links)
+        self.assertEqual(self.events('profile_disconnected')[-1]['reason'], 'welcome_failed')
+        self.assertEqual(self.reconnect()[1]['type'], 'welcome')
+
+    def test_disconnect_reasons_reach_the_log_and_the_error_message(self):
+        output = {}
+        def run():
+            try:
+                self.coordinator.execute(self.request('open'))
+            except server.Rejected as error:
+                output['error'] = str(error)
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        wire = server.read_frame(self.stream)
+        server.write_frame(self.stream, {'type': 'response', 'id': wire['id'], 'error': {'code': server.OPERATION_TIMEOUT}})
+        worker.join(1)
+        self.assertEqual(output['error'], server.OPERATION_TIMEOUT)
+        self.disconnect()
+        self.assertEqual(self.events('profile_disconnected')[-1]['reason'], server.OPERATION_TIMEOUT)
+        message = self.coordinator.disconnected_message('profile')
+        self.assertIn('reconnects by itself', message)
+
+        stream, _ = self.reconnect(lastDisconnectReason='bad reason\n')
+        self.assertNotIn('lastDisconnectReason', self.events('profile_connected')[-1])
+        server.write_frame(stream, {'type': 'unexpected'})
+        server.read_frame(stream)
+        deadline = time.monotonic() + 1
+        while 'profile' in self.coordinator.links and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(self.events('profile_disconnected')[-1]['reason'], 'read_error:unknown_extension_message')
+
+        self.coordinator.disconnected_at['profile'] -= server.RECONNECT_SECONDS
+        with self.assertRaises(server.Rejected) as raised:
+            self.coordinator.execute(self.request('list', 'absent'))
+        message = str(raised.exception)
+        self.assertTrue(message.startswith('paired_profile_disconnected: '))
+        for part in ('chrome://extensions', 'Reconnect', 'Settings > Browser', 'read_error:unknown_extension_message'):
+            self.assertIn(part, message)
+        wait, = self.events('reconnect_wait')
+        self.assertFalse(wait['connected'])
+        self.assertGreaterEqual(wait['waitedMs'], 300)
+        log = self.coordinator.log_stream.getvalue()
+        for secret in ('fixture-secret', self.token, self.grant['capability'], self.welcome['capability'], '123456'):
+            self.assertNotIn(secret, log)
+
+    def test_a_handshake_in_flight_succeeds_after_the_reconnect_window(self):
+        self.disconnect()
+        self.coordinator.disconnected_at['profile'] -= server.RECONNECT_SECONDS
+        self.execute_while_disconnected('status')
+        self.assertEqual(self.reconnect()[1]['type'], 'welcome')
+        deadline = time.monotonic() + 1
+        while not self.events('reconnect_wait') and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(self.events('reconnect_wait')[0]['connected'])
+
+    def test_a_closed_log_reader_does_not_break_the_coordinator(self):
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        stream = os.fdopen(write_end, 'wb', buffering=0)
+        self.addCleanup(stream.close)
+        self.coordinator.log_stream = unittest.mock.Mock(write=lambda line: stream.write(line.encode()))
+        self.coordinator.log_event('fixture')
+        self.assertIsNone(self.coordinator.log_stream)
+        self.coordinator.log_event('fixture')
 
     def test_detached_event_preserves_connection_grant_and_other_tabs(self):
         _, first = self.execute_fake(self.request('open', 'open-first'), {'tabId': 5})

@@ -1,8 +1,16 @@
 import {Controller} from './controller.js';
 const controller = new Controller(chrome);
 const ready = controller.initialize().then(() => controller.connect());
-chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'reconnect') void ready.then(() => controller.connect()); });
-chrome.runtime.onStartup.addListener(() => { void ready.then(() => controller.connect()); });
+const connect = () => { void ready.then(() => controller.connect()); };
+// Runs on every worker start, which includes install and browser startup. Creating an alarm again would restart its period.
+void chrome.alarms.get('keepalive').then(alarm => alarm || chrome.alarms.create('keepalive', {periodInMinutes: 0.5}));
+chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name === 'reconnect') connect();
+  if (alarm.name === 'keepalive') void ready.then(() => controller.heartbeat());
+});
+// Chrome activity is a free chance to recover a lost connection; connect() does nothing while connected.
+for (const activity of [chrome.runtime.onInstalled, chrome.runtime.onStartup, chrome.windows?.onFocusChanged,
+  chrome.tabs.onActivated, chrome.tabs.onCreated]) activity?.addListener(connect);
 chrome.debugger.onDetach.addListener(source => { if (source.tabId) void ready.then(() => controller.detach(source.tabId, true)); });
 chrome.tabs.onUpdated.addListener((tabId, change) => controller.titleChanged(tabId, change.title));
 chrome.tabs.onRemoved.addListener(tabId => { void ready.then(() => controller.detach(tabId)); });

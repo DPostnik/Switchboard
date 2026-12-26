@@ -45,6 +45,13 @@ Coordinator welcome (also sent on pairing confirmation):
 
 The pairing welcome supplies `pairingSecret`, stored in extension-local storage and
 presented only to the native host on reconnect. A profile UUID alone is insufficient.
+After a lost connection, `hello` also carries `lastDisconnectReason`, a short code:
+`operation_timeout_unknown_outcome`, `native_disconnected`, `heartbeat_timeout` or
+`connect_error`. It is the first failure since the last welcome.
+
+Keepalive: every 30 seconds the extension sends `{"type":"ping"}` and expects
+`{"type":"pong"}` within 5 seconds, only when welcome reported `runtimeRevision` 9 or
+later. Without a pong it drops the port and its leases, then reconnects.
 
 Request:
 
@@ -162,6 +169,11 @@ Screenshots can still contain user-visible sensitive information.
 Stop cancels queued work and checks revocation before each debugger command. A
 command Chrome already accepted may finish; Stop cannot undo a website submission.
 Service-worker recovery reconnects transport only. Old requests are never retried.
+Reconnection is automatic: retries after 1, 2, 5 and 10 seconds, then a 30-second
+`reconnect` alarm until the next welcome. Chrome startup, window focus and tab
+activity also start an attempt. After `operation_timeout_unknown_outcome` the extension
+stays disconnected until the hung Chrome call settles, then reconnects with new authority;
+the old session, leases and request are not restored.
 User-owned tabs are never moved, closed, or restored from disk.
 
 Cross-origin frames can be selected for reads when Chrome exposes their debugger

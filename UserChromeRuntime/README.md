@@ -62,7 +62,7 @@ then exits and removes its socket within 250 ms. Before replacing runtime files,
 the installer must receive that acknowledgement and verify socket disappearance.
 Never retry a shutdown with an uncertain outcome; inspect status first.
 
-`status` is a bounded metadata snapshot with wire `version`, `runtimeRevision` (8),
+`status` is a bounded metadata snapshot with wire `version`, `runtimeRevision` (9),
 `shuttingDown`, `enabled`, `selectedProfileId`,
 `profiles` (`id`, `name`, `connected`, `paired`; compatibility `profileId`/`profileName`),
 and `leaseCount`. It never includes lease IDs, chat IDs, pairing secrets or capabilities.
@@ -91,6 +91,10 @@ stored only in private app state and extension local storage. A paired UUID alon
 never authenticates a reconnect. `welcome` contains `version`, `runtimeRevision`, `profileId`, `paired`,
 `sessionId`, fresh session `capability`, and (only when authenticated/just paired)
 `pairingSecret`. Pairing sends another welcome over the existing connection.
+A paired profile that proves its secret replaces its own older connection: the old link
+closes, its leases end and its pending requests get an unknown outcome. An unpaired
+profile is still refused with `profile_already_connected`. Since runtime revision 9 the
+coordinator answers `{type:"ping"}` with `{type:"pong"}`.
 
 Coordinator requests contain `type:"request"`, `version:1`, `id`, `operation`,
 `profileId`, `chatId`, `sessionId`, session `capability`, `leaseId`, `params`.
@@ -142,8 +146,9 @@ values fail closed with `invalid_params`. On startup, a one-time transactional m
 legacy rows (converting `dispatched` to `unknown`). Dispatch is committed before sending. Disconnect,
 timeout or coordinator restart leaves `unknown`, never automatic replay. An operation that arrives
 within 40 s after the coordinator starts or the paired profile disconnects waits for the extension
-(it reconnects on a 30 s Chrome alarm) before it is journaled or sent; later it is refused at once with
-`paired_profile_disconnected`. After an `unknown` outcome on
+(it retries within seconds, then on a 30 s Chrome alarm) before it is journaled or sent; later it waits only
+0.4 s and is refused with `paired_profile_disconnected: <guidance>`, which names the user's next steps and the
+last disconnect reason. After an `unknown` outcome on
 `input` or `upload`, the coordinator sets `observationRequired` on that tab lease and blocks further
 `input`/`upload` mutations with `unknown_outcome_observe_required` (before journaling) until a successful
 `read`, `find`, `screenshot`, or `verify` clears the fence (`release` stays allowed). No page bodies, response
@@ -156,6 +161,15 @@ forwarding to the coordinator and extension revision 4. Compact `read`/`find` re
 `nextControlsOffset`/`nextTextOffset`, cap oversized control fields (`data:` URLs), compute `textExcerpt` in
 Python for `find`, and strictly fit within `--max-observation-bytes` UTF-8; `read` with `mode="full"` and no
 shaping parameters is returned unchanged.
+
+## Connection log
+
+`serve` writes one JSON object per line to stderr: `coordinator_started`, `profile_connected` (with the
+extension's `lastDisconnectReason`), `profile_disconnected` (`reason`, `droppedLeases`),
+`profile_connect_rejected` (`reason`) and `reconnect_wait` (`waitedMs`, `connected`). Reasons are
+`operation_timeout_unknown_outcome`, `replaced_by_reconnect`, `coordinator_shutdown`, `native_eof`,
+`welcome_failed` and `read_error:<code>`. The app forwards the lines to the unified log, category `browser`.
+Lines never contain secrets, URLs or page data. A coordinator that outlives the app that started it stops logging.
 
 ## Validation and limits
 

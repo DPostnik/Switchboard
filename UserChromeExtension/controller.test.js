@@ -17,10 +17,10 @@ const pageArgs = expression => JSON.parse(expression.replace(/;\}\)\(\)$/, '').s
 function mockChrome(stored = {}) {
   const calls = [], tabs = new Map([[10, {id: 10, url: 'https://example.org/', title: 'Existing'}]]);
   const chrome = {
-    calls, tabsById: tabs, page: {}, viewport: {pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600}, jpeg: jpeg(800, 600),
+    calls, alarmCalls: [], tabsById: tabs, page: {}, viewport: {pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600}, jpeg: jpeg(800, 600),
     storage: {local: {async get() {return structuredClone(stored);}, async set(value) {Object.assign(stored, structuredClone(value));}}},
     runtime: {id: 'testextension', connectNative() {return {onMessage: event(), onDisconnect: event(), postMessage(value) {calls.push(['post', value]);}};}},
-    alarms: {async create() {}},
+    alarms: {async create(name, info) {chrome.alarmCalls.push(['create', name, info]);}, async clear(name) {chrome.alarmCalls.push(['clear', name]);}},
     tabs: {
       async update(id, value) {calls.push(['update', id, value]); Object.assign(tabs.get(id), value); return tabs.get(id);},
       async query() {return [...tabs.values()];}, async get(id) {assert.ok(tabs.has(id)); return {...tabs.get(id)};},
@@ -1329,6 +1329,125 @@ test('a field inside a shadow root is compared with its cover across the shadow 
   shadow(box(400, 300), [input], () => node('DIV', box(800, 600)));
   assert.equal(isObscured(input, 10, 10), true);
 });
+// Native ports that keep their listeners, so a test can deliver messages and disconnect.
+function withPorts(chrome) {
+  const ports = [];
+  chrome.runtime.connectNative = () => {
+    const port = {sent: [], closed: false, disconnect() { this.closed = true; }, postMessage(value) { this.sent.push(value); },
+      onMessage: {addListener(fn) { port.message = fn; }}, onDisconnect: {addListener(fn) { port.drop = fn; }}};
+    ports.push(port);
+    return port;
+  };
+  return ports;
+}
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const welcomeFor = (controller, more = {}) => ({type: 'welcome', version: 1, profileId: controller.profileId, paired: true,
+  sessionId: 'session1', capability: 'cap1', runtimeRevision: 9, ...more});
+async function connected(options, more) {
+  const chrome = mockChrome(), ports = withPorts(chrome);
+  const controller = new Controller(chrome, {reconnectDelaysMs: [5, 5], ...options});
+  await controller.initialize(); await controller.connect();
+  ports[0].message(welcomeFor(controller, more)); await controller.queue;
+  chrome.alarmCalls.length = 0;
+  return {chrome, ports, controller};
+}
+const alarmCount = chrome => chrome.alarmCalls.filter(x => x[0] === 'create' && x[1] === 'reconnect' && x[2].periodInMinutes === 0.5).length;
+
+test('after an operation timeout the transport reconnects only once Chrome settles the hung call', async () => {
+  const {chrome, ports, controller} = await connected({operationTimeoutMs: 10});
+  let finish;
+  chrome.tabs.query = () => new Promise(resolve => { finish = resolve; });
+  const hung = request(controller, 'list');
+  ports[0].message(hung);
+  await controller.queue;
+  assert.equal(ports[0].closed, true);
+  await pause(40);
+  assert.equal(controller.quarantined, true);
+  assert.equal(ports.length, 1);
+  assert.ok(alarmCount(chrome) > 1, 'a blocked attempt schedules the next one');
+  finish([]);
+  await pause(30);
+  assert.equal(ports.length, 2);
+  assert.deepEqual(ports[1].sent.map(x => x.type), ['hello']);
+  assert.equal(ports[1].sent[0].lastDisconnectReason, 'operation_timeout_unknown_outcome');
+  assert.equal(controller.session, null);
+  ports[1].message(welcomeFor(controller, {sessionId: 'session2', capability: 'cap2'})); await controller.queue;
+  assert.equal(controller.status().connected, true);
+  assert.equal(controller.hello().lastDisconnectReason, undefined);
+  assert.equal(controller.reconnectTimer, null);
+  assert.deepEqual(chrome.alarmCalls.at(-1), ['clear', 'reconnect']);
+  assert.ok(!ports[1].sent.some(x => x.id === hung.id));
+});
+
+test('failed connection attempts back off, keep the alarm and report the first reason', async () => {
+  const {chrome, ports, controller} = await connected();
+  const connectNative = chrome.runtime.connectNative;
+  let attempts = 0;
+  chrome.runtime.connectNative = () => { attempts++; throw new Error('host missing'); };
+  ports[0].drop();
+  assert.equal(controller.error, 'native_disconnected');
+  await pause(50);
+  assert.equal(attempts, 2);
+  assert.equal(controller.error, 'host missing');
+  assert.equal(alarmCount(chrome), 3);
+  chrome.runtime.connectNative = connectNative;
+  await controller.connect();
+  assert.equal(ports[1].sent[0].lastDisconnectReason, 'native_disconnected');
+  ports[0].drop();
+  assert.ok(controller.port, 'a late event of the old port does not affect the new one');
+});
+
+test('heartbeat keeps an answering port and replaces a silent one', async () => {
+  const {ports, controller} = await connected({heartbeatTimeoutMs: 15});
+  await select(controller);
+  await controller.heartbeat();
+  assert.deepEqual(ports[0].sent.at(-1), {type: 'ping'});
+  ports[0].message({type: 'pong'});
+  await pause(30);
+  assert.equal(ports[0].closed, false);
+  assert.equal(controller.leases.size, 1);
+  await controller.heartbeat();
+  await pause(50);
+  assert.equal(ports[0].closed, true);
+  assert.equal(controller.leases.size, 0);
+  assert.equal(ports.length, 2);
+  assert.equal(ports[1].sent[0].lastDisconnectReason, 'heartbeat_timeout');
+});
+
+test('heartbeat never pings an older coordinator and connects without a port', async () => {
+  const {ports, controller} = await connected({}, {runtimeRevision: 8});
+  await controller.heartbeat();
+  assert.deepEqual(ports[0].sent.map(x => x.type), ['hello']);
+  controller.port = null;
+  await controller.heartbeat();
+  assert.equal(ports.length, 2);
+});
+
+test('worker creates the keepalive alarm and reconnects on alarms and Chrome activity', async () => {
+  const chrome = mockChrome(), ports = withPorts(chrome), listeners = {};
+  const on = name => ({addListener(fn) { listeners[name] = fn; }});
+  Object.assign(chrome.runtime, {onInstalled: on('installed'), onStartup: on('startup'), onMessage: on('message')});
+  Object.assign(chrome.alarms, {onAlarm: on('alarm'), async get() {}});
+  Object.assign(chrome.tabs, {onUpdated: on('updated'), onRemoved: on('removed'), onActivated: on('activated'), onCreated: on('created')});
+  Object.assign(chrome.debugger, {onDetach: on('detach'), onEvent: on('event')});
+  chrome.windows = {onFocusChanged: on('focus')};
+  globalThis.chrome = chrome;
+  try {
+    await import('./worker.js');
+    await pause(5);
+    assert.ok(chrome.alarmCalls.some(x => x[0] === 'create' && x[1] === 'keepalive' && x[2].periodInMinutes === 0.5));
+    assert.equal(ports.length, 1);
+    for (const [name, ...args] of [['installed'], ['startup'], ['focus', 1], ['activated', {}], ['created', {}],
+      ['alarm', {name: 'reconnect'}], ['alarm', {name: 'keepalive'}]]) {
+      const before = ports.length;
+      ports.at(-1).drop();
+      listeners[name](...args);
+      await pause(1);
+      assert.equal(ports.length, before + 1, name);
+    }
+  } finally { delete globalThis.chrome; }
+});
+
 test('manifest, locales and native host match app-identity.json', () => {
   const load = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
   const {display, stableIds} = load('../app-identity.json');

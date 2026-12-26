@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Paired Chrome profiles now reconnect automatically within seconds (including after a timed-out browser action settles or a stale native port stops answering), log connect and disconnect events with their reason in the `browser` app log, and return a clear recovery hint when disconnected. Update extension files in Settings > Browser and reload the Switchboard extension in Chrome to apply.
+
 - With Autonomy on, the Overview coordinator now checks plain requests to clean temporary and build folders: in the default Trial mode it only writes a recommendation on the card and counts how often you agree, in the Live mode it allows such a command once by itself and leaves every doubt to you with a reason; Off / Trial / Live is in the coordinator's header and in Settings, all decisions are in the Actions list or the access review, and in the Live mode you can also tell the coordinator to allow or decline such a request.
 
 - Approval requests now carry verified details of the command, its sandbox and its folders, and a strict classifier can recognize plain cleanup of temporary and build folders; no request is answered automatically yet, and every card still waits for you.

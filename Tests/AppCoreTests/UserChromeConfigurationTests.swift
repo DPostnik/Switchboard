@@ -3,6 +3,7 @@ import AgentContract
 @testable import AppCore
 import Darwin
 import Foundation
+import os
 import Testing
 import TestSupport
 
@@ -224,7 +225,8 @@ import TestSupport
     try stateData.write(to: root.appendingPathComponent("state.json"), options: .atomic)
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: root.appendingPathComponent("state.json").path)
 
-    let control = UserChromeControl(root: root)
+    let log = LogLines()
+    let control = UserChromeControl(root: root) { log.append($0) }
     let socketPath = root.appendingPathComponent("coordinator.sock").path
 
     // 1. Revoking a chat with no coordinator and no persisted grant is a no-op and does not start the daemon.
@@ -276,6 +278,43 @@ import TestSupport
     shutdown.standardInput = FileHandle.nullDevice; shutdown.standardOutput = FileHandle.nullDevice; shutdown.standardError = FileHandle.nullDevice
     try? shutdown.run()
     shutdown.waitUntilExit()
+
+    // 6. The coordinator's structured stderr reaches the app log together with its launch and exit.
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !log.contains("coordinator_exited"), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(log.contains("coordinator_launched pid="))
+    #expect(log.contains("coordinator_started revision="))
+    #expect(log.contains("coordinator_exited"))
+    #expect(!log.contains(token) && !log.contains("secret-token-value"))
+}
+
+private final class LogLines: Sendable {
+    private let lines = OSAllocatedUnfairLock(initialState: [String]())
+    func append(_ line: String) { lines.withLock { $0.append(line) } }
+    func contains(_ text: String) -> Bool { lines.withLock { $0.contains { $0.contains(text) } } }
+    var all: [String] { lines.withLock { $0 } }
+}
+
+@Test func userChromeForwardsCoordinatorEventsAndPlainStderr() async throws {
+    let pipe = Pipe(), log = LogLines()
+    UserChromeControl.forwardLog(from: pipe.fileHandleForReading) { log.append($0) }
+    let output = pipe.fileHandleForWriting
+    try output.write(contentsOf: Data(#"{"event":"profile_disconnected","profileId":"p1","paired":true,"reason":"native_"#.utf8))
+    try output.write(contentsOf: Data(#"eof","droppedLeases":1,"unknownField":"hidden"}"#.utf8) + Data("\n\nTraceback".utf8))
+    try output.close()
+    let deadline = ContinuousClock.now + .seconds(5)
+    while log.all.count < 2, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(log.all == ["profile_disconnected profileId=p1 paired=true reason=native_eof droppedLeases=1",
+                        "coordinator_stderr Traceback"])
+}
+
+@Test func userChromeMapsDisconnectedProfileToActionableMessage() {
+    let fallback = UserChromeControl.mapErrorCode("other").message
+    for code in ["paired_profile_disconnected", "paired_profile_disconnected: English guidance"] {
+        let message = UserChromeControl.mapErrorCode(code).message
+        #expect(message != fallback && message.contains("chrome://extensions"))
+    }
+    #expect(UserChromeControl.mapErrorCode("paired_profile_disconnected_other").message == fallback)
 }
 
 @Test func userChromeSocketTimeoutSupportsSubSecondDurations() {

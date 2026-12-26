@@ -5,6 +5,7 @@ No TCP, browser profile reads, shell dispatch, generic CDP or automatic action r
 """
 import argparse
 import base64
+import errno
 import hashlib
 import hmac
 import json
@@ -27,7 +28,7 @@ import uuid
 
 sys.dont_write_bytecode = True
 VERSION = 1
-RUNTIME_REVISION = 8
+RUNTIME_REVISION = 9
 # Extension feature revision (hello `revision`, absent before 2). Arguments newer than the connected
 # extension are refused with a reload hint before dispatch instead of failing inside it.
 EXTENSION_REVISION = 5
@@ -37,9 +38,11 @@ INLINE_UPLOAD_BYTES = 512000
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 UPLOAD_CHUNK_BYTES = 450000
 DEFAULT_MAX_OBSERVATION_BYTES = 24000
-# The extension retries its native connection on a 30-second Chrome alarm, so a paired profile is
-# normally absent for that long after the coordinator starts or its connection drops.
+# The extension retries its native connection within seconds, then on a 30-second Chrome alarm, so a paired
+# profile can be absent for that long after the coordinator starts or its connection drops.
 RECONNECT_SECONDS = 40
+# Past that window, still lets a handshake that is already in flight finish.
+BRIEF_RECONNECT_SECONDS = 0.4
 RESPONSE_SECONDS = 45
 # Covers both waits and stays below the agents' 90-second tool timeout. A chunked upload has one more
 # response wait per chunk; the coordinator reports each staged chunk, which restarts this deadline.
@@ -50,6 +53,8 @@ MUTATIONS = {'select', 'open', 'input', 'upload', 'release'}
 FENCED_MUTATIONS = ('input', 'upload')
 OBSERVATION_OPERATIONS = ('read', 'find', 'screenshot', 'verify')
 SCOPED_ACTION_RE = re.compile(r'^act_[0-9a-f]{32}$')
+DISCONNECT_REASON_RE = re.compile(r'[A-Za-z0-9_.:-]{1,80}')
+OPERATION_TIMEOUT = 'operation_timeout_unknown_outcome'
 READ_FILTER_KEYS = frozenset({'mode', 'maxTextChars', 'textOffset', 'maxControls', 'controlsOffset'})
 FIND_FILTER_KEYS = frozenset({'maxControls', 'controlsOffset'})
 
@@ -177,9 +182,18 @@ def peer_is_owner(connection):
 
 
 class Link:
-    def __init__(self, stream):
+    def __init__(self, stream, connection=None):
         self.stream = stream
+        self.connection = connection
         self.lock = threading.Lock()
+
+    def close(self):
+        """Ends the reader thread, which owns and closes the stream."""
+        try:
+            if self.connection is not None:
+                self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
     def send(self, value):
         with self.lock:
@@ -204,6 +218,8 @@ class Coordinator:
         self.linked = threading.Condition(self.lock)
         self.started_at = time.monotonic()
         self.disconnected_at = {}
+        self.last_disconnect_reason = {}
+        self.log_stream = sys.stderr
         self.pending = {}
         self.shutting_down = False
         self.shutdown_event = threading.Event()
@@ -234,6 +250,30 @@ class Coordinator:
 
     def save(self):
         atomic(self.state_path, self.state)
+
+    def log_event(self, event, **fields):
+        """One JSON line for the app's log. Callers pass identifiers, counters and reason codes only, never secrets."""
+        line = json.dumps({'event': event, **{key: value for key, value in fields.items() if value is not None}},
+                          separators=(',', ':'))
+        with self.lock:
+            if self.log_stream is None:
+                return
+            try:
+                self.log_stream.write(line + '\n')
+                self.log_stream.flush()
+            except (OSError, ValueError):
+                self.log_stream = None  # The app that read the log has quit; the coordinator may outlive it.
+
+    def disconnected_message(self, profile):
+        reason = self.last_disconnect_reason.get(profile)
+        if reason == OPERATION_TIMEOUT:
+            detail = ('The previous Chrome action did not finish in time, and its outcome is unknown. The extension reconnects '
+                      'by itself when Chrome finishes that action. Ask the user to close any open dialog on the page, and to')
+        else:
+            detail = (f'Last disconnect reason: {reason}. ' if reason else '') + 'Ask the user to'
+        return ('paired_profile_disconnected: the paired Chrome profile is not connected, so this call was not sent. ' + detail +
+                ' keep Chrome open on that profile, check that the Switchboard extension is enabled at chrome://extensions, and '
+                'click Reconnect in the extension popup or check Switchboard Settings > Browser. Then try again.')
 
     def control(self, request):
         token_path = self.root / 'control-token'
@@ -363,7 +403,7 @@ class Coordinator:
             require(not self.releasing(lease_id), 'tab_release_pending')
             profile = lease['profileId']
             info = self.links.get(profile)
-            require(info and info['paired'], 'paired_profile_disconnected')
+            require(info and info['paired'], self.disconnected_message(profile))
             require(info['revision'] >= 3, 'extension_update_required')
             identifier = str(uuid.uuid4())
             pending = self.dispatch(identifier, 'release-lease', profile, info, lease['chatId'], lease_id, {})
@@ -377,7 +417,8 @@ class Coordinator:
             welcome['pairingSecret'] = self.state['profiles'][profile]['pairingSecret']
         info['link'].send(welcome)
 
-    def extension(self, stream, request):
+    def accept_hello(self, stream, request, connection):
+        """Validates a native connection and installs its link."""
         require(not self.shutting_down, 'coordinator_shutting_down')
         require(request.get('origin') == 'chrome-extension://' + self.extension_id + '/', 'extension_origin_denied')
         hello = request.get('hello', {})
@@ -390,22 +431,67 @@ class Coordinator:
         if paired:
             require(bool(paired.get('pairingSecret')) and hmac.compare_digest(paired['pairingSecret'], str(hello.get('pairingSecret', ''))), 'profile_pairing_proof_required')
         revision = hello.get('revision', 1)
-        info = {'link': Link(stream), 'sessionId': secrets.token_urlsafe(24), 'capability': secrets.token_urlsafe(32),
-                'paired': profile in self.state['profiles'], 'profileName': str(hello.get('profileName', ''))[:200], 'pairingCode': code,
+        reported = hello.get('lastDisconnectReason')
+        info = {'link': Link(stream, connection), 'sessionId': secrets.token_urlsafe(24), 'capability': secrets.token_urlsafe(32),
+                'paired': bool(paired), 'profileName': str(hello.get('profileName', ''))[:200], 'pairingCode': code,
                 'revision': revision if isinstance(revision, int) and not isinstance(revision, bool) and 0 < revision < 1000 else 1}
         with self.lock:
-            require(profile not in self.links, 'profile_already_connected')
+            stale = self.links.get(profile)
+            if stale:
+                # Only the pairing secret proves that this is the same extension with a new connection.
+                require(paired, 'profile_already_connected')
+                self.drop_link(profile, stale, 'replaced_by_reconnect')
+                stale['link'].close()
             self.links[profile] = info
             if paired:
                 paired['name'] = info['profileName']
                 self.save()
-            self.welcome(profile)
+            self.log_event('profile_connected', profileId=profile, profileName=info['profileName'], paired=info['paired'],
+                           revision=info['revision'], lastDisconnectReason=reported if isinstance(reported, str)
+                           and DISCONNECT_REASON_RE.fullmatch(reported) else None)
+            try:
+                self.welcome(profile)
+            except (OSError, Rejected):
+                self.drop_link(profile, info, 'welcome_failed')
+                raise
             self.linked.notify_all()
+        return profile, info
+
+    def drop_link(self, profile, info, reason):
+        """Forgets one connection, its leases and its pending requests. The caller holds the lock."""
+        if self.links.get(profile) is info:
+            self.links.pop(profile)
+            self.disconnected_at[profile] = time.monotonic()
+            self.last_disconnect_reason[profile] = reason
+            kept = {key: lease for key, lease in self.state['leases'].items() if lease['profileId'] != profile}
+            dropped = len(self.state['leases']) - len(kept)
+            self.state['leases'] = kept
+            if dropped:
+                self.save()
+            self.log_event('profile_disconnected', profileId=profile, profileName=info['profileName'], paired=info['paired'],
+                           reason=reason, droppedLeases=dropped)
+        for key, item in list(self.pending.items()):
+            if item['sessionId'] == info['sessionId']:
+                item['event'].set()
+                self.pending.pop(key)
+
+    def extension(self, stream, request, connection=None):
+        try:
+            profile, info = self.accept_hello(stream, request, connection)
+        except Rejected as error:
+            hello = request.get('hello')
+            profile = hello.get('profileId') if isinstance(hello, dict) else None
+            self.log_event('profile_connect_rejected', profileId=profile[:128] if isinstance(profile, str) else None, reason=str(error))
+            raise
+        reason = 'native_eof'
         try:
             while True:
                 message = read_frame(stream)
                 if message is None:
                     break
+                if message.get('type') == 'ping':
+                    info['link'].send({'type': 'pong'})
+                    continue
                 with self.lock:
                     if message.get('type') == 'event' and message.get('event') == 'profileRenamed':
                         name = message.get('profileName')
@@ -434,22 +520,24 @@ class Coordinator:
                             lease['title'] = title[:500]
                             self.save()
                     elif message.get('type') == 'response':
+                        failure = message.get('error')
+                        if isinstance(failure, dict) and failure.get('code') == OPERATION_TIMEOUT:
+                            info['closeReason'] = OPERATION_TIMEOUT  # The extension closes the connection next.
                         pending = self.pending.get(message.get('id'))
                         if pending and pending['profileId'] == profile and pending['sessionId'] == info['sessionId']:
                             self.accept_response(message, pending)
                     else:
                         raise Rejected('unknown_extension_message')
+        except Exception as error:
+            if isinstance(error, OSError):
+                code = errno.errorcode.get(error.errno, 'os_error')
+            else:
+                code = str(error) if isinstance(error, Rejected) else 'invalid_message'
+            reason = 'read_error:' + code
+            raise
         finally:
             with self.lock:
-                if self.links.get(profile) is info:
-                    self.links.pop(profile)
-                    self.disconnected_at[profile] = time.monotonic()
-                    self.state['leases'] = {key: lease for key, lease in self.state['leases'].items() if lease['profileId'] != profile}
-                    self.save()
-                for key, item in list(self.pending.items()):
-                    if item['sessionId'] == info['sessionId']:
-                        item['event'].set()
-                        self.pending.pop(key)
+                self.drop_link(profile, info, info.get('closeReason') or ('coordinator_shutdown' if self.shutting_down else reason))
 
     def authorize(self, request):
         require(not self.shutting_down, 'coordinator_shutting_down')
@@ -462,8 +550,9 @@ class Coordinator:
 
     def await_link(self, request):
         # Runs before anything is journaled or sent, so waiting never repeats an action. Past the
-        # window the profile is really absent (Chrome closed, extension off) and the refusal is immediate.
+        # window the profile is really absent (Chrome closed, extension off) and the refusal is almost immediate.
         profile = self.authorize(request)['profileId']
+        started = time.monotonic()
         deadline = self.disconnected_at.get(profile, self.started_at) + RECONNECT_SECONDS
 
         def settled():
@@ -472,7 +561,11 @@ class Coordinator:
             except Rejected:
                 return True  # The caller authorizes again and reports the reason.
             return profile in self.links
-        self.linked.wait_for(settled, max(0, deadline - time.monotonic()))
+        if settled():
+            return
+        self.linked.wait_for(settled, max(BRIEF_RECONNECT_SECONDS, deadline - started))
+        self.log_event('reconnect_wait', profileId=profile, profileName=self.state['profiles'].get(profile, {}).get('name'),
+                       waitedMs=round((time.monotonic() - started) * 1000), connected=profile in self.links)
 
     def execute(self, request, progress=lambda: None):
         operation = request.get('operation')
@@ -490,7 +583,7 @@ class Coordinator:
                 return self.status()
             profile = grant['profileId']
             info = self.links.get(profile)
-            require(info and info['paired'], 'paired_profile_disconnected')
+            require(info and info['paired'], self.disconnected_message(profile))
             require(info.get('revision', 1) >= required_revision(operation, params),
                     'extension_update_required: reinstall the extension from Switchboard Settings, Browser, My Chrome, then reload it in chrome://extensions')
             lease_id = request.get('leaseId') or params.get('leaseId')
@@ -765,7 +858,7 @@ class Coordinator:
             require(request is not None, 'missing_request')
             kind = request.get('type')
             if kind == 'native':
-                self.extension(stream, request)
+                self.extension(stream, request, connection)
                 return
             if kind == 'control':
                 result = self.control(request)
@@ -811,6 +904,7 @@ class Coordinator:
         listener.listen(16)
         listener.setblocking(False)
         self.listener = listener
+        self.log_event('coordinator_started', revision=RUNTIME_REVISION)
         if threading.current_thread() is threading.main_thread():
             def handle_signal(*_):
                 self.shutdown_event.set()
@@ -853,6 +947,14 @@ class Coordinator:
                 except OSError:
                     pass
             path.unlink(missing_ok=True)
+            # Reader threads end with the process, so their links are closed here. A busy lock must not delay the exit.
+            if self.lock.acquire(timeout=0.2):
+                try:
+                    self.shutting_down = True
+                    for profile, info in list(self.links.items()):
+                        self.drop_link(profile, info, 'coordinator_shutdown')
+                finally:
+                    self.lock.release()
             lock.close()
 
 

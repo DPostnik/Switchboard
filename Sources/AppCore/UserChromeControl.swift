@@ -2,6 +2,7 @@ import Foundation
 import Darwin
 import CryptoKit
 import AgentContract
+import os
 
 /// App-side authority for the regular-Chrome extension. Never exports the control secret to an agent.
 public actor UserChromeControl {
@@ -14,7 +15,12 @@ public actor UserChromeControl {
     public static var isInstalled: Bool { FileManager.default.fileExists(atPath: directory.appendingPathComponent("control-token").path) }
     private let root: URL
     private var coordinator: Process?
-    public init(root: URL = UserChromeControl.directory) { self.root = root }
+    private static let logger = Logger(subsystem: AppIdentity.logSubsystem, category: "browser")
+    private let log: @Sendable (String) -> Void
+    public init(root: URL = UserChromeControl.directory) {
+        self.init(root: root) { Self.logger.notice("\($0, privacy: .public)") }
+    }
+    init(root: URL, log: @escaping @Sendable (String) -> Void) { self.root = root; self.log = log }
 
     public struct Profile: Decodable, Identifiable, Sendable {
         public let id: String
@@ -59,7 +65,8 @@ public actor UserChromeControl {
     public func shutdownIfIdle() async {
         guard FileManager.default.fileExists(atPath: root.appendingPathComponent("coordinator.sock").path) else { return }
         // Local Unix-socket IPC responds in <5 ms when healthy; cap quit stall if the coordinator is wedged.
-        _ = try? await controlRequest("shutdown-if-idle", timeout: 0.4)
+        let acknowledged = (try? await controlRequest("shutdown-if-idle", timeout: 0.4)) != nil
+        log("coordinator_shutdown_requested acknowledged=\(acknowledged)")
         coordinator = nil
     }
 
@@ -194,8 +201,13 @@ public actor UserChromeControl {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         process.arguments = ["-B", script.path, "serve", "--state-dir", root.path, "--extension-id", Self.extensionID]
-        process.standardInput = FileHandle.nullDevice; process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice; process.standardOutput = FileHandle.nullDevice
+        let errors = Pipe(), log = self.log
+        process.standardError = errors
+        process.terminationHandler = { log("coordinator_exited pid=\($0.processIdentifier) status=\($0.terminationStatus)") }
         try process.run(); coordinator = process
+        log("coordinator_launched pid=\(process.processIdentifier)")
+        Self.forwardLog(from: errors.fileHandleForReading, to: log)
         // Only establish the channel. No browser action is retried.
         for _ in 0..<20 {
             try await Task.sleep(for: .milliseconds(100))
@@ -203,6 +215,37 @@ public actor UserChromeControl {
             guard process.isRunning else { break }
         }
         throw failure("Не удалось запустить соединение с расширением.", "Could not start the extension connection.")
+    }
+
+    /// Reads until the coordinator closes its end, off the actor and the cooperative thread pool.
+    nonisolated static func forwardLog(from handle: FileHandle, to log: @escaping @Sendable (String) -> Void) {
+        DispatchQueue.global(qos: .utility).async {
+            defer { try? handle.close() }
+            var buffer = JSONLineBuffer(maximumLineBytes: 64 * 1024)
+            while true {
+                let chunk = handle.availableData
+                // The added line break completes a last line that the process did not finish.
+                for line in buffer.append(chunk.isEmpty ? Data([10]) : chunk) {
+                    if case .complete(let data) = line, let message = coordinatorLogMessage(data) { log(message) }
+                }
+                if chunk.isEmpty { return }
+            }
+        }
+    }
+
+    /// `event key=value ...` for a coordinator event with known fields only; any other line is passed on as bounded text.
+    nonisolated static func coordinatorLogMessage(_ line: Data) -> String? {
+        if let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let event = object["event"] as? String {
+            let fields = ["profileId", "profileName", "paired", "revision", "reason", "lastDisconnectReason",
+                          "droppedLeases", "waitedMs", "connected"]
+            return ([event] + fields.compactMap { key in
+                guard let value = object[key] else { return nil }
+                if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() { return "\(key)=\(number.boolValue)" }
+                return "\(key)=\(value)"
+            }).joined(separator: " ")
+        }
+        let text = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : "coordinator_stderr " + text.prefix(500)
     }
 
     /// Direct framed IPC over `coordinator.sock` (4-byte LE length + UTF-8 JSON), matching `UserChromeRuntime/server.py`.
@@ -297,7 +340,7 @@ public actor UserChromeControl {
         return buffer
     }
 
-    private nonisolated static func mapErrorCode(_ code: String) -> ClientFailure {
+    nonisolated static func mapErrorCode(_ code: String) -> ClientFailure {
         switch code {
         case "pairing_code_ambiguous":
             return ClientFailure(L10n.text("Несколько профилей показывают одинаковый код. Перезагрузи расширение в нужном Chrome и введи новый код.",
@@ -306,6 +349,9 @@ public actor UserChromeControl {
             return ClientFailure(L10n.text("Код не найден. Открой расширение в нужном Chrome и скопируй текущий код.", "Code not found. Open the extension in the Chrome you want and copy its current code."))
         case "profile_not_paired":
             return ClientFailure(L10n.text("Сначала свяжи выбранный профиль.", "Pair the selected profile first."))
+        case _ where code == "paired_profile_disconnected" || code.hasPrefix("paired_profile_disconnected:"):
+            return ClientFailure(L10n.text("Связанный профиль Chrome не подключён. Открой Chrome с этим профилем, проверь, что расширение Switchboard включено на странице chrome://extensions, и нажми «Восстановить связь» в окне расширения.",
+                                           "The paired Chrome profile is not connected. Open Chrome with that profile, check that the Switchboard extension is enabled at chrome://extensions, and click Reconnect in the extension popup."))
         case "coordinator_busy":
             return ClientFailure(L10n.text("Расширение занято. Останови управление вкладками перед обновлением.", "The extension is busy. Stop tab control before updating."))
         default:
