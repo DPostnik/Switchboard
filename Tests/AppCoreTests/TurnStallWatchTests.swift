@@ -27,6 +27,18 @@ struct TurnStallWatchTests {
         #expect(stall(turn(), after: 9_080, awakeSince: start.addingTimeInterval(8_900))?.since == start)
     }
 
+    @Test func workBesideTheTurnDefersSilenceWithoutBeingAnEvent() {
+        var turn = turn()
+        #expect(turn.lastEventAt == start)
+        turn.deferSilence(at: start.addingTimeInterval(100))
+        #expect(turn.lastActivityAt == start.addingTimeInterval(100) && turn.lastEventAt == start)
+        #expect(stall(turn, after: 279) == nil && stall(turn, after: 280) != nil)
+        turn.observeDelta(at: start.addingTimeInterval(150))
+        #expect(turn.lastActivityAt == start.addingTimeInterval(150) && turn.lastEventAt == start.addingTimeInterval(150))
+        turn.touch(at: start.addingTimeInterval(120))
+        #expect(turn.lastActivityAt == start.addingTimeInterval(150) && turn.lastEventAt == start.addingTimeInterval(150))
+    }
+
     @Test func silenceAfterAToolNamesTheTool() {
         var turn = turn()
         turn.observe(call("Read a.swift", .read), at: start)

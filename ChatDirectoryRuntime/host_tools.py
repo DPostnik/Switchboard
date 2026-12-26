@@ -216,7 +216,20 @@ def restart_requester(options):
     return {}
 
 
-def request_app_restart(host, requester, arguments):
+def running_background_tasks(snapshot_path, chat):
+    """The chat's running background tasks from the app's snapshot; empty when it is missing or unreadable."""
+    if not snapshot_path or not chat:
+        return []
+    try:
+        with open(snapshot_path, encoding="utf-8") as handle:
+            chats = json.load(handle)["chats"]
+        tasks = next(entry for entry in chats if entry["id"] == chat).get("runningBackgroundTasks")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        return []
+    return [task for task in tasks if isinstance(task, str)][:10] if isinstance(tasks, list) else []
+
+
+def request_app_restart(host, requester, arguments, snapshot_path=None):
     if arguments:
         raise ValueError("No arguments are accepted")
     if RESTART_STATE["requested"]:
@@ -229,9 +242,15 @@ def request_app_restart(host, requester, arguments):
         post_restart_request(host["bundle"], dict(requester))
     except (OSError, AttributeError, ValueError, TypeError) as error:
         raise ValueError("The restart request could not be sent (%s). Do not retry; ask the user to quit and reopen Switchboard." % str(error)[:120])
-    return {"requested": True, "delivery": "not acknowledged",
-            "message": "Request sent. The app restarts after every chat is idle. Delivery is not acknowledged; do not retry. "
-                       "End the turn now and wait" + (": this chat receives a message to continue after the restart." if continued else ".")}
+    result = {"requested": True, "delivery": "not acknowledged",
+              "message": "Request sent. The app restarts after every chat is idle. Delivery is not acknowledged; do not retry. "
+                         "End the turn now and wait" + (": this chat receives a message to continue after the restart." if continued else ".")}
+    tasks = running_background_tasks(snapshot_path, requester.get("chat"))
+    if tasks:
+        result["activeBackgroundTasks"] = tasks
+        result["warning"] = ("Background tasks or sub-agents of this chat were still running and hold the restart. "
+                             "Stop them before you end the turn; do not request the restart again.")
+    return result
 
 
 def diagnostic_command(arguments):

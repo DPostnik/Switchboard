@@ -337,3 +337,177 @@ import AppCore
     #expect(!model.readyForRestart)
     await model.shutdown()
 }
+
+/// A pending restart requested by the chat `initiator`. Everything after `request()` stays synchronous, so the real
+/// restart timer cannot fire inside a test; `finish()` cancels it.
+@MainActor private struct RestartDeadlockFixture {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let start = Date()
+    let model: WorkspaceModel
+    let delegate = AppDelegate()
+    let actions = Recorder()
+    var restart: AppRestartController { delegate.restart }
+    @MainActor final class Recorder { var all: [AppRestartController.InitiatorRecoveryAction] = [] }
+
+    init() async throws {
+        let store = AppStore(file: root.appendingPathComponent("state.sqlite")), project = Project(path: root.path)
+        var state = SavedState()
+        state.projects = [project]
+        state.chats = [Chat(id: "initiator", projectID: project.id, title: "Initiator", model: "m"),
+                       Chat(id: "other", projectID: project.id, title: "Other", model: "m")]
+        try await store.save(state)
+        model = WorkspaceModel(agents: [], store: store, capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+                          summaryResources: nil, summaryHome: root, jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+        await model.boot()
+        await model.awaitBootReadiness()
+        await model.launchConnectTask?.value
+        delegate.model = model
+        restart.start(delegate: delegate)
+        restart.onInitiatorRecovery = { [actions] in actions.all.append($0) }
+        #expect(model.readyForRestart)
+    }
+    func receive(_ payload: AgentEvent.Payload, chat: String = "initiator") async {
+        await model.receive(.init(session: model.chat(chat)?.nativeSession, payload: payload))
+    }
+    func startTurn(chat: String = "initiator") async {
+        await receive(.started(turn: "t-" + chat), chat: chat)
+        model.turnStallClock.turns[chat] = TurnActivityTracker(turnID: "t-" + chat, startedAt: start)
+    }
+    func setBackgroundTask(_ running: Bool, chat: String = "initiator") async {
+        await receive(.backgroundTasks(running ? [AgentBackgroundTask(id: "task-231", kind: .shell, title: "swift test", startedAt: start)] : []), chat: chat)
+    }
+    func request(after seconds: TimeInterval = 0) {
+        restart.record(requester: [RestartContinuation.chatKey: "initiator"], chats: model.state.chats, now: start.addingTimeInterval(seconds))
+    }
+    func step(at seconds: TimeInterval) -> AppRestartController.Step { restart.evaluatePendingRestart(now: start.addingTimeInterval(seconds)) }
+    func finish() async {
+        restart.cancel()
+        await model.shutdown()
+        try? FileManager.default.removeItem(at: root)
+    }
+}
+
+@MainActor struct AppRestartTests {
+    @Test(.tags(.critical)) func aHungInitiatorTurnIsInterruptedOnceAndTheRestartFollows() async throws {
+        let fixture = try await RestartDeadlockFixture(), model = fixture.model
+        await fixture.startTurn()
+        await fixture.setBackgroundTask(true)
+        #expect(model.runningBackgroundTaskLabels(for: "initiator") == ["task-231: swift test"])
+        #expect(model.runningBackgroundTaskLabels(for: "other") == nil)
+        fixture.request()
+        // A repeated request does not extend the wait.
+        fixture.request(after: 60)
+        // The stall check sees the background task as other work; it must not hide the silence of the turn.
+        model.turnStallClock.lastCheck = fixture.start.addingTimeInterval(100)
+        model.checkStalledTurns(now: fixture.start.addingTimeInterval(110))
+        #expect(fixture.step(at: 119) == .wait && fixture.actions.all.isEmpty)
+        #expect(fixture.restart.blockers.contains { $0.hasSuffix("Initiator") })
+        #expect(fixture.step(at: 120) == .wait && fixture.step(at: 125) == .wait)
+        #expect(fixture.actions.all == [.interruptTurn(chatID: "initiator")])
+
+        model.finishActiveTurn(threadID: "initiator", turnID: "t-initiator", status: .cancelled, hasError: false)
+        #expect(fixture.step(at: 126) == .wait)
+        model.activity.clearRuns(["initiator"])
+        #expect(fixture.step(at: 127) == .restart)
+        #expect(fixture.restart.initiatorRecoveryAttemptedAt.isEmpty && fixture.actions.all.count == 1)
+        await fixture.finish()
+    }
+
+    @Test(.tags(.critical)) func onlyTheDeadlockedInitiatorIsReleased() async throws {
+        let fixture = try await RestartDeadlockFixture(), model = fixture.model
+        await fixture.startTurn()
+        await fixture.setBackgroundTask(true)
+        await fixture.startTurn(chat: "other")
+        await fixture.setBackgroundTask(true, chat: "other")
+        fixture.request()
+        _ = fixture.step(at: 120)
+        #expect(fixture.step(at: 149) == .wait && model.deadlockedRestartInitiatorChatIDs.isEmpty)
+        #expect(fixture.step(at: 150) == .wait && model.deadlockedRestartInitiatorChatIDs == ["initiator"])
+        #expect(!fixture.restart.blockers.contains { $0.hasSuffix("Initiator") })
+        #expect(fixture.restart.blockers.filter { $0.hasSuffix("Other") }.count == 2)
+        // The other chat's background task alone still holds the restart.
+        model.finishActiveTurn(threadID: "other", turnID: "t-other", status: .completed, hasError: false)
+        #expect(!model.isBusy(threadID: "other") && fixture.step(at: 500) == .wait)
+        model.activity.clearRuns(["other"])
+        #expect(fixture.step(at: 501) == .restart)
+        // A send in the released chat blocks again.
+        model.runs["initiator"]?.sending = true
+        #expect(fixture.step(at: 502) == .wait && model.deadlockedRestartInitiatorChatIDs.isEmpty)
+        model.runs["initiator"]?.sending = false
+        #expect(fixture.actions.all == [.interruptTurn(chatID: "initiator")])
+        await fixture.finish()
+    }
+
+    @Test(.tags(.critical)) func leftoverBackgroundWorkOfAnIdleInitiatorIsStopped() async throws {
+        let fixture = try await RestartDeadlockFixture(), model = fixture.model
+        await fixture.setBackgroundTask(true)
+        fixture.request()
+        #expect(fixture.step(at: 119) == .wait && fixture.actions.all.isEmpty)
+        #expect(fixture.step(at: 120) == .wait)
+        #expect(fixture.actions.all == [.stopBackgroundTasks(chatID: "initiator")])
+        #expect(fixture.step(at: 149) == .wait)
+        #expect(fixture.step(at: 150) == .restart && model.deadlockedRestartInitiatorChatIDs == ["initiator"])
+        #expect(fixture.actions.all.count == 1)
+        await fixture.finish()
+    }
+
+    @Test(.tags(.critical)) func protectedOrLiveInitiatorsAreNeverStopped() async throws {
+        let fixture = try await RestartDeadlockFixture(), model = fixture.model
+        await fixture.startTurn()
+        let chat = try #require(model.chat("initiator")), session = try #require(chat.nativeSession)
+        let review = try testCrossReview(chatID: chat.id, root: fixture.root)
+        let approval = PendingAction(interaction: AgentInteraction(id: UUID(), session: session, turn: "t-initiator", kind: .approval(canAllow: true),
+                                                                   reason: nil, details: "rm"), threadID: chat.id)
+        let protections: [(String, () -> Void, () -> Void)] = [
+            ("sending", { model.runs[chat.id]?.sending = true }, { model.runs[chat.id]?.sending = false }),
+            ("approval", { model.pending = [approval] }, { model.pending = [] }),
+            ("worker", { model.codingWorkers[chat.id] = CodingWorkerRun(id: "w", projectID: chat.projectID) }, { model.codingWorkers[chat.id] = nil }),
+            ("review", { model.crossReviews[chat.id] = review }, { model.crossReviews[chat.id] = nil })]
+        for (name, protect, release) in protections {
+            fixture.request()
+            protect()
+            #expect(fixture.step(at: 1_000) == .wait && fixture.step(at: 2_000) == .wait, "\(name)")
+            release()
+            // The user may just have answered: the silence counts from the end of the protected work.
+            #expect(fixture.step(at: 2_002) == .wait, "\(name)")
+            #expect(fixture.actions.all.isEmpty && model.deadlockedRestartInitiatorChatIDs.isEmpty, "\(name)")
+            // The same work after the interruption also prevents the release.
+            #expect(fixture.step(at: 2_120) == .wait && fixture.actions.all.count == 1, "\(name)")
+            protect()
+            #expect(fixture.step(at: 3_000) == .wait && model.deadlockedRestartInitiatorChatIDs.isEmpty, "\(name)")
+            release()
+            fixture.actions.all = []
+            fixture.restart.cancel()
+        }
+
+        fixture.request()
+        fixture.restart.awakeSince = fixture.start.addingTimeInterval(9_000)
+        #expect(fixture.step(at: 9_119) == .wait && fixture.actions.all.isEmpty)
+        model.turnStallClock.awakeSince = fixture.start.addingTimeInterval(9_100)
+        #expect(fixture.step(at: 9_219) == .wait && fixture.actions.all.isEmpty)
+        model.observeTurnActivityDelta(turnID: "t-initiator", chatID: chat.id, now: fixture.start.addingTimeInterval(9_200))
+        #expect(fixture.step(at: 9_319) == .wait && fixture.actions.all.isEmpty)
+        #expect(fixture.step(at: 9_320) == .wait && fixture.actions.all.count == 1)
+        // Real progress after the interruption starts the count again.
+        model.observeTurnActivityDelta(turnID: "t-initiator", chatID: chat.id, now: fixture.start.addingTimeInterval(9_330))
+        #expect(fixture.step(at: 9_350) == .wait && fixture.restart.initiatorRecoveryAttemptedAt.isEmpty)
+        #expect(model.deadlockedRestartInitiatorChatIDs.isEmpty)
+        await fixture.finish()
+    }
+
+    @Test func cancellingClearsTheDeadlockState() async throws {
+        let fixture = try await RestartDeadlockFixture(), model = fixture.model
+        await fixture.startTurn()
+        fixture.request()
+        #expect(fixture.restart.continuationRequestedAt == ["initiator": fixture.start])
+        _ = fixture.step(at: 120)
+        #expect(fixture.step(at: 150) == .restart)
+        fixture.restart.awakeSince = fixture.start
+        #expect(!fixture.restart.initiatorRecoveryAttemptedAt.isEmpty && !model.deadlockedRestartInitiatorChatIDs.isEmpty)
+        fixture.restart.cancel()
+        #expect(fixture.restart.continuationRequestedAt.isEmpty && fixture.restart.initiatorRecoveryAttemptedAt.isEmpty)
+        #expect(fixture.restart.awakeSince == nil && model.deadlockedRestartInitiatorChatIDs.isEmpty && !model.readyForRestart)
+        #expect(fixture.step(at: 1_000) == .wait)
+        await fixture.finish()
+    }
+}

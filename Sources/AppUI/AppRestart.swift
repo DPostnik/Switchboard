@@ -116,6 +116,24 @@ struct RestartContinuation: Codable, Equatable {
     /// Titles captured at request time, shown in the restart menu.
     private(set) var continuationTitles: [String: String] = [:]
 
+    /// Silence after which the app stops the hung turn or leftover background work of a chat that asked for the restart.
+    static let initiatorInterruptGrace: TimeInterval = 120
+    /// Wait after that stop before the chat no longer holds the restart.
+    static let initiatorForceReleaseGrace: TimeInterval = 30
+    /// The one stop sent to a chat whose own request it blocks.
+    enum InitiatorRecoveryAction: Equatable { case interruptTurn(chatID: String); case stopBackgroundTasks(chatID: String) }
+    /// Replaces the stop itself; tests record it.
+    var onInitiatorRecovery: ((InitiatorRecoveryAction) -> Void)?
+    /// Chat ID -> its first request; a repeated request does not extend the grace.
+    private(set) var continuationRequestedAt: [String: Date] = [:]
+    private(set) var initiatorRecoveryAttemptedAt: [String: Date] = [:]
+    /// Chat ID -> when it last had work that must not be stopped; the silence counts from its end.
+    private var initiatorProtectedAt: [String: Date] = [:]
+    private var restartRequestedAt: Date?
+    /// When the Mac last woke: sleep stops the agents too.
+    var awakeSince: Date?
+    private var lastTick: Date?
+
     // Positional arguments keep bundle paths out of shell source. Never kill or reopen a live owner.
     // When a verified build is staged beside the bundle (`<dir>/.pending/<name>`), promote it only after
     // the running process exits so macOS never sees a live app's bundle replaced on disk.
@@ -164,25 +182,35 @@ struct RestartContinuation: Codable, Equatable {
             DistributedNotificationCenter.default().addObserver(self, selector: #selector(receive(_:)),
                 name: name, object: Bundle.main.bundleURL.standardizedFileURL.path)
         }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
     }
+
+    @objc private func didWake() { awakeSince = Date() }
 
     @objc private func receive(_ notification: Notification) {
         record(requester: notification.userInfo, chats: delegate?.model?.state.chats ?? [])
     }
 
     /// Several chats may ask before the app becomes idle; each one is continued after the single restart.
-    func record(requester info: [AnyHashable: Any]?, chats: [Chat]) {
+    func record(requester info: [AnyHashable: Any]?, chats: [Chat], now: Date = Date()) {
         guard !terminating else { return }
-        if let chat = RestartContinuation.chatID(requestedBy: info, in: chats), !continuationChatIDs.contains(chat) {
+        let requester = RestartContinuation.chatID(requestedBy: info, in: chats)
+        AppLog.lifecycle.notice("Restart requested by chat \(requester ?? "unknown", privacy: .public)")
+        if let chat = requester, !continuationChatIDs.contains(chat) {
             continuationTitles[chat] = chats.first { $0.id == chat }?.title
             continuationChatIDs.append(chat)
+            continuationRequestedAt[chat] = now
+            if let tasks = delegate?.model?.runningBackgroundTaskLabels(for: chat) {
+                AppLog.lifecycle.warning("Chat \(chat, privacy: .public) requested a restart while its background work runs: \(tasks.joined(separator: "; "), privacy: .public)")
+            }
         }
-        enqueueRestart()
+        enqueueRestart(now: now)
     }
 
-    func enqueueRestart() {
+    func enqueueRestart(now: Date = Date()) {
         guard !requested, !terminating else { return }
         requested = true
+        restartRequestedAt = now
         delegate?.model?.restartRequested = true
         // Leave the requesting tool time to return before examining the host's busy state.
         // terminate() must run from the run loop, not from a main-actor job: with .terminateLater it
@@ -195,8 +223,14 @@ struct RestartContinuation: Codable, Equatable {
 
     func cancel() {
         guard !terminating else { return }
+        if requested {
+            AppLog.lifecycle.notice("Restart request cancelled; it waited for: \(self.blockers.joined(separator: "; "), privacy: .public)")
+        }
         requested = false; announced = false; timer?.invalidate(); timer = nil
         continuationChatIDs = []; continuationTitles = [:]; blockers = []
+        continuationRequestedAt = [:]; initiatorRecoveryAttemptedAt = [:]; initiatorProtectedAt = [:]
+        restartRequestedAt = nil; awakeSince = nil; lastTick = nil
+        delegate?.model?.deadlockedRestartInitiatorChatIDs = []
         delegate?.model?.restartRequested = false
         delegate?.model?.startSummaryQueue()
     }
@@ -216,9 +250,11 @@ struct RestartContinuation: Codable, Equatable {
 
     private func restartIfIdle() {
         guard requested, !terminating, let model = delegate?.model else { return }
-        let reasons = model.restartBlockers
-        if reasons != blockers { blockers = reasons }
-        switch Self.nextStep(ready: model.readyForRestart, phonePresent: model.mobileRemote.phonePresent, announced: announced) {
+        // A tick far later than planned means the Mac slept; a dark wake posts no wake notification.
+        let now = Date()
+        if let lastTick, now.timeIntervalSince(lastTick) > 60 { awakeSince = now }
+        lastTick = now
+        switch evaluatePendingRestart(now: now) {
         case .wait:
             model.mobileRemote.restart = .pending
             return
@@ -232,6 +268,62 @@ struct RestartContinuation: Codable, Equatable {
         restartingNow = true
         defer { restartingNow = false }
         NSApplication.shared.terminate(nil)
+    }
+
+    /// One look at the pending request: frees a chat that blocks its own restart, then reports what still holds it.
+    func evaluatePendingRestart(now: Date = Date()) -> Step {
+        guard requested, !terminating, let model = delegate?.model else { return .wait }
+        for chatID in continuationChatIDs { recoverInitiator(chatID, model: model, now: now) }
+        let reasons = model.restartBlockers
+        if reasons != blockers {
+            blockers = reasons
+            let waited = Int(now.timeIntervalSince(restartRequestedAt ?? now))
+            AppLog.lifecycle.notice("Pending restart after \(waited, privacy: .public) s waits for: \(reasons.isEmpty ? "nothing" : reasons.joined(separator: "; "), privacy: .public)")
+        }
+        return Self.nextStep(ready: model.readyForRestart, phonePresent: model.mobileRemote.phonePresent, announced: announced)
+    }
+
+    /// A chat that asked for the restart must end its turn. When it hangs instead, or leaves background work behind, the app
+    /// stops that work once and, if nothing changes, stops waiting for this chat only.
+    private func recoverInitiator(_ chatID: String, model: WorkspaceModel, now: Date) {
+        let busy = model.isBusy(threadID: chatID)
+        guard busy || model.backgroundWorkChatIDs.contains(chatID) else { resetInitiatorRecovery(chatID, model: model); return }
+        if model.isSending(threadID: chatID) || model.pending.contains(where: { $0.threadID == chatID })
+            || model.codingWorkerHoldsChat(chatID) || model.crossReviews[chatID] != nil {
+            model.deadlockedRestartInitiatorChatIDs.remove(chatID)
+            initiatorProtectedAt[chatID] = now
+            return
+        }
+        let lastEventAt = model.turnStallClock.turns[chatID]?.lastEventAt ?? .distantPast
+        let excusedUntil = max(model.turnStallClock.awakeSince ?? .distantPast, awakeSince ?? .distantPast, initiatorProtectedAt[chatID] ?? .distantPast)
+        if let attempted = initiatorRecoveryAttemptedAt[chatID] {
+            if lastEventAt > attempted { resetInitiatorRecovery(chatID, model: model); return }
+            guard now.timeIntervalSince(max(attempted, excusedUntil)) >= Self.initiatorForceReleaseGrace,
+                  model.deadlockedRestartInitiatorChatIDs.insert(chatID).inserted else { return }
+            logRecovery(chatID, "The chat still did not finish; the pending restart no longer waits for its turn or background work", now: now)
+            return
+        }
+        let requestedAt = continuationRequestedAt[chatID] ?? restartRequestedAt ?? now
+        guard now.timeIntervalSince(max(requestedAt, lastEventAt, excusedUntil)) >= Self.initiatorInterruptGrace else { return }
+        initiatorRecoveryAttemptedAt[chatID] = now
+        logRecovery(chatID, busy ? "The turn blocks the restart this chat requested; the app interrupts it"
+                    : "Leftover background work blocks the restart this chat requested; the app stops it", now: now)
+        let action: InitiatorRecoveryAction = busy ? .interruptTurn(chatID: chatID) : .stopBackgroundTasks(chatID: chatID)
+        if let onInitiatorRecovery { onInitiatorRecovery(action); return }
+        Task {
+            switch action {
+            case .interruptTurn(let id): await model.interruptThread(id, pauseOwner: .appError)
+            case .stopBackgroundTasks(let id): await model.stopBackgroundTasks(threadID: id)
+            }
+        }
+    }
+    private func resetInitiatorRecovery(_ chatID: String, model: WorkspaceModel) {
+        initiatorRecoveryAttemptedAt[chatID] = nil
+        model.deadlockedRestartInitiatorChatIDs.remove(chatID)
+    }
+    private func logRecovery(_ chatID: String, _ text: String, now: Date) {
+        AppLog.lifecycle.warning("Chat \(chatID, privacy: .public): \(text, privacy: .public)")
+        ChatEventLog.append(chat: chatID, kind: "restart", text: text, date: now)
     }
 
     enum Step { case wait, announce, restart }
@@ -269,7 +361,8 @@ struct RestartContinuation: Codable, Equatable {
 
 extension WorkspaceModel {
     var readyForRestart: Bool {
-        !isBootstrapping && !isLaunchConnecting && !hasBusyWorkBlockingRestart && !anyAgentConnecting && pending.isEmpty && !hasDeliverableQueue && backgroundWorkChatIDs.isEmpty
+        !isBootstrapping && !isLaunchConnecting && !hasBusyWorkBlockingRestart && !anyAgentConnecting && pending.isEmpty && !hasDeliverableQueue
+            && backgroundWorkChatIDs.subtracting(deadlockedRestartInitiatorChatIDs).isEmpty
             && !hasInFlightCrossReview
             && !hasActiveCodingWorker
             && handoffPlanCountdowns.isEmpty

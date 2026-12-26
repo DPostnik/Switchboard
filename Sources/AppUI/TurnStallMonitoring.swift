@@ -93,7 +93,7 @@ import AppCore
             guard runningTurnID(for: chatID) == turn.turnID else { endTurnStallWatch(chatID: chatID); continue }
             let otherWork = hasWorkBesideTurn(chatID)
             // Silence counts from the end of a wait for the user, a worker or background work.
-            if otherWork { turnStallClock.turns[chatID]?.touch(at: now) }
+            if otherWork { turnStallClock.turns[chatID]?.deferSilence(at: now) }
             let stall = TurnStallWatch.evaluate(turn, now: now, awakeSince: turnStallClock.awakeSince, hasOtherWork: otherWork)
             if let stall, activity.turnStalls[chatID] == nil {
                 AppLog.delivery.notice("Chat \(chatID, privacy: .public): turn \(turn.turnID, privacy: .public) looks stuck: \(stall.reason.rawValue, privacy: .public)")

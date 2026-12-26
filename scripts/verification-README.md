@@ -73,6 +73,10 @@ with its verified tree, executable SHA-256, and digest of all bundle resources a
 archive. Exact machine-check cache reuse includes tree, toolchain, scripts and check
 scope. A flaky native result is flagged and does not become a cached pass.
 
+## Worktree chats and `docs/improvements.md`
+
+A chat in a separate git worktree (`.git` is a file, outside the main checkout) skips this log: never read or write the main repository's gitignored `docs/improvements.md` (it is outside the worktree boundary); put the summary in the final reply and `CHANGELOG.md`.
+
 ## App code: install, restart and live check
 
 App code is every input of `scripts/build-app.sh`; `is_app_code` in `scripts/verify-project.py`
@@ -109,7 +113,8 @@ bundle in `build/.replaced` for the old running process. It writes durable insta
 restart intent before acting. It requests a restart exactly once, then returns
 `waiting_for_restart`. Under the external boundary (`SWITCHBOARD_EXTERNAL_SANDBOX=1`) it does not run
 `scripts/request-app-restart.sh`: it finishes the install, records the attempt and prints that the agent
-must call the app-owned `request_app_restart` tool exactly once, then end the turn and wait. An existing attempt blocks repetition, including after uncertain
+must stop its leftover background tasks and sub-agents (they hold the restart), call the app-owned
+`request_app_restart` tool exactly once, then end the turn and wait. An existing attempt blocks repetition, including after uncertain
 transport delivery. Installation does not mark live behavior verified.
 
 Only one batch at a time owns the installed bundle. `install` records an install lease in the

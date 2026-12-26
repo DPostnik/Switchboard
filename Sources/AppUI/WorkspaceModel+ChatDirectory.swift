@@ -165,7 +165,8 @@ import AgentContract
                                  agent: agentName(chat.nativeSession?.connection),
                                  state: ChatDirectory.state(chatState(chat, context), unread: chat.hasUnreadResponse), detail: attentionDetail(chat),
                                  activity: running ? runActivity(threadID: chat.id).status : nil, updated: chat.updated,
-                                 messages: messages.map { .init(role: $0.kind, text: $0.text, origin: $0.origin) }))
+                                 messages: messages.map { .init(role: $0.kind, text: $0.text, origin: $0.origin) },
+                                 runningBackgroundTasks: runningBackgroundTaskLabels(for: chat.id)))
         }
         let projectEntries = state.projects.filter { !$0.isRemoved }.map {
             handoffProjectEntry($0)
@@ -183,6 +184,12 @@ import AgentContract
             lastChatDirectoryContent = (file, entries, projectEntries, providers, defaultProvider)
         }
         catch { AppLog.delivery.error("Chat directory snapshot failed: \(error.localizedDescription, privacy: .public)") }
+    }
+    /// Up to 10 running background tasks and sub-agents of a chat as `id: title`, or nil when none run.
+    func runningBackgroundTaskLabels(for chatID: String) -> [String]? {
+        let running = activity.runningBackgroundTasks(for: chatID).map { ($0.id, $0.title) }
+            + activity.runningSubagents(for: chatID).map { ($0.id, $0.title) }
+        return running.isEmpty ? nil : running.prefix(10).map { "\($0.0): \(ActivityDetail.oneLine($0.1, limit: 80))" }
     }
     /// Updates an already written snapshot after an agent connects, signs in or lists its models.
     func republishChatDirectoryProviders() {

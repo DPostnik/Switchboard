@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- A restart requested by an agent no longer waits forever for the same chat: after 2 minutes of silence the app stops that chat's hung turn or leftover background tasks, 30 seconds later it stops waiting for them, and the `lifecycle` log names what holds a pending restart.
+
 - Overview project pages and the normal-mode Chat Archive now scroll smoothly without frame drops even during background chat activity: Overview project pages flatten plans and chats into a lazy value-compared list with cached plan state and single-pass plan rows, while the Archive loads incrementally (40 chats initially, +50 on scroll or via "Show more"), searches across the entire archive, and preserves your exact scroll position after opening and closing an archived chat.
 
 - With the new Launch tasks switch (off by default, next to Autonomy), the Overview coordinator can at your request launch handoff cards and plans, start next steps, pause, resume and change plans; launches stay within 6 an hour and 20 a day, need 20% of the limit, skip projects with Operator, your Chrome, mail, the Keychain or no sandbox, and the chats carry a Coordinator badge.

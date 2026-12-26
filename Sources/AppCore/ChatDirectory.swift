@@ -79,10 +79,13 @@ public enum ChatDirectory {
         public var activity: String?
         public var updated: Date
         public var messages: [Message]
+        /// Running background tasks and sub-agents as `id: title`; nil when none run.
+        public var runningBackgroundTasks: [String]? = nil
         public init(id: String, title: String, project: String, agent: String, state: String, detail: String?, activity: String?,
-                    updated: Date, messages: [Message]) {
+                    updated: Date, messages: [Message], runningBackgroundTasks: [String]? = nil) {
             self.id = id; self.title = title; self.project = project; self.agent = agent; self.state = state
             self.detail = detail; self.activity = activity; self.updated = updated; self.messages = messages
+            self.runningBackgroundTasks = runningBackgroundTasks
         }
     }
 

@@ -285,6 +285,34 @@ class HostToolsTests(unittest.TestCase):
         self.assertTrue(second["alreadyRequested"])
         self.assertFalse(second["requested"])
 
+    def test_restart_names_the_callers_running_background_tasks(self):
+        snapshot = self.root.parent / "chats.json"
+        def request(content, **requester):
+            host_tools.RESTART_STATE["requested"] = False
+            snapshot.unlink(missing_ok=True)
+            if content is not None:
+                snapshot.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
+            options = self.options(**requester)
+            options.snapshot = str(snapshot)
+            return json.loads(self.call("request_app_restart", {}, options)["content"][0]["text"])
+        def chats(tasks):
+            return {"chats": [{"id": "other", "runningBackgroundTasks": ["x: other"]}, {"id": "c", "runningBackgroundTasks": tasks}]}
+        posted = []
+        with patch.object(host_tools, "post_restart_request", lambda bundle, info: posted.append(info)):
+            warned = request(chats(["task-231: swift test"]), chat="c")
+            self.assertEqual(warned["activeBackgroundTasks"], ["task-231: swift test"])
+            self.assertIn("before you end the turn", warned["warning"])
+            self.assertTrue(warned["requested"])
+            self.assertIn("continue after the restart", warned["message"])
+            quiet = [request(content, chat="c") for content in
+                     (chats([]), chats(None), chats("task"), {"chats": [{"id": "c"}]}, {"chats": []}, {"chats": [1]}, [], None, "{broken")]
+            quiet.append(request(chats(["task-231: swift test"]), thread="c"))
+        for reply in quiet:
+            self.assertTrue(reply["requested"])
+            self.assertNotIn("activeBackgroundTasks", reply)
+            self.assertNotIn("warning", reply)
+        self.assertEqual(len(posted), 11)
+
     def test_restart_requester_and_arguments(self):
         self.assertEqual(runtime.restart_requester(self.options(chat="web:abc")), {"chat": "web:abc"})
         self.assertEqual(runtime.restart_requester(self.options(thread="019a-thread")), {"codexThread": "019a-thread"})

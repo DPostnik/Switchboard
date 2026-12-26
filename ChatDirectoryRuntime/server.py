@@ -159,10 +159,10 @@ APP_LOG_TOOL = {
 }
 RESTART_TOOL = {
     "name": "request_app_restart",
-    "description": "Ask the running Switchboard app (built from this project) to restart once every chat is idle, so a new "
-                   "build loads. Call it once, after a successful build and tests; never retry, also after an error. Delivery "
-                   "is not acknowledged. Then end the turn and wait: this chat receives a message to continue after the restart. "
-                   "No arguments.",
+    "description": "Ask the running Switchboard app (built from this project) to restart once every chat is idle, loading a new "
+                   "build. After a successful build and tests, stop leftover background tasks and sub-agents, then call "
+                   "once; never retry, even on error: delivery is not acknowledged. End the turn and wait: this chat gets "
+                   "a message to continue after the restart.",
     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
 }
@@ -1150,8 +1150,8 @@ def restart_requester(options):
     return load_sibling("host_tools").restart_requester(options)
 
 
-def request_app_restart(host, requester, arguments):
-    return load_sibling("host_tools").request_app_restart(host, requester, arguments)
+def request_app_restart(host, requester, arguments, snapshot_path=None):
+    return load_sibling("host_tools").request_app_restart(host, requester, arguments, snapshot_path=snapshot_path)
 
 
 def project_diagnostics(project, arguments):
@@ -1273,7 +1273,8 @@ def handle(request, options):
                 host = getattr(options, "host", None)
                 if not host or (name == "request_app_restart" and getattr(options, "no_restart", False)):
                     raise ValueError("Unknown tool")
-                result = app_log(host, arguments) if name == "app_log" else request_app_restart(host, restart_requester(options), arguments)
+                result = app_log(host, arguments) if name == "app_log" else request_app_restart(
+                    host, restart_requester(options), arguments, snapshot_path=getattr(options, "snapshot", None))
             elif name == "project_diagnostics":
                 if not getattr(options, "diagnostics_project", None):
                     raise ValueError("Diagnostics unavailable")

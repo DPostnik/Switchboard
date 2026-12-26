@@ -93,6 +93,8 @@ public struct TurnActivityTracker: Sendable, Equatable {
     public let turnID: String
     public let startedAt: Date
     public private(set) var lastActivityAt: Date
+    /// The turn's last real event; unlike `lastActivityAt` it never moves for work beside the turn.
+    public private(set) var lastEventAt: Date
     public private(set) var activeToolArgument: ToolArgumentProgress?
     /// The largest single step so far: the turn's next small step must not hide a runaway one between two checks.
     public private(set) var latestStepOutputTokens = 0
@@ -104,7 +106,7 @@ public struct TurnActivityTracker: Sendable, Equatable {
     private var lastTool: String?
 
     public init(turnID: String, startedAt: Date) {
-        self.turnID = turnID; self.startedAt = startedAt; lastActivityAt = startedAt
+        self.turnID = turnID; self.startedAt = startedAt; lastActivityAt = startedAt; lastEventAt = startedAt
     }
 
     public var phase: Phase {
@@ -113,7 +115,12 @@ public struct TurnActivityTracker: Sendable, Equatable {
         return lastTool.map(Phase.afterTool) ?? .thinking
     }
 
-    public mutating func touch(at now: Date) { lastActivityAt = max(lastActivityAt, now) }
+    public mutating func touch(at now: Date) {
+        deferSilence(at: now)
+        lastEventAt = max(lastEventAt, now)
+    }
+    /// Work beside the turn (a worker, background work, a wait for the user) excuses its silence without being an event.
+    public mutating func deferSilence(at now: Date) { lastActivityAt = max(lastActivityAt, now) }
 
     public mutating func observeDelta(at now: Date) {
         touch(at: now)

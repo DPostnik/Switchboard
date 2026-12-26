@@ -411,6 +411,9 @@ struct ChatRunState: Equatable {
             }
         }
     }
+    /// Chats that asked for the pending restart and stayed hung after the app tried to stop them; their turn and background
+    /// work no longer hold it (`AppRestartController`).
+    var deadlockedRestartInitiatorChatIDs: Set<String> = []
     /// Observes `.build/verification/status.json` across projects, writes outbound host directives, and wakes waiting chats.
     let verificationObserver = VerificationQueueObserver()
     var browserAssist = BrowserAssistCenter()
@@ -697,10 +700,12 @@ struct ChatRunState: Equatable {
     var anyBusy: Bool { hasWorkOutsideArchiveSummaries || summaryTask != nil || archiveSummaryQueueUpdating }
     var hasWorkOutsideArchiveSummaries: Bool { hasWorkOutsideTurns || anyChatRunsOrSends }
     private var hasWorkOutsideTurns: Bool { jobLedger.runs.contains { $0.status.active } || !deletingChatIDs.isEmpty || !archivingChatIDs.isEmpty || hasActiveCodingWorker || !crossReviews.isEmpty }
-    /// `anyBusy` without stuck turns: they would hold a requested restart forever.
+    /// `anyBusy` without stuck turns and deadlocked restart initiators: they would hold a requested restart forever.
     var hasBusyWorkBlockingRestart: Bool {
         hasWorkOutsideTurns || summaryTask != nil || archiveSummaryQueueUpdating
-            || runs.contains { id, run in run.sending || (run.running && !isTurnStalled(chatID: id, turnID: run.turnID)) }
+            || runs.contains { id, run in
+                run.sending || (run.running && !deadlockedRestartInitiatorChatIDs.contains(id) && !isTurnStalled(chatID: id, turnID: run.turnID))
+            }
     }
     func isBusy(threadID: String) -> Bool { runs[threadID]?.running == true }
     func isSending(threadID: String) -> Bool { runs[threadID]?.sending == true }

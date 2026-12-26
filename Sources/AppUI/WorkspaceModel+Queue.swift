@@ -239,13 +239,14 @@ import AgentContract
         func title(_ id: String) -> String { chat(id)?.title ?? L10n.text("новый чат", "new chat") }
         var reasons: Set<String> = []
         if isBootstrapping || isLaunchConnecting || anyAgentConnecting { reasons.insert(L10n.text("Подключение к агентам", "Connecting to agents")) }
-        for (id, run) in runs where run.sending || (run.running && !isTurnStalled(chatID: id, turnID: run.turnID)) {
+        for (id, run) in runs where run.sending
+            || (run.running && !deadlockedRestartInitiatorChatIDs.contains(id) && !isTurnStalled(chatID: id, turnID: run.turnID)) {
             reasons.insert(id.hasPrefix("job:") ? L10n.text("Запуск задания", "Scheduled run starting") : L10n.text("Выполняется: ", "Running: ") + title(id))
         }
         for id in Set(codingWorkers.keys).union(stoppingWorkers.keys) { reasons.insert(L10n.text("Работает кодер: ", "Coding worker running: ") + title(id)) }
         for id in crossReviews.keys { reasons.insert(L10n.text("Идёт кросс-ревью: ", "Cross-review running: ") + title(id)) }
         for action in pending { reasons.insert(L10n.text("Ждёт твоего действия: ", "Waiting for your action: ") + title(action.threadID)) }
-        for id in backgroundWorkChatIDs { reasons.insert(L10n.text("Ждёт фоновые задачи: ", "Waiting for background tasks: ") + title(id)) }
+        for id in backgroundWorkChatIDs.subtracting(deadlockedRestartInitiatorChatIDs) { reasons.insert(L10n.text("Ждёт фоновые задачи: ", "Waiting for background tasks: ") + title(id)) }
         for message in queuedMessages where runs[message.threadID].map({ !$0.queuePaused }) ?? false {
             reasons.insert(L10n.text("Сообщение в очереди: ", "Queued message: ") + title(message.threadID))
         }
