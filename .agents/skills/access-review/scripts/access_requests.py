@@ -24,10 +24,12 @@ COORDINATOR_REASONS = ('coordinatorAllowOnce', 'coordinatorManualDeny', 'coordin
                        'coordinatorLaunchHandoff', 'coordinatorLaunchPlan', 'coordinatorAdvancePlan', 'coordinatorPausePlan', 'coordinatorResumePlan',
                        'coordinatorEnableAutoAdvance', 'coordinatorDisableAutoAdvance', 'coordinatorEditPlan', 'coordinatorLaunchRefused',
                        'coordinatorRestoreDismissedStep', 'coordinatorNarrowNoSecretsLaunch',
+                       'coordinatorQueuePlan', 'coordinatorDequeuePlan',
                        'autonomyTriageRun', 'autonomySelfBrickRolledBack', 'autonomyProtectedPathBlocked',
                        'autonomyFixLaunched', 'autonomyFixQuarantined', 'autonomyAutoPublishAllowed',
                        'autonomyCircuitBreakerTripped', 'autonomyStalledTaskStopped',
-                       'autonomyNarrowAccessBlocked', 'autonomyLaunchGateRefused')
+                       'autonomyNarrowAccessBlocked', 'autonomyLaunchGateRefused',
+                       'autonomyPlanQueueLaunched', 'autonomyPlanQueueBlocked', 'autonomyPlanQueueExpired')
 PATH_CAPABILITIES = {'read', 'writeInProject', 'writeOutside'}
 WRITE_CAPABILITIES = {'writeInProject', 'writeOutside'}
 FILE_TOOLS = {'Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob'}
@@ -490,9 +492,9 @@ def markdown(report):
         if 'unknownReasons' in coordinator:
             lines.append(f"Unknown reasons (update the skill): {', '.join(coordinator['unknownReasons'])}")
         lines += [f"- {item['date']} {item['project']} {item['chat']} «{item['title']}»: {item['reason']} ({item['decision']}"
-                  + (f", outcome {item['outcome']}" if item.get('outcome') else '') + f"): `{item['target']}`" for item in coordinator['items'][:30]]
-        if coordinator['total'] > 30:
-            lines.append(f"- {coordinator['total'] - 30} older ones: use `--format json`")
+                  + (f", outcome {item['outcome']}" if item.get('outcome') else '') + f"): `{item['target']}`" for item in coordinator['items'][:40]]
+        if coordinator['total'] > 40:
+            lines.append(f"- {coordinator['total'] - 40} older ones: use `--format json`")
     # Every granted Keychain item, also in projects without requests in the window: each is a standing secret grant.
     granted = {name: s['keychainItems'] for name, s in report['settings'].items() if s.get('keychainItems')}
     if granted:

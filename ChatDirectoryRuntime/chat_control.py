@@ -45,13 +45,15 @@ ARGUMENTS = {
     "update_plan_step": {"plan_id": True, "step_id": True, "project": False, "title": False, "prompt": False, "worktree": False,
                          "acceptance_criteria": False, "model": False, "effort": False, "skipped": False, "reason": True},
     "advance_plan_step": {"plan_id": True, "summary": False, "reopen_dismissed_step_id": False, "reason": True},
+    "queue_plan": {"plan_id": True, "after_plan_id": True, "auto_advance": False, "reopen_dismissed_step_id": False, "reason": True},
+    "dequeue_plan": {"plan_id": True, "reason": True},
 }
 REQUEST_KEYS = {"chat_id": "chatID", "interrupt_if_busy": "interruptIfBusy", "request_id": "requestID", "proposal_id": "proposalID",
-                "plan_id": "planID", "step_id": "stepID", "acceptance_criteria": "acceptanceCriteria", "auto_advance": "autoAdvance",
+                "plan_id": "planID", "after_plan_id": "afterPlanID", "step_id": "stepID", "acceptance_criteria": "acceptanceCriteria", "auto_advance": "autoAdvance",
                 "stop_active_step": "stopActiveStep", "continue_active_step": "continueActiveStep",
                 "reopen_dismissed_step_id": "reopenDismissedStepID"}
 BOOLEANS = {"interrupt_if_busy", "auto_advance", "stop_active_step", "continue_active_step", "enabled", "worktree", "skipped"}
-IDENTIFIERS = {"proposal_id", "plan_id", "step_id", "reopen_dismissed_step_id"}
+IDENTIFIERS = {"proposal_id", "plan_id", "after_plan_id", "step_id", "reopen_dismissed_step_id"}
 MULTILINE = {"text", "prompt", "acceptance_criteria", "summary"}
 # An empty string means "the default" in a new step and "clear" in a changed one.
 CLEARABLE = {"launch_handoff": {"model", "effort"}, "append_plan_step": {"acceptance_criteria", "model", "effort"},

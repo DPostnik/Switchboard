@@ -56,6 +56,11 @@ public struct AgentCapabilityRecord: Codable, Hashable, Sendable {
         public static let coordinatorNarrowNoSecretsLaunch = "coordinatorNarrowNoSecretsLaunch"
         public static let autonomyNarrowAccessBlocked = "autonomyNarrowAccessBlocked"
         public static let autonomyLaunchGateRefused = "autonomyLaunchGateRefused"
+        public static let coordinatorQueuePlan = "coordinatorQueuePlan"
+        public static let coordinatorDequeuePlan = "coordinatorDequeuePlan"
+        public static let autonomyPlanQueueLaunched = "autonomyPlanQueueLaunched"
+        public static let autonomyPlanQueueBlocked = "autonomyPlanQueueBlocked"
+        public static let autonomyPlanQueueExpired = "autonomyPlanQueueExpired"
     }
     /// A record is a lifecycle event, not another interruption. Correlate events using `requestID`.
     public enum Stage: String, Codable, Sendable {

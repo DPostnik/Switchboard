@@ -18,12 +18,15 @@ public struct CoordinatorChatControlRequest: Codable, Equatable, Sendable {
         case appendPlanStep = "append_plan_step"
         case updatePlanStep = "update_plan_step"
         case advancePlanStep = "advance_plan_step"
+        case queuePlan = "queue_plan"
+        case dequeuePlan = "dequeue_plan"
 
         /// Acts on a handoff card or plan instead of a chat.
         public var isPlanControl: Bool {
             switch self {
             case .sendMessage, .stop, .continueChat, .setModel, .listPendingAccess, .decideAccess: false
-            case .launchHandoff, .launchPlan, .pausePlan, .resumePlan, .setPlanAutoAdvance, .appendPlanStep, .updatePlanStep, .advancePlanStep: true
+            case .launchHandoff, .launchPlan, .pausePlan, .resumePlan, .setPlanAutoAdvance, .appendPlanStep, .updatePlanStep, .advancePlanStep,
+                 .queuePlan, .dequeuePlan: true
             }
         }
     }
@@ -57,13 +60,15 @@ public struct CoordinatorChatControlRequest: Codable, Equatable, Sendable {
     public var worktree: Bool?
     public var acceptanceCriteria: String?
     public var skipped: Bool?
-    /// `launch_plan`, `set_plan_auto_advance`, `pause_plan`, `resume_plan` and `advance_plan_step`.
+    /// `queue_plan`: the plan that must end first.
+    public var afterPlanID: String?
+    /// `launch_plan`, `queue_plan`, `set_plan_auto_advance`, `pause_plan`, `resume_plan` and `advance_plan_step`.
     public var autoAdvance: Bool?
     public var enabled: Bool?
     public var stopActiveStep: Bool?
     public var continueActiveStep: Bool?
     public var summary: String?
-    /// `launch_plan` and `advance_plan_step`: the step whose card the user closed and now wants back.
+    /// `launch_plan`, `queue_plan` and `advance_plan_step`: the step whose card the user closed and now wants back.
     public var reopenDismissedStepID: String?
     /// Unix time of the call; a request written before the current turn has no authority in it.
     public var createdAt: Double

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 RUNTIME = Path(__file__).resolve().parent.parent / "ChatDirectoryRuntime"
 TOOLS = ["send_chat_message", "stop_chat", "continue_chat", "set_chat_model", "list_pending_access_requests", "decide_access_request",
          "launch_handoff", "launch_plan", "pause_plan", "resume_plan", "set_plan_auto_advance", "append_plan_step", "update_plan_step",
-         "advance_plan_step"]
+         "advance_plan_step", "queue_plan", "dequeue_plan"]
 TOKEN = "ab" * 32
 REQUEST = "0F0E0D0C-1111-4222-8333-444455556666"
 
@@ -95,6 +95,7 @@ class ChatControlTests(unittest.TestCase):
             ("set_plan_auto_advance", plan), ("set_plan_auto_advance", {**plan, "enabled": 1}),
             ("append_plan_step", {**plan, "title": "T"}), ("append_plan_step", {**step, "prompt": "x" * 16_385}), ("append_plan_step", {**step, "title": " "}),
             ("update_plan_step", {**plan, "step_id": "s1"}), ("advance_plan_step", {**plan, "reason": " "}),
+            ("queue_plan", plan), ("queue_plan", {**plan, "after_plan_id": "a title"}), ("dequeue_plan", {**plan, "after_plan_id": "p-1"}),
         ]:
             with self.subTest(name=name, arguments=str(arguments)[:80]), self.assertRaises(ValueError):
                 self.module.validated(name, arguments)
@@ -109,14 +110,16 @@ class ChatControlTests(unittest.TestCase):
     def test_only_launches_reopen_a_closed_step_and_the_app_reads_the_same_key(self):
         plan = {"plan_id": "0f0e0d0c-1111-4222-8333-444455556666", "reason": "Asked"}
         reopening = [name for name, arguments in self.module.ARGUMENTS.items() if "reopen_dismissed_step_id" in arguments]
-        self.assertEqual(reopening, ["launch_plan", "advance_plan_step"])
+        self.assertEqual(reopening, ["launch_plan", "advance_plan_step", "queue_plan"])
         for name in reopening:
+            plan = {**plan, "after_plan_id": "p-1"} if name == "queue_plan" else plan
             for value in ("a title", "", 1, None):
                 with self.subTest(name=name, value=value), self.assertRaises(ValueError):
                     self.module.validated(name, {**plan, "reopen_dismissed_step_id": value})
             taken = self.app(status="done", message="Launched")
             self.call(name, {**plan, "reopen_dismissed_step_id": " s-1 "})
             self.assertEqual(taken[0][0]["reopenDismissedStepID"], "s-1")
+            self.assertEqual(taken[0][0].get("afterPlanID"), plan.get("after_plan_id"))
         request = (RUNTIME.parent / "Sources/AppCore/CoordinatorChatControlRequests.swift").read_text(encoding="utf-8")
         for key in self.module.REQUEST_KEYS.values():
             self.assertRegex(request, rf"public var {key}: ")

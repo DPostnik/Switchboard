@@ -231,17 +231,17 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "stop_chat",
                 required: ["chat_id", "reason"],
-                shape: #"stop_chat: {"chat_id*":"...","reason*":"..."}"#
+                shape: #"stop_chat: {"chat_id*":"","reason*":""}"#
             ))
             specs.append(ToolSpec(
                 tool: "continue_chat",
                 required: ["chat_id", "reason"],
-                shape: #"continue_chat: {"chat_id*":"...","text":"","reason*":"..."}"#
+                shape: #"continue_chat: {"chat_id*":"","text":"","reason*":""}"#
             ))
             specs.append(ToolSpec(
                 tool: "set_chat_model",
                 required: ["chat_id", "reason"],
-                shape: #"set_chat_model: {"chat_id*":"...","model":"","effort":"","reason*":"..."}"#
+                shape: #"set_chat_model: {"chat_id*":"","model":"","effort":"","reason*":""}"#
             ))
             specs.append(ToolSpec(tool: "list_pending_access_requests", shape: #"list_pending_access_requests: {"chat_id":""}"#))
             specs.append(ToolSpec(
@@ -266,6 +266,10 @@ public enum AntigravityToolGuidance {
                                   shape: #"update_plan_step: {"plan_id*":"","step_id*":"","project":"","title":"","prompt":"","worktree":false,"acceptance_criteria":"","model":"","effort":"","skipped":false,"reason*":""}"#))
             specs.append(ToolSpec(tool: "advance_plan_step", required: ["plan_id", "reason"],
                                   shape: #"advance_plan_step: {"plan_id*":"","summary":"","reason*":""}"#))
+            specs.append(ToolSpec(tool: "queue_plan", required: ["plan_id", "after_plan_id", "reason"],
+                                  shape: #"queue_plan: {"plan_id*":"","after_plan_id*":"","auto_advance":false,"reopen_dismissed_step_id":"","reason*":""}"#))
+            specs.append(ToolSpec(tool: "dequeue_plan", required: ["plan_id", "reason"],
+                                  shape: #"dequeue_plan: {"plan_id*":"","reason*":""}"#))
         }
         return specs
     }

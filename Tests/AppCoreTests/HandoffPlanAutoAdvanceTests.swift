@@ -43,6 +43,32 @@ import AgentContract
     #expect(!HandoffPlanPauseReason.narrowAccessBlocked.isTransient && !HandoffPlanPauseReason.narrowAccessBlocked.requiresReapproval)
 }
 
+@Test func queuePausesFollowTheResumeMatrixAndOnlyTheQueueWaitsResumeThemselves() {
+    let matrix: [(HandoffPlanPauseReason, transient: Bool, reapproval: Bool, detail: Bool)] = [
+        (.queuedWaiting, false, false, false), (.queuedPredecessorFailed, false, true, true), (.queuedExpired, false, true, true),
+        (.queuedQuotaWait, true, false, true), (.queuedCapacityWait, true, false, true)]
+    for (reason, transient, reapproval, detail) in matrix {
+        #expect(reason.isTransient == transient && reason.requiresReapproval == reapproval, "\(reason)")
+        var control = HandoffPlanControl(pausedReason: .targetUnavailable, pausedDetail: "Why")
+        control.pausedReason = reason
+        #expect(control.pausedDetail == (detail ? "Why" : nil), "\(reason)")
+    }
+    #expect(HandoffPlanPauseReason.allCases.filter(\.isAutoResumableByQueue) == [.queuedQuotaWait, .queuedCapacityWait])
+}
+
+@Test func queueFieldsRoundTripAndAnUnknownStateFailsClosed() throws {
+    let date = Date(timeIntervalSince1970: 1_000)
+    let control = HandoffPlanControl(pausedReason: .queuedWaiting, queueState: .waiting, queuedAfterPlanID: "a", queuedForProjectID: UUID(), queuedAt: date,
+                                     queuedEligibleSince: date, queuedAutoAdvance: true, queuedByCoordinatorChatID: "c", queuedLaunchClaimID: "claim",
+                                     resumeAfter: date, transientWaitSince: date)
+    let data = try JSONEncoder().encode(control)
+    #expect(try JSONDecoder().decode(HandoffPlanControl.self, from: data) == control)
+    var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    json["queueState"] = "from_newer_build"
+    #expect(try JSONDecoder().decode(HandoffPlanControl.self, from: JSONSerialization.data(withJSONObject: json)).queueState == .predecessorFailed)
+    #expect(try JSONDecoder().decode(HandoffPlanControl.self, from: Data("{}".utf8)) == HandoffPlanControl())
+}
+
 @Test func evaluateDecisionMatrixCoversAllCircuitBreakersAndNoops() {
     let projectA = UUID()
     let projectB = UUID()

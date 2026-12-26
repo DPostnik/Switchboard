@@ -717,6 +717,14 @@ private struct OverviewCompactPlanRow: View, Equatable {
                         .lineLimit(3).fixedSize(horizontal: false, vertical: true).help(detail).padding(.horizontal, .ui(8)).padding(.vertical, .ui(4))
                 }
                 ForEach(plan.steps) { OverviewPlanStepRow(step: $0, projectName: projectName, isCurrent: $0.number == plan.currentStepNumber, model: model) }
+                if model.handoffPlanControl(for: plan.id).queueState != nil,
+                   let handoffPlan = model.handoffPlan(id: plan.id) {
+                    QueuedPlanCard(model: model, plan: handoffPlan)
+                        .padding(.ui(8))
+                        .background(model.handoffPlanControl(for: plan.id).pausedReason == .queuedWaiting ? AppPalette.subtle : AppPalette.attentionWash,
+                                    in: RoundedRectangle(cornerRadius: 8))
+                        .padding(.horizontal, .ui(8)).padding(.vertical, .ui(4))
+                }
                 if plan.canClose { OverviewClosePlanButton(id: plan.id, model: model).padding(.vertical, .ui(2)) }
             }.padding(.leading, .ui(18))
         }
@@ -728,6 +736,7 @@ private struct OverviewCompactPlanRow: View, Equatable {
         case (.failed, _): (plan.health.title, AppPalette.problemInk)
         case (.waitingForUser, _): (L10n.text("Нужно от тебя", "Needs you"), AppPalette.attentionInk)
         case (_, .paused): (plan.mode.title, AppPalette.attentionInk)
+        case (_, .queued): (plan.mode.title, AppPalette.accentDeep)
         case (.stopped, _): (plan.health.title, AppPalette.attentionInk)
         case (_, .auto): (plan.mode.title, AppPalette.positive)
         case (_, .manual): (plan.health.title, AppPalette.muted)
@@ -735,8 +744,10 @@ private struct OverviewCompactPlanRow: View, Equatable {
     }
 
     private var detail: String? {
-        if case .paused(let reason) = plan.mode { return plan.detail ?? reason }
-        return plan.detail
+        switch plan.mode {
+        case .paused(let reason), .queued(let reason): plan.detail ?? reason
+        case .manual, .auto: plan.detail
+        }
     }
 
     private var help: String {

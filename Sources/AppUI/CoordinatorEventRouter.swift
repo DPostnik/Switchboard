@@ -49,9 +49,10 @@ import Foundation
         cancelCoordinatorAccessTriage()
         persist()
         AppLog.lifecycle.notice("Coordinator autonomy \(enabled ? "on" : "off", privacy: .public)")
-        if enabled { reconcileCoordinatorDigests(); reconcileAutonomyTriage(); autonomyEngine.reconcile(); return }
+        if enabled { reconcileCoordinatorDigests(); reconcileAutonomyTriage(); autonomyEngine.reconcile(); planQueue.reconcile(); return }
         autonomyEngine.cancel()
         cancelAutonomyTriage()
+        planQueue.cancelEnrichment()
         pauseCoordinatorManagedPlans()
         cancelCoordinatorDigestWork()
         updateDigestOutbox { outbox in
@@ -68,7 +69,8 @@ import Foundation
         state.coordinatorLaunchMandateEnabled = enabled
         persist()
         AppLog.lifecycle.notice("Coordinator launch mandate \(enabled ? "on" : "off", privacy: .public)")
-        if !enabled { pauseCoordinatorManagedPlans() }
+        // A plan paused by the switch goes back to the queue only when it is resumed.
+        if enabled { planQueue.reconcile() } else { pauseCoordinatorManagedPlans() }
     }
 
     private func cancelCoordinatorDigestWork() {
@@ -86,6 +88,7 @@ import Foundation
         await runner?.stop()
         await stopCoordinatorAccessTriage()
         await autonomyEngine.stop()
+        planQueue.stop()
         await stopAutonomyTriage()
     }
 
@@ -288,9 +291,10 @@ import Foundation
         guard !Task.isCancelled else { return nil }
         guard let target = coordinator.chat else { return delay(.noCoordinator) }
         do {
-            let stored = try await store.coordinatorDigests(for: target.id)
             let items: [TranscriptItem] = if let shown = coordinator.transcript(of: target.id)?.items { shown }
                 else { try await store.loadTranscript(conversationID: target.id).map(LocalHistory.items) ?? [] }
+            // Read last: an alert of the plan queue may have been saved during the wait.
+            let stored = try await store.coordinatorDigests(for: target.id)
             guard !Task.isCancelled else { return nil }
             guard coordinator.chat?.id == target.id else { return delay(.noCoordinator, until: Date()) }
             let anchor = items.last { $0.kind != AnchoredCoordinatorDigest.itemKind && $0.kind != "loading" }
@@ -338,7 +342,7 @@ import Foundation
         throw failure
     }
 
-    private func coordinatorDigestResult(_ chat: Chat) -> CoordinatorDigest.ChatResult {
+    func coordinatorDigestResult(_ chat: Chat) -> CoordinatorDigest.ChatResult {
         let failed = chat.lastTurnFailed == true, check = chat.currentTurnCheck
         return .init(title: chat.title, project: project(chat.projectID)?.name,
                      summary: check?.summary ?? chat.recap ?? (failed ? "The last turn failed." : "The turn has ended; no summary is available."),

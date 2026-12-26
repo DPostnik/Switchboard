@@ -197,6 +197,7 @@ enum HandoffModelValidationOutcome: Equatable {
     /// `.launching` may have created a session before a crash and becomes `.uncertain` with `interruptedLaunch`;
     /// active `autoAdvance` plans without an existing pause survive a planned restart only when the plan's first
     /// remaining uncompleted step chat is present in `plannedRestartChatIDs`, and otherwise pause with `appRestarted`.
+    /// A queued plan and a wait for quota or a slot keep their pause; `AutonomyPlanQueueReconciler.start` settles a claim left here.
     @discardableResult
     func recoverHandoffPlanLaunchStatesOnLaunch(plannedRestartChatIDs: Set<String>) -> [String: String] {
         guard var controls = state.handoffPlanControls, !controls.isEmpty else { return [:] }
@@ -1131,6 +1132,7 @@ enum HandoffModelValidationOutcome: Equatable {
         let planKey = planID.lowercased()
         cancelHandoffPlanCountdown(planID: planKey)
         mutateHandoffPlanControl(for: planKey) { control in
+            control.leaveQueue()
             control.cancelledAt = Date()
             control.autoAdvanceEnabled = false
             control.pausedReason = .planCancelled
@@ -1139,6 +1141,8 @@ enum HandoffModelValidationOutcome: Equatable {
         persist()
         refreshHandoffProposals()
         reconcileCoordinatorDigests()
+        refreshDockBadge()
+        planQueue.reconcile()
     }
 
     /// Removes the plan's cards that were not launched.
@@ -1171,6 +1175,7 @@ enum HandoffModelValidationOutcome: Equatable {
         for planKey in closable {
             cancelHandoffPlanCountdown(planID: planKey)
             mutateHandoffPlanControl(for: planKey) { control in
+                control.leaveQueue()
                 control.closedAt = Date()
                 control.autoAdvanceEnabled = false
                 control.pausedReason = nil
@@ -1181,6 +1186,8 @@ enum HandoffModelValidationOutcome: Equatable {
         refreshHandoffProposals()
         logHandoffPlanStates()
         mobileRemote.requestPublication(immediate: true)
+        refreshDockBadge()
+        planQueue.reconcile()
         return closable
     }
 
@@ -1192,6 +1199,7 @@ enum HandoffModelValidationOutcome: Equatable {
             guard let replacedAt = plan.unhandledReplacement(control: handoffPlanControl(for: planKey)) else { continue }
             cancelHandoffPlanCountdown(planID: planKey)
             mutateHandoffPlanControl(for: planKey) { control in
+                control.leaveQueue()
                 control.closedAt = control.closedAt ?? replacedAt
                 control.replacedAt = replacedAt
                 control.autoAdvanceEnabled = false
@@ -1639,6 +1647,8 @@ enum HandoffModelValidationOutcome: Equatable {
         }
         let planDigest = HandoffPlanAutoAdvance.planImmutableDigest(for: plan)
         mutateHandoffPlanControl(for: planKey) { control in
+            // A new approval is not a place in the queue; the coordinator puts the plan back when it renews one.
+            control.leaveQueue()
             control.autoAdvanceEnabled = true
             control.coordinatorManagedAutoAdvance = coordinatorManaged ? true : nil
             control.autoAdvanceOpenChat = openChat
@@ -1658,6 +1668,7 @@ enum HandoffModelValidationOutcome: Equatable {
         let planKey = planID.lowercased()
         cancelHandoffPlanCountdown(planID: planKey)
         mutateHandoffPlanControl(for: planKey) { control in
+            control.leaveQueue()
             control.autoAdvanceEnabled = false
             control.coordinatorManagedAutoAdvance = nil
             // Turning auto-advance off and on again must not lift this stop; the user's launch or approval does.
@@ -1666,21 +1677,32 @@ enum HandoffModelValidationOutcome: Equatable {
         persist()
     }
 
-    /// `detail` says what exactly is unavailable or refused; kept only with `.targetUnavailable` and `.coordinatorGuardrailBlocked`.
+    /// `detail` says what exactly is unavailable, refused or awaited; kept only for reasons with `keepsDetail`. A pause by a person
+    /// also takes the plan out of the queue, and any pause but a wait for quota or a slot ends such a wait.
     func pauseHandoffPlanAutoAdvance(planID: String, reason: HandoffPlanPauseReason, detail: String? = nil) {
         let planKey = planID.lowercased()
         cancelHandoffPlanCountdown(planID: planKey)
         mutateHandoffPlanControl(for: planKey) { control in
+            if reason == .userPaused || reason == .coordinatorPaused { control.leaveQueue() }
             control.pausedReason = reason
-            control.pausedDetail = reason == .targetUnavailable || reason == .coordinatorGuardrailBlocked ? detail : nil
+            control.pausedDetail = reason.keepsDetail ? detail : nil
+            if reason.isAutoResumableByQueue {
+                let now = Date()
+                control.transientWaitSince = control.transientWaitSince ?? now
+                control.resumeAfter = reason == .queuedQuotaWait ? now.addingTimeInterval(AutonomyLaunchGate.quotaRetry) : nil
+            } else {
+                control.clearTransientWait()
+            }
         }
         persist()
     }
 
     /// Resumes a transiently paused plan after verifying that the plan and remaining step digests have not drifted.
     /// Returns `false` if re-approval is required (or if digests drifted, in which case `pausedReason` transitions to `.planModified`/`.roleChanged`).
+    /// A queued plan returns to its place in the queue and never starts here. `afterWait` is the queue's own resume, which keeps
+    /// the start of the wait and continues the plan itself.
     @discardableResult
-    func resumeHandoffPlanAutoAdvance(planID: String) -> Bool {
+    func resumeHandoffPlanAutoAdvance(planID: String, afterWait: Bool = false) -> Bool {
         let planKey = planID.lowercased()
         let control = handoffPlanControl(for: planKey)
         guard control.autoAdvanceEnabled,
@@ -1690,7 +1712,9 @@ enum HandoffModelValidationOutcome: Equatable {
             return false
         }
         // Without its mandate the plan would only pause again; the user can confirm the steps as their own.
+        let isQueued = control.queueState == .waiting
         if control.coordinatorManagedAutoAdvance == true, !state.coordinatorMayLaunch {
+            guard !isQueued else { return false }
             pauseHandoffPlanAutoAdvance(planID: planKey, reason: .coordinatorGuardrailBlocked)
             return false
         }
@@ -1698,29 +1722,40 @@ enum HandoffModelValidationOutcome: Equatable {
             pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
             return false
         }
-        guard control.planImmutableDigest == HandoffPlanAutoAdvance.planImmutableDigest(for: plan) else {
-            pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
+        if let drift = approvedHandoffPlanDrift(plan: plan, control: control) {
+            pauseHandoffPlanAutoAdvance(planID: planKey, reason: drift.reason, detail: drift.detail)
             return false
+        }
+        mutateHandoffPlanControl(for: planKey) {
+            $0.pausedReason = isQueued ? .queuedWaiting : nil
+            if !afterWait { $0.clearTransientWait() }
+            // The user has just confirmed the plan, so its time in the queue starts anew.
+            if isQueued, !reason.isAutoResumableByQueue { $0.queuedEligibleSince = nil }
+        }
+        persist()
+        if isQueued { planQueue.reconcile() } else if reason.isAutoResumableByQueue, !afterWait { Task { await continueHandoffPlanAfterWait(planKey) } }
+        return true
+    }
+
+    /// Checks whether the plan or any remaining approved step (or its role/target project) drifted since approval.
+    func approvedHandoffPlanDrift(plan: HandoffPlan, control: HandoffPlanControl) -> (reason: HandoffPlanPauseReason, detail: String?)? {
+        guard control.planImmutableDigest == HandoffPlanAutoAdvance.planImmutableDigest(for: plan) else {
+            return (.planModified, nil)
         }
         for step in remainingStepsForAutoAdvanceReview(plan: plan) {
             let stepKey = step.id.lowercased()
             guard let approved = control.approvedSteps[stepKey] ?? control.approvedSteps[step.id] else {
-                pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
-                return false
+                return (.planModified, nil)
             }
             guard let project = state.projects.first(where: { $0.id == step.targetProjectID && !$0.isRemoved }) else {
-                pauseHandoffPlanAutoAdvance(planID: planKey, reason: .targetUnavailable,
-                                            detail: Self.handoffTargetProjectMissing(step.targetProjectName))
-                return false
+                return (.targetUnavailable, Self.handoffTargetProjectMissing(step.targetProjectName))
             }
             let effectiveRole = handoffStepRole(approved.roleID, in: project, roleAddOns: approved.roleAddOns)
             if effectiveRole.isUnrestricted {
-                pauseHandoffPlanAutoAdvance(planID: planKey, reason: .operatorRoleNotAutoLaunched)
-                return false
+                return (.operatorRoleNotAutoLaunched, nil)
             }
             if effectiveRole.drifted(from: approved) {
-                pauseHandoffPlanAutoAdvance(planID: planKey, reason: .roleChanged)
-                return false
+                return (.roleChanged, nil)
             }
             let expectedDigest = HandoffPlanAutoAdvance.stepDigest(
                 for: step,
@@ -1736,13 +1771,21 @@ enum HandoffModelValidationOutcome: Equatable {
                 allowedRoutes: approved.allowedRoutes
             )
             guard approved.digest == expectedDigest else {
-                pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
-                return false
+                return (.planModified, nil)
             }
         }
-        mutateHandoffPlanControl(for: planKey) { $0.pausedReason = nil }
-        persist()
-        return true
+        return nil
+    }
+
+    /// The step before the pause has already ended, so no later turn would start the next one.
+    func continueHandoffPlanAfterWait(_ planID: String) async {
+        let planKey = planID.lowercased()
+        guard let plan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory),
+              let next = remainingStepsForAutoAdvanceReview(plan: plan).first, let index = plan.stepIndex(id: next.id),
+              let previous = plan.steps[..<index].last(where: { stepChat($0, of: plan)?.handoffPlanRef?.planID.lowercased() == planKey }),
+              let chat = stepChat(previous, of: plan) else { return }
+        mutateHandoffPlanControl(for: planKey) { $0.evaluatedAutoAdvanceStepIDs.remove(next.id.lowercased()) }
+        await evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: chat.id, status: chat.lastTurnOutcome ?? .completed, hasError: chat.lastTurnFailed == true, wasStopped: false)
     }
 
     /// Re-approves remaining steps after a security-change pause (`planModified`, `proposalMismatch`, `roleChanged`) and resumes `autoAdvance`.
@@ -1789,6 +1832,8 @@ enum HandoffModelValidationOutcome: Equatable {
         wasStopped: Bool,
         turnID: String? = nil
     ) async {
+        // The turn may have ended the plan that a queued one waits for.
+        defer { planQueue.reconcile() }
         await refreshHandoffProposalsAsync()
         await refreshHandoffPlansAsync()
 
@@ -1904,7 +1949,7 @@ enum HandoffModelValidationOutcome: Equatable {
             return
         case .pause(let reason):
             pauseHandoffPlanAutoAdvance(planID: planKey, reason: reason, detail: unavailableDetail)
-            if reason == .coordinatorGuardrailBlocked || reason == .coordinatorMandatePaused, let plan, let nextStep {
+            if reason == .coordinatorGuardrailBlocked || reason == .coordinatorMandatePaused || reason.isAutoResumableByQueue, let plan, let nextStep {
                 recordManagedAdvance(nil, plan: plan, step: nextStep)
             }
         case .startCountdown(let proposal, let nextStep, let config):
@@ -2003,7 +2048,12 @@ enum HandoffModelValidationOutcome: Equatable {
             }
             persist()
         }
-        let cardID = HandoffPlan.deterministicProposalID(planID: planKey, stepID: stepKey)
+        return await launchHandoffStepManually(planKey: planKey, step: step, config: config, sourceChatID: sourceChatID)
+    }
+
+    /// Starts a step at the user's click, in the project's own role, and opens its chat.
+    func launchHandoffStepManually(planKey: String, step: HandoffPlanStep, config: ResolvedHandoffStepConfig, sourceChatID: String?) async -> Chat? {
+        let stepKey = step.id.lowercased(), cardID = HandoffPlan.deterministicProposalID(planID: planKey, stepID: stepKey)
         if !handoffProposals.contains(where: { $0.id == cardID }) { restoreHandoffPlanStep(planID: planKey, stepID: stepKey, sourceChatID: sourceChatID) }
         return await launchHandoffProposal(
             cardID, projectID: step.targetProjectID, agent: config.agent, model: config.model, effort: config.effort, roleAddOns: config.roleAddOns,

@@ -68,5 +68,5 @@ extension WorkspaceModel {
     }
 
     /// Use the same entries for the mode switch, the Dock badge and the Overview page.
-    var needsYouCount: Int { overviewWaiting.count }
+    var needsYouCount: Int { overviewWaiting.count + queueBlockedHandoffPlans.count }
 }

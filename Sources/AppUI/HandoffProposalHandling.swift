@@ -97,7 +97,11 @@ import AppCore
 
     var handoffProposalsByChat: [String: [HandoffProposal]] {
         var result: [String: [HandoffProposal]] = [:]
-        for proposal in handoffProposals { result[proposal.sourceChatID, default: []].append(proposal) }
+        for proposal in handoffProposals {
+            // A queued plan waits on its predecessor or shows `QueuedPlanCard`, not a manual launch prompt.
+            if let planID = proposal.planID, handoffPlanControl(for: planID).queueState != nil { continue }
+            result[proposal.sourceChatID, default: []].append(proposal)
+        }
         return result
     }
 
@@ -193,6 +197,7 @@ import AppCore
     /// Start of the event in the source chat's log; `TurnTriage.Excerpt.launchedHandoff` reads it.
     nonisolated static let handoffLaunchedEvent = "Launched handoff chat"
 
+    /// `queueClaimID` names a launch of the plan queue, which has already marked the step `.preparing`; losing the claim stops it.
     func launchHandoffProposalOutcome(_ id: String, projectID: UUID, agent: AgentConnectionID, roleID: String? = nil,
                                       model requestedModel: String?, effort requestedEffort: String?,
                                       roleAddOns requestedRoleAddOns: [String]? = nil,
@@ -200,7 +205,8 @@ import AppCore
                                       title: String, prompt: String, useWorktree: Bool, openAfterLaunch: Bool,
                                       markWebVisible: Bool, isAutoAdvance: Bool = false,
                                       reportUIError: Bool = true,
-                                      launchedByCoordinator: Bool = false) async -> HandoffLaunchOutcome {
+                                      launchedByCoordinator: Bool = false,
+                                      queueClaimID: String? = nil) async -> HandoffLaunchOutcome {
         guard !launchingHandoffProposalIDs.contains(id), !shuttingDown else { return .rejected }
         launchingHandoffProposalIDs.insert(id)
         defer { launchingHandoffProposalIDs.remove(id) }
@@ -255,11 +261,12 @@ import AppCore
             let earlierFinished = (launchedByCoordinator || control.pausedReason == .narrowAccessBlocked) && stepIndex > 0 && loadedPlan.steps[..<stepIndex].allSatisfy {
                 $0.status == .completed || control.manualStepCompletions[$0.id.lowercased()] != nil || control.skippedStepIDs.contains($0.id.lowercased())
             }
+            let isClaimed = queueClaimID.map { holdsQueueClaim($0, planID: planKey) } == true
             let withdrawn = control.isWithdrawn || loadedPlan.unhandledReplacement(control: control) != nil
             guard !withdrawn,
                   proposal.id == expectedID,
                   (step.status == .staged || stepManuallyStaged || earlierFinished),
-                  control.stepLaunchStates[stepKey] == nil,
+                  control.stepLaunchStates[stepKey] == nil || (isClaimed && control.stepLaunchStates[stepKey] == .preparing),
                   !state.chats.contains(where: { $0.handoffPlanRef == HandoffPlanRef(planID: planKey, stepID: stepKey) }) else {
                 if isAutoAdvance {
                     let reason: HandoffPlanPauseReason = withdrawn ? .planCancelled : .proposalMismatch
@@ -282,7 +289,7 @@ import AppCore
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: .proposalMismatch)
                     return .rejected
                 }
-                guard control.autoAdvanceEnabled, control.pausedReason == nil else {
+                guard control.autoAdvanceEnabled, queueClaimID == nil ? control.pausedReason == nil : isClaimed else {
                     return .rejected
                 }
                 guard control.planImmutableDigest == HandoffPlanAutoAdvance.planImmutableDigest(for: loadedPlan) else {
@@ -302,8 +309,10 @@ import AppCore
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: .roleChanged)
                     return .rejected
                 }
-                guard approved.model == normalizedModel
-                    && approved.effort == normalizedEffort
+                // The queue may start another route that the user approved for the step.
+                let route = queueClaimID == nil || approved.routingMode != .autoQuota ? nil
+                    : approved.allowedRoutes?.first { $0.agent == agent && $0.model == normalizedModel && $0.effort == normalizedEffort }
+                guard route != nil || (approved.model == normalizedModel && approved.effort == normalizedEffort)
                     && approved.roleAddOns == normalizedRoleAddOns
                     && (approved.skipVerifyBuild == true) == effectiveSkipVerifyBuild else {
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
@@ -311,11 +320,11 @@ import AppCore
                 }
                 let expectedDigest = HandoffPlanAutoAdvance.stepDigest(
                     for: step,
-                    agent: agent,
+                    agent: route == nil ? agent : approved.agent,
                     roleID: roleID,
                     effectiveRoleID: gateRole.role.id,
-                    model: normalizedModel,
-                    effort: normalizedEffort,
+                    model: approved.model,
+                    effort: approved.effort,
                     roleAddOns: normalizedRoleAddOns,
                     skipVerifyBuild: effectiveSkipVerifyBuild ? true : nil,
                     routingMode: approved.routingMode,
@@ -327,6 +336,12 @@ import AppCore
                     return .rejected
                 }
                 approvedStep = approved
+                if let route {
+                    // The last check asks only about the route that starts.
+                    approvedStep?.agent = route.agent; approvedStep?.model = route.model; approvedStep?.effort = route.effort
+                    approvedStep?.roleProfileDigest = route.roleProfileDigest
+                    approvedStep?.routingMode = .pinned; approvedStep?.allowedRoutes = nil
+                }
             }
             planSnapshot = (loadedPlan, step, stepIndex + 1)
             mutateHandoffPlanControl(for: planKey) { $0.stepLaunchStates[stepKey] = .preparing }
@@ -427,7 +442,7 @@ import AppCore
         await refreshHandoffProposalsAsync()
         let withdrawnMeanwhile = planSnapshot.map { snap in
             let control = handoffPlanControl(for: snap.plan.id)
-            return control.isWithdrawn
+            return control.isWithdrawn || queueClaimID.map { !holdsQueueClaim($0, planID: snap.plan.id) } == true
                 || HandoffPlanStore.load(id: snap.plan.id, directory: handoffPlansDirectory)?.unhandledReplacement(control: control) != nil
         } ?? !handoffProposals.contains { $0.id == id }
         guard !withdrawnMeanwhile else {
@@ -443,10 +458,10 @@ import AppCore
             let approved = approvedStep ?? HandoffPlanApprovedStep(
                 agent: agent, roleID: roleID, effectiveRoleID: resolvedRole.id, model: normalizedModel, effort: normalizedEffort,
                 roleAddOns: normalizedRoleAddOns, roleProfileDigest: stepRole.profileDigest, baseRoleID: stepRole.baseRoleID, digest: "")
-            if let refusal = await admitAutonomousLaunch(isAutoAdvance ? .coordinatorManagedAutoAdvance : .coordinator, approved: approved,
-                                                         projectID: targetProject.id, cardID: id, plan: planSnapshot?.plan, step: planSnapshot?.step) {
+            if let refusal = await admitAutonomousLaunch(queueClaimID != nil ? .queueReconciler : isAutoAdvance ? .coordinatorManagedAutoAdvance : .coordinator,
+                                                         approved: approved, projectID: targetProject.id, cardID: id, plan: planSnapshot?.plan, step: planSnapshot?.step) {
                 await rollbackPreparing()
-                if isAutoAdvance, let snap = planSnapshot, handoffPlanControl(for: snap.plan.id).pausedReason == nil {
+                if isAutoAdvance, let snap = planSnapshot, queueClaimID.map({ holdsQueueClaim($0, planID: snap.plan.id) }) ?? (handoffPlanControl(for: snap.plan.id).pausedReason == nil) {
                     let pause = Self.handoffPlanPause(for: refusal)
                     pauseHandoffPlanAutoAdvance(planID: snap.plan.id, reason: pause.reason, detail: pause.detail)
                 }
@@ -518,9 +533,18 @@ import AppCore
             let mailGrant = try await MailBroker.shared.grant(chat: reservedID, connectors: permissions.effective.connectors, scheduled: false)
             noteChatReferences(chatID: reservedID, text: fullPrompt)
 
-            // Point of no return: persist `.launching` immediately before `createSession`.
+            // Point of no return: persist `.launching` immediately before `createSession`. The plan leaves the queue in the same
+            // write, so a crash leaves either a claim without a chat or an uncertain launch.
             if let snap = planSnapshot {
-                mutateHandoffPlanControl(for: snap.plan.id) { $0.stepLaunchStates[snap.step.id] = .launching }
+                if let queueClaimID, !holdsQueueClaim(queueClaimID, planID: snap.plan.id) {
+                    if let worktree { _ = await worktrees.remove(worktree, projectPath: targetProject.path) }
+                    await rollbackPreparing()
+                    return .rejected
+                }
+                mutateHandoffPlanControl(for: snap.plan.id) {
+                    $0.stepLaunchStates[snap.step.id] = .launching
+                    $0.leaveQueue()
+                }
                 try await store.save(state)
             }
 

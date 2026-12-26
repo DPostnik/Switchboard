@@ -181,7 +181,8 @@ import Testing
         #expect(loop.consecutiveAutoFailures.isEmpty && loop.lastAutoActionAt.keys.sorted() == ["b"])
     }
 
-    @Test(arguments: [(CoordinatorWakeupBudget.Bucket.digests, 12, 12), (.stallRecovery, 4, 12), (.accessTriage, 15, 60), (.taskLaunch, 6, 20)])
+    @Test(arguments: [(CoordinatorWakeupBudget.Bucket.digests, 12, 12), (.stallRecovery, 4, 12), (.accessTriage, 15, 60), (.taskLaunch, 6, 20),
+                      (.planQueueAlert, 4, 16)])
     func budgetsRollAndStaySeparate(bucket: CoordinatorWakeupBudget.Bucket, firstHour: Int, perDay: Int) {
         var budget = CoordinatorWakeupBudget()
         func spend(_ time: Date) -> Int { (0..<100).count { _ in budget.consume(bucket, now: time) } }
@@ -198,7 +199,7 @@ import Testing
         let taken = old.consume(.stallRecovery, now: now)
         #expect(taken)
         var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as? [String: Any])
-        json["taskLaunch"] = nil; json["digests"] = nil
+        json["taskLaunch"] = nil; json["digests"] = nil; json["planQueueAlert"] = nil
         #expect(try JSONDecoder().decode(CoordinatorWakeupBudget.self, from: JSONSerialization.data(withJSONObject: json)) == old)
 
         var state = SavedState()

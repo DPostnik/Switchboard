@@ -116,7 +116,8 @@ struct CoordinatorTurn: Equatable {
         case .continueChat: await continueFromCoordinator(request, chat: target, turn: turn)
         case .setModel: setModelFromCoordinator(request, chat: target)
         case .decideAccess: await decideAccessFromCoordinator(request, chat: target, turn: turn, reason: reason)
-        case .listPendingAccess, .launchHandoff, .launchPlan, .pausePlan, .resumePlan, .setPlanAutoAdvance, .appendPlanStep, .updatePlanStep, .advancePlanStep:
+        case .listPendingAccess, .launchHandoff, .launchPlan, .pausePlan, .resumePlan, .setPlanAutoAdvance, .appendPlanStep, .updatePlanStep, .advancePlanStep,
+             .queuePlan, .dequeuePlan:
             ChatControlResult(.refused, "")
         }
         if let kind = result.logged, let outcome = result.outcome {

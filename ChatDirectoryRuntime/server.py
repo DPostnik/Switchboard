@@ -1043,6 +1043,17 @@ CHAT_CONTROL_TOOLS = [
         "Launch a plan's next step after the previous one ended well. `summary` marks that step complete when its agent did not.",
         {"plan_id": {"type": "string"}, "summary": {"type": "string"}, "reopen_dismissed_step_id": {"type": "string"}},
         ["plan_id", "reason"], for_chat=False),
+    _chat_control_tool(
+        "queue_plan",
+        "Queue a plan that has not started; its first step launches after `after_plan_id` ends well.",
+        {"plan_id": {"type": "string"}, "after_plan_id": {"type": "string"}, "auto_advance": {"type": "boolean"},
+         "reopen_dismissed_step_id": {"type": "string"}},
+        ["plan_id", "after_plan_id", "reason"], for_chat=False),
+    _chat_control_tool(
+        "dequeue_plan",
+        "Take a plan out of the queue; it then starts only on request.",
+        {"plan_id": {"type": "string"}},
+        ["plan_id", "reason"], idempotent=True, for_chat=False),
 ]
 CHAT_CONTROL_NAMES = {tool["name"] for tool in CHAT_CONTROL_TOOLS}
 

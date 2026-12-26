@@ -107,6 +107,7 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | Autonomy incidents list & intake (инциденты автономности) | `Sources/AppUI/AutonomyIncidentsView.swift`, `Sources/AppUI/AutonomyIncidentIntake.swift`, `Sources/AppCore/AutonomyModels.swift` |
 | Self-healing engine & fix evaluator (самовосстановление, автофикс) | `Sources/AppUI/AutonomySelfHealingEngine.swift`, `Sources/AppUI/AutonomyVerificationRunner.swift`, `Sources/AppCore/AutonomyFixEvaluator.swift` |
 | Watchdog, idle window & quota router (вотчдог, окно простоя, роутер квот) | `Sources/AppUI/AutonomyWatchdogHandling.swift`, `Sources/AppCore/AutonomyIdleWindow.swift`, `WatchdogRuntime/switchboard-watchdog.sh` |
+| Plan queue "start B after A", waits & alerts (очередь планов, запустить после, план в очереди) | `Sources/AppUI/AutonomyPlanQueueReconciler.swift`, `Sources/AppUI/CoordinatorPlanControlHandling.swift`, `Sources/AppUI/HandoffPlanView.swift` |
 
 ## 10. Settings, App Lifecycle & Provider Adapters
 

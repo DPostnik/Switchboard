@@ -62,6 +62,11 @@ const pauseReasonKeys: Record<string, StringKey> = {
   coordinatorMandatePaused: 'handoffPlanPauseCoordinatorMandate',
   coordinatorGuardrailBlocked: 'handoffPlanPauseCoordinatorGuardrail',
   narrowAccessBlocked: 'handoffPlanPauseNarrowAccessBlocked',
+  queuedWaiting: 'handoffPlanPauseQueuedWaiting',
+  queuedPredecessorFailed: 'handoffPlanPauseQueuedPredecessorFailed',
+  queuedExpired: 'handoffPlanPauseQueuedExpired',
+  queuedQuotaWait: 'handoffPlanPauseQueuedQuotaWait',
+  queuedCapacityWait: 'handoffPlanPauseQueuedCapacityWait',
 }
 
 function localizedPauseReason(reason: string): string {

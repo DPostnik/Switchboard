@@ -416,7 +416,7 @@ struct ChatRunState: Equatable {
                     pauseActiveHandoffPlanCountdowns(reason: .restartPending)
                     cancelAutonomyTriage()
                     autonomyEngine.stopStalledTasksForRestart()
-                } else { reconcileAutonomyTriage(); autonomyEngine.reconcile() }
+                } else { reconcileAutonomyTriage(); autonomyEngine.reconcile(); planQueue.reconcile() }
             }
         }
     }
@@ -469,6 +469,7 @@ struct ChatRunState: Equatable {
     let autonomyWatchdog: AutonomyWatchdogRuntime
     let userActivityClock = UserActivityClock()
     lazy var autonomyEngine = AutonomySelfHealingEngine(model: self)
+    lazy var planQueue = AutonomyPlanQueueReconciler(model: self)
     /// Starts a restart into a self-made build; false when another one waits. Set by the app delegate.
     var requestAutonomousWatchdogRestart: ((AutonomousRestart) -> Bool)?
     /// Why the last installation of the watchdog failed; shown in Settings.
@@ -1102,6 +1103,7 @@ struct ChatRunState: Equatable {
             } else {
                 await self.awaitBootConnectionsAndContinue(toConnect: toConnect, continuations: continuations)
             }
+            if !self.shuttingDown { self.planQueue.start() }
         }
     }
     func awaitBootConnectionsAndContinue(
@@ -1405,6 +1407,7 @@ struct ChatRunState: Equatable {
             guard slot.limitsRequestID == requestID, agentState(id).authenticated, agentState(id).connected else { return }
             apply(limits: result, error: nil)
             reconcileCoordinatorDigests()
+            planQueue.reconcile()
         } catch let failure as AgentOperationFailure where failure.rejection == .staleContext {
             return
         } catch let failure as AgentOperationFailure where failure.rejection == .unsupported(.accountLimits) && slot.profile.noLimitsNotice != nil {
@@ -2724,6 +2727,7 @@ struct ChatRunState: Equatable {
         // A chat that handed its work to a coding worker is judged after the turn the worker wakes.
         if hasChat(threadID), !isCodingWorkerActive(chatID: threadID) { scheduleTurnCheck(threadID) }
         reconcileCoordinatorDigests()
+        planQueue.reconcile()
         scheduleQueue(threadID: threadID)
     }
     private func setDelivery(_ id: String, phase: String) {

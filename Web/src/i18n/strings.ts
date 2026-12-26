@@ -505,6 +505,11 @@ export const strings = {
   handoffPlanPauseCoordinatorMandate: ['Автономия координатора или его право запускать задачи выключены.', "The coordinator's autonomy or its permission to launch tasks is off."],
   handoffPlanPauseCoordinatorGuardrail: ['Координатор не может запустить следующий шаг: его права выключены, мало квоты, исчерпан бюджет запусков или доступ проекта слишком широкий. Проверь шаги и подтверди автозапуск сам.', "The coordinator cannot launch the next step: its permission is off, quota is low, the launch budget is spent, or the project's access is too wide. Review the steps and confirm auto-advance yourself."],
   handoffPlanPauseNarrowAccessBlocked: ['Шагу нужен ключ, файл .env или внешняя папка, а он работал без секретов. Запусти его вручную с полными правами проекта.', "The step needs a secret, an .env file or an outside folder, but it ran without them. Launch it manually with the project's full access."],
+  handoffPlanPauseQueuedWaiting: ['План стоит в очереди и ждёт завершения предыдущего плана.', 'The plan is queued and waits for the previous plan to end.'],
+  handoffPlanPauseQueuedPredecessorFailed: ['Предыдущий план не завершился успешно. Проверь его и подтверди запуск этого плана заново.', 'The previous plan did not end well. Check it and approve this plan again.'],
+  handoffPlanPauseQueuedExpired: ['План слишком долго ждал в очереди. Проверь шаги и подтверди запуск заново.', 'The plan waited in the queue too long. Review the steps and approve it again.'],
+  handoffPlanPauseQueuedQuotaWait: ['План ждёт квоту провайдера и продолжится сам, когда её хватит.', 'The plan waits for provider quota and continues by itself when there is enough.'],
+  handoffPlanPauseQueuedCapacityWait: ['План ждёт свободного места среди автономных задач и продолжится сам.', 'The plan waits for a free autonomous task slot and continues by itself.'],
 } as const satisfies Record<string, readonly [string, string]>
 
 export type StringKey = keyof typeof strings

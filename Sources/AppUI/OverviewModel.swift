@@ -120,12 +120,13 @@ enum OverviewPlanStaleReason: String, Equatable {
 /// An unfinished handoff plan in the tile of the project its current step works in.
 struct OverviewPlanProgress: Identifiable, Equatable {
     enum Mode: Equatable {
-        case manual, auto, paused(reason: String)
+        case manual, auto, queued(reason: String), paused(reason: String)
 
         var title: String {
             switch self {
             case .manual: L10n.text("Вручную", "Manual")
             case .auto: L10n.text("Авто", "Auto")
+            case .queued: L10n.text("В очереди", "Queued")
             case .paused: L10n.text("Пауза", "Paused")
             }
         }
@@ -216,7 +217,7 @@ struct OverviewPlanProgress: Identifiable, Equatable {
         var detail = details[index], mode = control.autoAdvanceEnabled ? Mode.auto : .manual
         if control.autoAdvanceEnabled, let reason = control.pausedReason {
             let text = control.pausedDetail ?? reason.localizedDescription()
-            mode = .paused(reason: text)
+            mode = reason == .queuedWaiting ? .queued(reason: text) : .paused(reason: text)
             // A chat that works again outlives the pause of the automatic start.
             if !health.isBusy, health != .failed {
                 if [.turnFailed, .uncertainLaunch, .interruptedLaunch].contains(reason) { health = .failed }

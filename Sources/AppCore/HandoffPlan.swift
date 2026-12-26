@@ -117,6 +117,13 @@ public struct HandoffPlanStepOverride: Codable, Equatable, Sendable {
     }
 }
 
+/// Place of a plan in the queue behind another plan, stored in `HandoffPlanControl.queueState`.
+public enum HandoffPlanQueueState: String, Codable, Equatable, CaseIterable, Sendable, UnknownTolerantEnum {
+    case waiting, predecessorFailed, expired
+    /// An unknown state never starts a plan.
+    public static var unknownFallback: Self { .predecessorFailed }
+}
+
 /// App-owned control state for one handoff plan, stored in `SavedState.handoffPlanControls` (written only by Swift;
 /// read-only from `metadata.sqlite` by `ChatDirectoryRuntime/server.py`).
 public struct HandoffPlanControl: Codable, Equatable, Sendable {
@@ -139,15 +146,31 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     public var approvedSteps: [String: HandoffPlanApprovedStep]
     public var stepOverrides: [String: HandoffPlanStepOverride]
     public var pausedReason: HandoffPlanPauseReason? {
-        didSet { if pausedReason != .targetUnavailable, pausedReason != .coordinatorGuardrailBlocked { pausedDetail = nil } }
+        didSet { if pausedReason?.keepsDetail != true { pausedDetail = nil } }
     }
-    /// What exactly is unavailable (`.targetUnavailable`) or refused (`.coordinatorGuardrailBlocked`), in the app language of that moment.
+    /// What exactly is unavailable, refused or awaited, in the app language of that moment. Only for reasons with `keepsDetail`.
     public var pausedDetail: String?
     public var evaluatedAutoAdvanceStepIDs: Set<String>
     /// Set on plans of the coordinator made since digests exist; an earlier plan never gets one.
     public var coordinatorDigestEligible: Bool?
     /// The coordinator turned auto-advance on: each launch also needs its mandate, budget and quota. An approval by the user clears it.
     public var coordinatorManagedAutoAdvance: Bool?
+    /// Place in the plan queue. All queue fields stay outside the plan and step digests.
+    public var queueState: HandoffPlanQueueState?
+    /// The plan that must end first.
+    public var queuedAfterPlanID: String?
+    public var queuedForProjectID: UUID?
+    public var queuedAt: Date?
+    /// Since when the predecessor no longer holds the project; the queue's time limit counts from here.
+    public var queuedEligibleSince: Date?
+    public var queuedAutoAdvance: Bool?
+    public var queuedByCoordinatorChatID: String?
+    /// Set while the queue checks and launches the plan; one left by a crash marks an unfinished launch.
+    public var queuedLaunchClaimID: String?
+    /// The earliest time of the next try after `.queuedQuotaWait`.
+    public var resumeAfter: Date?
+    /// Start of the current quota or slot wait.
+    public var transientWaitSince: Date?
 
     public init(
         stepChatIDs: [String: String] = [:],
@@ -167,7 +190,17 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         pausedDetail: String? = nil,
         evaluatedAutoAdvanceStepIDs: Set<String> = [],
         coordinatorDigestEligible: Bool? = nil,
-        coordinatorManagedAutoAdvance: Bool? = nil
+        coordinatorManagedAutoAdvance: Bool? = nil,
+        queueState: HandoffPlanQueueState? = nil,
+        queuedAfterPlanID: String? = nil,
+        queuedForProjectID: UUID? = nil,
+        queuedAt: Date? = nil,
+        queuedEligibleSince: Date? = nil,
+        queuedAutoAdvance: Bool? = nil,
+        queuedByCoordinatorChatID: String? = nil,
+        queuedLaunchClaimID: String? = nil,
+        resumeAfter: Date? = nil,
+        transientWaitSince: Date? = nil
     ) {
         self.stepChatIDs = stepChatIDs
         self.stepLaunchStates = stepLaunchStates
@@ -187,12 +220,24 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         self.evaluatedAutoAdvanceStepIDs = evaluatedAutoAdvanceStepIDs
         self.coordinatorDigestEligible = coordinatorDigestEligible
         self.coordinatorManagedAutoAdvance = coordinatorManagedAutoAdvance
+        self.queueState = queueState
+        self.queuedAfterPlanID = queuedAfterPlanID
+        self.queuedForProjectID = queuedForProjectID
+        self.queuedAt = queuedAt
+        self.queuedEligibleSince = queuedEligibleSince
+        self.queuedAutoAdvance = queuedAutoAdvance
+        self.queuedByCoordinatorChatID = queuedByCoordinatorChatID
+        self.queuedLaunchClaimID = queuedLaunchClaimID
+        self.resumeAfter = resumeAfter
+        self.transientWaitSince = transientWaitSince
     }
 
     private enum CodingKeys: String, CodingKey {
         case stepChatIDs, stepLaunchStates, dismissedStepIDs, skippedStepIDs, manualStepCompletions, cancelledAt, finishedAt, closedAt, replacedAt
         case autoAdvanceEnabled, autoAdvanceOpenChat, planImmutableDigest, approvedSteps, stepOverrides, pausedReason, pausedDetail, evaluatedAutoAdvanceStepIDs
         case coordinatorDigestEligible, coordinatorManagedAutoAdvance
+        case queueState, queuedAfterPlanID, queuedForProjectID, queuedAt, queuedEligibleSince, queuedAutoAdvance, queuedByCoordinatorChatID
+        case queuedLaunchClaimID, resumeAfter, transientWaitSince
     }
 
     public init(from decoder: Decoder) throws {
@@ -216,6 +261,16 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         evaluatedAutoAdvanceStepIDs = try container.decodeIfPresent(Set<String>.self, forKey: .evaluatedAutoAdvanceStepIDs) ?? []
         coordinatorDigestEligible = try container.decodeIfPresent(Bool.self, forKey: .coordinatorDigestEligible)
         coordinatorManagedAutoAdvance = try container.decodeIfPresent(Bool.self, forKey: .coordinatorManagedAutoAdvance)
+        queueState = try container.decodeIfPresent(HandoffPlanQueueState.self, forKey: .queueState)
+        queuedAfterPlanID = try container.decodeIfPresent(String.self, forKey: .queuedAfterPlanID)
+        queuedForProjectID = try container.decodeIfPresent(UUID.self, forKey: .queuedForProjectID)
+        queuedAt = try container.decodeIfPresent(Date.self, forKey: .queuedAt)
+        queuedEligibleSince = try container.decodeIfPresent(Date.self, forKey: .queuedEligibleSince)
+        queuedAutoAdvance = try container.decodeIfPresent(Bool.self, forKey: .queuedAutoAdvance)
+        queuedByCoordinatorChatID = try container.decodeIfPresent(String.self, forKey: .queuedByCoordinatorChatID)
+        queuedLaunchClaimID = try container.decodeIfPresent(String.self, forKey: .queuedLaunchClaimID)
+        resumeAfter = try container.decodeIfPresent(Date.self, forKey: .resumeAfter)
+        transientWaitSince = try container.decodeIfPresent(Date.self, forKey: .transientWaitSince)
     }
 }
 

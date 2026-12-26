@@ -131,6 +131,12 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
     case coordinatorGuardrailBlocked
     /// The step ran without the project's secrets and needed one.
     case narrowAccessBlocked
+    /// The plan waits for its predecessor. An older build reads it as `.planModified` and starts nothing.
+    case queuedWaiting
+    case queuedPredecessorFailed
+    case queuedExpired
+    case queuedQuotaWait
+    case queuedCapacityWait
 
     /// Must satisfy `requiresReapproval`: the unknown reason may be a security change.
     public static var unknownFallback: Self { .planModified }
@@ -139,7 +145,7 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
     public var requiresReapproval: Bool {
         switch self {
         // After the coordinator's guardrails stopped a plan, only a new approval starts it.
-        case .planModified, .proposalMismatch, .roleChanged, .coordinatorGuardrailBlocked:
+        case .planModified, .proposalMismatch, .roleChanged, .coordinatorGuardrailBlocked, .queuedPredecessorFailed, .queuedExpired:
             return true
         default:
             return false
@@ -153,7 +159,20 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
     /// Transient pauses can be resumed directly after verifying that saved digests still match.
     public var isTransient: Bool {
         !requiresReapproval && self != .boundaryCrossing && self != .planCancelled && self != .operatorRoleNotAutoLaunched
-            && self != .narrowAccessBlocked
+            && self != .narrowAccessBlocked && self != .queuedWaiting
+    }
+
+    /// The plan queue itself may resume these; every other pause waits for the user or the coordinator.
+    public var isAutoResumableByQueue: Bool {
+        self == .queuedQuotaWait || self == .queuedCapacityWait
+    }
+
+    /// `HandoffPlanControl.pausedDetail` may explain the pause.
+    public var keepsDetail: Bool {
+        switch self {
+        case .targetUnavailable, .coordinatorGuardrailBlocked, .queuedPredecessorFailed, .queuedExpired, .queuedQuotaWait, .queuedCapacityWait: true
+        default: false
+        }
     }
 
     public func localizedDescription(language: AppLanguage = L10n.language) -> String {
@@ -235,6 +254,21 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
         case .narrowAccessBlocked:
             return L10n.text("Шагу нужен ключ, файл .env или внешняя папка, а он работал без секретов. Запусти его вручную с полными правами проекта.",
                              "The step needs a secret, an .env file or an outside folder, but it ran without them. Launch it manually with the project's full access.", language: language)
+        case .queuedWaiting:
+            return L10n.text("План стоит в очереди и ждёт завершения предыдущего плана.",
+                             "The plan is queued and waits for the previous plan to end.", language: language)
+        case .queuedPredecessorFailed:
+            return L10n.text("Предыдущий план не завершился успешно. Проверь его и подтверди запуск этого плана заново.",
+                             "The previous plan did not end well. Check it and approve this plan again.", language: language)
+        case .queuedExpired:
+            return L10n.text("План слишком долго ждал в очереди. Проверь шаги и подтверди запуск заново.",
+                             "The plan waited in the queue too long. Review the steps and approve it again.", language: language)
+        case .queuedQuotaWait:
+            return L10n.text("План ждёт квоту провайдера и продолжится сам, когда её хватит.",
+                             "The plan waits for provider quota and continues by itself when there is enough.", language: language)
+        case .queuedCapacityWait:
+            return L10n.text("План ждёт свободного места среди автономных задач и продолжится сам.",
+                             "The plan waits for a free autonomous task slot and continues by itself.", language: language)
         }
     }
 }

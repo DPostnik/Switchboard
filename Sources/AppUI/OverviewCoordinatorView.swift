@@ -29,7 +29,8 @@ struct OverviewCoordinatorView: View {
         let access = chat.flatMap { model.settingsProposalsByChat[$0.id]?.first }
         let cards = chat.flatMap { model.handoffProposalsByChat[$0.id] } ?? []
         let blocked = model.narrowBlockedHandoffPlans.first
-        let decides = action != nil || access != nil || !cards.isEmpty || blocked != nil
+        let stopped = model.queueBlockedHandoffPlans.first
+        let decides = action != nil || access != nil || !cards.isEmpty || blocked != nil || stopped != nil
         // The open panel takes 80% of the page (Daniil, 2026-12-24); a longer message takes its lines from the conversation.
         // A card needs about 480 points with the field, more with a warning; in a low window it takes the conversation's place.
         let cardRoom = max(.ui(520), .ui(126) + shownFieldHeight + cardHeight)
@@ -66,6 +67,9 @@ struct OverviewCoordinatorView: View {
                         HandoffProposalCard(model: model, proposal: card, remainingCount: cards.count).id(card.id)
                     } else if let blocked {
                         NarrowAccessBlockedCard(model: model, plan: blocked).id(blocked.id)
+                            .padding(.ui(12)).background(AppPalette.attentionWash, in: RoundedRectangle(cornerRadius: 10))
+                    } else if let stopped {
+                        QueuedPlanCard(model: model, plan: stopped).id(stopped.id)
                             .padding(.ui(12)).background(AppPalette.attentionWash, in: RoundedRectangle(cornerRadius: 10))
                     }
                 }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }

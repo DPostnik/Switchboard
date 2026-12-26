@@ -194,6 +194,7 @@ Do not reopen these without the user. Full specifications live in the topic guid
   them, extra roots, `.env*`, browser and add-ons; a refused secret stops the plan for the user.
   `AutonomyLaunchGate` limits every launch without the user's click (1-3 agents, quota, budgets, attempts,
   breaker), auto-advance too. A closed step card returns only by its exact ID in a user turn.
+  `queue_plan` (user turn) approves a plan to start by itself after another; the queue passes the same gate.
   It answers no other approval and never gets `run_coding_worker`, diagnostics or restart. Accepted risk:
   Codex only approximates the missing shell. Details: [`channel3-tools.md`](guides/permissions/channel3-tools.md).
 - **Autonomous self-healing (2026-12-26):** opt-in (`off`/`shadow`/`live`, needs autonomy; `off` projects

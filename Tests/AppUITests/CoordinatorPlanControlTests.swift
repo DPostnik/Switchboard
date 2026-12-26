@@ -5,7 +5,7 @@ import Testing
 @testable import AppUI
 
 /// The boss's turn is the user's, both switches are on, and the project is safe to launch in.
-@MainActor private struct PlanFixture {
+@MainActor struct CoordinatorPlanFixture {
     let base: CoordinatorAutomationFixture
     var model: WorkspaceModel { base.model }
 
@@ -106,6 +106,8 @@ import Testing
         return (plan, chat)
     }
 }
+
+private typealias PlanFixture = CoordinatorPlanFixture
 
 @Suite @MainActor struct CoordinatorPlanControlTests {
     @Test func aCardIsLaunchedOnceWithABadgeAndARecord() async throws {
@@ -313,7 +315,8 @@ import Testing
         #expect(await fixture.ask(.setPlanAutoAdvance, plan: plan) { $0.enabled = true }.status == .done)
         await fixture.base.setQuota(10)
         await model.evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: "a", status: .completed, hasError: false, wasStopped: false)
-        #expect(fixture.control(plan).pausedReason == .coordinatorGuardrailBlocked && fixture.launched.isEmpty)
+        #expect(fixture.control(plan).pausedReason == .queuedQuotaWait && fixture.launched.isEmpty)
+        #expect(fixture.control(plan).transientWaitSince != nil && fixture.control(plan).resumeAfter != nil)
 
         await fixture.base.setQuota(80)
         #expect(await fixture.ask(.resumePlan, plan: plan).status == .done)
@@ -507,9 +510,10 @@ import Testing
                 calls[file.lastPathComponent, default: []].append(String(part.prefix(1100)))
             }
         }
-        #expect(calls.mapValues(\.count) == ["CoordinatorPlanControlHandling.swift": 2, "HandoffPlanHandling.swift": 1, "HandoffProposalHandling.swift": 1, "WorkspaceModel+RemoteCommands.swift": 1],
+        #expect(calls.mapValues(\.count) == ["AutonomyPlanQueueReconciler.swift": 1, "CoordinatorPlanControlHandling.swift": 2, "HandoffPlanHandling.swift": 1, "HandoffProposalHandling.swift": 1, "WorkspaceModel+RemoteCommands.swift": 1],
                 "A new launch path: the user's own, or with launchedByCoordinator?")
-        for call in calls["CoordinatorPlanControlHandling.swift"] ?? [] { #expect(call.contains("launchedByCoordinator: true")) }
+        for call in ["CoordinatorPlanControlHandling.swift", "AutonomyPlanQueueReconciler.swift"].flatMap({ calls[$0] ?? [] }) { #expect(call.contains("launchedByCoordinator: true")) }
+        #expect(calls["AutonomyPlanQueueReconciler.swift"]?.first?.contains("queueClaimID: claim") == true)
         #expect(calls["HandoffPlanHandling.swift"]?.first?.contains("launchedByCoordinator: managed") == true)
         let launch = try String(contentsOf: sources.appendingPathComponent("HandoffProposalHandling.swift"), encoding: .utf8)
         let gate = try #require(launch.range(of: "await admitAutonomousLaunch(")), create = try #require(launch.range(of: "client.createSession("))

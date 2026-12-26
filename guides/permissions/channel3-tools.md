@@ -208,9 +208,9 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
       `allow_once` or `deny` for a yellow request only.
     - Ledger: `source: coordinator`, reasons `coordinatorAllowOnce`, `coordinatorManualDeny`,
       `coordinatorEscalated`, `coordinatorTrialAllow`, `coordinatorTrialEscalate`.
-  - **Cards and plans (2026-12-26, `CoordinatorPlanControlHandling.swift`):** all eight plan tools need the
+  - **Cards and plans (2026-12-26, `CoordinatorPlanControlHandling.swift`):** all ten plan tools need the
     token, a `.user` turn and a reason.
-    - `launch_handoff`, `launch_plan`, `advance_plan_step` and `set_plan_auto_advance(enabled: true)` also
+    - `launch_handoff`, `launch_plan`, `advance_plan_step`, `queue_plan` and `set_plan_auto_advance(enabled: true)` also
       need `coordinatorAutonomyEnabled` and `coordinatorLaunchMandateEnabled` (both default off).
     - Target checks fail closed: a present project; its own role, never `Operator` or unrestricted; no
       `userChrome` or `mail` add-on, connectors `off`; `commandSandbox` not off and a verified external
@@ -242,13 +242,32 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     - `coordinatorManagedAutoAdvance` marks a plan the coordinator approved: each auto-advance launch repeats
       the checks. A switch turned off pauses it (`coordinatorMandatePaused`); a failed check pauses it until
       a new approval (`coordinatorGuardrailBlocked`, with the cause). The user's own approval clears the mark.
+    - **Plan queue (2026-12-26, `AutonomyPlanQueueReconciler.swift`):** `queue_plan` puts a plan that has not started behind
+      `after_plan_id` in the same project (at most 10 a project, no cycles). It checks and approves every remaining step
+      with its one resolved route (agent, model, effort); quota, slots and attempts count only at the launch. The app then
+      starts step 1 without a turn when the predecessor ended well: one active plan a project, order by queue time, and
+      `AutonomyLaunchGate` with `queueReconciler`.
+      - The claim (`.preparing` and `queuedLaunchClaimID`) is saved before the first wait. After every wait the claim, plan
+        digest, switches, predecessor and project are checked again; a change rolls the claim back. The plan leaves the queue
+        in the write that marks the step `.launching`. A claim left by a crash costs one attempt.
+      - A failed, cancelled, missing or stopped predecessor (`queuedPredecessorFailed`), commits missing from the project's
+        `HEAD` (`unmergedWorktreeCommits`, also for a step with its own worktree) and 72 hours ready without a launch
+        (`queuedExpired`) stop the plan for the user. Quota and slot waits (`queuedQuotaWait`, `queuedCapacityWait`) end by
+        themselves, for auto-advance too, and are reported after 45 minutes.
+      - `resume_plan` never starts a queued plan. A switch turned off keeps its place (`coordinatorMandatePaused`); turned on,
+        it launches nothing until the plan is resumed. `pause_plan`, `dequeue_plan`, cancel and close take it out. An older
+        build reads `queuedWaiting` as `planModified` and does not start it.
+      - An alert is one fixed text in the coordinator's chat and the badge, without a model. A model without tools may add
+        details within `planQueueAlert` (4 an hour) and with 20% quota.
     - Launched chats keep `launchedByCoordinator` (badge). Ledger: `source: coordinator`, `tool` is the
       action, reasons `coordinatorLaunchHandoff`, `coordinatorLaunchPlan`, `coordinatorAdvancePlan`,
       `coordinatorPausePlan`, `coordinatorResumePlan`, `coordinatorEnableAutoAdvance`,
       `coordinatorDisableAutoAdvance`, `coordinatorEditPlan`, `coordinatorRestoreDismissedStep`,
+      `coordinatorQueuePlan`, `coordinatorDequeuePlan`,
       `coordinatorLaunchRefused` (any refusal), and `coordinatorNarrowNoSecretsLaunch` as a second row of a launch
       without secrets. `source: autonomy`, tool `autonomy_launch`, `denied`: `autonomyLaunchGateRefused` and
-      `autonomyNarrowAccessBlocked`; `target` starts with the cause.
+      `autonomyNarrowAccessBlocked`; `target` starts with the cause. `source: autonomy`, tool `autonomy_plan_queue`:
+      `autonomyPlanQueueLaunched`, and `denied` `autonomyPlanQueueBlocked` and `autonomyPlanQueueExpired`.
   - `SavedState.coordinatorActions` (200 records) feeds the Actions list in Overview with Undo for a
     model change, archive/unarchive, a still queued, unedited message and auto-advance it turned on.
 - **Archive and delete with running work (2026-12-24):** archiving never stops work (every archive

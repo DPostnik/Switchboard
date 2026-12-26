@@ -212,7 +212,7 @@ class AccessReviewTests(unittest.TestCase):
     def test_coordinator_decisions_have_their_own_section(self):
         rows = [self.row('C1', 'shell', 'rm -rf /work/app/.build', decision=decision, age=60 - i)
                 for i, decision in enumerate(['asked', 'allowed', 'asked', 'denied', 'asked', 'asked'] + ['allowed'] * 8 + ['denied', 'allowed', 'used', 'denied', 'allowed', 'denied', 'allowed', 'denied', 'used',
-                                                                                                                             'allowed', 'allowed', 'denied', 'denied'])]
+                                                                                                                             'allowed', 'allowed', 'denied', 'denied', 'allowed', 'allowed', 'allowed', 'denied', 'denied'])]
         reasons = [(2, 'coordinatorAllowOnce'), (3, 'coordinatorEscalated'), (4, 'coordinatorManualDeny'), (5, 'coordinatorTrialAllow'),
                    (6, 'coordinatorTrialEscalate'), (7, 'coordinatorLaunchHandoff'), (8, 'coordinatorLaunchPlan'), (9, 'coordinatorAdvancePlan'),
                    (10, 'coordinatorPausePlan'), (11, 'coordinatorResumePlan'), (12, 'coordinatorEnableAutoAdvance'),
@@ -221,7 +221,9 @@ class AccessReviewTests(unittest.TestCase):
                    (19, 'autonomyFixLaunched'), (20, 'autonomyFixQuarantined'), (21, 'autonomyAutoPublishAllowed'),
                    (22, 'autonomyCircuitBreakerTripped'), (23, 'autonomyStalledTaskStopped'),
                    (24, 'coordinatorRestoreDismissedStep'), (25, 'coordinatorNarrowNoSecretsLaunch'),
-                   (26, 'autonomyNarrowAccessBlocked'), (27, 'autonomyLaunchGateRefused')]
+                   (26, 'autonomyNarrowAccessBlocked'), (27, 'autonomyLaunchGateRefused'),
+                   (28, 'coordinatorQueuePlan'), (29, 'coordinatorDequeuePlan'), (30, 'autonomyPlanQueueLaunched'),
+                   (31, 'autonomyPlanQueueBlocked'), (32, 'autonomyPlanQueueExpired')]
         extra = [f"UPDATE decisions SET request_id = 'r', turn = 't', source = '{'autonomy' if reason.startswith('autonomy') else 'coordinator'}', reason = '{reason}' WHERE id = {row}" for row, reason in reasons]
         report = self.run_script(rows, LIFECYCLE, extra=extra)
         decisions = report['coordinatorDecisions']

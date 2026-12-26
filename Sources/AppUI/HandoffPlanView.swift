@@ -74,7 +74,16 @@ private struct HandoffPlanRow: View {
                         .background(withdrawn ? AppPalette.subtle : AppPalette.accentWash, in: Capsule())
                         .fixedSize()
                     if !withdrawn && !finished && (control.autoAdvanceEnabled || control.pausedReason == .narrowAccessBlocked) {
-                        if let paused = control.pausedReason {
+                        if let paused = control.pausedReason, paused == .queuedWaiting {
+                            Text(QueuedPlanCard.badge)
+                                .font(.ui(.caption2).weight(.medium))
+                                .foregroundStyle(AppPalette.accentDeep)
+                                .padding(.horizontal, .ui(5))
+                                .padding(.vertical, .ui(1))
+                                .background(AppPalette.accentWash, in: Capsule())
+                                .fixedSize()
+                                .help(paused.localizedDescription())
+                        } else if let paused = control.pausedReason {
                             Text(L10n.text("Пауза", "Paused"))
                                 .font(.ui(.caption2).weight(.medium))
                                 .foregroundStyle(AppPalette.attentionInk)
@@ -237,8 +246,9 @@ struct ToolbarPlanChip: View {
         }
         var summary = Summary(progress: L10n.text("Шаг \(index + 1) из \(total)", "Step \(index + 1) of \(total)"), short: "\(index + 1)/\(total)", title: plan.steps[index].title)
         if control.autoAdvanceEnabled, !plan.isFinished(control: control) {
-            summary.paused = control.pausedReason != nil
-            summary.status = summary.paused ? L10n.text("Пауза", "Paused") : "Auto"
+            let queued = control.pausedReason == .queuedWaiting
+            summary.paused = control.pausedReason != nil && !queued
+            summary.status = queued ? QueuedPlanCard.badge : summary.paused ? L10n.text("Пауза", "Paused") : "Auto"
         }
         return summary
     }
@@ -448,6 +458,10 @@ struct HandoffPlanPopover: View {
                         NarrowAccessBlockedCard(model: model, plan: plan)
                             .padding(.ui(8))
                             .background(AppPalette.attentionWash, in: RoundedRectangle(cornerRadius: 8))
+                    } else if control.queueState != nil || control.isQuietlyQueued {
+                        QueuedPlanCard(model: model, plan: plan)
+                            .padding(.ui(8))
+                            .background(control.pausedReason == .queuedWaiting ? AppPalette.subtle : AppPalette.attentionWash, in: RoundedRectangle(cornerRadius: 8))
                     } else if operatorBlocked && !control.autoAdvanceEnabled {
                         Text(HandoffPlanPauseReason.operatorRoleNotAutoLaunched.localizedDescription())
                             .font(.ui(.caption))
@@ -1810,6 +1824,53 @@ private struct HandoffPlanStepEditSheet: View {
         }
         .padding(16)
         .frame(width: 540)
+    }
+}
+
+/// A plan in the queue, or one whose next step waits for quota or a slot. A queued plan has no button that starts it by
+/// surprise: it leaves the queue, returns to its place, or starts now at the user's own click.
+struct QueuedPlanCard: View {
+    let model: WorkspaceModel
+    let plan: HandoffPlan
+    @State private var launching = false
+
+    static var badge: String { L10n.text("В очереди", "Queued") }
+    static var dequeueTitle: String { L10n.text("Убрать из очереди", "Remove from queue") }
+    static var launchTitle: String { L10n.text("Запустить сейчас вручную", "Launch now manually") }
+
+    var body: some View {
+        let control = model.handoffPlanControl(for: plan.id), queued = control.queueState != nil, waits = control.pausedReason == .queuedWaiting
+        let ink = waits ? AppPalette.inkSoft : AppPalette.attentionInk
+        let previous = control.queuedAfterPlanID.flatMap { id in model.handoffPlans.first { $0.id.caseInsensitiveCompare(id) == .orderedSame } }
+        VStack(alignment: .leading, spacing: .ui(6)) {
+            Label(waits ? Self.badge : queued ? L10n.text("Очередь остановилась", "The queue has stopped") : L10n.text("План ждёт", "The plan waits"),
+                  systemImage: waits ? "clock" : "pause.circle.fill")
+                .font(.ui(.callout).weight(.medium)).foregroundStyle(ink)
+            Text(verbatim: plan.title).font(.ui(.caption)).foregroundStyle(AppPalette.inkSoft).fixedSize(horizontal: false, vertical: true)
+            if let reason = control.pausedReason {
+                Text(control.pausedDetail ?? reason.localizedDescription()).font(.ui(.caption)).foregroundStyle(ink).fixedSize(horizontal: false, vertical: true)
+            }
+            if let previous {
+                Text(L10n.text("После плана «\(previous.title)»", "After the plan \"\(previous.title)\"")).font(.ui(.caption)).foregroundStyle(AppPalette.inkSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            WrapLayout(spacing: .ui(6)) {
+                if !waits, control.pausedReason?.isTransient == true {
+                    Button(queued ? L10n.text("Вернуть в очередь", "Return to queue") : L10n.text("Повторить сейчас", "Try again now")) {
+                        model.resumeHandoffPlanAutoAdvance(planID: plan.id)
+                    }.buttonStyle(AppButtonStyle(kind: .primary))
+                }
+                if queued {
+                    Button(Self.dequeueTitle) { model.dequeueHandoffPlan(plan.id) }.buttonStyle(AppButtonStyle())
+                    Button(Self.launchTitle) {
+                        launching = true
+                        Task { await model.launchQueuedHandoffPlanManually(planID: plan.id); launching = false }
+                    }.buttonStyle(AppButtonStyle())
+                } else {
+                    Button(L10n.text("Поставить на паузу", "Pause")) { model.pauseHandoffPlanAutoAdvance(planID: plan.id, reason: .userPaused) }.buttonStyle(AppButtonStyle())
+                }
+            }.disabled(launching || control.queuedLaunchClaimID != nil)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

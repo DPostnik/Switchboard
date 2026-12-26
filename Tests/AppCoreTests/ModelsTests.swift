@@ -30,6 +30,7 @@ private func expectTolerant<Value: UnknownTolerantEnum & Encodable & Equatable>(
     try expectTolerant(["pending", "in_progress", "completed", "interrupted", "failed"], fallback: CrossReviewStageStatus.interrupted)
     try expectTolerant(["preparing", "launching", "launched", "uncertain"], fallback: HandoffPlanStepLaunchState.uncertain)
     try expectTolerant(HandoffPlanPauseReason.allCases.map(\.rawValue), fallback: HandoffPlanPauseReason.planModified)
+    try expectTolerant(["waiting", "predecessorFailed", "expired"], fallback: HandoffPlanQueueState.predecessorFailed)
     try expectTolerant(["gmail", "icloud", "fastmail", "custom"], fallback: MailAccountConfig.Preset.custom)
     try expectTolerant(["standard", "fullAccess"], fallback: AccessMode.standard)
     try expectTolerant(["waiting", "running", "failed", "notConfirmed"], fallback: OverviewActionRecord.State.notConfirmed)

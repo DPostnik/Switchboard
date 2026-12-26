@@ -13,12 +13,12 @@ SERVER = Path(__file__).resolve().parent.parent / "ChatDirectoryRuntime/server.p
 CROSS_CHAT = ["list_chats", "read_chat", "search_chats", "chat_outline", "read_messages", "inspect_chat"]
 
 # Every tool with all flags on, and the compact UTF-8 JSON size of their `tools/list` (measured 2026-12-26).
-TOOL_COUNT = 41
+TOOL_COUNT = 43
 TOOL_LIST_BYTES = 32_500
 # The coordinator alone also gets the card and plan tools.
 COORDINATOR_PLAN_TOOLS = {"launch_handoff", "launch_plan", "pause_plan", "resume_plan", "set_plan_auto_advance", "append_plan_step",
-                          "update_plan_step", "advance_plan_step"}
-COORDINATOR_PLAN_TOOL_BYTES = 4_700
+                          "update_plan_step", "advance_plan_step", "queue_plan", "dequeue_plan"}
+COORDINATOR_PLAN_TOOL_BYTES = 5_700
 
 
 def exchange(arguments, requests):

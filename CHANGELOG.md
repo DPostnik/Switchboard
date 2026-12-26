@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The Overview coordinator can now queue a plan behind another one at your request ("start B after A"): Switchboard starts it by itself when the first plan ends well, one plan at a time in a project and also after a restart, waits out a low limit or busy agents, and tells you once in the coordinator chat and the attention badge when a queued plan cannot start; the plan and Overview show "Queued" with "Remove from queue" and "Launch now manually".
+
 - `Switchboard.app` now declares `LSApplicationCategoryType` (`public.app-category.developer-tools`) in its `Info.plist` so macOS Screen Time categorizes it under Developer Tools.
 
 - Claude coding worker git attribution now counts Bash/script edits inside the worker's requested `files` scope as worker changes instead of `other_changed_during_run`, allowing parent chats to skip redundant test runs (including full `zsh scripts/test.sh`) before `verify-project.py`.

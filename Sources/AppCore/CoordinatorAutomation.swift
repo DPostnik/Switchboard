@@ -243,9 +243,9 @@ public struct CoordinatorAntiLoopState: Codable, Hashable, Sendable {
 /// Rolling limits of autonomous work. One kind never spends the budget of another.
 public struct CoordinatorWakeupBudget: Codable, Hashable, Sendable {
     public enum Bucket: CaseIterable, Sendable {
-        case digests, stallRecovery, accessTriage, taskLaunch
-        var perHour: Int? { switch self { case .digests: nil; case .stallRecovery: 4; case .accessTriage: 15; case .taskLaunch: 6 } }
-        var perDay: Int { switch self { case .digests, .stallRecovery: 12; case .accessTriage: 60; case .taskLaunch: 20 } }
+        case digests, stallRecovery, accessTriage, taskLaunch, planQueueAlert
+        var perHour: Int? { switch self { case .digests: nil; case .stallRecovery, .planQueueAlert: 4; case .accessTriage: 15; case .taskLaunch: 6 } }
+        var perDay: Int { switch self { case .digests, .stallRecovery: 12; case .accessTriage: 60; case .taskLaunch: 20; case .planQueueAlert: 16 } }
     }
     private static let hour: TimeInterval = 3600, day: TimeInterval = 24 * 3600
 
@@ -253,8 +253,9 @@ public struct CoordinatorWakeupBudget: Codable, Hashable, Sendable {
     private var stallRecovery: [Date] = []
     private var accessTriage: [Date] = []
     private var taskLaunch: [Date] = []
+    private var planQueueAlert: [Date] = []
     public init() {}
-    private enum CodingKeys: String, CodingKey { case digests, stallRecovery, accessTriage, taskLaunch }
+    private enum CodingKeys: String, CodingKey { case digests, stallRecovery, accessTriage, taskLaunch, planQueueAlert }
     /// A budget saved before a bucket existed has no key for it.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -262,6 +263,7 @@ public struct CoordinatorWakeupBudget: Codable, Hashable, Sendable {
         stallRecovery = try container.decodeIfPresent([Date].self, forKey: .stallRecovery) ?? []
         accessTriage = try container.decodeIfPresent([Date].self, forKey: .accessTriage) ?? []
         taskLaunch = try container.decodeIfPresent([Date].self, forKey: .taskLaunch) ?? []
+        planQueueAlert = try container.decodeIfPresent([Date].self, forKey: .planQueueAlert) ?? []
     }
 
     public func allows(_ bucket: Bucket, now: Date) -> Bool {
@@ -276,8 +278,8 @@ public struct CoordinatorWakeupBudget: Codable, Hashable, Sendable {
         return true
     }
     private subscript(_ bucket: Bucket) -> [Date] {
-        get { switch bucket { case .digests: digests; case .stallRecovery: stallRecovery; case .accessTriage: accessTriage; case .taskLaunch: taskLaunch } }
-        set { switch bucket { case .digests: digests = newValue; case .stallRecovery: stallRecovery = newValue; case .accessTriage: accessTriage = newValue; case .taskLaunch: taskLaunch = newValue } }
+        get { switch bucket { case .digests: digests; case .stallRecovery: stallRecovery; case .accessTriage: accessTriage; case .taskLaunch: taskLaunch; case .planQueueAlert: planQueueAlert } }
+        set { switch bucket { case .digests: digests = newValue; case .stallRecovery: stallRecovery = newValue; case .accessTriage: accessTriage = newValue; case .taskLaunch: taskLaunch = newValue; case .planQueueAlert: planQueueAlert = newValue } }
     }
 }
 
@@ -326,10 +328,13 @@ public struct AnchoredCoordinatorDigest: Codable, Hashable, Identifiable, Sendab
     public var anchorItemID: String?
     /// The turn of that item: engines may return a turn with other item IDs than the live ones.
     public var anchorTurnID: String?
+    /// The digest asks the user to act; nil in digests saved before the field existed.
+    public var needsAttention: Bool?
 
-    public init(digestID: String = UUID().uuidString, groupID: String, text: String, deliveredAt: Date, after anchor: TranscriptItem?) {
+    public init(digestID: String = UUID().uuidString, groupID: String, text: String, deliveredAt: Date, after anchor: TranscriptItem?,
+                needsAttention: Bool? = nil) {
         self.digestID = digestID; self.groupID = groupID; self.text = text; self.deliveredAt = deliveredAt
-        anchorItemID = anchor?.id; anchorTurnID = anchor?.turnID
+        anchorItemID = anchor?.id; anchorTurnID = anchor?.turnID; self.needsAttention = needsAttention
     }
 
     public var item: TranscriptItem { TranscriptItem(id: "coordinator-digest:" + digestID, kind: Self.itemKind, text: text) }

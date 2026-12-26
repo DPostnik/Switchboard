@@ -8,6 +8,7 @@ public struct CoordinatorActionRecord: Codable, Hashable, Identifiable, Sendable
     public enum Kind: String, Codable, Hashable, Sendable, UnknownTolerantEnum {
         case sendMessage, stop, continueChat, setModel, archive, unarchive, accessAllowOnce, accessManualDeny
         case launchHandoff, launchPlan, advancePlan, pausePlan, resumePlan, enablePlanAutoAdvance, disablePlanAutoAdvance, appendPlanStep, updatePlanStep
+        case queuePlan, dequeuePlan
         case other
         public static var unknownFallback: Self { .other }
     }
@@ -88,6 +89,8 @@ public struct CoordinatorActionRecord: Codable, Hashable, Identifiable, Sendable
         case .disablePlanAutoAdvance: L10n.text("Автозапуск выключен", "Auto-advance off", language: language)
         case .appendPlanStep: L10n.text("Новый шаг плана", "New plan step", language: language)
         case .updatePlanStep: L10n.text("Изменение шага плана", "Plan step change", language: language)
+        case .queuePlan: L10n.text("План в очереди", "Plan queued", language: language)
+        case .dequeuePlan: L10n.text("План снят с очереди", "Plan removed from queue", language: language)
         case .other: L10n.text("Действие", "Action", language: language)
         }
     }
