@@ -186,7 +186,7 @@ import AppTranscript
             return
         }
 
-        let profile = role.profile(for: project, addOns: state.chats[chatIndex].resolvedAddOns(in: project), sharedRoots: sharedRoots)
+        let profile = role.profile(for: project, addOns: state.chats[chatIndex].resolvedAddOns(in: project), sharedRoots: sharedRoots, catalog: roleCatalog)
         let maxTurns = request.resolvedMaxTurns(default: settings.maxTurns)
         let timeoutSeconds = request.resolvedTimeoutSeconds(default: settings.timeoutSeconds)
         let (effort, effortClampedFrom) = CodingWorkerSettings.resolveEffort(requested: request.effort, base: settings.effort)

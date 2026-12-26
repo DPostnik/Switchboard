@@ -441,7 +441,7 @@ struct RemoteChatCacheKey: Equatable {
     /// so a phone's add-on never widens a chat beyond the project default (audit M3). The chat's role is the phone's own
     /// choice (`remoteRoles`).
     func remoteAllowedAddOns(project: Project) -> Set<RoleAddOn> {
-        let base = project.chatRole(roleCatalog).profile(for: project, addOns: Self.projectAddOns(project), sharedRoots: sharedRoots)
+        let base = project.chatRole(roleCatalog).profile(for: project, addOns: Self.projectAddOns(project), sharedRoots: sharedRoots, catalog: roleCatalog)
         return Set(RoleAddOn.allCases.filter { addOn in
             var widened = base
             addOn.apply(to: &widened)

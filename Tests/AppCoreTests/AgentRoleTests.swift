@@ -101,6 +101,94 @@ private func settings(_ args: [String]) throws -> JSONValue {
     #expect(catalog.role("deleted-custom") == nil && chat.resolvedRole(in: open, catalog: catalog).id == AgentRoleID.fullOperator)
 }
 
+/// A project with everything `autonomyNoSecrets` must take away.
+private func grantedProject(role: String?) -> Project {
+    var project = project("/tmp/no-secrets", extraRoots: [.init(path: "/Users/me/data", writable: true), .init(path: "/Users/me/docs", writable: false)], cookieSites: ["example.com"])
+    project.chatRoleID = role; project.chatRoleAddOns = ["mail", "userChrome"]
+    project.accessPresets = ["github", "swift", "apple-signing", "docker", "vercel"]; project.commandSandbox = false
+    project.sandboxCommands = ["codesign", "/usr/bin/security find-generic-password", "docker compose", "vercel deploy", "zsh scripts/test.sh"]
+    project.keychainItems = [.init(service: "service")]; project.allowedDomains = ["example.com"]; project.mcpServers = ["server": "fingerprint"]
+    project.proxyCredentials = [.init(name: "api", upstream: "https://api.example.com", keychainService: "service", envVar: "API_TOKEN")]
+    return project
+}
+
+@Test func theNoSecretsRoleNarrowsEveryProjectRoleAndNeverWidensIt() throws {
+    let id = AgentRoleID.autonomyNoSecrets, role = try #require(catalog.role(id))
+    #expect(role == AgentRoleCatalog.internalRole(id) && role.legacyAccessMode == .standard && !role.acceptsExtraRoots && id.hasPrefix(AgentRoleID.internalPrefix))
+    #expect(role.title(language: .russian) != role.title(language: .english) && role.summary(language: .russian) != role.summary(language: .english))
+    for listed in [AgentRoleCatalog.presets, catalog.all, catalog.interactive, catalog.scheduled] { #expect(!listed.contains { $0.id == id }) }
+
+    var offline = preset(AgentRoleID.developer); offline.id = "offline"; offline.builtin = false
+    offline.profile.network = false; offline.profile.webSearch = false; offline.profile.allowedDomains = ["stored.example.com"]
+    var viewer = preset(AgentRoleID.developer); viewer.id = "viewer"; viewer.builtin = false; viewer.profile.filesystem = .readOnly
+    // Shell off, but a stored sandbox with a secret.
+    var stored = preset(AgentRoleID.editor); stored.id = "stored"; stored.builtin = false
+    stored.profile.commandSandbox = .init(read: [], write: [], keychainItems: [.init(service: "service")])
+    let catalog = AgentRoleCatalog(custom: [offline, viewer, stored])
+    let shared = [AgentPermissionProfile.Root(path: "/Users/me/shared", writable: true)]
+
+    for base in [preset(AgentRoleID.reader), preset(AgentRoleID.editor), preset(AgentRoleID.developer), offline, viewer, stored] {
+        let project = grantedProject(role: base.id)
+        let result = role.profile(for: project, addOns: Set(RoleAddOn.allCases), sharedRoots: shared, catalog: catalog)
+        #expect(result == role.profile(for: project, catalog: catalog) && result != AgentRole.unreadableProfile, "\(base.id)")
+        #expect(result.filesystem == (base.profile.filesystem == .readOnly ? .readOnly : .project(extraRoots: [])), "\(base.id)")
+        #expect(result.shell == base.profile.shell && result.network == base.profile.network && result.webSearch == base.profile.webSearch, "\(base.id)")
+        #expect(result.allowedDomains == (base.profile.network ? ["example.com"] : nil), "\(base.id)")
+        #expect(result.approvals == base.profile.approvals && result.commandInspection == base.profile.commandInspection && result.scratch == base.profile.scratch, "\(base.id)")
+        #expect(result.browser == .off && result.connectors == .off && result.cookieImport == .none && !result.audit, "\(base.id)")
+        #expect(result.mcpServers == nil && result.developmentEnvFiles == nil && result.subagentRole == nil, "\(base.id)")
+        #expect((result.commandSandbox != nil) == (base.profile.shell == .on), "\(base.id)")
+        guard let sandbox = result.commandSandbox else { continue }
+        #expect(sandbox.keychainItems == nil && sandbox.proxyCredentials == nil && sandbox.unixSockets == nil, "\(base.id)")
+        #expect(!(sandbox.read + sandbox.write).contains { $0.contains("/Users/me") || $0.contains("Provisioning") || $0.contains("com.vercel.cli") }, "\(base.id)")
+        #expect(sandbox.write.isEmpty == (base.profile.filesystem == .readOnly), "\(base.id)")
+        // The GitHub set stays (user decision 2026-12-26), and so do the project's harmless commands.
+        #expect(sandbox.unsandboxed.contains("gh") && sandbox.unsandboxed.contains("git push") && sandbox.unsandboxed.contains("zsh scripts/test.sh"), "\(base.id)")
+        #expect(!sandbox.unsandboxed.contains { command in ["codesign", "security", "docker", "vercel"].contains { command.contains($0) } }, "\(base.id)")
+    }
+    // Without the GitHub set nothing adds it.
+    var plain = grantedProject(role: AgentRoleID.developer); plain.accessPresets = ["swift"]
+    #expect(role.profile(for: plain).commandSandbox?.unsandboxed.contains("gh") == false)
+
+    // A chat resolves the project's custom role through the catalog of the app.
+    let project = grantedProject(role: "offline")
+    var chat = Chat(id: "a", projectID: project.id, title: "", model: ""); chat.roleID = id
+    #expect(chat.permissions(in: project, catalog: catalog, sharedRoots: shared) == role.profile(for: project, catalog: catalog))
+}
+
+@Test func theNoSecretsRoleStaysClosedWithoutANarrowBase() throws {
+    let role = try #require(AgentRoleCatalog.internalRole(AgentRoleID.autonomyNoSecrets))
+    var wide = preset(AgentRoleID.fullOperator); wide.id = "wide"; wide.builtin = false
+    var damaged = wide; damaged.id = "damaged"; damaged.profile = AgentRole.unreadableProfile
+    let catalog = AgentRoleCatalog(custom: [wide, damaged])
+    // The last three: a deleted custom role, and internal roles as a base.
+    for base in [AgentRoleID.fullOperator, AgentRoleID.routineOperator, "wide", "damaged", "deleted-custom", AgentRoleID.autonomyNoSecrets, AgentRoleID.autonomyFixWorker] {
+        #expect(role.profile(for: grantedProject(role: base), addOns: Set(RoleAddOn.allCases), catalog: catalog) == AgentRole.unreadableProfile, "\(base)")
+        #expect(AgentRole.noSecretsStrippedSummary(for: grantedProject(role: base), catalog: catalog) == nil, "\(base)")
+    }
+    var legacy = grantedProject(role: nil); legacy.defaultChatAccessMode = .fullAccess
+    #expect(role.profile(for: legacy) == AgentRole.unreadableProfile)
+    // A caller that forgets the catalog gets a closed role, not the wider fallback.
+    #expect(role.profile(for: grantedProject(role: "wide")) == AgentRole.unreadableProfile)
+
+    var audited = role; audited.profile.audit = true
+    var unrestricted = role; unrestricted.profile = .unrestricted
+    var unreadable = role; unreadable.profile = AgentRole.unreadableProfile
+    for broken in [audited, unrestricted, unreadable] { #expect(broken.profile(for: grantedProject(role: AgentRoleID.developer)) == AgentRole.unreadableProfile) }
+}
+
+@Test func theNoSecretsSummaryNamesOnlyWhatIsTakenAway() {
+    var project = grantedProject(role: AgentRoleID.developer)
+    #expect(AgentRole.strippedExtraRoots(for: project).map(\.path) == ["/Users/me/data", "/Users/me/docs"])
+    #expect(AgentRole.noSecretsStrippedSummary(for: project, language: .english)
+        == "Not available in this run: Keychain items: 1, proxy credentials: 1, extra folders: 2, project MCP servers: 1, .env* files, the browser, Apple code signing, Docker (daemon socket), Vercel, Mail and connectors, My Chrome.")
+    #expect(AgentRole.noSecretsStrippedSummary(for: project, language: .russian)?.hasPrefix("Недоступно в этом запуске: элементы Связки ключей: 1, прокси-ключи: 1, внешние папки: 2") == true)
+    // The Editor never had the folders or the .env files.
+    project.chatRoleID = AgentRoleID.editor
+    let editor = AgentRole.noSecretsStrippedSummary(for: project, language: .english)
+    #expect(editor?.contains("extra folders") == false && editor?.contains(".env") == false && editor?.contains("the browser") == true)
+}
+
 @Test func legacyStateMigratesToRolesOnceWithoutChangingBehaviour() throws {
     var state = SavedState()
     var full = Project(path: "/tmp/full"); full.accessMode = .fullAccess; full.defaultChatAccessMode = .fullAccess

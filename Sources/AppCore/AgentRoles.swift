@@ -33,7 +33,7 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
             decoder.recordDowngrade()
         }
     }
-    static let unreadableProfile = AgentPermissionProfile(filesystem: .readOnly, network: false, webSearch: false, shell: .off, projectWrites: .ask,
+    public static let unreadableProfile = AgentPermissionProfile(filesystem: .readOnly, network: false, webSearch: false, shell: .off, projectWrites: .ask,
                                                           browser: .off, connectors: .off, cookieImport: .none, approvals: .blocked)
     public func title(language: AppLanguage = L10n.language) -> String { L10n.text(titleRU, titleEN, language: language) }
     public var title: String { title() }
@@ -47,8 +47,11 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
     /// The profile for one project: extra roots, cookie sites and approved MCP servers come from the project, never from the agent.
     /// `sharedRoots` are the app-level folders for every project (`SavedState.sharedRoots`); they join the project's own
     /// folders for roles that accept extra roots and never reach the Editor or the Reader.
-    public func profile(for project: Project, sharedRoots: [AgentPermissionProfile.Root] = []) -> AgentPermissionProfile {
+    /// `catalog` finds the project's own role, which `autonomyNoSecrets` narrows.
+    public func profile(for project: Project, sharedRoots: [AgentPermissionProfile.Root] = [],
+                        catalog: AgentRoleCatalog = AgentRoleCatalog()) -> AgentPermissionProfile {
         if id == AgentRoleID.autonomyFixWorker { return fixWorkerProfile(for: project) }
+        if id == AgentRoleID.autonomyNoSecrets { return noSecretsProfile(for: project, catalog: catalog) }
         var result = profile
         if case .project = result.filesystem {
             let roots = acceptsExtraRoots ? SharedRoots.merged(project: project, shared: sharedRoots) : []
@@ -71,7 +74,7 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
     /// The Overview coordinator (`coordinator`, user decision 2026-12-26) is a strict Reader whatever this role, the project
     /// and the app settings grant: also no research folder and no connectors. It acts through the app's own chat tools.
     public func profile(for project: Project, addOns: Set<RoleAddOn>, sharedRoots: [AgentPermissionProfile.Root] = [],
-                        coordinator: Bool = false) -> AgentPermissionProfile {
+                        coordinator: Bool = false, catalog: AgentRoleCatalog = AgentRoleCatalog()) -> AgentPermissionProfile {
         if coordinator {
             var own = project
             own.extraRoots = nil; own.keychainItems = nil; own.proxyCredentials = nil
@@ -79,8 +82,8 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
             result.scratch = nil; result.connectors = .off
             return result
         }
-        var result = profile(for: project, sharedRoots: sharedRoots)
-        if id == AgentRoleID.autonomyFixWorker { return result }
+        var result = profile(for: project, sharedRoots: sharedRoots, catalog: catalog)
+        if id == AgentRoleID.autonomyFixWorker || id == AgentRoleID.autonomyNoSecrets { return result }
         for addOn in addOns { addOn.apply(to: &result) }
         return result
     }
@@ -103,16 +106,87 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
         result.commandSandbox = result.shell == .on ? own.commandSandbox(extraRoots: []) : nil
         // A daemon socket would reach the network and other folders past the sandbox.
         result.commandSandbox?.unixSockets = nil
-        let excluded = Self.fixWorkerExcludedPresets.compactMap(AccessPresetCatalog.preset).flatMap(\.unsandboxed).map(Self.commandWords)
-        result.commandSandbox?.unsandboxed.removeAll { command in
-            var words = Self.commandWords(command)
-            if let executable = words.first { words[0] = (executable as NSString).lastPathComponent }
-            // Either way round: "git" would also trust "git push".
-            return excluded.contains { $0.starts(with: words) || words.starts(with: $0) }
-        }
+        result.commandSandbox?.removeTrusted(Self.fixWorkerExcludedPresets.compactMap(AccessPresetCatalog.preset).flatMap(\.unsandboxed))
         return result
     }
-    private static func commandWords(_ command: String) -> [String] { command.split(whereSeparator: \.isWhitespace).map(String.init) }
+
+    /// Access sets with a sign-in, a certificate or a daemon that reaches past the sandbox. `github` stays: its broker is apart
+    /// from the project's Keychain items (user decision 2026-12-26).
+    static let noSecretsExcludedPresets = ["apple-signing", "docker", "vercel"]
+    /// `docker` and `vercel` trust no command themselves, but the project may; `security` reads the Keychain.
+    private static let noSecretsExcludedCommands = noSecretsExcludedPresets.compactMap(AccessPresetCatalog.preset).flatMap(\.unsandboxed)
+        + ["docker", "vercel", "security"]
+
+    /// The project's chat role that `autonomyNoSecrets` narrows; nil when it may not be narrowed. A role this catalog lacks also
+    /// gives nil, because the fallback of `Project.chatRole` may be wider than the role the user chose.
+    private static func noSecretsBase(for project: Project, catalog: AgentRoleCatalog) -> AgentRole? {
+        guard project.chatRoleID == nil || catalog.role(project.chatRoleID) != nil else { return nil }
+        let base = project.chatRole(catalog)
+        guard base.id != AgentRoleID.fullOperator, !base.id.hasPrefix(AgentRoleID.internalPrefix), !base.profile.effective.isUnrestricted,
+              !base.profile.audit, base.profile != unreadableProfile else { return nil }
+        return base
+    }
+    /// The project's own chat role without everything that reaches a secret or a folder outside the project. It never grants
+    /// more than that role.
+    private func noSecretsProfile(for project: Project, catalog: AgentRoleCatalog) -> AgentPermissionProfile {
+        guard profile != Self.unreadableProfile, !profile.effective.isUnrestricted, !profile.audit,
+              let base = Self.noSecretsBase(for: project, catalog: catalog) else { return Self.unreadableProfile }
+        var own = project
+        own.commandSandbox = true
+        own.accessPresets = project.accessPresets?.filter { !Self.noSecretsExcludedPresets.contains($0) }
+        own.extraRoots = nil; own.keychainItems = nil; own.proxyCredentials = nil
+        var result = base.profile(for: own)
+        let readOnly = result.filesystem == .readOnly
+        result.filesystem = readOnly ? .readOnly : .project(extraRoots: [])
+        result.browser = .off; result.connectors = .off; result.cookieImport = .none
+        result.subagentRole = nil; result.mcpServers = nil; result.developmentEnvFiles = nil
+        if !result.network { result.allowedDomains = nil }
+        result.commandSandbox = result.shell == .on ? own.commandSandbox(extraRoots: []) : nil
+        // The sandbox of the project may write its folder; a read-only role may not.
+        if readOnly { result.commandSandbox?.write = [] }
+        result.commandSandbox?.unixSockets = nil
+        result.commandSandbox?.removeTrusted(Self.noSecretsExcludedCommands)
+        return result
+    }
+
+    /// The project's folders that `autonomyNoSecrets` closes.
+    public static func strippedExtraRoots(for project: Project) -> [AgentPermissionProfile.Root] {
+        (project.extraRoots ?? []).filter { $0.path.hasPrefix("/") }
+    }
+    /// What `autonomyNoSecrets` takes away from this project's chats, for the user; nil when it takes nothing away or may not run.
+    public static func noSecretsStrippedSummary(for project: Project, catalog: AgentRoleCatalog = AgentRoleCatalog(),
+                                                language: AppLanguage = L10n.language) -> String? {
+        guard let base = noSecretsBase(for: project, catalog: catalog) else { return nil }
+        let access = base.profile(for: project)
+        var parts: [String] = []
+        func add(_ russian: String, _ english: String, count: Int) {
+            if count > 0 { parts.append(L10n.text("\(russian): \(count)", "\(english): \(count)", language: language)) }
+        }
+        add("элементы Связки ключей", "Keychain items", count: project.keychainItems?.count ?? 0)
+        add("прокси-ключи", "proxy credentials", count: project.proxyCredentials?.count ?? 0)
+        add("внешние папки", "extra folders", count: access.extraRoots.count)
+        add("MCP-серверы проекта", "project MCP servers", count: access.mcpServers?.count ?? 0)
+        if access.developmentEnvFiles == true { parts.append(L10n.text("файлы .env*", ".env* files", language: language)) }
+        if access.browser != .off { parts.append(L10n.text("браузер", "the browser", language: language)) }
+        if access.connectors != .off { parts.append(L10n.text("коннекторы", "connectors", language: language)) }
+        parts += project.resolvedAccessPresets.filter { noSecretsExcludedPresets.contains($0.id) }.map { $0.title(language: language) }
+        parts += RoleAddOn.allCases.filter { project.chatRoleAddOns?.contains($0.rawValue) == true }.map { $0.title(language: language) }
+        guard !parts.isEmpty else { return nil }
+        return L10n.text("Недоступно в этом запуске: ", "Not available in this run: ", language: language) + parts.joined(separator: ", ") + "."
+    }
+}
+
+extension AgentPermissionProfile.CommandSandbox {
+    /// Drops trusted commands that overlap with `excluded`, either way round: "git" would also trust "git push".
+    fileprivate mutating func removeTrusted(_ excluded: [String]) {
+        func words(_ command: String) -> [String] { command.split(whereSeparator: \.isWhitespace).map(String.init) }
+        let excluded = excluded.map(words)
+        unsandboxed.removeAll { command in
+            var words = words(command)
+            if let executable = words.first { words[0] = (executable as NSString).lastPathComponent }
+            return excluded.contains { $0.starts(with: words) || words.starts(with: $0) }
+        }
+    }
 }
 
 /// An extra permission a chat adds to its role instead of switching to a wider one.
@@ -159,6 +233,8 @@ public enum AgentRoleID {
     public static let reader = "reader", editor = "editor", developer = "developer", routineOperator = "routine-operator", fullOperator = "operator"
     /// Internal: only the app starts chats with it.
     public static let autonomyFixWorker = "autonomy-fix-worker"
+    /// Internal: the project's own chat role without secrets, outside folders and browser, for launches of the coordinator.
+    public static let autonomyNoSecrets = "autonomy-no-secrets"
     /// Internal roles of any build start with this.
     static let internalPrefix = "autonomy-"
     public static let order = [reader, editor, developer, routineOperator, fullOperator]
@@ -208,6 +284,14 @@ public struct AgentRoleCatalog: Codable, Hashable, Sendable {
                                  connectors: .off, cookieImport: .none, approvals: .ask,
                                  commandInspection: .init(deny: preset(AgentRoleID.developer).profile.commandInspection.deny + ["git push", "gh ", "codesign"],
                                                           ask: preset(AgentRoleID.developer).profile.commandInspection.ask)),
+                  acceptsExtraRoots: false),
+        // Its rights come from the project's chat role (`AgentRole.noSecretsProfile`); the profile here only bounds what that can be.
+        AgentRole(id: AgentRoleID.autonomyNoSecrets, titleRU: "Без секретов", titleEN: "No secrets",
+                  summaryRU: "Служебная роль Switchboard: роль проекта без Связки ключей, внешних папок, файлов .env, браузера и коннекторов.",
+                  summaryEN: "Internal Switchboard role: the project's role without the Keychain, outside folders, .env files, browser and connectors.",
+                  profile: .init(filesystem: .project(extraRoots: []), network: true, webSearch: true, shell: .on, projectWrites: .silent, browser: .off,
+                                 connectors: .off, cookieImport: .none, approvals: .ask,
+                                 commandInspection: preset(AgentRoleID.developer).profile.commandInspection),
                   acceptsExtraRoots: false)
     ]
     public static func internalRole(_ id: String) -> AgentRole? { internalRoles.first { $0.id == id } }
@@ -257,7 +341,7 @@ extension Chat {
     /// The rights of this chat in its project: its role, its add-ons and the limits of the Overview coordinator.
     public func permissions(in project: Project, catalog: AgentRoleCatalog, sharedRoots: [AgentPermissionProfile.Root]) -> AgentPermissionProfile {
         resolvedRole(in: project, catalog: catalog)
-            .profile(for: project, addOns: resolvedAddOns(in: project), sharedRoots: sharedRoots, coordinator: isCoordinator)
+            .profile(for: project, addOns: resolvedAddOns(in: project), sharedRoots: sharedRoots, coordinator: isCoordinator, catalog: catalog)
     }
     public var inheritsProjectRole: Bool { !isCoordinator && roleID == nil && inheritsProjectAccess == true }
     /// The Overview coordinator has no add-ons (`AgentRole.profile(for:addOns:sharedRoots:coordinator:)`).

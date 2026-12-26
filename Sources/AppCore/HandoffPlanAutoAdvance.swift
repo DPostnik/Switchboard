@@ -2,6 +2,28 @@ import CryptoKit
 import Foundation
 import AgentContract
 
+/// How an approved step finds its agent. An unknown mode reads as `pinned`; the step digest then no longer matches.
+public enum HandoffStepRoutingMode: String, Codable, Equatable, CaseIterable, Sendable, UnknownTolerantEnum {
+    /// The approved agent and model only.
+    case pinned
+    /// Whichever of the approved `allowedRoutes` has quota at launch.
+    case autoQuota
+    public static var unknownFallback: Self { .pinned }
+}
+
+/// One agent and model the user approved for an `autoQuota` step.
+public struct HandoffPlanApprovedRoute: Codable, Equatable, Sendable {
+    public let agent: AgentConnectionID
+    public let model: String?
+    public let effort: String?
+    public let roleProfileDigest: String
+    public init(agent: AgentConnectionID, model: String?, effort: String?, roleProfileDigest: String) {
+        self.agent = agent; self.roleProfileDigest = roleProfileDigest
+        self.model = HandoffPlanAutoAdvance.normalizedSelection(model)
+        self.effort = HandoffPlanAutoAdvance.normalizedSelection(effort)
+    }
+}
+
 /// Approved per-step snapshot stored in `HandoffPlanControl.approvedSteps` when the user opts into `autoAdvance`.
 /// Its `digest` covers only immutable step intent and execution target (excluding runtime fields like `status`,
 /// `summary`, `commitSHA`, `nextStepNotes`, and `proposalID`), so it remains stable across 1->2->3...->N transitions.
@@ -21,6 +43,11 @@ public struct HandoffPlanApprovedStep: Codable, Equatable, Sendable {
     /// Content of the approved role (`HandoffPlanAutoAdvance.roleProfileDigest`): a custom role can gain rights under the same ID.
     /// `nil` in steps approved before this field existed; those are checked by role ID only.
     public var roleProfileDigest: String?
+    /// `nil` means `.pinned`, as in every step approved before routing existed.
+    public var routingMode: HandoffStepRoutingMode?
+    /// The project role that `autonomyNoSecrets` narrows in this step.
+    public var baseRoleID: String?
+    public var allowedRoutes: [HandoffPlanApprovedRoute]?
     public var digest: String
 
     public init(
@@ -32,6 +59,9 @@ public struct HandoffPlanApprovedStep: Codable, Equatable, Sendable {
         roleAddOns: [String]? = nil,
         skipVerifyBuild: Bool? = nil,
         roleProfileDigest: String? = nil,
+        routingMode: HandoffStepRoutingMode? = nil,
+        baseRoleID: String? = nil,
+        allowedRoutes: [HandoffPlanApprovedRoute]? = nil,
         digest: String
     ) {
         self.agent = agent
@@ -42,11 +72,15 @@ public struct HandoffPlanApprovedStep: Codable, Equatable, Sendable {
         self.roleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(roleAddOns)
         self.skipVerifyBuild = skipVerifyBuild
         self.roleProfileDigest = roleProfileDigest
+        self.routingMode = routingMode
+        self.baseRoleID = baseRoleID
+        self.allowedRoutes = allowedRoutes
         self.digest = digest
     }
 
     private enum CodingKeys: String, CodingKey {
-        case agent, roleID, effectiveRoleID, model, effort, roleAddOns, skipVerifyBuild, roleProfileDigest, digest
+        case agent, roleID, effectiveRoleID, model, effort, roleAddOns, skipVerifyBuild, roleProfileDigest
+        case routingMode, baseRoleID, allowedRoutes, digest
     }
 
     public init(from decoder: Decoder) throws {
@@ -59,6 +93,9 @@ public struct HandoffPlanApprovedStep: Codable, Equatable, Sendable {
         roleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(try container.decodeIfPresent([String].self, forKey: .roleAddOns))
         skipVerifyBuild = try container.decodeIfPresent(Bool.self, forKey: .skipVerifyBuild)
         roleProfileDigest = try container.decodeIfPresent(String.self, forKey: .roleProfileDigest)
+        routingMode = try container.decodeIfPresent(HandoffStepRoutingMode.self, forKey: .routingMode)
+        baseRoleID = try container.decodeIfPresent(String.self, forKey: .baseRoleID)
+        allowedRoutes = try container.decodeIfPresent([HandoffPlanApprovedRoute].self, forKey: .allowedRoutes)
         digest = try container.decode(String.self, forKey: .digest)
     }
 }
@@ -92,6 +129,8 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
     case coordinatorPaused
     case coordinatorMandatePaused
     case coordinatorGuardrailBlocked
+    /// The step ran without the project's secrets and needed one.
+    case narrowAccessBlocked
 
     /// Must satisfy `requiresReapproval`: the unknown reason may be a security change.
     public static var unknownFallback: Self { .planModified }
@@ -114,6 +153,7 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
     /// Transient pauses can be resumed directly after verifying that saved digests still match.
     public var isTransient: Bool {
         !requiresReapproval && self != .boundaryCrossing && self != .planCancelled && self != .operatorRoleNotAutoLaunched
+            && self != .narrowAccessBlocked
     }
 
     public func localizedDescription(language: AppLanguage = L10n.language) -> String {
@@ -192,6 +232,9 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
         case .coordinatorGuardrailBlocked:
             return L10n.text("Координатор не может запустить следующий шаг: его права выключены, мало квоты, исчерпан бюджет запусков или доступ проекта слишком широкий. Проверь шаги и подтверди автозапуск сам.",
                              "The coordinator cannot launch the next step: its permission is off, quota is low, the launch budget is spent, or the project's access is too wide. Review the steps and confirm auto-advance yourself.", language: language)
+        case .narrowAccessBlocked:
+            return L10n.text("Шагу нужен ключ, файл .env или внешняя папка, а он работал без секретов. Запусти его вручную с полными правами проекта.",
+                             "The step needs a secret, an .env file or an outside folder, but it ran without them. Launch it manually with the project's full access.", language: language)
         }
     }
 }
@@ -351,7 +394,8 @@ public enum HandoffPlanAutoAdvance {
         return RoleAddOn.allCases.filter(valid.contains).map(\.rawValue)
     }
 
-    /// SHA-256 over immutable plan metadata (`title`, `documentPath`, `documentProjectID`, `sharedContext`, ordered `[step.id]`).
+    /// SHA-256 over immutable plan metadata (`title`, `documentPath`, `documentProjectID`, `sharedContext`, ordered `[step.id]`),
+    /// plus what the steps need (`required…`) once any step names it, so plans without needs keep their digest.
     public static func planImmutableDigest(for plan: HandoffPlan) -> String {
         var fields: [String] = [
             "v1",
@@ -362,6 +406,16 @@ public enum HandoffPlanAutoAdvance {
             String(plan.steps.count)
         ]
         fields.append(contentsOf: plan.steps.map { $0.id.lowercased() })
+        if plan.steps.contains(where: { $0.requiredKeychainItems != nil || $0.requiredExtraRoots != nil || $0.requiredDevEnvFiles != nil }) {
+            fields.append("requirements")
+            for step in plan.steps {
+                for list in [step.requiredKeychainItems, step.requiredExtraRoots] {
+                    fields.append(list.map { String($0.count) } ?? "")
+                    fields.append(contentsOf: list ?? [])
+                }
+                fields.append(step.requiredDevEnvFiles.map { $0 ? "1" : "0" } ?? "")
+            }
+        }
         return sha256Hex(fields)
     }
 
@@ -370,7 +424,8 @@ public enum HandoffPlanAutoAdvance {
     /// `roleAddOns`, and `skipVerifyBuild`).
     /// Preserves `v1` when `model`, `effort`, `roleAddOns`, and `skipVerifyBuild` are unset, `v2` when only
     /// `model`/`effort` are set, `v3` when `roleAddOns` are set, and `v4` when `skipVerifyBuild == true`
-    /// so already-approved plans remain valid across upgrades.
+    /// so already-approved plans remain valid across upgrades. `v5` covers all fields and the routing ones; a build without
+    /// it computes another digest and pauses the plan.
     public static func stepDigest(
         for step: HandoffPlanStep,
         agent: AgentConnectionID,
@@ -379,14 +434,19 @@ public enum HandoffPlanAutoAdvance {
         model: String?,
         effort: String?,
         roleAddOns: [String]? = nil,
-        skipVerifyBuild: Bool? = nil
+        skipVerifyBuild: Bool? = nil,
+        routingMode: HandoffStepRoutingMode? = nil,
+        baseRoleID: String? = nil,
+        allowedRoutes: [HandoffPlanApprovedRoute]? = nil
     ) -> String {
         let normalizedModel = normalizedSelection(model)
         let normalizedEffort = normalizedSelection(effort)
         let normalizedAddOns = normalizedRoleAddOns(roleAddOns)
         let skipsVerifyBuild = skipVerifyBuild == true
         let version: String
-        if skipsVerifyBuild {
+        if routingMode == .autoQuota || baseRoleID != nil || allowedRoutes != nil {
+            version = "v5"
+        } else if skipsVerifyBuild {
             version = "v4"
         } else if normalizedAddOns != nil {
             version = "v3"
@@ -408,7 +468,7 @@ public enum HandoffPlanAutoAdvance {
             roleID ?? "",
             effectiveRoleID
         ]
-        if version == "v2" || version == "v3" || version == "v4" {
+        if version != "v1" {
             fields.append(normalizedModel ?? "")
             fields.append(normalizedEffort ?? "")
         }
@@ -418,16 +478,34 @@ public enum HandoffPlanAutoAdvance {
         if version == "v4" {
             fields.append("1")
         }
+        if version == "v5" {
+            // Unlike in `v3`, inherited add-ons and an explicit empty list must differ here: the version does not tell them apart.
+            fields.append(normalizedAddOns.map { "=" + $0.joined(separator: ",") } ?? "")
+            fields.append(skipsVerifyBuild ? "1" : "0")
+            fields.append((routingMode ?? .pinned).rawValue)
+            fields.append(baseRoleID.map { "=" + $0 } ?? "")
+            fields.append(allowedRoutes.map { String($0.count) } ?? "")
+            for route in allowedRoutes ?? [] {
+                fields += [route.agent.agent.rawValue, route.agent.id.uuidString.lowercased(), route.model ?? "", route.effort ?? "", route.roleProfileDigest]
+            }
+        }
         return sha256Hex(fields)
     }
 
     /// SHA-256 over the rights a role grants. Titles and summaries are left out: renaming a role changes no rights.
     public static func roleProfileDigest(for role: AgentRole) -> String {
+        sha256Hex([role.id, role.acceptsExtraRoots ? "1" : "0", encoded(role.profile)])
+    }
+    /// The same for a role that narrows the project's own one (`autonomyNoSecrets`): `profile` is the result for the project, so
+    /// a change of the base role or of the project's access also changes the digest.
+    public static func roleProfileDigest(for role: AgentRole, baseRoleID: String, profile: AgentPermissionProfile) -> String {
+        sha256Hex([role.id, "base", baseRoleID, encoded(profile)])
+    }
+    private static func encoded(_ profile: AgentPermissionProfile) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         // A profile that cannot be encoded never matches an approved one, so the plan pauses instead of launching.
-        let profile = (try? encoder.encode(role.profile)).map { String(decoding: $0, as: UTF8.self) } ?? UUID().uuidString
-        return sha256Hex([role.id, role.acceptsExtraRoots ? "1" : "0", profile])
+        return (try? encoder.encode(profile)).map { String(decoding: $0, as: UTF8.self) } ?? UUID().uuidString
     }
 
     /// True when the approved role grants other rights now. Steps approved without a profile digest cannot tell.
@@ -445,7 +523,10 @@ public enum HandoffPlanAutoAdvance {
         effort: String?,
         roleAddOns: [String]? = nil,
         skipVerifyBuild: Bool? = nil,
-        roleProfileDigest: String? = nil
+        roleProfileDigest: String? = nil,
+        routingMode: HandoffStepRoutingMode? = nil,
+        baseRoleID: String? = nil,
+        allowedRoutes: [HandoffPlanApprovedRoute]? = nil
     ) -> HandoffPlanApprovedStep {
         let normalizedModel = normalizedSelection(model)
         let normalizedEffort = normalizedSelection(effort)
@@ -460,6 +541,9 @@ public enum HandoffPlanAutoAdvance {
             roleAddOns: normalizedAddOns,
             skipVerifyBuild: normalizedSkipVerifyBuild,
             roleProfileDigest: roleProfileDigest,
+            routingMode: routingMode,
+            baseRoleID: baseRoleID,
+            allowedRoutes: allowedRoutes,
             digest: stepDigest(
                 for: step,
                 agent: agent,
@@ -468,7 +552,10 @@ public enum HandoffPlanAutoAdvance {
                 model: normalizedModel,
                 effort: normalizedEffort,
                 roleAddOns: normalizedAddOns,
-                skipVerifyBuild: normalizedSkipVerifyBuild
+                skipVerifyBuild: normalizedSkipVerifyBuild,
+                routingMode: routingMode,
+                baseRoleID: baseRoleID,
+                allowedRoutes: allowedRoutes
             )
         )
     }
@@ -610,7 +697,10 @@ public enum HandoffPlanAutoAdvance {
             model: approved.model,
             effort: approved.effort,
             roleAddOns: approved.roleAddOns,
-            skipVerifyBuild: approved.skipVerifyBuild
+            skipVerifyBuild: approved.skipVerifyBuild,
+            routingMode: approved.routingMode,
+            baseRoleID: approved.baseRoleID,
+            allowedRoutes: approved.allowedRoutes
         )
         guard approved.digest == expectedStepDigest else {
             return .pause(.planModified)

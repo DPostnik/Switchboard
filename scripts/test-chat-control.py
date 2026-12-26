@@ -106,6 +106,21 @@ class ChatControlTests(unittest.TestCase):
                           "title": "Plan", "message": "Launched"})
         self.assertEqual((taken[0][0]["planID"], taken[0][0]["autoAdvance"]), (plan["plan_id"], False))
 
+    def test_only_launches_reopen_a_closed_step_and_the_app_reads_the_same_key(self):
+        plan = {"plan_id": "0f0e0d0c-1111-4222-8333-444455556666", "reason": "Asked"}
+        reopening = [name for name, arguments in self.module.ARGUMENTS.items() if "reopen_dismissed_step_id" in arguments]
+        self.assertEqual(reopening, ["launch_plan", "advance_plan_step"])
+        for name in reopening:
+            for value in ("a title", "", 1, None):
+                with self.subTest(name=name, value=value), self.assertRaises(ValueError):
+                    self.module.validated(name, {**plan, "reopen_dismissed_step_id": value})
+            taken = self.app(status="done", message="Launched")
+            self.call(name, {**plan, "reopen_dismissed_step_id": " s-1 "})
+            self.assertEqual(taken[0][0]["reopenDismissedStepID"], "s-1")
+        request = (RUNTIME.parent / "Sources/AppCore/CoordinatorChatControlRequests.swift").read_text(encoding="utf-8")
+        for key in self.module.REQUEST_KEYS.values():
+            self.assertRegex(request, rf"public var {key}: ")
+
     def test_invalid_arguments_write_nothing(self):
         chat = {"chat_id": "AB-1", "reason": "Asked"}
         for name, arguments in [

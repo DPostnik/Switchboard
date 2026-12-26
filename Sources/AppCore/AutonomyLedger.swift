@@ -177,6 +177,39 @@ public actor AutonomyLedger {
         }
     }
 
+    // MARK: - Launch attempts
+
+    public static func antiSpinKey(planID: String, stepID: String) -> String { planID.lowercased() + ":" + stepID.lowercased() }
+    /// How often the app really tried to launch this step on its own (`AutonomyAntiSpinPolicy`).
+    public func launchAttemptCount(planID: String, stepID: String) throws -> Int {
+        try withDatabase { try Self.launchAttempts($0, Self.antiSpinKey(planID: planID, stepID: stepID)) }
+    }
+    /// Counts a launch that starts now. A launch that `AutonomyLaunchGate` refused is not one and must not be counted.
+    @discardableResult public func recordRealLaunchAttempt(planID: String, stepID: String, at now: Date = Date()) throws -> Int {
+        let key = Self.antiSpinKey(planID: planID, stepID: stepID)
+        return try transaction { db in
+            try Self.run(db, """
+                INSERT INTO launch_attempts (key, attempts, last_attempt) VALUES (?,1,?)
+                ON CONFLICT(key) DO UPDATE SET attempts = attempts + 1, last_attempt = excluded.last_attempt
+                """, [.text(key), .real(now)])
+            return try Self.launchAttempts(db, key)
+        }
+    }
+    /// Forgets the attempts of every step of a plan, for example after the user approved it again.
+    public func clearLaunchAttempts(planID: String) throws {
+        let prefix = Self.antiSpinKey(planID: planID, stepID: "")
+        try transaction { try Self.run($0, "DELETE FROM launch_attempts WHERE substr(key, 1, length(?)) = ?", [.text(prefix), .text(prefix)]) }
+    }
+    private static func launchAttempts(_ db: OpaquePointer, _ key: String) throws -> Int {
+        let statement = try prepare(db, "SELECT attempts FROM launch_attempts WHERE key = ?", [.text(key)])
+        defer { sqlite3_finalize(statement) }
+        switch sqlite3_step(statement) {
+        case SQLITE_ROW: return Int(sqlite3_column_int64(statement, 0))
+        case SQLITE_DONE: return 0
+        default: throw failure
+        }
+    }
+
     /// Start-up maintenance. Deletes by the closed states, so open incidents stay, also those in a state of a newer build.
     public func sweep(now: Date = Date()) throws {
         try transaction { db in
@@ -187,6 +220,7 @@ public actor AutonomyLedger {
             // Also those of incidents that an older build swept, which does not know this table.
             for table in ["incident_diagnoses", "fix_runs"] { try Self.run(db, "DELETE FROM \(table) WHERE incident NOT IN (SELECT id FROM incidents)", []) }
             try Self.run(db, "DELETE FROM fix_attempts WHERE date < ?", [cutoff])
+            try Self.run(db, "DELETE FROM launch_attempts WHERE last_attempt < ?", [cutoff])
         }
         try flush()
     }
@@ -299,6 +333,7 @@ public actor AutonomyLedger {
                 bundle_sha256 TEXT NOT NULL, state TEXT NOT NULL, issued REAL NOT NULL, updated REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS fix_runs (incident TEXT PRIMARY KEY, updated REAL NOT NULL, run TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS fix_attempts (kind TEXT NOT NULL, fingerprint TEXT NOT NULL, date REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS launch_attempts (key TEXT PRIMARY KEY, attempts INTEGER NOT NULL, last_attempt REAL NOT NULL);
             """)
         connection = opened
         return db

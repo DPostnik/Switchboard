@@ -183,28 +183,26 @@ Do not reopen these without the user. Full specifications live in the topic guid
   `archive_chat`/`unarchive_chat` and chat control (send, stop, continue, model, list of pending
   requests). A mutating call needs the per-launch token and a turn the user started; app-started turns
   are refused, and a send at the user's request needs no second confirmation for any active chat.
-  With the user's autonomy switch on (default off), the app itself writes quiet digests (isolated,
-  no tools) and stops and continues a silent turn once with a fixed text: never during an open tool
-  call or card, for `Operator` or outside `nono`, within budgets and at 20% quota or more.
+  With autonomy on (default off), the app itself writes quiet digests (isolated, no tools) and once stops
+  and continues a silent turn (budgets, 20% quota): never in an open tool call or card, for `Operator` or outside `nono`.
   Yellow approvals (invariant 5) follow the access mode: `off`, `trial` (default: a recommendation on
   the card, no answer) or `live` (`allowOnce` alone; any doubt, failure or 25 s goes to the user).
   `decide_access_request` passes on the user's decision only in a user turn, in `live`, never on red.
-  Launching handoff cards and plan steps (2026-12-26) needs a user turn and a second switch, the launch
-  mandate (default off, works only with autonomy). The target keeps its project role; `Operator`, the
-  user's Chrome, mail/connectors, Keychain or proxy secrets, no sandbox or no `nono`, quota under 20%
-  and a spent budget (6 an hour, 20 a day) refuse. Plans it manages repeat these checks before every
-  auto-advance launch and pause when a switch goes off. Its chats carry a visible badge.
-  It answers no other approval and never gets `run_coding_worker`, diagnostics or restart. Accepted
-  residual risk: Codex only approximates the missing shell (read-only sandbox). Details:
-  [`guides/permissions/channel3-tools.md`](guides/permissions/channel3-tools.md).
+  Launching cards and plan steps (2026-12-26) needs a user turn and the launch mandate (default off, only
+  with autonomy). The target keeps its role; `Operator`, the user's Chrome, mail/connectors, no sandbox or
+  no `nono` refuse. A project with Keychain or proxy secrets runs as `autonomy-no-secrets`: its role without
+  them, extra roots, `.env*`, browser and add-ons; a refused secret stops the plan for the user.
+  `AutonomyLaunchGate` limits every launch without the user's click (1-3 agents, quota, budgets, attempts,
+  breaker), auto-advance too. A closed step card returns only by its exact ID in a user turn.
+  It answers no other approval and never gets `run_coding_worker`, diagnostics or restart. Accepted risk:
+  Codex only approximates the missing shell. Details: [`channel3-tools.md`](guides/permissions/channel3-tools.md).
 - **Autonomous self-healing (2026-12-26):** opt-in (`off`/`shadow`/`live`, needs autonomy; `off` projects
   excluded). `shadow` diagnoses without tools; `live` (Switchboard only) runs `autonomy-fix-worker` (no
   `github`/`apple-signing`/extra roots/Keychain/add-ons/restart; fail-closed downgrade), 3 `nono` stages
   from `git archive <baseSHA>`, independent evaluation, Watchdog idle restart, and 10-min soak before
   publish; protected paths or `PendingAction` quarantine (`channel3-tools.md`, `nono-mediation.md`).
 - **Other standing decisions:** sub-agents inherit parent rights; newer stored rights fail closed on
-  downgrade; voice dictation, Web remote/Overview, handoffs/plans, cross-review, coding worker, backlog,
-  app-state/schedule tools, parked tabs, card actions and retired surfaces live in section 5 guides.
+  downgrade; other surfaces (dictation, Web, plans, cross-review, backlog, cards) live in section 5 guides.
 
 ## 5. Current state and topic guides
 

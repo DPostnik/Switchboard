@@ -181,7 +181,7 @@ enum RunningBuildWake {
     /// Only a chat that may run commands in this repository can commit here.
     private func canLand(_ id: String, in model: WorkspaceModel) -> Bool {
         guard let chat = model.chat(id), let project = model.project(chat.projectID),
-              chat.resolvedRole(in: project, catalog: model.roleCatalog).profile(for: project).shell != .off else { return false }
+              chat.resolvedRole(in: project, catalog: model.roleCatalog).profile(for: project, catalog: model.roleCatalog).shell != .off else { return false }
         return isHostAppChat(id, in: model)
     }
 

@@ -139,9 +139,9 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     public var approvedSteps: [String: HandoffPlanApprovedStep]
     public var stepOverrides: [String: HandoffPlanStepOverride]
     public var pausedReason: HandoffPlanPauseReason? {
-        didSet { if pausedReason != .targetUnavailable { pausedDetail = nil } }
+        didSet { if pausedReason != .targetUnavailable, pausedReason != .coordinatorGuardrailBlocked { pausedDetail = nil } }
     }
-    /// What exactly is unavailable while `pausedReason` is `.targetUnavailable`, in the app language of that moment.
+    /// What exactly is unavailable (`.targetUnavailable`) or refused (`.coordinatorGuardrailBlocked`), in the app language of that moment.
     public var pausedDetail: String?
     public var evaluatedAutoAdvanceStepIDs: Set<String>
     /// Set on plans of the coordinator made since digests exist; an earlier plan never gets one.
@@ -234,6 +234,12 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
     public var effort: String?
     /// Optional suggestion from `create_handoff_plan` to disable verify build for this step (overridden by manual UI selection).
     public var skipVerifyBuild: Bool?
+    /// Keychain services the step cannot work without. Any of the three needs keeps the step from starting without secrets.
+    public var requiredKeychainItems: [String]?
+    /// Folders outside the project the step cannot work without.
+    public var requiredExtraRoots: [String]?
+    /// The step cannot work without the project's `.env*` files.
+    public var requiredDevEnvFiles: Bool?
     public var status: HandoffPlanStepStatus
     public var proposalID: String?
     /// Nil for an unfinished step and for steps completed before results existed.
@@ -257,6 +263,9 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
         model: String? = nil,
         effort: String? = nil,
         skipVerifyBuild: Bool? = nil,
+        requiredKeychainItems: [String]? = nil,
+        requiredExtraRoots: [String]? = nil,
+        requiredDevEnvFiles: Bool? = nil,
         status: HandoffPlanStepStatus = .pending,
         proposalID: String? = nil,
         result: HandoffPlanStepResult? = nil,
@@ -277,6 +286,9 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
         self.model = HandoffPlanAutoAdvance.normalizedSelection(model)
         self.effort = HandoffPlanAutoAdvance.normalizedSelection(effort)
         self.skipVerifyBuild = skipVerifyBuild == true ? true : nil
+        self.requiredKeychainItems = requiredKeychainItems
+        self.requiredExtraRoots = requiredExtraRoots
+        self.requiredDevEnvFiles = requiredDevEnvFiles
         self.status = status
         self.proposalID = proposalID
         self.result = result
@@ -738,7 +750,9 @@ public enum HandoffPlanStore {
             plan.steps.append(HandoffPlanStep(
                 id: step.id, title: step.title, targetProjectID: step.targetProjectID, targetProjectName: step.targetProjectName,
                 prompt: step.prompt, useWorktree: step.useWorktree, acceptanceCriteria: step.acceptanceCriteria,
-                model: step.model, effort: step.effort, skipVerifyBuild: step.skipVerifyBuild))
+                model: step.model, effort: step.effort, skipVerifyBuild: step.skipVerifyBuild,
+                requiredKeychainItems: step.requiredKeychainItems, requiredExtraRoots: step.requiredExtraRoots,
+                requiredDevEnvFiles: step.requiredDevEnvFiles))
         }
     }
 
@@ -760,6 +774,9 @@ public enum HandoffPlanStore {
             plan.steps[index].useWorktree = step.useWorktree
             plan.steps[index].model = step.model
             plan.steps[index].effort = step.effort
+            plan.steps[index].requiredKeychainItems = step.requiredKeychainItems
+            plan.steps[index].requiredExtraRoots = step.requiredExtraRoots
+            plan.steps[index].requiredDevEnvFiles = step.requiredDevEnvFiles
         }
     }
 

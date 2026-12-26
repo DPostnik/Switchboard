@@ -153,14 +153,28 @@ public struct AutonomyWarningRingBuffer: Sendable {
     }
 }
 
-/// Stops autonomous work after repeated system failures; only `reset` closes it again.
+/// Stops autonomous work after repeated system failures; only `reset` closes it again. A stored breaker this build cannot
+/// read is open: what it held may have been a failure.
 public struct AutonomyCircuitBreaker: Codable, Hashable, Sendable {
     public static let threshold = 3
     public static let window: TimeInterval = 900
     public private(set) var failures: [Date] = []
     public private(set) var openedAt: Date?
-    public var isOpen: Bool { openedAt != nil }
+    public private(set) var isCorrupt = false
+    public var isOpen: Bool { openedAt != nil || isCorrupt }
     public init() {}
+    private enum CodingKeys: String, CodingKey { case failures, openedAt, isCorrupt }
+    public init(from decoder: any Decoder) throws {
+        do {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            failures = try container.decode([Date].self, forKey: .failures)
+            openedAt = try container.decodeIfPresent(Date.self, forKey: .openedAt)
+            isCorrupt = try container.decodeIfPresent(Bool.self, forKey: .isCorrupt) ?? false
+        } catch is DecodingError {
+            failures = []; openedAt = Date(); isCorrupt = true
+            decoder.recordDowngrade()
+        }
+    }
 
     /// Returns true when this failure opened the breaker.
     @discardableResult public mutating func recordFailure(at now: Date = Date()) -> Bool {

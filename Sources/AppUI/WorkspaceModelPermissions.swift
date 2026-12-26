@@ -2,7 +2,34 @@ import Foundation
 import AgentContract
 import AppCore
 
+/// The role of a plan step or card as it is now in its project, with what an approval of the step signs.
+struct HandoffStepRole {
+    let role: AgentRole
+    /// The project role that `role` narrows; nil unless `role` is `autonomyNoSecrets`.
+    let baseRoleID: String?
+    /// `role` resolved for the project.
+    let profile: AgentPermissionProfile
+    var profileDigest: String {
+        baseRoleID.map { HandoffPlanAutoAdvance.roleProfileDigest(for: role, baseRoleID: $0, profile: profile) }
+            ?? HandoffPlanAutoAdvance.roleProfileDigest(for: role)
+    }
+    var isUnrestricted: Bool { role.id == AgentRoleID.fullOperator || role.profile.effective.isUnrestricted }
+    /// The approved step grants other rights now.
+    func drifted(from approved: HandoffPlanApprovedStep) -> Bool {
+        approved.effectiveRoleID != role.id || approved.baseRoleID != baseRoleID
+            || HandoffPlanAutoAdvance.roleProfileDrifted(approved, current: profileDigest)
+    }
+}
+
 extension WorkspaceModel {
+    /// `roleID` nil is the project's own role; `roleAddOns` nil are the project's own add-ons.
+    func handoffStepRole(_ roleID: String?, in project: Project, roleAddOns: [String]? = nil) -> HandoffStepRole {
+        let role = roleID.flatMap { roleCatalog.role($0) } ?? project.chatRole(roleCatalog)
+        let addOns = roleAddOns.map { Set($0.compactMap(RoleAddOn.init(rawValue:))) } ?? Self.projectAddOns(project)
+        return HandoffStepRole(role: role, baseRoleID: role.id == AgentRoleID.autonomyNoSecrets ? project.chatRole(roleCatalog).id : nil,
+                               profile: role.profile(for: project, addOns: addOns, sharedRoots: sharedRoots, catalog: roleCatalog))
+    }
+
     /// The role as `agent` runs it: an agent that enforces audit roles (Antigravity) runs Routine operator as written,
     /// so its ledger rows and labels are not audit. Without a descriptor the role stays as written.
     func runningProfile(_ profile: AgentPermissionProfile, agent: AgentConnectionID?) -> AgentPermissionProfile {

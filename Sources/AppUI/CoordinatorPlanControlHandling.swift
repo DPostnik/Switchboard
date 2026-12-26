@@ -26,6 +26,8 @@ import Foundation
         var launchedChatID: String?
         var summary = ""
         var undo: CoordinatorActionRecord.Undo?
+        /// The launched chat has no secrets of its project (`autonomyNoSecrets`).
+        var narrowed = false
     }
 
     // MARK: Entry
@@ -77,6 +79,10 @@ import Foundation
         }
         recordPlanDecision(tool: request.action.rawValue, reason: result.ledgerReason, target: result.planID ?? request.proposalID, allowed: true,
                            outcome: ledgerOutcome(outcome ?? .done), projectID: result.projectID, requestID: request.id, turnID: turn.turnID)
+        if result.narrowed {
+            recordNarrowLaunch(tool: request.action.rawValue, target: launchTarget(planID: result.planID, stepID: result.stepID) ?? request.proposalID,
+                               outcome: ledgerOutcome(outcome ?? .done), projectID: result.projectID, requestID: request.id, turnID: turn.turnID)
+        }
         if let kind = result.logged, let outcome {
             logPlanAction(id: request.id, kind: kind, mode: .userRequested, outcome: outcome, planID: result.planID, chatID: result.launchedChatID,
                           title: result.title, projectID: result.projectID, summary: result.summary, reason: reason, undo: result.undo)
@@ -93,7 +99,7 @@ import Foundation
 
     /// Repeated after every wait: the turn, the switches or a restart may have changed meanwhile.
     private func checkPlanAuthority(_ turn: CoordinatorTurn, launches: Bool) throws {
-        guard !shuttingDown, coordinator.activeTurn?.nonce == turn.nonce else {
+        guard !shuttingDown, let active = coordinator.activeTurn, active.nonce == turn.nonce, active.trigger == .user else {
             throw PlanRefusal(L10n.text("Ход координатора уже закончился. Ничего не запущено.", "The coordinator's turn has already ended. Nothing was launched."))
         }
         guard launches else { return }
@@ -104,70 +110,173 @@ import Foundation
         guard !restartRequested, restartWaitingChatIDs.isEmpty else { throw PlanRefusal(HandoffPlanPauseReason.restartPending.localizedDescription()) }
     }
 
-    /// Why the coordinator may not start a chat in this project with these settings; nil when it may. An unknown value refuses.
-    func coordinatorLaunchRefusal(projectID: UUID, agent: AgentConnectionID, model: String?, effort: String?, roleAddOns: [String]?) -> String? {
-        guard let target = state.projects.first(where: { $0.id == projectID && !$0.isRemoved }) else {
-            return L10n.text("Целевой проект не найден.", "The target project was not found.")
-        }
-        func only(_ russian: String, _ english: String) -> String {
-            L10n.text("Координатор не запускает задачи в проекте «\(target.name)»: \(russian). Запустить может только пользователь.",
-                      "The coordinator does not launch tasks in \"\(target.name)\": \(english). Only the user can launch it.")
-        }
-        let role = target.chatRole(roleCatalog)
-        let addOns = roleAddOns.map { Set($0.compactMap(RoleAddOn.init(rawValue:))) } ?? Self.projectAddOns(target)
-        let access = role.profile(for: target, addOns: addOns, sharedRoots: sharedRoots).effective
-        guard role.id != AgentRoleID.fullOperator, !role.profile.effective.isUnrestricted, !access.isUnrestricted else {
-            return only("роль без ограничений", "its role has no limits")
-        }
-        guard !addOns.contains(.userChrome), access.browser != .appAndUserChrome else {
-            return only("доступен Chrome пользователя", "it can use the user's Chrome")
-        }
-        guard !addOns.contains(.mail), access.connectors == .off else {
-            return only("доступны почта или коннекторы", "it can use mail or connectors")
-        }
-        guard (target.keychainItems ?? []).isEmpty, (target.proxyCredentials ?? []).isEmpty else {
-            return only("доступны секреты из Связки ключей", "it can use Keychain secrets")
-        }
-        var probe = Chat(session: AgentSessionReference(connection: agent, nativeID: "coordinator-launch-check"), projectID: target.id, title: "", model: model ?? "")
-        probe.inheritsProjectAccess = true
-        probe.roleAddOns = roleAddOns
-        guard target.commandSandbox != false, runsUnderExternalBoundary(probe) else {
-            return only("команды не изолированы песочницей", "its commands are not confined by the sandbox")
-        }
-        return handoffSelectionIssue(agent: agent, model: model, effort: effort, project: target.id, allowsConnectOnLaunch: true)?.localizedDescription
+    /// The rights of a chat that the coordinator starts.
+    private struct LaunchAccess: Equatable {
+        /// `autonomyNoSecrets`; nil for the project's own role.
+        var roleID: String?
+        var roleAddOns: [String]?
+        /// What the narrowed chat does not have, for the reply; nil for the project's own role.
+        var disclosure: String?
     }
 
-    private func coordinatorLaunchQuotaAllows(_ agent: AgentConnectionID, model: String?, projectID: UUID) async -> Bool {
-        let model = model ?? HandoffPlanAutoAdvance.normalizedSelection(resolvedDefaultModel(agent, project: projectID))
-        return await freshCoordinatorQuota(agent, model: model, now: Date()) == .allowed
+    /// The rights for a chat the coordinator starts in this project with these settings. Throws the reason when it may start
+    /// none; an unknown value refuses. A project with Keychain secrets gets a chat without them (`autonomyNoSecrets`).
+    private func launchAccess(projectID: UUID, agent: AgentConnectionID, model: String?, effort: String?, roleAddOns: [String]?,
+                              step: HandoffPlanStep?) throws -> LaunchAccess {
+        guard let target = state.projects.first(where: { $0.id == projectID && !$0.isRemoved }) else {
+            throw PlanRefusal(L10n.text("Целевой проект не найден.", "The target project was not found."))
+        }
+        func only(_ russian: String, _ english: String) -> PlanRefusal {
+            PlanRefusal(L10n.text("Координатор не запускает задачи в проекте «\(target.name)»: \(russian). Запустить может только пользователь.",
+                                  "The coordinator does not launch tasks in \"\(target.name)\": \(english). Only the user can launch it."))
+        }
+        let own = handoffStepRole(nil, in: target, roleAddOns: roleAddOns)
+        guard !own.isUnrestricted, !own.profile.effective.isUnrestricted else { throw only("роль без ограничений", "its role has no limits") }
+        var access = LaunchAccess(roleAddOns: roleAddOns)
+        var probe = Chat(session: AgentSessionReference(connection: agent, nativeID: "coordinator-launch-check"), projectID: target.id, title: "", model: model ?? "")
+        if (target.keychainItems ?? []).isEmpty, (target.proxyCredentials ?? []).isEmpty {
+            let addOns = roleAddOns.map { Set($0.compactMap(RoleAddOn.init(rawValue:))) } ?? Self.projectAddOns(target)
+            guard !addOns.contains(.userChrome), own.profile.effective.browser != .appAndUserChrome else {
+                throw only("доступен Chrome пользователя", "it can use the user's Chrome")
+            }
+            guard !addOns.contains(.mail), own.profile.effective.connectors == .off else {
+                throw only("доступны почта или коннекторы", "it can use mail or connectors")
+            }
+            probe.inheritsProjectAccess = true
+        } else {
+            // The narrowed role is unreadable when the project's own one is in audit mode, unknown or unreadable.
+            guard handoffStepRole(AgentRoleID.autonomyNoSecrets, in: target).profile != AgentRole.unreadableProfile else {
+                throw only("его роль нельзя сузить до запуска без секретов", "its role cannot be narrowed to a run without secrets")
+            }
+            guard (step?.requiredKeychainItems ?? []).isEmpty, (step?.requiredExtraRoots ?? []).isEmpty, step?.requiredDevEnvFiles != true else {
+                throw only("шагу нужны секреты, внешние папки или файлы .env, а координатор запускает здесь только без них",
+                           "the step needs secrets, outside folders or .env files, and the coordinator launches here only without them")
+            }
+            var shown = target
+            if let roleAddOns { shown.chatRoleAddOns = roleAddOns }
+            access = LaunchAccess(roleID: AgentRoleID.autonomyNoSecrets, roleAddOns: [], disclosure: AgentRole.noSecretsStrippedSummary(for: shown, catalog: roleCatalog))
+            probe.roleID = access.roleID
+            probe.inheritsProjectAccess = false
+        }
+        probe.roleAddOns = access.roleAddOns
+        guard target.commandSandbox != false, runsUnderExternalBoundary(probe) else {
+            throw only("команды не изолированы песочницей", "its commands are not confined by the sandbox")
+        }
+        if let issue = handoffSelectionIssue(agent: agent, model: model, effort: effort, project: target.id, allowsConnectOnLaunch: true) {
+            throw PlanRefusal(issue.localizedDescription)
+        }
+        return access
+    }
+
+    private func launchModel(_ agent: AgentConnectionID, _ model: String?, projectID: UUID) -> String? {
+        model ?? HandoffPlanAutoAdvance.normalizedSelection(resolvedDefaultModel(agent, project: projectID))
     }
 
     private static var coordinatorQuotaRefusal: String {
         L10n.text("У агента осталось меньше 20 % лимита, или лимиты неизвестны.", "The agent has less than 20% of its limit left, or its limits are unknown.")
     }
 
-    private func checkLaunch(projectID: UUID, agent: AgentConnectionID, model: String?, effort: String?, roleAddOns: [String]?, turn: CoordinatorTurn) async throws {
-        if let refusal = coordinatorLaunchRefusal(projectID: projectID, agent: agent, model: model, effort: effort, roleAddOns: roleAddOns) { throw PlanRefusal(refusal) }
-        guard await coordinatorLaunchQuotaAllows(agent, model: model, projectID: projectID) else { throw PlanRefusal(Self.coordinatorQuotaRefusal) }
-        try checkPlanAuthority(turn, launches: true)
-        if let refusal = coordinatorLaunchRefusal(projectID: projectID, agent: agent, model: model, effort: effort, roleAddOns: roleAddOns) { throw PlanRefusal(refusal) }
-        guard (state.coordinatorWakeupBudget ?? .init()).allows(.taskLaunch, now: Date()) else { throw PlanRefusal(Self.coordinatorLaunchBudgetRefusal) }
+    /// `AutonomyLaunchGate` with what the app knows now. Only a refusal leaves a trace: its ledger row.
+    /// `reserved` says that this step or card already holds its slot.
+    private func autonomyLaunchDecision(_ entryPoint: AutonomyLaunchEntryPoint, approved: HandoffPlanApprovedStep, projectID: UUID, cardID: String,
+                                        plan: HandoffPlan?, step: HandoffPlanStep?, reserved: Bool) async -> AutonomyLaunchGate.Decision {
+        let ref = plan.flatMap { plan in step.map { HandoffPlanRef(planID: plan.id.lowercased(), stepID: $0.id.lowercased()) } }
+        var attempts: Int? = 0
+        if let ref { attempts = try? await autonomyIntake.ledger.launchAttemptCount(planID: ref.planID, stepID: ref.stepID) }
+        let decision = await AutonomyLaunchGate.evaluate(
+            entryPoint, step: approved, order: AutonomyQuotaRouter.order(state.autonomyProviderOrder), now: Date(),
+            conditions: {
+                let slots = AutonomyConcurrencyPolicy.liveSlotCount(state: state, busyChatIDs: Set(busyChatIDs).union(backgroundWorkChatIDs),
+                                                                    fixWorkerActive: autonomyEngine.isFixWorkerActive, excluding: reserved ? ref : nil)
+                return .init(state: state, liveSlots: slots + coordinatorAutomation.launchingCards.subtracting([cardID]).count, realAttempts: attempts)
+            },
+            access: { agent, model in
+                // The project may have gained secrets since the approval, so its rights are found again, not only the role.
+                guard let target = project(projectID), let support = agentState(agent).descriptor?.permissions,
+                      let access = try? launchAccess(projectID: projectID, agent: agent, model: model, effort: approved.effort, roleAddOns: approved.roleAddOns, step: step)
+                else { return nil }
+                let role = handoffStepRole(access.roleID, in: target, roleAddOns: access.roleAddOns)
+                return .init(role: role.role, baseRoleID: role.baseRoleID, profile: role.profile, runsUnderExternalBoundary: true, permissions: support)
+            },
+            quota: { coordinatorQuota($0, model: launchModel($0, $1, projectID: projectID), now: Date()) },
+            refreshQuota: { await self.freshCoordinatorQuota($0, model: self.launchModel($0, $1, projectID: projectID), now: Date()) })
+        if let reason = decision.ledgerReason, let refusal = decision.refusal {
+            recordPlanDecision(tool: "autonomy_launch", reason: reason, target: "\(refusal) " + (ref.map { "\($0.planID):\($0.stepID)" } ?? cardID), allowed: false,
+                               projectID: projectID, requestID: UUID().uuidString, turnID: entryPoint == .coordinator ? coordinator.activeTurn?.turnID : nil, source: "autonomy")
+        }
+        return decision
     }
 
-    private static var coordinatorLaunchBudgetRefusal: String {
-        L10n.text("Бюджет запусков исчерпан: не больше 6 в час и 20 в сутки.", "The launch budget is spent: at most 6 an hour and 20 a day.")
+    /// The last check of a launch that the user does not make, right before its work starts: takes one launch from the budget
+    /// and counts the attempt. Returns why it may not start; a refusal of the gate costs nothing.
+    func admitAutonomousLaunch(_ entryPoint: AutonomyLaunchEntryPoint, approved: HandoffPlanApprovedStep, projectID: UUID, cardID: String,
+                               plan: HandoffPlan?, step: HandoffPlanStep?) async -> AutonomyLaunchGate.Refusal? {
+        let decision = await autonomyLaunchDecision(entryPoint, approved: approved, projectID: projectID, cardID: cardID, plan: plan, step: step, reserved: true)
+        if let refusal = decision.refusal { return refusal }
+        // The caller starts the approved agent; another route of an `autoQuota` step is not what the gate allowed for it.
+        guard decision.route?.agent == approved.agent, decision.route?.model == approved.model else { return .noApprovedRoute }
+        let now = Date()
+        guard entryPoint == .coordinator ? consumeCoordinatorBudget(.taskLaunch, now: now) : consumeAutonomyQueueBudget(now: now) else { return .budgetSpent }
+        if let plan, let step {
+            do { try await autonomyIntake.ledger.recordRealLaunchAttempt(planID: plan.id, stepID: step.id) } catch {
+                AppLog.lifecycle.error("Launch attempt of plan \(plan.id, privacy: .public) was not counted, so it did not start: \(error.localizedDescription, privacy: .public)")
+                return .attemptsSpent
+            }
+        }
+        return nil
+    }
+
+    /// The pause of a managed plan after a refusal of the gate.
+    static func handoffPlanPause(for refusal: AutonomyLaunchGate.Refusal) -> (reason: HandoffPlanPauseReason, detail: String?) {
+        switch refusal {
+        case .mandateOff: (.coordinatorMandatePaused, nil)
+        case .roleChanged: (.roleChanged, nil)
+        default: (.coordinatorGuardrailBlocked, refusal.localizedDescription())
+        }
+    }
+
+    /// Every check of a launch at the user's request. The launch itself asks the gate again with its slot reserved.
+    private func checkLaunch(projectID: UUID, selection: (agent: AgentConnectionID, model: String?, effort: String?), roleAddOns: [String]?, cardID: String,
+                             plan: HandoffPlan? = nil, step: HandoffPlanStep? = nil, turn: CoordinatorTurn) async throws -> LaunchAccess {
+        func currentAccess() throws -> LaunchAccess {
+            try launchAccess(projectID: projectID, agent: selection.agent, model: selection.model, effort: selection.effort, roleAddOns: roleAddOns, step: step)
+        }
+        let access = try currentAccess()
+        guard let target = project(projectID) else { throw PlanRefusal(L10n.text("Целевой проект не найден.", "The target project was not found.")) }
+        let role = handoffStepRole(access.roleID, in: target, roleAddOns: access.roleAddOns)
+        let approved = HandoffPlanApprovedStep(agent: selection.agent, roleID: access.roleID, effectiveRoleID: role.role.id, model: selection.model, effort: selection.effort,
+                                               roleAddOns: access.roleAddOns, roleProfileDigest: role.profileDigest, baseRoleID: role.baseRoleID, digest: "")
+        let decision = await autonomyLaunchDecision(.coordinator, approved: approved, projectID: projectID, cardID: cardID, plan: plan, step: step, reserved: false)
+        try checkPlanAuthority(turn, launches: true)
+        if let refusal = decision.refusal { throw PlanRefusal(refusal.localizedDescription()) }
+        guard try currentAccess() == access else { throw PlanRefusal(AutonomyLaunchGate.Refusal.roleChanged.localizedDescription()) }
+        return access
+    }
+
+    /// The checks of a step that may launch later by itself. Slots, budgets and attempts count only at its launch.
+    private func checkFutureLaunch(_ step: HandoffPlanStep, config: ResolvedHandoffStepConfig, turn: CoordinatorTurn) async throws {
+        func check() throws {
+            _ = try launchAccess(projectID: step.targetProjectID, agent: config.agent, model: config.model, effort: config.effort, roleAddOns: config.roleAddOns, step: step)
+        }
+        try check()
+        let model = launchModel(config.agent, config.model, projectID: step.targetProjectID)
+        guard await freshCoordinatorQuota(config.agent, model: model, now: Date()) == .allowed else { throw PlanRefusal(Self.coordinatorQuotaRefusal) }
+        try checkPlanAuthority(turn, launches: true)
+        try check()
     }
 
     /// Why a plan the coordinator manages may not launch its next step now; nil when it may.
-    func coordinatorAutoAdvanceBlock(projectID: UUID, agent: AgentConnectionID, model: String?, effort: String?, roleAddOns: [String]?) async -> HandoffPlanPauseReason? {
-        guard state.coordinatorMayLaunch else { return .coordinatorMandatePaused }
-        let quota = await coordinatorLaunchQuotaAllows(agent, model: model, projectID: projectID)
-        guard state.coordinatorMayLaunch else { return .coordinatorMandatePaused }
-        guard quota, (state.coordinatorWakeupBudget ?? .init()).allows(.taskLaunch, now: Date()),
-              coordinatorLaunchRefusal(projectID: projectID, agent: agent, model: model, effort: effort, roleAddOns: roleAddOns) == nil else {
-            return .coordinatorGuardrailBlocked
-        }
-        return nil
+    func coordinatorAutoAdvanceBlock(plan: HandoffPlan, step: HandoffPlanStep) async -> (reason: HandoffPlanPauseReason, detail: String?)? {
+        guard state.coordinatorMayLaunch else { return (.coordinatorMandatePaused, nil) }
+        let key = step.id.lowercased(), control = handoffPlanControl(for: plan.id)
+        // Without an approval the plan pauses at the check of its digests.
+        guard let approved = control.approvedSteps[key] ?? control.approvedSteps[step.id] else { return nil }
+        do {
+            _ = try launchAccess(projectID: step.targetProjectID, agent: approved.agent, model: approved.model, effort: approved.effort, roleAddOns: approved.roleAddOns, step: step)
+        } catch { return (.coordinatorGuardrailBlocked, (error as? PlanRefusal)?.message) }
+        let decision = await autonomyLaunchDecision(.coordinatorManagedAutoAdvance, approved: approved, projectID: step.targetProjectID,
+                                                    cardID: HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step.id), plan: plan, step: step, reserved: false)
+        return decision.refusal.map(Self.handoffPlanPause)
     }
 
     /// The user turned a switch off: nothing the coordinator set up launches any more.
@@ -245,20 +354,21 @@ import Foundation
                                                          fallbackAgent: selection.agent, allowsConnectOnLaunch: true)
         }
         if let issue = selection.issue { throw PlanRefusal(issue.localizedDescription) }
-        try await checkLaunch(projectID: card.targetProjectID, agent: selection.agent, model: selection.model, effort: selection.effort, roleAddOns: nil, turn: turn)
+        let access = try await checkLaunch(projectID: card.targetProjectID, selection: (selection.agent, selection.model, selection.effort), roleAddOns: nil,
+                                           cardID: card.id, turn: turn)
         guard handoffProposals.contains(card) else {
             throw PlanRefusal(L10n.text("Карточка изменилась за время проверки. Ничего не запущено.", "The card changed during the check. Nothing was launched."))
         }
-        guard consumeCoordinatorBudget(.taskLaunch, now: Date()) else { throw PlanRefusal(Self.coordinatorLaunchBudgetRefusal) }
         let outcome = await launchHandoffProposalOutcome(
-            card.id, projectID: card.targetProjectID, agent: selection.agent, model: selection.model, effort: selection.effort,
-            title: card.title, prompt: card.prompt, useWorktree: card.useWorktree == true, openAfterLaunch: false, markWebVisible: false,
+            card.id, projectID: card.targetProjectID, agent: selection.agent, roleID: access.roleID, model: selection.model, effort: selection.effort,
+            roleAddOns: access.roleAddOns, title: card.title, prompt: card.prompt, useWorktree: card.useWorktree == true, openAfterLaunch: false, markWebVisible: false,
             reportUIError: false, launchedByCoordinator: true)
-        return launchResult(outcome, kind: .launchHandoff, reason: "coordinatorLaunchHandoff", title: card.title, projectID: card.targetProjectID, summary: card.title)
+        return launchResult(outcome, kind: .launchHandoff, reason: "coordinatorLaunchHandoff", title: card.title, projectID: card.targetProjectID, summary: card.title,
+                            access: access)
     }
 
     private func launchResult(_ outcome: HandoffLaunchOutcome, kind: CoordinatorActionRecord.Kind, reason: String, title: String, projectID: UUID,
-                              planID: String? = nil, stepID: String? = nil, summary: String) -> PlanControlResult {
+                              planID: String? = nil, stepID: String? = nil, summary: String, access: LaunchAccess? = nil) -> PlanControlResult {
         var result = PlanControlResult(message: "", logged: kind, ledgerReason: reason, title: title, projectID: projectID, planID: planID, stepID: stepID, summary: summary)
         switch outcome {
         case .launched(let chat):
@@ -272,6 +382,11 @@ import Foundation
             result.status = .uncertain
             result.message = L10n.text("Запуск не подтверждён. Проверь список чатов и не повторяй вызов.", "The launch is not confirmed. Check the chat list and do not repeat the call.")
         }
+        if result.status != .failed, access?.roleID == AgentRoleID.autonomyNoSecrets {
+            result.narrowed = true
+            result.message += " " + L10n.text("Чат работает в роли `autonomy-no-secrets`, без секретов проекта.", "The chat has the role `autonomy-no-secrets`, without the project's secrets.")
+            if let disclosure = access?.disclosure { result.message += " " + disclosure }
+        }
         if let planID, let paused = handoffPlanControl(for: planID).pausedReason {
             result.message += " " + L10n.text("Автозапуск на паузе: ", "Auto-advance is paused: ") + paused.localizedDescription()
         }
@@ -284,20 +399,39 @@ import Foundation
         return config
     }
 
-    /// Nothing about the unstarted step stands against its launch.
-    private func checkUnstartedStep(_ index: Int, of plan: HandoffPlan) throws {
+    private func isDismissed(_ step: HandoffPlanStep, of plan: HandoffPlan) -> Bool {
+        let dismissed = handoffPlanControl(for: plan.id).dismissedStepIDs
+        return dismissed.contains(step.id.lowercased()) || dismissed.contains(step.id)
+    }
+
+    /// Nothing about the unstarted step stands against its launch. A step whose card the user closed starts only when the call
+    /// names exactly this step, as the refusal asked.
+    private func checkUnstartedStep(_ index: Int, of plan: HandoffPlan, reopening reopenID: String?) throws {
         let step = plan.steps[index]
         guard !isStartedStep(step, of: plan), !plan.steps[(index + 1)...].contains(where: { isStartedStep($0, of: plan) }) else {
             throw PlanRefusal(L10n.text("Этот или более поздний шаг уже запущен.", "This step or a later one has already started."))
         }
-        guard !handoffPlanControl(for: plan.id).dismissedStepIDs.contains(step.id.lowercased()) else {
-            throw PlanRefusal(L10n.text("Пользователь закрыл карточку этого шага. Вернуть её может только пользователь.",
-                                        "The user closed this step's card. Only the user can bring it back."))
+        let named = reopenID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isDismissed(step, of: plan) || named?.caseInsensitiveCompare(step.id) == .orderedSame else {
+            throw PlanRefusal(HandoffPlanPauseReason.stepDismissed.localizedDescription()
+                + L10n.text(" Её закрыл пользователь: шаг «\(step.title)», step_id `\(step.id)`. Если пользователь хочет его запустить, повтори вызов с `reopen_dismissed_step_id` этого шага.",
+                            " The user closed it: step \"\(step.title)\", step_id `\(step.id)`. If the user wants it launched, repeat the call with `reopen_dismissed_step_id` of this step."))
         }
     }
 
+    /// Brings back the closed card of this one step. Call it right after `checkUnstartedStep`, with no wait between.
+    private func reopenIfDismissed(_ step: HandoffPlanStep, of plan: HandoffPlan, request: Request, turn: CoordinatorTurn) throws {
+        guard isDismissed(step, of: plan) else { return }
+        try checkPlanAuthority(turn, launches: true)
+        let key = step.id.lowercased()
+        mutateHandoffPlanControl(for: plan.id) { $0.dismissedStepIDs.remove(key); $0.dismissedStepIDs.remove(step.id) }
+        persist()
+        recordPlanDecision(tool: request.action.rawValue, reason: AgentCapabilityRecord.Reason.coordinatorRestoreDismissedStep, target: launchTarget(planID: plan.id, stepID: key),
+                           allowed: true, outcome: .succeeded, projectID: step.targetProjectID, requestID: request.id, turnID: turn.turnID)
+    }
+
     /// Launches a step after all checks. No wait may stand between the last check and this call.
-    private func launchStep(_ index: Int, of plan: HandoffPlan, config: ResolvedHandoffStepConfig, sourceChatID: String?,
+    private func launchStep(_ index: Int, of plan: HandoffPlan, config: ResolvedHandoffStepConfig, access: LaunchAccess, sourceChatID: String?,
                             kind: CoordinatorActionRecord.Kind, reason: String) async throws -> PlanControlResult {
         let step = plan.steps[index]
         let cardID = HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step.id)
@@ -306,12 +440,12 @@ import Foundation
             throw PlanRefusal(L10n.text("Карточка шага отсутствует или не совпадает с планом. Проверить её может только пользователь.",
                                         "The step's card is missing or differs from the plan. Only the user can review it."))
         }
-        guard consumeCoordinatorBudget(.taskLaunch, now: Date()) else { throw PlanRefusal(Self.coordinatorLaunchBudgetRefusal) }
         let outcome = await launchHandoffProposalOutcome(
-            card.id, projectID: step.targetProjectID, agent: config.agent, model: config.model, effort: config.effort, roleAddOns: config.roleAddOns,
+            card.id, projectID: step.targetProjectID, agent: config.agent, roleID: access.roleID, model: config.model, effort: config.effort, roleAddOns: access.roleAddOns,
             skipVerifyBuild: config.skipVerifyBuild, title: String(step.title.prefix(HandoffProposal.maximumTitleLength)), prompt: step.prompt,
             useWorktree: step.useWorktree, openAfterLaunch: false, markWebVisible: false, reportUIError: false, launchedByCoordinator: true)
-        return launchResult(outcome, kind: kind, reason: reason, title: plan.title, projectID: step.targetProjectID, planID: plan.id, stepID: step.id, summary: step.title)
+        return launchResult(outcome, kind: kind, reason: reason, title: plan.title, projectID: step.targetProjectID, planID: plan.id, stepID: step.id, summary: step.title,
+                            access: access)
     }
 
     private func launchPlanFromCoordinator(_ request: Request, turn: CoordinatorTurn) async throws -> PlanControlResult {
@@ -319,15 +453,17 @@ import Foundation
         guard !plan.steps.contains(where: { isStartedStep($0, of: plan) }) else {
             throw PlanRefusal(L10n.text("План уже начат. Следующий шаг запускает `advance_plan_step`.", "The plan has already started. `advance_plan_step` launches its next step."))
         }
-        try checkUnstartedStep(index, of: plan)
+        try checkUnstartedStep(index, of: plan, reopening: request.reopenDismissedStepID)
         let config = try stepConfig(step, of: plan)
-        try await checkLaunch(projectID: step.targetProjectID, agent: config.agent, model: config.model, effort: config.effort, roleAddOns: config.roleAddOns, turn: turn)
+        let access = try await checkLaunch(projectID: step.targetProjectID, selection: (config.agent, config.model, config.effort), roleAddOns: config.roleAddOns,
+                                           cardID: HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step.id), plan: plan, step: step, turn: turn)
         let enables = request.autoAdvance == true && !handoffPlanControl(for: plan.id).autoAdvanceEnabled
         if enables { try await enableManagedAutoAdvance(plan, turn: turn) }
         do {
             guard try controlledPlan(request) == plan else { throw PlanRefusal(Self.planChangedRefusal) }
-            try checkUnstartedStep(index, of: plan)
-            var result = try await launchStep(index, of: plan, config: config, sourceChatID: nil, kind: .launchPlan, reason: "coordinatorLaunchPlan")
+            try checkUnstartedStep(index, of: plan, reopening: request.reopenDismissedStepID)
+            try reopenIfDismissed(step, of: plan, request: request, turn: turn)
+            var result = try await launchStep(index, of: plan, config: config, access: access, sourceChatID: nil, kind: .launchPlan, reason: "coordinatorLaunchPlan")
             if enables {
                 if result.status == .failed { disableHandoffPlanAutoAdvance(planID: plan.id) } else { result.undo = .disablePlanAutoAdvance(plan.id) }
             }
@@ -386,7 +522,7 @@ import Foundation
         }
         let previous = plan.steps[previousIndex], next = plan.steps[nextIndex]
         let previousChat = try checkStepEnded(previous, of: plan)
-        try checkUnstartedStep(nextIndex, of: plan)
+        try checkUnstartedStep(nextIndex, of: plan, reopening: request.reopenDismissedStepID)
         if !next.useWorktree, previous.targetProjectID == next.targetProjectID, let branch = previousChat.worktree?.branch, let target = project(next.targetProjectID) {
             // An unknown answer counts as unmerged.
             let engine = worktrees, ref = previous.commitSHA ?? branch, path = target.path
@@ -396,13 +532,15 @@ import Foundation
             }
         }
         let config = try stepConfig(next, of: plan)
-        try await checkLaunch(projectID: next.targetProjectID, agent: config.agent, model: config.model, effort: config.effort, roleAddOns: config.roleAddOns, turn: turn)
+        let access = try await checkLaunch(projectID: next.targetProjectID, selection: (config.agent, config.model, config.effort), roleAddOns: config.roleAddOns,
+                                           cardID: HandoffPlan.deterministicProposalID(planID: plan.id, stepID: next.id), plan: plan, step: next, turn: turn)
         refreshHandoffPlans()
         guard try controlledPlan(request) == plan, try firstUnfinishedStep(of: plan) == first else { throw PlanRefusal(Self.planChangedRefusal) }
         _ = try checkStepEnded(previous, of: plan)
-        try checkUnstartedStep(nextIndex, of: plan)
+        try checkUnstartedStep(nextIndex, of: plan, reopening: request.reopenDismissedStepID)
+        try reopenIfDismissed(next, of: plan, request: request, turn: turn)
         if closesStep { stageNextHandoffPlanStep(planID: plan.id, currentStepID: previous.id, summary: summary, sourceChatID: previousChat.id) }
-        return try await launchStep(nextIndex, of: plan, config: config, sourceChatID: previousChat.id, kind: .advancePlan, reason: "coordinatorAdvancePlan")
+        return try await launchStep(nextIndex, of: plan, config: config, access: access, sourceChatID: previousChat.id, kind: .advancePlan, reason: "coordinatorAdvancePlan")
     }
 
     // MARK: Auto-advance
@@ -410,10 +548,11 @@ import Foundation
     /// Approves every remaining step in the user's place, so each one must pass the launch checks.
     private func enableManagedAutoAdvance(_ plan: HandoffPlan, turn: CoordinatorTurn, keepingPause: HandoffPlanPauseReason? = nil) async throws {
         try checkPlanAuthority(turn, launches: true)
-        var selections: [String: HandoffPlanStepSelectionInput] = [:]
+        guard handoffPlanControl(for: plan.id).pausedReason != .narrowAccessBlocked else { throw PlanRefusal(HandoffPlanPauseReason.narrowAccessBlocked.localizedDescription()) }
+        var selections: [String: HandoffPlanStepSelectionInput] = [:], noSecrets: Set<String> = []
         for step in remainingStepsForAutoAdvanceReview(plan: plan) {
             let config = try stepConfig(step, of: plan)
-            guard await coordinatorLaunchQuotaAllows(config.agent, model: config.model, projectID: step.targetProjectID) else { throw PlanRefusal(Self.coordinatorQuotaRefusal) }
+            try await checkFutureLaunch(step, config: config, turn: turn)
             selections[step.id.lowercased()] = HandoffPlanStepSelectionInput(agent: config.agent, model: config.model, effort: config.effort,
                                                                              roleAddOns: config.roleAddOns, skipVerifyBuild: config.skipVerifyBuild)
         }
@@ -421,15 +560,14 @@ import Foundation
         guard HandoffPlanStore.load(id: plan.id, projects: state.projects, directory: handoffPlansDirectory) == plan else { throw PlanRefusal(Self.planChangedRefusal) }
         for step in remainingStepsForAutoAdvanceReview(plan: plan) {
             guard let choice = selections[step.id.lowercased()], let agent = choice.agent else { throw PlanRefusal(Self.planChangedRefusal) }
-            if let refusal = coordinatorLaunchRefusal(projectID: step.targetProjectID, agent: agent, model: choice.model, effort: choice.effort, roleAddOns: choice.roleAddOns) {
-                throw PlanRefusal(refusal)
-            }
+            let access = try launchAccess(projectID: step.targetProjectID, agent: agent, model: choice.model, effort: choice.effort, roleAddOns: choice.roleAddOns, step: step)
+            if access.roleID == AgentRoleID.autonomyNoSecrets { noSecrets.insert(step.id.lowercased()) }
         }
         let control = handoffPlanControl(for: plan.id)
         if let failure = enableHandoffPlanAutoAdvance(
             planID: plan.id, agent: defaultHandoffAgent(for: plan.steps.last?.targetProjectID), model: nil, effort: nil, stepSelections: selections,
             openChat: control.autoAdvanceEnabled && control.autoAdvanceOpenChat, currentChatID: (try? activeStepChat(of: plan))?.id,
-            reportUIError: false, coordinatorManaged: true) {
+            reportUIError: false, coordinatorManaged: true, noSecretsStepIDs: noSecrets) {
             throw PlanRefusal(failure.localizedDescription())
         }
         if let keepingPause { pauseHandoffPlanAutoAdvance(planID: plan.id, reason: keepingPause) }
@@ -538,8 +676,7 @@ import Foundation
     private func checkRemainingSteps(_ plan: HandoffPlan, turn: CoordinatorTurn) async throws {
         try checkPlanAuthority(turn, launches: true)
         for step in remainingStepsForAutoAdvanceReview(plan: plan) {
-            let config = try stepConfig(step, of: plan)
-            try await checkLaunch(projectID: step.targetProjectID, agent: config.agent, model: config.model, effort: config.effort, roleAddOns: config.roleAddOns, turn: turn)
+            try await checkFutureLaunch(step, config: try stepConfig(step, of: plan), turn: turn)
         }
     }
 
@@ -718,6 +855,10 @@ import Foundation
         let logged: CoordinatorActionRecord.Outcome = switch outcome { case .launched: .done; case .rejected: .failed; case .uncertain: .uncertain }
         recordPlanDecision(tool: Request.Action.advancePlanStep.rawValue, reason: result.ledgerReason, target: plan.id, allowed: true, outcome: ledgerOutcome(logged),
                            projectID: step.targetProjectID, requestID: id, turnID: nil)
+        if logged != .failed, handoffPlanControl(for: plan.id).approvedSteps[step.id.lowercased()]?.roleID == AgentRoleID.autonomyNoSecrets {
+            recordNarrowLaunch(tool: Request.Action.advancePlanStep.rawValue, target: launchTarget(planID: plan.id, stepID: step.id), outcome: ledgerOutcome(logged),
+                               projectID: step.targetProjectID, requestID: id, turnID: nil)
+        }
         logPlanAction(id: id, kind: .advancePlan, mode: .autonomous, outcome: logged, planID: plan.id, chatID: result.launchedChatID, title: plan.title,
                       projectID: step.targetProjectID, summary: step.title, reason: L10n.text("Автозапуск плана", "The plan's auto-advance"), undo: nil)
     }
@@ -731,12 +872,21 @@ import Foundation
         persist()
     }
 
+    /// How the ledger names one step of a plan.
+    private func launchTarget(planID: String?, stepID: String?) -> String? {
+        planID.flatMap { plan in stepID.map { plan.lowercased() + ":" + $0.lowercased() } }
+    }
+    private func recordNarrowLaunch(tool: String, target: String?, outcome: AgentCapabilityRecord.Outcome, projectID: UUID?, requestID: String, turnID: String?) {
+        recordPlanDecision(tool: tool, reason: AgentCapabilityRecord.Reason.coordinatorNarrowNoSecretsLaunch, target: target, allowed: true, outcome: outcome,
+                           projectID: projectID, requestID: requestID, turnID: turnID)
+    }
+
     private func recordPlanDecision(tool: String, reason: String, target: String?, allowed: Bool, outcome: AgentCapabilityRecord.Outcome? = nil,
-                                    projectID: UUID?, requestID: String, turnID: String?) {
+                                    projectID: UUID?, requestID: String, turnID: String?, source: String = "coordinator") {
         let own = coordinator.chat, project = (projectID ?? own?.projectID).flatMap { self.project($0) }
         let connection = own?.nativeSession?.connection
         let record = AgentCapabilityRecord(tool: tool, capability: .other, target: target, decision: allowed ? .allowed : .denied, turn: turnID, requestID: requestID,
-                                           source: "coordinator", outcome: outcome, reason: reason)
+                                           source: source, outcome: outcome, reason: reason)
         let row = CapabilityDecision(chatID: own?.id, runID: nil, projectID: project?.id, roleID: project?.chatRole(roleCatalog).id ?? "",
                                      agent: connection.map { profile($0)?.engine.rawValue ?? $0.agent.rawValue } ?? "", record: record, audit: false)
         Task { [capabilityLedger] in await capabilityLedger.record(row) }

@@ -421,3 +421,33 @@ import Testing
     #expect(!open.isFinished(control: closed))
     #expect(HandoffPlanStore.sweepExpiredPlans(controls: [open.id: closed, finished.id: closed], activeChats: [], directory: dir) == [swept.id])
 }
+
+@Test func stepRequirementsAreStoredAndCoveredByThePlanDigestOnlyWhenNamed() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let projectID = UUID()
+    let first = HandoffPlanStep(title: "One", targetProjectID: projectID, targetProjectName: "App", prompt: "Do one")
+    let plan = HandoffPlan(sourceChatID: "chat", title: "Plan", steps: [first])
+    let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+    let data = try encoder.encode(plan)
+    #expect(!String(decoding: data, as: UTF8.self).contains("required"))
+    try data.write(to: HandoffPlanStore.planURL(id: plan.id, directory: directory))
+
+    var second = HandoffPlanStep(title: "Two", targetProjectID: projectID, targetProjectName: "App", prompt: "Do two",
+                                 requiredKeychainItems: ["service"], requiredExtraRoots: ["/data"], requiredDevEnvFiles: true)
+    let appended = try HandoffPlanStore.appendStepLocked(planID: plan.id, step: second, directory: directory)
+    #expect(appended.steps[1] == second)
+    second.requiredKeychainItems = nil
+    let updated = try HandoffPlanStore.updateUnstartedStepLocked(planID: plan.id, step: second, directory: directory)
+    #expect(updated.steps[1].requiredKeychainItems == nil && updated.steps[1].requiredExtraRoots == ["/data"])
+    #expect(HandoffPlanStore.load(id: plan.id, directory: directory)?.steps == updated.steps)
+
+    func digest(_ change: (inout HandoffPlanStep) -> Void) -> String {
+        var plan = plan; change(&plan.steps[0]); return HandoffPlanAutoAdvance.planImmutableDigest(for: plan)
+    }
+    let digests = [digest { _ in }, digest { $0.requiredKeychainItems = [] }, digest { $0.requiredKeychainItems = ["a"] }, digest { $0.requiredExtraRoots = ["a"] },
+                   digest { $0.requiredKeychainItems = ["a", "b"] }, digest { $0.requiredKeychainItems = ["a"]; $0.requiredExtraRoots = ["b"] },
+                   digest { $0.requiredDevEnvFiles = true }, digest { $0.requiredDevEnvFiles = false }]
+    #expect(Set(digests).count == digests.count)
+}

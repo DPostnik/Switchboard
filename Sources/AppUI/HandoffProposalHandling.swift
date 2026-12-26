@@ -222,6 +222,10 @@ import AppCore
         let normalizedEffort = HandoffPlanAutoAdvance.normalizedSelection(requestedEffort)
         let normalizedRoleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(requestedRoleAddOns)
         let effectiveSkipVerifyBuild = requestedSkipVerifyBuild && ChatDirectory.supportsVerifyBuild(projectPath: targetProject.path)
+        /// What the user approved for this step; nil outside auto-advance.
+        var approvedStep: HandoffPlanApprovedStep?
+        if launchedByCoordinator, !proposal.isPlanStep { coordinatorAutomation.launchingCards.insert(id) }
+        defer { coordinatorAutomation.launchingCards.remove(id) }
 
         // Unified synchronous launch gate for handoff plan steps (no await between checks and `.preparing`).
         var planSnapshot: (plan: HandoffPlan, step: HandoffPlanStep, position: Int)?
@@ -247,8 +251,8 @@ import AppCore
                 let prevKey = loadedPlan.steps[stepIndex - 1].id.lowercased()
                 return control.manualStepCompletions[prevKey] != nil
             }()
-            // The coordinator also launches the step after a skipped one, whose card no step staged.
-            let earlierFinished = launchedByCoordinator && stepIndex > 0 && loadedPlan.steps[..<stepIndex].allSatisfy {
+            // The coordinator also launches the step after a skipped one, whose card no step staged; the user may have to repeat it.
+            let earlierFinished = (launchedByCoordinator || control.pausedReason == .narrowAccessBlocked) && stepIndex > 0 && loadedPlan.steps[..<stepIndex].allSatisfy {
                 $0.status == .completed || control.manualStepCompletions[$0.id.lowercased()] != nil || control.skippedStepIDs.contains($0.id.lowercased())
             }
             let withdrawn = control.isWithdrawn || loadedPlan.unhandledReplacement(control: control) != nil
@@ -289,14 +293,12 @@ import AppCore
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
                     return .rejected
                 }
-                let gateExplicitRole = roleID.flatMap { roleCatalog.role($0) }
-                let gateResolvedRole = gateExplicitRole ?? targetProject.chatRole(roleCatalog)
-                if gateResolvedRole.id == AgentRoleID.fullOperator || gateResolvedRole.profile.effective.isUnrestricted {
+                let gateRole = handoffStepRole(roleID, in: targetProject, roleAddOns: normalizedRoleAddOns)
+                if gateRole.isUnrestricted {
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: .operatorRoleNotAutoLaunched)
                     return .rejected
                 }
-                if approved.effectiveRoleID != gateResolvedRole.id
-                    || HandoffPlanAutoAdvance.roleProfileDrifted(approved, current: HandoffPlanAutoAdvance.roleProfileDigest(for: gateResolvedRole)) {
+                if gateRole.drifted(from: approved) {
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: .roleChanged)
                     return .rejected
                 }
@@ -311,16 +313,20 @@ import AppCore
                     for: step,
                     agent: agent,
                     roleID: roleID,
-                    effectiveRoleID: gateResolvedRole.id,
+                    effectiveRoleID: gateRole.role.id,
                     model: normalizedModel,
                     effort: normalizedEffort,
                     roleAddOns: normalizedRoleAddOns,
-                    skipVerifyBuild: effectiveSkipVerifyBuild ? true : nil
+                    skipVerifyBuild: effectiveSkipVerifyBuild ? true : nil,
+                    routingMode: approved.routingMode,
+                    baseRoleID: gateRole.baseRoleID,
+                    allowedRoutes: approved.allowedRoutes
                 )
                 guard approved.digest == expectedDigest else {
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
                     return .rejected
                 }
+                approvedStep = approved
             }
             planSnapshot = (loadedPlan, step, stepIndex + 1)
             mutateHandoffPlanControl(for: planKey) { $0.stepLaunchStates[stepKey] = .preparing }
@@ -399,10 +405,8 @@ import AppCore
         var model = initialResolved.model
         var effort = initialResolved.effort
         let explicitRole = roleID.flatMap { roleCatalog.role($0) }
-        let resolvedRole = explicitRole ?? targetProject.chatRole(roleCatalog)
-        let addOns: Set<RoleAddOn> = normalizedRoleAddOns.map { Set($0.compactMap(RoleAddOn.init(rawValue:))) }
-            ?? Self.projectAddOns(targetProject)
-        let permissions = resolvedRole.profile(for: targetProject, addOns: addOns, sharedRoots: sharedRoots)
+        let stepRole = handoffStepRole(roleID, in: targetProject, roleAddOns: normalizedRoleAddOns)
+        let resolvedRole = stepRole.role, permissions = stepRole.profile
         if let support = agentState(agent).descriptor?.permissions, !support.unmet(permissions).isEmpty {
             await rollbackPreparing()
             if isAutoAdvance, let snap = planSnapshot {
@@ -434,8 +438,21 @@ import AppCore
             return .rejected
         }
 
-        // The user may have turned a switch off while the launch waited.
-        guard !launchedByCoordinator || state.coordinatorMayLaunch else { await rollbackPreparing(); return .rejected }
+        // The step or card already holds its slot, so two launches never take the last one together.
+        if launchedByCoordinator {
+            let approved = approvedStep ?? HandoffPlanApprovedStep(
+                agent: agent, roleID: roleID, effectiveRoleID: resolvedRole.id, model: normalizedModel, effort: normalizedEffort,
+                roleAddOns: normalizedRoleAddOns, roleProfileDigest: stepRole.profileDigest, baseRoleID: stepRole.baseRoleID, digest: "")
+            if let refusal = await admitAutonomousLaunch(isAutoAdvance ? .coordinatorManagedAutoAdvance : .coordinator, approved: approved,
+                                                         projectID: targetProject.id, cardID: id, plan: planSnapshot?.plan, step: planSnapshot?.step) {
+                await rollbackPreparing()
+                if isAutoAdvance, let snap = planSnapshot, handoffPlanControl(for: snap.plan.id).pausedReason == nil {
+                    let pause = Self.handoffPlanPause(for: refusal)
+                    pauseHandoffPlanAutoAdvance(planID: snap.plan.id, reason: pause.reason, detail: pause.detail)
+                }
+                return .rejected
+            }
+        }
 
         var worktree: ChatWorktree?
         if useWorktree {
@@ -580,6 +597,8 @@ import AppCore
                     if !isAutoAdvance && control.autoAdvanceEnabled && control.pausedReason == .boundaryCrossing {
                         control.pausedReason = nil
                     }
+                    // The user started the step in the project's own role.
+                    if !launchedByCoordinator && control.pausedReason == .narrowAccessBlocked { control.pausedReason = nil }
                 }
             }
             if markWebVisible { chat.webSince = Date() }

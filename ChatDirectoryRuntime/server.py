@@ -1006,7 +1006,8 @@ CHAT_CONTROL_TOOLS = [
     _chat_control_tool(
         "launch_plan",
         "Launch the first step of a plan that has not started. `auto_advance` also lets later steps start by themselves.",
-        {"plan_id": {"type": "string"}, "auto_advance": {"type": "boolean"}},
+        {"plan_id": {"type": "string"}, "auto_advance": {"type": "boolean"},
+         "reopen_dismissed_step_id": {"type": "string", "description": "Only when the user wants the closed step that a refusal named"}},
         ["plan_id", "reason"], for_chat=False),
     _chat_control_tool(
         "pause_plan",
@@ -1040,7 +1041,7 @@ CHAT_CONTROL_TOOLS = [
     _chat_control_tool(
         "advance_plan_step",
         "Launch a plan's next step after the previous one ended well. `summary` marks that step complete when its agent did not.",
-        {"plan_id": {"type": "string"}, "summary": {"type": "string"}},
+        {"plan_id": {"type": "string"}, "summary": {"type": "string"}, "reopen_dismissed_step_id": {"type": "string"}},
         ["plan_id", "reason"], for_chat=False),
 ]
 CHAT_CONTROL_NAMES = {tool["name"] for tool in CHAT_CONTROL_TOOLS}

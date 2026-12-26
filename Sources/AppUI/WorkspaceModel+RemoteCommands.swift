@@ -43,7 +43,7 @@ import AgentContract
         let explicitAddOns = try remoteAddOns(options, allowed: remoteAllowedAddOns(project: project))
         // Persist the stable app ID before sending. Native identity never comes from the phone.
         // Include staged remote attachment grants before session creation so `deliver` keeps the same worker scope.
-        let basePermissions = role.profile(for: project, addOns: explicitAddOns ?? Self.projectAddOns(project), sharedRoots: sharedRoots)
+        let basePermissions = role.profile(for: project, addOns: explicitAddOns ?? Self.projectAddOns(project), sharedRoots: sharedRoots, catalog: roleCatalog)
         let permissions = RemoteAttachmentInbox.access(basePermissions, project: project.id, projectPath: project.path, chat: command.chat)
         if let support = agentState(agent).descriptor?.permissions, !support.unmet(permissions).isEmpty {
             throw RemoteFailure.invalidCommand

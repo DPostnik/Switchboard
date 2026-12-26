@@ -655,7 +655,8 @@ enum HandoffModelValidationOutcome: Equatable {
             issue = suggestion.issue
         }
 
-        let explicitAddOns = override?.roleAddOns ?? approved?.roleAddOns
+        // A step approved without the project's secrets has no add-ons only in that narrowed role.
+        let explicitAddOns = override?.roleAddOns ?? (approved?.baseRoleID == nil ? approved?.roleAddOns : nil)
         let effectiveAddOns: Set<RoleAddOn> = explicitAddOns.map { Set($0.compactMap(RoleAddOn.init(rawValue:))) }
             ?? targetProject.map(Self.projectAddOns) ?? []
         let supportsVerifyBuild = targetProject.map { ChatDirectory.supportsVerifyBuild(projectPath: $0.path) } ?? false
@@ -791,14 +792,13 @@ enum HandoffModelValidationOutcome: Equatable {
         // and keeps the old signature.
         let existingApproved = existingControl.approvedSteps[stepKey] ?? existingControl.approvedSteps[step.id]
         var pauseReason: HandoffPlanPauseReason?
-        var signedRole: AgentRole?
+        var signedRole: HandoffStepRole?
         if existingControl.autoAdvanceEnabled {
             if let existingApproved {
-                let role = existingApproved.roleID.flatMap { roleCatalog.role($0) } ?? targetProject.chatRole(roleCatalog)
-                if role.id == AgentRoleID.fullOperator || role.profile.effective.isUnrestricted {
+                let role = handoffStepRole(existingApproved.roleID, in: targetProject, roleAddOns: existingApproved.roleAddOns)
+                if role.isUnrestricted {
                     pauseReason = .operatorRoleNotAutoLaunched
-                } else if existingApproved.effectiveRoleID != role.id
-                            || HandoffPlanAutoAdvance.roleProfileDrifted(existingApproved, current: HandoffPlanAutoAdvance.roleProfileDigest(for: role)) {
+                } else if role.drifted(from: existingApproved) {
                     pauseReason = .roleChanged
                 } else {
                     signedRole = role
@@ -818,12 +818,15 @@ enum HandoffModelValidationOutcome: Equatable {
                     for: step,
                     agent: effectiveAgent,
                     roleID: existingApproved?.roleID,
-                    effectiveRoleID: signedRole.id,
+                    effectiveRoleID: signedRole.role.id,
                     model: nextModel,
                     effort: nextEffort,
-                    roleAddOns: finalRoleAddOns,
+                    roleAddOns: signedRole.baseRoleID == nil ? finalRoleAddOns : [],
                     skipVerifyBuild: finalSkipVerifyBuild ? true : nil,
-                    roleProfileDigest: HandoffPlanAutoAdvance.roleProfileDigest(for: signedRole)
+                    roleProfileDigest: signedRole.profileDigest,
+                    routingMode: existingApproved?.routingMode,
+                    baseRoleID: signedRole.baseRoleID,
+                    allowedRoutes: existingApproved?.allowedRoutes
                 )
             }
         }
@@ -1539,7 +1542,8 @@ enum HandoffModelValidationOutcome: Equatable {
         openChat: Bool,
         currentChatID: String? = nil,
         reportUIError: Bool = true,
-        coordinatorManaged: Bool = false
+        coordinatorManaged: Bool = false,
+        noSecretsStepIDs: Set<String> = []
     ) -> HandoffPlanPauseReason? {
         let planKey = planID.lowercased()
         guard let plan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory)
@@ -1566,8 +1570,9 @@ enum HandoffModelValidationOutcome: Equatable {
                 }
                 return .targetUnavailable
             }
-            let effectiveRole = targetProject.chatRole(roleCatalog)
-            if effectiveRole.id == AgentRoleID.fullOperator || effectiveRole.profile.effective.isUnrestricted {
+            let narrowed = noSecretsStepIDs.contains(stepKey)
+            let effectiveRole = handoffStepRole(narrowed ? AgentRoleID.autonomyNoSecrets : nil, in: targetProject, roleAddOns: narrowed ? [] : nil)
+            if effectiveRole.isUnrestricted {
                 if reportUIError {
                     self.error = HandoffPlanPauseReason.operatorRoleNotAutoLaunched.localizedDescription()
                 }
@@ -1600,13 +1605,14 @@ enum HandoffModelValidationOutcome: Equatable {
                 approved[stepKey] = HandoffPlanAutoAdvance.approvedStep(
                     for: step,
                     agent: stepAgent,
-                    roleID: nil,
-                    effectiveRoleID: effectiveRole.id,
+                    roleID: narrowed ? effectiveRole.role.id : nil,
+                    effectiveRoleID: effectiveRole.role.id,
                     model: validModel,
                     effort: validEffort,
-                    roleAddOns: stepAddOns,
+                    roleAddOns: narrowed ? [] : stepAddOns,
                     skipVerifyBuild: stepSkipVerifyBuild ? true : nil,
-                    roleProfileDigest: HandoffPlanAutoAdvance.roleProfileDigest(for: effectiveRole)
+                    roleProfileDigest: effectiveRole.profileDigest,
+                    baseRoleID: effectiveRole.baseRoleID
                 )
                 if perStep != nil || stepAddOns != nil || stepSkipVerifyBuild {
                     updatedOverrides[stepKey] = HandoffPlanStepOverride(
@@ -1643,6 +1649,8 @@ enum HandoffModelValidationOutcome: Equatable {
         }
         persist()
         mobileRemote.requestPublication(immediate: true)
+        // The user looked at the steps, so the app may try each of them again.
+        if !coordinatorManaged { Task { [ledger = autonomyIntake.ledger] in try? await ledger.clearLaunchAttempts(planID: planKey) } }
         return nil
     }
 
@@ -1652,18 +1660,19 @@ enum HandoffModelValidationOutcome: Equatable {
         mutateHandoffPlanControl(for: planKey) { control in
             control.autoAdvanceEnabled = false
             control.coordinatorManagedAutoAdvance = nil
-            control.pausedReason = nil
+            // Turning auto-advance off and on again must not lift this stop; the user's launch or approval does.
+            if control.pausedReason != .narrowAccessBlocked { control.pausedReason = nil }
         }
         persist()
     }
 
-    /// `detail` says what exactly is unavailable; kept only with `.targetUnavailable`.
+    /// `detail` says what exactly is unavailable or refused; kept only with `.targetUnavailable` and `.coordinatorGuardrailBlocked`.
     func pauseHandoffPlanAutoAdvance(planID: String, reason: HandoffPlanPauseReason, detail: String? = nil) {
         let planKey = planID.lowercased()
         cancelHandoffPlanCountdown(planID: planKey)
         mutateHandoffPlanControl(for: planKey) { control in
             control.pausedReason = reason
-            control.pausedDetail = reason == .targetUnavailable ? detail : nil
+            control.pausedDetail = reason == .targetUnavailable || reason == .coordinatorGuardrailBlocked ? detail : nil
         }
         persist()
     }
@@ -1704,13 +1713,12 @@ enum HandoffModelValidationOutcome: Equatable {
                                             detail: Self.handoffTargetProjectMissing(step.targetProjectName))
                 return false
             }
-            let effectiveRole = (approved.roleID.flatMap { roleCatalog.role($0) }) ?? project.chatRole(roleCatalog)
-            if effectiveRole.id == AgentRoleID.fullOperator || effectiveRole.profile.effective.isUnrestricted {
+            let effectiveRole = handoffStepRole(approved.roleID, in: project, roleAddOns: approved.roleAddOns)
+            if effectiveRole.isUnrestricted {
                 pauseHandoffPlanAutoAdvance(planID: planKey, reason: .operatorRoleNotAutoLaunched)
                 return false
             }
-            if approved.effectiveRoleID != effectiveRole.id
-                || HandoffPlanAutoAdvance.roleProfileDrifted(approved, current: HandoffPlanAutoAdvance.roleProfileDigest(for: effectiveRole)) {
+            if effectiveRole.drifted(from: approved) {
                 pauseHandoffPlanAutoAdvance(planID: planKey, reason: .roleChanged)
                 return false
             }
@@ -1718,11 +1726,14 @@ enum HandoffModelValidationOutcome: Equatable {
                 for: step,
                 agent: approved.agent,
                 roleID: approved.roleID,
-                effectiveRoleID: effectiveRole.id,
+                effectiveRoleID: effectiveRole.role.id,
                 model: approved.model,
                 effort: approved.effort,
                 roleAddOns: approved.roleAddOns,
-                skipVerifyBuild: approved.skipVerifyBuild
+                skipVerifyBuild: approved.skipVerifyBuild,
+                routingMode: approved.routingMode,
+                baseRoleID: effectiveRole.baseRoleID,
+                allowedRoutes: approved.allowedRoutes
             )
             guard approved.digest == expectedDigest else {
                 pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
@@ -1775,11 +1786,13 @@ enum HandoffModelValidationOutcome: Equatable {
         threadID: String,
         status: AgentExecutionOutcome,
         hasError: Bool,
-        wasStopped: Bool
+        wasStopped: Bool,
+        turnID: String? = nil
     ) async {
         await refreshHandoffProposalsAsync()
         await refreshHandoffPlansAsync()
 
+        await pausePlanAfterNarrowDenial(chatID: threadID, turnID: turnID)
         guard let chat = chat(threadID),
               let ref = chat.handoffPlanRef else { return }
         let planKey = ref.planID.lowercased()
@@ -1809,11 +1822,10 @@ enum HandoffModelValidationOutcome: Equatable {
             if let targetProject = state.projects.first(where: { $0.id == nextStep.targetProjectID && !$0.isRemoved }) {
                 targetProjectExists = true
                 let approved = control.approvedSteps[nextKey] ?? control.approvedSteps[nextStep.id]
-                let explicitRole = approved?.roleID.flatMap { roleCatalog.role($0) }
-                let resolvedNextRole = explicitRole ?? targetProject.chatRole(roleCatalog)
-                nextEffectiveRoleID = resolvedNextRole.id
-                nextRoleIsUnrestricted = resolvedNextRole.profile.effective.isUnrestricted
-                nextRoleProfileDigest = HandoffPlanAutoAdvance.roleProfileDigest(for: resolvedNextRole)
+                let nextRole = handoffStepRole(approved?.roleID, in: targetProject, roleAddOns: approved?.roleAddOns)
+                nextEffectiveRoleID = nextRole.role.id
+                nextRoleIsUnrestricted = nextRole.isUnrestricted
+                nextRoleProfileDigest = nextRole.profileDigest
 
                 let targetAgent = approved?.agent ?? defaultHandoffAgent(for: targetProject.id)
                 let agentStateValue = agentState(targetAgent)
@@ -1823,11 +1835,8 @@ enum HandoffModelValidationOutcome: Equatable {
                                                   project: targetProject.id, allowsConnectOnLaunch: true)
                 targetAgentAvailable = agentReachable && issue == nil
                 unavailableDetail = issue?.localizedDescription
-                let addOns: Set<RoleAddOn> = approved?.roleAddOns.map { Set($0.compactMap(RoleAddOn.init(rawValue:))) }
-                    ?? Self.projectAddOns(targetProject)
-                let permissions = resolvedNextRole.profile(for: targetProject, addOns: addOns, sharedRoots: sharedRoots)
                 if let support = agentStateValue.descriptor?.permissions {
-                    targetRoleSupported = support.unmet(permissions).isEmpty
+                    targetRoleSupported = support.unmet(nextRole.profile).isEmpty
                 } else {
                     targetRoleSupported = true
                 }
@@ -1847,21 +1856,12 @@ enum HandoffModelValidationOutcome: Equatable {
             return candidate.handoffPlanRef?.stepID.lowercased()
         })
 
-        // Last, because it may wait for fresh limits; the control below is read after it.
-        var coordinatorBlock: HandoffPlanPauseReason?
-        if control.coordinatorManagedAutoAdvance == true, let nextStep, targetProjectExists {
-            let approved = control.approvedSteps[nextStep.id.lowercased()] ?? control.approvedSteps[nextStep.id]
-            coordinatorBlock = await coordinatorAutoAdvanceBlock(
-                projectID: nextStep.targetProjectID, agent: approved?.agent ?? defaultHandoffAgent(for: nextStep.targetProjectID),
-                model: approved?.model, effort: approved?.effort, roleAddOns: approved?.roleAddOns)
-        }
-        let latest = handoffPlanControl(for: planKey)
-        guard latest.autoAdvanceEnabled, latest.pausedReason == nil else { return }
+        guard handoffPlanControl(for: planKey).autoAdvanceEnabled, handoffPlanControl(for: planKey).pausedReason == nil else { return }
 
-        let input = HandoffPlanAutoAdvance.Input(
+        var input = HandoffPlanAutoAdvance.Input(
             plan: plan,
             currentStepID: ref.stepID,
-            control: latest,
+            control: handoffPlanControl(for: planKey),
             turnStatus: status,
             hasError: hasError,
             wasStopped: wasStopped,
@@ -1882,11 +1882,24 @@ enum HandoffModelValidationOutcome: Equatable {
             targetAgentAvailable: targetAgentAvailable,
             targetRoleSupported: targetRoleSupported,
             hasUnmergedWorktreeCommits: hasUnmergedWorktreeCommits,
-            currentTurnWaitsForUser: self.chat(threadID)?.currentTurnCheck?.waits == true,
-            coordinatorAutoAdvanceBlockedReason: coordinatorBlock
+            currentTurnWaitsForUser: self.chat(threadID)?.currentTurnCheck?.waits == true
         )
+        var action = HandoffPlanAutoAdvance.evaluate(input: input)
+        // Only for a step that would start now: a refusal of the gate is recorded, and the check may wait for fresh limits.
+        if case .startCountdown(_, let nextStep, _) = action, input.control.coordinatorManagedAutoAdvance == true, let plan {
+            let block = await coordinatorAutoAdvanceBlock(plan: plan, step: nextStep)
+            let latest = handoffPlanControl(for: planKey)
+            guard latest.autoAdvanceEnabled, latest.pausedReason == nil else { return }
+            input.control = latest
+            input.isChatIdleForAutoAdvance = isChatIdleForAutoAdvance(threadID)
+            input.isRestartPending = restartRequested || !restartWaitingChatIDs.isEmpty
+            input.isShuttingDown = shuttingDown
+            input.coordinatorAutoAdvanceBlockedReason = block?.reason
+            if let detail = block?.detail { unavailableDetail = detail }
+            action = HandoffPlanAutoAdvance.evaluate(input: input)
+        }
 
-        switch HandoffPlanAutoAdvance.evaluate(input: input) {
+        switch action {
         case .noop:
             return
         case .pause(let reason):
@@ -1898,6 +1911,104 @@ enum HandoffModelValidationOutcome: Equatable {
             guard let plan, let currentStep = plan.step(id: ref.stepID) else { return }
             startHandoffPlanCountdown(plan: plan, currentStep: currentStep, nextStep: nextStep, proposal: proposal, config: config)
         }
+    }
+
+    // MARK: - Steps without the project's secrets
+
+    /// The refusal that shows that a chat without the project's secrets needed one: reading the Keychain with `security`, an
+    /// `.env*` file, or a project folder that the role closed. Other paths outside the project (`~/.config`, caches, `/tmp`)
+    /// are ordinary probes.
+    nonisolated static func narrowAccessDenial(_ decisions: [CapabilityDecision], project: Project, workingDirectory: String) -> CapabilityDecision? {
+        /// Links resolved as far as the path exists.
+        func canonical(_ path: String) -> String {
+            var url = URL(fileURLWithPath: SharedRoots.canonical(path)), missing: [String] = []
+            while url.path != "/", !FileManager.default.fileExists(atPath: url.path) {
+                missing.insert(url.lastPathComponent, at: 0)
+                url.deleteLastPathComponent()
+            }
+            return missing.reduce(url.resolvingSymlinksInPath()) { $0.appendingPathComponent($1) }.path
+        }
+        let closed = AgentRole.strippedExtraRoots(for: project).map { canonical($0.path) }
+        return decisions.first { decision in
+            guard decision.decision == .denied || decision.decision == .hookDenied else { return false }
+            switch decision.reason {
+            case "secretEnvFile": return true
+            case "denyList":
+                return decision.tool == "security"
+                    || decision.target?.range(of: #"(^|[\s;&|(`"'/])security\s+((find|dump|unlock|show|list|delete|add|set)-|export\s|import\s)"#, options: .regularExpression) != nil
+            case "outsideBoundary":
+                guard let target = decision.target, !target.isEmpty else { return false }
+                let path = canonical(target.hasPrefix("/") || target.hasPrefix("~") ? target : workingDirectory + "/" + target)
+                return closed.contains { path == $0 || path.hasPrefix($0 + "/") }
+            default: return false
+            }
+        }
+    }
+
+    /// Stops the plan of a chat that ran without the project's secrets and was refused one in this turn.
+    private func pausePlanAfterNarrowDenial(chatID: String, turnID: String?) async {
+        guard let chat = chat(chatID), chat.roleID == AgentRoleID.autonomyNoSecrets, let ref = chat.handoffPlanRef,
+              let project = project(chat.projectID) else { return }
+        let decisions: [CapabilityDecision]
+        do { decisions = try await capabilityLedger.decisions(chatID: chatID, turn: turnID) } catch {
+            AppLog.lifecycle.error("Refusals of chat \(chatID, privacy: .public) are unreadable: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        guard let denial = Self.narrowAccessDenial(decisions, project: project, workingDirectory: workingDirectory(forChat: chatID) ?? project.path) else { return }
+        let control = handoffPlanControl(for: ref.planID)
+        // A pause that already needs a new approval is stricter.
+        guard self.chat(chatID)?.handoffPlanRef == ref, !control.isWithdrawn, control.finishedAt == nil,
+              control.pausedReason != .narrowAccessBlocked, control.pausedReason?.requiresReapproval != true,
+              handoffPlan(id: ref.planID)?.isFinished(control: control) != true else { return }
+        pauseHandoffPlanAutoAdvance(planID: ref.planID, reason: .narrowAccessBlocked)
+        mobileRemote.requestPublication(immediate: true)
+        let record = AgentCapabilityRecord(tool: "autonomy_launch", capability: .other,
+                                           target: "\(denial.reason ?? "") \(ref.planID.lowercased()):\(ref.stepID.lowercased())", decision: .denied, turn: turnID,
+                                           requestID: UUID().uuidString, source: "autonomy", reason: AgentCapabilityRecord.Reason.autonomyNarrowAccessBlocked)
+        await capabilityLedger.record(CapabilityDecision(chatID: chatID, runID: nil, projectID: project.id, roleID: AgentRoleID.autonomyNoSecrets,
+                                                         agent: denial.agent, record: record, audit: false))
+    }
+
+    /// Open plans that wait for the user after `narrowAccessBlocked`.
+    var narrowBlockedHandoffPlans: [HandoffPlan] {
+        handoffPlans.filter { plan in
+            let control = handoffPlanControl(for: plan.id)
+            return control.pausedReason == .narrowAccessBlocked && !control.isWithdrawn && control.finishedAt == nil && !plan.isFinished(control: control)
+        }
+    }
+
+    /// The user's click on "Launch manually with full access": starts the first unfinished step in the project's own role. A chat
+    /// that tried it without the secrets stays, but no longer belongs to the plan.
+    @discardableResult
+    func launchNarrowBlockedStepManually(planID: String) async -> Chat? {
+        let planKey = planID.lowercased()
+        guard handoffPlanControl(for: planKey).pausedReason == .narrowAccessBlocked,
+              let plan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory),
+              let step = remainingStepsForAutoAdvanceReview(plan: plan).first else { return nil }
+        let stepKey = step.id.lowercased(), ref = HandoffPlanRef(planID: planKey, stepID: stepKey)
+        let config = resolvedHandoffStepConfig(for: step, control: handoffPlanControl(for: planKey), allowsConnectOnLaunch: true)
+        if let issue = config.issue { error = issue.localizedDescription; return nil }
+        let earlier = state.chats.firstIndex { $0.handoffPlanRef == ref }
+        let sourceChatID = earlier.flatMap { state.chats[$0].handoffParentChatID }
+        if let earlier {
+            let chat = state.chats[earlier]
+            guard chat.roleID == AgentRoleID.autonomyNoSecrets, isChatIdleForAutoAdvance(chat.id) else {
+                error = L10n.text("Чат этого шага ещё работает. Останови его и повтори запуск.", "The chat of this step is still working. Stop it and launch again.")
+                return nil
+            }
+            state.chats[earlier].handoffPlanRef = nil
+            mutateHandoffPlanControl(for: planKey) {
+                $0.stepLaunchStates.removeValue(forKey: stepKey)
+                $0.stepChatIDs.removeValue(forKey: stepKey)
+            }
+            persist()
+        }
+        let cardID = HandoffPlan.deterministicProposalID(planID: planKey, stepID: stepKey)
+        if !handoffProposals.contains(where: { $0.id == cardID }) { restoreHandoffPlanStep(planID: planKey, stepID: stepKey, sourceChatID: sourceChatID) }
+        return await launchHandoffProposal(
+            cardID, projectID: step.targetProjectID, agent: config.agent, model: config.model, effort: config.effort, roleAddOns: config.roleAddOns,
+            skipVerifyBuild: config.skipVerifyBuild, title: String(step.title.prefix(HandoffProposal.maximumTitleLength)), prompt: step.prompt,
+            useWorktree: step.useWorktree, openAfterLaunch: true)
     }
 
     func startHandoffPlanCountdown(
@@ -2002,17 +2113,15 @@ enum HandoffModelValidationOutcome: Equatable {
             }
             let managed = self.handoffPlanControl(for: planKey).coordinatorManagedAutoAdvance == true
             if managed {
-                let block = await self.coordinatorAutoAdvanceBlock(
-                    projectID: fired.config.targetProjectID, agent: fired.config.agent, model: fired.config.model,
-                    effort: fired.config.effort, roleAddOns: fired.config.roleAddOns)
+                let block = await self.coordinatorAutoAdvanceBlock(plan: plan, step: nextStep)
                 let latest = self.handoffPlanControl(for: planKey)
                 guard latest.autoAdvanceEnabled, latest.pausedReason == nil, !latest.isWithdrawn else { return }
                 guard self.isChatIdleForAutoAdvance(fired.sourceChatID) else {
                     self.pauseHandoffPlanAutoAdvance(planID: planKey, reason: .chatBusy)
                     return
                 }
-                guard block == nil, self.consumeCoordinatorBudget(.taskLaunch, now: Date()) else {
-                    self.pauseHandoffPlanAutoAdvance(planID: planKey, reason: block ?? .coordinatorGuardrailBlocked)
+                if let block {
+                    self.pauseHandoffPlanAutoAdvance(planID: planKey, reason: block.reason, detail: block.detail)
                     self.recordManagedAdvance(nil, plan: plan, step: nextStep)
                     return
                 }

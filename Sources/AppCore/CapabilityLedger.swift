@@ -126,22 +126,43 @@ public actor CapabilityLedger {
         return try withDatabase { db in
             let since = Date().timeIntervalSince1970 - Double(days) * 86_400
             var statement: OpaquePointer?; defer { sqlite3_finalize(statement) }
-            guard sqlite3_prepare_v2(db, "SELECT date, chat, run, project, role, agent, tool, capability, target, decision, turn, audit, request_id, source, stage, outcome, rule_id, reason FROM decisions WHERE date >= ? ORDER BY id DESC LIMIT ?", -1, &statement, nil) == SQLITE_OK else { throw Self.failure }
+            guard sqlite3_prepare_v2(db, "SELECT \(Self.decisionColumns) FROM decisions WHERE date >= ? ORDER BY id DESC LIMIT ?", -1, &statement, nil) == SQLITE_OK else { throw Self.failure }
             sqlite3_bind_double(statement, 1, since); sqlite3_bind_int(statement, 2, Int32(limit))
-            var result: [CapabilityDecision] = []
-            while sqlite3_step(statement) == SQLITE_ROW {
-                guard let capability = AgentCapabilityRecord.Capability(rawValue: Self.text(statement, 7) ?? ""),
-                      let decision = AgentCapabilityRecord.Decision(rawValue: Self.text(statement, 9) ?? "") else { continue }
-                let record = AgentCapabilityRecord(tool: Self.text(statement, 6) ?? "", capability: capability, target: Self.text(statement, 8), decision: decision, turn: Self.text(statement, 10),
-                    requestID: Self.text(statement, 12), source: Self.text(statement, 13), stage: Self.text(statement, 14).flatMap(AgentCapabilityRecord.Stage.init(rawValue:)),
-                    outcome: Self.text(statement, 15).flatMap(AgentCapabilityRecord.Outcome.init(rawValue:)), ruleID: Self.text(statement, 16),
-                    reason: Self.text(statement, 17))
-                result.append(CapabilityDecision(date: Date(timeIntervalSince1970: sqlite3_column_double(statement, 0)), chatID: Self.text(statement, 1),
-                    runID: Self.text(statement, 2).flatMap(UUID.init), projectID: Self.text(statement, 3).flatMap(UUID.init), roleID: Self.text(statement, 4) ?? "",
-                    agent: Self.text(statement, 5) ?? "", record: record, audit: sqlite3_column_int(statement, 11) == 1))
-            }
-            return result
+            return Self.decisions(statement)
         }
+    }
+
+    /// Every decision of one chat, newest first; `turn` and `since` narrow them.
+    public func decisions(chatID: String, turn: String? = nil, since: Date? = nil) throws -> [CapabilityDecision] {
+        flush()
+        return try withDatabase { db in
+            var statement: OpaquePointer?; defer { sqlite3_finalize(statement) }
+            let sql = "SELECT \(Self.decisionColumns) FROM decisions WHERE chat = ?1 AND (?2 IS NULL OR turn = ?2) AND date >= ?3 ORDER BY id DESC"
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { throw Self.failure }
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            sqlite3_bind_text(statement, 1, chatID, -1, transient)
+            if let turn { sqlite3_bind_text(statement, 2, turn, -1, transient) } else { sqlite3_bind_null(statement, 2) }
+            sqlite3_bind_double(statement, 3, since?.timeIntervalSince1970 ?? 0)
+            return Self.decisions(statement)
+        }
+    }
+
+    private static let decisionColumns = "date, chat, run, project, role, agent, tool, capability, target, decision, turn, audit, request_id, source, stage, outcome, rule_id, reason"
+    /// Reads the rows of a query for `decisionColumns`.
+    private static func decisions(_ statement: OpaquePointer?) -> [CapabilityDecision] {
+        var result: [CapabilityDecision] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let capability = AgentCapabilityRecord.Capability(rawValue: text(statement, 7) ?? ""),
+                  let decision = AgentCapabilityRecord.Decision(rawValue: text(statement, 9) ?? "") else { continue }
+            let record = AgentCapabilityRecord(tool: text(statement, 6) ?? "", capability: capability, target: text(statement, 8), decision: decision, turn: text(statement, 10),
+                requestID: text(statement, 12), source: text(statement, 13), stage: text(statement, 14).flatMap(AgentCapabilityRecord.Stage.init(rawValue:)),
+                outcome: text(statement, 15).flatMap(AgentCapabilityRecord.Outcome.init(rawValue:)), ruleID: text(statement, 16),
+                reason: text(statement, 17))
+            result.append(CapabilityDecision(date: Date(timeIntervalSince1970: sqlite3_column_double(statement, 0)), chatID: text(statement, 1),
+                runID: text(statement, 2).flatMap(UUID.init), projectID: text(statement, 3).flatMap(UUID.init), roleID: text(statement, 4) ?? "",
+                agent: text(statement, 5) ?? "", record: record, audit: sqlite3_column_int(statement, 11) == 1))
+        }
+        return result
     }
 
     public func daily(days: Int) throws -> [CapabilityDailyCount] {

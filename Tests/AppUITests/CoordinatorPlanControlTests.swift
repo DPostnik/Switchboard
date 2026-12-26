@@ -72,6 +72,39 @@ import Testing
         var budget = model.state.coordinatorWakeupBudget ?? .init()
         return (0..<10).count { _ in budget.consume(.taskLaunch, now: Date()) }
     }
+    func autoLaunchesLeft() -> Int {
+        var budget = model.state.autonomyQueueBudget ?? .init()
+        return (0..<100).count { _ in budget.consume(now: Date()) }
+    }
+    /// Rows of the capability ledger; they are written by a task of their own.
+    func ledger(_ reason: String, count: Int = 1) async throws -> [CapabilityDecision] {
+        for _ in 0..<50 {
+            let rows = try await model.capabilityLedger.recent(days: 1).filter { $0.reason == reason }
+            if rows.count >= count { return rows }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return try await model.capabilityLedger.recent(days: 1).filter { $0.reason == reason }
+    }
+    /// The project reads a Keychain item, a folder outside it and its `.env` files, as `super-wiki` does.
+    func addSecrets() throws -> URL {
+        let folder = base.root.appendingPathComponent("Notes")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        model.state.projects[0].keychainItems = [.init(service: "deploy")]
+        model.state.projects[0].extraRoots = [.init(path: folder.path, writable: true)]
+        return folder
+    }
+    func refuse(_ chat: Chat, reason: String, tool: String = "Bash", target: String?, turn: String = "t1") async {
+        let record = AgentCapabilityRecord(tool: tool, capability: .read, target: target, decision: .denied, turn: turn, reason: reason)
+        await model.capabilityLedger.record(.init(chatID: chat.id, runID: nil, projectID: chat.projectID, roleID: chat.roleID ?? "", agent: "claude", record: record, audit: false))
+    }
+    /// The first step, launched without the project's secrets, has ended its turn.
+    func narrowStep() async throws -> (plan: HandoffPlan, chat: Chat) {
+        let plan = try newPlan(), reply = await ask(.launchPlan, plan: plan)
+        #expect(reply.status == .done, "\(reply.message)")
+        let chat = try #require(launched.first)
+        model.runs[chat.id] = nil
+        return (plan, chat)
+    }
 }
 
 @Suite @MainActor struct CoordinatorPlanControlTests {
@@ -127,8 +160,13 @@ import Testing
         case .operatorRole: model.state.projects[0].chatRoleID = AgentRoleID.fullOperator
         case .userChrome: model.state.projects[0].chatRoleAddOns = [RoleAddOn.userChrome.rawValue]
         case .mail: model.state.projects[0].chatRoleAddOns = [RoleAddOn.mail.rawValue]
-        case .keychain: model.state.projects[0].keychainItems = [.init(service: "deploy")]
-        case .proxy: model.state.projects[0].proxyCredentials = [.init(name: "api", upstream: "https://example.com", keychainService: "api", envVar: "API")]
+        // Alone, secrets only narrow the launch (`aProjectWithSecretsRunsWithoutThemAndTheReplySaysSo`).
+        case .keychain:
+            model.state.projects[0].keychainItems = [.init(service: "deploy")]
+            model.state.projects[0].chatRoleID = AgentRoleID.fullOperator
+        case .proxy:
+            model.state.projects[0].proxyCredentials = [.init(name: "api", upstream: "https://example.com", keychainService: "api", envVar: "API")]
+            model.state.projects[0].commandSandbox = false
         case .noSandbox: model.state.projects[0].commandSandbox = false
         case .noBoundary: model.coordinatorAutomation.boundaryOverride = { _ in false }
         case .removed: model.state.projects[0].removed = true
@@ -281,8 +319,202 @@ import Testing
         #expect(await fixture.ask(.resumePlan, plan: plan).status == .done)
         await model.evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: "a", status: .completed, hasError: false, wasStopped: false)
         try await fixture.base.eventually { fixture.actions.last?.kind == .advancePlan }
-        #expect(fixture.launched.first?.handoffPlanRef?.stepID == plan.steps[1].id && fixture.launchesLeft() == 5)
+        // Auto-advance has its own budget; the refusal before it cost neither a launch nor an attempt.
+        #expect(fixture.launched.first?.handoffPlanRef?.stepID == plan.steps[1].id && fixture.launchesLeft() == 6 && fixture.autoLaunchesLeft() == 19)
+        #expect(try await model.autonomyIntake.ledger.launchAttemptCount(planID: plan.id, stepID: plan.steps[1].id) == 1)
+        #expect(try await fixture.ledger("autonomyLaunchGateRefused").map(\.target) == ["quotaLow \(plan.id):\(plan.steps[1].id)"])
         #expect(fixture.actions.last?.mode == .autonomous && fixture.actions.last?.outcome == .done)
         await fixture.base.remove()
+    }
+
+    // MARK: Closed cards
+
+    @Test func aClosedStepNeedsItsExactIDInTheUsersTurn() async throws {
+        let fixture = try await PlanFixture(), model = fixture.model, plan = try fixture.newPlan(), step = plan.steps[0]
+        model.dismissHandoffPlanStep(planID: plan.id, stepID: step.id)
+        model.mutateHandoffPlanControl(for: plan.id) { $0.dismissedStepIDs.insert(plan.steps[2].id) }
+        let first = await fixture.ask(.launchPlan, plan: plan)
+        #expect(first.status == .refused && first.message.contains(step.id) && first.message.contains(step.title), "\(first.message)")
+        #expect(await fixture.ask(.launchPlan, plan: plan) { $0.reopenDismissedStepID = plan.steps[2].id }.status == .refused)
+        fixture.turn(.appInitiated)
+        #expect(await fixture.ask(.launchPlan, plan: plan) { $0.reopenDismissedStepID = step.id }.status == .refused)
+        #expect(fixture.control(plan).dismissedStepIDs.count == 2 && fixture.launched.isEmpty)
+
+        fixture.turn(.user)
+        // A refused launch keeps the card closed.
+        await fixture.base.setQuota(10)
+        #expect(await fixture.ask(.launchPlan, plan: plan) { $0.reopenDismissedStepID = step.id }.status == .refused)
+        #expect(fixture.control(plan).dismissedStepIDs.count == 2)
+        await fixture.base.setQuota(80)
+        let reply = await fixture.ask(.launchPlan, plan: plan) { $0.reopenDismissedStepID = " " + step.id.uppercased() }
+        #expect(reply.status == .done && fixture.launched.count == 1, "\(reply.message)")
+        #expect(fixture.control(plan).dismissedStepIDs == [plan.steps[2].id])
+        let rows = try await fixture.ledger("coordinatorRestoreDismissedStep")
+        #expect(rows.map(\.target) == ["\(plan.id):\(step.id)"] && rows.first?.source == "coordinator" && rows.first?.decision == .allowed)
+        await fixture.base.remove()
+    }
+
+    @Test func aTurnThatChangesDuringTheCheckReopensNothing() async throws {
+        let fixture = try await PlanFixture(), model = fixture.model, plan = try fixture.startedPlan(), next = plan.steps[1]
+        model.dismissHandoffPlanStep(planID: plan.id, stepID: next.id)
+        var checks = 0
+        model.coordinatorAutomation.boundaryOverride = { _ in
+            checks += 1
+            if checks == 2 { fixture.turn(.appInitiated) }
+            return true
+        }
+        #expect(await fixture.ask(.advancePlanStep, plan: plan) { $0.reopenDismissedStepID = next.id }.status == .refused)
+        #expect(checks >= 2 && fixture.control(plan).dismissedStepIDs == [next.id] && fixture.launched.isEmpty)
+        model.coordinatorAutomation.boundaryOverride = { _ in true }
+        fixture.turn(.user)
+        #expect(await fixture.ask(.advancePlanStep, plan: plan) { $0.reopenDismissedStepID = next.id }.status == .done)
+        #expect(fixture.launched.first?.handoffPlanRef?.stepID == next.id)
+        await fixture.base.remove()
+    }
+
+    // MARK: Launches without secrets
+
+    @Test func aProjectWithSecretsRunsWithoutThemAndTheReplySaysSo() async throws {
+        let fixture = try await PlanFixture(), model = fixture.model
+        _ = try fixture.addSecrets()
+        let plan = try fixture.newPlan(), reply = await fixture.ask(.launchPlan, plan: plan) { $0.autoAdvance = true }
+        #expect(reply.status == .done, "\(reply.message)")
+        let chat = try #require(fixture.launched.first), project = model.state.projects[0]
+        #expect(chat.roleID == AgentRoleID.autonomyNoSecrets && chat.roleAddOns == [] && chat.inheritsProjectAccess == false)
+        let access = chat.permissions(in: project, catalog: model.roleCatalog, sharedRoots: model.sharedRoots)
+        #expect(access.extraRoots.isEmpty && access.browser == .off && access.developmentEnvFiles == nil && access.commandSandbox?.keychainItems == nil)
+        let summary = try #require(AgentRole.noSecretsStrippedSummary(for: project, catalog: model.roleCatalog))
+        #expect(reply.message.contains(summary) && reply.message.contains("autonomy-no-secrets"))
+        let approved = try #require(fixture.control(plan).approvedSteps[plan.steps[1].id])
+        #expect(approved.roleID == AgentRoleID.autonomyNoSecrets && approved.baseRoleID == AgentRoleID.developer && approved.roleAddOns == [])
+        #expect(try await fixture.ledger("coordinatorNarrowNoSecretsLaunch").map(\.target) == ["\(plan.id):\(plan.steps[0].id)"])
+
+        // The approval of a narrowed step holds until the project's access changes.
+        model.pauseHandoffPlanAutoAdvance(planID: plan.id, reason: .userPaused)
+        #expect(model.resumeHandoffPlanAutoAdvance(planID: plan.id))
+        model.pauseHandoffPlanAutoAdvance(planID: plan.id, reason: .userPaused)
+        model.state.projects[0].chatRoleID = AgentRoleID.editor
+        #expect(!model.resumeHandoffPlanAutoAdvance(planID: plan.id) && fixture.control(plan).pausedReason == .roleChanged)
+        await fixture.base.remove()
+    }
+
+    @Test func aManagedPlanLaunchesItsNextNarrowStep() async throws {
+        let fixture = try await PlanFixture(), model = fixture.model
+        _ = try fixture.addSecrets()
+        let plan = try fixture.startedPlan()
+        try fixture.base.change("a") { $0.roleID = AgentRoleID.autonomyNoSecrets; $0.roleAddOns = [] }
+        model.handoffPlanCountdownDuration = 0.05
+        #expect(await fixture.ask(.setPlanAutoAdvance, plan: plan) { $0.enabled = true }.status == .done)
+        await model.evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: "a", status: .completed, hasError: false, wasStopped: false)
+        try await fixture.base.eventually { fixture.actions.last?.kind == .advancePlan }
+        #expect(fixture.launched.first?.roleID == AgentRoleID.autonomyNoSecrets && fixture.control(plan).pausedReason == nil)
+        await fixture.base.remove()
+    }
+
+    enum NarrowRefusal: CaseIterable { case operatorRole, audit, unknownRole, noBoundary, keychainNeed, folderNeed, envNeed }
+
+    @Test(arguments: NarrowRefusal.allCases) func aStepThatCannotRunWithoutSecretsIsRefusedAtOnce(_ kind: NarrowRefusal) async throws {
+        let fixture = try await PlanFixture(), model = fixture.model
+        _ = try fixture.addSecrets()
+        var plan = HandoffPlan(sourceChatID: "boss", title: "Rework", steps: [fixture.step("One", .staged), fixture.step("Two")])
+        switch kind {
+        case .operatorRole: model.state.projects[0].chatRoleID = AgentRoleID.fullOperator
+        case .audit: model.state.projects[0].chatRoleID = AgentRoleID.routineOperator
+        case .unknownRole: model.state.projects[0].chatRoleID = "deleted-role"
+        case .noBoundary: model.coordinatorAutomation.boundaryOverride = { _ in false }
+        case .keychainNeed: plan.steps[0].requiredKeychainItems = ["deploy"]
+        case .folderNeed: plan.steps[0].requiredExtraRoots = ["~/Notes"]
+        case .envNeed: plan.steps[0].requiredDevEnvFiles = true
+        }
+        try fixture.write(plan)
+        let reply = await fixture.ask(.launchPlan, plan: plan)
+        #expect(reply.status == .refused && fixture.launched.isEmpty && fixture.launchesLeft() == 6, "\(reply.message)")
+        #expect(try await model.autonomyIntake.ledger.launchAttemptCount(planID: plan.id, stepID: plan.steps[0].id) == 0)
+        await fixture.base.remove()
+    }
+
+    @Test(arguments: ["denyList", "secretEnvFile", "outsideBoundary"]) func aRefusedSecretStopsThePlanForTheUser(_ reason: String) async throws {
+        let fixture = try await PlanFixture(), model = fixture.model, folder = try fixture.addSecrets()
+        let (plan, chat) = try await fixture.narrowStep()
+        let target = switch reason {
+        case "denyList": "cd app && security find-generic-password -s deploy -w"
+        case "secretEnvFile": ".env"
+        default: folder.appendingPathComponent("missing/plan.md").path
+        }
+        await fixture.refuse(chat, reason: reason, target: target)
+        // The refusal belongs to another turn.
+        await model.evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: chat.id, status: .completed, hasError: false, wasStopped: false, turnID: "t2")
+        #expect(fixture.control(plan).pausedReason == nil)
+        await model.evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: chat.id, status: .completed, hasError: false, wasStopped: false, turnID: "t1")
+        #expect(fixture.control(plan).pausedReason == .narrowAccessBlocked && model.narrowBlockedHandoffPlans.map(\.id) == [plan.id])
+        let row = try #require(await fixture.ledger("autonomyNarrowAccessBlocked").first)
+        #expect(row.source == "autonomy" && row.decision == .denied && row.chatID == chat.id)
+
+        // Neither the coordinator nor a switch lifts the stop.
+        for enabled in [true, false, true] { _ = await fixture.ask(.setPlanAutoAdvance, plan: plan) { $0.enabled = enabled } }
+        #expect(await fixture.ask(.resumePlan, plan: plan).autoAdvanceEnabled != true)
+        #expect(fixture.control(plan).pausedReason == .narrowAccessBlocked && fixture.launched.count == 1)
+
+        let repeated = try #require(await model.launchNarrowBlockedStepManually(planID: plan.id))
+        #expect(repeated.roleID == nil && repeated.inheritsProjectAccess == true && !repeated.isLaunchedByCoordinator && repeated.roleAddOns == nil)
+        #expect(repeated.handoffPlanRef?.stepID == plan.steps[0].id && model.chat(chat.id)?.handoffPlanRef == nil && fixture.control(plan).pausedReason == nil)
+        await fixture.base.remove()
+    }
+
+    @Test func ordinaryRefusalsDoNotStopThePlan() async throws {
+        let fixture = try await PlanFixture(), model = fixture.model, folder = try fixture.addSecrets()
+        let (plan, chat) = try await fixture.narrowStep()
+        for target in [NSHomeDirectory() + "/.config/gh/hosts.yml", NSHomeDirectory() + "/Library/Caches/x", "/tmp/x", folder.path + "-old/x", nil] {
+            await fixture.refuse(chat, reason: "outsideBoundary", tool: "Read", target: target)
+        }
+        for command in ["sudo ls", "git push --force origin security-fix", "sudo grep security notes.txt"] { await fixture.refuse(chat, reason: "denyList", target: command) }
+        await model.evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: chat.id, status: .completed, hasError: false, wasStopped: false, turnID: "t1")
+        #expect(fixture.control(plan).pausedReason == nil && model.narrowBlockedHandoffPlans.isEmpty)
+        await fixture.base.remove()
+    }
+
+    // MARK: Gate
+
+    @Test func theGateLimitsOnlyLaunchesWithoutTheUser() async throws {
+        let fixture = try await PlanFixture(), model = fixture.model, card = try fixture.card(), plan = try fixture.newPlan()
+        model.state.maxConcurrentAutonomousWorkers = 1
+        try fixture.base.change("b") { $0.launchedByCoordinator = true }
+        model.runs["b"] = ChatRunState(running: true, turnID: "t", queuePaused: false)
+        #expect(await fixture.ask(.launchHandoff) { $0.proposalID = card.id }.status == .refused)
+        model.runs["b"] = nil
+        model.state.autonomyCircuitBreaker = try JSONDecoder().decode(AutonomyCircuitBreaker.self, from: Data(#"{"failures":"x"}"#.utf8))
+        #expect(await fixture.ask(.launchPlan, plan: plan).status == .refused)
+        #expect(model.coordinatorAutonomyPause != nil)
+        #expect(fixture.launched.map(\.id) == ["b"] && fixture.launchesLeft() == 6)
+        let refused = Set(try await fixture.ledger("autonomyLaunchGateRefused", count: 2).compactMap(\.target))
+        #expect(refused == ["noFreeSlot \(card.id)", "breakerCorrupt \(plan.id):\(plan.steps[0].id)"], "\(refused)")
+
+        let own = await model.launchHandoffProposal(card.id, projectID: card.targetProjectID, agent: fixture.base.connection, title: card.title, prompt: card.prompt,
+                                                    useWorktree: false, openAfterLaunch: false)
+        #expect(own != nil && fixture.launchesLeft() == 6)
+        model.resetAutonomyCircuitBreaker()
+        #expect(model.state.autonomyCircuitBreaker?.isOpen == false)
+        await fixture.base.remove()
+    }
+
+    /// Every launch of a card or plan step without the user must name itself and so reach `AutonomyLaunchGate`.
+    @Test func everyLaunchWithoutTheUserPassesTheGate() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/AppUI")
+        var calls: [String: [String]] = [:]
+        for case let file as URL in try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)) where file.pathExtension == "swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for part in text.components(separatedBy: "launchHandoffProposalOutcome(").dropFirst() where !part.hasPrefix("_ id: String") {
+                calls[file.lastPathComponent, default: []].append(String(part.prefix(1100)))
+            }
+        }
+        #expect(calls.mapValues(\.count) == ["CoordinatorPlanControlHandling.swift": 2, "HandoffPlanHandling.swift": 1, "HandoffProposalHandling.swift": 1, "WorkspaceModel+RemoteCommands.swift": 1],
+                "A new launch path: the user's own, or with launchedByCoordinator?")
+        for call in calls["CoordinatorPlanControlHandling.swift"] ?? [] { #expect(call.contains("launchedByCoordinator: true")) }
+        #expect(calls["HandoffPlanHandling.swift"]?.first?.contains("launchedByCoordinator: managed") == true)
+        let launch = try String(contentsOf: sources.appendingPathComponent("HandoffProposalHandling.swift"), encoding: .utf8)
+        let gate = try #require(launch.range(of: "await admitAutonomousLaunch(")), create = try #require(launch.range(of: "client.createSession("))
+        #expect(gate.lowerBound < create.lowerBound)
+        let control = try String(contentsOf: sources.appendingPathComponent("CoordinatorPlanControlHandling.swift"), encoding: .utf8)
+        #expect(control.contains("await AutonomyLaunchGate.evaluate("))
     }
 }

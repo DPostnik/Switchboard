@@ -40,6 +40,7 @@ import AgentContract
     #expect(HandoffPlanPauseReason.appRestarted.isTransient)
     #expect(HandoffPlanPauseReason.boundaryCrossing.isBoundaryCrossing)
     #expect(!HandoffPlanPauseReason.boundaryCrossing.isTransient)
+    #expect(!HandoffPlanPauseReason.narrowAccessBlocked.isTransient && !HandoffPlanPauseReason.narrowAccessBlocked.requiresReapproval)
 }
 
 @Test func evaluateDecisionMatrixCoversAllCircuitBreakersAndNoops() {
@@ -461,4 +462,67 @@ import AgentContract
         return
     }
     #expect(cfgV4.skipVerifyBuild == true)
+}
+
+@Test func routingFieldsUseTheirOwnDigestVersionAndLeaveEarlierOnesAlone() throws {
+    let project = try #require(UUID(uuidString: "11111111-2222-4333-8444-555555555555")), agent = AgentConnectionID.appClaude
+    let step = HandoffPlanStep(id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", title: "Step", targetProjectID: project, targetProjectName: "App", prompt: "Do it",
+                               useWorktree: true, acceptanceCriteria: "Tests pass")
+    func approved(model: String? = nil, addOns: [String]? = nil, skip: Bool? = nil, mode: HandoffStepRoutingMode? = nil, base: String? = nil,
+                  routes: [HandoffPlanApprovedRoute]? = nil) -> HandoffPlanApprovedStep {
+        HandoffPlanAutoAdvance.approvedStep(for: step, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer, model: model, effort: model == nil ? nil : "high",
+                                            roleAddOns: addOns, skipVerifyBuild: skip, routingMode: mode, baseRoleID: base, allowedRoutes: routes)
+    }
+    // Computed outside the app from the format of the builds before routing: stored approvals must keep matching.
+    #expect(HandoffPlanAutoAdvance.planImmutableDigest(for: HandoffPlan(sourceChatID: "chat", title: "Plan", steps: [step])) == "86f5527f4f953051cfb0422d6d3bc6f642f8368c77107d5225c3d64de8ebeb00")
+    let earlier = [approved(), approved(model: "m"), approved(model: "m", addOns: ["mail"]), approved(model: "m", addOns: ["mail"], skip: true)].map(\.digest)
+    #expect(earlier == ["c764c9fc7029d41c348d7e175e78d69ffa620fe6daf6bb07e219683fa6df84f3", "ccb65f2f95abf60d7be46b406b4554f50ce9afbdf38263c76fa4f00b7c60d439",
+                        "dbafec9b5ebca04083550583288343f4f1b550847a1b6f43dfe2753b42b38d59", "64214750d8f825db8cc3f8ce8df37c1f5f10b0d4bfbc26654e7b9c7d6a845a3e"])
+    #expect(approved(mode: .pinned).digest == earlier[0])
+
+    let route = HandoffPlanApprovedRoute(agent: agent, model: " m ", effort: "", roleProfileDigest: "d")
+    #expect(route.model == "m" && route.effort == nil)
+    let routed = [approved(mode: .autoQuota), approved(base: "developer"), approved(base: "editor"), approved(routes: []), approved(routes: [route]),
+                  approved(mode: .autoQuota, routes: [route]), approved(mode: .autoQuota, routes: [route, route]),
+                  approved(mode: .autoQuota, routes: [.init(agent: agent, model: "m", effort: nil, roleProfileDigest: "e")]),
+                  approved(addOns: [], mode: .autoQuota), approved(skip: true, mode: .autoQuota)]
+    #expect(Set(routed.map(\.digest) + earlier).count == routed.count + earlier.count)
+    for step in routed { #expect(try JSONDecoder().decode(HandoffPlanApprovedStep.self, from: JSONEncoder().encode(step)) == step) }
+    // An older build ignores the fields and computes one of the earlier versions; a newer mode reads as pinned. Neither matches.
+    let old = HandoffPlanAutoAdvance.stepDigest(for: step, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer, model: nil, effort: nil)
+    #expect(!routed.map(\.digest).contains(old))
+    #expect(try JSONDecoder().decode([HandoffStepRoutingMode].self, from: Data(#"["autoQuota","newer"]"#.utf8)) == [.autoQuota, .pinned])
+}
+
+@Test func aRoutedStepAdvancesOnlyWithItsApprovedRoutes() {
+    let project = UUID(), agent = AgentConnectionID.appClaude
+    let first = HandoffPlanStep(title: "One", targetProjectID: project, targetProjectName: "App", prompt: "One", status: .completed)
+    let next = HandoffPlanStep(title: "Two", targetProjectID: project, targetProjectName: "App", prompt: "Two", status: .staged)
+    let plan = HandoffPlan(sourceChatID: "chat", title: "Plan", steps: [first, next])
+    let card = HandoffProposal(id: HandoffPlan.deterministicProposalID(planID: plan.id, stepID: next.id), sourceChatID: "chat", targetProjectID: project, targetProjectName: "App",
+                               title: next.title, prompt: next.prompt, useWorktree: false, planID: plan.id, stepID: next.id, stepPosition: 2, totalSteps: 2)
+    var control = HandoffPlanControl(autoAdvanceEnabled: true, planImmutableDigest: HandoffPlanAutoAdvance.planImmutableDigest(for: plan), approvedSteps: [
+        next.id: HandoffPlanAutoAdvance.approvedStep(for: next, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer, model: nil, effort: nil,
+                                                     routingMode: .autoQuota, allowedRoutes: [.init(agent: agent, model: "m", effort: nil, roleProfileDigest: "d")])])
+    func decision() -> HandoffPlanAutoAdvance.Decision { HandoffPlanAutoAdvance.evaluate(input: .init(plan: plan, currentStepID: first.id, control: control, matchingProposal: card)) }
+    guard case .startCountdown = decision() else { Issue.record("Not started: \(decision())"); return }
+    control.approvedSteps[next.id]?.allowedRoutes?.append(.init(agent: .originalCodex, model: "m", effort: nil, roleProfileDigest: "d"))
+    #expect(decision() == .pause(.planModified))
+    control.approvedSteps[next.id]?.allowedRoutes = nil; control.approvedSteps[next.id]?.routingMode = nil
+    #expect(decision() == .pause(.planModified))
+}
+
+@Test func theNarrowedProfileDigestCoversTheBaseRoleAndTheProject() throws {
+    let role = try #require(AgentRoleCatalog.internalRole(AgentRoleID.autonomyNoSecrets))
+    var project = Project(path: "/tmp/narrow"); project.chatRoleID = AgentRoleID.developer
+    func digest(_ base: String = AgentRoleID.developer) -> String {
+        HandoffPlanAutoAdvance.roleProfileDigest(for: role, baseRoleID: base, profile: role.profile(for: project))
+    }
+    let approved = digest()
+    #expect(digest() == approved && digest(AgentRoleID.editor) != approved && approved != HandoffPlanAutoAdvance.roleProfileDigest(for: role))
+    // What the role takes away anyway does not matter; what it inherits does.
+    project.keychainItems = [.init(service: "service")]
+    #expect(digest() == approved)
+    project.sandboxCommands = ["make"]
+    #expect(digest() != approved)
 }

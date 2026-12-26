@@ -211,6 +211,9 @@ Check this list before treating a failure as a new defect.
   single/double-quoted for paths with spaces such as `Application Support`). Relative paths and `$TMPDIR` stay
   red because the shell's current folder or variable state is not proven from the command text; nested `.git`
   entries (including SwiftPM checkouts inside `.build`) also stay red.
+- **`narrowAccessBlocked` sees only app refusals:** the stop of a plan that runs as `autonomy-no-secrets` reads the
+  capability ledger. A refusal by the OS sandbox (`Operation not permitted` in a shell command) and commands of
+  Codex under the boundary leave no row there, so the plan goes on; the closed access stays closed.
 - **Settings proposals from the coordinator:** an applied proposal (folder, Keychain item) changes
   the project for its other chats; the coordinator itself does not receive it.
 - **Named Keychain items on fallback paths:** `Project.keychainItems` are enforced only under `nono`
@@ -260,7 +263,7 @@ Check this list before treating a failure as a new defect.
 | Antigravity (ACP) wiring | `Sources/ACPAdapter/ACPIntegration.swift`, `Sources/ACPAdapter/AntigravityProfile.swift`, `Sources/ACPAdapter/ACPGeneration.swift` |
 | App-owned tools | `ChatDirectoryRuntime/`, `Sources/AppUI/AppRestart.swift`, `Sources/AppCore/AntigravityToolGuidance.swift`, `BrowserRuntime/`, `Sources/AppCore/BrowserAssist.swift`, `Sources/AppUI/BrowserAssistCenter.swift`, `UserChromeRuntime/`, `MailRuntime/` |
 | Project card actions | `Sources/AppCore/OverviewAction.swift`, `Sources/AppCore/OverviewActionScript.swift`, `Sources/AppUI/OverviewActionCenter.swift`, `Sources/AppUI/WorkspaceModel+RemoteCommands.swift` |
-| Overview coordinator | `Sources/AppUI/OverviewCoordinator.swift`, `Sources/AppUI/WorkspaceModel+BackgroundChats.swift`, `Sources/AppUI/ChatArchiveHandling.swift`, `Sources/AppCore/ChatArchiveRequests.swift`, `ChatDirectoryRuntime/archive.py`, `Sources/AppUI/CoordinatorChatControlHandling.swift`, `Sources/AppUI/CoordinatorPlanControlHandling.swift`, `Sources/AppCore/CoordinatorChatControlRequests.swift`, `Sources/AppCore/CoordinatorActionLog.swift`, `Sources/AppCore/CoordinatorAccessTriage.swift`, `Sources/AppUI/CoordinatorAccessHandling.swift`, `ChatDirectoryRuntime/chat_control.py`, `Sources/AgentContract/AgentValues.swift` |
+| Overview coordinator | `Sources/AppUI/OverviewCoordinator.swift`, `Sources/AppUI/WorkspaceModel+BackgroundChats.swift`, `Sources/AppUI/ChatArchiveHandling.swift`, `Sources/AppCore/ChatArchiveRequests.swift`, `ChatDirectoryRuntime/archive.py`, `Sources/AppUI/CoordinatorChatControlHandling.swift`, `Sources/AppUI/CoordinatorPlanControlHandling.swift`, `Sources/AppUI/HandoffProposalHandling.swift`, `Sources/AppUI/HandoffPlanHandling.swift`, `Sources/AppCore/AutonomyLaunchGate.swift`, `Sources/AppCore/HandoffPlanAutoAdvance.swift`, `Sources/AppCore/CoordinatorChatControlRequests.swift`, `Sources/AppCore/CoordinatorActionLog.swift`, `Sources/AppCore/CoordinatorAccessTriage.swift`, `Sources/AppUI/CoordinatorAccessHandling.swift`, `ChatDirectoryRuntime/chat_control.py`, `Sources/AgentContract/AgentValues.swift` |
 | Settings proposals | `Sources/AppCore/SettingsProposals.swift`, `Sources/AppCore/SettingsProposalBoundary.swift`, `Sources/AppUI/SettingsProposalView.swift`, `Sources/AppUI/WorkspaceModel+SettingsProposals.swift` |
 | Settings UI | `Sources/AppUI/ProjectSettingsView.swift`, `Sources/AppUI/ProjectPermissionsView.swift`, `Sources/AppUI/SharedRootsSettings.swift` |
 | Ledger and review | `Sources/AppCore/CapabilityLedger.swift`, `Sources/AgentContract/AgentRuntimeEvents.swift`, `.agents/skills/access-review/` |

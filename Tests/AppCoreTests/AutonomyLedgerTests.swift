@@ -166,4 +166,47 @@ struct AutonomyLedgerTests {
             #expect(try await other.deployment("none") == nil)
         }
     }
+
+    @Test func aDamagedBreakerIsOpenUntilItIsReset() throws {
+        let decode = { (json: String) in try JSONDecoder().decode(AutonomyCircuitBreaker.self, from: Data(json.utf8)) }
+        for json in [#"{"failures":"none"}"#, #"{"failures":[],"openedAt":"soon"}"#, #"{"failures":[],"isCorrupt":3}"#, "{}", "[]", #""closed""#, "7"] {
+            var breaker = try decode(json)
+            #expect(breaker.isOpen && breaker.isCorrupt && breaker.openedAt != nil, "\(json)")
+            #expect(try decode(String(decoding: JSONEncoder().encode(breaker), as: UTF8.self)) == breaker, "\(json)")
+            breaker.reset()
+            #expect(breaker == AutonomyCircuitBreaker() && !breaker.isOpen && !breaker.isCorrupt, "\(json)")
+        }
+        // Stored before the flag existed.
+        #expect(try decode(#"{"failures":[]}"#) == AutonomyCircuitBreaker())
+        #expect(try decode(#"{"failures":[],"openedAt":1}"#).isOpen)
+
+        // The rest of the state stays readable, and the store learns that saving would lose a value.
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(SavedState())) as? [String: Any])
+        json["autonomyCircuitBreaker"] = "damaged"
+        let report = DowngradeReport(), decoder = JSONDecoder(); decoder.userInfo[SavedState.downgradeReportKey] = report
+        let state = try decoder.decode(SavedState.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(state.autonomyCircuitBreaker?.isCorrupt == true && report.isLossy)
+    }
+
+    @Test func realLaunchAttemptsCountPerStepAndExpire() async throws {
+        #expect(AutonomyLedger.antiSpinKey(planID: "PLAN", stepID: "Step") == "plan:step")
+        try await withLedger { ledger, file in
+            #expect(try await ledger.launchAttemptCount(planID: "plan", stepID: "one") == 0)
+            #expect(try await ledger.recordRealLaunchAttempt(planID: "PLAN", stepID: "One", at: now) == 1)
+            #expect(try await ledger.recordRealLaunchAttempt(planID: "plan", stepID: "one", at: now.addingTimeInterval(1)) == 2)
+            try await ledger.recordRealLaunchAttempt(planID: "plan", stepID: "two", at: now)
+            try await ledger.recordRealLaunchAttempt(planID: "plan-b", stepID: "one", at: now.addingTimeInterval(AutonomyLedger.retention))
+            // The count survives a restart.
+            let other = AutonomyLedger(file: file)
+            #expect(try await other.launchAttemptCount(planID: "plan", stepID: "one") == 2)
+            try await other.clearLaunchAttempts(planID: "Plan")
+            #expect(try await other.launchAttemptCount(planID: "plan", stepID: "one") == 0)
+            #expect(try await other.launchAttemptCount(planID: "plan", stepID: "two") == 0)
+            #expect(try await other.launchAttemptCount(planID: "plan-b", stepID: "one") == 1)
+            try await other.recordRealLaunchAttempt(planID: "plan", stepID: "one", at: now)
+            try await other.sweep(now: now.addingTimeInterval(AutonomyLedger.retention + 1))
+            #expect(try await other.launchAttemptCount(planID: "plan", stepID: "one") == 0)
+            #expect(try await other.launchAttemptCount(planID: "plan-b", stepID: "one") == 1)
+        }
+    }
 }

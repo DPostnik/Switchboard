@@ -504,6 +504,7 @@ export const strings = {
   handoffPlanPauseCoordinator: ['Координатор поставил автозапуск на паузу.', 'The coordinator paused auto-advance.'],
   handoffPlanPauseCoordinatorMandate: ['Автономия координатора или его право запускать задачи выключены.', "The coordinator's autonomy or its permission to launch tasks is off."],
   handoffPlanPauseCoordinatorGuardrail: ['Координатор не может запустить следующий шаг: его права выключены, мало квоты, исчерпан бюджет запусков или доступ проекта слишком широкий. Проверь шаги и подтверди автозапуск сам.', "The coordinator cannot launch the next step: its permission is off, quota is low, the launch budget is spent, or the project's access is too wide. Review the steps and confirm auto-advance yourself."],
+  handoffPlanPauseNarrowAccessBlocked: ['Шагу нужен ключ, файл .env или внешняя папка, а он работал без секретов. Запусти его вручную с полными правами проекта.', "The step needs a secret, an .env file or an outside folder, but it ran without them. Launch it manually with the project's full access."],
 } as const satisfies Record<string, readonly [string, string]>
 
 export type StringKey = keyof typeof strings

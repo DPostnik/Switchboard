@@ -24,7 +24,7 @@ extension WorkspaceModel {
                               title: String, coordinator: Bool = false, _ mark: (inout Chat) -> Void) async throws -> (chat: Chat, session: AgentSessionReference) {
         guard let client = client(agent) else { throw ConversationIdentity.unavailable }
         let role = coordinator ? AgentRoleCatalog.preset(AgentRoleID.reader) : project.chatRole(roleCatalog)
-        let permissions = role.profile(for: project, addOns: Self.projectAddOns(project), sharedRoots: sharedRoots, coordinator: coordinator)
+        let permissions = role.profile(for: project, addOns: Self.projectAddOns(project), sharedRoots: sharedRoots, coordinator: coordinator, catalog: roleCatalog)
         if let support = agentState(agent).descriptor?.permissions, !support.unmet(permissions).isEmpty {
             throw ClientFailure(coordinator
                 ? L10n.text("Агент \(agentName(agent)) сейчас не может работать только для чтения, как нужно координатору. Чат не создан.",

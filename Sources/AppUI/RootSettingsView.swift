@@ -370,8 +370,20 @@ struct CoordinatorAutonomySettings: View {
 
     static var launchTitle: String { L10n.text("Запуск задач", "Launch tasks") }
     static var launchSummary: String {
-        L10n.text("Когда включено вместе с автономией, координатор по твоей просьбе сам запускает карточки и шаги планов: до 6 в час и 20 в сутки, при остатке лимита от 20 %. Он не запускает задачи в проектах с ролью «Оператор», твоим Chrome, почтой, Связкой ключей или без песочницы. Выключение сразу ставит его планы на паузу.",
-                  "When on together with autonomy, the coordinator launches cards and plan steps itself at your request: up to 6 an hour and 20 a day, with at least 20% of the limit left. It does not launch tasks in projects with the Operator role, your Chrome, mail, the Keychain or no sandbox. Turning it off pauses its plans at once.")
+        L10n.text("Когда включено вместе с автономией, координатор по твоей просьбе сам запускает карточки и шаги планов: до 6 в час и 20 в сутки, при остатке лимита от 20 %. Следующие шаги его планов запускаются сами: до 20 в час и 80 в сутки. В проекте с секретами из Связки ключей агент работает без них, без внешних папок, файлов .env и браузера. Координатор не запускает задачи в проектах с ролью «Оператор», без песочницы, а без таких секретов — и в проектах с твоим Chrome или почтой. Выключение сразу ставит его планы на паузу.",
+                  "When on together with autonomy, the coordinator launches cards and plan steps itself at your request: up to 6 an hour and 20 a day, with at least 20% of the limit left. The next steps of its plans start by themselves: up to 20 an hour and 80 a day. In a project with Keychain secrets the agent works without them, outside folders, .env files and the browser. The coordinator does not launch tasks in projects with the Operator role or no sandbox, nor, without such secrets, in projects with your Chrome or mail. Turning it off pauses its plans at once.")
+    }
+
+    static var workersTitle: String { L10n.text("Автономных агентов одновременно", "Autonomous agents at once") }
+    static var workersSummary: String {
+        L10n.text("Считаются задачи, которые запустил координатор, и самопочинка. Твои запуски не ограничены.",
+                  "Counts the tasks the coordinator launched and the self-repair. Your own launches are not limited.")
+    }
+    static func breakerSummary(corrupt: Bool) -> String {
+        corrupt ? L10n.text("Состояние предохранителя повреждено: самопочинка и запуски координатора остановлены, пока ты его не сбросишь.",
+                            "The circuit breaker state is damaged: self-healing and the coordinator's launches are stopped until you reset it.")
+            : L10n.text("Предохранитель открыт: самопочинка и запуски координатора на паузе после серии сбоев.",
+                        "Circuit breaker open: self-healing and the coordinator's launches are paused after repeated failures.")
     }
 
     var body: some View {
@@ -386,6 +398,13 @@ struct CoordinatorAutonomySettings: View {
             Toggle(Self.launchTitle, isOn: Binding(get: { model.state.isCoordinatorLaunchMandateEnabled }, set: { model.setCoordinatorLaunchMandateEnabled($0) }))
                 .pointingHandCursor().disabled(!model.state.isCoordinatorAutonomyEnabled)
             Text(Self.launchSummary).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            AppLabeledSelect(
+                title: Self.workersTitle,
+                selection: Binding(get: { model.state.resolvedMaxConcurrentAutonomousWorkers },
+                                   set: { model.state.maxConcurrentAutonomousWorkers = $0; model.persist() }),
+                options: AutonomyConcurrencyPolicy.limits.map { AppSelectOption(value: $0, title: String($0)) }
+            )
+            Text(Self.workersSummary).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: .ui(10)) {
                 Text(CoordinatorAccessModeSelect.title)
                 CoordinatorAccessModeSelect(model: model)
@@ -407,11 +426,9 @@ struct CoordinatorAutonomySettings: View {
             }
             Text(Self.selfHealingSummary(model.state.autonomySelfHealingMode ?? .off))
                 .font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if model.state.autonomyCircuitBreaker?.isOpen == true {
+            if let breaker = model.state.autonomyCircuitBreaker, breaker.isOpen {
                 HStack(spacing: .ui(8)) {
-                    Label(L10n.text("Предохранитель открыт: самопочинка на паузе после серии сбоев.",
-                                    "Circuit breaker open: self-healing paused after repeated failures."),
-                          systemImage: "exclamationmark.triangle")
+                    Label(Self.breakerSummary(corrupt: breaker.isCorrupt), systemImage: breaker.isCorrupt ? "exclamationmark.octagon" : "exclamationmark.triangle")
                         .font(.ui(.caption)).foregroundStyle(AppPalette.attentionInk)
                     Button(L10n.text("Сбросить", "Reset")) { model.resetAutonomyCircuitBreaker() }
                         .buttonStyle(AppButtonStyle(compact: true))

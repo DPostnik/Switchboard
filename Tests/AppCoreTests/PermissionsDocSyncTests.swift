@@ -428,6 +428,10 @@ struct PermissionsDocSyncTests {
             "Sources/AppCore/AutonomyProtectedPaths.swift", "Sources/AppCore/AutonomyWatchdog.swift",
             "Sources/AppUI/AppRestart.swift", "Sources/AppUI/AutonomyIncidentIntake.swift", "Sources/AppUI/AutonomyWatchdogHandling.swift",
             "Sources/AppUI/RootSettingsView.swift", "Sources/AppUI/VerificationQueueObserver.swift", "Sources/AppUI/WorkspaceApp.swift",
+            "Sources/AppUI/CoordinatorPlanControlHandling.swift", "Sources/AppUI/CoordinatorChatControlHandling.swift",
+            "Sources/AppCore/CoordinatorChatControlRequests.swift", "Sources/AppCore/HandoffPlan.swift", "Sources/AppCore/HandoffPlanAutoAdvance.swift",
+            "Sources/AppUI/HandoffPlanHandling.swift", "Sources/AppUI/HandoffPlanView.swift", "Sources/AppUI/HandoffProposalHandling.swift",
+            "Sources/AgentContract/AgentRuntimeEvents.swift", "Sources/AppCore/AutonomyLaunchGate.swift",
             "WatchdogRuntime/switchboard-watchdog.sh", "Tests/AppCoreTests/PermissionsDocSyncTests.swift",
             "Tests/AppCoreTests/AutonomyWatchdogTests.swift", "Tests/AppUITests/AutonomyWatchdogTests.swift",
         ]

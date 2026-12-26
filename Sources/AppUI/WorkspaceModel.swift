@@ -1944,13 +1944,13 @@ struct ChatRunState: Equatable {
     /// Dimensions the current agent can only approximate for the current role; shown, never silently downgraded.
     var roleApproximations: [AgentPermissionDimension] {
         guard roleRefusal.isEmpty, let project = state.projects.first(where: { $0.id == projectID }) else { return [] }
-        return agentState(currentAgent).descriptor?.permissions.approximations(currentRole.profile(for: project, addOns: currentAddOns, sharedRoots: sharedRoots, coordinator: selectedChatIsCoordinator)) ?? []
+        return agentState(currentAgent).descriptor?.permissions.approximations(currentRole.profile(for: project, addOns: currentAddOns, sharedRoots: sharedRoots, coordinator: selectedChatIsCoordinator, catalog: roleCatalog)) ?? []
     }
     /// Role properties the current agent needs and the current role lacks; the agent would refuse the turn, so the
     /// composer says so and does not send.
     var roleRefusal: [AgentRoleRequirement] {
         guard let project = state.projects.first(where: { $0.id == projectID }) else { return [] }
-        return agentState(currentAgent).descriptor?.permissions.unmet(currentRole.profile(for: project, addOns: currentAddOns, sharedRoots: sharedRoots, coordinator: selectedChatIsCoordinator)) ?? []
+        return agentState(currentAgent).descriptor?.permissions.unmet(currentRole.profile(for: project, addOns: currentAddOns, sharedRoots: sharedRoots, coordinator: selectedChatIsCoordinator, catalog: roleCatalog)) ?? []
     }
     var roleRefusalNotice: String {
         let names = roleRefusal.map(Self.requirementTitle).joined(separator: ", ")
@@ -2119,7 +2119,7 @@ struct ChatRunState: Equatable {
             if !loadedThreads.contains(thread) {
                 let workingDirectory = workingDirectory(forChat: thread) ?? project.path
                 let baseAccess = chat(thread)?.permissions(in: project, catalog: roleCatalog, sharedRoots: sharedRoots)
-                    ?? project.chatRole(roleCatalog).profile(for: project, addOns: [], sharedRoots: sharedRoots)
+                    ?? project.chatRole(roleCatalog).profile(for: project, addOns: [], sharedRoots: sharedRoots, catalog: roleCatalog)
                 let access = RemoteAttachmentInbox.access(baseAccess, project: project.id, projectPath: workingDirectory, chat: thread)
                 let userChromeGrant = try await UserChromeControl.shared.grant(chat: thread, projectRoot: workingDirectory,
                     allowed: state.userChromeEnabled != false && access.effective.browser == .appAndUserChrome)
@@ -2193,7 +2193,7 @@ struct ChatRunState: Equatable {
             ?? newChatAddOns[project.id] ?? Set((project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:)))
         let explicitNewChatAddOns = scheduledRun == nil && threadID == nil ? newChatAddOns[project.id] : nil
         let roleAccess = role.profile(for: project, addOns: addOns, sharedRoots: sharedRoots,
-                                      coordinator: scheduledRun == nil && threadID.flatMap { chat($0) }?.isCoordinator == true)
+                                      coordinator: scheduledRun == nil && threadID.flatMap { chat($0) }?.isCoordinator == true, catalog: roleCatalog)
         let baseAccess = ManagedJob.applyingRemoteConnectors(scheduledRun != nil && scheduledAllowRemoteConnectors, to: roleAccess)
         let access = RemoteAttachmentInbox.access(baseAccess, project: project.id, projectPath: threadID.flatMap { workingDirectory(forChat: $0) } ?? project.path, chat: scheduledRun == nil ? threadID : nil)
         let useSubagents: Bool?
@@ -2562,7 +2562,8 @@ struct ChatRunState: Equatable {
                             threadID: id,
                             status: completion.status,
                             hasError: completion.hasError,
-                            wasStopped: wasStopped
+                            wasStopped: wasStopped,
+                            turnID: turn
                         )
                     }
                 } else if runs[id]?.stopRequested == true {
@@ -3199,7 +3200,8 @@ struct ChatRunState: Equatable {
                         threadID: thread,
                         status: completion.status,
                         hasError: completion.hasError,
-                        wasStopped: wasStopped
+                        wasStopped: wasStopped,
+                        turnID: turnID
                     )
                 }
             }

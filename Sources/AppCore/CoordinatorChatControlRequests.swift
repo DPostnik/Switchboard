@@ -63,6 +63,8 @@ public struct CoordinatorChatControlRequest: Codable, Equatable, Sendable {
     public var stopActiveStep: Bool?
     public var continueActiveStep: Bool?
     public var summary: String?
+    /// `launch_plan` and `advance_plan_step`: the step whose card the user closed and now wants back.
+    public var reopenDismissedStepID: String?
     /// Unix time of the call; a request written before the current turn has no authority in it.
     public var createdAt: Double
     /// Unix time after which the tool no longer waits for the answer.

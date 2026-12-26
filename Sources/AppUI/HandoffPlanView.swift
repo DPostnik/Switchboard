@@ -73,7 +73,7 @@ private struct HandoffPlanRow: View {
                         .padding(.vertical, .ui(1))
                         .background(withdrawn ? AppPalette.subtle : AppPalette.accentWash, in: Capsule())
                         .fixedSize()
-                    if !withdrawn && !finished && control.autoAdvanceEnabled {
+                    if !withdrawn && !finished && (control.autoAdvanceEnabled || control.pausedReason == .narrowAccessBlocked) {
                         if let paused = control.pausedReason {
                             Text(L10n.text("Пауза", "Paused"))
                                 .font(.ui(.caption2).weight(.medium))
@@ -444,7 +444,11 @@ struct HandoffPlanPopover: View {
                         .controlSize(.small)
                     }
 
-                    if operatorBlocked && !control.autoAdvanceEnabled {
+                    if control.pausedReason == .narrowAccessBlocked {
+                        NarrowAccessBlockedCard(model: model, plan: plan)
+                            .padding(.ui(8))
+                            .background(AppPalette.attentionWash, in: RoundedRectangle(cornerRadius: 8))
+                    } else if operatorBlocked && !control.autoAdvanceEnabled {
                         Text(HandoffPlanPauseReason.operatorRoleNotAutoLaunched.localizedDescription())
                             .font(.ui(.caption))
                             .foregroundStyle(AppPalette.attentionInk)
@@ -1806,5 +1810,33 @@ private struct HandoffPlanStepEditSheet: View {
         }
         .padding(16)
         .frame(width: 540)
+    }
+}
+
+/// A plan whose step ran without the project's secrets and needed one. Only the user's click starts it with the project's own rights.
+struct NarrowAccessBlockedCard: View {
+    let model: WorkspaceModel
+    let plan: HandoffPlan
+    @State private var launching = false
+
+    static var launchTitle: String { L10n.text("Запустить вручную с полными правами", "Launch manually with full access") }
+
+    var body: some View {
+        let step = model.remainingStepsForAutoAdvanceReview(plan: plan).first
+        VStack(alignment: .leading, spacing: .ui(6)) {
+            Label(L10n.text("Шагу не хватило доступа", "The step needs more access"), systemImage: "lock.circle.fill")
+                .font(.ui(.callout).weight(.medium)).foregroundStyle(AppPalette.attentionInk)
+            if let step {
+                Text(verbatim: "\(step.targetProjectName) · \(plan.title) · \(step.title)").font(.ui(.caption)).foregroundStyle(AppPalette.inkSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(HandoffPlanPauseReason.narrowAccessBlocked.localizedDescription()).font(.ui(.caption)).foregroundStyle(AppPalette.attentionInk)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(Self.launchTitle) {
+                launching = true
+                Task { await model.launchNarrowBlockedStepManually(planID: plan.id); launching = false }
+            }
+            .buttonStyle(AppButtonStyle(kind: .primary)).disabled(launching || step == nil)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }

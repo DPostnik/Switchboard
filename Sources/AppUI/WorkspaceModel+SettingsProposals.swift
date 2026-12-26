@@ -157,7 +157,7 @@ import AgentContract
                 return chat.permissions(in: project, catalog: catalog, sharedRoots: shared)
             }
             let addOns = Set((project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:)))  // `projectAddOns`, outside the main actor
-            return project.chatRole(catalog).profile(for: project, addOns: addOns, sharedRoots: shared)
+            return project.chatRole(catalog).profile(for: project, addOns: addOns, sharedRoots: shared, catalog: catalog)
         }
         let kinds = connections.compactMap { connection -> SettingsProposalBoundary.Kind? in
             guard let registration = registration(connection) else { return nil }

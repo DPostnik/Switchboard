@@ -36,7 +36,7 @@ ARGUMENTS = {
     "list_pending_access_requests": {"chat_id": False},
     "decide_access_request": {"chat_id": True, "request_id": True, "decision": True, "reason": True},
     "launch_handoff": {"proposal_id": True, "model": False, "effort": False, "reason": True},
-    "launch_plan": {"plan_id": True, "auto_advance": False, "reason": True},
+    "launch_plan": {"plan_id": True, "auto_advance": False, "reopen_dismissed_step_id": False, "reason": True},
     "pause_plan": {"plan_id": True, "stop_active_step": False, "reason": True},
     "resume_plan": {"plan_id": True, "continue_active_step": False, "reason": True},
     "set_plan_auto_advance": {"plan_id": True, "enabled": True, "reason": True},
@@ -44,13 +44,14 @@ ARGUMENTS = {
                          "acceptance_criteria": False, "model": False, "effort": False, "reason": True},
     "update_plan_step": {"plan_id": True, "step_id": True, "project": False, "title": False, "prompt": False, "worktree": False,
                          "acceptance_criteria": False, "model": False, "effort": False, "skipped": False, "reason": True},
-    "advance_plan_step": {"plan_id": True, "summary": False, "reason": True},
+    "advance_plan_step": {"plan_id": True, "summary": False, "reopen_dismissed_step_id": False, "reason": True},
 }
 REQUEST_KEYS = {"chat_id": "chatID", "interrupt_if_busy": "interruptIfBusy", "request_id": "requestID", "proposal_id": "proposalID",
                 "plan_id": "planID", "step_id": "stepID", "acceptance_criteria": "acceptanceCriteria", "auto_advance": "autoAdvance",
-                "stop_active_step": "stopActiveStep", "continue_active_step": "continueActiveStep"}
+                "stop_active_step": "stopActiveStep", "continue_active_step": "continueActiveStep",
+                "reopen_dismissed_step_id": "reopenDismissedStepID"}
 BOOLEANS = {"interrupt_if_busy", "auto_advance", "stop_active_step", "continue_active_step", "enabled", "worktree", "skipped"}
-IDENTIFIERS = {"proposal_id", "plan_id", "step_id"}
+IDENTIFIERS = {"proposal_id", "plan_id", "step_id", "reopen_dismissed_step_id"}
 MULTILINE = {"text", "prompt", "acceptance_criteria", "summary"}
 # An empty string means "the default" in a new step and "clear" in a changed one.
 CLEARABLE = {"launch_handoff": {"model", "effort"}, "append_plan_step": {"acceptance_criteria", "model", "effort"},

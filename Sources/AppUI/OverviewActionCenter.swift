@@ -149,7 +149,7 @@ import Foundation
     /// Returns what to tell the user if the card stays the same.
     private func run(_ record: OverviewActionRecord, _ project: Project) async throws -> String {
         let role = project.jobRole(model.roleCatalog)
-        let outcome = await runScript(project, role.profile(for: project, sharedRoots: model.sharedRoots),
+        let outcome = await runScript(project, role.profile(for: project, sharedRoots: model.sharedRoots, catalog: model.roleCatalog),
                                       .init(requestID: record.id, cardID: record.cardID, actionID: record.actionID, input: record.input))
         await log(record, project, role, outcome)
         switch outcome {

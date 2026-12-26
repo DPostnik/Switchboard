@@ -44,6 +44,8 @@ import Foundation
     var remoteMain: (String) async -> String? = { await AutonomyGit.remoteMain(in: $0) }
 
     private(set) var task: Task<Void, Never>?
+    /// Takes one of the slots for autonomous agents (`AutonomyConcurrencyPolicy`), also while the worker's chat does not run.
+    var isFixWorkerActive: Bool { task != nil }
     private var wake: (at: Date, task: Task<Void, Never>)?
     private var evaluator: AgentGenerationRunner?
     private var runs: [UUID: AutonomyFixRun] = [:]
@@ -378,7 +380,7 @@ import Foundation
 
     private func createWorkerChat(_ id: UUID, _ project: Project, _ worktree: ChatWorktree, _ target: WorkspaceModel.TurnTriageTarget) async throws -> Chat {
         guard let role = AgentRoleCatalog.internalRole(AgentRoleID.autonomyFixWorker), let client = model.client(target.connection) else { throw Quarantine(reason: "worker_unavailable") }
-        let permissions = role.profile(for: project), chatID = UUID().uuidString
+        let permissions = role.profile(for: project, catalog: model.roleCatalog), chatID = UUID().uuidString
         if let support = model.agentState(target.connection).descriptor?.permissions, !support.unmet(permissions).isEmpty { throw Quarantine(reason: "worker_role_unsupported") }
         let selection = model.resolveValidatedHandoffModelAndEffort(agent: target.connection, model: target.model, effort: nil, project: project.id)
         let session = try await client.createSession(projectPath: worktree.workingDirectory, permissions: permissions, model: selection.model, route: .direct,

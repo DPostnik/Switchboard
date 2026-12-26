@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The Overview coordinator can now launch tasks in projects with Keychain secrets: the chat runs without them, outside folders, `.env` files and the browser, the reply says what is missing, and a step that needed one of them stops its plan with a "Launch manually with full access" button; it can also bring back a plan step whose card you closed when you ask for it, Settings limit autonomous agents to 1-3 at once, and automatic plan steps have their own budget (20 an hour, 80 a day).
+
 - Antigravity chats that reach 250k context tokens after a completed Claude coding worker run now show a dismissible strip suggesting a fresh chat for the next task.
 
 - Antigravity chats can now choose the effort of a Claude coding worker run (`run_coding_worker` `effort`, at most one level above the project setting, with `effort_clamped_from` in the report), worker reports to the chat are always in English, `get_project_settings` shows the resolved `coding_worker` settings, and `usage_summary` counts verification results, capped and timed-out runs, changed files and refused calls.

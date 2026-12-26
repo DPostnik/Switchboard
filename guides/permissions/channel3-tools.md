@@ -213,21 +213,42 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     - `launch_handoff`, `launch_plan`, `advance_plan_step` and `set_plan_auto_advance(enabled: true)` also
       need `coordinatorAutonomyEnabled` and `coordinatorLaunchMandateEnabled` (both default off).
     - Target checks fail closed: a present project; its own role, never `Operator` or unrestricted; no
-      `userChrome` or `mail` add-on, connectors `off`; no Keychain items or proxy credentials;
-      `commandSandbox` not off and a verified external boundary; a valid agent, model and effort; quota
-      of 20% or more; a free `taskLaunch` slot (6 an hour, 20 a day), taken right before the launch and
-      never returned. The switches are read again after every wait and before the session is created.
+      `userChrome` or `mail` add-on, connectors `off`; `commandSandbox` not off and a verified external
+      boundary; a valid agent, model and effort. The turn, its trigger and the switches are read again after
+      every wait and before the session is created.
+    - **Launch without secrets (`autonomy-no-secrets`):** only for a project with Keychain items or proxy
+      credentials. The chat gets the project's own role without them, extra and shared roots, `.env*`,
+      browser, connectors, add-ons, project MCP servers and the `apple-signing`, `docker` and `vercel` sets;
+      `github` stays. The reply names what is missing. An `Operator`, unrestricted, audit, unknown or
+      unreadable role, no sandbox and a step that names `requiredKeychainItems`, `requiredExtraRoots` or
+      `requiredDevEnvFiles` refuse at once. The approval signs the narrowed profile and the base role
+      (`stepDigest` v5), so a change of the project's access pauses the plan (`roleChanged`).
+    - **Stop `narrowAccessBlocked`:** after each turn of such a chat the app reads its refusals. `denyList` for
+      `security`, `secretEnvFile`, or `outsideBoundary` inside one of the project's closed extra roots pauses the
+      plan. Other outside paths (`~/.config`, caches, `/tmp`) do not. Only the user goes on: "Launch manually with
+      full access" in Overview or the plan starts the step in the project's own role in a new chat.
+    - **`AutonomyLaunchGate`** decides every launch of a card or step without the user's click, before the checks
+      end and again when the step holds its slot (`.preparing`): mandate, circuit breaker (a damaged stored state
+      is open), at most 2 real attempts per step (`launch_attempts` in `autonomy-ledger.sqlite`), 1-3 agents at
+      once (`maxConcurrentAutonomousWorkers`, default 2, counted live with the fix worker), quota of 20% or more
+      and the budget: `taskLaunch` (6 an hour, 20 a day) at the user's request, `AutonomyQueueBudget` (20 an hour,
+      80 a day) for auto-advance. A refusal costs no budget and no attempt. The user's own launches skip it.
+    - `launch_plan` and `advance_plan_step` refuse a step whose card the user closed and name its ID and title. The
+      same ID in `reopen_dismissed_step_id` brings back this step only, after all checks passed.
     - `advance_plan_step` refuses after a busy, waiting, failed or `not_done` step, with unmerged worktree
       commits, and without `summary` for a step its agent did not complete.
     - Edits touch only steps that have not started. Auto-advance stays bound only when the plan matched its
       approval before the edit and every remaining step passes the checks; else it pauses (`planModified`).
     - `coordinatorManagedAutoAdvance` marks a plan the coordinator approved: each auto-advance launch repeats
       the checks. A switch turned off pauses it (`coordinatorMandatePaused`); a failed check pauses it until
-      a new approval (`coordinatorGuardrailBlocked`). The user's own approval clears the mark.
+      a new approval (`coordinatorGuardrailBlocked`, with the cause). The user's own approval clears the mark.
     - Launched chats keep `launchedByCoordinator` (badge). Ledger: `source: coordinator`, `tool` is the
       action, reasons `coordinatorLaunchHandoff`, `coordinatorLaunchPlan`, `coordinatorAdvancePlan`,
       `coordinatorPausePlan`, `coordinatorResumePlan`, `coordinatorEnableAutoAdvance`,
-      `coordinatorDisableAutoAdvance`, `coordinatorEditPlan`, `coordinatorLaunchRefused` (any refusal).
+      `coordinatorDisableAutoAdvance`, `coordinatorEditPlan`, `coordinatorRestoreDismissedStep`,
+      `coordinatorLaunchRefused` (any refusal), and `coordinatorNarrowNoSecretsLaunch` as a second row of a launch
+      without secrets. `source: autonomy`, tool `autonomy_launch`, `denied`: `autonomyLaunchGateRefused` and
+      `autonomyNarrowAccessBlocked`; `target` starts with the cause.
   - `SavedState.coordinatorActions` (200 records) feeds the Actions list in Overview with Undo for a
     model change, archive/unarchive, a still queued, unedited message and auto-advance it turned on.
 - **Archive and delete with running work (2026-12-24):** archiving never stops work (every archive

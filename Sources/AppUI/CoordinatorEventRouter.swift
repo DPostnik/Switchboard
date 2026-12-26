@@ -19,6 +19,8 @@ import Foundation
     /// Stuck turns outside the external boundary; their chats are not planned again at every check.
     var unboundedTurns: Set<String> = []
     var limitsAskedAt: [AgentConnectionID: Date] = [:]
+    /// Cards outside a plan that the coordinator launches now. A plan step holds its slot as `.preparing` instead.
+    var launchingCards: Set<String> = []
 
     var groupCheckDelay: Duration = .seconds(5)
     /// Tests write the text themselves.
@@ -107,8 +109,12 @@ import Foundation
         if state.isCoordinatorLaunchMandateEnabled, !budget.allows(.taskLaunch, now: now) {
             reasons.append(L10n.text("исчерпан бюджет запусков", "launch budget spent"))
         }
-        if state.autonomyCircuitBreaker?.isOpen == true {
-            reasons.append(L10n.text("сработал предохранитель самопочинки", "self-healing circuit breaker open"))
+        if state.isCoordinatorLaunchMandateEnabled, state.autonomyQueueBudget?.allows(now: now) == false {
+            reasons.append(L10n.text("исчерпан бюджет автозапуска планов", "plan auto-advance budget spent"))
+        }
+        if let breaker = state.autonomyCircuitBreaker, breaker.isOpen {
+            reasons.append(breaker.isCorrupt ? L10n.text("состояние предохранителя автономии повреждено", "autonomy circuit breaker state damaged")
+                : L10n.text("сработал предохранитель автономии", "autonomy circuit breaker open"))
         }
         return reasons.isEmpty ? nil : L10n.text("Пауза: ", "Paused: ") + reasons.joined(separator: ", ")
     }
@@ -134,6 +140,14 @@ import Foundation
         var budget = state.coordinatorWakeupBudget ?? .init()
         guard budget.consume(bucket, now: now) else { return false }
         state.coordinatorWakeupBudget = budget
+        persist()
+        return true
+    }
+    /// The same for a launch that no model asked for (`AutonomyQueueBudget`).
+    func consumeAutonomyQueueBudget(now: Date) -> Bool {
+        var budget = state.autonomyQueueBudget ?? .init()
+        guard budget.consume(now: now) else { return false }
+        state.autonomyQueueBudget = budget
         persist()
         return true
     }
