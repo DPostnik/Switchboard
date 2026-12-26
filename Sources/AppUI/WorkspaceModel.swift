@@ -189,6 +189,11 @@ struct ChatRunState: Equatable {
         }
     }
     var codingWorkerInboxRoot = CodingWorkerInbox.defaultRoot()
+    /// Chat IDs whose high-context (>250k) nudge strip was dismissed during this app session.
+    @Published var dismissedHighContextChatIDs: Set<String> = []
+    func dismissHighContextNudge(for chatID: String) {
+        dismissedHighContextChatIDs.insert(chatID)
+    }
     var turnProgressRevealDelay: Duration = .seconds(20)
     var turnProgressInitialDelay: Duration = .seconds(45)
     var turnProgressInterval: Duration = .seconds(60)

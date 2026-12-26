@@ -1282,3 +1282,62 @@ private let verificationCommand = "zsh scripts/test.sh --filter \"A|B\""
     let newer = try JSONDecoder().decode(CodingWorkerState.self, from: Data(legacy.replacingOccurrences(of: #""id""#, with: #""verificationStatus":"future","id""#).utf8))
     #expect(newer.verificationStatus == .notRun)
 }
+
+@Test func highContextNudgePolicyRespectsThresholdAndGuards() {
+    func worker(_ status: CodingWorkerStatus) -> CodingWorkerState {
+        var state = CodingWorkerState(id: "cw-\(status.rawValue)", goal: "G", model: "m", effort: "medium", maxTurns: 45, timeoutSeconds: 1200)
+        state.status = status
+        return state
+    }
+    let completed = [worker(.completed)]
+
+    // Exact threshold boundary: 249_999 stays hidden, 250_000 shows.
+    #expect(!HighContextNudgePolicy.shouldShow(
+        agent: .antigravity, isCoordinator: false, isScheduled: false, isWorking: false,
+        lastContextTokens: 249_999, workers: completed, isDismissed: false))
+    #expect(HighContextNudgePolicy.shouldShow(
+        agent: .antigravity, isCoordinator: false, isScheduled: false, isWorking: false,
+        lastContextTokens: 250_000, workers: completed, isDismissed: false))
+    #expect(!HighContextNudgePolicy.shouldShow(
+        agent: .antigravity, isCoordinator: false, isScheduled: false, isWorking: false,
+        lastContextTokens: nil, workers: completed, isDismissed: false))
+
+    // Non-Antigravity agent stays hidden.
+    #expect(!HighContextNudgePolicy.shouldShow(
+        agent: .claudeCode, isCoordinator: false, isScheduled: false, isWorking: false,
+        lastContextTokens: 300_000, workers: completed, isDismissed: false))
+    #expect(!HighContextNudgePolicy.shouldShow(
+        agent: nil, isCoordinator: false, isScheduled: false, isWorking: false,
+        lastContextTokens: 300_000, workers: completed, isDismissed: false))
+
+    // Guard flags: coordinator, scheduled, archived, working, dismissed.
+    #expect(!HighContextNudgePolicy.shouldShow(
+        agent: .antigravity, isCoordinator: true, isScheduled: false, isWorking: false,
+        lastContextTokens: 300_000, workers: completed, isDismissed: false))
+    #expect(!HighContextNudgePolicy.shouldShow(
+        agent: .antigravity, isCoordinator: false, isScheduled: true, isWorking: false,
+        lastContextTokens: 300_000, workers: completed, isDismissed: false))
+    #expect(!HighContextNudgePolicy.shouldShow(
+        agent: .antigravity, isCoordinator: false, isScheduled: false, isArchived: true, isWorking: false,
+        lastContextTokens: 300_000, workers: completed, isDismissed: false))
+    #expect(!HighContextNudgePolicy.shouldShow(
+        agent: .antigravity, isCoordinator: false, isScheduled: false, isWorking: true,
+        lastContextTokens: 300_000, workers: completed, isDismissed: false))
+    #expect(!HighContextNudgePolicy.shouldShow(
+        agent: .antigravity, isCoordinator: false, isScheduled: false, isWorking: false,
+        lastContextTokens: 300_000, workers: completed, isDismissed: true))
+
+    // Only failed / cancelled / running workers stay hidden; a completed worker in history enables it.
+    #expect(!HighContextNudgePolicy.shouldShow(
+        agent: .antigravity, isCoordinator: false, isScheduled: false, isWorking: false,
+        lastContextTokens: 300_000, workers: [], isDismissed: false))
+    #expect(!HighContextNudgePolicy.shouldShow(
+        agent: .antigravity, isCoordinator: false, isScheduled: false, isWorking: false,
+        lastContextTokens: 300_000, workers: [worker(.failed), worker(.cancelled)], isDismissed: false))
+    #expect(HighContextNudgePolicy.shouldShow(
+        agent: .antigravity, isCoordinator: false, isScheduled: false, isWorking: false,
+        lastContextTokens: 300_000, workers: [worker(.failed), worker(.completed)], isDismissed: false))
+
+    #expect(HighContextNudgePolicy.formattedTokens(250_000) == "250k")
+    #expect(HighContextNudgePolicy.formattedTokens(1_200_000) == "1.2M")
+}

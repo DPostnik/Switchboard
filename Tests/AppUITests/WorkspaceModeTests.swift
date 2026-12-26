@@ -475,7 +475,7 @@ private let longLine = String(repeating: "A long line about /Users/example/proje
 
 /// What can take room from the conversation. Add a new card of the chat here.
 private enum ChatCard: String, CaseIterable, Sendable {
-    case handoffWithWarning, approval, approvalWithCoordinatorNote, accessRequest, errorAndWarning, everythingAtOnce, handoffWithWarningAndFiles
+    case handoffWithWarning, approval, approvalWithCoordinatorNote, accessRequest, errorAndWarning, highContextNudge, everythingAtOnce, handoffWithWarningAndFiles
 
     @MainActor func show(in fixture: ModeFixture) async throws {
         let model = fixture.model
@@ -496,8 +496,25 @@ private enum ChatCard: String, CaseIterable, Sendable {
                                                                                             provider: "Claude", effect: .leavesBoundary(set: nil))]]
             #expect(model.currentSettingsProposal != nil)
         case .errorAndWarning: model.error = longLine; model.warning = longLine
+        case .highContextNudge:
+            let index = try #require(model.state.chats.firstIndex(where: { $0.id == "a" }))
+            model.state.chats[index].nativeSession = .init(connection: AgentConnectionID(agent: .antigravity, id: UUID()), nativeID: "a")
+            var worker = CodingWorkerState(id: "cw-nudge", goal: "Task", model: "claude-opus-5-6", effort: "medium", maxTurns: 45, timeoutSeconds: 1200)
+            worker.status = .completed
+            model.state.chats[index].codingWorker = worker
+            model.activity.replaceUsage(["a": UsageSnapshot(last: HighContextNudgePolicy.contextThresholdTokens, window: 1_000_000)])
+            #expect(HighContextNudgePolicy.shouldShow(
+                agent: model.state.chats[index].nativeSession?.connection.agent,
+                isCoordinator: model.state.chats[index].isCoordinator,
+                isScheduled: model.state.chats[index].isScheduledRecord || model.state.chats[index].scheduledJobID != nil,
+                isArchived: model.state.chats[index].isArchived,
+                isWorking: false,
+                lastContextTokens: model.activity.usage["a"]?.last,
+                workers: model.state.chats[index].allCodingWorkers,
+                isDismissed: model.dismissedHighContextChatIDs.contains("a")
+            ))
         case .everythingAtOnce:
-            for card in [Self.handoffWithWarning, .approval, .errorAndWarning] { try await card.show(in: fixture) }
+            for card in [Self.handoffWithWarning, .approval, .errorAndWarning, .highContextNudge] { try await card.show(in: fixture) }
             model.state.queuedMessages = (0..<3).map {
                 QueuedMessage(id: "q\($0)", threadID: "a", projectID: fixture.first.id, text: longLine, model: "claude", effort: "")
             }

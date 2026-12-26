@@ -985,3 +985,39 @@ public enum CodingWorkerWake {
         """
     }
 }
+
+/// Pure predicate deciding whether to show the soft high-context nudge strip in an Antigravity chat
+/// after a coding worker finishes, suggesting a fresh chat for the next task.
+public enum HighContextNudgePolicy {
+    public static let contextThresholdTokens = 250_000
+
+    public static func shouldShow(
+        agent: AgentID?,
+        isCoordinator: Bool,
+        isScheduled: Bool,
+        isArchived: Bool = false,
+        isWorking: Bool,
+        lastContextTokens: Int?,
+        workers: [CodingWorkerState],
+        isDismissed: Bool
+    ) -> Bool {
+        guard agent == .antigravity,
+              !isCoordinator,
+              !isScheduled,
+              !isArchived,
+              !isWorking,
+              !isDismissed,
+              let lastContextTokens,
+              lastContextTokens >= contextThresholdTokens,
+              workers.contains(where: { $0.status == .completed })
+        else { return false }
+        return true
+    }
+
+    public static func formattedTokens(_ count: Int) -> String {
+        if count >= 1_000_000 {
+            return String(format: "%.1fM", Double(count) / 1_000_000)
+        }
+        return "\(max(0, count) / 1000)k"
+    }
+}

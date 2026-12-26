@@ -474,6 +474,7 @@ struct ChatView: View {
             if let chat = model.selectedChat { CrossReviewBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
             if let chat = model.selectedChat { TurnStallBanner(model: model, chatID: chat.id, columnWidth: columnWidth) }
             if let chat = model.selectedChat { LimitResumeBar(model: model, chat: chat, columnWidth: columnWidth) }
+            if let chat = model.selectedChat { HighContextNudgeBar(model: model, chat: chat, columnWidth: columnWidth) }
             if model.selectedChatIsArchived, let chat = model.selectedChat {
                 HStack {
                     Label(L10n.text("Чат в архиве. Полный вывод инструментов сокращён до кратких строк и после восстановления не возвращается.", "This chat is archived. Full tool output was reduced to one-line summaries and does not come back when the chat is restored."), systemImage: "archivebox")
@@ -910,6 +911,60 @@ struct UsageDetail: View {
         GridRow {
             Text(title.uppercased()).font(.ui(.caption).weight(.semibold)).foregroundStyle(.tertiary)
                 .padding(.top, 8).gridCellColumns(2)
+        }
+    }
+}
+
+struct HighContextNudgeBar: View {
+    @ObservedObject var model: WorkspaceModel
+    let chat: Chat
+    let columnWidth: CGFloat
+    @State private var themeStore = AppThemeStore.shared
+
+    var body: some View {
+        let _ = themeStore.theme
+        let lastTokens = model.activity.usage[chat.id]?.last
+        let isWorking = model.isBusy(threadID: chat.id) || model.isSending(threadID: chat.id) || model.isCodingWorkerActive(chatID: chat.id)
+        if let lastTokens,
+           HighContextNudgePolicy.shouldShow(
+               agent: chat.nativeSession?.connection.agent,
+               isCoordinator: chat.isCoordinator,
+               isScheduled: chat.isScheduledRecord || chat.scheduledJobID != nil,
+               isArchived: chat.isArchived,
+               isWorking: isWorking,
+               lastContextTokens: lastTokens,
+               workers: chat.allCodingWorkers,
+               isDismissed: model.dismissedHighContextChatIDs.contains(chat.id)
+           ) {
+            let formatted = HighContextNudgePolicy.formattedTokens(lastTokens)
+            HStack(spacing: .ui(8)) {
+                Image(systemName: "gauge.medium")
+                    .foregroundStyle(AppPalette.attention)
+                Text(L10n.text(
+                    "Контекст \(formatted) токенов — следующую задачу лучше начать в новом чате.",
+                    "Context is at \(formatted) tokens — start the next task in a new chat."
+                ))
+                .foregroundStyle(AppPalette.inkSoft)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button(L10n.text("Новый чат", "New chat")) { model.newChat() }
+                    .controlSize(.small).fixedSize()
+                    .help(L10n.text(
+                        "Открыть чистый чат в этом проекте без переноса истории. Для переноса используй Handoff.",
+                        "Open a fresh chat in this project without carrying over history. Use Handoff to transfer context."
+                    ))
+                Button { model.dismissHighContextNudge(for: chat.id) } label: { Image(systemName: "xmark") }
+                    .buttonStyle(PointerButtonStyle(base: .plain))
+                    .help(L10n.text("Скрыть", "Dismiss"))
+                    .accessibilityLabel(L10n.text("Скрыть", "Dismiss"))
+            }
+            .controlSize(.small)
+            .font(.ui(.callout))
+            .padding(.horizontal, .ui(10)).padding(.vertical, .ui(6))
+            .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(AppPalette.border, lineWidth: 1))
+            .frame(maxWidth: columnWidth, alignment: .leading)
+            .padding(.horizontal, .ui(24)).padding(.vertical, .ui(4))
         }
     }
 }

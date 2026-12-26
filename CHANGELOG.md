@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Antigravity chats that reach 250k context tokens after a completed Claude coding worker run now show a dismissible strip suggesting a fresh chat for the next task.
+
 - Antigravity chats can now choose the effort of a Claude coding worker run (`run_coding_worker` `effort`, at most one level above the project setting, with `effort_clamped_from` in the report), worker reports to the chat are always in English, `get_project_settings` shows the resolved `coding_worker` settings, and `usage_summary` counts verification results, capped and timed-out runs, changed files and refused calls.
 
 - Claude coding worker (`run_coding_worker`) now accepts longer `decisions`/`constraints` items (up to 6,000 characters), optional `spec` and `spec_path` fields (pre-validated before launching the CLI), non-blocking warnings above 20 files, atomic rejection logging, 3-way git diff attribution (`worker_changed_files`, `other_changed_during_run`, `preexisting_dirty_files`), adaptive Bash timeouts, and strict verification tracking (`verification_status` and redacted `last_command_tail` on failure or timeout).
