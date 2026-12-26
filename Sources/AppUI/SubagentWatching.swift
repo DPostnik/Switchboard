@@ -2,13 +2,14 @@ import Foundation
 import AgentContract
 import AppCore
 
-/// State of the check loop for silent sub-agents (`SubagentWatching`).
+/// State of a check loop for silent sub-agents or background tasks (`SubagentWatching`).
 @MainActor final class SubagentWatchClock {
     var task: Task<Void, Never>?
     var lastCheck: Date?
     /// When the Mac last woke up, judged from a late check; sleep stops the agents too.
     var awakeSince: Date?
-    /// Chat ID -> stalls the parent agent was already told about (`SubagentWatch.Silence.key`).
+    /// Chat ID -> stalls already reported: to the parent agent (`SubagentWatch.Silence.key`), or as an incident
+    /// (`BackgroundTaskWatch.Finding.key`).
     var reported: [String: Set<String>] = [:]
 }
 
@@ -82,5 +83,58 @@ import AppCore
         return chatIsAvailable(thread) && chatConnected(thread) && chatAuthenticated(thread)
             && !isBusy(threadID: thread) && !isSending(threadID: thread) && !isChangingChat(thread)
             && !pending.contains { $0.threadID == thread } && !queuedMessages.contains { $0.threadID == thread }
+    }
+}
+
+/// Every `BackgroundTaskWatch.checkInterval` while a chat has running background tasks: tasks without progress are marked
+/// and reported once per stall as an incident. Nothing is stopped automatically.
+@MainActor extension WorkspaceModel {
+    /// Starts the loop when a chat reports running tasks; it ends by itself when none run.
+    func startBackgroundTaskWatch() {
+        guard backgroundTaskWatch.task == nil else { return }
+        backgroundTaskWatch.lastCheck = Date()
+        backgroundTaskWatch.task = Task { [weak self] in
+            while true {
+                do { try await Task.sleep(for: .seconds(BackgroundTaskWatch.checkInterval)) } catch { self?.backgroundTaskWatch.task = nil; return }
+                guard let self else { return }
+                guard self.checkBackgroundTasks() else { self.backgroundTaskWatch.task = nil; return }
+            }
+        }
+    }
+
+    /// One pass over every chat. Returns false when no background task runs any more.
+    @discardableResult
+    func checkBackgroundTasks(now: Date = Date()) -> Bool {
+        // A check far later than planned means the Mac slept; silence counts from the wake-up.
+        if let last = backgroundTaskWatch.lastCheck, now.timeIntervalSince(last) > BackgroundTaskWatch.checkInterval + 60 {
+            backgroundTaskWatch.awakeSince = now
+        }
+        backgroundTaskWatch.lastCheck = now
+        let chats = Set(backgroundTasks.keys).union(activity.stalledBackgroundTasks.keys).union(backgroundTaskWatch.reported.keys)
+        for chatID in chats {
+            let findings = markStalledBackgroundTasks(chatID, now: now)
+            var reported = (backgroundTaskWatch.reported[chatID] ?? []).intersection(findings.map(\.key))
+            for finding in findings where !reported.contains(finding.key) {
+                let stalled = finding.level == .stalled
+                if autonomyIntake.collect(stalled ? .backgroundTaskStalled : .backgroundTaskLongRunning, stalled ? .p2 : .info,
+                                          code: "background-task." + finding.level.rawValue, chatID: chatID, now: now, detail: { finding.title }) {
+                    reported.insert(finding.key)
+                }
+            }
+            backgroundTaskWatch.reported[chatID] = reported.isEmpty ? nil : reported
+        }
+        return backgroundTasks.values.contains { $0.contains { $0.status == .running } }
+    }
+
+    /// Updates the chat's marks and returns everything the watch found; only tasks with progress reports can be marked.
+    @discardableResult
+    func markStalledBackgroundTasks(_ chatID: String, now: Date = Date()) -> [BackgroundTaskWatch.Finding] {
+        let findings = BackgroundTaskWatch.findings(backgroundTasks[chatID] ?? [], now: now, awakeSince: backgroundTaskWatch.awakeSince)
+        let ids = Set(findings.filter { $0.level == .stalled }.map(\.taskID))
+        if !ids.subtracting(activity.stalledBackgroundTasks[chatID] ?? []).isEmpty {
+            AppLog.delivery.notice("Chat \(chatID, privacy: .public): background task(s) without progress: \(ids.sorted().joined(separator: ","), privacy: .public)")
+        }
+        activity.setStalledBackgroundTasks(ids, for: chatID)
+        return findings
     }
 }

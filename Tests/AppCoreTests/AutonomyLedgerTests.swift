@@ -1,0 +1,107 @@
+import Foundation
+import SQLite3
+import Testing
+@testable import AppCore
+
+struct AutonomyLedgerTests {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let project = UUID()
+    private func withLedger(_ body: (AutonomyLedger, URL) async throws -> Void) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent(AutonomyLedger.fileName)
+        try await body(AutonomyLedger(file: file), file)
+    }
+    private func signal(_ detail: String, project: UUID?, severity: AutonomySeverity = .p2) -> AutonomySignal {
+        AutonomySignal(kind: .turnFailed, severity: severity, code: "turn.failed", projectID: project, chatID: "chat", detail: detail)
+    }
+
+    @Test func theFilesArePrivateAndEveryCommitIsDurable() async throws {
+        try await withLedger { ledger, file in
+            try await ledger.record(signal("x", project: project), now: now)
+            let pragmas = try await ledger.pragmasForTesting()
+            #expect(pragmas.synchronous == 2 && pragmas.journalMode == "wal")
+            func mode(_ path: String) throws -> Int? { try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int }
+            #expect(try mode(file.deletingLastPathComponent().path) == 0o700)
+            for suffix in ["", "-wal", "-shm"] { #expect(try mode(file.path + suffix) == 0o600, "\(suffix)") }
+        }
+    }
+
+    @Test func aRepeatedProblemIsOneIncidentUntilItCloses() async throws {
+        try await withLedger { ledger, file in
+            let first = try await ledger.record(signal("Build failed in /tmp/a/b.swift, pid 4312", project: project), now: now)
+            let again = try await ledger.record(signal("Build failed in /tmp/c/d.swift, pid 99", project: project, severity: .p1), now: now.addingTimeInterval(60))
+            #expect(again.id == first.id && again.occurrences == 2 && again.severity == .p1 && again.firstSeen == now)
+            #expect(try await ledger.record(signal("Build failed in /tmp/a/b.swift, pid 1", project: UUID()), now: now).id != first.id)
+            #expect(try await ledger.transition(first.id, to: .ignored, now: now))
+            // A closed incident stays closed, and the next occurrence opens a new one.
+            #expect(try await !ledger.transition(first.id, to: .fixing, now: now))
+            #expect(try await ledger.record(signal("Build failed in /tmp/a/b.swift, pid 1", project: project), now: now).id != first.id)
+            // Another process finds the same state.
+            let reopened = AutonomyLedger(file: file)
+            #expect(try await reopened.incident(first.id)?.state == .ignored)
+            #expect(try await reopened.open().count == 2)
+        }
+    }
+
+    @Test func sweepDeletesOnlyOldClosedIncidents() async throws {
+        try await withLedger { ledger, file in
+            var ids: [AutonomyIncidentState: UUID] = [:]
+            for state in AutonomyIncidentState.allCases {
+                let incident = try await ledger.record(signal("problem \(state.rawValue)", project: project), now: now)
+                ids[state] = incident.id
+                if state != .detected { #expect(try await ledger.transition(incident.id, to: state, now: now)) }
+            }
+            // A state only a newer build knows waits for the user and is never swept.
+            let newer = try await ledger.record(signal("newer", project: project), now: now)
+            try await ledger.flush()
+            var db: OpaquePointer?
+            #expect(sqlite3_open(file.path, &db) == SQLITE_OK)
+            #expect(sqlite3_exec(db, "UPDATE incidents SET state = 'from_newer_build' WHERE id = '\(newer.id.uuidString)'", nil, nil, nil) == SQLITE_OK)
+            sqlite3_close(db)
+
+            try await ledger.sweep(now: now.addingTimeInterval(AutonomyLedger.retention - 1))
+            #expect(try await ledger.incident(#require(ids[.resolved])) != nil)
+            try await ledger.sweep(now: now.addingTimeInterval(AutonomyLedger.retention * 100))
+            for (state, id) in ids { #expect(try await (ledger.incident(id) == nil) == (state == .resolved || state == .ignored), "\(state)") }
+            #expect(try await ledger.incident(newer.id)?.state == .quarantined)
+            #expect(try await ledger.open().count == AutonomyIncidentState.allCases.count - 1)
+        }
+    }
+
+    @Test func aSignalKeepsNoSecretAndNoTextWithoutAProject() {
+        let secret = "sk-" + String(repeating: "a", count: 40)
+        #expect(signal("key \(secret)", project: project).detail == "key [REDACTED]")
+        #expect(signal(String(repeating: "x", count: 499) + " " + secret, project: project).detail?.contains("sk-") == false)
+        let system = signal("private text", project: nil)
+        #expect(system.detail == nil && system.metadataOnly)
+    }
+
+    @Test func aFingerprintIgnoresWhatChangesBetweenOccurrences() {
+        let first = "Chat 5F0C1C9A-3B1E-4E0B-9C55-0A1B2C3D4E5F at 2026-12-26T10:00:01Z: /Users/a/Library/Application Support/x.log pid 77 0x7ffee4 commit 1a2b3c4d5e"
+        let second = "Chat 6A0C1C9A-3B1E-4E0B-9C55-0A1B2C3D4E5F at 2026-12-27 11:12:13.5+01:00: /Users/b/Library/Application Support/y.log pid 81234 0x10 commit 9f8e7d6c5b"
+        #expect(AutonomyFingerprint.normalize(first) == AutonomyFingerprint.normalize(second))
+        #expect(AutonomyFingerprint.normalize("exit code 1") != AutonomyFingerprint.normalize("exit code 2"))
+        #expect(AutonomyFingerprint.make(kind: .turnFailed, code: "a", detail: nil) != AutonomyFingerprint.make(kind: .turnFailed, code: "b", detail: nil))
+    }
+
+    @Test func warningsCountOnlyInsideTheWindow() {
+        var buffer = AutonomyWarningRingBuffer()
+        let events: [(key: String, at: TimeInterval)] = [("a", 0), ("a", 10), ("b", 10), ("a", 1805), ("a", 1806), ("a", 1807)]
+        var bursts: [Bool] = []
+        for event in events { bursts.append(buffer.record(event.key, at: now.addingTimeInterval(event.at))) }
+        #expect(bursts == [false, false, false, false, true, false])
+    }
+
+    @Test func theBreakerOpensOnThreeFailuresAndStaysOpen() throws {
+        var breaker = AutonomyCircuitBreaker()
+        var opened: [Bool] = []
+        for seconds: TimeInterval in [0, 800, 1000, 1100, 9000] { opened.append(breaker.recordFailure(at: now.addingTimeInterval(seconds))) }
+        #expect(opened == [false, false, false, true, false])
+        #expect(breaker.isOpen)
+        #expect(try JSONDecoder().decode(AutonomyCircuitBreaker.self, from: JSONEncoder().encode(breaker)) == breaker)
+        breaker.reset()
+        #expect(!breaker.isOpen)
+        #expect(ProjectAutonomyMode.allCases == ProjectAutonomyMode.allCases.sorted())
+    }
+}

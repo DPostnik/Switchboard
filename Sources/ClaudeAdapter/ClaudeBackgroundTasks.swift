@@ -70,10 +70,11 @@ struct ClaudeBackgroundTaskTracker {
                 if tasks[index].command == nil { tasks[index].command = command }
                 if tasks[index].parentID == nil { tasks[index].parentID = value["parent_task_id"].string }
                 if !title.isEmpty { tasks[index].title = title }
+                _ = touch(index, now: now)
                 return true
             }
             let task = AgentBackgroundTask(id: id, kind: kind, title: title.isEmpty ? (command ?? id) : title, command: command,
-                                           parentID: value["parent_task_id"].string, startedAt: now)
+                                           parentID: value["parent_task_id"].string, startedAt: now, hasProgressTelemetry: true)
             guard value["is_backgrounded"].bool != false else {
                 foreground[id] = task
                 if foreground.count > Self.foregroundLimit, let oldest = foreground.values.min(by: { $0.startedAt < $1.startedAt }) {
@@ -87,6 +88,7 @@ struct ClaudeBackgroundTaskTracker {
             let patch = value["patch"]
             if patch["is_backgrounded"].bool == true, var task = foreground.removeValue(forKey: id) {
                 if let status = Self.status(patch["status"].string) { task.status = status; task.endedAt = now }
+                task.lastActivityAt = now
                 append(task)
                 return true
             }
@@ -94,7 +96,7 @@ struct ClaudeBackgroundTaskTracker {
                 if Self.status(patch["status"].string) != nil { foreground[id] = nil }
                 return false
             }
-            var changed = false
+            var changed = touch(index, now: now)
             if let text = patch["description"].string.map(ClaudeSubagentTracker.line), !text.isEmpty, text != tasks[index].title {
                 tasks[index].title = ClaudeSubagentTracker.clip(text, 200); changed = true
             }
@@ -102,14 +104,16 @@ struct ClaudeBackgroundTaskTracker {
             if let error = patch["error"].string, !error.isEmpty { tasks[index].report = ClaudeSubagentTracker.clip(error, 2000); changed = true }
             return changed
         case "task_progress":
-            guard let index = tasks.firstIndex(where: { $0.id == id }),
-                  let text = (value["summary"].string ?? value["description"].string).map(ClaudeSubagentTracker.line), !text.isEmpty,
-                  text != tasks[index].activity, text != tasks[index].title else { return false }
+            guard let index = tasks.firstIndex(where: { $0.id == id }) else { return false }
+            let touched = touch(index, now: now)
+            guard let text = (value["summary"].string ?? value["description"].string).map(ClaudeSubagentTracker.line), !text.isEmpty,
+                  text != tasks[index].activity, text != tasks[index].title else { return touched }
             tasks[index].activity = ClaudeSubagentTracker.clip(text, 200)
             return true
         case "task_notification":
             foreground[id] = nil
             guard let index = tasks.firstIndex(where: { $0.id == id }) else { return false }
+            _ = touch(index, now: now)
             finish(index, status: Self.status(value["status"].string) ?? .completed, now: now)
             if let summary = value["summary"].string, !summary.isEmpty { tasks[index].report = ClaudeSubagentTracker.clip(summary, 2000) }
             return true
@@ -136,6 +140,15 @@ struct ClaudeBackgroundTaskTracker {
         }
         leveled = live
         return changed
+    }
+    /// Records progress of a running task, at most once per `ClaudeSubagentTracker.activityGranularity` so repeated reports do
+    /// not republish the list. Returns true when the task changed.
+    private mutating func touch(_ index: Int, now: Date) -> Bool {
+        guard tasks[index].status == .running, !tasks[index].hasProgressTelemetry
+                || now.timeIntervalSince(tasks[index].lastActivityAt) >= ClaudeSubagentTracker.activityGranularity else { return false }
+        tasks[index].hasProgressTelemetry = true
+        tasks[index].lastActivityAt = max(tasks[index].lastActivityAt, now)
+        return true
     }
     private mutating func append(_ task: AgentBackgroundTask) {
         tasks.append(task)

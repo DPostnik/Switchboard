@@ -224,7 +224,8 @@ import AppCore
         guard !schedulerStopping else { throw CancellationError() }
         jobLedger = try await jobStore.attach(id)
     }
-    func finishJob(_ id: UUID, status: JobRunStatus, output: String = "") async {
+    /// `turnReported`: the run's chat turn already reported how it ended (`AutonomyIncidentIntake.turnFinished`).
+    func finishJob(_ id: UUID, status: JobRunStatus, output: String = "", turnReported: Bool = false) async {
         let wasActive = jobLedger.runs.first { $0.id == id }?.status.blocksDuplicate == true
         do { jobLedger = try await jobStore.finish(id, status: status, output: output); jobExecutors.removeValue(forKey: id) }
         catch { schedulerReady = false; self.error = error.localizedDescription }
@@ -232,6 +233,9 @@ import AppCore
         if wasActive {
             await finishScheduledRecord(id, status: status, output: output)
             if let run = jobLedger.runs.first(where: { $0.id == id }) { await recordAttention(run, status: status, output: output) }
+            if !turnReported, let run = jobLedger.runs.first(where: { $0.id == id }), let project = jobLedger.jobs.first(where: { $0.id == run.jobID })?.projectID {
+                autonomyIntake.jobFinished(projectID: project, status: status, output: output)
+            }
             closeIdleRunBrowser(id)
         }
     }

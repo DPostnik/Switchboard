@@ -289,12 +289,14 @@ extension WorkspaceModel {
                      claudeIntegration: any AgentIntegration = AgentIntegrationFactory.claude(),
                      store: AppStore = AppStore(file: Locations.root.appendingPathComponent("metadata.sqlite")),
                      capabilityLedger: CapabilityLedger = CapabilityLedger(file: Locations.root.appendingPathComponent("capability-ledger.sqlite")),
+                     autonomyLedger: AutonomyLedger? = nil,
                      summaryResources: URL? = Bundle.main.resourceURL?.appendingPathComponent("Skills"),
                      summaryExecutable: URL? = nil, summaryHome: URL = Locations.codexHome, claudeHome: URL = Locations.claudeHome,
                      jobStore: JobStore = JobStore(file: Locations.root.appendingPathComponent("scheduled-jobs.json"))) {
         self.init(agents: AgentIntegrationFactory.registrations(codex: connection, claude: claudeIntegration, summaryExecutable: summaryExecutable,
                                                                 summaryHome: summaryHome, claudeHome: claudeHome),
                   store: store, capabilityLedger: capabilityLedger,
+                  autonomyLedger: autonomyLedger,
                   summaryResources: summaryResources, summaryHome: summaryHome, jobStore: jobStore)
     }
 }

@@ -803,6 +803,7 @@ enum VerificationQueuePolicy {
                 issue: issue
             )
             if snapshots[path] != nextSnapshot {
+                model.autonomyIntake.verificationChanged(projectID: project.id, from: snapshots[path]?.status, to: status)
                 snapshots[path] = nextSnapshot
             }
         }

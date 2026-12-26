@@ -36,6 +36,10 @@ struct AntigravityTranscriptReader: Sendable {
     private var childPendingCallIDs: [String: [String]] = [:]
     private var childStepCounters: [String: Int] = [:]
     private var childTokens: [String: Int] = [:]
+    /// Background task ID -> size of its log at the last poll.
+    private(set) var taskLogOffsets: [String: UInt64] = [:]
+    /// A growing log moves `lastActivityAt` at most this often, so output does not republish the list on every poll.
+    static let taskActivityGranularity: TimeInterval = 30
     static let stepLimit = 150, textLimit = 2000, resultLimit = 800
 
     init(url: URL, contextWindow: @escaping @Sendable (String) -> Int? = { _ in nil }, startAtEnd: Bool = true) {
@@ -81,6 +85,8 @@ struct AntigravityTranscriptReader: Sendable {
         childStepCounters = childStepCounters.filter { kept.contains($0.key) }
         childTokens = childTokens.filter { kept.contains($0.key) }
         backgroundTasks.removeAll { $0.status != .running }
+        let running = Set(backgroundTasks.map(\.id))
+        taskLogOffsets = taskLogOffsets.filter { running.contains($0.key) }
         pendingSubagents.removeAll()
         pendingSubagentKills.removeAll()
         pendingCommands.removeAll()
@@ -101,7 +107,33 @@ struct AntigravityTranscriptReader: Sendable {
     }
 
     /// Reads any newly completed JSONL lines since `offset` and translates them into contract events.
+    /// A quiet transcript still gets its running tasks checked: a command writes only to its own log.
     mutating func poll(turnID: String, at now: Date = Date()) -> PollResult {
+        var result = readTranscript(turnID: turnID, at: now)
+        pollTaskLogs(at: now)
+        if backgroundTasks != lastEmittedTasks {
+            lastEmittedTasks = backgroundTasks
+            result.payloads.append(.backgroundTasks(backgroundTasks))
+        }
+        return result
+    }
+
+    private mutating func pollTaskLogs(at now: Date) {
+        for index in backgroundTasks.indices where backgroundTasks[index].status == .running {
+            let id = backgroundTasks[index].id
+            guard let log = Self.taskLogURL(sessionTranscript: url, taskID: id),
+                  let attributes = try? FileManager.default.attributesOfItem(atPath: log.path),
+                  let size = (attributes[.size] as? NSNumber)?.uint64Value else { continue }
+            backgroundTasks[index].hasProgressTelemetry = true
+            guard size != taskLogOffsets[id] ?? 0,
+                  now.timeIntervalSince(backgroundTasks[index].lastActivityAt) >= Self.taskActivityGranularity else { continue }
+            // Growth inside the granularity stays pending and counts at a later poll.
+            taskLogOffsets[id] = size
+            backgroundTasks[index].lastActivityAt = now
+        }
+    }
+
+    private mutating func readTranscript(turnID: String, at now: Date) -> PollResult {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return PollResult() }
         defer { try? handle.close() }
         let fileSize = (try? handle.seekToEnd()) ?? 0
@@ -138,10 +170,6 @@ struct AntigravityTranscriptReader: Sendable {
         if subagents != lastEmittedSubagents {
             lastEmittedSubagents = subagents
             result.payloads.append(.subagents(subagents))
-        }
-        if backgroundTasks != lastEmittedTasks {
-            lastEmittedTasks = backgroundTasks
-            result.payloads.append(.backgroundTasks(backgroundTasks))
         }
         return result
     }

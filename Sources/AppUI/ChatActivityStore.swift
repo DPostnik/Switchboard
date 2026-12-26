@@ -24,6 +24,8 @@ import AppCore
     private(set) var backgroundTasks: [String: [AgentBackgroundTask]] = [:]
     /// Thread ID -> running sub-agents silent longer than `SubagentWatch` allows; set by `SubagentWatching`.
     private(set) var stalledSubagents: [String: Set<String>] = [:]
+    /// Thread ID -> running background tasks without progress longer than `BackgroundTaskWatch` allows; set by `SubagentWatching`.
+    private(set) var stalledBackgroundTasks: [String: Set<String>] = [:]
     /// Thread ID -> live Russian/English turn progress digest and checklist while the turn runs; never persisted.
     private(set) var turnProgress: [String: TurnProgressState] = [:]
     /// Thread ID -> latest step of its running coding worker. `Chat.codingWorker` gets it when the run ends.
@@ -54,7 +56,25 @@ import AppCore
     func replaceUsage(_ value: [String: UsageSnapshot]) { replace(\.usage, with: value, "usage") }
     func replaceBackgroundWaits(_ value: [String: Int]) { replace(\.backgroundWaits, with: value, "backgroundWaits") }
     func replaceSubagents(_ value: [String: [AgentSubagent]]) { replace(\.subagents, with: value, "subagents") }
-    func replaceBackgroundTasks(_ value: [String: [AgentBackgroundTask]]) { replace(\.backgroundTasks, with: value, "backgroundTasks") }
+    /// The same task run never loses activity it already showed: an engine may repeat an older report.
+    func replaceBackgroundTasks(_ value: [String: [AgentBackgroundTask]]) {
+        var next = value
+        for (id, tasks) in value {
+            guard let known = backgroundTasks[id], known != tasks else { continue }
+            next[id] = tasks.map { task in
+                guard let earlier = known.first(where: { $0.id == task.id && $0.startedAt == task.startedAt }) else { return task }
+                var task = task
+                task.lastActivityAt = max(task.lastActivityAt, earlier.lastActivityAt)
+                return task
+            }
+        }
+        replace(\.backgroundTasks, with: next, "backgroundTasks")
+    }
+    func setStalledBackgroundTasks(_ ids: Set<String>, for chatID: String) {
+        guard stalledBackgroundTasks[chatID] ?? [] != ids else { return }
+        stalledBackgroundTasks[chatID] = ids.isEmpty ? nil : ids
+        changed("stalledBackgroundTasks")
+    }
     func replaceStalledSubagents(_ value: [String: Set<String>]) { replace(\.stalledSubagents, with: value, "stalledSubagents") }
     func setTurnProgress(_ state: TurnProgressState?, for chatID: String) {
         guard turnProgress[chatID] != state else { return }
@@ -103,6 +123,12 @@ import AppCore
 
     func hasBackgroundActivity(for chatID: String) -> Bool {
         hasRunningSubagents(for: chatID) || hasRunningBackgroundTasks(for: chatID) || (backgroundWaits[chatID] ?? 0) > 0
+    }
+
+    /// Background work besides the tasks marked as stalled.
+    func hasLiveBackgroundActivity(for chatID: String) -> Bool {
+        let stalled = stalledBackgroundTasks[chatID] ?? []
+        return activeBackgroundCount(for: chatID) > runningBackgroundTasks(for: chatID).count { stalled.contains($0.id) }
     }
 
     func runningSubagents(for chatID: String) -> [AgentSubagent] {
@@ -177,6 +203,7 @@ import AppCore
             if subagents[id] != nil { subagents[id] = nil; changed("subagents") }
             if backgroundTasks[id] != nil { backgroundTasks[id] = nil; changed("backgroundTasks") }
             if stalledSubagents[id] != nil { stalledSubagents[id] = nil; changed("stalledSubagents") }
+            setStalledBackgroundTasks([], for: id)
             if turnProgress[id] != nil { turnProgress[id] = nil; changed("turnProgress") }
             setTurnStall(nil, for: id)
             setToolArgumentProgress(nil, for: id)

@@ -245,7 +245,10 @@ struct RestartContinuation: Codable, Equatable {
     func saveContinuation() {
         guard !continuationChatIDs.isEmpty else { return }
         do { try RestartContinuation(chatIDs: continuationChatIDs, requestedAt: Date()).save() }
-        catch { AppLog.lifecycle.error("Restart continuation not saved: \(error.localizedDescription, privacy: .public)") }
+        catch {
+            AppLog.lifecycle.error("Restart continuation not saved: \(error.localizedDescription, privacy: .public)")
+            AutonomyDiagnostics.shared.emit(category: "lifecycle", severity: .error, code: "restart-continuation-not-saved")
+        }
     }
 
     private func restartIfIdle() {
@@ -324,6 +327,7 @@ struct RestartContinuation: Codable, Equatable {
     private func logRecovery(_ chatID: String, _ text: String, now: Date) {
         AppLog.lifecycle.warning("Chat \(chatID, privacy: .public): \(text, privacy: .public)")
         ChatEventLog.append(chat: chatID, kind: "restart", text: text, date: now)
+        delegate?.model?.autonomyIntake.collect(.restartRecovery, .p2, code: "restart.initiator-recovery", chatID: chatID, now: now) { text }
     }
 
     enum Step { case wait, announce, restart }

@@ -94,6 +94,8 @@ struct ChatRunState: Equatable {
     let scheduledQuota = ScheduledQuotaState()
     /// Checks for sub-agents that stopped reporting (`SubagentWatching`).
     let subagentWatch = SubagentWatchClock()
+    /// Checks for background tasks that stopped making progress (`SubagentWatching`).
+    let backgroundTaskWatch = SubagentWatchClock()
     /// Checks for turns that stopped making progress (`TurnStallMonitoring`).
     let turnStallClock = TurnStallClock()
     var configuringRemoteChats: Set<String> = [] {
@@ -816,8 +818,10 @@ struct ChatRunState: Equatable {
     let store: AppStore
     /// Every capability use and permission decision (roles plan, Phase 0); writes never block a decision.
     let capabilityLedger: CapabilityLedger
+    /// Failures the app noticed in its own work, with their ledger.
+    let autonomyIntake: AutonomyIncidentIntake
     /// `agents` comes from `AgentIntegrationFactory.registrations` (the convenience initializer there builds it).
-    init(agents: [AgentRegistration], store: AppStore, capabilityLedger: CapabilityLedger,
+    init(agents: [AgentRegistration], store: AppStore, capabilityLedger: CapabilityLedger, autonomyLedger: AutonomyLedger? = nil,
          summaryResources: URL?, summaryHome: URL, jobStore: JobStore) {
         self.jobStore = jobStore
         self.attentionStore = AttentionStore(file: jobStore.file.deletingLastPathComponent().appendingPathComponent("attention.json"))
@@ -835,7 +839,11 @@ struct ChatRunState: Equatable {
         })
         self.store = store
         self.capabilityLedger = capabilityLedger
+        // Beside the job store like the files above, so a model with its own test folder never writes to the app's data.
+        self.autonomyIntake = AutonomyIncidentIntake(
+            ledger: autonomyLedger ?? AutonomyLedger(file: jobStore.file.deletingLastPathComponent().appendingPathComponent(AutonomyLedger.fileName)))
         self.summaryResources = summaryResources; self.summaryHome = summaryHome
+        autonomyIntake.attach(to: self)
         composer.onChange = { [weak self] text in self?.storeDraft(text) }
         syncHistoryState()
         if Perf.enabled { publicationSignposts = observePublications { Perf.event("model.publish", $0) } }
@@ -899,7 +907,10 @@ struct ChatRunState: Equatable {
         let photosRoot = Locations.root.appendingPathComponent("mobile-photos")
         Task.detached(priority: .utility) { [weak self] in
             do { try RemoteAttachmentInbox.sweep(active: inboxes) }
-            catch { AppLog.remote.error("Remote inbox cleanup failed") }
+            catch {
+                AppLog.remote.error("Remote inbox cleanup failed")
+                AutonomyDiagnostics.shared.emit(category: "remote", severity: .warning, code: "inbox-cleanup-failed")
+            }
             do { try MobilePhotoRetention.sweep(root: photosRoot, activeChats: active) }
             catch {
                 let message = error.localizedDescription
@@ -975,6 +986,7 @@ struct ChatRunState: Equatable {
             } catch { AppLog.browser.error("Could not sign cookie-import permission files: \(error.localizedDescription, privacy: .public)") }
         }
         Task { [capabilityLedger] in try? await capabilityLedger.sweep() }
+        autonomyIntake.start()
         refreshProjectFolderCache()
         if Bundle.main.bundleURL.pathExtension == "app" {
             NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -2636,15 +2648,17 @@ struct ChatRunState: Equatable {
             return .rejected
         }
     }
-    func finishActiveTurn(threadID: String?, turnID: String?, status: AgentExecutionOutcome, hasError: Bool) {
+    /// `completion` is the engine's own report; a caller that only repeats a known end passes none, so a failure counts once.
+    func finishActiveTurn(threadID: String?, turnID: String?, status: AgentExecutionOutcome, hasError: Bool, completion: AgentTurnCompletion? = nil) {
         guard let threadID, let turnID else { return }
+        if let completion { autonomyIntake.turnFinished(chatID: threadID, completion: completion, stopRequested: runs[threadID]?.stopRequested == true) }
         completedTurns[threadID + ":" + turnID] = (status, hasError)
         refreshGitStatus(afterTurnIn: threadID)
         verificationObserver.turnEnded(in: threadID, stopped: status != .completed || hasError)
         browserAssist.checkDue = true
         if let run = jobLedger.runs.first(where: { $0.threadID == threadID && $0.status.active && $0.quotaWait?.suspendedTurnID != turnID && ($0.turnID == nil || $0.turnID == turnID) }) {
             let outcome: JobRunStatus = status == .uncertain ? .uncertain : status == .completed && !hasError ? .completed : status == .cancelled ? .interrupted : .failed
-            Task { await finishJob(run.id, status: outcome) }
+            Task { await finishJob(run.id, status: outcome, turnReported: true) }
         }
         guard runs[threadID]?.turnID == turnID else { return }
         coordinator.finishTurn(chatID: threadID)
@@ -2872,6 +2886,7 @@ struct ChatRunState: Equatable {
             group.addTask { _ = await ChatEventLog.flush(timeout: 1.0) }
         }
         step("capability ledger"); await capabilityLedger.flush()
+        step("autonomy ledger"); await autonomyIntake.flush()
         step("orphan processes"); await orphanProcesses.shutdown()
         step("done")
     }
@@ -3002,6 +3017,7 @@ struct ChatRunState: Equatable {
             let decision = CapabilityDecision(chatID: thread, runID: run, projectID: project.id, roleID: role.id,
                                               agent: agent, record: record, audit: runningProfile(role.profile, agent: id).audit)
             Task { [capabilityLedger] in await capabilityLedger.record(decision) }
+            autonomyIntake.capabilityUsed(record, chatID: thread)
         case .accountChanged(let issue):
             scheduledQuota.cached[id] = nil
             if let engine = profile(id)?.engine {
@@ -3152,7 +3168,7 @@ struct ChatRunState: Equatable {
             }
             let wasStopped = (completion.status == .cancelled) || (thread.flatMap { runs[$0]?.stopRequested } == true)
             finishActiveTurn(threadID: thread, turnID: turnID,
-                             status: completion.status, hasError: completion.hasError)
+                             status: completion.status, hasError: completion.hasError, completion: completion)
             // A refused request started no worker, so the turn did finish the chat's work.
             if let thread, !isCodingWorkerActive(chatID: thread) { announce?() }
             if let thread {
@@ -3224,6 +3240,9 @@ struct ChatRunState: Equatable {
             guard let thread else { return }
             let tasks = list.isEmpty ? nil : list
             if backgroundTasks[thread] != tasks { backgroundTasks[thread] = tasks }
+            // A marked task that made progress or ended loses its mark at once; the loop runs while any task does.
+            if activity.stalledBackgroundTasks[thread] != nil { markStalledBackgroundTasks(thread) }
+            if list.contains(where: { $0.status == .running }) { startBackgroundTaskWatch() }
         case .commands(let list):
             guard let thread else { return }
             sessionCommands[thread] = list

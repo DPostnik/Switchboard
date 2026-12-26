@@ -51,6 +51,9 @@ public struct Project: Identifiable, Codable, Hashable, Sendable {
     /// The Overview module; nil means off. Set only by the user in the project settings.
     public var overview: OverviewModule?
     public var hasOverviewModule: Bool { overview?.enabled == true }
+    /// How far the app may act on its own in this project; absent means off.
+    public var autonomyMode: ProjectAutonomyMode?
+    public var resolvedAutonomyMode: ProjectAutonomyMode { autonomyMode ?? .off }
     public init(path: String) {
         self.id = UUID(); self.path = URL(fileURLWithPath: path).standardizedFileURL.path
         self.name = URL(fileURLWithPath: path).lastPathComponent
@@ -259,6 +262,8 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
         codingWorkerHistory = earlier.isEmpty ? nil : Array(earlier)
         codingWorker = worker
     }
+    /// The autonomy incident this chat works on (`AutonomyLedger`).
+    public var autonomyIncidentID: UUID?
     /// Link to the handoff plan and step this chat executes, when launched from a `/handoff-plan` card.
     public var handoffPlanRef: HandoffPlanRef?
     public var sidebarOrder: Int?
@@ -549,6 +554,13 @@ public struct SavedState: Codable, Sendable {
     /// Global default for delegating Antigravity (Gemini) coding tasks to a Claude CLI worker (`run_coding_worker`).
     public var codingWorker: CodingWorkerSettings?
     public var resolvedCodingWorker: CodingWorkerSettings { (codingWorker ?? .default).clamped }
+    /// Whether the app may repair itself; absent means off.
+    public var autonomySelfHealingMode: AutonomySelfHealingMode?
+    /// Agent IDs in the order autonomous work prefers them; absent keeps the app's order.
+    public var autonomyProviderOrder: [String]?
+    /// Digest of the watchdog script the user installed.
+    public var autonomyWatchdogSHA256: String?
+    public var autonomyCircuitBreaker: AutonomyCircuitBreaker?
     public init() {}
 
     /// Move onto a project's position: before it when moving up, after it when moving down.

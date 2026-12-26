@@ -11,9 +11,11 @@ struct CodexBackgroundTerminal: Equatable {
               let process = raw["processId"].string, !process.isEmpty,
               let command = raw["command"].string, !command.isEmpty else { return nil }
         let id = "codex-terminal:" + item
-        let start = previous.first { $0.task.id == id && $0.processID == process }?.task.startedAt ?? now
+        let known = previous.first { $0.task.id == id && $0.processID == process }?.task
         processID = process
-        task = .init(id: id, kind: .shell, title: command, command: command, startedAt: start, hasOutput: false)
+        task = .init(id: id, kind: .shell, title: command, command: command, startedAt: known?.startedAt ?? now, hasOutput: false,
+                     // The list names running commands only; it says nothing about their progress.
+                     lastActivityAt: known?.lastActivityAt, hasProgressTelemetry: false)
     }
 }
 

@@ -261,6 +261,14 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   to the chat that moved `main` (never grants tools/rights/approvals, never after stopped/failed
   turns, never builds/installs/restarts; accepted limits: `status.json` is agent-writable, manual
   commits while one chat works credit that chat and tell it to do nothing).
+- **Autonomy incident intake (E1.1, 2026-12-26):** host-side observation only (`AutonomyIncidentIntake`); it adds no MCP
+  tool, CLI flag, role or grant, calls no model, and stops, retries or approves nothing.
+  `Project.autonomyMode` defaults to `off`: a signal of such a project, or of an unknown chat, is refused
+  before any chat, log or job text is read. Kept details are redacted (`CodingWorkerRedaction.redact`) and
+  cut to 500 characters; signals without a project keep metadata only. `autonomy-ledger.sqlite` (`0600`
+  in the `0700` app data folder, outside every sandbox) is not an authority: nothing reads it to allow
+  an action, and capability decisions stay in `capability-ledger.sqlite`. `sweep()` deletes only
+  `resolved` and `ignored` incidents older than 30 days.
 - **Modular prompt delivery (`AgentAutonomy`):** compact core + capability-gated addenda
   (`heavyWork`, `browsers`, granular `switchboardTools` with split `hostLog`/`hostRestart`,
   `hasSettingsProposalInbox`, `claudeBoundary`), synced with `AntigravityToolGuidance` and

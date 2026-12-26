@@ -30,6 +30,7 @@ struct OverviewView: View {
                     model.attentionState.overviewTab = $0
                 }
             }
+            if !showsPlanArchive { AutonomyIncidentsView(model: model, intake: model.autonomyIntake, projectID: project?.id) }
             ScrollView {
                 Group {
                     if let project, showsPlanArchive { planArchivePage(project) }

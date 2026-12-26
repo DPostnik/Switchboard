@@ -21,6 +21,11 @@ private func expectTolerant<Value: UnknownTolerantEnum & Encodable & Equatable>(
     try expectTolerant(["running", "completed", "blocked", "max_turns", "timed_out", "cancelled", "rate_limited", "auth_error", "failed"],
                        fallback: CodingWorkerStatus.cancelled)
     try expectTolerant(["running", "paused", "completed", "failed"], fallback: CrossReviewStatus.paused)
+    try expectTolerant(ProjectAutonomyMode.allCases.map(\.rawValue), fallback: ProjectAutonomyMode.off)
+    try expectTolerant(AutonomySelfHealingMode.allCases.map(\.rawValue), fallback: AutonomySelfHealingMode.off)
+    try expectTolerant(AutonomySeverity.allCases.map(\.rawValue), fallback: AutonomySeverity.info)
+    try expectTolerant(AutonomyIncidentKind.allCases.map(\.rawValue), fallback: AutonomyIncidentKind.unknown)
+    try expectTolerant(AutonomyIncidentState.allCases.map(\.rawValue), fallback: AutonomyIncidentState.quarantined)
     try expectTolerant(["draft", "review", "feedback"], fallback: CrossReviewStageKind.draft)
     try expectTolerant(["pending", "in_progress", "completed", "interrupted", "failed"], fallback: CrossReviewStageStatus.interrupted)
     try expectTolerant(["preparing", "launching", "launched", "uncertain"], fallback: HandoffPlanStepLaunchState.uncertain)
@@ -91,6 +96,7 @@ private func stateWithEveryEnum() throws -> SavedState {
     var project = Project(path: "/sample/app")
     project.accessMode = .fullAccess
     project.defaultChatAccessMode = .fullAccess
+    project.autonomyMode = .fullCycle
     var chat = Chat(id: "chat", projectID: project.id, title: "Title", model: "model")
     chat.accessMode = .fullAccess
     chat.route = .direct
@@ -109,6 +115,7 @@ private func stateWithEveryEnum() throws -> SavedState {
     state.projects = [project]
     state.chats = [chat]
     state.defaultRoute = .direct
+    state.autonomySelfHealingMode = .live
     state.mailAccount = MailAccountConfig()
     state.overviewActions = [action]
     state.roles = AgentRoleCatalog(custom: [AgentRole(id: "custom", titleRU: "Роль", titleEN: "Role", summaryRU: "", summaryEN: "",
@@ -145,6 +152,8 @@ private func decodeReporting(_ data: Data) throws -> (state: SavedState, lossy: 
     let cases: [(path: String, isSafe: (SavedState) -> Bool)] = [
         ("projects.0.accessMode", { $0.projects[0].accessMode == .standard }),
         ("projects.0.defaultChatAccessMode", { $0.projects[0].defaultChatAccessMode == .standard }),
+        ("projects.0.autonomyMode", { $0.projects[0].resolvedAutonomyMode == .off }),
+        ("autonomySelfHealingMode", { $0.autonomySelfHealingMode == .off }),
         ("chats.0.accessMode", { $0.chats[0].accessMode == .standard }),
         ("chats.0.job.status", { $0.chats[0].job?.status == .cancelled && $0.chats[0].job?.announced == nil && $0.chats[0].job?.pendingNote == nil }),
         ("chats.0.crossReview.status", { $0.chats[0].crossReview?.status == .paused }),

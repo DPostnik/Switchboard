@@ -76,11 +76,17 @@ public struct AgentBackgroundTask: Identifiable, Sendable, Equatable {
     public var startedAt: Date
     public var endedAt: Date?
     public let hasOutput: Bool
+    /// When the task last showed progress; engines may coarsen it to limit updates.
+    public var lastActivityAt: Date
+    /// The engine shows progress while the task runs (log growth, progress events). Without it, silence proves nothing.
+    public var hasProgressTelemetry: Bool
     public init(id: String, kind: Kind, title: String, command: String? = nil, status: AgentSubagent.Status = .running, parentID: String? = nil,
-                activity: String? = nil, report: String? = nil, startedAt: Date, endedAt: Date? = nil, hasOutput: Bool? = nil) {
+                activity: String? = nil, report: String? = nil, startedAt: Date, endedAt: Date? = nil, hasOutput: Bool? = nil,
+                lastActivityAt: Date? = nil, hasProgressTelemetry: Bool = false) {
         self.id = id; self.kind = kind; self.title = title; self.command = command; self.status = status; self.parentID = parentID
         self.activity = activity; self.report = report; self.startedAt = startedAt; self.endedAt = endedAt
         self.hasOutput = hasOutput ?? (kind == .shell || kind == .monitor)
+        self.lastActivityAt = lastActivityAt ?? startedAt; self.hasProgressTelemetry = hasProgressTelemetry
     }
 }
 

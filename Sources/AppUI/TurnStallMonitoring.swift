@@ -97,6 +97,7 @@ import AppCore
             let stall = TurnStallWatch.evaluate(turn, now: now, awakeSince: turnStallClock.awakeSince, hasOtherWork: otherWork)
             if let stall, activity.turnStalls[chatID] == nil {
                 AppLog.delivery.notice("Chat \(chatID, privacy: .public): turn \(turn.turnID, privacy: .public) looks stuck: \(stall.reason.rawValue, privacy: .public)")
+                autonomyIntake.collect(.turnStalled, .p2, code: "turn-stall." + stall.reason.rawValue, chatID: chatID, now: now)
             }
             activity.setTurnStall(stall, for: chatID)
             if let stall { recoverStalledTurn(chatID, stall: stall, now: now) }
@@ -111,8 +112,14 @@ import AppCore
     }
 
     private func hasWorkBesideTurn(_ chatID: String) -> Bool {
-        codingWorkerHoldsChat(chatID) || crossReviews[chatID] != nil || activity.hasBackgroundActivity(for: chatID)
+        codingWorkerHoldsChat(chatID) || crossReviews[chatID] != nil
+            || (seesStalledBackgroundTasks(chatID) ? activity.hasLiveBackgroundActivity(for: chatID) : activity.hasBackgroundActivity(for: chatID))
             || pending.contains { $0.threadID == chatID }
+    }
+
+    /// A stalled background task no longer excuses a silent turn when it holds a restart, or in a project with autonomy.
+    private func seesStalledBackgroundTasks(_ chatID: String) -> Bool {
+        restartRequested || (chat(chatID).flatMap { project($0.projectID) }?.resolvedAutonomyMode ?? .off) != .off
     }
 
     /// The turn is stuck right now, with nothing else working or waiting in its chat.

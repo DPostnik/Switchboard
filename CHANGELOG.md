@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Overview now lists problems Switchboard noticed in its own work (stalled background tasks, stuck or failed turns, failed scheduled tasks and builds, repeated denials, restart recoveries) for projects with autonomy on, plus internal app errors without any text; background tasks of Antigravity and Claude now track their progress, and one that is silent for 20 minutes no longer hides a stuck turn while a restart waits. Nothing is stopped automatically.
+
 - Web client rendering is faster and drops unnecessary re-renders: Overview no longer re-renders on unrelated chat streams and caches its derived lists, Sidebar preserves `ProjectGroup` memoization on chat switches, open coordinator/progress/cross-review cards stay memoized during streaming with isolated countdown timers, and Composer typing no longer re-attaches window/viewport listeners on every keystroke.
 
 - Antigravity sessions with shell off or read-only roles now explain those limits in the system prompt, and interactive Antigravity turns automatically continue once in-turn after a role refusal instead of stopping silently without a reply.
