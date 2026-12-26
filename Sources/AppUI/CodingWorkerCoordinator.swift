@@ -179,6 +179,13 @@ import AppTranscript
         let settings = resolvedCodingWorker(for: project)
         guard settings.enabled else { return }
 
+        if let issue = request.specIssue(cwd: cwd) {
+            AppLog.lifecycle.error("Coding worker request \(request.id, privacy: .public) of chat \(chatID, privacy: .public) refused: spec or spec_path")
+            ChatEventLog.append(chat: chatID, kind: "coding-worker", text: "Refused \(request.id): spec or spec_path")
+            queueContinuation(chatID, text: CodingWorkerWake.specRefusedMessage(issue: issue), localID: "coding-worker-spec:\(request.id)")
+            return
+        }
+
         let profile = role.profile(for: project, addOns: state.chats[chatIndex].resolvedAddOns(in: project), sharedRoots: sharedRoots)
         let maxTurns = request.resolvedMaxTurns(default: settings.maxTurns)
         let timeoutSeconds = request.resolvedTimeoutSeconds(default: settings.timeoutSeconds)

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import AgentContract
 import AppCore
-import ClaudeAdapter
+@testable import ClaudeAdapter
 import TestSupport
 
 @Test func codingWorkerSettingsDefaultsClampingAndProjectOverride() {
@@ -247,7 +247,7 @@ import TestSupport
     let temp = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-limits-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: temp) }
     let spec = CodingWorkerRequest.maxSpecItemChars, command = CodingWorkerRequest.maxCommandChars
-    #expect(spec == 1500 && command == 1000 && CodingWorkerRequest.maxItemChars == 500)
+    #expect(spec == 6000 && command == 1000 && CodingWorkerRequest.maxItemChars == 500)
     func text(_ count: Int) -> JSONValue { .string(String(repeating: "x", count: count)) }
     let calls: [[String: JSONValue]] = [
         ["decisions": .array([text(spec + 1)])],
@@ -283,10 +283,13 @@ import TestSupport
         #expect(schema[field]["maxItems"].int == CodingWorkerRequest.maxListCount && schema[field]["items"]["maxLength"].int == limit)
     }
     #expect(schema["verification_command"]["maxLength"].int == command)
+    #expect(schema["spec"]["maxLength"].int == CodingWorkerRequest.maxSpecChars && CodingWorkerRequest.maxSpecChars == 16_000)
+    #expect(schema["spec_path"]["maxLength"].int == CodingWorkerRequest.maxSpecPathChars && CodingWorkerRequest.maxSpecPathChars == 500)
     #expect(schema["max_turns"]["maximum"].int == CodingWorkerSettings.maxMaxTurns)
 
     let expected = [
-        "decisions[0] exceeds 1500 characters (got 1501)", "constraints[1] exceeds 1500 characters (got 1501)",
+        "decisions[0] exceeds 6000 characters (got 6001). Move long text to `spec` or to a workspace file named by `spec_path`.",
+        "constraints[1] exceeds 6000 characters (got 6001)",
         "files[0] exceeds 500 characters (got 501)", "verification_command exceeds 1000 characters (got 1001)",
         "max_turns must be an integer between 5 and 60",
     ]
@@ -338,7 +341,8 @@ import TestSupport
 }
 
 /// A Claude CLI that answers the handshake and then plays `frames` for the coding prompt.
-private func runFixtureWorker(frames: String, maxTurns: Int, stopFirst: Bool = false) async throws
+private func runFixtureWorker(frames: String, maxTurns: Int, stopFirst: Bool = false, verification: String? = nil,
+                              prepare: (URL) throws -> Void = { _ in }) async throws
     -> (result: CodingWorkerResult, turns: [Int], progress: [CodingWorkerProgress]) {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-run-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -361,11 +365,12 @@ private func runFixtureWorker(frames: String, maxTurns: Int, stopFirst: Bool = f
     \#(frames.split(separator: "\n").map { "        " + $0 }.joined(separator: "\n"))
     """#.utf8).write(to: binary)
     try installFixtureExecutable(at: binary)
+    try prepare(root)
     let seen = ProgressLog()
     let runner = ClaudeCodingWorkerRunner()
     if stopFirst { await runner.cancel() }
     let result = await runner.run(
-        CodingWorkerExecutionInput(request: CodingWorkerRequest(id: "cw-run", chatID: "chat", goal: "Do it"), model: "claude-opus-5-6",
+        CodingWorkerExecutionInput(request: CodingWorkerRequest(id: "cw-run", chatID: "chat", goal: "Do it", verificationCommand: verification), model: "claude-opus-5-6",
                                    effort: "medium", maxTurns: maxTurns, timeoutSeconds: 60, cwd: root.path,
                                    profile: AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile, chatID: "chat",
                                    home: root.appendingPathComponent("home"), executableOverride: binary),
@@ -869,4 +874,324 @@ func codingWorkerRedactionKeepsCode(_ text: String) {
     object["codingWorkerHistory"] = nil
     let old = try JSONDecoder().decode(Chat.self, from: JSONSerialization.data(withJSONObject: object))
     #expect(old.allCodingWorkers.map(\.id) == ["w15"])
+}
+
+// MARK: Specification file, prompt and guidance
+
+@Test func codingWorkerRequestNormalizesAndChecksItsSpec() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-spec-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let cwd = root.appendingPathComponent("repo"), docs = cwd.appendingPathComponent("docs")
+    try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+    try Data("plan".utf8).write(to: docs.appendingPathComponent("plan.md"))
+    try Data("other".utf8).write(to: root.appendingPathComponent("outside.md"))
+    try FileManager.default.createSymbolicLink(at: docs.appendingPathComponent("link.md"), withDestinationURL: root.appendingPathComponent("outside.md"))
+    func issue(_ path: String?, spec: String? = nil) -> String? {
+        CodingWorkerRequest(id: "w", chatID: "c", goal: "G", spec: spec, specPath: path).specIssue(cwd: cwd.path)
+    }
+    #expect(issue(nil) == nil && issue(" \n") == nil && issue("docs/plan.md") == nil && issue(" docs/plan.md ") == nil)
+    for path in ["/etc/hosts", "~/plan.md", "docs/../docs/plan.md", "a`b", "a\0b", "a\nb", "a\rb", "a\r\nb", String(repeating: "x", count: 501)] {
+        #expect(issue(path)?.contains("must be relative") == true, "\(path.debugDescription)")
+    }
+    #expect(issue("docs/none.md")?.contains("not an existing regular file") == true && issue("docs")?.contains("not an existing regular file") == true)
+    #expect(issue("docs/link.md")?.contains("outside the workspace") == true)
+    #expect(issue(nil, spec: String(repeating: "ж", count: 16_000)) == nil)
+    #expect(issue(nil, spec: String(repeating: "ж", count: 16_001))?.contains("16001") == true)
+
+    let blank = try JSONDecoder().decode(CodingWorkerRequest.self, from: Data(
+        #"{"id":"w","chat_id":"c","goal":"G","files":[],"decisions":[],"constraints":[],"spec":" ","spec_path":null}"#.utf8))
+    #expect(blank.spec == nil && blank.specPath == nil)
+    let full = CodingWorkerRequest(id: "w", chatID: "c", goal: "G", spec: "Text", specPath: "docs/plan.md")
+    #expect(try JSONDecoder().decode(CodingWorkerRequest.self, from: JSONEncoder().encode(full)) == full)
+
+    let prompt = CodingWorkerPrompt.userPrompt(for: full)
+    #expect(prompt.contains("## Reference Spec\nRead `docs/plan.md`") && prompt.contains("## Specification\nText"))
+    #expect(!CodingWorkerPrompt.userPrompt(for: blank).contains("Spec"))
+    let system = CodingWorkerPrompt.systemInstructions(maxTurns: 45)
+    for rule in ["verbatim", "run_in_background", "| tail", "wait until it ends", "git grep", ".build/", "TRACE", "--filter", "`BLOCKED:`"] {
+        #expect(system.contains(rule), "\(rule)")
+    }
+}
+
+@Test func codingWorkerDelegationGuidanceStaysWithinItsBudget() {
+    func block(_ target: String?) -> String {
+        AgentModelContext.instructions(model: "gemini-4-neon", provider: .antigravity, codingWorkerTarget: target)
+    }
+    let target = "claude-opus-5-6 (effort: medium)"
+    let guidance = block(target).utf8.count - block(nil).utf8.count
+    #expect(guidance <= 1450, "coding worker guidance \(guidance) bytes")
+    for rule in ["more than 20 files", "2 slices", "`spec_path`", "`verification_status: passed`", "`other_changed_during_run: none`",
+                 "`head_moved: false`", "you made no edits"] {
+        #expect(block(target).contains(rule), "\(rule)")
+    }
+}
+
+@Test func codingWorkerBashTimeoutsFollowTheRunTimeout() {
+    func limits(_ seconds: Int) -> [String?] {
+        let values = ClaudeCodingWorkerRunner.bashTimeoutEnvironment(timeoutSeconds: seconds)
+        return [values["BASH_DEFAULT_TIMEOUT_MS"], values["BASH_MAX_TIMEOUT_MS"]]
+    }
+    #expect(limits(60) == ["30000", "60000"])
+    #expect(limits(600) == ["150000", "300000"])
+    #expect(limits(1200) == ["300000", "600000"] && limits(1800) == ["300000", "600000"])
+}
+
+// MARK: Verification status
+
+private struct VerificationRun {
+    var background = ClaudeBackgroundTaskTracker()
+    var tracker: CodingWorkerVerificationTracker
+    init(_ command: String? = "zsh scripts/test.sh --filter \"A|B\"") { tracker = .init(command: command, cwd: "/tmp/repo") }
+    var status: CodingWorkerVerificationStatus { tracker.status }
+
+    mutating func frame(_ value: JSONValue) {
+        _ = background.observe(value)
+        tracker.observe(value, background: background)
+    }
+    mutating func call(_ id: String, _ name: String, _ input: [String: JSONValue] = [:], parent: String? = nil) {
+        frame(.object(["type": .string("assistant"), "parent_tool_use_id": parent.map(JSONValue.string) ?? .null, "message": .object(["content": .array([
+            .object(["type": .string("tool_use"), "id": .string(id), "name": .string(name), "input": .object(input)])])])]))
+    }
+    mutating func result(_ id: String, _ text: String = "ok", error: Bool = false) {
+        frame(.object(["type": .string("user"), "message": .object(["content": .array([
+            .object(["type": .string("tool_result"), "tool_use_id": .string(id), "content": .string(text), "is_error": .bool(error)])])])]))
+    }
+    mutating func system(_ json: String) throws { frame(try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))) }
+    mutating func bash(_ id: String, _ command: String, _ text: String = "ok", error: Bool = false) {
+        call(id, "Bash", ["command": .string(command)]); result(id, text, error: error)
+    }
+}
+
+private let verificationCommand = "zsh scripts/test.sh --filter \"A|B\""
+
+@Test func codingWorkerVerificationPassesOnlyForTheExactForegroundCommand() {
+    for command in [verificationCommand, "  \(verificationCommand)\n", "cd /tmp/repo && \(verificationCommand)", "cd \"/tmp/repo\" && \(verificationCommand)"] {
+        var run = VerificationRun()
+        #expect(run.status == .notRun)
+        run.call("t", "Bash", ["command": .string(command)])
+        #expect(run.status == .inFlight)
+        run.result("t")
+        #expect(run.status == .passed, "\(command)")
+    }
+    for command in ["\(verificationCommand) | tail -5", "\(verificationCommand) || true", "\(verificationCommand); echo done", "\(verificationCommand) > log",
+                    "\(verificationCommand) 2>&1", "\(verificationCommand) &", "git add . && \(verificationCommand)"] {
+        var run = VerificationRun()
+        run.bash("t", command)
+        #expect(run.status == .ranUnverified, "\(command)")
+    }
+    for command in ["cd /other && ls", "zsh scripts/test.sh --filter C", "echo '\(verificationCommand)'"] {
+        var run = VerificationRun()
+        run.bash("t", command)
+        #expect(run.status == .notRun, "\(command)")
+    }
+    var chained = VerificationRun("swift build && swift test"), piped = VerificationRun("swift test | cat"), none = VerificationRun(nil)
+    chained.bash("t", "swift build && swift test"); piped.bash("t", "swift test | cat"); none.bash("t", "swift test")
+    #expect(chained.status == .passed && piped.status == .ranUnverified && none.status == .notRun)
+
+    var failed = VerificationRun()
+    failed.bash("t", verificationCommand, "Exit code 1", error: true)
+    #expect(failed.status == .failed)
+    failed.bash("t2", verificationCommand)
+    #expect(failed.status == .passed)
+}
+
+@Test func codingWorkerVerificationNoticesLaterChanges() {
+    var passed = VerificationRun()
+    passed.call("e0", "Edit"); passed.result("e0")
+    passed.bash("t", verificationCommand)
+    for name in ["Read", "Grep", "Glob", "TodoWrite", "mcp__switchboard_chats__project_diagnostics"] { passed.call(name, name) }
+    for (index, command) in ["git status", "git diff --stat", "git --no-pager log -3", "cd /tmp/repo && git status --short"].enumerated() {
+        passed.bash("g\(index)", command)
+    }
+    #expect(passed.status == .passed)
+    for command in ["git commit -am x", "git status; rm a", "git diff > a.patch", "git diff --output=a", "git log `touch a`", "touch a"] {
+        var run = passed
+        run.bash("m", command)
+        #expect(run.status == .passedThenModified, "\(command)")
+        run.bash("again", verificationCommand)
+        #expect(run.status == .passed)
+    }
+    for name in ["Edit", "Write", "NotebookEdit", "mcp__other__tool"] {
+        var run = passed
+        run.call("m", name)
+        #expect(run.status == .passedThenModified, "\(name)")
+    }
+    var subagent = passed
+    subagent.call("s", "Edit", parent: "agent")
+    #expect(subagent.status == .passedThenModified)
+    // A sub-agent's edit that is still open when the tests start can land during them.
+    subagent.bash("t2", verificationCommand)
+    #expect(subagent.status == .passedThenModified)
+    subagent.result("s")
+    subagent.bash("t3", verificationCommand)
+    #expect(subagent.status == .passed)
+}
+
+@Test func codingWorkerBackgroundVerificationNeverPasses() throws {
+    let done = #"{"type":"system","subtype":"task_notification","task_id":"b1","status":"completed"}"#
+    // Asked for by the worker.
+    var asked = VerificationRun()
+    asked.call("t", "Bash", ["command": .string(verificationCommand), "run_in_background": .bool(true)])
+    try asked.system(#"{"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"t","task_type":"local_bash","is_backgrounded":true}"#)
+    asked.result("t", "Command running in background with ID: b1")
+    #expect(asked.status == .inFlight)
+    try asked.system(done)
+    #expect(asked.status == .ranUnverified)
+
+    // Moved by the CLI, with the event before or after the result.
+    for eventFirst in [true, false] {
+        var moved = VerificationRun()
+        moved.call("t", "Bash", ["command": .string(verificationCommand)])
+        try moved.system(#"{"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"t","task_type":"local_bash","is_backgrounded":false}"#)
+        if !eventFirst { moved.result("t") }
+        try moved.system(#"{"type":"system","subtype":"task_updated","task_id":"b1","patch":{"is_backgrounded":true}}"#)
+        if eventFirst { moved.result("t") }
+        #expect(moved.status == .inFlight, "\(eventFirst)")
+        try moved.system(done)
+        #expect(moved.status == .ranUnverified, "\(eventFirst)")
+    }
+
+    // Only the result says so.
+    for marker in ["Command running in background with ID: b1. Output: /tmp/x", "partial\nCommand was moved to the background (ID: b1)."] {
+        var marked = VerificationRun()
+        marked.bash("t", verificationCommand, marker)
+        #expect(marked.status == .inFlight, "\(marker)")
+    }
+
+    // A foreground run whose task events never left the foreground passes.
+    var foreground = VerificationRun()
+    foreground.call("t", "Bash", ["command": .string(verificationCommand)])
+    try foreground.system(#"{"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"t","task_type":"local_bash","is_backgrounded":false}"#)
+    foreground.result("t")
+    try foreground.system(done)
+    #expect(foreground.status == .passed)
+}
+
+@Test func codingWorkerCommandTailIsRedactedBeforeItIsCut() throws {
+    var run = VerificationRun()
+    #expect(run.tracker.lastCommandTail == nil)
+    // The cut falls inside the token: only a redaction of the whole text removes it.
+    run.bash("t", "API_KEY=hunter22 make", String(repeating: "x", count: 3000) + " \(fakeToken) " + String(repeating: "y", count: 1150), error: true)
+    let tail = try #require(run.tracker.lastCommandTail)
+    #expect(tail.count <= 1200 && tail.hasPrefix("$ API_KEY=[REDACTED] make\n…") && tail.hasSuffix("yyy"))
+    #expect(!tail.contains("a1B2"))
+    run.call("open", "Bash", ["command": .string("sleep 100")])
+    #expect(run.tracker.lastCommandTail?.contains("still ran") == true)
+}
+
+// MARK: Attribution
+
+@Test func codingWorkerParsesNulSeparatedGitOutput() {
+    let status = CodingWorkerGit.parseStatus(Data(" M a b.swift\0R  new.swift\0old.swift\0?? ü\n.txt\0C  copy\0source\0D  gone\0".utf8))
+    #expect(status.map(\.line) == ["M a b.swift", "R old.swift -> new.swift", "?? ü\n.txt", "C source -> copy", "D gone"])
+    let names = CodingWorkerGit.parseNameStatus(Data("M\0a\0R087\0old\0new\0A\0b\0".utf8))
+    #expect(names.map(\.line) == ["M a", "R old -> new", "A b"])
+    #expect(CodingWorkerGit.parseStatus(Data()).isEmpty && CodingWorkerGit.parseNameStatus(Data("R100\0old\0".utf8)).isEmpty)
+}
+
+@Test func codingWorkerAttributionSplitsChangesByAuthor() {
+    typealias Entry = CodingWorkerGit.Entry
+    func snapshot(_ entries: [Entry], head: String = "a") -> CodingWorkerGit.Snapshot { .init(toplevel: "/none/repo", head: head, entries: entries) }
+    let before = snapshot([.init(code: "M", path: "dirty.swift", fingerprint: [1]), .init(code: "M", path: "mine.swift", fingerprint: [1]),
+                           .init(code: "M", path: "edited.swift", fingerprint: [1]), .init(code: "M", path: "reverted.swift", fingerprint: [1])])
+    let after = snapshot([.init(code: "M", path: "dirty.swift", fingerprint: [1]), .init(code: "M", path: "mine.swift", fingerprint: [2]),
+                          .init(code: "M", path: "edited.swift", fingerprint: [2]), .init(code: "??", path: "Sources/Caf\u{E9}.swift"),
+                          .init(code: "??", path: "bash.txt")])
+    // Another case and Unicode form, relative to a subfolder; the same file twice counts once.
+    let touched: [CodingWorkerTouchedPaths.Path] = [
+        .init(path: "/none/repo/mine.swift", bySubagent: false), .init(path: "/none/repo/mine.swift", bySubagent: true),
+        .init(path: "cafe\u{301}.swift", bySubagent: true), .init(path: "/elsewhere/x", bySubagent: false)]
+    let split = CodingWorkerGit.attribute(before: before, after: after, committed: [], headMoved: nil, touched: touched, cwd: "/none/repo/sources")
+    #expect(split.workerChangedFiles == ["M mine.swift [modified on top of pre-existing changes]", "?? Sources/Caf\u{E9}.swift [by sub-agent]",
+                                         "/elsewhere/x [outside the repository]"])
+    #expect(split.otherChangedDuringRun == ["M edited.swift [already dirty before the run]", "?? bash.txt", "reverted.swift [no longer dirty]"])
+    #expect(split.preexistingDirtyFiles == ["M dirty.swift"] && split.preexistingDirtyCount == 1 && split.incompleteReason == nil)
+
+    let moved = CodingWorkerGit.attribute(before: before, after: snapshot([], head: "b"), committed: [.init(code: "M", path: "mine.swift"), .init(code: "A", path: "new")],
+                                          headMoved: "a..b", touched: [touched[0]], cwd: "/none/repo")
+    #expect(moved.workerChangedFiles == ["M mine.swift [committed] [modified on top of pre-existing changes]"])
+    #expect(moved.otherChangedDuringRun.first == "A new [committed]" && moved.otherChangedCount == 4)
+
+    // Too many dirty files, or no git: the worker's own edits stay known.
+    let many = snapshot((0...500).map { .init(code: "??", path: "f\($0)") })
+    let degraded = CodingWorkerGit.attribute(before: many, after: many, committed: [], headMoved: nil, touched: [.init(path: "/none/repo/f3", bySubagent: false)], cwd: "/none/repo")
+    #expect(degraded.workerChangedFiles == ["?? f3 [modified on top of pre-existing changes]"] && degraded.otherChangedCount == 0)
+    #expect(degraded.incompleteReason?.contains("500") == true && degraded.preexistingDirtyCount == 500 && degraded.preexistingDirtyFiles.count == 10)
+    let noGit = CodingWorkerGit.attribute(before: nil, after: nil, committed: [], headMoved: nil, touched: [touched[0]], cwd: "/none/repo")
+    #expect(noGit.workerChangedFiles == ["/none/repo/mine.swift"] && noGit.incompleteReason != nil && noGit.preexistingDirtyCount == nil)
+}
+
+@Test func codingWorkerRunReportsWhoChangedWhatInARealRepository() async throws {
+    func git(_ root: URL, _ arguments: String...) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = ["-C", root.path, "-c", "user.name=T", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"] + arguments
+        process.standardOutput = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0, "\(arguments)")
+    }
+    let run = try await runFixtureWorker(frames: """
+    import os,subprocess
+    def write(name,value): open(name,'w').write(value)
+    def git(*args): subprocess.run(['/usr/bin/git','-c','user.name=T','-c','user.email=t@localhost','-c','commit.gpgsign=false',*args],check=True,stdout=subprocess.DEVNULL)
+    here=os.getcwd()
+    tool('m1','Edit',{'file_path':here+'/mine.txt'}); write('mine.txt','worker'); done('m1Edit','ok')
+    tool('m2','Write',{'file_path':'refused.txt'}); done('m2Write','denied',True)
+    tool('m3','Bash',{'command':'./gen'}); write('generated.txt','x'); git('add','generated.txt'); git('commit','-qm','two','--','generated.txt'); write('stray.txt','y'); done('m3Bash','ok')
+    tool('m4','Bash',{'command':'make test'}); done('m4Bash','ok')
+    out({'type':'result','subtype':'success','is_error':False,'num_turns':4,'result':'COMPLETED','env':os.environ['BASH_MAX_TIMEOUT_MS']})
+    """, maxTurns: 6, verification: "make test", prepare: { root in
+        try Data("claude.py\nhome/\n".utf8).write(to: root.appendingPathComponent(".gitignore"))
+        for name in ["mine.txt", "dirty.txt"] { try Data("one".utf8).write(to: root.appendingPathComponent(name)) }
+        try git(root, "init", "-q")
+        try git(root, "add", ".")
+        try git(root, "commit", "-qm", "one")
+        for name in ["mine.txt", "dirty.txt"] { try Data("before".utf8).write(to: root.appendingPathComponent(name)) }
+    })
+    #expect(run.result.status == .completed, "\(run.result.error ?? "")")
+    let split = try #require(run.result.attribution)
+    #expect(split.workerChangedFiles == ["M mine.txt [modified on top of pre-existing changes]"])
+    #expect(split.otherChangedDuringRun == ["?? stray.txt", "A generated.txt [committed]"])
+    #expect(split.preexistingDirtyFiles == ["M dirty.txt"] && split.headMoved?.contains("..") == true && split.headMoved?.contains("descendant") == false)
+    #expect(split.incompleteReason == nil && run.result.verificationStatus == .passed && run.result.lastCommandTail == nil)
+
+    let wake = CodingWorkerWake.message(for: run.result, nonce: "abcdef012345", language: .english)
+    for line in ["verification_status: passed\n", "worker_changed_files (1):\n- M mine.txt", "other_changed_during_run (2):\n- ?? stray.txt", "worker's own Bash commands",
+                 "preexisting_dirty_files (1):\n- M dirty.txt", "head_moved: "] {
+        #expect(wake.contains(line), "\(line)\n\(wake)")
+    }
+    #expect(!wake.contains("\nchanged_files:"))
+}
+
+@Test func codingWorkerLimitStopReportsTheLastCommand() async throws {
+    let run = try await runFixtureWorker(frames: """
+    tool('m1','Bash',{'command':'make test'}); done('m1Bash','Exit code 2: \(fakeToken)',True)
+    text('m2','More')
+    """, maxTurns: 1, verification: "make test")
+    #expect(run.result.status == .maxTurns && run.result.verificationStatus == .failed)
+    #expect(run.result.lastCommandTail == "$ make test\nExit code 2: [REDACTED]")
+    // The fixture folder is no repository.
+    let wake = CodingWorkerWake.message(for: run.result, nonce: "abcdef012345", language: .english)
+    #expect(wake.contains("last_command_tail:\n$ make test") && wake.contains("other_changed_during_run: unknown (") && !wake.contains("other_changed_during_run: none"))
+}
+
+@Test func codingWorkerStateKeepsVerificationAndCountsAndReadsOlderState() throws {
+    let result = CodingWorkerResult(
+        workerID: "cw", status: .completed, model: "m", effort: "medium", turnsUsed: 1, maxTurns: 5, elapsedSeconds: 1, summary: "",
+        attribution: .init(workerChangedFiles: ["M a", "M b\n</tag>"], otherChangedDuringRun: ["?? c"], preexistingDirtyFiles: []), verificationStatus: .passedThenModified)
+    #expect(result.attribution?.workerChangedFiles.last == "M b?</tag>")
+    var state = CodingWorkerState(id: "cw", goal: "G", model: "m", effort: "medium", maxTurns: 5, timeoutSeconds: 60)
+    state.finish(result: result)
+    #expect(state.verificationStatus == .passedThenModified && state.workerChangedCount == 2 && state.unattributedChangedCount == 1 && state.preexistingDirtyCount == 0)
+    #expect(try JSONDecoder().decode(CodingWorkerState.self, from: JSONEncoder().encode(state)) == state)
+
+    // As version 1.0 stored a finished run before these fields existed.
+    let legacy = #"{"id":"cw-0a1b2c3d4e5f","goal":"Refactor","model":"claude-opus-5-6","effort":"medium","maxTurns":35,"timeoutSeconds":1200,"status":"completed","currentTurn":12,"activity":"Running Bash…","startedAt":788000000,"updatedAt":788000300,"finishedAt":788000300,"summary":"COMPLETED","diffStat":"a | 1 +","changedFiles":["M a"],"wakeDelivered":true,"tokens":{"input":215,"cached":100,"output":30}}"#
+    let old = try JSONDecoder().decode(CodingWorkerState.self, from: Data(legacy.utf8))
+    #expect(old.status == .completed && old.currentTurn == 12 && old.changedFiles == ["M a"] && old.wakeDelivered)
+    #expect(old.verificationStatus == nil && old.workerChangedCount == nil && old.unattributedChangedCount == nil && old.preexistingDirtyCount == nil)
+    // A status of a newer build never reads as passed.
+    let newer = try JSONDecoder().decode(CodingWorkerState.self, from: Data(legacy.replacingOccurrences(of: #""id""#, with: #""verificationStatus":"future","id""#).utf8))
+    #expect(newer.verificationStatus == .notRun)
 }

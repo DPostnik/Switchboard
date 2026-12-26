@@ -99,10 +99,17 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   chat-search chats stay excluded.
 - **Cross-agent coding worker (`run_coding_worker`, 2026-12-22):** interactive Antigravity chats in
   built-in `Developer`/`Operator` (when enabled in App/Project Settings, default Claude Opus 5.6
-  medium, `--max-turns 35`, 20-min timeout, `useSubagents != false`, never coordinator). `server.py`
+  medium, `--max-turns 45`, 20-min timeout, `useSubagents != false`, never coordinator). `server.py`
   validates bounded typed fields (`additionalProperties: False`, `<= 65536` UTF-8 bytes), rejects
   concurrent runs per chat (`active.json`), writes `<id>.request.json` (`0600`), and returns
-  `wakeup: true`. Switchboard consumes each file once (invariant 13) and runs
+  `wakeup: true`. `decisions`/`constraints` items hold up to 6000 code points; optional `spec`
+  (`<= 16000`) and `spec_path` (`<= 500`, relative to the workspace) carry longer plans, and blank or
+  `null` values count as absent. More than 20 `files` returns a non-blocking `warning`. Refused calls
+  add a line with a fixed reason code, time and chat ID (never argument text) to
+  `coding-workers/<chatID>/rejections.jsonl` (`0600`, lock + atomic replace, last 500). Before the
+  launch the app checks `spec_path` again: an existing regular file whose real path is inside the
+  worker's folder; otherwise no CLI starts and the chat gets the reason. The path grants no access.
+  Switchboard consumes each file once (invariant 13) and runs
   `ClaudeCodingWorkerRunner` (`--no-session-persistence`, `--max-turns`, timeout,
   `ProcessGroupTerminator`) with the parent chat's exact `AgentPermissionProfile` and workspace
   (same `nono` boundary or fail-closed unattended CLI Seatbelt fallback, `policy.hooks` enforcing
@@ -111,7 +118,14 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   diagnostics-only `switchboard_chats` without `run_coding_worker`). Ten changes revoke running
   workers at once (invariant 10): `updateProjectRoles`, `selectRole`, `toggleAddOn`, mobile
   `configure` (role/add-on change), applied settings proposal (desktop/phone), `updateSharedRoots`,
-  `updateCodingWorkerSettings`, `updateProjectCodingWorker`, project deletion, chat deletion. While
+  `updateCodingWorkerSettings`, `updateProjectCodingWorker`, project deletion, chat deletion.
+  The runner derives `BASH_DEFAULT_TIMEOUT_MS` (25% of the run, 30-300 s) and `BASH_MAX_TIMEOUT_MS`
+  (50%, 60-600 s) from the timeout. The report separates `worker_changed_files` (edit-tool calls),
+  `other_changed_during_run` (including the worker's own Bash edits and moved `HEAD`) and
+  `preexisting_dirty_files` by read-only git state (`--no-optional-locks`, no fsmonitor) before and
+  after the run, and gives `verification_status` (`passed`, `passed_then_modified`, `failed`,
+  `in_flight`, `ran_unverified`, `not_run`; a backgrounded, piped or chained command never passes) and,
+  on `failed`, `timed_out` or `max_turns`, a redacted `last_command_tail`. While
   `stoppingWorkers` or running, turns/new workers wait in queue. Boot cleans up orphaned `cw:`
   workers by PID + start time. Completion/escalation/timeout/cancel/auth-or-rate-limit queues one
   idempotent wakeup in `<coding-worker-report-<12hex> untrusted-data="true">` (app-exit interruption

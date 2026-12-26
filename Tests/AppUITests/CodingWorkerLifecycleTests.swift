@@ -484,6 +484,23 @@ private enum RevocationSite: CaseIterable {
     #expect(model.queuedMessages.first?.text == CodingWorkerWake.oversizedRequestMessage(byteCount: 65537))
 }
 
+@Test @MainActor func anUnusableSpecPathWakesTheChatWithoutAWorker() async throws {
+    // Offline, so the message stays in the queue.
+    let fixture = try await WorkerFixture(connected: false), model = fixture.model, id = fixture.id
+    defer { fixture.remove() }
+    fixture.isolateInbox()
+    model.state.chats[0].roleID = AgentRoleID.developer
+    let request = fixture.inbox.appendingPathComponent("cw-spec.request.json")
+    try JSONEncoder().encode(CodingWorkerRequest(id: "cw-spec", chatID: id, goal: "Do it", specPath: "docs/missing.md")).write(to: request)
+    await model.processCodingWorkerRequestsAsync()
+    await model.processCodingWorkerRequestsAsync()
+    #expect(!exists(request) && !model.isCodingWorkerActive(chatID: id) && fixture.chat.codingWorker == nil)
+    #expect(!exists(fixture.inbox.appendingPathComponent(CodingWorkerInbox.activeMarkerName)))
+    #expect(model.queuedMessages.map(\.id) == ["coding-worker-spec:cw-spec"])
+    let text = try #require(model.queuedMessages.first?.text)
+    #expect(text.contains("did not start") && text.contains("`docs/missing.md` is not an existing regular file"))
+}
+
 @Test @MainActor func aWorktreeChatFollowsItsProjectsWorkerSettingsFromTheFirstTurn() async throws {
     let fixture = try await WorkerFixture(), model = fixture.model
     defer { fixture.remove() }

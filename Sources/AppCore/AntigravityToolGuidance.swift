@@ -205,7 +205,7 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "run_coding_worker",
                 required: ["goal"],
-                shape: #"run_coding_worker: {"goal*":"","files":[""],"decisions":[""],"constraints":[""],"verification_command":"","max_turns":45,"timeout_seconds":1200}"#
+                shape: #"run_coding_worker: {"goal*":"","files":[""],"decisions":[""],"constraints":[""],"spec":"","spec_path":"","verification_command":"","max_turns":45,"timeout_seconds":1200}"#
             ))
         }
         if capabilities.chatArchive {
@@ -314,7 +314,7 @@ public enum AntigravityToolGuidance {
             categoriesNote = ""
         }
         return """
-            Cheat-sheet `ServerName="switchboard_chats"` (skip JSON schemas; `*` = required):
+            Cheat-sheet ServerName="switchboard_chats" via call_mcp_tool (skip schemas; *=required)
             \(sheet)\(categoriesNote)
             """
     }

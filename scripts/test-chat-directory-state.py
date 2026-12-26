@@ -1732,7 +1732,56 @@ class CodingWorkerRequestSizeTests(unittest.TestCase):
         self.assertIn("bytes", error)
         self.assertNotRegex(error, "[А-Яа-яЁё]")
         self.assertIn("bytes", error)
-        self.assertEqual(list(folder.glob("*")) if folder.exists() else [], [])
+        # Only the refusal is logged.
+        self.assertEqual(sorted(path.name for path in folder.glob("*")), [".rejections.lock", "rejections.jsonl"])
+        self.assertEqual(json.loads((folder / "rejections.jsonl").read_text())["reason"], "request_too_large")
+
+    def test_blank_spec_fields_are_absent_and_refusals_are_logged_by_code(self):
+        for name, blank in (("empty", ""), ("space", " \n "), ("null", None)):
+            folder, result, error = self.run_worker(name, {"goal": "G", "spec": blank, "spec_path": blank})
+            self.assertIsNone(error)
+            self.assertNotIn("warning", result)
+            payload = json.loads(next(folder.glob("*.request.json")).read_text())
+            self.assertEqual((payload["spec"], payload["spec_path"]), (None, None))
+            self.assertFalse((folder / "rejections.jsonl").exists())
+
+        secret = "private text"
+        cases = [
+            ({"spec_path": "/etc/passwd"}, "spec_path_invalid"), ({"spec_path": "~/plan.md"}, "spec_path_invalid"),
+            ({"spec_path": "docs/../../plan.md"}, "spec_path_invalid"), ({"spec_path": "a`b"}, "spec_path_invalid"),
+            ({"spec_path": "a\0b"}, "spec_path_invalid"), ({"spec_path": "a\nb"}, "spec_path_invalid"), ({"spec_path": "a\rb"}, "spec_path_invalid"),
+            ({"spec_path": "x" * 501}, "spec_path_too_long"), ({"spec": "ж" * 16001}, "spec_too_long"), ({"spec": 1}, "spec_invalid"),
+            ({"decisions": ["d" * 6001]}, "decisions_item_too_long"), ({"files": ["f"] * 41}, "files_too_many"),
+            ({"goal": " "}, "goal_invalid"), ({secret: secret}, "unknown_argument"), ({"max_turns": 4}, "max_turns_invalid"),
+        ]
+        for arguments, _ in cases:
+            folder, _, error = self.run_worker("refused", {"goal": "G", **arguments})
+            self.assertIsNotNone(error, arguments)
+        log = folder / "rejections.jsonl"
+        rows = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual([row["reason"] for row in rows], [reason for _, reason in cases])
+        self.assertTrue(all(set(row) == {"timestamp", "chat_id", "reason"} and row["chat_id"] == "chat-1" for row in rows))
+        self.assertNotIn(secret, log.read_text())
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(list(folder.glob("*.tmp")), [])
+
+        # `..` inside a name is not a parent folder; the character limit counts code points.
+        folder, result, error = self.run_worker("accepted", {
+            "goal": "G", "spec": "ж" * 16000, "spec_path": "docs/v1..v2.md", "files": [f"f{index}" for index in range(21)]})
+        self.assertIsNone(error)
+        self.assertIn("21 target files", result["warning"])
+        _, result, _ = self.run_worker("twenty", {"goal": "G", "files": ["f"] * 20})
+        self.assertNotIn("warning", result)
+
+    def test_parallel_refusals_lose_no_line(self):
+        code = ("import importlib.util, sys; from types import SimpleNamespace\n"
+                "spec = importlib.util.spec_from_file_location('server', sys.argv[1]); module = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(module)\n"
+                "for _ in range(10): module._log_coding_worker_rejection(SimpleNamespace(coding_worker=sys.argv[2], chat='c'), 'goal_invalid')\n")
+        folder = self.tmp / "parallel"
+        writers = [subprocess.Popen([sys.executable, "-c", code, str(RUNTIME_DIR / "server.py"), str(folder)]) for _ in range(4)]
+        self.assertEqual([writer.wait(timeout=30) for writer in writers], [0] * 4)
+        self.assertEqual(len((folder / "rejections.jsonl").read_text().splitlines()), 40)
 
 
 class CoordinatorContextTests(unittest.TestCase):

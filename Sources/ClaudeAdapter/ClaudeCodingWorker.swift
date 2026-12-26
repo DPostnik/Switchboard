@@ -29,6 +29,12 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         }
     }
 
+    /// Bash limits that leave the worker time to react: one command gets at most a quarter of the run by default and half on request.
+    public static func bashTimeoutEnvironment(timeoutSeconds: Int) -> [String: String] {
+        ["BASH_DEFAULT_TIMEOUT_MS": String(min(300_000, max(30_000, timeoutSeconds * 250))),
+         "BASH_MAX_TIMEOUT_MS": String(min(600_000, max(60_000, timeoutSeconds * 500)))]
+    }
+
     /// Pure CLI argument builder for the coding worker (exposed for unit tests).
     public static func arguments(
         profile: AgentPermissionProfile,
@@ -142,6 +148,10 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         let timeoutSeconds = input.timeoutSeconds
         var usageMeter = ClaudeUsageMeter(base: nil, window: nil, last: nil)
         usageMeter.model = input.model
+        var background = ClaudeBackgroundTaskTracker()
+        var verification = CodingWorkerVerificationTracker(command: input.request.verificationCommand, cwd: input.cwd)
+        var touched = CodingWorkerTouchedPaths()
+        var gitBefore: CodingWorkerGit.Snapshot?
 
         func elapsed() -> Int {
             max(0, Int(Date().timeIntervalSince(startedAt)))
@@ -152,6 +162,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         func makeFailure(status: CodingWorkerStatus, error: String, turns: Int = 0, summary: String = "",
                          lastActivity: String? = nil, resetsAt: Date? = nil, captureGit: Bool = false) async -> CodingWorkerResult {
             let git: (files: [String], stat: String) = captureGit ? await Self.captureGitSummary(cwd: input.cwd) : ([], "")
+            let attribution = captureGit ? await CodingWorkerGit.attribution(before: gitBefore, touched: touched.paths, cwd: input.cwd) : nil
             return CodingWorkerResult(
                 workerID: workerID,
                 status: status,
@@ -166,7 +177,10 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 lastActivity: lastActivity,
                 error: error,
                 rateLimitResetsAt: resetsAt,
-                tokens: usedTokens()
+                tokens: usedTokens(),
+                attribution: attribution,
+                verificationStatus: captureGit ? verification.status : nil,
+                lastCommandTail: captureGit && [.timedOut, .failed, .maxTurns].contains(status) ? verification.lastCommandTail : nil
             )
         }
 
@@ -265,7 +279,10 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             environment["MCP_TOOL_TIMEOUT"] = "90000"
             environment["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
         }
+        environment.merge(Self.bashTimeoutEnvironment(timeoutSeconds: timeoutSeconds)) { _, new in new }
         environment.merge(ProcessLabels.environment(chat: "cw:\(input.chatID):\(workerID)")) { _, new in new }
+
+        gitBefore = await CodingWorkerGit.snapshot(cwd: input.cwd)
 
         // A stop during the preparation above found no process to end.
         if stopped() { return await makeCancelled() }
@@ -392,6 +409,9 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
 
         frames: for await frame in activeWire.frames {
             _ = subagents.observe(frame)
+            _ = background.observe(frame)
+            verification.observe(frame, background: background)
+            touched.observe(frame)
             let type = frame["type"].string ?? ""
             switch type {
             case "control_request":
@@ -559,6 +579,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         }
 
         let git = await Self.captureGitSummary(cwd: input.cwd)
+        let attribution = await CodingWorkerGit.attribution(before: gitBefore, touched: touched.paths, cwd: input.cwd)
         let finalStatus: CodingWorkerStatus = CodingWorkerResult.detectsPlanMismatch(finalText) ? .blocked : .completed
         return CodingWorkerResult(
             workerID: workerID,
@@ -575,7 +596,9 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             error: finalStatus == .blocked
                 ? L10n.text("Воркер сообщил о несоответствии плана или блокере.", "Worker reported a plan mismatch or blocker.")
                 : nil,
-            tokens: usedTokens()
+            tokens: usedTokens(),
+            attribution: attribution,
+            verificationStatus: verification.status
         )
     }
 
@@ -820,7 +843,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 let process = Process()
                 let pipe = Pipe()
                 process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-                process.arguments = ["-C", cwd] + args
+                process.arguments = ["--no-optional-locks", "-C", cwd] + args
                 process.standardOutput = pipe
                 process.standardError = FileHandle.nullDevice
                 process.standardInput = FileHandle.nullDevice

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Claude coding worker (`run_coding_worker`) now accepts longer `decisions`/`constraints` items (up to 6,000 characters), optional `spec` and `spec_path` fields (pre-validated before launching the CLI), non-blocking warnings above 20 files, atomic rejection logging, 3-way git diff attribution (`worker_changed_files`, `other_changed_during_run`, `preexisting_dirty_files`), adaptive Bash timeouts, and strict verification tracking (`verification_status` and redacted `last_command_tail` on failure or timeout).
+
 - Opt-in live self-healing for Switchboard (`off` / `shadow` / `live` in Settings, with Overview status and Retry Publish / Revert controls for unpublished builds): runs a narrow `autonomy-fix-worker`, verifies fixes in three separate `nono` stages with independent evaluation, restarts via the Watchdog in idle windows, and publishes only after a 10-minute post-restart soak.
 
 - Settings can install the watchdog, a separate script that will take back a build made by Switchboard itself, with the previous build and data, when that build does not start; ordinary restarts work as before, and automatic repair is still not available.

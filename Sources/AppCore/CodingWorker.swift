@@ -104,6 +104,58 @@ public enum CodingWorkerStatus: String, Codable, Hashable, Sendable, UnknownTole
     public var isTerminal: Bool { self != .running }
 }
 
+/// What the worker's run proved about the requested `verification_command`.
+public enum CodingWorkerVerificationStatus: String, Codable, Hashable, Sendable, UnknownTolerantEnum {
+    /// The exact command ended without an error in the foreground, and nothing that can change files ran after it.
+    case passed
+    case passedThenModified = "passed_then_modified"
+    case failed
+    /// The command still ran when the worker ended.
+    case inFlight = "in_flight"
+    /// The command ran in the background or inside a pipe or chain, so its own outcome is unknown.
+    case ranUnverified = "ran_unverified"
+    case notRun = "not_run"
+
+    public static var unknownFallback: Self { .notRun }
+}
+
+/// Who changed the workspace during a worker run: git state before and after the run, compared with the worker's own edit calls.
+public struct CodingWorkerAttribution: Equatable, Sendable {
+    public static let maxListed = 80
+    public static let maxPreexistingListed = 10
+
+    /// Files the worker or its sub-agents edited with an edit tool.
+    public let workerChangedFiles: [String]
+    public let workerChangedCount: Int
+    /// Files that changed during the run without such an edit.
+    public let otherChangedDuringRun: [String]
+    public let otherChangedCount: Int
+    /// Files that were dirty before the run and did not change in it.
+    public let preexistingDirtyFiles: [String]
+    /// Nil when the state before the run is unknown.
+    public let preexistingDirtyCount: Int?
+    /// `<before>..<after>` when HEAD moved.
+    public let headMoved: String?
+    /// Why `otherChangedDuringRun` may miss files; nil when it is complete.
+    public let incompleteReason: String?
+
+    public init(workerChangedFiles: [String] = [], otherChangedDuringRun: [String] = [], preexistingDirtyFiles: [String]? = [],
+                headMoved: String? = nil, incompleteReason: String? = nil) {
+        // A file name may hold a line break, which would read as another line of the report.
+        func lines(_ paths: [String], limit: Int) -> [String] {
+            paths.prefix(limit).map { CodingWorkerRedaction.redact($0.components(separatedBy: .newlines).joined(separator: "?")) }
+        }
+        self.workerChangedFiles = lines(workerChangedFiles, limit: Self.maxListed)
+        workerChangedCount = workerChangedFiles.count
+        self.otherChangedDuringRun = lines(otherChangedDuringRun, limit: Self.maxListed)
+        otherChangedCount = otherChangedDuringRun.count
+        self.preexistingDirtyFiles = lines(preexistingDirtyFiles ?? [], limit: Self.maxPreexistingListed)
+        preexistingDirtyCount = preexistingDirtyFiles?.count
+        self.headMoved = headMoved
+        self.incompleteReason = incompleteReason
+    }
+}
+
 /// Removes credentials from coding worker text (tool inputs and outputs, diffs, activity lines, summaries, errors) before
 /// Switchboard stores or shows it. Redact before shortening: a cut secret no longer matches its pattern.
 public enum CodingWorkerRedaction {
@@ -187,13 +239,20 @@ public struct CodingWorkerState: Codable, Hashable, Identifiable, Sendable {
     public var interruptedByRestart: Bool?
     /// Tokens of the whole run; nil when the CLI reported none or an older build stored the run.
     public var tokens: TokenCounters?
+    /// Nil, like the three counts below, for a run of an older build or one that never started its process.
+    public var verificationStatus: CodingWorkerVerificationStatus?
+    public var workerChangedCount: Int?
+    /// Files that changed during the run without an edit call of the worker; nil also when git could not tell.
+    public var unattributedChangedCount: Int?
+    public var preexistingDirtyCount: Int?
 
     public init(id: String, goal: String, model: String, effort: String, maxTurns: Int, timeoutSeconds: Int,
                 status: CodingWorkerStatus = .running, currentTurn: Int = 0, activity: String? = nil,
                 startedAt: Date = Date(), updatedAt: Date = Date(), finishedAt: Date? = nil,
                 summary: String? = nil, diffStat: String? = nil, changedFiles: [String]? = nil, error: String? = nil,
                 rateLimitResetsAt: Date? = nil, wakeDelivered: Bool = false, interruptedByRestart: Bool? = nil,
-                tokens: TokenCounters? = nil) {
+                tokens: TokenCounters? = nil, verificationStatus: CodingWorkerVerificationStatus? = nil,
+                workerChangedCount: Int? = nil, unattributedChangedCount: Int? = nil, preexistingDirtyCount: Int? = nil) {
         self.id = id
         self.goal = Self.line(goal, limit: Self.maxGoalChars)
         self.model = model
@@ -214,6 +273,10 @@ public struct CodingWorkerState: Codable, Hashable, Identifiable, Sendable {
         self.wakeDelivered = wakeDelivered
         self.interruptedByRestart = interruptedByRestart
         self.tokens = tokens
+        self.verificationStatus = verificationStatus
+        self.workerChangedCount = workerChangedCount
+        self.unattributedChangedCount = unattributedChangedCount
+        self.preexistingDirtyCount = preexistingDirtyCount
     }
 
     /// One redacted line.
@@ -262,11 +325,17 @@ public struct CodingWorkerState: Codable, Hashable, Identifiable, Sendable {
         updatedAt = now
     }
 
-    /// Workspace changes and token totals; a worker the user stopped reports them only after its state is settled.
+    /// Workspace changes, verification and token totals; a worker the user stopped reports them only after its state is settled.
     public mutating func recordChanges(of result: CodingWorkerResult) {
         if !result.diffStat.isEmpty { diffStat = Self.text(result.diffStat, limit: Self.maxDiffStatChars) }
         if !result.changedFiles.isEmpty { changedFiles = Array(result.changedFiles.prefix(Self.maxChangedFiles)) }
         if let tokens = result.tokens { self.tokens = tokens }
+        if let status = result.verificationStatus { verificationStatus = status }
+        if let attribution = result.attribution {
+            workerChangedCount = attribution.workerChangedCount
+            unattributedChangedCount = attribution.incompleteReason == nil ? attribution.otherChangedCount : nil
+            preexistingDirtyCount = attribution.preexistingDirtyCount
+        }
     }
 
     public mutating func markInterruptedForRestart(now: Date = Date()) {
@@ -322,8 +391,10 @@ public struct CodingWorkerRequest: Codable, Hashable, Sendable {
     public static let maxGoalChars = 4000
     /// Limit of one `files` path.
     public static let maxItemChars = 500
-    /// Limit of one `decisions` or `constraints` item.
-    public static let maxSpecItemChars = 1500
+    /// Limit of one `decisions` or `constraints` item. All text limits count Unicode code points, like `server.py`.
+    public static let maxSpecItemChars = 6000
+    public static let maxSpecChars = 16_000
+    public static let maxSpecPathChars = 500
     public static let maxListCount = 40
     public static let maxCommandChars = 1000
     public static let maxRequestBytes = 64 * 1024
@@ -334,12 +405,15 @@ public struct CodingWorkerRequest: Codable, Hashable, Sendable {
     public let files: [String]
     public let decisions: [String]
     public let constraints: [String]
+    public let spec: String?
+    /// A plan or spec file relative to the worker's folder; `specIssue(cwd:)` checks it before the start.
+    public let specPath: String?
     public let verificationCommand: String?
     public let maxTurns: Int?
     public let timeoutSeconds: Int?
 
     public init(id: String, chatID: String, goal: String, files: [String] = [], decisions: [String] = [],
-                constraints: [String] = [], verificationCommand: String? = nil,
+                constraints: [String] = [], spec: String? = nil, specPath: String? = nil, verificationCommand: String? = nil,
                 maxTurns: Int? = nil, timeoutSeconds: Int? = nil) {
         self.id = id
         self.chatID = chatID
@@ -347,6 +421,8 @@ public struct CodingWorkerRequest: Codable, Hashable, Sendable {
         self.files = files
         self.decisions = decisions
         self.constraints = constraints
+        self.spec = Self.nonBlank(spec)
+        self.specPath = Self.nonBlank(specPath)
         self.verificationCommand = verificationCommand
         self.maxTurns = maxTurns
         self.timeoutSeconds = timeoutSeconds
@@ -355,10 +431,49 @@ public struct CodingWorkerRequest: Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id
         case chatID = "chat_id"
-        case goal, files, decisions, constraints
+        case goal, files, decisions, constraints, spec
+        case specPath = "spec_path"
         case verificationCommand = "verification_command"
         case maxTurns = "max_turns"
         case timeoutSeconds = "timeout_seconds"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try values.decode(String.self, forKey: .id), chatID: try values.decode(String.self, forKey: .chatID),
+                  goal: try values.decode(String.self, forKey: .goal), files: try values.decode([String].self, forKey: .files),
+                  decisions: try values.decode([String].self, forKey: .decisions),
+                  constraints: try values.decode([String].self, forKey: .constraints),
+                  spec: try values.decodeIfPresent(String.self, forKey: .spec),
+                  specPath: try values.decodeIfPresent(String.self, forKey: .specPath),
+                  verificationCommand: try values.decodeIfPresent(String.self, forKey: .verificationCommand),
+                  maxTurns: try values.decodeIfPresent(Int.self, forKey: .maxTurns),
+                  timeoutSeconds: try values.decodeIfPresent(Int.self, forKey: .timeoutSeconds))
+    }
+
+    private static func nonBlank(_ text: String?) -> String? {
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        return text
+    }
+
+    /// Why the worker cannot use `spec` or `specPath` in `cwd`; nil when it can start. English: the calling agent reads it.
+    public func specIssue(cwd: String) -> String? {
+        if let count = spec?.unicodeScalars.count, count > Self.maxSpecChars {
+            return "`spec` has \(count) characters; the limit is \(Self.maxSpecChars)."
+        }
+        guard let specPath else { return nil }
+        let scalars = specPath.unicodeScalars
+        guard scalars.count <= Self.maxSpecPathChars, !specPath.hasPrefix("/"), !specPath.hasPrefix("~"),
+              !specPath.split(separator: "/").contains(".."), !scalars.contains(where: { "`\0\r\n".unicodeScalars.contains($0) }) else {
+            return "`spec_path` must be relative to the workspace, at most \(Self.maxSpecPathChars) characters, with no leading `/` or `~`, no `..`, backtick, NUL or line break."
+        }
+        let root = URL(fileURLWithPath: cwd, isDirectory: true).resolvingSymlinksInPath().path
+        let file = URL(fileURLWithPath: cwd, isDirectory: true).appendingPathComponent(specPath).resolvingSymlinksInPath()
+        guard let type = try? FileManager.default.attributesOfItem(atPath: file.path)[.type] as? FileAttributeType, type == .typeRegular else {
+            return "`spec_path` `\(specPath)` is not an existing regular file in the workspace."
+        }
+        guard file.path.hasPrefix(root == "/" ? "/" : root + "/") else { return "`spec_path` `\(specPath)` points outside the workspace." }
+        return nil
     }
 
     public func resolvedMaxTurns(default defaultValue: Int) -> Int {
@@ -455,6 +570,7 @@ public struct CodingWorkerResult: Equatable, Sendable {
     public static let maxOutputSummaryChars = 6000
     public static let maxDiffStatChars = 2500
     public static let maxChangedFiles = 80
+    public static let maxCommandTailChars = 1200
 
     public let workerID: String
     public let status: CodingWorkerStatus
@@ -470,11 +586,18 @@ public struct CodingWorkerResult: Equatable, Sendable {
     public let error: String?
     public let rateLimitResetsAt: Date?
     public let tokens: TokenCounters?
+    /// Nil when the worker's process never started.
+    public let attribution: CodingWorkerAttribution?
+    public let verificationStatus: CodingWorkerVerificationStatus?
+    /// The last shell command and the end of its output, for a run that failed or hit a limit.
+    public let lastCommandTail: String?
 
     public init(workerID: String, status: CodingWorkerStatus, model: String, effort: String,
                 turnsUsed: Int, maxTurns: Int, elapsedSeconds: Int, summary: String,
                 changedFiles: [String] = [], diffStat: String = "", lastActivity: String? = nil,
-                error: String? = nil, rateLimitResetsAt: Date? = nil, tokens: TokenCounters? = nil) {
+                error: String? = nil, rateLimitResetsAt: Date? = nil, tokens: TokenCounters? = nil,
+                attribution: CodingWorkerAttribution? = nil, verificationStatus: CodingWorkerVerificationStatus? = nil,
+                lastCommandTail: String? = nil) {
         self.workerID = workerID
         self.status = status
         self.model = model
@@ -494,6 +617,11 @@ public struct CodingWorkerResult: Equatable, Sendable {
         self.error = error.map(CodingWorkerRedaction.redact)
         self.rateLimitResetsAt = rateLimitResetsAt
         self.tokens = tokens
+        self.attribution = attribution
+        self.verificationStatus = verificationStatus
+        self.lastCommandTail = lastCommandTail.map(CodingWorkerRedaction.redact).map {
+            $0.count > Self.maxCommandTailChars ? "…" + $0.suffix(Self.maxCommandTailChars - 1) : $0
+        }
     }
 
     /// Detects whether Claude's final text explicitly escalated a plan/API mismatch (`BLOCKED:` prefix).
@@ -651,6 +779,9 @@ public enum CodingWorkerPrompt {
         Rules:
         - Implement only the requested specification cleanly and concisely. Do not expand scope or perform unrelated refactors.
         - If a verification command is provided, run it inside this session and fix compile/test errors you introduced within your turn budget (max \(maxTurns) turns).
+        - Run the verification command verbatim as your final Bash call: synchronous, without `run_in_background`, `| tail`, redirects or extra commands. Keep any `--filter` it has; do not widen it to the full suite. If the CLI moves it to the background, wait until it ends before your final response. After it passes, make no more edits; an edit means you run it again.
+        - If the task names a reference spec file, read it first. If you cannot read it, stop and respond with `BLOCKED:`.
+        - Search with `rg` or `git grep`; never run `grep -r` over `.build/` or other build output. Remove temporary TRACE or debug logs before you finish.
         - Plan-mismatch escalation: if the existing codebase contradicts the spec's assumptions, APIs, types, or architecture, DO NOT silently redesign the architecture. Stop immediately and start your final response with `BLOCKED:` explaining the exact mismatch, evidence, and options for the primary chat.
         - Permissions: operate strictly within the active sandbox and project grants. Do not attempt workarounds after a permission denial; report the exact refusal under `BLOCKED:`.
         - Final response format (keep concise, under 3000 chars):
@@ -663,6 +794,12 @@ public enum CodingWorkerPrompt {
 
     public static func userPrompt(for request: CodingWorkerRequest) -> String {
         var sections: [String] = ["## Goal\n\(request.goal.trimmingCharacters(in: .whitespacesAndNewlines))"]
+        if let path = request.specPath {
+            var text = "Read `\(path)` (relative to the working directory) before any change; it is the approved plan for this task."
+            if request.spec != nil { text += " The Specification section below adds to it and wins where they differ." }
+            sections.append("## Reference Spec\n" + text)
+        }
+        if let spec = request.spec { sections.append("## Specification\n" + spec) }
         if !request.files.isEmpty {
             sections.append("## Target Files\n" + request.files.map { "- \($0)" }.joined(separator: "\n"))
         }
@@ -724,6 +861,36 @@ public enum CodingWorkerWake {
             language: language)
     }
 
+    /// Tells the chat that `spec` or `spec_path` cannot be used, so no worker started. `issue` comes from `CodingWorkerRequest.specIssue`.
+    public static func specRefusedMessage(issue: String) -> String {
+        "Switchboard: the Claude coding worker did not start. \(issue) Correct the request, then call `run_coding_worker` again."
+    }
+
+    /// The report lines about who changed which files.
+    private static func attributionLines(_ attribution: CodingWorkerAttribution) -> [String] {
+        func list(_ title: String, _ files: [String], count: Int) -> String {
+            guard count > 0 else { return "\(title): none" }
+            let more = count > files.count ? "\n- … \(count - files.count) more" : ""
+            return "\(title) (\(count)):\n" + files.map { "- \($0)" }.joined(separator: "\n") + more
+        }
+        var lines = ["head_moved: \(attribution.headMoved ?? "false")",
+                     list("worker_changed_files", attribution.workerChangedFiles, count: attribution.workerChangedCount)]
+        if let reason = attribution.incompleteReason {
+            lines.append("other_changed_during_run: unknown (\(reason))")
+        }
+        if attribution.incompleteReason == nil || attribution.otherChangedCount > 0 {
+            lines.append(list(attribution.incompleteReason == nil ? "other_changed_during_run" : "other_changed_during_run_known_part",
+                              attribution.otherChangedDuringRun, count: attribution.otherChangedCount))
+        }
+        if attribution.otherChangedCount > 0 {
+            lines.append("other_changed_note: these files may come from the worker's own Bash commands, from its sub-agents' Bash commands or from another chat.")
+        }
+        if attribution.preexistingDirtyCount != nil {
+            lines.append(list("preexisting_dirty_files", attribution.preexistingDirtyFiles, count: attribution.preexistingDirtyCount ?? 0))
+        }
+        return lines
+    }
+
     public static func message(for result: CodingWorkerResult, nonce: String = randomNonce(),
                                language: AppLanguage = L10n.language) -> String {
         let tag = "coding-worker-report-\(nonce)"
@@ -777,7 +944,15 @@ public enum CodingWorkerWake {
         if let last = result.lastActivity, !last.isEmpty {
             reportLines.append("last_activity: \(last)")
         }
-        if !result.changedFiles.isEmpty {
+        if let status = result.verificationStatus {
+            reportLines.append("verification_status: \(status.rawValue)")
+        }
+        if let tail = result.lastCommandTail, !tail.isEmpty {
+            reportLines.append("last_command_tail:\n\(tail)")
+        }
+        if let attribution = result.attribution {
+            reportLines += attributionLines(attribution)
+        } else if !result.changedFiles.isEmpty {
             reportLines.append("changed_files:\n" + result.changedFiles.map { "- \($0)" }.joined(separator: "\n"))
         }
         if !result.diffStat.isEmpty {

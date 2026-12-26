@@ -9,8 +9,8 @@ struct ClaudeBackgroundTaskTracker {
     private(set) var tasks: [AgentBackgroundTask] = []
     /// Foreground commands; one appears in `tasks` once it moves to the background.
     private var foreground: [String: AgentBackgroundTask] = [:]
-    /// Tool call ID -> its command line or one-line input, newest last.
-    private var calls: [(id: String, line: String)] = []
+    /// Tool call ID -> its command line or one-line input and the task it started, newest last.
+    private var calls: [(id: String, line: String, task: String?)] = []
     /// Tasks seen in a `background_tasks_changed` level; leaving it ends them.
     private var leveled: Set<String> = []
 
@@ -23,7 +23,7 @@ struct ClaudeBackgroundTaskTracker {
                 let input = part["input"]
                 let line = input["command"].string.map(ClaudeSubagentTracker.line)
                     ?? ClaudeSubagentTracker.toolLine(part["name"].string ?? "", input: input)
-                calls.append((id, ClaudeSubagentTracker.clip(line, 1000)))
+                calls.append((id, ClaudeSubagentTracker.clip(line, 1000), nil))
             }
             if calls.count > Self.callLimit { calls.removeFirst(calls.count - Self.callLimit) }
             return false
@@ -54,6 +54,11 @@ struct ClaudeBackgroundTaskTracker {
         return tasks.count != before
     }
     func task(_ id: String) -> AgentBackgroundTask? { tasks.first { $0.id == id } }
+    /// The background task of a tool call; nil while the call runs in the foreground.
+    func task(startedBy call: String) -> AgentBackgroundTask? {
+        guard let id = calls.last(where: { $0.id == call })?.task else { return nil }
+        return task(id)
+    }
 
     private mutating func system(_ value: JSONValue, now: Date) -> Bool {
         if value["subtype"].string == "background_tasks_changed" { return level(value["tasks"].array, now: now) }
@@ -62,7 +67,9 @@ struct ClaudeBackgroundTaskTracker {
         case "task_started":
             // Sub-agents have their own panel (`ClaudeSubagentTracker`).
             guard let kind = Self.kind(value["task_type"].string), value["subagent_type"].string == nil else { return false }
-            let command = value["tool_use_id"].string.flatMap { call in calls.last { $0.id == call }?.line }
+            let call = value["tool_use_id"].string.flatMap { call in calls.lastIndex { $0.id == call } }
+            let command = call.map { calls[$0].line }
+            if let call { calls[call].task = id }
             let title = ClaudeSubagentTracker.clip(ClaudeSubagentTracker.line(value["workflow_name"].string ?? value["description"].string ?? ""), 200)
             if let index = tasks.firstIndex(where: { $0.id == id }) {
                 // Usually known from the level, which comes first and has no command line; or a resumed run.

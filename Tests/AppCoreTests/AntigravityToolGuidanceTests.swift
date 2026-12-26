@@ -109,6 +109,7 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
     #expect(!mailRO.contains("mail_draft") && !mailRO.contains("mail_send"))
     #expect(mailRW.contains("mail_draft") && mailRW.contains("mail_send"))
 
+    #expect(chats.contains("via call_mcp_tool") && chats.contains(#""spec":"","spec_path":"""#))
     #expect(chats.contains("Cheat-sheet") && mailRW.contains("Mail `switchboard_mail`"))
 }
 

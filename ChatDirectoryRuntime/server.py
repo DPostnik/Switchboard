@@ -17,6 +17,7 @@ sys.dont_write_bytecode = True
 import argparse
 import contextlib
 import copy
+import fcntl
 import importlib.util
 import json
 import os
@@ -889,14 +890,22 @@ MAX_CODING_WORKER_REQUEST_BYTES = 65536
 MAX_CODING_WORKER_GOAL_CHARS = 4000
 MAX_CODING_WORKER_LIST_ITEMS = 40
 MAX_CODING_WORKER_FILE_CHARS = 500
-MAX_CODING_WORKER_SPEC_ITEM_CHARS = 1500
+MAX_CODING_WORKER_SPEC_ITEM_CHARS = 6000
+MAX_CODING_WORKER_SPEC_CHARS = 16000
+MAX_CODING_WORKER_SPEC_PATH_CHARS = 500
 MAX_CODING_WORKER_COMMAND_CHARS = 1000
 MAX_CODING_WORKER_TURNS = 60
+# More files than this start the worker with a warning: such runs often end at the turn or time limit.
+CODING_WORKER_FILES_WARNING = 20
+CODING_WORKER_REJECTIONS_FILE = "rejections.jsonl"
+MAX_CODING_WORKER_REJECTIONS = 500
+CODING_WORKER_SPEC_HINT = "Move long text to `spec` or to a workspace file named by `spec_path`."
 
 
-def _coding_worker_list_schema(max_item_chars, description):
+# Fields whose name says it all have no description: the whole tool list has a byte limit (`test-chat-directory-permissions.py`).
+def _coding_worker_list_schema(max_item_chars, **extra):
     return {"type": "array", "maxItems": MAX_CODING_WORKER_LIST_ITEMS,
-            "items": {"type": "string", "maxLength": max_item_chars}, "description": description}
+            "items": {"type": "string", "maxLength": max_item_chars}, **extra}
 
 
 CODING_WORKER_TOOL = {
@@ -904,12 +913,15 @@ CODING_WORKER_TOOL = {
     "description": "Delegate a coding task to Switchboard's sandboxed Claude CLI worker in this workspace. "
                    "Returns immediately (`wakeup: true`): end your turn without editing files and wait for its report.",
     "inputSchema": {"type": "object", "properties": {
-        "goal": {"type": "string", "maxLength": MAX_CODING_WORKER_GOAL_CHARS, "description": "Coding specification and acceptance criteria"},
-        "files": _coding_worker_list_schema(MAX_CODING_WORKER_FILE_CHARS, "Relative file paths to inspect or modify"),
-        "decisions": _coding_worker_list_schema(MAX_CODING_WORKER_SPEC_ITEM_CHARS, "Architectural and API decisions"),
-        "constraints": _coding_worker_list_schema(MAX_CODING_WORKER_SPEC_ITEM_CHARS, "Constraints or out-of-scope boundaries"),
-        "verification_command": {"type": "string", "maxLength": MAX_CODING_WORKER_COMMAND_CHARS,
-                                 "description": "Build/test command to run inside the sandbox"},
+        "goal": {"type": "string", "maxLength": MAX_CODING_WORKER_GOAL_CHARS, "description": "Task and acceptance criteria"},
+        "files": _coding_worker_list_schema(MAX_CODING_WORKER_FILE_CHARS, description="Relative paths"),
+        "decisions": _coding_worker_list_schema(MAX_CODING_WORKER_SPEC_ITEM_CHARS),
+        "constraints": _coding_worker_list_schema(MAX_CODING_WORKER_SPEC_ITEM_CHARS),
+        "spec": {"type": "string", "maxLength": MAX_CODING_WORKER_SPEC_CHARS,
+                 "description": "Full spec text; refines spec_path"},
+        "spec_path": {"type": "string", "maxLength": MAX_CODING_WORKER_SPEC_PATH_CHARS,
+                      "description": "Existing plan file, workspace-relative"},
+        "verification_command": {"type": "string", "maxLength": MAX_CODING_WORKER_COMMAND_CHARS},
         "max_turns": {"type": "integer", "minimum": 5, "maximum": MAX_CODING_WORKER_TURNS},
         "timeout_seconds": {"type": "integer", "minimum": 60, "maximum": 1800}},
         "required": ["goal"], "additionalProperties": False},
@@ -1036,59 +1048,118 @@ def chat_control_available(options):
                 and options.chat and CHAT_ID.fullmatch(options.chat))
 
 
-def _validate_string_list(value, field, max_item_chars):
+class CodingWorkerRejection(ValueError):
+    """A refused `run_coding_worker` call. `reason` is a fixed code and never holds argument text."""
+
+    def __init__(self, reason, message):
+        super().__init__(message)
+        self.reason = reason
+
+
+def _validate_string_list(value, field, max_item_chars, hint=""):
     if value is None:
         return []
     if not isinstance(value, list):
-        raise ValueError(f"{field} must be a list of strings")
+        raise CodingWorkerRejection(f"{field}_invalid", f"{field} must be a list of strings")
     if len(value) > MAX_CODING_WORKER_LIST_ITEMS:
-        raise ValueError(f"{field} exceeds maximum of {MAX_CODING_WORKER_LIST_ITEMS} items (got {len(value)})")
+        raise CodingWorkerRejection(f"{field}_too_many",
+                                    f"{field} exceeds maximum of {MAX_CODING_WORKER_LIST_ITEMS} items (got {len(value)})")
     cleaned = []
     for index, item in enumerate(value):
         if not isinstance(item, str):
-            raise ValueError(f"{field}[{index}] must be a string")
+            raise CodingWorkerRejection(f"{field}_invalid", f"{field}[{index}] must be a string")
         text = item.strip()
         if not text:
             continue
         if len(text) > max_item_chars:
-            raise ValueError(f"{field}[{index}] exceeds {max_item_chars} characters (got {len(text)})")
+            message = f"{field}[{index}] exceeds {max_item_chars} characters (got {len(text)})"
+            raise CodingWorkerRejection(f"{field}_item_too_long", f"{message}. {hint}" if hint else message)
         cleaned.append(text)
     return cleaned
 
 
+def _validate_optional_text(value, field, max_chars, hint=""):
+    """The stripped text; None for a missing, null or blank value, as in a copied call template."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise CodingWorkerRejection(f"{field}_invalid", f"{field} must be a string")
+    text = value.strip()
+    if len(text) > max_chars:
+        message = f"{field} exceeds {max_chars} characters (got {len(text)})"
+        raise CodingWorkerRejection(f"{field}_too_long", f"{message}. {hint}" if hint else message)
+    return text or None
+
+
+def _validate_spec_path(value):
+    # The same rules as `CodingWorkerRequest.specIssue` in the app, which also checks that the file exists.
+    path = _validate_optional_text(value, "spec_path", MAX_CODING_WORKER_SPEC_PATH_CHARS)
+    if path and (path[0] in "/~" or ".." in path.split("/") or any(char in path for char in "`\0\r\n")):
+        raise CodingWorkerRejection("spec_path_invalid",
+                                    "spec_path must be relative to the workspace: no leading `/` or `~`, no `..`, backtick, NUL or line break")
+    return path
+
+
+def _log_coding_worker_rejection(options, reason):
+    """Adds one line to the chat's `rejections.jsonl`. The lock serializes writers; the replace keeps readers whole."""
+    worker_dir = Path(options.coding_worker)
+    worker_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(worker_dir, 0o700)
+    target = worker_dir / CODING_WORKER_REJECTIONS_FILE
+    line = json.dumps({"timestamp": datetime.now(timezone.utc).isoformat(), "chat_id": options.chat, "reason": reason}, sort_keys=True)
+    lock = os.open(worker_dir / ".rejections.lock", os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lines = target.read_text(encoding="utf-8").splitlines() if target.exists() else []
+        fd, tmp_path = tempfile.mkstemp(prefix=".rejections-", suffix=".tmp", dir=str(worker_dir))
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write("\n".join(lines[-(MAX_CODING_WORKER_REJECTIONS - 1):] + [line]) + "\n")
+            os.replace(tmp_path, target)
+        except Exception:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
+            raise
+    finally:
+        os.close(lock)
+
+
 def run_coding_worker(options, arguments):
-    allowed = {"goal", "files", "decisions", "constraints", "verification_command", "max_turns", "timeout_seconds"}
+    try:
+        return _start_coding_worker(options, arguments)
+    except CodingWorkerRejection as rejection:
+        # The refusal itself must reach the agent even when the log cannot be written.
+        with contextlib.suppress(OSError, UnicodeError):
+            _log_coding_worker_rejection(options, rejection.reason)
+        raise
+
+
+def _start_coding_worker(options, arguments):
+    allowed = {"goal", "files", "decisions", "constraints", "spec", "spec_path", "verification_command", "max_turns", "timeout_seconds"}
     unknown = sorted(set(arguments.keys()) - allowed)
     if unknown:
-        raise ValueError(f"Unknown arguments: {', '.join(unknown)}")
+        raise CodingWorkerRejection("unknown_argument", f"Unknown arguments: {', '.join(unknown)}")
     goal = arguments.get("goal")
     if not isinstance(goal, str) or not goal.strip():
-        raise ValueError("goal must be a non-empty string")
-    goal = goal.strip()
-    if len(goal) > MAX_CODING_WORKER_GOAL_CHARS:
-        raise ValueError(f"goal exceeds {MAX_CODING_WORKER_GOAL_CHARS} characters (got {len(goal)})")
+        raise CodingWorkerRejection("goal_invalid", "goal must be a non-empty string")
+    goal = _validate_optional_text(goal, "goal", MAX_CODING_WORKER_GOAL_CHARS, CODING_WORKER_SPEC_HINT)
     files = _validate_string_list(arguments.get("files"), "files", MAX_CODING_WORKER_FILE_CHARS)
-    decisions = _validate_string_list(arguments.get("decisions"), "decisions", MAX_CODING_WORKER_SPEC_ITEM_CHARS)
-    constraints = _validate_string_list(arguments.get("constraints"), "constraints", MAX_CODING_WORKER_SPEC_ITEM_CHARS)
-    verification_command = arguments.get("verification_command")
-    if verification_command is not None:
-        if not isinstance(verification_command, str):
-            raise ValueError("verification_command must be a string")
-        verification_command = verification_command.strip()
-        if len(verification_command) > MAX_CODING_WORKER_COMMAND_CHARS:
-            raise ValueError(
-                f"verification_command exceeds {MAX_CODING_WORKER_COMMAND_CHARS} characters (got {len(verification_command)})"
-            )
-        if not verification_command:
-            verification_command = None
+    decisions = _validate_string_list(arguments.get("decisions"), "decisions", MAX_CODING_WORKER_SPEC_ITEM_CHARS, CODING_WORKER_SPEC_HINT)
+    constraints = _validate_string_list(arguments.get("constraints"), "constraints", MAX_CODING_WORKER_SPEC_ITEM_CHARS, CODING_WORKER_SPEC_HINT)
+    spec = _validate_optional_text(arguments.get("spec"), "spec", MAX_CODING_WORKER_SPEC_CHARS,
+                                   "Save the text to a workspace file and pass it as `spec_path`.")
+    spec_path = _validate_spec_path(arguments.get("spec_path"))
+    verification_command = _validate_optional_text(arguments.get("verification_command"), "verification_command",
+                                                   MAX_CODING_WORKER_COMMAND_CHARS)
     max_turns = arguments.get("max_turns")
     if max_turns is not None:
         if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 5 or max_turns > MAX_CODING_WORKER_TURNS:
-            raise ValueError(f"max_turns must be an integer between 5 and {MAX_CODING_WORKER_TURNS}")
+            raise CodingWorkerRejection("max_turns_invalid", f"max_turns must be an integer between 5 and {MAX_CODING_WORKER_TURNS}")
     timeout_seconds = arguments.get("timeout_seconds")
     if timeout_seconds is not None:
         if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or timeout_seconds < 60 or timeout_seconds > 1800:
-            raise ValueError("timeout_seconds must be an integer between 60 and 1800")
+            raise CodingWorkerRejection("timeout_seconds_invalid", "timeout_seconds must be an integer between 60 and 1800")
 
     worker_dir = Path(options.coding_worker)
     worker_dir.mkdir(parents=True, exist_ok=True)
@@ -1105,6 +1176,8 @@ def run_coding_worker(options, arguments):
         "files": files,
         "decisions": decisions,
         "constraints": constraints,
+        "spec": spec,
+        "spec_path": spec_path,
         "verification_command": verification_command,
         "max_turns": max_turns,
         "timeout_seconds": timeout_seconds,
@@ -1112,9 +1185,10 @@ def run_coding_worker(options, arguments):
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
     if len(encoded) > MAX_CODING_WORKER_REQUEST_BYTES:
-        raise ValueError(
+        raise CodingWorkerRejection(
+            "request_too_large",
             f"The coding worker request is {len(encoded)} bytes in UTF-8; the limit is {MAX_CODING_WORKER_REQUEST_BYTES} bytes. "
-            "Nothing was started. Shorten the specification or split the task."
+            "Nothing was started. Shorten the specification, move it to a file named by `spec_path`, or split the task."
         )
     target = worker_dir / f"{worker_id}.request.json"
     fd, tmp_path = tempfile.mkstemp(prefix=".cw-", suffix=".tmp", dir=str(worker_dir))
@@ -1129,12 +1203,16 @@ def run_coding_worker(options, arguments):
         with contextlib.suppress(OSError):
             os.unlink(tmp_path)
         raise
-    return {
+    result = {
         "status": "started",
         "worker_id": worker_id,
         "wakeup": True,
         "message": "Coding worker started. End your turn now without editing workspace files; Switchboard will wake you with the structured result when the worker finishes.",
     }
+    if len(files) > CODING_WORKER_FILES_WARNING:
+        result["warning"] = (f"{len(files)} target files is a large slice (over {CODING_WORKER_FILES_WARNING}). "
+                             "This run continues; split the next task of this size into 2 slices.")
+    return result
 
 
 
