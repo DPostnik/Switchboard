@@ -1,12 +1,25 @@
 # Testing & Nightly Runs
 
+## Low-Token Verification Loop
+
+Avoid running full Swift test suites repeatedly during a task. Follow a three-stage loop:
+
+1. **Fast lint first (<1 s, no Swift compile):** run `python3 scripts/lint-swift.py --paths FILE...` (runs `check-agent-boundary.py`, `check-app-identity.py`, and `.swiftlint.yml` warning-only checks on changed `Sources/**/*.swift` files; uses `swiftlint` when installed or a zero-dependency Python fallback otherwise).
+2. **Targeted Swift tests during edits:** run `zsh scripts/test.sh --filter <TestFileOrSuite>` (single-target fast path via `swiftpm-testing-helper` when unambiguous) or `zsh scripts/test.sh --changed --paths FILE...`. Read `.build/local-build/test-last.log` on failure instead of rerunning, then rerun only failing filters.
+3. **One final verification pass at the end:** run `--changed --paths FILE...` (or submit to `scripts/verify-project.py`). Run full `zsh scripts/test.sh` only for build/toolchain or broad cross-module changes.
+
+## What to Test
+
+- **Focus new tests on:** critical core logic — sandbox/permissions (`nono`, roles, access presets), data/persistence (`AppStore`, migrations, snapshots), git/worktree (`GitRunner`, worktree lifecycle), scheduler/queue (`ScheduledJobs`, delivery, verification queue) — and regression tests for recurring bugs.
+- **Skip tests for trivial UI:** do not write unit tests for simple labels, spacing, or thin SwiftUI wrappers. Keep `AppUITests` focused on non-trivial view-model logic and required layout invariants (`noUnwrappedSplitOrInspectorPanes`, `noCardPushesTheChatOutOfTheWindow`).
+- Extend existing pure unit tests for new branches; never delete existing tests without explicit user approval.
+
 ## Daily Scoped Runs
 
 Run `zsh scripts/test.sh --changed --paths FILE...` (or `--base REV`, `--filter QueueTests`, `--critical`, `--quarantine`, `--include-quarantine`) to scope Swift tests.
 
 - Output is compact; the full log is `.build/local-build/test-last.log`. Read it on failure instead of rerunning, then rerun only failing filters.
 - Use `--verbose` only when passing output is needed.
-- Extend existing pure unit tests for new branches; never delete existing tests without explicit user approval.
 - `scripts/swift-task.py` holds `~/Library/Caches/Switchboard/build.lock` and passes `--disable-index-store` (`SWITCHBOARD_INDEX_STORE=1` opts in).
 
 ## Tags & Failure Triage

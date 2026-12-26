@@ -1,0 +1,61 @@
+# Minimal warning-only SwiftLint baseline for Switchboard.
+# Uses `only_rules` so formatting/style churn never forces mass rewrites.
+# Run on changed files first via: python3 scripts/lint-swift.py --paths FILE...
+
+included:
+  - Sources
+
+excluded:
+  - .build
+  - Tests
+  - Web
+  - build
+  - docs
+
+only_rules:
+  - force_cast
+  - force_try
+  - force_unwrapping
+  - file_length
+  - function_body_length
+  - cyclomatic_complexity
+  - custom_rules
+
+force_cast: warning
+force_try: warning
+force_unwrapping: warning
+
+# High error ceilings keep legacy large files/functions warning-only while
+# flagging new bloat on changed files.
+file_length:
+  warning: 1000
+  error: 10000
+  ignore_comment_only_lines: true
+
+function_body_length:
+  warning: 100
+  error: 1000
+
+cyclomatic_complexity:
+  warning: 20
+  error: 100
+
+custom_rules:
+  empty_catch:
+    name: "Empty Catch"
+    regex: '\bcatch\s*\{\s*\}'
+    message: "Avoid empty catch blocks; log or handle the error explicitly."
+    severity: warning
+
+  avoid_async_after:
+    name: "Avoid asyncAfter"
+    regex: '\basyncAfter\s*\('
+    message: "Avoid DispatchQueue.asyncAfter workarounds; prefer structured concurrency or event-driven callbacks."
+    severity: warning
+
+  ui_task_sleep:
+    name: "UI Task.sleep"
+    included: 'Sources/AppUI/.*\.swift'
+    regex: '\bTask\.sleep\b'
+    message: "Review Task.sleep in AppUI; avoid timing workarounds when state or lifecycle events can drive updates."
+    severity: warning
