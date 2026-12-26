@@ -110,6 +110,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleDevelopmentRegion</key><string>ru</string>
 <key>CFBundleLocalizations</key><array><string>ru</string><string>en</string></array>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>SwitchboardStagedRestart</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>$app_name записывает голос только во время диктовки в поле сообщения. / $app_name records your voice only while you dictate into the message field.</string>
