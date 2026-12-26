@@ -198,6 +198,7 @@ struct RemoteChatCacheKey: Equatable {
             if isWebVisible { remote.web = true }
             if chat.chatSearch == true { remote.chatSearch = true }
             if chat.isCoordinator { remote.coordinator = true }
+            if chat.isLaunchedByCoordinator { remote.launchedByCoordinator = true }
             remote.pinned = chat.isPinned
             remote.keepActive = chat.isProtectedFromAutoArchive
             if chat.skipVerifyBuild == true { remote.skipVerifyBuild = true }

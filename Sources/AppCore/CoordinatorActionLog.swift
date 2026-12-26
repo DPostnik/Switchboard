@@ -6,7 +6,9 @@ public struct CoordinatorActionRecord: Codable, Hashable, Identifiable, Sendable
     public static let limit = 200
 
     public enum Kind: String, Codable, Hashable, Sendable, UnknownTolerantEnum {
-        case sendMessage, stop, continueChat, setModel, archive, unarchive, accessAllowOnce, accessManualDeny, other
+        case sendMessage, stop, continueChat, setModel, archive, unarchive, accessAllowOnce, accessManualDeny
+        case launchHandoff, launchPlan, advancePlan, pausePlan, resumePlan, enablePlanAutoAdvance, disablePlanAutoAdvance, appendPlanStep, updatePlanStep
+        case other
         public static var unknownFallback: Self { .other }
     }
     /// Derived by the app from what started the coordinator's turn, never from the agent's words.
@@ -19,7 +21,7 @@ public struct CoordinatorActionRecord: Codable, Hashable, Identifiable, Sendable
         public static var unknownFallback: Self { .uncertain }
     }
     public enum UndoKind: String, Codable, Hashable, Sendable, UnknownTolerantEnum {
-        case restoreModel, unarchive, archive, cancelQueuedMessage, unavailable
+        case restoreModel, unarchive, archive, cancelQueuedMessage, disablePlanAutoAdvance, unavailable
         public static var unknownFallback: Self { .unavailable }
     }
     public struct ModelSetting: Codable, Hashable, Sendable {
@@ -34,9 +36,12 @@ public struct CoordinatorActionRecord: Codable, Hashable, Identifiable, Sendable
         public var applied: ModelSetting?
         /// `cancelQueuedMessage`.
         public var messageID: String?
+        /// `disablePlanAutoAdvance`.
+        public var planID: String?
 
         public static func restoreModel(_ previous: ModelSetting, applied: ModelSetting) -> Self { .init(kind: .restoreModel, previous: previous, applied: applied) }
         public static func cancelQueuedMessage(_ id: String) -> Self { .init(kind: .cancelQueuedMessage, messageID: id) }
+        public static func disablePlanAutoAdvance(_ planID: String) -> Self { .init(kind: .disablePlanAutoAdvance, planID: planID) }
         public static let unarchive = Self(kind: .unarchive), archive = Self(kind: .archive)
     }
 
@@ -74,6 +79,15 @@ public struct CoordinatorActionRecord: Codable, Hashable, Identifiable, Sendable
         case .unarchive: L10n.text("Возврат из архива", "Unarchive", language: language)
         case .accessAllowOnce: L10n.text("Разрешение один раз", "Allowed once", language: language)
         case .accessManualDeny: L10n.text("Отказ в разрешении", "Declined request", language: language)
+        case .launchHandoff: L10n.text("Запуск карточки", "Card launch", language: language)
+        case .launchPlan: L10n.text("Запуск плана", "Plan launch", language: language)
+        case .advancePlan: L10n.text("Следующий шаг плана", "Next plan step", language: language)
+        case .pausePlan: L10n.text("Пауза плана", "Plan pause", language: language)
+        case .resumePlan: L10n.text("Возобновление плана", "Plan resume", language: language)
+        case .enablePlanAutoAdvance: L10n.text("Автозапуск включён", "Auto-advance on", language: language)
+        case .disablePlanAutoAdvance: L10n.text("Автозапуск выключен", "Auto-advance off", language: language)
+        case .appendPlanStep: L10n.text("Новый шаг плана", "New plan step", language: language)
+        case .updatePlanStep: L10n.text("Изменение шага плана", "Plan step change", language: language)
         case .other: L10n.text("Действие", "Action", language: language)
         }
     }

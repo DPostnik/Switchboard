@@ -834,6 +834,7 @@ struct WorkspaceView: View {
                         .help(L10n.text("Чат начат в веб-клиенте", "This chat was started in the web client"))
                         .accessibilityLabel(L10n.text("Начат в веб-клиенте", "Started in the web client"))
                 }
+                if chat.isLaunchedByCoordinator { CoordinatorOriginBadge(compact: true) }
                 if row.browserOpen {
                     Image(systemName: "globe").font(.ui(.caption2)).foregroundStyle(AppPalette.browser)
                         .help(L10n.text("Браузер этого чата открыт. Показать его можно из контекстного меню чата или меню «Браузеры».",

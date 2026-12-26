@@ -951,8 +951,8 @@ def chat_archive_available(options):
     return bool(getattr(options, "chat_archive", None) and options.chat and CHAT_ID.fullmatch(options.chat))
 
 
-def _chat_control_tool(name, description, properties, required, read_only=False, idempotent=False):
-    chat = {"chat_id": {"type": "string", "description": "Chat ID or switchboard-chat:<ID>, not a title"}}
+def _chat_control_tool(name, description, properties, required, read_only=False, idempotent=False, for_chat=True):
+    chat = {"chat_id": {"type": "string", "description": "Chat ID or switchboard-chat:<ID>, not a title"}} if for_chat else {}
     reason = {} if read_only else {"reason": {"type": "string", "description": "One short sentence for the user's action log"}}
     return {"name": name, "description": description,
             "inputSchema": {"type": "object", "properties": {**chat, **properties, **reason}, "required": required, "additionalProperties": False},
@@ -983,6 +983,50 @@ CHAT_CONTROL_TOOLS = [
         "Pass on the user's explicit decision. Live access mode, plain cleanup only.",
         {"request_id": {"type": "string"}, "decision": {"type": "string", "enum": ["allow_once", "deny"]}},
         ["chat_id", "request_id", "decision", "reason"]),
+    _chat_control_tool(
+        "launch_handoff",
+        "Launch an open handoff card in a new chat, on the user's explicit request. Needs the user's Launch tasks switch. After an unknown result check the chats; never repeat the call.",
+        {"proposal_id": {"type": "string"}, "model": {"type": "string", "description": "Only when the user names it"}, "effort": {"type": "string"}},
+        ["proposal_id", "reason"], for_chat=False),
+    _chat_control_tool(
+        "launch_plan",
+        "Launch the first step of a plan that has not started. `auto_advance` also lets later steps start by themselves.",
+        {"plan_id": {"type": "string"}, "auto_advance": {"type": "boolean"}},
+        ["plan_id", "reason"], for_chat=False),
+    _chat_control_tool(
+        "pause_plan",
+        "Pause a plan's auto-advance; `stop_active_step` also stops the running step's chat.",
+        {"plan_id": {"type": "string"}, "stop_active_step": {"type": "boolean"}},
+        ["plan_id", "reason"], idempotent=True, for_chat=False),
+    _chat_control_tool(
+        "resume_plan",
+        "Resume a plan's paused auto-advance; `continue_active_step` also continues the step chat you stopped.",
+        {"plan_id": {"type": "string"}, "continue_active_step": {"type": "boolean"}},
+        ["plan_id", "reason"], for_chat=False),
+    _chat_control_tool(
+        "set_plan_auto_advance",
+        "Turn a plan's auto-advance on or off, as the user asked.",
+        {"plan_id": {"type": "string"}, "enabled": {"type": "boolean"}},
+        ["plan_id", "enabled", "reason"], idempotent=True, for_chat=False),
+    _chat_control_tool(
+        "append_plan_step",
+        "Add a step at the end of an unfinished plan (15 steps at most).",
+        {"plan_id": {"type": "string"}, "project": {"type": "string", "description": "Name, path or ID"}, "title": {"type": "string"},
+         "prompt": {"type": "string", "description": "Self-contained task"}, "worktree": {"type": "boolean"}, "acceptance_criteria": {"type": "string"},
+         "model": {"type": "string"}, "effort": {"type": "string"}},
+        ["plan_id", "project", "title", "prompt", "reason"], for_chat=False),
+    _chat_control_tool(
+        "update_plan_step",
+        "Change or skip a step that has not started. Pass only the changed fields; an empty string clears an optional one.",
+        {"plan_id": {"type": "string"}, "step_id": {"type": "string"}, "project": {"type": "string"}, "title": {"type": "string"},
+         "prompt": {"type": "string"}, "worktree": {"type": "boolean"}, "acceptance_criteria": {"type": "string"}, "model": {"type": "string"},
+         "effort": {"type": "string"}, "skipped": {"type": "boolean"}},
+        ["plan_id", "step_id", "reason"], idempotent=True, for_chat=False),
+    _chat_control_tool(
+        "advance_plan_step",
+        "Launch a plan's next step after the previous one ended well. `summary` marks that step complete when its agent did not.",
+        {"plan_id": {"type": "string"}, "summary": {"type": "string"}},
+        ["plan_id", "reason"], for_chat=False),
 ]
 CHAT_CONTROL_NAMES = {tool["name"] for tool in CHAT_CONTROL_TOOLS}
 

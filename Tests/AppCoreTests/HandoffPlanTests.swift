@@ -244,6 +244,36 @@ import Testing
     #expect(FileManager.default.fileExists(atPath: HandoffPlanStore.planURL(id: activeRefPlan.id, directory: dir).path))
 }
 
+@Test func appendAndUpdateUnstartedStepsKeepThePlanLimits() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("handoff-plan-append-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let project = UUID()
+    func step(_ title: String, _ status: HandoffPlanStepStatus = .pending, prompt: String = "Do it") -> HandoffPlanStep {
+        HandoffPlanStep(title: title, targetProjectID: project, targetProjectName: "Alpha", prompt: prompt, status: status)
+    }
+    let plan = HandoffPlan(sourceChatID: "c1", title: "Plan", steps: [step("Done", .completed), step("Next", .staged)])
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: dir))
+
+    var changed = plan.steps[1]
+    changed.title = " Renamed "; changed.model = "opus"; changed.effort = "high"; changed.status = .completed
+    let updated = try HandoffPlanStore.updateUnstartedStepLocked(planID: plan.id, step: changed, directory: dir)
+    #expect(updated.steps[1].title == "Renamed" && updated.steps[1].model == "opus" && updated.steps[1].effort == "high")
+    // Only the content changes, never the progress.
+    #expect(updated.steps[1].status == .staged && updated.steps[1].id == plan.steps[1].id)
+    #expect(throws: HandoffPlanStoreError.stepNotPending) { try HandoffPlanStore.updateUnstartedStepLocked(planID: plan.id, step: plan.steps[0], directory: dir) }
+    #expect(throws: HandoffPlanStoreError.stepNotFound) { try HandoffPlanStore.updateUnstartedStepLocked(planID: plan.id, step: step("Other"), directory: dir) }
+    #expect(throws: HandoffPlanStoreError.invalidPrompt) { try HandoffPlanStore.appendStepLocked(planID: plan.id, step: step("Empty", prompt: " "), directory: dir) }
+
+    // An added step always starts as pending.
+    #expect(try HandoffPlanStore.appendStepLocked(planID: plan.id, step: step("Third", .completed), directory: dir).steps.last?.status == .pending)
+    for index in 4...HandoffPlan.maximumSteps { try HandoffPlanStore.appendStepLocked(planID: plan.id, step: step("Step \(index)"), directory: dir) }
+    #expect(throws: HandoffPlanStoreError.tooManySteps) { try HandoffPlanStore.appendStepLocked(planID: plan.id, step: step("Extra"), directory: dir) }
+    #expect(HandoffPlanStore.load(id: plan.id, projects: [], directory: dir)?.steps.count == HandoffPlan.maximumSteps)
+}
+
 @Test func updatePendingStepLockedEditsPendingAndRejectsNonPending() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("handoff-plan-edit-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

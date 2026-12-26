@@ -99,6 +99,7 @@ struct CoordinatorTurn: Equatable {
             return refuse(L10n.text("Неизвестно, кто начал этот ход координатора. Действие доступно после нового сообщения пользователя.",
                                     "It is not known what started this turn of the coordinator. The action is available after a new message from the user."))
         }
+        if request.action.isPlanControl { return await answerPlanControl(request, turn: turn) }
         guard let target = state.chats.first(where: { $0.id.caseInsensitiveCompare(request.chatID ?? "") == .orderedSame }) else {
             return refuse(L10n.text("Чата с таким ID нет. Найди ID через `list_chats` или `search_chats`.", "No chat has this ID. Find the ID with `list_chats` or `search_chats`."))
         }
@@ -115,7 +116,8 @@ struct CoordinatorTurn: Equatable {
         case .continueChat: await continueFromCoordinator(request, chat: target, turn: turn)
         case .setModel: setModelFromCoordinator(request, chat: target)
         case .decideAccess: await decideAccessFromCoordinator(request, chat: target, turn: turn, reason: reason)
-        case .listPendingAccess: ChatControlResult(.refused, "")
+        case .listPendingAccess, .launchHandoff, .launchPlan, .pausePlan, .resumePlan, .setPlanAutoAdvance, .appendPlanStep, .updatePlanStep, .advancePlanStep:
+            ChatControlResult(.refused, "")
         }
         if let kind = result.logged, let outcome = result.outcome {
             logCoordinatorAction(id: request.id, kind: kind, mode: turn.trigger.actionMode, outcome: outcome, chat: target,
@@ -130,7 +132,7 @@ struct CoordinatorTurn: Equatable {
     }
 
     /// What one action did. Refusals and unchanged chats are not logged.
-    private struct ChatControlResult {
+    struct ChatControlResult {
         var status: CoordinatorChatControlReply.Status
         var message: String
         var logged: CoordinatorActionRecord.Kind?
@@ -266,7 +268,7 @@ struct CoordinatorTurn: Equatable {
         }
     }
 
-    private func stopFromCoordinator(_ chat: Chat, turn: CoordinatorTurn) async -> ChatControlResult {
+    func stopFromCoordinator(_ chat: Chat, turn: CoordinatorTurn) async -> ChatControlResult {
         guard isBusy(threadID: chat.id) || isSending(threadID: chat.id) || codingWorkerHoldsChat(chat.id) || isCrossReviewActive(chatID: chat.id) else {
             return .init(.unchanged, L10n.text("Чат не работает.", "The chat is not running."))
         }
@@ -283,7 +285,7 @@ struct CoordinatorTurn: Equatable {
         return .init(.done, L10n.text("Остановка запрошена. Очередь чата на паузе.", "The stop was requested. The chat's queue is paused."), logged: .stop)
     }
 
-    private func continueFromCoordinator(_ request: CoordinatorChatControlRequest, chat: Chat, turn: CoordinatorTurn) async -> ChatControlResult {
+    func continueFromCoordinator(_ request: CoordinatorChatControlRequest, chat: Chat, turn: CoordinatorTurn) async -> ChatControlResult {
         let id = chat.id
         if let text = request.text, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text.utf8.count > Request.maximumTextBytes {
             return .init(.refused, L10n.text("Сообщение должно содержать от 1 до 16000 байт UTF-8.", "A message must have 1 to 16000 UTF-8 bytes."))
@@ -411,7 +413,12 @@ struct CoordinatorTurn: Equatable {
 
     /// Nothing has happened since that the undo would destroy.
     func canUndoCoordinatorAction(_ record: CoordinatorActionRecord) -> Bool {
-        guard record.undoneAt == nil, let undo = record.undo, let chat = chat(record.chatID), !shuttingDown else { return false }
+        guard record.undoneAt == nil, let undo = record.undo, !shuttingDown else { return false }
+        if undo.kind == .disablePlanAutoAdvance {
+            guard let control = undo.planID.map({ handoffPlanControl(for: $0) }) else { return false }
+            return control.autoAdvanceEnabled && control.coordinatorManagedAutoAdvance == true && !control.isWithdrawn && control.finishedAt == nil
+        }
+        guard let chat = chat(record.chatID) else { return false }
         switch undo.kind {
         case .restoreModel:
             guard undo.previous != nil, let applied = undo.applied else { return false }
@@ -421,7 +428,7 @@ struct CoordinatorTurn: Equatable {
         case .archive: return !chat.isArchived && canArchiveChat(chat.id) && !queuedMessages.contains { $0.threadID == chat.id }
         case .cancelQueuedMessage:
             return queuedMessages.contains { $0.id == undo.messageID && $0.origin == .coordinator && $0.coordinatorActionID == record.id && !queuedMessageIsClaimed($0.id) }
-        case .unavailable: return false
+        case .disablePlanAutoAdvance, .unavailable: return false
         }
     }
 
@@ -444,6 +451,11 @@ struct CoordinatorTurn: Equatable {
             guard let message = undo.messageID else { return }
             removeQueuedMessage(message)
             undone = !queuedMessages.contains { $0.id == message }
+        case .disablePlanAutoAdvance:
+            guard let planID = undo.planID else { return }
+            disableHandoffPlanAutoAdvance(planID: planID)
+            mobileRemote.requestPublication(immediate: true)
+            undone = true
         case .unavailable: undone = false
         }
         guard undone, let index = state.coordinatorActions?.lastIndex(where: { $0.id == id }) else { return }

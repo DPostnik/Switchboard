@@ -284,7 +284,7 @@ public enum ChatDirectory {
         public var scheduleWrite: Bool
         public var codingWorker: Bool
         public var chatArchive: Bool
-        /// `send_chat_message`, `stop_chat`, `continue_chat`, `set_chat_model`, `list_pending_access_requests` and `decide_access_request`.
+        /// `send_chat_message`, `stop_chat`, `continue_chat`, `set_chat_model`, `list_pending_access_requests`, `decide_access_request` and the eight card and plan tools of `CoordinatorPlanControlHandling`.
         public var chatControl: Bool
         /// The Overview coordinator chat: it gets `CoordinatorNote.systemPrompt`.
         public var coordinator: Bool

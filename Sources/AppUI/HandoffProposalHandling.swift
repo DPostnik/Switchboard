@@ -199,7 +199,8 @@ import AppCore
                                       skipVerifyBuild requestedSkipVerifyBuild: Bool = false,
                                       title: String, prompt: String, useWorktree: Bool, openAfterLaunch: Bool,
                                       markWebVisible: Bool, isAutoAdvance: Bool = false,
-                                      reportUIError: Bool = true) async -> HandoffLaunchOutcome {
+                                      reportUIError: Bool = true,
+                                      launchedByCoordinator: Bool = false) async -> HandoffLaunchOutcome {
         guard !launchingHandoffProposalIDs.contains(id), !shuttingDown else { return .rejected }
         launchingHandoffProposalIDs.insert(id)
         defer { launchingHandoffProposalIDs.remove(id) }
@@ -246,10 +247,14 @@ import AppCore
                 let prevKey = loadedPlan.steps[stepIndex - 1].id.lowercased()
                 return control.manualStepCompletions[prevKey] != nil
             }()
+            // The coordinator also launches the step after a skipped one, whose card no step staged.
+            let earlierFinished = launchedByCoordinator && stepIndex > 0 && loadedPlan.steps[..<stepIndex].allSatisfy {
+                $0.status == .completed || control.manualStepCompletions[$0.id.lowercased()] != nil || control.skippedStepIDs.contains($0.id.lowercased())
+            }
             let withdrawn = control.isWithdrawn || loadedPlan.unhandledReplacement(control: control) != nil
             guard !withdrawn,
                   proposal.id == expectedID,
-                  (step.status == .staged || stepManuallyStaged),
+                  (step.status == .staged || stepManuallyStaged || earlierFinished),
                   control.stepLaunchStates[stepKey] == nil,
                   !state.chats.contains(where: { $0.handoffPlanRef == HandoffPlanRef(planID: planKey, stepID: stepKey) }) else {
                 if isAutoAdvance {
@@ -429,6 +434,9 @@ import AppCore
             return .rejected
         }
 
+        // The user may have turned a switch off while the launch waited.
+        guard !launchedByCoordinator || state.coordinatorMayLaunch else { await rollbackPreparing(); return .rejected }
+
         var worktree: ChatWorktree?
         if useWorktree {
             let engine = worktrees, path = targetProject.path
@@ -450,9 +458,16 @@ import AppCore
                 worktree = created
             case .failure(let failure):
                 await rollbackPreparing()
-                self.error = L10n.text("Не удалось создать worktree: ", "Could not create the worktree: ") + failure.message
+                if !launchedByCoordinator || reportUIError {
+                    self.error = L10n.text("Не удалось создать worktree: ", "Could not create the worktree: ") + failure.message
+                }
                 return .rejected
             }
+        }
+        guard !launchedByCoordinator || state.coordinatorMayLaunch else {
+            if let worktree { _ = await worktrees.remove(worktree, projectPath: targetProject.path) }
+            await rollbackPreparing()
+            return .rejected
         }
         let workingDirectory = worktree?.workingDirectory ?? targetProject.path
 
@@ -553,6 +568,7 @@ import AppCore
             chat.accessMode = explicitRole?.legacyAccessMode
             chat.inheritsProjectAccess = explicitRole == nil
             chat.handoffParentChatID = proposal.sourceChatID
+            if launchedByCoordinator { chat.launchedByCoordinator = true }
             if planSnapshot == nil { chat.coordinatorWaveID = proposal.coordinatorWaveID }
             if let snap = planSnapshot {
                 chat.handoffPlanRef = HandoffPlanRef(planID: snap.plan.id, stepID: snap.step.id)

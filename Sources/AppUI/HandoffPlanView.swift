@@ -109,6 +109,8 @@ private struct HandoffPlanRow: View {
                 HandoffPlanPopover(model: model, plan: plan, chat: chat)
             }
 
+            if chat.isLaunchedByCoordinator, chat.handoffPlanRef?.planID.lowercased() == plan.id.lowercased() { CoordinatorOriginBadge() }
+
             if let countdown {
                 HStack(spacing: .ui(6)) {
                     Image(systemName: "timer")

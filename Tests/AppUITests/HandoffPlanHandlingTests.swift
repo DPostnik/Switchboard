@@ -1368,6 +1368,8 @@ actor PlanModelTestAgent: AgentIntegration {
     model.state.projects = [project]
     model.state.chats = [coordinatorChat]
     model.state.defaultConnection = claudeConn
+    model.coordinator.registerTrigger(.user, for: "test-turn", chatID: coordinatorChat.id)
+    model.coordinator.beginTurn(chatID: coordinatorChat.id, localID: "test-turn")
 
     await model.connect(claudeConn)
     await model.connect(agConn)

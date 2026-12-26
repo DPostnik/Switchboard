@@ -88,6 +88,10 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
     case appRestarted
     case userActivityInChat
     case userPaused
+    case stepNotDone
+    case coordinatorPaused
+    case coordinatorMandatePaused
+    case coordinatorGuardrailBlocked
 
     /// Must satisfy `requiresReapproval`: the unknown reason may be a security change.
     public static var unknownFallback: Self { .planModified }
@@ -95,7 +99,8 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
     /// Security-change pauses require re-opening the read-only step review and re-confirming digests.
     public var requiresReapproval: Bool {
         switch self {
-        case .planModified, .proposalMismatch, .roleChanged:
+        // After the coordinator's guardrails stopped a plan, only a new approval starts it.
+        case .planModified, .proposalMismatch, .roleChanged, .coordinatorGuardrailBlocked:
             return true
         default:
             return false
@@ -175,6 +180,18 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
         case .userPaused:
             return L10n.text("Автозапуск поставлен на паузу пользователем.",
                              "Auto-advance was paused by the user.", language: language)
+        case .stepNotDone:
+            return L10n.text("Задача предыдущего шага не выполнена.",
+                             "The previous step's task was not done.", language: language)
+        case .coordinatorPaused:
+            return L10n.text("Координатор поставил автозапуск на паузу.",
+                             "The coordinator paused auto-advance.", language: language)
+        case .coordinatorMandatePaused:
+            return L10n.text("Автономия координатора или его право запускать задачи выключены.",
+                             "The coordinator's autonomy or its permission to launch tasks is off.", language: language)
+        case .coordinatorGuardrailBlocked:
+            return L10n.text("Координатор не может запустить следующий шаг: его права выключены, мало квоты, исчерпан бюджет запусков или доступ проекта слишком широкий. Проверь шаги и подтверди автозапуск сам.",
+                             "The coordinator cannot launch the next step: its permission is off, quota is low, the launch budget is spent, or the project's access is too wide. Review the steps and confirm auto-advance yourself.", language: language)
         }
     }
 }
@@ -257,6 +274,10 @@ public enum HandoffPlanAutoAdvance {
         public var targetAgentAvailable: Bool
         public var targetRoleSupported: Bool
         public var hasUnmergedWorktreeCommits: Bool
+        /// The check of the step's last turn found that it waits for the user.
+        public var currentTurnWaitsForUser: Bool
+        /// Why the coordinator may not launch the next step now; read only while it manages the plan.
+        public var coordinatorAutoAdvanceBlockedReason: HandoffPlanPauseReason?
 
         public init(
             plan: HandoffPlan?,
@@ -281,7 +302,9 @@ public enum HandoffPlanAutoAdvance {
             targetProjectExists: Bool = true,
             targetAgentAvailable: Bool = true,
             targetRoleSupported: Bool = true,
-            hasUnmergedWorktreeCommits: Bool = false
+            hasUnmergedWorktreeCommits: Bool = false,
+            currentTurnWaitsForUser: Bool = false,
+            coordinatorAutoAdvanceBlockedReason: HandoffPlanPauseReason? = nil
         ) {
             self.plan = plan
             self.currentStepID = currentStepID
@@ -306,6 +329,8 @@ public enum HandoffPlanAutoAdvance {
             self.targetAgentAvailable = targetAgentAvailable
             self.targetRoleSupported = targetRoleSupported
             self.hasUnmergedWorktreeCommits = hasUnmergedWorktreeCommits
+            self.currentTurnWaitsForUser = currentTurnWaitsForUser
+            self.coordinatorAutoAdvanceBlockedReason = coordinatorAutoAdvanceBlockedReason
         }
     }
 
@@ -530,6 +555,13 @@ public enum HandoffPlanAutoAdvance {
             return .noop
         }
 
+        if currentStep.result == .notDone {
+            return .pause(.stepNotDone)
+        }
+        if input.currentTurnWaitsForUser {
+            return .pause(.pendingApproval)
+        }
+
         // Runtime safety circuit breakers.
         if input.isRestartPending || input.isShuttingDown {
             return .pause(.restartPending)
@@ -555,6 +587,9 @@ public enum HandoffPlanAutoAdvance {
             || nextEffectiveRoleID == AgentRoleID.fullOperator
             || input.nextRoleIsUnrestricted {
             return .pause(.operatorRoleNotAutoLaunched)
+        }
+        if control.coordinatorManagedAutoAdvance == true, let blocked = input.coordinatorAutoAdvanceBlockedReason {
+            return .pause(blocked)
         }
 
         // Plan and per-step digest verification.

@@ -523,6 +523,27 @@ extension WorkspaceModel {
     }
 }
 
+/// Marks a chat that the Overview coordinator started under the launch mandate.
+struct CoordinatorOriginBadge: View {
+    /// Only the symbol, for narrow rows.
+    var compact = false
+
+    private static var title: String { L10n.text("Координатор", "Coordinator") }
+    private static var hint: String { L10n.text("Запущено координатором", "Launched by coordinator") }
+
+    var body: some View {
+        Group {
+            if compact {
+                Image(systemName: "person.2.wave.2").font(.ui(.caption2)).foregroundStyle(.secondary)
+            } else {
+                Text(Self.title).font(.ui(.caption2).weight(.medium)).foregroundStyle(AppPalette.accentDeep).lineLimit(1).fixedSize()
+                    .padding(.horizontal, .ui(5)).padding(.vertical, .ui(1)).background(AppPalette.accentWash, in: Capsule())
+            }
+        }
+        .help(Self.hint).accessibilityLabel(Self.hint)
+    }
+}
+
 /// Single-row links between a handoff chat and its parent, pinned to the top of the chat pane.
 /// A chat with a plan strip links to its parent and steps from `HandoffPlanPopover` instead.
 struct HandoffNavigationBar: View {
@@ -537,6 +558,8 @@ struct HandoffNavigationBar: View {
                     .font(.ui(.caption))
                     .foregroundStyle(AppPalette.muted)
                     .fixedSize()
+                // A plan's strip shows it otherwise.
+                if chat.isLaunchedByCoordinator, model.handoffPlans(forChat: chat).isEmpty { CoordinatorOriginBadge() }
 
                 if let parentID {
                     if let parent = model.handoffParentChat(for: chat) {

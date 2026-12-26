@@ -501,6 +501,8 @@ export interface RemoteHandoffLaunch {
 }
 
 export interface RemoteChat {
+  /** The Overview coordinator started this chat. */
+  launchedByCoordinator?: boolean | null
   audioJobs?: { id: string; stage: string; path?: string }[]
   id: string
   project: string

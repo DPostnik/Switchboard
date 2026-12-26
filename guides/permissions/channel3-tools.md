@@ -40,7 +40,7 @@ All channel 3 servers run outside the external boundary behind the MCP relay (`S
 | `--schedule-control` | Interactive built-in `Operator` (`scheduleWriteAllowed`, with `--app-state`) | `create_scheduled_job`, `update_scheduled_job` via `ScheduleControl` atomic mailbox, including the `allow_remote_connectors` opt-in |
 | `--coding-worker` | Interactive Antigravity built-in `Developer`/`Operator` (`codingWorkerAllowed`, enabled in settings, `useSubagents != false`, never coordinator) | `run_coding_worker` (per-chat `coding-workers/<chatID>/` outside sandbox) |
 | `--chat-archive` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`) | `archive_chat`, `unarchive_chat` (`chat-archive-requests/` outside sandbox) |
-| `--chat-control` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`), with `--chat-control-token-file` | `send_chat_message`, `stop_chat`, `continue_chat`, `set_chat_model`, `list_pending_access_requests`, `decide_access_request` (`coordinator-chat-control-requests/` outside sandbox) |
+| `--chat-control` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`), with `--chat-control-token-file` | `send_chat_message`, `stop_chat`, `continue_chat`, `set_chat_model`, `list_pending_access_requests`, `decide_access_request`, `launch_handoff`, `launch_plan`, `pause_plan`, `resume_plan`, `set_plan_auto_advance`, `append_plan_step`, `update_plan_step`, `advance_plan_step` (`coordinator-chat-control-requests/` outside sandbox) |
 | `--chat-control-token-file` | Paired with `--chat-control` | `0600` file with the token of this launch and coordinator chat; read by the server at each call |
 | `--coordinator` | Overview coordinator chat | Short defaults in `list_backlog` and `inspect_chat` (`12 000` B ceiling) |
 
@@ -184,8 +184,28 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
       `allow_once` or `deny` for a yellow request only.
     - Ledger: `source: coordinator`, reasons `coordinatorAllowOnce`, `coordinatorManualDeny`,
       `coordinatorEscalated`, `coordinatorTrialAllow`, `coordinatorTrialEscalate`.
+  - **Cards and plans (2026-12-26, `CoordinatorPlanControlHandling.swift`):** all eight plan tools need the
+    token, a `.user` turn and a reason.
+    - `launch_handoff`, `launch_plan`, `advance_plan_step` and `set_plan_auto_advance(enabled: true)` also
+      need `coordinatorAutonomyEnabled` and `coordinatorLaunchMandateEnabled` (both default off).
+    - Target checks fail closed: a present project; its own role, never `Operator` or unrestricted; no
+      `userChrome` or `mail` add-on, connectors `off`; no Keychain items or proxy credentials;
+      `commandSandbox` not off and a verified external boundary; a valid agent, model and effort; quota
+      of 20% or more; a free `taskLaunch` slot (6 an hour, 20 a day), taken right before the launch and
+      never returned. The switches are read again after every wait and before the session is created.
+    - `advance_plan_step` refuses after a busy, waiting, failed or `not_done` step, with unmerged worktree
+      commits, and without `summary` for a step its agent did not complete.
+    - Edits touch only steps that have not started. Auto-advance stays bound only when the plan matched its
+      approval before the edit and every remaining step passes the checks; else it pauses (`planModified`).
+    - `coordinatorManagedAutoAdvance` marks a plan the coordinator approved: each auto-advance launch repeats
+      the checks. A switch turned off pauses it (`coordinatorMandatePaused`); a failed check pauses it until
+      a new approval (`coordinatorGuardrailBlocked`). The user's own approval clears the mark.
+    - Launched chats keep `launchedByCoordinator` (badge). Ledger: `source: coordinator`, `tool` is the
+      action, reasons `coordinatorLaunchHandoff`, `coordinatorLaunchPlan`, `coordinatorAdvancePlan`,
+      `coordinatorPausePlan`, `coordinatorResumePlan`, `coordinatorEnableAutoAdvance`,
+      `coordinatorDisableAutoAdvance`, `coordinatorEditPlan`, `coordinatorLaunchRefused` (any refusal).
   - `SavedState.coordinatorActions` (200 records) feeds the Actions list in Overview with Undo for a
-    model change, archive/unarchive and a still queued, unedited message.
+    model change, archive/unarchive, a still queued, unedited message and auto-advance it turned on.
 - **Archive and delete with running work (2026-12-24):** archiving never stops work (every archive
   path checks `archiveBlockReason`; auto-archive also keeps chats with unfinished handoff plans).
   Confirmed deletion (`canExplicitlyDeleteChat`) stops coding worker and cross-review, terminates the

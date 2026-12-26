@@ -181,7 +181,7 @@ import Testing
         #expect(loop.consecutiveAutoFailures.isEmpty && loop.lastAutoActionAt.keys.sorted() == ["b"])
     }
 
-    @Test(arguments: [(CoordinatorWakeupBudget.Bucket.digests, 12, 12), (.stallRecovery, 4, 12), (.accessTriage, 15, 60)])
+    @Test(arguments: [(CoordinatorWakeupBudget.Bucket.digests, 12, 12), (.stallRecovery, 4, 12), (.accessTriage, 15, 60), (.taskLaunch, 6, 20)])
     func budgetsRollAndStaySeparate(bucket: CoordinatorWakeupBudget.Bucket, firstHour: Int, perDay: Int) {
         var budget = CoordinatorWakeupBudget()
         func spend(_ time: Date) -> Int { (0..<100).count { _ in budget.consume(bucket, now: time) } }
@@ -191,6 +191,24 @@ import Testing
         for hour in 1..<24 { total += spend(now.addingTimeInterval(Double(hour) * 3600)) }
         #expect(total == perDay)
         #expect(spend(now.addingTimeInterval(24 * 3600)) == firstHour)
+    }
+
+    @Test func stateSavedBeforeTheLaunchMandateStaysClosed() throws {
+        var old = CoordinatorWakeupBudget()
+        let taken = old.consume(.stallRecovery, now: now)
+        #expect(taken)
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as? [String: Any])
+        json["taskLaunch"] = nil; json["digests"] = nil
+        #expect(try JSONDecoder().decode(CoordinatorWakeupBudget.self, from: JSONSerialization.data(withJSONObject: json)) == old)
+
+        var state = SavedState()
+        #expect(!state.isCoordinatorLaunchMandateEnabled && !state.coordinatorMayLaunch)
+        state.coordinatorLaunchMandateEnabled = true
+        #expect(!state.coordinatorMayLaunch)
+        state.coordinatorAutonomyEnabled = true
+        #expect(state.coordinatorMayLaunch)
+        #expect(try JSONDecoder().decode(CoordinatorActionRecord.Undo.self, from: Data(#"{"kind":"unarchive"}"#.utf8)).planID == nil)
+        #expect(CoordinatorActionRecord.Undo.disablePlanAutoAdvance("p").planID == "p")
     }
 
     @Test func quotaFloorLeavesTheLastFifthToTheUser() {

@@ -146,6 +146,8 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     public var evaluatedAutoAdvanceStepIDs: Set<String>
     /// Set on plans of the coordinator made since digests exist; an earlier plan never gets one.
     public var coordinatorDigestEligible: Bool?
+    /// The coordinator turned auto-advance on: each launch also needs its mandate, budget and quota. An approval by the user clears it.
+    public var coordinatorManagedAutoAdvance: Bool?
 
     public init(
         stepChatIDs: [String: String] = [:],
@@ -164,7 +166,8 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         pausedReason: HandoffPlanPauseReason? = nil,
         pausedDetail: String? = nil,
         evaluatedAutoAdvanceStepIDs: Set<String> = [],
-        coordinatorDigestEligible: Bool? = nil
+        coordinatorDigestEligible: Bool? = nil,
+        coordinatorManagedAutoAdvance: Bool? = nil
     ) {
         self.stepChatIDs = stepChatIDs
         self.stepLaunchStates = stepLaunchStates
@@ -183,12 +186,13 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         self.pausedDetail = pausedDetail
         self.evaluatedAutoAdvanceStepIDs = evaluatedAutoAdvanceStepIDs
         self.coordinatorDigestEligible = coordinatorDigestEligible
+        self.coordinatorManagedAutoAdvance = coordinatorManagedAutoAdvance
     }
 
     private enum CodingKeys: String, CodingKey {
         case stepChatIDs, stepLaunchStates, dismissedStepIDs, skippedStepIDs, manualStepCompletions, cancelledAt, finishedAt, closedAt, replacedAt
         case autoAdvanceEnabled, autoAdvanceOpenChat, planImmutableDigest, approvedSteps, stepOverrides, pausedReason, pausedDetail, evaluatedAutoAdvanceStepIDs
-        case coordinatorDigestEligible
+        case coordinatorDigestEligible, coordinatorManagedAutoAdvance
     }
 
     public init(from decoder: Decoder) throws {
@@ -211,6 +215,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         pausedDetail = try container.decodeIfPresent(String.self, forKey: .pausedDetail)
         evaluatedAutoAdvanceStepIDs = try container.decodeIfPresent(Set<String>.self, forKey: .evaluatedAutoAdvanceStepIDs) ?? []
         coordinatorDigestEligible = try container.decodeIfPresent(Bool.self, forKey: .coordinatorDigestEligible)
+        coordinatorManagedAutoAdvance = try container.decodeIfPresent(Bool.self, forKey: .coordinatorManagedAutoAdvance)
     }
 }
 
@@ -602,6 +607,7 @@ public enum HandoffPlanStoreError: Error, Equatable, Sendable {
     case invalidPrompt
     case invalidAcceptanceCriteria
     case invalidProjectName
+    case tooManySteps
     case fileTooLarge
     case lockFailed
     case writeFailed
@@ -706,32 +712,87 @@ public enum HandoffPlanStore {
         directory: URL = directory,
         manager: FileManager = .default
     ) throws -> HandoffPlan {
-        guard let normalizedID = HandoffPlan.normalizedUUID(planID) else {
-            throw HandoffPlanStoreError.invalidPlanID
+        let step = try cleaned(HandoffPlanStep(
+            title: title, targetProjectID: targetProjectID, targetProjectName: targetProjectName, prompt: prompt,
+            useWorktree: useWorktree, acceptanceCriteria: acceptanceCriteria))
+        return try mutatePlanLocked(planID: planID, now: now, directory: directory, manager: manager) { plan in
+            guard let index = plan.stepIndex(id: stepID) else { throw HandoffPlanStoreError.stepNotFound }
+            guard plan.steps[index].status == .pending else { throw HandoffPlanStoreError.stepNotPending }
+            plan.steps[index].title = step.title
+            plan.steps[index].prompt = step.prompt
+            plan.steps[index].acceptanceCriteria = step.acceptanceCriteria
+            plan.steps[index].targetProjectID = step.targetProjectID
+            plan.steps[index].targetProjectName = step.targetProjectName
+            plan.steps[index].useWorktree = step.useWorktree
         }
-        guard let cleanTitle = HandoffPlan.sanitizeSingleLine(title, maxBytes: HandoffPlan.maximumTitleBytes) else {
+    }
+
+    /// Adds a `pending` step at the end of the plan, within `maximumSteps` and `maximumFileBytes`.
+    @discardableResult
+    public static func appendStepLocked(
+        planID: String, step: HandoffPlanStep, now: Date = Date(), directory: URL = directory, manager: FileManager = .default
+    ) throws -> HandoffPlan {
+        let step = try cleaned(step)
+        return try mutatePlanLocked(planID: planID, now: now, directory: directory, manager: manager) { plan in
+            guard plan.steps.count < HandoffPlan.maximumSteps else { throw HandoffPlanStoreError.tooManySteps }
+            plan.steps.append(HandoffPlanStep(
+                id: step.id, title: step.title, targetProjectID: step.targetProjectID, targetProjectName: step.targetProjectName,
+                prompt: step.prompt, useWorktree: step.useWorktree, acceptanceCriteria: step.acceptanceCriteria,
+                model: step.model, effort: step.effort, skipVerifyBuild: step.skipVerifyBuild))
+        }
+    }
+
+    /// Replaces the content of a step that has not started (`pending` or `staged`); its ID, status and card ID stay.
+    @discardableResult
+    public static func updateUnstartedStepLocked(
+        planID: String, step: HandoffPlanStep, now: Date = Date(), directory: URL = directory, manager: FileManager = .default
+    ) throws -> HandoffPlan {
+        let step = try cleaned(step)
+        return try mutatePlanLocked(planID: planID, now: now, directory: directory, manager: manager) { plan in
+            guard let index = plan.stepIndex(id: step.id) else { throw HandoffPlanStoreError.stepNotFound }
+            let status = plan.steps[index].status
+            guard status == .pending || status == .staged else { throw HandoffPlanStoreError.stepNotPending }
+            plan.steps[index].title = step.title
+            plan.steps[index].prompt = step.prompt
+            plan.steps[index].acceptanceCriteria = step.acceptanceCriteria
+            plan.steps[index].targetProjectID = step.targetProjectID
+            plan.steps[index].targetProjectName = step.targetProjectName
+            plan.steps[index].useWorktree = step.useWorktree
+            plan.steps[index].model = step.model
+            plan.steps[index].effort = step.effort
+        }
+    }
+
+    /// The step with trimmed text, or the error of its first invalid field.
+    public static func cleaned(_ step: HandoffPlanStep) throws -> HandoffPlanStep {
+        var step = step
+        guard let title = HandoffPlan.sanitizeSingleLine(step.title, maxBytes: HandoffPlan.maximumTitleBytes) else {
             throw HandoffPlanStoreError.invalidTitle
         }
-        guard let cleanPrompt = HandoffPlan.sanitizeMultiLine(prompt, maxBytes: HandoffPlan.maximumPromptBytes) else {
+        guard let prompt = HandoffPlan.sanitizeMultiLine(step.prompt, maxBytes: HandoffPlan.maximumPromptBytes) else {
             throw HandoffPlanStoreError.invalidPrompt
         }
-        let cleanCriteria: String?
-        if let rawCriteria = acceptanceCriteria,
-           !rawCriteria.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            guard let sanitized = HandoffPlan.sanitizeMultiLine(rawCriteria, maxBytes: HandoffPlan.maximumAcceptanceCriteriaBytes) else {
+        if let raw = step.acceptanceCriteria, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard let criteria = HandoffPlan.sanitizeMultiLine(raw, maxBytes: HandoffPlan.maximumAcceptanceCriteriaBytes) else {
                 throw HandoffPlanStoreError.invalidAcceptanceCriteria
             }
-            cleanCriteria = sanitized
+            step.acceptanceCriteria = criteria
         } else {
-            cleanCriteria = nil
+            step.acceptanceCriteria = nil
         }
-        guard let cleanProjectName = HandoffPlan.sanitizeSingleLine(targetProjectName, maxBytes: HandoffPlan.maximumTitleBytes) else {
+        guard let projectName = HandoffPlan.sanitizeSingleLine(step.targetProjectName, maxBytes: HandoffPlan.maximumTitleBytes) else {
             throw HandoffPlanStoreError.invalidProjectName
         }
+        step.title = title; step.prompt = prompt; step.targetProjectName = projectName
+        return step
+    }
 
-        let lockPath = lockURL(id: normalizedID, directory: directory)
+    private static func mutatePlanLocked(
+        planID: String, now: Date, directory: URL, manager: FileManager, _ change: (inout HandoffPlan) throws -> Void
+    ) throws -> HandoffPlan {
+        guard let normalizedID = HandoffPlan.normalizedUUID(planID) else { throw HandoffPlanStoreError.invalidPlanID }
         let planPath = planURL(id: normalizedID, directory: directory)
-        let lockFD = open(lockPath.path, O_CREAT | O_RDWR, 0o600)
+        let lockFD = open(lockURL(id: normalizedID, directory: directory).path, O_CREAT | O_RDWR, 0o600)
         guard lockFD >= 0 else { throw HandoffPlanStoreError.lockFailed }
         defer {
             _ = flock(lockFD, LOCK_UN)
@@ -741,35 +802,17 @@ public enum HandoffPlanStore {
             if errno == EINTR { continue }
             throw HandoffPlanStoreError.lockFailed
         }
-
         guard var plan = decodePlan(at: planPath, expectedStem: normalizedID, projectNames: [:], manager: manager) else {
             throw HandoffPlanStoreError.planNotFound
         }
-        guard let stepIndex = plan.stepIndex(id: stepID) else {
-            throw HandoffPlanStoreError.stepNotFound
-        }
-        guard plan.steps[stepIndex].status == .pending else {
-            throw HandoffPlanStoreError.stepNotPending
-        }
-
-        plan.steps[stepIndex].title = cleanTitle
-        plan.steps[stepIndex].prompt = cleanPrompt
-        plan.steps[stepIndex].acceptanceCriteria = cleanCriteria
-        plan.steps[stepIndex].targetProjectID = targetProjectID
-        plan.steps[stepIndex].targetProjectName = cleanProjectName
-        plan.steps[stepIndex].useWorktree = useWorktree
+        try change(&plan)
         plan.updatedAt = now
 
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.withoutEscapingSlashes]
-        guard let encoded = try? encoder.encode(plan) else {
-            throw HandoffPlanStoreError.writeFailed
-        }
-        guard encoded.count <= HandoffPlan.maximumFileBytes else {
-            throw HandoffPlanStoreError.fileTooLarge
-        }
-
+        guard let encoded = try? encoder.encode(plan) else { throw HandoffPlanStoreError.writeFailed }
+        guard encoded.count <= HandoffPlan.maximumFileBytes else { throw HandoffPlanStoreError.fileTooLarge }
         try writeAtomicPrivate(encoded, to: planPath, directory: directory)
         return plan
     }

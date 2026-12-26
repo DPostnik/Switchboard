@@ -13,8 +13,12 @@ SERVER = Path(__file__).resolve().parent.parent / "ChatDirectoryRuntime/server.p
 CROSS_CHAT = ["list_chats", "read_chat", "search_chats", "chat_outline", "read_messages", "inspect_chat"]
 
 # Every tool with all flags on, and the compact UTF-8 JSON size of their `tools/list` (measured 2026-12-26).
-TOOL_COUNT = 33
+TOOL_COUNT = 41
 TOOL_LIST_BYTES = 32_500
+# The coordinator alone also gets the card and plan tools.
+COORDINATOR_PLAN_TOOLS = {"launch_handoff", "launch_plan", "pause_plan", "resume_plan", "set_plan_auto_advance", "append_plan_step",
+                          "update_plan_step", "advance_plan_step"}
+COORDINATOR_PLAN_TOOL_BYTES = 4_700
 
 
 def exchange(arguments, requests):
@@ -84,9 +88,11 @@ class ScheduledToolGateTests(unittest.TestCase):
         for language in ("en", "ru"):
             tools = list_tools(arguments + ["--language", language])
             text = json.dumps(tools, ensure_ascii=False, separators=(",", ":"))
+            others = [tool for tool in tools if tool["name"] not in COORDINATOR_PLAN_TOOLS]
             self.assertEqual(len(tools), TOOL_COUNT)
             self.assertIsNone(re.search("[\u0400-\u04ff]", text), language)
-            self.assertLessEqual(len(text.encode()), TOOL_LIST_BYTES, language)
+            self.assertLessEqual(len(json.dumps(others, ensure_ascii=False, separators=(",", ":")).encode()), TOOL_LIST_BYTES, language)
+            self.assertLessEqual(len(text.encode()), TOOL_LIST_BYTES + COORDINATOR_PLAN_TOOL_BYTES, language)
 
 
 if __name__ == "__main__":

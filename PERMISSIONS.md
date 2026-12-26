@@ -188,6 +188,11 @@ Do not reopen these without the user. Full specifications live in the topic guid
   Yellow approvals (invariant 5) follow the access mode: `off`, `trial` (default: a recommendation on
   the card, no answer) or `live` (`allowOnce` alone; any doubt, failure or 25 s goes to the user).
   `decide_access_request` passes on the user's decision only in a user turn, in `live`, never on red.
+  Launching handoff cards and plan steps (2026-12-26) needs a user turn and a second switch, the launch
+  mandate (default off, works only with autonomy). The target keeps its project role; `Operator`, the
+  user's Chrome, mail/connectors, Keychain or proxy secrets, no sandbox or no `nono`, quota under 20%
+  and a spent budget (6 an hour, 20 a day) refuse. Plans it manages repeat these checks before every
+  auto-advance launch and pause when a switch goes off. Its chats carry a visible badge.
   It answers no other approval and never gets `run_coding_worker`. Accepted residual risk: retains
   shell and writes inside its project (`CoordinatorNote` is instruction-only). Details:
   [`guides/permissions/channel3-tools.md`](guides/permissions/channel3-tools.md).

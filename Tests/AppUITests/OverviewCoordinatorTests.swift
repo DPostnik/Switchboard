@@ -288,6 +288,7 @@ import TestSupport
                   "inspect_chat", "include_diagnostics", "tool_chars", "truncation_hint", "pending_close", "model", "effort", "neon", "selection_issue", "sleep", "`replaces`", "open_cards",
                   "archive_chat", "allow_unfinished_plan_step", "unarchive_chat", "search_chats", "switchboard-chat:",
                   "send_chat_message", "interrupt_if_busy", "stop_chat", "continue_chat", "set_chat_model", "list_pending_access_requests", "decide_access_request", "allow_once",
+                  "launch_handoff", "launch_plan", "pause_plan", "resume_plan", "set_plan_auto_advance", "append_plan_step", "update_plan_step", "advance_plan_step", "Launch tasks",
                   "feature-video-guide", "one video per plan"] {
         #expect(prompt.contains(token), "missing \(token)")
     }

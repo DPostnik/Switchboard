@@ -53,6 +53,10 @@ const pauseReasonKeys: Record<string, StringKey> = {
   appRestarted: 'handoffPlanPauseAppRestarted',
   userActivityInChat: 'handoffPlanPauseUserActivity',
   userPaused: 'handoffPlanPauseUserPaused',
+  stepNotDone: 'handoffPlanPauseStepNotDone',
+  coordinatorPaused: 'handoffPlanPauseCoordinator',
+  coordinatorMandatePaused: 'handoffPlanPauseCoordinatorMandate',
+  coordinatorGuardrailBlocked: 'handoffPlanPauseCoordinatorGuardrail',
 }
 
 function localizedPauseReason(reason: string): string {

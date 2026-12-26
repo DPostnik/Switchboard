@@ -488,6 +488,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
   return (
     <section className="chat">
       <Toolbar title={chat.title || s('newChat')} subtitle={project?.name}>
+        {chat.launchedByCoordinator && <span className="handoff-plan-pill" title={s('launchedByCoordinator')}>{s('coordinator')}</span>}
         {detail && <span className="toolbar-detail">{detail}</span>}
         <button
           type="button"

@@ -141,6 +141,7 @@ export const strings = {
   chatStarting: ['Чат запускается на Mac. Он появится здесь через несколько секунд.', 'The chat is starting on the Mac. It will appear here in a few seconds.'],
   you: ['Ты', 'You'],
   coordinator: ['Координатор', 'Coordinator'],
+  launchedByCoordinator: ['Запущено координатором', 'Launched by coordinator'],
   fromCoordinator: ['От координатора', 'From coordinator'],
   agent: ['Агент', 'Agent'],
   agentWorking: ['Агент работает…', 'Agent is working…'],
@@ -499,6 +500,10 @@ export const strings = {
   handoffPlanPauseAppRestarted: ['Автозапуск поставлен на паузу после перезапуска приложения.', 'Auto-advance was paused after the app restarted.'],
   handoffPlanPauseUserActivity: ['Автозапуск остановлен из-за новой активности в чате.', 'Auto-advance paused due to new activity in the chat.'],
   handoffPlanPauseUserPaused: ['Автозапуск поставлен на паузу пользователем.', 'Auto-advance was paused by the user.'],
+  handoffPlanPauseStepNotDone: ['Задача предыдущего шага не выполнена.', "The previous step's task was not done."],
+  handoffPlanPauseCoordinator: ['Координатор поставил автозапуск на паузу.', 'The coordinator paused auto-advance.'],
+  handoffPlanPauseCoordinatorMandate: ['Автономия координатора или его право запускать задачи выключены.', "The coordinator's autonomy or its permission to launch tasks is off."],
+  handoffPlanPauseCoordinatorGuardrail: ['Координатор не может запустить следующий шаг: его права выключены, мало квоты, исчерпан бюджет запусков или доступ проекта слишком широкий. Проверь шаги и подтверди автозапуск сам.', "The coordinator cannot launch the next step: its permission is off, quota is low, the launch budget is spent, or the project's access is too wide. Review the steps and confirm auto-advance yourself."],
 } as const satisfies Record<string, readonly [string, string]>
 
 export type StringKey = keyof typeof strings

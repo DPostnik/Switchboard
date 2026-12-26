@@ -243,16 +243,26 @@ public struct CoordinatorAntiLoopState: Codable, Hashable, Sendable {
 /// Rolling limits of autonomous work. One kind never spends the budget of another.
 public struct CoordinatorWakeupBudget: Codable, Hashable, Sendable {
     public enum Bucket: CaseIterable, Sendable {
-        case digests, stallRecovery, accessTriage
-        var perHour: Int? { switch self { case .digests: nil; case .stallRecovery: 4; case .accessTriage: 15 } }
-        var perDay: Int { switch self { case .digests, .stallRecovery: 12; case .accessTriage: 60 } }
+        case digests, stallRecovery, accessTriage, taskLaunch
+        var perHour: Int? { switch self { case .digests: nil; case .stallRecovery: 4; case .accessTriage: 15; case .taskLaunch: 6 } }
+        var perDay: Int { switch self { case .digests, .stallRecovery: 12; case .accessTriage: 60; case .taskLaunch: 20 } }
     }
     private static let hour: TimeInterval = 3600, day: TimeInterval = 24 * 3600
 
     private var digests: [Date] = []
     private var stallRecovery: [Date] = []
     private var accessTriage: [Date] = []
+    private var taskLaunch: [Date] = []
     public init() {}
+    private enum CodingKeys: String, CodingKey { case digests, stallRecovery, accessTriage, taskLaunch }
+    /// A budget saved before a bucket existed has no key for it.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        digests = try container.decodeIfPresent([Date].self, forKey: .digests) ?? []
+        stallRecovery = try container.decodeIfPresent([Date].self, forKey: .stallRecovery) ?? []
+        accessTriage = try container.decodeIfPresent([Date].self, forKey: .accessTriage) ?? []
+        taskLaunch = try container.decodeIfPresent([Date].self, forKey: .taskLaunch) ?? []
+    }
 
     public func allows(_ bucket: Bucket, now: Date) -> Bool {
         let used = self[bucket].filter { now.timeIntervalSince($0) < Self.day }
@@ -266,8 +276,8 @@ public struct CoordinatorWakeupBudget: Codable, Hashable, Sendable {
         return true
     }
     private subscript(_ bucket: Bucket) -> [Date] {
-        get { switch bucket { case .digests: digests; case .stallRecovery: stallRecovery; case .accessTriage: accessTriage } }
-        set { switch bucket { case .digests: digests = newValue; case .stallRecovery: stallRecovery = newValue; case .accessTriage: accessTriage = newValue } }
+        get { switch bucket { case .digests: digests; case .stallRecovery: stallRecovery; case .accessTriage: accessTriage; case .taskLaunch: taskLaunch } }
+        set { switch bucket { case .digests: digests = newValue; case .stallRecovery: stallRecovery = newValue; case .accessTriage: accessTriage = newValue; case .taskLaunch: taskLaunch = newValue } }
     }
 }
 

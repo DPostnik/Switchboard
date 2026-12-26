@@ -10,6 +10,22 @@ public struct CoordinatorChatControlRequest: Codable, Equatable, Sendable {
         case setModel = "set_chat_model"
         case listPendingAccess = "list_pending_access_requests"
         case decideAccess = "decide_access_request"
+        case launchHandoff = "launch_handoff"
+        case launchPlan = "launch_plan"
+        case pausePlan = "pause_plan"
+        case resumePlan = "resume_plan"
+        case setPlanAutoAdvance = "set_plan_auto_advance"
+        case appendPlanStep = "append_plan_step"
+        case updatePlanStep = "update_plan_step"
+        case advancePlanStep = "advance_plan_step"
+
+        /// Acts on a handoff card or plan instead of a chat.
+        public var isPlanControl: Bool {
+            switch self {
+            case .sendMessage, .stop, .continueChat, .setModel, .listPendingAccess, .decideAccess: false
+            case .launchHandoff, .launchPlan, .pausePlan, .resumePlan, .setPlanAutoAdvance, .appendPlanStep, .updatePlanStep, .advancePlanStep: true
+            }
+        }
     }
     public static let currentVersion = 1
     public static let maximumTextBytes = 16_000
@@ -30,6 +46,23 @@ public struct CoordinatorChatControlRequest: Codable, Equatable, Sendable {
     /// `decide_access_request`: `PendingAccess.requestID`, and `allow_once` or `deny`.
     public var requestID: String?
     public var decision: String?
+    /// The card of `launch_handoff`, and the plan and step of the plan tools.
+    public var proposalID: String?
+    public var planID: String?
+    public var stepID: String?
+    /// `append_plan_step` and `update_plan_step`; an empty `acceptanceCriteria`, `model` or `effort` clears the field.
+    public var project: String?
+    public var title: String?
+    public var prompt: String?
+    public var worktree: Bool?
+    public var acceptanceCriteria: String?
+    public var skipped: Bool?
+    /// `launch_plan`, `set_plan_auto_advance`, `pause_plan`, `resume_plan` and `advance_plan_step`.
+    public var autoAdvance: Bool?
+    public var enabled: Bool?
+    public var stopActiveStep: Bool?
+    public var continueActiveStep: Bool?
+    public var summary: String?
     /// Unix time of the call; a request written before the current turn has no authority in it.
     public var createdAt: Double
     /// Unix time after which the tool no longer waits for the answer.
@@ -97,6 +130,14 @@ public struct CoordinatorChatControlReply: Codable, Equatable, Sendable {
     public var title: String?
     public var project: String?
     public var requests: [PendingAccess]?
+    public var launchedChatID: String?
+    public var planID: String?
+    public var stepID: String?
+    public var autoAdvanceEnabled: Bool?
+    enum CodingKeys: String, CodingKey {
+        case version, id, status, message, title, project, requests
+        case launchedChatID = "launched_chat_id", planID = "plan_id", stepID = "step_id", autoAdvanceEnabled = "auto_advance_enabled"
+    }
 
     public init(id: String, status: Status, message: String, title: String? = nil, project: String? = nil, requests: [PendingAccess]? = nil) {
         self.id = id; self.status = status; self.message = message; self.title = title; self.project = project; self.requests = requests

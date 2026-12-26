@@ -20,7 +20,9 @@ RECORD_SOURCE = REPOSITORY / 'Sources/AgentContract/AgentRuntimeEvents.swift'
 COLUMNS = {'id', 'date', 'chat', 'run', 'project', 'role', 'agent', 'tool', 'capability', 'target', 'decision', 'turn', 'audit'}
 SKIPPED = ('used', 'allowed')
 # The Overview coordinator's own rows: decisions about a request, never another request.
-COORDINATOR_REASONS = ('coordinatorAllowOnce', 'coordinatorManualDeny', 'coordinatorEscalated', 'coordinatorTrialAllow', 'coordinatorTrialEscalate')
+COORDINATOR_REASONS = ('coordinatorAllowOnce', 'coordinatorManualDeny', 'coordinatorEscalated', 'coordinatorTrialAllow', 'coordinatorTrialEscalate',
+                       'coordinatorLaunchHandoff', 'coordinatorLaunchPlan', 'coordinatorAdvancePlan', 'coordinatorPausePlan', 'coordinatorResumePlan',
+                       'coordinatorEnableAutoAdvance', 'coordinatorDisableAutoAdvance', 'coordinatorEditPlan', 'coordinatorLaunchRefused')
 PATH_CAPABILITIES = {'read', 'writeInProject', 'writeOutside'}
 WRITE_CAPABILITIES = {'writeInProject', 'writeOutside'}
 FILE_TOOLS = {'Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob'}

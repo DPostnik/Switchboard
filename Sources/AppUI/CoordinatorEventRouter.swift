@@ -48,6 +48,7 @@ import Foundation
         persist()
         AppLog.lifecycle.notice("Coordinator autonomy \(enabled ? "on" : "off", privacy: .public)")
         if enabled { reconcileCoordinatorDigests(); return }
+        pauseCoordinatorManagedPlans()
         cancelCoordinatorDigestWork()
         updateDigestOutbox { outbox in
             for record in outbox.records where record.state == .synthesizing {
@@ -56,6 +57,14 @@ import Foundation
         }
         // A continuation that has not reached the agent is stopped as soon as the agent names its turn.
         for id in runtime.continuing { Task { await interruptThread(id, pauseOwner: .coordinator) } }
+    }
+
+    func setCoordinatorLaunchMandateEnabled(_ enabled: Bool) {
+        guard enabled != state.isCoordinatorLaunchMandateEnabled else { return }
+        state.coordinatorLaunchMandateEnabled = enabled
+        persist()
+        AppLog.lifecycle.notice("Coordinator launch mandate \(enabled ? "on" : "off", privacy: .public)")
+        if !enabled { pauseCoordinatorManagedPlans() }
     }
 
     private func cancelCoordinatorDigestWork() {
@@ -90,6 +99,9 @@ import Foundation
         if !budget.allows(.stallRecovery, now: now) { reasons.append(L10n.text("исчерпан бюджет восстановлений", "recovery budget spent")) }
         if state.resolvedCoordinatorAccessMode != .off, !budget.allows(.accessTriage, now: now) {
             reasons.append(L10n.text("исчерпан бюджет проверок доступа", "access check budget spent"))
+        }
+        if state.isCoordinatorLaunchMandateEnabled, !budget.allows(.taskLaunch, now: now) {
+            reasons.append(L10n.text("исчерпан бюджет запусков", "launch budget spent"))
         }
         return reasons.isEmpty ? nil : L10n.text("Пауза: ", "Paused: ") + reasons.joined(separator: ", ")
     }
@@ -355,7 +367,7 @@ import Foundation
 
     /// Planned as the adapters plan a launch. A chat that a worker started without the boundary for a passing reason, such as
     /// an expired sign-in, is not known here.
-    private func runsUnderExternalBoundary(_ chat: Chat) -> Bool {
+    func runsUnderExternalBoundary(_ chat: Chat) -> Bool {
         if let decide = coordinatorAutomation.boundaryOverride { return decide(chat) }
         guard var project = project(chat.projectID), let registration = chat.nativeSession.flatMap({ self.registration($0.connection) }) else { return false }
         let access = chat.permissions(in: project, catalog: roleCatalog, sharedRoots: sharedRoots)

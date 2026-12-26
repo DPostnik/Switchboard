@@ -256,6 +256,7 @@ struct OverviewView: View {
             VStack(alignment: .leading, spacing: .ui(2)) {
                 HStack(spacing: .ui(6)) {
                     Text(chat.title).font(.ui(.body).weight(.medium)).foregroundStyle(AppPalette.ink).lineLimit(1)
+                    if chat.isLaunchedByCoordinator { CoordinatorOriginBadge() }
                     if chat.hasUnreadResponse {
                         Circle().fill(AppPalette.unread).frame(width: .ui(7), height: .ui(7)).accessibilityLabel(OverviewChat.unreadLabel())
                     }
@@ -393,7 +394,10 @@ struct OverviewView: View {
             VStack(alignment: .leading, spacing: .ui(4)) {
                 OverviewRowHeader(tag: OverviewTag(title: OverviewChat.readLabel(), tone: .neutral),
                                   caption: [model.project(chat.projectID)?.name, L10n.shortDate(chat.updated)].compactMap { $0 }.joined(separator: " · "), chat: chat)
-                Text(verbatim: chat.title).font(.ui(.body).weight(.medium)).foregroundStyle(AppPalette.ink).lineLimit(2)
+                HStack(spacing: .ui(6)) {
+                    Text(verbatim: chat.title).font(.ui(.body).weight(.medium)).foregroundStyle(AppPalette.ink).lineLimit(2)
+                    if chat.isLaunchedByCoordinator { CoordinatorOriginBadge() }
+                }
                 if let summary = chat.currentTurnCheck?.summary ?? chat.recap, !summary.isEmpty {
                     Text(verbatim: summary).font(.ui(.callout)).foregroundStyle(AppPalette.inkSoft).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
@@ -648,6 +652,7 @@ struct OverviewTileView: View, Equatable {
         } content: {
             OverviewStateIcon(state: entry.state)
             Text(entry.chat.title).font(.ui(.body)).foregroundStyle(entry.state == .inProgress(.queued) ? AppPalette.inkSoft : AppPalette.ink).lineLimit(1)
+            if entry.chat.isLaunchedByCoordinator { CoordinatorOriginBadge(compact: true) }
         } status: {
             OverviewChatStatus(entry: entry, activity: model.activity, short: true)
         }
@@ -729,7 +734,7 @@ private struct OverviewPlanStepRow: View {
         if let chat = step.chatID.flatMap(model.chat) {
             OverviewChatRowButton(chat: chat, style: OverviewCardStyle(wash: .clear, compact: true),
                                   help: "\(step.title)\n\(L10n.text("Открыть чат шага", "Open the step's chat"))") { Task { await model.openChat(chat) } }
-                content: { title } status: { project }
+                content: { title; if chat.isLaunchedByCoordinator { CoordinatorOriginBadge(compact: true) } } status: { project }
                 .accessibilityValue(step.status.title).overviewChatMenu(chat)
         } else {
             HStack(spacing: .ui(8)) { title; Spacer(minLength: 0); project }

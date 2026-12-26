@@ -209,6 +209,9 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     /// The coordinator's wave of cards that started this chat; its chats get one digest (`CoordinatorGroupResolver`). Nil on
     /// chats started before digests existed.
     public var coordinatorWaveID: String?
+    /// The Overview coordinator started this chat under the launch mandate; chats show a badge.
+    public var launchedByCoordinator: Bool?
+    public var isLaunchedByCoordinator: Bool { launchedByCoordinator == true }
     /// The latest completion remains unread until its transcript end is visible.
     public var unreadCompletionID: String?
     public var hasUnreadResponse: Bool { unreadCompletionID != nil }
@@ -524,6 +527,10 @@ public struct SavedState: Codable, Sendable {
     /// The coordinator may act without a request from the user; absent means off.
     public var coordinatorAutonomyEnabled: Bool?
     public var isCoordinatorAutonomyEnabled: Bool { coordinatorAutonomyEnabled == true }
+    /// The coordinator may launch handoff cards and plan steps; absent means off. It needs autonomy too.
+    public var coordinatorLaunchMandateEnabled: Bool?
+    public var isCoordinatorLaunchMandateEnabled: Bool { coordinatorLaunchMandateEnabled == true }
+    public var coordinatorMayLaunch: Bool { isCoordinatorAutonomyEnabled && isCoordinatorLaunchMandateEnabled }
     /// Digests of finished chat groups (`CoordinatorDigestOutbox`), oldest first.
     public var coordinatorDigestOutbox: [CoordinatorDigestRecord]?
     public var coordinatorAntiLoop: CoordinatorAntiLoopState?

@@ -13,7 +13,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 RUNTIME = Path(__file__).resolve().parent.parent / "ChatDirectoryRuntime"
-TOOLS = ["send_chat_message", "stop_chat", "continue_chat", "set_chat_model", "list_pending_access_requests", "decide_access_request"]
+TOOLS = ["send_chat_message", "stop_chat", "continue_chat", "set_chat_model", "list_pending_access_requests", "decide_access_request",
+         "launch_handoff", "launch_plan", "pause_plan", "resume_plan", "set_plan_auto_advance", "append_plan_step", "update_plan_step",
+         "advance_plan_step"]
 TOKEN = "ab" * 32
 REQUEST = "0F0E0D0C-1111-4222-8333-444455556666"
 
@@ -83,6 +85,26 @@ class ChatControlTests(unittest.TestCase):
             arguments = self.module.ARGUMENTS[tool["name"]]
             self.assertEqual(set(schema["properties"]), set(arguments))
             self.assertEqual(set(schema["required"]), {key for key, required in arguments.items() if required})
+
+    def test_plan_tools_check_arguments_and_pass_on_the_launch_result(self):
+        plan = {"plan_id": "0f0e0d0c-1111-4222-8333-444455556666", "reason": "Asked"}
+        step = {**plan, "project": "Shop", "title": "T", "prompt": "P"}
+        for name, arguments in [
+            ("launch_handoff", {**plan}), ("launch_handoff", {"proposal_id": "a title", "reason": "Asked"}),
+            ("launch_plan", {**plan, "auto_advance": "yes"}), ("launch_plan", {**plan, "chat_id": "AB-1"}),
+            ("set_plan_auto_advance", plan), ("set_plan_auto_advance", {**plan, "enabled": 1}),
+            ("append_plan_step", {**plan, "title": "T"}), ("append_plan_step", {**step, "prompt": "x" * 16_385}), ("append_plan_step", {**step, "title": " "}),
+            ("update_plan_step", {**plan, "step_id": "s1"}), ("advance_plan_step", {**plan, "reason": " "}),
+        ]:
+            with self.subTest(name=name, arguments=str(arguments)[:80]), self.assertRaises(ValueError):
+                self.module.validated(name, arguments)
+        # An empty string clears an optional field.
+        self.assertEqual(self.module.validated("update_plan_step", {**plan, "step_id": "s1", "model": " "})["model"], "")
+        taken = self.app(status="done", message="Launched", title="Plan", launched_chat_id="NEW", plan_id=plan["plan_id"], step_id="s1", auto_advance_enabled=False)
+        self.assertEqual(self.call("launch_plan", {**plan, "auto_advance": False}),
+                         {"status": "done", "launched_chat_id": "NEW", "plan_id": plan["plan_id"], "step_id": "s1", "auto_advance_enabled": False,
+                          "title": "Plan", "message": "Launched"})
+        self.assertEqual((taken[0][0]["planID"], taken[0][0]["autoAdvance"]), (plan["plan_id"], False))
 
     def test_invalid_arguments_write_nothing(self):
         chat = {"chat_id": "AB-1", "reason": "Asked"}

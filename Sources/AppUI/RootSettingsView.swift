@@ -365,6 +365,12 @@ struct CoordinatorAutonomySettings: View {
                   "When on, the coordinator shows a silent digest of the finished chats it started and continues a turn that went silent once. It checks plain requests to clean temporary and build folders in the mode chosen below. Turning it off stops such work at once. Your own requests to the coordinator work without autonomy.")
     }
 
+    static var launchTitle: String { L10n.text("Запуск задач", "Launch tasks") }
+    static var launchSummary: String {
+        L10n.text("Когда включено вместе с автономией, координатор по твоей просьбе сам запускает карточки и шаги планов: до 6 в час и 20 в сутки, при остатке лимита от 20 %. Он не запускает задачи в проектах с ролью «Оператор», твоим Chrome, почтой, Связкой ключей или без песочницы. Выключение сразу ставит его планы на паузу.",
+                  "When on together with autonomy, the coordinator launches cards and plan steps itself at your request: up to 6 an hour and 20 a day, with at least 20% of the limit left. It does not launch tasks in projects with the Operator role, your Chrome, mail, the Keychain or no sandbox. Turning it off pauses its plans at once.")
+    }
+
     var body: some View {
         AppSettingsCard(L10n.text("Автономия координатора", "Coordinator autonomy")) {
             Toggle(L10n.text("Разрешить координатору действовать самому", "Let the coordinator act by itself"),
@@ -374,6 +380,9 @@ struct CoordinatorAutonomySettings: View {
             if let pause = model.coordinatorAutonomyPause {
                 Label(pause, systemImage: "pause.circle").font(.ui(.caption)).foregroundStyle(AppPalette.attentionInk)
             }
+            Toggle(Self.launchTitle, isOn: Binding(get: { model.state.isCoordinatorLaunchMandateEnabled }, set: { model.setCoordinatorLaunchMandateEnabled($0) }))
+                .pointingHandCursor().disabled(!model.state.isCoordinatorAutonomyEnabled)
+            Text(Self.launchSummary).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: .ui(10)) {
                 Text(CoordinatorAccessModeSelect.title)
                 CoordinatorAccessModeSelect(model: model)

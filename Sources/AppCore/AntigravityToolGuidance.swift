@@ -248,6 +248,22 @@ public enum AntigravityToolGuidance {
                 enums: ["decision": ["allow_once", "deny"]],
                 shape: #"decide_access_request: {"chat_id*":"","request_id*":"","decision*":"allow_once|deny","reason*":""}"#
             ))
+            specs.append(ToolSpec(tool: "launch_handoff", required: ["proposal_id", "reason"],
+                                  shape: #"launch_handoff: {"proposal_id*":"","model":"","effort":"","reason*":""}"#))
+            specs.append(ToolSpec(tool: "launch_plan", required: ["plan_id", "reason"],
+                                  shape: #"launch_plan: {"plan_id*":"","auto_advance":false,"reason*":""}"#))
+            specs.append(ToolSpec(tool: "pause_plan", required: ["plan_id", "reason"],
+                                  shape: #"pause_plan: {"plan_id*":"","stop_active_step":false,"reason*":""}"#))
+            specs.append(ToolSpec(tool: "resume_plan", required: ["plan_id", "reason"],
+                                  shape: #"resume_plan: {"plan_id*":"","continue_active_step":false,"reason*":""}"#))
+            specs.append(ToolSpec(tool: "set_plan_auto_advance", required: ["plan_id", "enabled", "reason"],
+                                  shape: #"set_plan_auto_advance: {"plan_id*":"","enabled*":true,"reason*":""}"#))
+            specs.append(ToolSpec(tool: "append_plan_step", required: ["plan_id", "project", "title", "prompt", "reason"],
+                                  shape: #"append_plan_step: {"plan_id*":"","project*":"","title*":"","prompt*":"","worktree":false,"acceptance_criteria":"","model":"","effort":"","reason*":""}"#))
+            specs.append(ToolSpec(tool: "update_plan_step", required: ["plan_id", "step_id", "reason"],
+                                  shape: #"update_plan_step: {"plan_id*":"","step_id*":"","project":"","title":"","prompt":"","worktree":false,"acceptance_criteria":"","model":"","effort":"","skipped":false,"reason*":""}"#))
+            specs.append(ToolSpec(tool: "advance_plan_step", required: ["plan_id", "reason"],
+                                  shape: #"advance_plan_step: {"plan_id*":"","summary":"","reason*":""}"#))
         }
         return specs
     }

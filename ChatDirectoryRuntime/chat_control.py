@@ -21,6 +21,11 @@ MAX_TEXT_BYTES = 16_000
 MAX_REASON_BYTES = 500
 MAX_MODEL_BYTES = 128
 MAX_EFFORT_BYTES = 32
+MAX_TITLE_BYTES = 240
+MAX_PROMPT_BYTES = 16_384
+MAX_CRITERIA_BYTES = 4096
+MAX_SUMMARY_BYTES = 4096
+MAX_PROJECT_BYTES = 1024
 
 # Argument name -> whether the tool requires it.
 ARGUMENTS = {
@@ -30,15 +35,36 @@ ARGUMENTS = {
     "set_chat_model": {"chat_id": True, "model": False, "effort": False, "reason": True},
     "list_pending_access_requests": {"chat_id": False},
     "decide_access_request": {"chat_id": True, "request_id": True, "decision": True, "reason": True},
+    "launch_handoff": {"proposal_id": True, "model": False, "effort": False, "reason": True},
+    "launch_plan": {"plan_id": True, "auto_advance": False, "reason": True},
+    "pause_plan": {"plan_id": True, "stop_active_step": False, "reason": True},
+    "resume_plan": {"plan_id": True, "continue_active_step": False, "reason": True},
+    "set_plan_auto_advance": {"plan_id": True, "enabled": True, "reason": True},
+    "append_plan_step": {"plan_id": True, "project": True, "title": True, "prompt": True, "worktree": False,
+                         "acceptance_criteria": False, "model": False, "effort": False, "reason": True},
+    "update_plan_step": {"plan_id": True, "step_id": True, "project": False, "title": False, "prompt": False, "worktree": False,
+                         "acceptance_criteria": False, "model": False, "effort": False, "skipped": False, "reason": True},
+    "advance_plan_step": {"plan_id": True, "summary": False, "reason": True},
 }
-REQUEST_KEYS = {"chat_id": "chatID", "interrupt_if_busy": "interruptIfBusy", "request_id": "requestID"}
-LIMITS = {"text": MAX_TEXT_BYTES, "reason": MAX_REASON_BYTES, "model": MAX_MODEL_BYTES, "effort": MAX_EFFORT_BYTES}
+REQUEST_KEYS = {"chat_id": "chatID", "interrupt_if_busy": "interruptIfBusy", "request_id": "requestID", "proposal_id": "proposalID",
+                "plan_id": "planID", "step_id": "stepID", "acceptance_criteria": "acceptanceCriteria", "auto_advance": "autoAdvance",
+                "stop_active_step": "stopActiveStep", "continue_active_step": "continueActiveStep"}
+BOOLEANS = {"interrupt_if_busy", "auto_advance", "stop_active_step", "continue_active_step", "enabled", "worktree", "skipped"}
+IDENTIFIERS = {"proposal_id", "plan_id", "step_id"}
+MULTILINE = {"text", "prompt", "acceptance_criteria", "summary"}
+# An empty string means "the default" in a new step and "clear" in a changed one.
+CLEARABLE = {"launch_handoff": {"model", "effort"}, "append_plan_step": {"acceptance_criteria", "model", "effort"},
+             "update_plan_step": {"acceptance_criteria", "model", "effort"}, "advance_plan_step": {"summary"}}
+RESULT_KEYS = ("launched_chat_id", "plan_id", "step_id", "auto_advance_enabled")
+LIMITS = {"text": MAX_TEXT_BYTES, "reason": MAX_REASON_BYTES, "model": MAX_MODEL_BYTES, "effort": MAX_EFFORT_BYTES,
+          "title": MAX_TITLE_BYTES, "prompt": MAX_PROMPT_BYTES, "acceptance_criteria": MAX_CRITERIA_BYTES, "summary": MAX_SUMMARY_BYTES,
+          "project": MAX_PROJECT_BYTES}
 
 
-def _value(key, value):
-    if key == "interrupt_if_busy":
+def _value(key, value, clearable=()):
+    if key in BOOLEANS:
         if not isinstance(value, bool):
-            raise ValueError("interrupt_if_busy must be a boolean")
+            raise ValueError(f"{key} must be a boolean")
         return value
     if not isinstance(value, str):
         raise ValueError(f"{key} must be a string")
@@ -47,6 +73,10 @@ def _value(key, value):
         if not CHAT_ID.fullmatch(chat):
             raise ValueError("chat_id must be one chat ID, not a title")
         return chat
+    if key in IDENTIFIERS:
+        if not CHAT_ID.fullmatch(value.strip()):
+            raise ValueError(f"{key} must be one ID, not a title")
+        return value.strip()
     if key == "request_id":
         if not REQUEST_ID.fullmatch(value.strip()):
             raise ValueError("request_id must be the ID from list_pending_access_requests")
@@ -59,9 +89,11 @@ def _value(key, value):
         size = len(value.encode("utf-8"))
     except UnicodeEncodeError:
         raise ValueError(f"{key} is not valid text") from None
+    if key in clearable and not value.strip():
+        return ""
     if not value.strip() or size > LIMITS[key]:
         raise ValueError(f"{key} must have 1 to {LIMITS[key]} UTF-8 bytes")
-    return value if key == "text" else value.strip()
+    return value if key in MULTILINE else value.strip()
 
 
 def validated(name, arguments):
@@ -73,7 +105,9 @@ def validated(name, arguments):
         raise ValueError("Missing arguments: " + ", ".join(missing))
     if name == "set_chat_model" and not {"model", "effort"} & arguments.keys():
         raise ValueError("Pass model, effort or both")
-    return {key: _value(key, value) for key, value in arguments.items()}
+    if name == "update_plan_step" and arguments.keys() <= {"plan_id", "step_id", "reason"}:
+        raise ValueError("Pass at least one field to change")
+    return {key: _value(key, value, CLEARABLE.get(name, ())) for key, value in arguments.items()}
 
 
 def read_token(path):
@@ -98,4 +132,6 @@ def call(options, name, arguments, exchange, timeout=45.0, poll_interval=0.1):
         raise ValueError(name + message)
     if "requests" in answer:
         return {"untrusted_data": True, "requests": answer["requests"], "message": message}
-    return {"status": status, "chat_id": values.get("chat_id"), **subject, "message": message}
+    result = {key: answer[key] for key in RESULT_KEYS if answer.get(key) is not None}
+    chat = {"chat_id": values["chat_id"]} if "chat_id" in values else {}
+    return {"status": status, **chat, **result, **subject, "message": message}

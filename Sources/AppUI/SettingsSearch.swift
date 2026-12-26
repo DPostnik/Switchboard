@@ -270,7 +270,7 @@ enum AppSettingsCatalog {
                 subtitle: L10n.text("Тихие сводки и продолжение зависших чатов (по умолчанию выключено)", "Silent digests and continuing stuck chats (off by default)"),
                 location: general,
                 icon: "person.2.wave.2",
-                keywords: ["координатор", "coordinator", "автономия", "autonomy", "сводка", "digest", "зависание", "stall", "рубильник", "kill switch", "бюджет", "budget", "запросы доступа", "access requests", "пробный", "trial", "боевой", "live"]
+                keywords: ["координатор", "coordinator", "автономия", "autonomy", "сводка", "digest", "зависание", "stall", "рубильник", "kill switch", "бюджет", "budget", "запросы доступа", "access requests", "пробный", "trial", "боевой", "live", "запуск задач", "launch tasks", "план", "plan", "хендофф", "handoff"]
             ),
             .init(
                 id: "general.window",

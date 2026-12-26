@@ -1538,7 +1538,8 @@ enum HandoffModelValidationOutcome: Equatable {
         stepSelections: [String: HandoffPlanStepSelectionInput] = [:],
         openChat: Bool,
         currentChatID: String? = nil,
-        reportUIError: Bool = true
+        reportUIError: Bool = true,
+        coordinatorManaged: Bool = false
     ) -> HandoffPlanPauseReason? {
         let planKey = planID.lowercased()
         guard let plan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory)
@@ -1633,6 +1634,7 @@ enum HandoffModelValidationOutcome: Equatable {
         let planDigest = HandoffPlanAutoAdvance.planImmutableDigest(for: plan)
         mutateHandoffPlanControl(for: planKey) { control in
             control.autoAdvanceEnabled = true
+            control.coordinatorManagedAutoAdvance = coordinatorManaged ? true : nil
             control.autoAdvanceOpenChat = openChat
             control.planImmutableDigest = planDigest
             control.approvedSteps = approved
@@ -1649,6 +1651,7 @@ enum HandoffModelValidationOutcome: Equatable {
         cancelHandoffPlanCountdown(planID: planKey)
         mutateHandoffPlanControl(for: planKey) { control in
             control.autoAdvanceEnabled = false
+            control.coordinatorManagedAutoAdvance = nil
             control.pausedReason = nil
         }
         persist()
@@ -1675,6 +1678,11 @@ enum HandoffModelValidationOutcome: Equatable {
               !control.isWithdrawn,
               let reason = control.pausedReason,
               reason.isTransient else {
+            return false
+        }
+        // Without its mandate the plan would only pause again; the user can confirm the steps as their own.
+        if control.coordinatorManagedAutoAdvance == true, !state.coordinatorMayLaunch {
+            pauseHandoffPlanAutoAdvance(planID: planKey, reason: .coordinatorGuardrailBlocked)
             return false
         }
         guard let plan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory) else {
@@ -1839,10 +1847,21 @@ enum HandoffModelValidationOutcome: Equatable {
             return candidate.handoffPlanRef?.stepID.lowercased()
         })
 
+        // Last, because it may wait for fresh limits; the control below is read after it.
+        var coordinatorBlock: HandoffPlanPauseReason?
+        if control.coordinatorManagedAutoAdvance == true, let nextStep, targetProjectExists {
+            let approved = control.approvedSteps[nextStep.id.lowercased()] ?? control.approvedSteps[nextStep.id]
+            coordinatorBlock = await coordinatorAutoAdvanceBlock(
+                projectID: nextStep.targetProjectID, agent: approved?.agent ?? defaultHandoffAgent(for: nextStep.targetProjectID),
+                model: approved?.model, effort: approved?.effort, roleAddOns: approved?.roleAddOns)
+        }
+        let latest = handoffPlanControl(for: planKey)
+        guard latest.autoAdvanceEnabled, latest.pausedReason == nil else { return }
+
         let input = HandoffPlanAutoAdvance.Input(
             plan: plan,
             currentStepID: ref.stepID,
-            control: control,
+            control: latest,
             turnStatus: status,
             hasError: hasError,
             wasStopped: wasStopped,
@@ -1862,7 +1881,9 @@ enum HandoffModelValidationOutcome: Equatable {
             targetProjectExists: targetProjectExists,
             targetAgentAvailable: targetAgentAvailable,
             targetRoleSupported: targetRoleSupported,
-            hasUnmergedWorktreeCommits: hasUnmergedWorktreeCommits
+            hasUnmergedWorktreeCommits: hasUnmergedWorktreeCommits,
+            currentTurnWaitsForUser: self.chat(threadID)?.currentTurnCheck?.waits == true,
+            coordinatorAutoAdvanceBlockedReason: coordinatorBlock
         )
 
         switch HandoffPlanAutoAdvance.evaluate(input: input) {
@@ -1870,6 +1891,9 @@ enum HandoffModelValidationOutcome: Equatable {
             return
         case .pause(let reason):
             pauseHandoffPlanAutoAdvance(planID: planKey, reason: reason, detail: unavailableDetail)
+            if reason == .coordinatorGuardrailBlocked || reason == .coordinatorMandatePaused, let plan, let nextStep {
+                recordManagedAdvance(nil, plan: plan, step: nextStep)
+            }
         case .startCountdown(let proposal, let nextStep, let config):
             guard let plan, let currentStep = plan.step(id: ref.stepID) else { return }
             startHandoffPlanCountdown(plan: plan, currentStep: currentStep, nextStep: nextStep, proposal: proposal, config: config)
@@ -1971,7 +1995,29 @@ enum HandoffModelValidationOutcome: Equatable {
                 self.pauseHandoffPlanAutoAdvance(planID: planKey, reason: .chatBusy)
                 return
             }
-            _ = await self.launchHandoffProposalOutcome(
+            // The check of the finished turn may have come during the countdown.
+            guard self.chat(fired.sourceChatID)?.currentTurnCheck?.waits != true else {
+                self.pauseHandoffPlanAutoAdvance(planID: planKey, reason: .pendingApproval)
+                return
+            }
+            let managed = self.handoffPlanControl(for: planKey).coordinatorManagedAutoAdvance == true
+            if managed {
+                let block = await self.coordinatorAutoAdvanceBlock(
+                    projectID: fired.config.targetProjectID, agent: fired.config.agent, model: fired.config.model,
+                    effort: fired.config.effort, roleAddOns: fired.config.roleAddOns)
+                let latest = self.handoffPlanControl(for: planKey)
+                guard latest.autoAdvanceEnabled, latest.pausedReason == nil, !latest.isWithdrawn else { return }
+                guard self.isChatIdleForAutoAdvance(fired.sourceChatID) else {
+                    self.pauseHandoffPlanAutoAdvance(planID: planKey, reason: .chatBusy)
+                    return
+                }
+                guard block == nil, self.consumeCoordinatorBudget(.taskLaunch, now: Date()) else {
+                    self.pauseHandoffPlanAutoAdvance(planID: planKey, reason: block ?? .coordinatorGuardrailBlocked)
+                    self.recordManagedAdvance(nil, plan: plan, step: nextStep)
+                    return
+                }
+            }
+            let outcome = await self.launchHandoffProposalOutcome(
                 fired.proposalID,
                 projectID: fired.config.targetProjectID,
                 agent: fired.config.agent,
@@ -1985,8 +2031,10 @@ enum HandoffModelValidationOutcome: Equatable {
                 useWorktree: nextStep.useWorktree,
                 openAfterLaunch: fired.config.openChat,
                 markWebVisible: false,
-                isAutoAdvance: true
+                isAutoAdvance: true,
+                launchedByCoordinator: managed
             )
+            if managed { self.recordManagedAdvance(outcome, plan: plan, step: nextStep) }
         }
     }
 

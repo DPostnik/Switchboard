@@ -123,13 +123,13 @@ private enum PromptBudgetMeasurement {
         codexMinChunks: Int,
         codexMinChunkedValues: Int
     )
-    // Current upper bounds: sizes measured on 2026-12-25 with `PRINT_PROMPT_BUDGET=1` plus about 2%. Agent instructions are
+    // Current upper bounds: sizes measured on 2026-12-26 with `PRINT_PROMPT_BUDGET=1` plus about 2%. Agent instructions are
     // English-only, so they do not depend on the app language.
     let ceiling: Sizes = (
         autonomy: 8_700,
         proposals: 3_480,
         agyDev: 19_050,
-        agyDevAll: 21_250,
+        agyDevAll: 22_150,
         agyReaderNoMail: 9_700,
         agyRoutineNoMail: 10_450,
         agyEditor: 8_000,

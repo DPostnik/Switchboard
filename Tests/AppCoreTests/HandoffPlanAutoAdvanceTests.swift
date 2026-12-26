@@ -22,6 +22,7 @@ import AgentContract
     #expect(control.approvedSteps.isEmpty)
     #expect(control.pausedReason == nil)
     #expect(control.evaluatedAutoAdvanceStepIDs.isEmpty)
+    #expect(control.coordinatorManagedAutoAdvance == nil)
 }
 
 @Test func handoffPlanPauseReasonsHaveNonEmptyRUAndENCopy() {
@@ -34,6 +35,8 @@ import AgentContract
     #expect(HandoffPlanPauseReason.roleChanged.requiresReapproval)
     #expect(!HandoffPlanPauseReason.userPaused.requiresReapproval)
     #expect(HandoffPlanPauseReason.userPaused.isTransient)
+    for reason in [HandoffPlanPauseReason.stepNotDone, .coordinatorPaused, .coordinatorMandatePaused] { #expect(reason.isTransient) }
+    #expect(!HandoffPlanPauseReason.coordinatorGuardrailBlocked.isTransient && HandoffPlanPauseReason.coordinatorGuardrailBlocked.requiresReapproval)
     #expect(HandoffPlanPauseReason.appRestarted.isTransient)
     #expect(HandoffPlanPauseReason.boundaryCrossing.isBoundaryCrossing)
     #expect(!HandoffPlanPauseReason.boundaryCrossing.isTransient)
@@ -94,7 +97,9 @@ import AgentContract
         targetProjectExists: Bool = true,
         targetAgentAvailable: Bool = true,
         targetRoleSupported: Bool = true,
-        hasUnmergedWorktreeCommits: Bool = false
+        hasUnmergedWorktreeCommits: Bool = false,
+        currentTurnWaitsForUser: Bool = false,
+        coordinatorBlock: HandoffPlanPauseReason? = nil
     ) -> HandoffPlanAutoAdvance.Input {
         HandoffPlanAutoAdvance.Input(
             plan: plan,
@@ -118,8 +123,25 @@ import AgentContract
             targetProjectExists: targetProjectExists,
             targetAgentAvailable: targetAgentAvailable,
             targetRoleSupported: targetRoleSupported,
-            hasUnmergedWorktreeCommits: hasUnmergedWorktreeCommits
+            hasUnmergedWorktreeCommits: hasUnmergedWorktreeCommits,
+            currentTurnWaitsForUser: currentTurnWaitsForUser,
+            coordinatorAutoAdvanceBlockedReason: coordinatorBlock
         )
+    }
+
+    // A step that was not done, or that waits for the user, never starts the next one.
+    var notDone = plan
+    notDone.steps[0].result = .notDone
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(plan: notDone)) == .pause(.stepNotDone))
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(currentTurnWaitsForUser: true)) == .pause(.pendingApproval))
+    // The coordinator's limits hold only the plans it manages.
+    var managed = baseControl
+    managed.coordinatorManagedAutoAdvance = true
+    for reason in [HandoffPlanPauseReason.coordinatorMandatePaused, .coordinatorGuardrailBlocked] {
+        #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(control: managed, coordinatorBlock: reason)) == .pause(reason))
+    }
+    if case .startCountdown = HandoffPlanAutoAdvance.evaluate(input: makeInput(coordinatorBlock: .coordinatorGuardrailBlocked)) {} else {
+        Issue.record("The user's own plan must not stop at the coordinator's limits")
     }
 
     // Happy path -> startCountdown.

@@ -435,6 +435,8 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var chatSearch: Bool?
     /// True for the Overview coordinator, whose handoffs never keep its own model; nil otherwise and on older hosts.
     public var coordinator: Bool?
+    /// True for a chat the Overview coordinator started; nil otherwise and on older hosts.
+    public var launchedByCoordinator: Bool?
     /// True when pinned to favorites on the Mac; nil on older hosts.
     public var pinned: Bool?
     /// True when protected from hourly auto-archiving on the Mac; nil on older hosts.
