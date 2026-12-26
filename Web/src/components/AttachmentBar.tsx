@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
+import { language } from '../i18n'
 import { s } from '../i18n/strings'
 import { formatBytes, isOriginalImageFile } from '../protocol/attachments'
 import { Icon } from './Icon'
@@ -18,8 +19,9 @@ export function AttachmentBar({ attachments, disabled }: { attachments: Attachme
           index={index + 1}
           canPromote={canOriginal && item.originalEligible}
           disabled={disabled || attachments.loading}
-          onPromote={() => attachments.promotePhotoToOriginal(item.photo.id)}
-          onRemove={() => attachments.removePhoto(item.photo.id)}
+          onPromote={attachments.promotePhotoToOriginal}
+          onRemove={attachments.removePhoto}
+          lang={language()}
         />
       ))}
       {original && (
@@ -28,8 +30,9 @@ export function AttachmentBar({ attachments, disabled }: { attachments: Attachme
           percent={percent}
           canDemote={canPhotos && isOriginalImageFile(original)}
           disabled={disabled || attachments.loading}
-          onDemote={() => void attachments.demoteOriginalToPhoto()}
+          onDemote={attachments.demoteOriginalToPhoto}
           onRemove={attachments.removeOriginal}
+          lang={language()}
         />
       )}
       {pastedTexts.map((item, index) => (
@@ -57,7 +60,8 @@ export function AttachmentBar({ attachments, disabled }: { attachments: Attachme
   )
 }
 
-function PhotoTile({
+/** `lang` only re-renders the memoized tile when the interface language changes. */
+const PhotoTile = memo(function PhotoTile({
   item,
   index,
   canPromote,
@@ -69,8 +73,9 @@ function PhotoTile({
   index: number
   canPromote: boolean
   disabled: boolean
-  onPromote: () => void
-  onRemove: () => void
+  onPromote: (id: string) => void
+  onRemove: (id: string) => void
+  lang: string
 }) {
   const [url, setURL] = useState<string | null>(null)
   useEffect(() => {
@@ -96,7 +101,7 @@ function PhotoTile({
           type="button"
           className="attachment-mode-toggle"
           disabled={disabled}
-          onClick={onPromote}
+          onClick={() => onPromote(item.photo.id)}
           title={s('sendAsOriginal')}
           aria-label={s('sendAsOriginal')}
         >
@@ -107,7 +112,7 @@ function PhotoTile({
         type="button"
         className="attachment-remove"
         disabled={disabled}
-        onClick={onRemove}
+        onClick={() => onRemove(item.photo.id)}
         aria-label={s('removePhoto')}
         title={s('removePhoto')}
       >
@@ -115,9 +120,9 @@ function PhotoTile({
       </button>
     </div>
   )
-}
+})
 
-function OriginalTile({
+const OriginalTile = memo(function OriginalTile({
   file,
   percent,
   canDemote,
@@ -131,6 +136,7 @@ function OriginalTile({
   disabled: boolean
   onDemote: () => void
   onRemove: () => void
+  lang: string
 }) {
   const isImage = isOriginalImageFile(file)
   const [previewURL, setPreviewURL] = useState<string | null>(null)
@@ -211,4 +217,4 @@ function OriginalTile({
       </button>
     </div>
   )
-}
+})

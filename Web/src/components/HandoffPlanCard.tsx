@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { t } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { commands } from '../protocol/commands'
@@ -17,7 +17,7 @@ import {
 } from '../protocol/handoffModelSelection'
 import { chatKey } from '../protocol/receipts'
 import { findProject } from '../protocol/snapshot'
-import type { RemoteChat, RemoteDevice, RemoteHandoffPlan, RemoteHandoffPlanStep } from '../protocol/types'
+import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteHandoffPlan, RemoteHandoffPlanStep } from '../protocol/types'
 import { ChoiceMenu } from './ComposerMenus'
 import type { EngineLike } from './engineLike'
 import { Icon } from './Icon'
@@ -28,6 +28,10 @@ interface Props {
   device: RemoteDevice
   chat: RemoteChat
   plan: RemoteHandoffPlan
+  // These only re-render the memoized card when what it reads from the engine or the interface language changes.
+  locked?: boolean
+  sentCommands?: readonly RemoteCommand[]
+  lang?: string
 }
 
 const pauseReasonKeys: Record<string, StringKey> = {
@@ -109,8 +113,60 @@ function toggleAddOnList(current: string[], id: string, enabled: boolean): strin
   return canonicalRoleAddOns(next)
 }
 
+interface CountdownProps {
+  countdown: NonNullable<RemoteHandoffPlan['countdown']>
+  disabled: boolean
+  onPause: () => void
+}
+
+function useCountdownSeconds(countdown: CountdownProps['countdown']): number {
+  const now = useNow(500)
+  const fireMs = Date.parse(countdown.fireAt)
+  return Math.max(1, Number.isFinite(fireMs) ? Math.ceil((fireMs - now) / 1000) : countdown.remainingSeconds)
+}
+
+/** Owns its timer, so a tick does not re-render the whole card. */
+function CountdownHead({ countdown, disabled, onPause }: CountdownProps) {
+  const seconds = useCountdownSeconds(countdown)
+  return (
+    <div className="handoff-plan-head-countdown" role="status">
+      <span>
+        {t(
+          `Шаг ${countdown.nextStepPosition} через ${seconds} с`,
+          `Step ${countdown.nextStepPosition} in ${seconds}s`,
+        )}
+      </span>
+      <button type="button" className="button small" disabled={disabled} onClick={onPause}>
+        {s('handoffPlanPause')}
+      </button>
+    </div>
+  )
+}
+
+function CountdownBanner({ countdown, disabled, onPause }: CountdownProps) {
+  const seconds = useCountdownSeconds(countdown)
+  return (
+    <div className="handoff-countdown-banner" role="status">
+      <div className="handoff-countdown-copy">
+        <strong>
+          {t(
+            `Автозапуск шага ${countdown.nextStepPosition}/${countdown.totalSteps} через ${seconds} с`,
+            `Auto-launching step ${countdown.nextStepPosition}/${countdown.totalSteps} in ${seconds}s`,
+          )}
+        </strong>
+        <span>{countdown.targetProjectName} · {countdown.nextStepTitle}</span>
+        {countdown.summary && <span className="muted">{countdown.summary}</span>}
+        {countdown.nextStepNotes && <span className="muted">{countdown.nextStepNotes}</span>}
+      </div>
+      <button type="button" className="button small" disabled={disabled} onClick={onPause}>
+        {s('handoffPlanPause')}
+      </button>
+    </div>
+  )
+}
+
 /** Multi-step `/handoff-plan` tracker synced from the Mac with auto-advance review, 5s countdown, and controls. */
-export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
+export const HandoffPlanCard = memo(function HandoffPlanCard({ engine, device, chat, plan }: Props) {
   const [open, setOpen] = useState(Boolean(!plan.finished && (plan.countdown || plan.pausedReason)))
   const [reviewMode, setReviewMode] = useState<'enable' | 'reapprove' | null>(null)
   const [confirmCancel, setConfirmCancel] = useState(false)
@@ -291,15 +347,6 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
     : undefined
 
   const countdown = plan.countdown ?? null
-  const now = useNow(500, countdown !== null)
-  const countdownRemaining = (() => {
-    if (!countdown) return null
-    const fireMs = Date.parse(countdown.fireAt)
-    if (Number.isFinite(fireMs)) {
-      return Math.max(1, Math.ceil((fireMs - now) / 1000))
-    }
-    return Math.max(1, countdown.remainingSeconds)
-  })()
 
   const cancelled = plan.cancelled === true
   const closed = plan.closed === true
@@ -412,19 +459,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
           <Icon name="chevronRight" size={14} className={'handoff-plan-chevron' + (open ? ' open' : '')} />
         </button>
 
-        {countdown && countdownRemaining != null && (
-          <div className="handoff-plan-head-countdown" role="status">
-            <span>
-              {t(
-                `Шаг ${countdown.nextStepPosition} через ${countdownRemaining} с`,
-                `Step ${countdown.nextStepPosition} in ${countdownRemaining}s`,
-              )}
-            </span>
-            <button type="button" className="button small" disabled={blocked} onClick={pausePlan}>
-              {s('handoffPlanPause')}
-            </button>
-          </div>
-        )}
+        {countdown && <CountdownHead countdown={countdown} disabled={blocked} onPause={pausePlan} />}
       </div>
 
       {open && (
@@ -435,24 +470,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
             </div>
           )}
 
-          {countdown && countdownRemaining != null && (
-            <div className="handoff-countdown-banner" role="status">
-              <div className="handoff-countdown-copy">
-                <strong>
-                  {t(
-                    `Автозапуск шага ${countdown.nextStepPosition}/${countdown.totalSteps} через ${countdownRemaining} с`,
-                    `Auto-launching step ${countdown.nextStepPosition}/${countdown.totalSteps} in ${countdownRemaining}s`,
-                  )}
-                </strong>
-                <span>{countdown.targetProjectName} · {countdown.nextStepTitle}</span>
-                {countdown.summary && <span className="muted">{countdown.summary}</span>}
-                {countdown.nextStepNotes && <span className="muted">{countdown.nextStepNotes}</span>}
-              </div>
-              <button type="button" className="button small" disabled={blocked} onClick={pausePlan}>
-                {s('handoffPlanPause')}
-              </button>
-            </div>
-          )}
+          {countdown && <CountdownBanner countdown={countdown} disabled={blocked} onPause={pausePlan} />}
 
           {cancelled ? (
             <p className="handoff-plan-note muted">{s('handoffPlanCancelledNote')}</p>
@@ -905,4 +923,4 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
       )}
     </section>
   )
-}
+})

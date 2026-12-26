@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react'
-import { locale, t } from '../i18n'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { language, locale, t } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { APP_NAME } from '../identity'
 import { attentionChatPrefix, cardChatPrefix, commands, jobChatPrefix } from '../protocol/commands'
@@ -31,7 +31,6 @@ const doneLimit = 10
 
 /** The Mac's Overview page: project chips, then what waits for the user, a project's own blocks, chats in progress and done. */
 export function OverviewPage({ engine, state, device, onOpen }: Props) {
-  const now = useNow(60_000)
   const [selectedID, setSelectedID] = useState(() => stored(projectKey))
   const [showingAllDone, setShowingAllDone] = useState(false)
   // Commands this page sent, by the chat column they carry.
@@ -40,17 +39,36 @@ export function OverviewPage({ engine, state, device, onOpen }: Props) {
   const [sentCards, setSentCards] = useState<Record<string, { commandID: string; chat: string }>>({})
   const [opening, setOpening] = useState<string | null>(null)
 
-  const projects = device.snapshot.projects.filter((project) => project.hidden !== true)
+  const projects = useMemo(() => device.snapshot.projects.filter((project) => project.hidden !== true), [device])
+  // Only out-of-date data and expiring cards depend on the time.
+  const needsTimeTick = useMemo(() => projects.some(({ overview }) =>
+    overview != null && (overview.generatedAt != null || (overview.cards ?? []).some((card) => card.expiresAt))), [projects])
+  const now = useNow(60_000, needsTimeTick)
   const project = projects.find((value) => value.id === selectedID)
-  const everything = waitingEntries(device, now)
-  const waiting = project ? everything.filter((entry) => entry.project?.id === project.id) : everything
-  const inScope = (entry: { project: RemoteProject | undefined }) => !project || entry.project?.id === project.id
-  const progress = progressChats(device).filter(inScope)
-  const done = doneChats(device).filter(inScope)
-  const notices = projects.filter((value) => (!project || value.id === project.id) && value.overview)
-    .flatMap((value) => overviewNotices(value.overview!, now).map((text) => (project ? text : `${value.name}: ${text}`)))
+  const projectID = project?.id
+  const everything = useMemo(() => waitingEntries(device, now), [device, now])
+  const waitingCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const { project: owner } of everything) if (owner) counts.set(owner.id, (counts.get(owner.id) ?? 0) + 1)
+    return counts
+  }, [everything])
+  const waiting = useMemo(
+    () => (projectID === undefined ? everything : everything.filter((entry) => entry.project?.id === projectID)),
+    [everything, projectID],
+  )
+  const { progress, done } = useMemo(() => {
+    const inScope = (entry: { project: RemoteProject | undefined }) => projectID === undefined || entry.project?.id === projectID
+    return { progress: progressChats(device).filter(inScope), done: doneChats(device).filter(inScope) }
+  }, [device, projectID])
+  const lang = language()
+  const notices = useMemo(
+    () => projects.filter((value) => (projectID === undefined || value.id === projectID) && value.overview)
+      .flatMap((value) => overviewNotices(value.overview!, now).map((text) => (projectID !== undefined ? text : `${value.name}: ${text}`))),
+    [projects, projectID, now, lang],
+  )
 
-  const isListed = (id: string) => device.snapshot.chats.some((chat) => chat.id === id)
+  const listedChatIDs = useMemo(() => new Set(device.snapshot.chats.map((chat) => chat.id)), [device])
+  const isListed = (id: string) => listedChatIDs.has(id)
   useEffect(() => {
     if (!opening || !isListed(opening)) return
     setOpening(null)
@@ -95,10 +113,12 @@ export function OverviewPage({ engine, state, device, onOpen }: Props) {
     )
   }
 
-  const cards = waiting.filter((entry): entry is Of<'card'> => entry.kind === 'card')
-  const chats = waiting.filter((entry): entry is Of<'chat'> => entry.kind === 'chat')
-  const important = waiting.filter((entry): entry is Of<'important'> => entry.kind === 'important')
-  const items = waiting.filter((entry): entry is Of<'item'> => entry.kind === 'item')
+  const { cards, chats, important, items } = useMemo(() => ({
+    cards: waiting.filter((entry): entry is Of<'card'> => entry.kind === 'card'),
+    chats: waiting.filter((entry): entry is Of<'chat'> => entry.kind === 'chat'),
+    important: waiting.filter((entry): entry is Of<'important'> => entry.kind === 'important'),
+    items: waiting.filter((entry): entry is Of<'item'> => entry.kind === 'item'),
+  }), [waiting])
   const itemSection = (kind: string, title: StringKey) => {
     const listed = items.filter((entry) => entry.item.kind === kind)
     return listed.length > 0 && (
@@ -120,7 +140,7 @@ export function OverviewPage({ engine, state, device, onOpen }: Props) {
           <div className="overview-chips" role="group" aria-label={s('projects')}>
             <Chip title={s('allProjects')} count={everything.length} selected={!project} onClick={() => select('')} />
             {projects.map((value) => (
-              <Chip key={value.id} title={value.name} count={everything.filter((entry) => entry.project?.id === value.id).length}
+              <Chip key={value.id} title={value.name} count={waitingCounts.get(value.id) ?? 0}
                 selected={value.id === project?.id} onClick={() => select(value.id)} />
             ))}
           </div>

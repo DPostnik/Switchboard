@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { t, tx, type Language } from '../i18n'
 import { s } from '../i18n/strings'
 import { useWebPush, type WebPushController } from '../protocol/webPush'
@@ -202,9 +202,9 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   let main
   if (!state.synced) main = <Page title={s('appName')}><EmptyState icon="desktop" title={state.error ? tx(state.error) : s('waitingForData')} busy={!state.error} /></Page>
   else if (!device) main = <Page title={s('appName')}><EmptyState icon="desktop" title={s('noMacs')} /></Page>
-  else if (view.kind === 'new') main = <WithEngineState engine={engine}>{(full) => <NewChatForm key={device.id + '|' + draftStart} engine={engine} state={full} device={device} projects={newChatProjects} project={draftProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>
-  else if (view.kind === 'search') main = <WithEngineState engine={engine}>{(full) => <SearchForm engine={engine} state={full} device={device} initialProject={selectedProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>
-  else if (view.kind === 'overview') main = <WithEngineState engine={engine}>{(full) => <OverviewPage engine={engine} state={full} device={device} onOpen={openChat} />}</WithEngineState>
+  else if (view.kind === 'new') main = <WithEngineState key="new" engine={engine} isEqual={sameFormState}>{(full) => <NewChatForm key={device.id + '|' + draftStart} engine={engine} state={full} device={device} projects={newChatProjects} project={draftProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>
+  else if (view.kind === 'search') main = <WithEngineState key="search" engine={engine} isEqual={sameFormState}>{(full) => <SearchForm engine={engine} state={full} device={device} initialProject={selectedProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>
+  else if (view.kind === 'overview') main = <WithEngineState key="overview" engine={engine} isEqual={sameOverviewState}>{(full) => <OverviewPage engine={engine} state={full} device={device} onOpen={openChat} />}</WithEngineState>
   else if (view.kind === 'chat') main = <ChatView key={device.id + '|' + view.id} engine={engine} device={device} chatID={view.id} covered={narrow && drawerOpen} onOpen={openChat} />
   else {
     const canCreate = device.snapshot.projects.some((project) => project.canUseWeb === true && project.canCreateChat !== false)
@@ -303,8 +303,27 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   )
 }
 
-function WithEngineState({ engine, children }: { engine: EngineLike; children: (state: EngineState) => ReactNode }) {
-  const state = useSyncExternalStore(engine.subscribe, engine.getState)
+/** What every page with commands reads, directly or through `DeliveryNotice` and `engine.isBlocked`. */
+function samePageState(a: EngineState, b: EngineState): boolean {
+  return (
+    a.devices === b.devices &&
+    a.macs === b.macs &&
+    a.commands === b.commands &&
+    a.receipts === b.receipts &&
+    a.outgoing === b.outgoing &&
+    a.undelivered === b.undelivered &&
+    a.inFlight === b.inFlight &&
+    a.chatErrors === b.chatErrors
+  )
+}
+
+const sameOverviewState = (a: EngineState, b: EngineState) => samePageState(a, b) && a.readCompletions === b.readCompletions
+const sameFormState = (a: EngineState, b: EngineState) => samePageState(a, b) && a.voice === b.voice
+
+/** Passes the engine state on, re-rendering only when `isEqual` reports a change. Give each `isEqual` its own `key`:
+ *  the kept state may be outdated in the fields its `isEqual` ignores. */
+function WithEngineState({ engine, isEqual, children }: { engine: EngineLike; isEqual: (a: EngineState, b: EngineState) => boolean; children: (state: EngineState) => ReactNode }) {
+  const state = useEngineSelector(engine, (value) => value, isEqual)
   return <>{children(state)}</>
 }
 

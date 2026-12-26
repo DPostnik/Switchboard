@@ -528,13 +528,14 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
             {unavailableIn === chat.id && <p className="transcript-note error" role="alert">{s('chatLinkUnavailable')}</p>}
             {restoreErrors.map((error, index) => <p key={index} className="transcript-note error">{error}</p>)}
             {chat.handoffPlan && (
-              <HandoffPlanCard engine={engine} device={device} chat={chat} plan={chat.handoffPlan} />
+              <HandoffPlanCard engine={engine} device={device} chat={chat} plan={chat.handoffPlan}
+                locked={engine.isBlocked(key)} sentCommands={state.commands} lang={currentLang} />
             )}
             {chat.crossReview && (
-              <CrossReviewCard engine={engine} device={device} chat={chat} review={chat.crossReview} />
+              <CrossReviewCard engine={engine} device={device} chat={chat} review={chat.crossReview} lang={currentLang} />
             )}
             {chat.running && chat.progress && (
-              <TurnProgressCard engine={engine} device={device} chat={chat} progress={chat.progress} />
+              <TurnProgressCard engine={engine} device={device} chat={chat} progress={chat.progress} lang={currentLang} />
             )}
             {chat.running && <WorkingRow chat={chat} />}
           </div>
@@ -587,8 +588,9 @@ const ChatDock = memo(function ChatDock({ engine, state, device, chat }: { engin
   )
 }, sameDockProps)
 
-/** Persistent collapsible `/cross-review` stage tracker synced from the Mac. */
-function CrossReviewCard({ engine, device, chat, review }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; review: RemoteCrossReview }) {
+/** Persistent collapsible `/cross-review` stage tracker synced from the Mac.
+ *  `lang` only re-renders the memoized card when the interface language changes. */
+const CrossReviewCard = memo(function CrossReviewCard({ engine, device, chat, review }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; review: RemoteCrossReview; lang: string }) {
   const [open, setOpen] = useState(review.status === 'paused' || review.status === 'failed')
   const [acting, setActing] = useState(false)
   const isRunning = review.status === 'running' && chat.running
@@ -781,10 +783,10 @@ function CrossReviewCard({ engine, device, chat, review }: { engine: EngineLike;
       )}
     </section>
   )
-}
+})
 
 /** Collapsible live turn progress card synced from the Mac during long Antigravity turns. */
-function TurnProgressCard({ engine, device, chat, progress }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; progress: RemoteTurnProgress }) {
+const TurnProgressCard = memo(function TurnProgressCard({ engine, device, chat, progress }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; progress: RemoteTurnProgress; lang: string }) {
   const [open, setOpen] = useState(false)
   const [requesting, setRequesting] = useState(false)
   const now = useNow(1000, chat.running && Boolean(progress.startedAt))
@@ -896,7 +898,7 @@ function TurnProgressCard({ engine, device, chat, progress }: { engine: EngineLi
       )}
     </section>
   )
-}
+})
 
 /** The last row of the transcript while the agent works: pulsing dot, latest activity, elapsed time. */
 const WorkingRow = memo(function WorkingRow({ chat }: { chat: RemoteChat }) {

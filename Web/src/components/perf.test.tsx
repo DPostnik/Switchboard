@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 // React Profiler commit counter, renderMarkdown differential & Wave 4B perf tests.
 import { Profiler, act } from 'react'
-import { createRoot } from 'react-dom/client'
-import { describe, expect, it, vi } from 'vitest'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { language, setLanguage } from '../i18n'
 import { Receipts, chatKey } from '../protocol/receipts'
-import type { RemoteChat, RemoteDevice, WebMessage } from '../protocol/types'
+import type { RemoteChat, RemoteDevice, RemoteHandoffPlan, WebMessage } from '../protocol/types'
 import { idleVoice, type EngineState } from '../sync/engine'
 import { ChatView } from './ChatView'
 import { Composer } from './Composer'
@@ -12,6 +13,7 @@ import type { EngineLike } from './engineLike'
 import { Sidebar } from './Sidebar'
 import { clearMarkdownCache, renderMarkdown, renderMarkdownFull, renderMarkdownRaw } from './markdown'
 import type { ThemeController } from './theme'
+import { WorkspaceShell } from './Workspace'
 
 const DEVICE_ID = '22222222-2222-4222-8222-222222222222'
 const PROJECT_ID = '33333333-3333-4333-8333-333333333333'
@@ -475,5 +477,155 @@ describe('Wave 4B: Web rendering, block Markdown LRU, Sidebar timers & Composer 
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('Renders limited to what changed', () => {
+  const key = chatKey(DEVICE_ID, CHAT_ID)
+  const noop = () => {}
+  const initialLanguage = language()
+  let container: HTMLElement
+  let root: Root
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    setLanguage('en')
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+  })
+  afterEach(() => {
+    act(() => root.unmount())
+    container.remove()
+    location.hash = ''
+    setLanguage(initialLanguage)
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  const withChat = (patch: Partial<RemoteChat>): RemoteDevice => {
+    const device = makeDevice(5)
+    return { ...device, snapshot: { ...device.snapshot, chats: [{ ...device.snapshot.chats[0]!, ...patch }] } }
+  }
+  const stream = ({ engine, setState }: ReturnType<typeof makeSubscribableEngine>, count: number) => {
+    for (let i = 0; i < count; i += 1) {
+      const messages = [...makeMessages(4), { id: 'streaming', seq: 5, role: 'assistant' as const, text: 'Delta '.repeat(i + 1) }]
+      act(() => setState({ ...engine.getState(), web: { [key]: { messages, loading: false, stale: false, error: null } } }))
+    }
+  }
+  /** A plan that counts the renders of its card: only the card reads the title. */
+  const countingPlan = (patch: Partial<RemoteHandoffPlan> = {}) => {
+    const counter = { renders: 0 }
+    const plan: RemoteHandoffPlan = {
+      id: 'plan-1', sourceChatID: CHAT_ID, planImmutableDigest: 'd', totalSteps: 1, completedCount: 0, finished: false,
+      autoAdvanceEnabled: true,
+      steps: [{ id: 'step-1', position: 1, title: 'Step 1', targetProjectID: PROJECT_ID, targetProjectName: 'switchboard', status: 'pending', prompt: 'Do it' }],
+      ...patch,
+      get title() {
+        counter.renders += 1
+        return 'Plan'
+      },
+    }
+    return { plan, counter }
+  }
+
+  it('WorkspaceShell on Overview has 0 commits while an unrelated chat streams, and still shows a new snapshot', () => {
+    location.hash = '#/overview'
+    const device = makeDevice(5)
+    const handle = makeSubscribableEngine(makeState(device, []))
+    let commits = 0
+    act(() => root.render(
+      <Profiler id="Shell" onRender={() => { commits += 1 }}>
+        <WorkspaceShell engine={handle.engine} lang="en" theme={dummyTheme} onToggleLanguage={noop} onSignOut={noop} />
+      </Profiler>,
+    ))
+    expect(container.querySelector('.attention-page')).not.toBeNull()
+    commits = 0
+    stream(handle, 10)
+    expect(commits).toBe(0)
+
+    act(() => handle.setState({ ...handle.engine.getState(), devices: [withChat({ title: 'Renamed' })] }))
+    expect(container.querySelector('.attention-page')!.textContent).toContain('Renamed')
+  })
+
+  it('typing in Composer adds and removes no window or viewport listeners', () => {
+    const viewport = Object.assign(new EventTarget(), { width: 390, height: 844, offsetTop: 0, scale: 1 })
+    vi.stubGlobal('visualViewport', viewport)
+    try {
+      const device = makeDevice(5)
+      const state = makeState(device, [])
+      const { engine } = makeSubscribableEngine(state)
+      act(() => root.render(<Composer engine={engine} state={state} device={device} chat={device.snapshot.chats[0]!} />))
+      const spies = [window, viewport].flatMap((target) => [vi.spyOn(target, 'addEventListener'), vi.spyOn(target, 'removeEventListener')])
+      const field = container.querySelector<HTMLTextAreaElement>('textarea.composer-input')!
+      const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      for (let i = 1; i <= 20; i += 1) {
+        act(() => {
+          setValue.call(field, 'x'.repeat(i))
+          field.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+      }
+      expect(field.value).toBe('x'.repeat(20))
+      expect(spies.map((spy) => spy.mock.calls.length)).toEqual([0, 0, 0, 0])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('streaming does not re-render an open HandoffPlanCard, but a command in flight disables its buttons', () => {
+    const { plan, counter } = countingPlan({ pausedReason: 'userPaused' })
+    const device = withChat({ handoffPlan: plan })
+    const handle = makeSubscribableEngine(makeState(device, []), { isBlocked: (value) => handle.engine.getState().inFlight.has(value) })
+    act(() => root.render(<ChatView engine={handle.engine} device={device} chatID={CHAT_ID} onOpen={noop} />))
+    expect(container.querySelector('.handoff-plan.open')).not.toBeNull()
+    counter.renders = 0
+    stream(handle, 10)
+    expect(container.querySelector('.transcript')!.textContent).toContain('Delta Delta')
+    expect(counter.renders).toBe(0)
+
+    const button = container.querySelector<HTMLButtonElement>('.handoff-plan-footer button')!
+    expect(button.disabled).toBe(false)
+    act(() => handle.setState({ ...handle.engine.getState(), inFlight: new Set([key]) }))
+    expect(button.disabled).toBe(true)
+  })
+
+  it('the countdown ticks without re-rendering HandoffPlanCard', () => {
+    vi.useFakeTimers()
+    const { plan, counter } = countingPlan({
+      countdown: {
+        nextStepID: 'step-1', nextStepPosition: 1, totalSteps: 1, nextStepTitle: 'Step 1', targetProjectName: 'switchboard',
+        remainingSeconds: 5, fireAt: new Date(Date.now() + 5_000).toISOString(),
+      } as RemoteHandoffPlan['countdown'],
+    })
+    const device = withChat({ running: false, handoffPlan: plan })
+    const { engine } = makeSubscribableEngine(makeState(device, []))
+    act(() => root.render(<ChatView engine={engine} device={device} chatID={CHAT_ID} onOpen={noop} />))
+    expect(container.querySelector('.handoff-plan-head-countdown')!.textContent).toContain('in 5s')
+    counter.renders = 0
+    act(() => { vi.advanceTimersByTime(2_000) })
+    expect(container.querySelector('.handoff-plan-head-countdown')!.textContent).toContain('in 3s')
+    expect(container.querySelector('.handoff-countdown-banner')!.textContent).toContain('in 3s')
+    expect(counter.renders).toBe(0)
+  })
+
+  it('Sidebar highlights the selected project only while no chat is open, and follows a language change', () => {
+    const base = makeDevice(5)
+    const device: RemoteDevice = { ...base, snapshot: { ...base.snapshot, projects: [...base.snapshot.projects, { id: 'other', name: 'other' }] } }
+    const { engine } = makeSubscribableEngine(makeState(device, []))
+    const render = (chatID: string | null) => act(() => root.render(
+      <Sidebar engine={engine} device={device} selectedProject="other" onSelectProject={noop}
+        view={chatID ? { kind: 'chat', id: chatID } : { kind: 'none' }} onView={noop} onChooseDevice={noop} onSignOut={noop}
+        onToggleLanguage={() => {}} theme={dummyTheme} narrow={false} onCloseDrawer={noop} hidden={false} />,
+    ))
+    render(null)
+    expect(container.querySelector('.project-row.selected')!.textContent).toContain('other')
+    const emptyText = container.querySelector('.project-empty')!.textContent
+    // The open chat belongs to the first project; the selected one is still not highlighted.
+    render(CHAT_ID)
+    expect(container.querySelector('.project-row.selected')).toBeNull()
+    expect(container.querySelectorAll('.chat-row.selected').length).toBe(1)
+
+    setLanguage('ru')
+    render(CHAT_ID)
+    expect(container.querySelector('.project-empty')!.textContent).not.toBe(emptyText)
   })
 })

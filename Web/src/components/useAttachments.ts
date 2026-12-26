@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ClipboardEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent } from 'react'
 import {
   acceptAttribute,
   isOriginalImageFile,
@@ -62,20 +62,22 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
   const fileDragActive = useRef(false)
   const busy = useRef(false)
   const picker = useRef<HTMLInputElement>(null)
+  const isBlockedRef = useRef(isBlocked)
+  isBlockedRef.current = isBlocked
 
-  const writeBundle = (next: DraftBundle) => {
+  const writeBundle = useCallback((next: DraftBundle) => {
     if (next.photos.length === 0 && !next.original && next.texts.length === 0) attachmentDrafts.delete(key)
     else attachmentDrafts.set(key, next)
     setState({ key, bundle: next })
-  }
+  }, [key])
 
   useEffect(() => {
     setError(null)
     setPercent(null)
   }, [key])
 
-  const addFiles = async (source: File[] | (() => Promise<File[]>)) => {
-    if (!enabled || busy.current || isBlocked()) return
+  const addFiles = useCallback(async (source: File[] | (() => Promise<File[]>)) => {
+    if (!enabled || busy.current || isBlockedRef.current()) return
     busy.current = true
     setLoading(true)
     setError(null)
@@ -112,22 +114,22 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
       busy.current = false
       setLoading(false)
     }
-  }
+  }, [key, enabled, canPhotos, canOriginal, writeBundle])
 
-  const removePhoto = (id: string) => {
+  const removePhoto = useCallback((id: string) => {
     const current = readDraft(key)
     writeBundle({ ...current, photos: current.photos.filter((item) => item.photo.id !== id) })
     setError(null)
-  }
+  }, [key, writeBundle])
 
-  const removeOriginal = () => {
+  const removeOriginal = useCallback(() => {
     const current = readDraft(key)
     writeBundle({ ...current, original: null })
     setPercent(null)
     setError(null)
-  }
+  }, [key, writeBundle])
 
-  const addPastedText = (bytes: Uint8Array<ArrayBuffer>) => {
+  const addPastedText = useCallback((bytes: Uint8Array<ArrayBuffer>) => {
     const current = readDraft(key)
     const name = pastedTextName(current.texts.map((item) => item.name))
     writeBundle({ ...current, texts: [...current.texts, { name, bytes: bytes.length, block: null }] })
@@ -136,16 +138,16 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
       const latest = readDraft(key)
       writeBundle({ ...latest, texts: latest.texts.map((item) => (item.name === name ? { ...item, block } : item)) })
     })
-  }
+  }, [key, writeBundle])
 
-  const removePastedText = (name: string) => {
+  const removePastedText = useCallback((name: string) => {
     const current = readDraft(key)
     writeBundle({ ...current, texts: current.texts.filter((item) => item.name !== name) })
-  }
+  }, [key, writeBundle])
 
   /** Switches a draft photo into uncompressed original upload mode (if supported by the project). */
-  const promotePhotoToOriginal = (id: string) => {
-    if (!canOriginal || busy.current || isBlocked()) return
+  const promotePhotoToOriginal = useCallback((id: string) => {
+    if (!canOriginal || busy.current || isBlockedRef.current()) return
     const current = readDraft(key)
     const item = current.photos.find((entry) => entry.photo.id === id)
     if (!item?.file || !item.originalEligible) return
@@ -161,11 +163,11 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
       photos: current.photos.filter((entry) => entry.photo.id !== id),
       original: item.file,
     })
-  }
+  }, [key, canOriginal, writeBundle])
 
   /** Switches an original image back to a fast compressed photo when photo attachments are enabled. */
-  const demoteOriginalToPhoto = async () => {
-    if (!canPhotos || busy.current || isBlocked()) return
+  const demoteOriginalToPhoto = useCallback(async () => {
+    if (!canPhotos || busy.current || isBlockedRef.current()) return
     const current = readDraft(key)
     const file = current.original
     if (!file || !isOriginalImageFile(file)) return
@@ -193,7 +195,10 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
       busy.current = false
       setLoading(false)
     }
-  }
+  }, [key, canPhotos, canOriginal, writeBundle])
+
+  const dropTarget = useRef({ enabled, addFiles })
+  dropTarget.current = { enabled, addFiles }
 
   // File drops must not navigate the tab. Only the active writable chat accepts them.
   useEffect(() => {
@@ -201,8 +206,8 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
     const accepts = (event: DragEvent) =>
       event.target instanceof Element
       && Boolean(event.target.closest('.chat'))
-      && enabled
-      && !isBlocked()
+      && dropTarget.current.enabled
+      && !isBlockedRef.current()
       && !busy.current
 
     const enter = (event: DragEvent) => {
@@ -235,7 +240,7 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
       setDragging(false)
       if (accepts(event) && event.dataTransfer) {
         const payload = readPhotoDrop(event.dataTransfer)
-        void addFiles(() => photoDropFiles(payload))
+        void dropTarget.current.addFiles(() => photoDropFiles(payload))
       }
     }
     const end = () => {
@@ -257,9 +262,9 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
       window.removeEventListener('dragend', end)
       window.removeEventListener('blur', end)
     }
-  })
+  }, [])
 
-  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+  const onPaste = useCallback((event: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = transferFiles(event.clipboardData)
     if (!files.length) {
       if (Array.from(event.clipboardData.types).includes('Files')) {
@@ -268,7 +273,7 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
         return
       }
       // Needs no attachment support: the text travels inside the message.
-      const bytes = isBlocked() ? null : largePasteBytes(event.clipboardData.getData('text/plain'))
+      const bytes = isBlockedRef.current() ? null : largePasteBytes(event.clipboardData.getData('text/plain'))
       if (bytes) {
         event.preventDefault()
         addPastedText(bytes)
@@ -277,7 +282,9 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
     }
     event.preventDefault()
     if (enabled) void addFiles(files)
-  }
+  }, [enabled, addFiles, addPastedText])
+
+  const clearError = useCallback(() => setError(null), [])
 
   const clearSent = (sentPhotos: RemotePhoto[], sentOriginal: File | null, sentTexts: readonly DraftPastedText[]) => {
     const current = readDraft(key)
@@ -305,7 +312,7 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
     upload,
     loading: loading || bundle.texts.some((item) => item.block === null),
     error,
-    clearError: () => setError(null),
+    clearError,
     dragging,
     picker,
     accept: acceptAttribute(canPhotos, canOriginal),

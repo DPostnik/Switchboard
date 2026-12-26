@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { language } from '../i18n'
 import { s } from '../i18n/strings'
 import { commands, limits, utf8Length } from '../protocol/commands'
 import { appendDictatedText } from '../protocol/dictation'
@@ -34,23 +35,24 @@ export function returnToDraft(key: string, sent: string): void {
 
 type Action = 'send' | 'queue' | 'interrupt'
 
+function resizeField(element: HTMLTextAreaElement | null, max: number): void {
+  if (!element) return
+  const viewportHeight = window.visualViewport?.height ?? window.innerHeight
+  const limit = viewportHeight > 0 ? Math.min(max, Math.max(88, Math.floor(viewportHeight * 0.38))) : max
+  element.style.height = 'auto'
+  element.style.height = Math.min(element.scrollHeight, limit) + 'px'
+  element.style.overflowY = element.scrollHeight > limit ? 'auto' : 'hidden'
+}
+
 /** Grows a text field with its content up to the Mac composer's T3 Code cap (208 px), bounded on short mobile viewports. */
 export function useAutosize(field: RefObject<HTMLTextAreaElement | null>, value: string, max = 208): void {
-  useLayoutEffect(() => {
-    const resize = () => {
-      const element = field.current
-      if (!element) return
-      const viewportHeight = window.visualViewport?.height ?? window.innerHeight
-      const limit = viewportHeight > 0 ? Math.min(max, Math.max(88, Math.floor(viewportHeight * 0.38))) : max
-      element.style.height = 'auto'
-      element.style.height = Math.min(element.scrollHeight, limit) + 'px'
-      element.style.overflowY = element.scrollHeight > limit ? 'auto' : 'hidden'
-    }
-    resize()
+  useLayoutEffect(() => resizeField(field.current, max), [field, value, max])
+  useEffect(() => {
     const viewport = window.visualViewport
+    const resize = () => resizeField(field.current, max)
     viewport?.addEventListener('resize', resize)
     return () => viewport?.removeEventListener('resize', resize)
-  }, [field, value, max])
+  }, [field, max])
 }
 
 export function VoiceBanner({ voice, active }: { voice: VoiceState; active: boolean }) {
@@ -239,7 +241,7 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
           </button>
         </div>
       )}
-      <CommandLine state={state} device={device} chat={chat} />
+      <CommandLine state={state} device={device} chat={chat} lang={language()} />
       <VoiceBanner voice={state.voice} active={voiceActiveHere} />
       {chat.running && !primary && hasContent && <div className="composer-note">{s('busyNoQueue')}</div>}
       {tooLong && <div className="composer-note bad" role="alert">{s('textTooLong')}</div>}
@@ -299,7 +301,7 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
             </>
           )}
           <div className="composer-chips">
-            <ChatChips engine={engine} device={device} chat={chat} disabled={blocked} />
+            <ChatChips engine={engine} device={device} chat={chat} disabled={blocked} lang={language()} />
           </div>
           <span className="composer-spacer" />
           <div className="composer-actions">
@@ -340,8 +342,9 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
   )
 }
 
-/** The chat's role and model chips: editable via `configure` when idle and allowed by the Mac, read-only otherwise. */
-function ChatChips({ engine, device, chat, disabled }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; disabled: boolean }) {
+/** The chat's role and model chips: editable via `configure` when idle and allowed by the Mac, read-only otherwise.
+ *  `lang` only re-renders the memoized chips when the interface language changes. */
+const ChatChips = memo(function ChatChips({ engine, device, chat, disabled }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; disabled: boolean; lang: string }) {
   const settings = chat.settings
   if (!settings) return null
   const project = findProject(device, chat.project)
@@ -421,10 +424,23 @@ function ChatChips({ engine, device, chat, disabled }: { engine: EngineLike; dev
       )}
     </>
   )
+})
+
+interface CommandLineProps { state: EngineState; device: RemoteDevice; chat: RemoteChat; lang: string }
+
+function sameCommandLineProps(prev: CommandLineProps, next: CommandLineProps): boolean {
+  return (
+    prev.device.id === next.device.id &&
+    prev.chat.id === next.chat.id &&
+    prev.lang === next.lang &&
+    prev.state.commands === next.state.commands &&
+    prev.state.own === next.state.own &&
+    prev.state.receipts === next.state.receipts
+  )
 }
 
 /** State of the latest stop or settings change this tab sent in the chat; fades once delivered. A message shows its own. */
-function CommandLine({ state, device, chat }: { state: EngineState; device: RemoteDevice; chat: RemoteChat }) {
+const CommandLine = memo(function CommandLine({ state, device, chat }: CommandLineProps) {
   const command: RemoteCommand | undefined = latestOwnCommand(state, device.id, chat.id, ['send', 'queue', 'interrupt', 'stop', 'configure', 'restore', 'search'])
   const [hidden, setHidden] = useState<string | null>(null)
   const done = command?.status === 'submitted' || command?.status === 'stop_requested'
@@ -435,4 +451,4 @@ function CommandLine({ state, device, chat }: { state: EngineState; device: Remo
   }, [command, done])
   if (!command || isMessageCommand(command) || hidden === command.id + command.status) return null
   return <div className={'composer-note status-line ' + statusTone(command.status)} role="status">{commandStatusText(command)}</div>
-}
+}, sameCommandLineProps)

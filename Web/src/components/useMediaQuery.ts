@@ -1,15 +1,14 @@
-import { useEffect, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useSyncExternalStore } from 'react'
 
 /** Whether a CSS media query matches, following changes. */
 export function useMediaQuery(query: string): boolean {
-  return useSyncExternalStore(
-    (listener) => {
-      const list = window.matchMedia(query)
-      list.addEventListener('change', listener)
-      return () => list.removeEventListener('change', listener)
-    },
-    () => window.matchMedia(query).matches,
-  )
+  const subscribe = useCallback((listener: () => void) => {
+    const list = window.matchMedia(query)
+    list.addEventListener('change', listener)
+    return () => list.removeEventListener('change', listener)
+  }, [query])
+  const getSnapshot = useCallback(() => window.matchMedia(query).matches, [query])
+  return useSyncExternalStore(subscribe, getSnapshot)
 }
 
 /** True on touch-first devices where programmatic textarea focus opens the on-screen keyboard. */
@@ -56,12 +55,19 @@ export function useVisualViewportHeight(active: boolean, trackKeyboard = active)
     const viewport = window.visualViewport
     if ((!active && !trackKeyboard) || !viewport) return
     let keyboard: KeyboardState | null = null
+    let lastHeight: number | null = null
+    let lastTop: number | null = null
+    let lastOpen = false
     let raf = 0
     const timers: number[] = []
     const sync = () => {
       if (active) {
-        root.style.setProperty('--app-height', `${Math.round(viewport.height)}px`)
-        root.style.setProperty('--app-top', `${Math.max(0, Math.round(viewport.offsetTop))}px`)
+        const height = Math.round(viewport.height)
+        const top = Math.max(0, Math.round(viewport.offsetTop))
+        if (height !== lastHeight) root.style.setProperty('--app-height', `${height}px`)
+        if (top !== lastTop) root.style.setProperty('--app-top', `${top}px`)
+        lastHeight = height
+        lastTop = top
       }
       if (trackKeyboard) {
         const { virtualKeyboard } = navigator as Navigator & { virtualKeyboard?: { boundingRect: DOMRect } }
@@ -72,8 +78,11 @@ export function useVisualViewportHeight(active: boolean, trackKeyboard = active)
           editable: isEditableElement(document.activeElement),
           keyboardHeight: virtualKeyboard?.boundingRect.height ?? 0,
         })
-        if (keyboard.open) root.dataset.keyboardOpen = 'true'
-        else delete root.dataset.keyboardOpen
+        if (keyboard.open !== lastOpen) {
+          if (keyboard.open) root.dataset.keyboardOpen = 'true'
+          else delete root.dataset.keyboardOpen
+          lastOpen = keyboard.open
+        }
       }
     }
     const schedule = () => {

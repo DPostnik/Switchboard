@@ -1,13 +1,13 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type TouchEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { t, tx } from '../i18n'
+import { language, t, tx } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { commands } from '../protocol/commands'
 import { chatReferenceLink, chatReferenceText } from '../protocol/links'
 import { chatState, waitingCount } from '../protocol/overview'
 import { displayPastedTexts } from '../protocol/pastedText'
 import { chatKey } from '../protocol/receipts'
-import { expiryDate, favoriteChats, findProject, isChatUnread, listedChats } from '../protocol/snapshot'
+import { compareSidebarChats, expiryDate, favoriteChats, findProject, isChatUnread, listedChats } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
 import type { WebPushController } from '../protocol/webPush'
 import type { Connection, EngineState } from '../sync/engine'
@@ -69,6 +69,22 @@ const expansionKey = 'switchboard.expanded'
 /** Key of the hidden-projects section in the expansion map, beside project IDs. */
 const hiddenSectionID = 'hidden-projects'
 
+const noProjects: RemoteProject[] = []
+const noChats: RemoteChat[] = []
+const noCreations: RemoteCommand[] = []
+
+/** Groups by lowercased project ID: the Mac and the browser may spell it in another letter case. */
+function groupByProject<T extends { project: string }>(values: readonly T[]): Map<string, T[]> {
+  const groups = new Map<string, T[]>()
+  for (const value of values) {
+    const id = value.project.toLowerCase()
+    const group = groups.get(id)
+    if (group) group.push(value)
+    else groups.set(id, [value])
+  }
+  return groups
+}
+
 function readExpansion(): Record<string, boolean> {
   try {
     const value = JSON.parse(stored(expansionKey) || '{}') as unknown
@@ -84,22 +100,27 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   const state = stateProp ?? selectedState
   const [expansion, setExpansion] = useState(readExpansion)
   const [menuTarget, setMenuTarget] = useState<{ chatID: string; x: number; y: number } | null>(null)
-  const projects = device?.snapshot.projects ?? []
-  const visibleProjects = projects.filter((project) => project.hidden !== true)
-  const hiddenProjects = projects.filter((project) => project.hidden === true)
+  const projects = device?.snapshot.projects ?? noProjects
+  const visibleProjects = useMemo(() => projects.filter((project) => project.hidden !== true), [projects])
+  const hiddenProjects = useMemo(() => projects.filter((project) => project.hidden === true), [projects])
   const hiddenOpen = expansion[hiddenSectionID] ?? false
-  const pending = useMemo(() => (device ? pendingCreations(state, device) : []), [device, state.commands, state.own, state.receipts])
+  const pending = useMemo(() => (device ? pendingCreations(state, device) : noCreations), [device, state.commands, state.own, state.receipts])
   const canCreate = projects.some((project) => project.canUseWeb === true && project.canCreateChat !== false)
   const canSearch = projects.some((project) => project.canUseWeb === true && project.canSearchChats === true)
   const anyWeb = projects.some((project) => project.canUseWeb === true)
-  const hiddenIDs = new Set(hiddenProjects.map((project) => project.id.toLowerCase()))
-  const hiddenChats = listedChats(device).filter((chat) => hiddenIDs.has(chat.project.toLowerCase()))
-  const hiddenCreations = pending.filter((command) => hiddenIDs.has(command.project.toLowerCase()))
+  const chatsByProject = useMemo(() => {
+    const groups = groupByProject(listedChats(device))
+    for (const group of groups.values()) group.sort(compareSidebarChats)
+    return groups
+  }, [device])
+  const creationsByProject = useMemo(() => groupByProject(pending), [pending])
+  const hiddenChats = useMemo(() => hiddenProjects.flatMap((project) => chatsByProject.get(project.id.toLowerCase()) ?? noChats), [hiddenProjects, chatsByProject])
+  const hiddenCreations = useMemo(() => hiddenProjects.flatMap((project) => creationsByProject.get(project.id.toLowerCase()) ?? noCreations), [hiddenProjects, creationsByProject])
   const lastActive = useMemo(() => (device ? state.lastActive[device.id] ?? {} : {}), [device, state.lastActive])
   const selectedChat = view.kind === 'chat' ? view.id : null
   const tone = state.connection === 'connected' ? 'ok' : ['failed', 'signedOut', 'offline'].includes(state.connection) ? 'bad' : 'wait'
   const pinnedChats = useMemo(() => favoriteChats(device), [device])
-  const waiting = waitingCount(device)
+  const waiting = useMemo(() => waitingCount(device), [device])
   const menuChat = menuTarget && device ? device.snapshot.chats.find((chat) => chat.id === menuTarget.chatID) : undefined
 
   const openChatMenu = useCallback((chat: RemoteChat, point: { x: number; y: number }) => {
@@ -127,13 +148,17 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   }, [onSelectProject, onView])
 
   const projectGroup = (device: RemoteDevice, project: RemoteProject) => {
-    const chats = listedChats(device, project.id)
-    const creations = pending.filter((command) => command.project.toLowerCase() === project.id.toLowerCase())
+    const chats = chatsByProject.get(project.id.toLowerCase()) ?? noChats
+    const creations = creationsByProject.get(project.id.toLowerCase()) ?? noCreations
     const has = chats.some(inSidebar) || creations.length > 0
     const open = expansion[project.id] ?? has
+    const hasSelected = selectedChat !== null
+      && (chats.some((chat) => chat.id === selectedChat) || creations.some((command) => command.chat === selectedChat))
+    const selected = selectedProject === project.id
     return (
       <ProjectGroup key={project.id} deviceID={device.id} project={project} chats={chats} creations={creations} open={open}
-        selected={selectedProject === project.id} selectedChat={selectedChat} lastActive={lastActive} readCompletions={state.readCompletions}
+        selected={selected} highlighted={selected && !selectedChat} selectedChat={hasSelected ? selectedChat : null}
+        lastActive={lastActive} readCompletions={state.readCompletions} lang={language()}
         onToggleProject={toggleProject} onNewChatInProject={newChatInProject}
         onView={onView} onOpenMenu={openChatMenu} />
     )
@@ -300,23 +325,28 @@ interface GroupProps {
   creations: RemoteCommand[]
   open: boolean
   selected: boolean
+  /** The selected project while no chat of any project is open. */
+  highlighted: boolean
+  /** The open chat, only if it belongs to this project. */
   selectedChat: string | null
   lastActive: Readonly<Record<string, string>>
   readCompletions: Readonly<Record<string, string>>
+  /** Only re-renders the memoized group when the interface language changes. */
+  lang: string
   onNewChatInProject: (projectID: string) => void
   onToggleProject: (projectID: string, open: boolean) => void
   onView: (view: View) => void
   onOpenMenu: (chat: RemoteChat, point: { x: number; y: number }) => void
 }
 
-const ProjectGroup = memo(function ProjectGroup({ deviceID, project, chats, creations, open, selected, selectedChat, lastActive, readCompletions, onToggleProject, onNewChatInProject, onView, onOpenMenu }: GroupProps) {
+const ProjectGroup = memo(function ProjectGroup({ deviceID, project, chats, creations, open, selected, highlighted, selectedChat, lastActive, readCompletions, onToggleProject, onNewChatInProject, onView, onOpenMenu }: GroupProps) {
   const status = groupStatus([project], chats, creations, deviceID, readCompletions)
   const rows = chats.filter(inSidebar)
   const canCreate = project.canUseWeb === true && project.canCreateChat !== false
   const listID = 'project-chats-' + project.id
   return (
     <div className="project-group">
-      <div className={'project-row' + (selected && !selectedChat ? ' selected' : '')}>
+      <div className={'project-row' + (highlighted ? ' selected' : '')}>
         <button type="button" className="project-toggle" aria-expanded={open} aria-controls={listID} onClick={() => onToggleProject(project.id, open)}>
           <Icon name="chevronRight" size={12} className={'chevron' + (open ? ' open' : '')} />
           <Icon name={selected ? 'folderFill' : 'folder'} className="folder-icon" />
