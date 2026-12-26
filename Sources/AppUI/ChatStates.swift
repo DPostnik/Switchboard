@@ -85,6 +85,8 @@ extension WorkspaceModel {
         guard chat != state.chats[index] else { return }
         state.chats[index] = chat
         persist(); refreshDockBadge()
+        recordOverviewDone(resolved ? L10n.text("Решено: \(chat.title)", "Resolved: \(chat.title)")
+                               : L10n.text("Неактуально: \(chat.title)", "Not relevant: \(chat.title)"), chatID: id)
     }
 }
 
@@ -98,7 +100,6 @@ extension ChatState.Waiting {
         }
     }
     @MainActor var tint: Color { self == .failed ? AppPalette.problem : AppPalette.attention }
-    @MainActor var ink: Color { self == .failed ? AppPalette.problemInk : AppPalette.attentionInk }
     /// What the user has to do, for the narrow rows of a project tile.
     var shortTitle: String { shortTitle(language: L10n.language) }
     func shortTitle(language: AppLanguage) -> String {

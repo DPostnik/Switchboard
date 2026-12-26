@@ -157,6 +157,8 @@ struct OverviewQuestionRow: View {
     @ObservedObject var model: WorkspaceModel
     let chat: Chat
     let waiting: ChatState.Waiting
+    /// Off under a project's own heading.
+    var showsProjectName = true
     @State private var sending = false
 
     var body: some View {
@@ -164,14 +166,30 @@ struct OverviewQuestionRow: View {
         OverviewActionRow { text(check) } buttons: { buttons(check) }
             .accessibilityLabel(check?.question?.text ?? chat.title)
             .overviewChatMenu(chat) {
-                if waiting == .reply { Button(L10n.text("Решено", "Resolved")) { resolve() }.disabled(sending) }
+                if canSettle { settleActions }
             }
+    }
+
+    private static var resolvedHelp: String {
+        L10n.text("Дело сделано: убрать из списка. Повтор этого же вопроса не вернёт карточку, новый вопрос появится.",
+                  "It is done: remove from the list. The same question repeated does not bring the card back, a new question does.")
+    }
+
+    /// An open request is settled only by its answer in the chat.
+    private var canSettle: Bool { waiting == .reply || waiting == .failed || waiting == .coordinatorPaused }
+
+    @ViewBuilder private var settleActions: some View {
+        Button(L10n.text("Решено", "Resolved")) { resolve() }.disabled(sending)
+            .help(Self.resolvedHelp)
+        Button(L10n.text("Неактуально", "Not relevant")) { model.clearChatWaiting(chat.id) }.disabled(sending)
+            .help(L10n.text("Убрать из списка до следующего ответа в этом чате. Сам чат не изменится.",
+                            "Remove from the list until the next reply in this chat. The chat itself does not change."))
     }
 
     private func text(_ check: TurnCheck?) -> some View {
         VStack(alignment: .leading, spacing: .ui(4)) {
             OverviewRowHeader(tag: OverviewTag(title: waiting.shortTitle, tone: waiting == .failed ? .problem : .attention),
-                              caption: [model.project(chat.projectID)?.name, chat.title].compactMap { $0 }.joined(separator: " · "), chat: chat)
+                              caption: [showsProjectName ? model.project(chat.projectID)?.name : nil, chat.title].compactMap { $0 }.joined(separator: " · "), chat: chat)
             if let question = check?.question {
                 Text(verbatim: question.text).font(.ui(.body).weight(.semibold)).foregroundStyle(AppPalette.ink).fixedSize(horizontal: false, vertical: true)
                 if !question.context.isEmpty { soft(question.context) }
@@ -197,8 +215,9 @@ struct OverviewQuestionRow: View {
     private func resolve() { model.clearChatWaiting(chat.id, resolved: true) }
 
     @ViewBuilder private func buttons(_ check: TurnCheck?) -> some View {
-        if let check, check.reply == nil, let question = check.question {
-            ForEach(Array(question.options.enumerated()), id: \.element) { index, option in
+        let options = check?.reply == nil ? check?.question?.options ?? [] : []
+        if let check {
+            ForEach(Array(options.enumerated()), id: \.element) { index, option in
                 Button {
                     // Before the task starts, so a double click sends once.
                     guard !sending else { return }
@@ -213,16 +232,14 @@ struct OverviewQuestionRow: View {
         }
         Button(L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } }
             .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).fixedSize()
-        // An open request is settled only by its answer in the chat.
-        if waiting == .reply || waiting == .failed || waiting == .coordinatorPaused {
+        if canSettle, options.isEmpty {
             Button(L10n.text("Решено", "Resolved")) { resolve() }
                 .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).fixedSize().disabled(sending)
-                .help(L10n.text("Дело сделано: убрать из списка. Повтор этого же вопроса не вернёт карточку, новый вопрос появится.",
-                                "It is done: remove from the list. The same question repeated does not bring the card back, a new question does."))
-            Button(L10n.text("Неактуально", "Not relevant")) { model.clearChatWaiting(chat.id) }
-                .buttonStyle(AppButtonStyle(kind: .text, compact: true)).fixedSize().disabled(sending)
-                .help(L10n.text("Убрать из списка до следующего ответа в этом чате. Сам чат не изменится.",
-                                "Remove from the list until the next reply in this chat. The chat itself does not change."))
+                .help(Self.resolvedHelp)
+        } else if canSettle {
+            Menu { settleActions } label: { Image(systemName: "ellipsis").frame(width: .ui(24), height: .ui(24)).contentShape(Rectangle()) }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().pointingHandCursor().foregroundStyle(AppPalette.muted)
+                .help(L10n.text("Убрать из списка", "Remove from the list")).accessibilityLabel(L10n.text("Другие действия", "More actions"))
         }
     }
 }

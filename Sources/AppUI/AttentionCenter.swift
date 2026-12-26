@@ -95,9 +95,9 @@ import AppCore
         attentionState.overviewProjectID = id; attentionState.overviewShowingPlanArchive = true
         openAttention(keepingProject: true)
     }
-    /// The coordinator never opens as an ordinary chat: Overview shows its open panel, on the project page the user is on.
+    /// The coordinator never opens as an ordinary chat: Overview shows its open panel, on the page the user is on.
     func openCoordinator() {
-        openAttention(keepingProject: mode == .overview, tab: .projects)
+        openAttention(keepingProject: mode == .overview, tab: mode == .overview ? nil : .projects)
         coordinator.open()
     }
     @discardableResult
@@ -115,7 +115,6 @@ import AppCore
             error = L10n.text("Это сообщение уже снова открыто после нового запуска.", "This message is already open again after a newer run.")
         }
     }
-    func clearResolvedAttention() async { await changeAttention { $0.clearResolved() } }
 
     @discardableResult
     private func changeAttention<T: Sendable>(_ change: @escaping @Sendable (inout AttentionLedger) -> T) async -> T? {

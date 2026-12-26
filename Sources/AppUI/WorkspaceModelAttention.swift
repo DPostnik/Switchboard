@@ -59,6 +59,12 @@ extension WorkspaceModel {
         unreadResponseItems[chatID] = nil
         finishClearingUnreadResponse(threadID: chatID, completionID: completionID)
         persist(); refreshDockBadge()
+        recordOverviewDone(L10n.text("Прочитано: \(state.chats[index].title)", "Read: \(state.chats[index].title)"), chatID: chatID)
+    }
+
+    /// Adds a line to "Done in the last hour".
+    func recordOverviewDone(_ title: String, chatID: String, now: Date = Date()) {
+        attentionState.recordDone(OverviewDoneEntry(id: UUID().uuidString, projectID: chat(chatID)?.projectID, chatID: chatID, title: title, at: now))
     }
 
     /// Use the same entries for the mode switch, the Dock badge and the Overview page.

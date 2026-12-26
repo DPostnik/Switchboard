@@ -105,7 +105,7 @@ struct OverviewPlanStep: Identifiable, Equatable {
     let chatID: String?
 }
 
-/// Why an unfinished plan is folded into "Old plans".
+/// Why an unfinished plan is in the plan archive.
 enum OverviewPlanStaleReason: String, Equatable {
     case neverLaunchedInArchivedChat, inactiveForWeek
 
@@ -152,7 +152,7 @@ struct OverviewPlanProgress: Identifiable, Equatable {
 
     var isOld: Bool { closedAt != nil || staleReason != nil }
     var canClose: Bool { closedAt == nil && !Self.isBusy(steps) }
-    /// Why the plan is in "Old plans" or can be closed.
+    /// Why the plan is in the plan archive or can be closed.
     var reason: String {
         if isReplaced { return L10n.text("Заменён", "Replaced") }
         if closedAt != nil { return L10n.text("Закрыт", "Closed") }
@@ -254,12 +254,6 @@ struct OverviewPlanProgress: Identifiable, Equatable {
         }
     }
 
-    /// The quiet link on the "Needs you" tab.
-    static func tabLink(_ plans: [OverviewPlanProgress], projectName: (UUID) -> String?) -> String? {
-        guard let plan = plans.first else { return nil }
-        let step = L10n.text("План: шаг \(plan.currentStepNumber) из \(plan.totalSteps)", "Plan: step \(plan.currentStepNumber) of \(plan.totalSteps)")
-        return [step, projectName(plan.targetProjectID)].compactMap(\.self).joined(separator: " · ") + (plans.count > 1 ? " +\(plans.count - 1)" : "")
-    }
 }
 
 /// A finished handoff plan with the project most of its steps worked in.
@@ -316,53 +310,9 @@ enum OverviewArchivedPlan: Identifiable, Equatable {
     }
 }
 
-enum OverviewProjectFilter: CaseIterable, Hashable {
-    case visible, all, hidden
-
-    var title: String {
-        switch self {
-        case .visible: L10n.text("Основные", "Main")
-        case .all: L10n.text("Все", "All")
-        case .hidden: L10n.text("Скрытые", "Hidden")
-        }
-    }
-    func includes(_ status: OverviewProjectStatus) -> Bool {
-        switch self {
-        case .visible: !status.isHidden
-        case .all: true
-        case .hidden: status.isHidden
-        }
-    }
-}
-
-/// A row of "Project status": the project's latest chat, archived ones included.
-struct OverviewProjectStatus: Identifiable, Equatable {
-    let project: Project
-    let isHidden: Bool
-    let isActive: Bool
-    /// The title of the latest chat; nil without chats.
-    let lastWork: String?
-    let lastActivity: Date?
-    var id: UUID { project.id }
-    var tooltip: String { [project.path, lastWork].compactMap(\.self).joined(separator: "\n") }
-
-    func when(now: Date = Date()) -> String? {
-        isActive ? L10n.text("сейчас", "now") : lastActivity.map { L10n.shortDate($0, now: now) }
-    }
-
-    static func filtered(_ statuses: [OverviewProjectStatus], by filter: OverviewProjectFilter, query: String) -> [OverviewProjectStatus] {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return statuses.filter {
-            filter.includes($0) && (query.isEmpty || $0.project.name.localizedCaseInsensitiveContains(query)
-                                    || $0.lastWork?.localizedCaseInsensitiveContains(query) == true)
-        }
-    }
-}
-
-/// A project on the "Projects" tab: its chats in progress and what is left out. What waits for the user is only counted,
-/// because the "Needs you" tab lists it. Unread answers are only on that tab.
+/// A project on the "Projects" tab: its chats that wait for the user, work or have an unread answer, and its plans.
 struct OverviewTile: Identifiable, Equatable {
-    static let rowLimit = 3
+    static let rowLimit = 4
     let project: Project
     /// Every listed chat, for the expanded tile.
     let allRows: [OverviewChat]
@@ -375,13 +325,19 @@ struct OverviewTile: Identifiable, Equatable {
     /// Unfinished handoff plans whose current step works in the project.
     var plans: [OverviewPlanProgress] = []
     var id: UUID { project.id }
-    /// The project has no tile, only its row in "Project status".
+    /// The project has no tile and is under "Other" in the left column.
     var isQuiet: Bool { allRows.isEmpty && waiting == 0 && plans.isEmpty }
+    /// The newest plan's current step, and how many more plans there are.
+    var planChip: String? {
+        plans.first.map { plan in
+            L10n.text("план \(plan.currentStepNumber)/\(plan.totalSteps)", "plan \(plan.currentStepNumber)/\(plan.totalSteps)")
+                + (plans.count > 1 ? " +\(plans.count - 1)" : "")
+        }
+    }
 
     static func make(_ project: Project, chats: [OverviewChat], entries: Int = 0, plans: [OverviewPlanProgress] = []) -> OverviewTile {
-        let waiting = chats.count(where: \.isWaiting)
-        let listed = OverviewChat.ordered(chats.filter { !$0.isWaiting && $0.state != .done })
-        return OverviewTile(project: project, allRows: listed, waiting: waiting + entries, plans: plans)
+        OverviewTile(project: project, allRows: OverviewChat.ordered(chats.filter { $0.state != .done || $0.isUnreadDone }),
+                     waiting: chats.count(where: \.isWaiting) + entries, plans: plans)
     }
 }
 
@@ -406,7 +362,6 @@ struct ProjectPageMemoKey: Equatable {
     let sidebarInputsRevision: UInt64
     let noticesRevision: UInt64
     let openAttentionCount: Int
-    let resolvedIDs: [UUID]
     let pullRequestAlertIDs: [UUID]
     let browserAssistIDs: [String]
     let overview: ProjectOverview?
@@ -422,18 +377,25 @@ struct ProjectPageMemoKey: Equatable {
 struct ProjectPageSnapshot: Equatable {
     struct ChatRow: Identifiable, Equatable {
         let entry: OverviewChat
-        /// The second line; nil while the chat runs, because the row then follows its live action.
+        /// The tooltip's second line; nil while the chat runs, because it would describe an earlier turn.
         let detail: String?
+        /// When a done chat goes to the archive by itself; nil when it stays.
+        let autoArchiveNote: String?
         let canArchive: Bool
         let archiveBlockReason: String?
         var id: String { entry.id }
+
+        static func autoArchiveNote(timeLeft: TimeInterval, language: AppLanguage = L10n.language) -> String {
+            // The pass runs every few minutes, so a chat can be past its time.
+            let minutes = max(1, Int((timeLeft / 60).rounded(.up))), hours = (minutes + 30) / 60, days = (hours + 12) / 24
+            let (russian, english) = minutes < 60 ? ("\(minutes) мин", "\(minutes)m") : hours < 24 ? ("\(hours) ч", "\(hours)h") : ("\(days) дн", "\(days)d")
+            return L10n.text("готов · в архив через \(russian)", "done · archives in \(english)", language: language)
+        }
     }
     let project: Project
     let chats: [ChatRow]
-    /// The chats "Archive all done" takes.
-    let archivable: [String]
     let notices: [String]
-    /// The project has cards, messages or resolved messages; the section reads them itself.
+    /// Something in the project waits for the user; the section reads it itself.
     let showsWaiting: Bool
     /// The unfinished plans without the old and the closed ones, which wait in the plan archive.
     let activePlans: [OverviewPlanProgress]
@@ -460,8 +422,6 @@ enum OverviewWaitingItem {
         }
     }
 
-    var isChat: Bool { if case .chat = self { true } else { false } }
-
     var chatID: String? {
         switch self {
         case .card: nil
@@ -471,6 +431,42 @@ enum OverviewWaitingItem {
         case .important(let item): item.threadID
         case .notice(let notice): notice.threadID
         }
+    }
+}
+
+/// What waits for the user in one project.
+struct OverviewWaitingGroup: Identifiable {
+    typealias Entry = (project: UUID?, item: OverviewWaitingItem)
+    /// Nil for entries of no known project.
+    let project: Project?
+    let entries: [Entry]
+    var id: UUID? { project?.id }
+    var title: String { project?.name ?? L10n.text("Другое", "Other") }
+
+    /// Groups in the order of `projects`, entries of no known project last.
+    static func grouped(_ entries: [Entry], projects: [Project]) -> [OverviewWaitingGroup] {
+        let known = Set(projects.map(\.id)), byProject = Dictionary(grouping: entries) { entry in entry.project.flatMap { known.contains($0) ? $0 : nil } }
+        return (projects.map(Optional.some) + [nil]).compactMap { project in
+            byProject[project?.id].map { OverviewWaitingGroup(project: project, entries: $0) }
+        }
+    }
+}
+
+/// Something the user settled lately, for "Done in the last hour". In memory only.
+struct OverviewDoneEntry: Identifiable, Equatable {
+    static let lifetime: TimeInterval = 3600
+    let id: String
+    let projectID: UUID?
+    let chatID: String?
+    let title: String
+    let at: Date
+    /// The settled message, which can be reopened.
+    var attentionID: UUID?
+
+    func isRecent(now: Date) -> Bool { now.timeIntervalSince(at) <= Self.lifetime }
+    func timeAgo(now: Date = Date()) -> String {
+        let minutes = Int(now.timeIntervalSince(at) / 60)
+        return minutes < 1 ? L10n.text("только что", "just now") : L10n.text("\(minutes) мин назад", "\(minutes) min ago")
     }
 }
 
@@ -494,6 +490,20 @@ extension WorkspaceModel {
     var overviewUnreadDone: [OverviewChat] {
         let noticed = Set(attentionNotices.map(\.threadID))
         return overviewChats.filter { $0.isUnreadDone && !noticed.contains($0.id) }
+    }
+
+    /// What was settled within the last hour, the newest first.
+    func overviewRecentDone(now: Date = Date()) -> [OverviewDoneEntry] {
+        let messages = attention.resolved.compactMap { item in
+            item.resolved.map { at in
+                let title = item.headline.title
+                return OverviewDoneEntry(id: "attention:\(item.id)", projectID: projectID(of: item), chatID: item.threadID,
+                                         title: item.resolvedAutomatically ? L10n.text("Закрыто автоматически: \(title)", "Cleared automatically: \(title)")
+                                             : L10n.text("Решено: \(title)", "Resolved: \(title)"),
+                                         at: at, attentionID: item.id)
+            }
+        }
+        return (attentionState.recentDone + messages).filter { $0.isRecent(now: now) }.sorted { $0.at > $1.at }
     }
 
     /// Visible projects with the Overview module on.
@@ -590,26 +600,6 @@ extension WorkspaceModel {
         return Dictionary(activeChats.lazy.filter { !$0.isScheduledRecord }.map { ($0.id, listed[$0.id] ?? .done) }) { first, _ in first }
     }
 
-    /// Every project but the deleted ones: those with work first, then by the latest chat. Uses only saved chats, no model.
-    var overviewProjectStatuses: [OverviewProjectStatus] {
-        let chats = state.chats
-        var latest: [UUID: Int] = [:]
-        for index in chats.indices where !chats[index].isCoordinator {
-            if let known = latest[chats[index].projectID], chats[known].updated >= chats[index].updated { continue }
-            latest[chats[index].projectID] = index
-        }
-        var active = Set(allOverviewChats.lazy.filter { if case .inProgress = $0.state { true } else { false } }.map(\.chat.projectID))
-        active.formUnion(overviewPlans.lazy.filter { $0.health == .running }.map(\.targetProjectID))
-        return state.projects.filter { !$0.isRemoved }.map { project in
-            let chat = latest[project.id].map { chats[$0] }
-            return OverviewProjectStatus(project: project, isHidden: project.isHidden, isActive: active.contains(project.id),
-                                         lastWork: chat?.title, lastActivity: chat?.updated)
-        }.sorted {
-            if $0.isActive != $1.isActive { return $0.isActive }
-            return ($0.lastActivity ?? .distantPast) > ($1.lastActivity ?? .distantPast)
-        }
-    }
-
     /// Active chats of visible projects, newest first.
     var overviewChats: [OverviewChat] {
         let hidden = Set(state.projects.filter(\.isHidden).map(\.id))
@@ -641,7 +631,6 @@ extension WorkspaceModel {
             sidebarInputsRevision: sidebarInputsRevision,
             noticesRevision: attentionState.noticesRevision,
             openAttentionCount: attentionState.openAttentionCount,
-            resolvedIDs: attention.resolved.map(\.id),
             pullRequestAlertIDs: pullRequests.openAlerts.map(\.id),
             browserAssistIDs: browserAssist.items.map(\.id),
             overview: overview,
@@ -662,27 +651,22 @@ extension WorkspaceModel {
     func projectPageSnapshot(_ project: Project, waiting: [(project: UUID?, item: OverviewWaitingItem)]?, now: Date = Date(),
                              notices: [String]? = nil, overview: ProjectOverview?? = nil) -> ProjectPageSnapshot {
         let chats = OverviewChat.ordered(overviewChats(for: project))
-        let hasWaitingCards: Bool = if let waiting {
-            waiting.contains { $0.project == project.id && !$0.item.isChat }
-        } else {
-            (project.hasOverviewModule && !project.isHidden && !(projectOverviews.snapshots[project.id]?.cards ?? []).isEmpty)
-                || browserAssist.items.contains { $0.chatID.flatMap(chat)?.projectID == project.id }
-                || pullRequests.openAlerts.contains { chat($0.chatID)?.projectID == project.id }
-                || overviewAttention.contains { projectID(of: $0) == project.id }
-                || attentionNotices.contains { chat($0.threadID)?.projectID == project.id }
-        }
+        let archiveDelay = state.isAutoArchiveEnabled ? autoArchiveInactivityThreshold : nil
+        let archivable = archiveDelay == nil ? [] : Set(archivableDoneChats(chats.map(\.id)))
         let resolvedOverview = overview ?? (project.hasOverviewModule ? projectOverviews.snapshots[project.id]?.overview : nil)
         return ProjectPageSnapshot(
             project: project,
             chats: chats.map { entry in
                 let done = entry.state == .done, reason = done ? archiveBlockReason(entry.id) : nil
-                return ProjectPageSnapshot.ChatRow(entry: entry, detail: entry.state == .inProgress(.running) ? nil : attentionDetail(entry.chat),
+                let note = archiveDelay.flatMap { delay in
+                    archivable.contains(entry.id) && !entry.isUnreadDone
+                        ? ProjectPageSnapshot.ChatRow.autoArchiveNote(timeLeft: delay - now.timeIntervalSince(entry.chat.autoArchiveClockStart)) : nil
+                }
+                return ProjectPageSnapshot.ChatRow(entry: entry, detail: entry.state == .inProgress(.running) ? nil : attentionDetail(entry.chat), autoArchiveNote: note,
                                                    canArchive: done && reason == nil && canExplicitlyDeleteChat(entry.id), archiveBlockReason: reason)
             },
-            archivable: chats.contains { $0.state == .done } ? archivableDoneChats(chats.map(\.id)) : [],
             notices: notices ?? overviewModuleNotices(project),
-            // The list of chats names the waiting ones, so the section above it keeps only the cards.
-            showsWaiting: attention.resolved.contains { projectID(of: $0) == project.id } || hasWaitingCards,
+            showsWaiting: (waiting ?? overviewWaiting).contains { $0.project == project.id },
             activePlans: overviewPlans.filter { $0.targetProjectID == project.id },
             archivedPlanCount: overviewArchivedPlans(for: project.id).count,
             overview: resolvedOverview,
@@ -711,7 +695,7 @@ extension WorkspaceModel {
         return computed
     }
 
-    /// The chats "Archive all done" takes: done, not kept by the user or a plan, and not an unread answer that nobody
+    /// The chats that may leave for the archive: done, not kept by the user or a plan, and not an unread answer that nobody
     /// has checked for a question yet.
     func archivableDoneChats(_ ids: [String]) -> [String] {
         let wanted = Set(ids), isKept = activePlanProtection()
@@ -737,12 +721,6 @@ extension WorkspaceModel {
             sources.contains(chat.id)
                 || chat.handoffPlanRef.map { planIDs.contains($0.planID.lowercased()) } == true && self.isChatInActiveHandoffPlan(chat)
         }
-    }
-
-    /// `ids` are the chats the user saw; each one is checked again before it is archived.
-    func archiveDoneChats(_ ids: [String]) async {
-        let ready = archivableDoneChats(ids)
-        if !ready.isEmpty { await archiveChats(ready) }
     }
 
     /// "Resolved" in the menu of a chat's row: only a chat that waits for a reply can be settled this way.

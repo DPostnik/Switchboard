@@ -96,12 +96,10 @@ enum OverviewTab: Hashable { case projects, needsYou }
     var overviewShowingPlanArchive = false
     /// Projects whose tile shows all its chats. In memory only, so tiles are collapsed after an app restart.
     var expandedOverviewTileIDs: Set<UUID> = []
-    /// Handoff plans whose steps a tile lists; in memory only, like the tiles.
+    /// Handoff plans that list their steps; in memory only, like the tiles.
     var expandedOverviewPlanIDs: Set<String> = []
-    /// "Old plans" is open; in memory only.
-    var showingOldOverviewPlans = false
-    /// Which projects "Project status" lists.
-    var overviewProjectFilter = OverviewProjectFilter.visible
+    /// What the user settled on the Overview page within the last hour; `WorkspaceModel.overviewRecentDone` adds the important messages.
+    private(set) var recentDone: [OverviewDoneEntry] = []
     /// The tab of the common page; a project's page has none.
     var overviewTab = OverviewTab.projects
     @ObservationIgnored let changes = PassthroughSubject<Void, Never>()
@@ -125,6 +123,10 @@ enum OverviewTab: Hashable { case projects, needsYou }
         guard unreadResponseItems != value else { return }
         unreadResponseItems = value
         changed("unreadResponseItems")
+    }
+
+    func recordDone(_ entry: OverviewDoneEntry) {
+        recentDone = [entry] + recentDone.filter { $0.isRecent(now: entry.at) }
     }
 
     func replaceShowingAttention(_ value: Bool) {

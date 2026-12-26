@@ -3,6 +3,11 @@ import Foundation
 import AgentContract
 import AppCore
 
+extension Chat {
+    /// The inactivity delay of auto-archiving counts from here.
+    var autoArchiveClockStart: Date { max(updated, webSince ?? .distantPast, readAt ?? .distantPast, restoredAt ?? .distantPast) }
+}
+
 extension WorkspaceModel {
     func toggleChatKeepActive(_ id: String) {
         // The coordinator always keeps its protection.
@@ -42,7 +47,6 @@ extension WorkspaceModel {
         }
         let threshold = autoArchiveInactivityThreshold
         return state.chats.compactMap { chat in
-            let lastActivity = max(chat.updated, chat.webSince ?? .distantPast, chat.readAt ?? .distantPast, chat.restoredAt ?? .distantPast)
             let isScheduledChat = chat.isScheduledRecord || chat.scheduledJobID != nil || scheduledRunChats.contains(chat.id)
             let waitUntilRead = waitUntilReadChats.contains(chat.id)
                 || chat.scheduledRecord.map { waitUntilReadRecords.contains($0) } == true
@@ -54,7 +58,7 @@ extension WorkspaceModel {
                   !chat.isPinned,
                   (!chat.hasUnreadResponse || canArchiveUnread),
                   chat.job?.isActive != true,
-                  now.timeIntervalSince(lastActivity) > threshold,
+                  now.timeIntervalSince(chat.autoArchiveClockStart) > threshold,
                   canArchiveChat(chat.id),
                   chatState(chat, context) == .done,
                   !isChatProtectedByActiveHandoffPlan(chat),

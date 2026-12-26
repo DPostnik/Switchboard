@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Redesigned Mac Overview pages: Projects shows only the projects in progress with their waiting, running and unread chats and a short plan chip, Needs you is grouped by project with a "Done in the last hour" list, a project's page has one-line chats with an auto-archive countdown and foldable plans and build queue, and the coordinator stays at the bottom of every Overview page.
+
 - Polished Mac window titlebar and chat composer strips: smaller Overview/Chats switch height, inset neutral "…" menu button, titlebar bottom border, vertical breathing room under the live activity strip, restored inline Queue panel above the composer, and a "Send all now" / "Interrupt and send all" button to combine and send the entire message queue at once.
 
 - One window shell for Overview and Chats: the same left column with projects or chats and one footer, a compact icon switch, ‹ › with ⌘[ / ⌘] and a two-finger swipe through the visited pages; chats have a plan chip and one "…" menu in the header, and a single status line above the message field

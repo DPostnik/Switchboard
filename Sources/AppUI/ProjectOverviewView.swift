@@ -244,40 +244,68 @@ struct ProjectOverviewBlocks: View {
     }
 }
 
-/// One line about a project's verification queue: what builds, how many wait and what needs a check in the app.
-struct BuildQueueStrip: View {
-    @ObservedObject var model: WorkspaceModel
-    @ObservedObject var observer: VerificationQueueObserver
-    let project: Project
-
-    private var summary: VerificationStatus.Summary? {
-        observer.snapshots[project.path].flatMap { $0.status?.summary(forceReleasedSlotIDs: $0.forceReleasedSlotIDs, removedWaitlistIDs: $0.removedWaitlistIDs) }
+/// A project's verification queue for its page: a short status and one line per entry.
+struct BuildQueueOverview: Equatable {
+    struct Line: Identifiable, Equatable {
+        let id: String
+        let text: String
     }
+    let chip: String
+    let lines: [Line]
+
+    /// Nil until the queue's status has been read.
+    init?(_ snapshot: ProjectVerificationSnapshot) {
+        guard let status = snapshot.status else { return nil }
+        let summary = status.summary(forceReleasedSlotIDs: snapshot.forceReleasedSlotIDs, removedWaitlistIDs: snapshot.removedWaitlistIDs)
+        let tasks = status.activeQueueTasks(forceReleasedSlotIDs: snapshot.forceReleasedSlotIDs, limit: status.tasks.count)
+        var parts: [String] = [], lines: [Line] = []
+        if let current = summary.current {
+            parts.append(L10n.text("1 идёт", "1 running"))
+            lines.append(Line(id: "current", text: L10n.text("Идёт: \(current.title) · \(current.stage)", "Running: \(current.title) · \(current.stage)")))
+        }
+        if summary.waiting > 0 { parts.append(L10n.text(summary.waiting == 1 ? "1 ждёт" : "\(summary.waiting) ждут", "\(summary.waiting) waiting")) }
+        if summary.needsLiveCheck > 0 { parts.append(L10n.text("\(summary.needsLiveCheck) на проверке", "\(summary.needsLiveCheck) to check")) }
+        for task in tasks where !VerificationStatus.isActiveTaskStatus(task.status) {
+            let title = task.title ?? task.id
+            lines.append(Line(id: "task:\(task.id)", text: L10n.text("Нужна проверка в приложении: \(title)", "Needs a check in the app: \(title)")))
+        }
+        let waiting = tasks.filter { VerificationStatus.isActiveTaskStatus($0.status) && $0.status != "running" }.map { ("task:\($0.id)", $0.title ?? $0.id) }
+            + (status.waitlist ?? []).filter { !snapshot.removedWaitlistIDs.contains($0.id) }.map { ("waitlist:\($0.id)", $0.title) }
+        lines += waiting.map { id, title in Line(id: id, text: L10n.text("Ждёт: \(title)", "Waiting: \(title)")) }
+        chip = parts.isEmpty ? L10n.text("свободна", "free") : parts.joined(separator: " · ")
+        self.lines = lines
+    }
+}
+
+/// The verification queue as one line that lists its entries on a click.
+struct BuildQueueFoldRow: View {
+    @ObservedObject var model: WorkspaceModel
+    let project: Project
+    let queue: BuildQueueOverview
+    @Binding var isExpanded: Bool
 
     var body: some View {
-        if let summary {
-            Button { ProjectVerificationWindow.show(path: project.path, model: model) } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Image(systemName: "hammer.fill").font(.ui(size: 11, weight: .semibold)).foregroundStyle(AppPalette.accent).frame(width: 12)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(L10n.text("Очередь сборки", "Build queue")).font(.ui(.body).weight(.medium)).foregroundStyle(AppPalette.ink)
-                        Text(verbatim: line(summary)).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(2)
-                    }
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.ui(.caption).weight(.semibold)).foregroundStyle(.tertiary)
-                }.accessibilityElement(children: .combine)
-            }
-            .buttonStyle(OverviewCardStyle(wash: AppPalette.accentWash))
-            .help(L10n.text("Открыть очередь проверок", "Open the verification queue"))
+        OverviewFold(isExpanded: isExpanded, help: L10n.text("Показать очередь сборок", "Show the build queue")) { isExpanded.toggle() } label: {
+            Text(L10n.text("Очередь сборок", "Build queue")).font(.ui(.body)).foregroundStyle(AppPalette.ink).lineLimit(1)
+            OverviewChip(text: queue.chip)
+        } trailing: {
+            Button { ProjectVerificationWindow.show(path: project.path, model: model) } label: { Image(systemName: "macwindow").font(.ui(size: 12)) }
+                .buttonStyle(SidebarIconButtonStyle(width: .ui(28), height: .ui(26)))
+                .help(L10n.text("Открыть очередь проверок", "Open the verification queue")).accessibilityLabel(L10n.text("Открыть очередь проверок", "Open the verification queue"))
+        } content: {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(queue.lines) { line($0.text) }
+                if model.restartRequested, model.verificationObserver.runningBuild.hostProject(in: model)?.id == project.id {
+                    line(L10n.text("Ждёт перезапуска приложения", "Waiting for the app restart"))
+                } else if queue.lines.isEmpty {
+                    line(L10n.text("Сейчас сборок нет", "No builds right now"))
+                }
+            }.padding(.leading, .ui(18))
         }
     }
 
-    private func line(_ summary: VerificationStatus.Summary) -> String {
-        var parts: [String] = []
-        if let current = summary.current { parts.append("\(current.stage): \(current.title)") }
-        if summary.waiting > 0 { parts.append(L10n.text("ждут: \(summary.waiting)", "waiting: \(summary.waiting)")) }
-        if summary.needsLiveCheck > 0 { parts.append(L10n.text("нужна проверка в приложении: \(summary.needsLiveCheck)", "need a check in the app: \(summary.needsLiveCheck)")) }
-        if model.restartRequested, model.verificationObserver.runningBuild.hostProject(in: model)?.id == project.id { parts.append(L10n.text("ждёт перезапуска приложения", "waiting for the app restart")) }
-        return parts.isEmpty ? L10n.text("Свободна", "Free") : parts.joined(separator: " · ")
+    private func line(_ text: String) -> some View {
+        Text(verbatim: text).font(.ui(.callout)).foregroundStyle(AppPalette.muted).lineLimit(1).help(text)
+            .padding(.horizontal, .ui(8)).padding(.vertical, .ui(4))
     }
 }

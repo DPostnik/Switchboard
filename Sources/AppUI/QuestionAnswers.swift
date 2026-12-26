@@ -45,7 +45,7 @@ extension WorkspaceModel {
                 state.chats[index].turnCheck?.checkedUpdatedAt = state.chats[index].updated
                 persist()
             }
-        case .accepted, .queued: break
+        case .accepted, .queued: recordOverviewDone(L10n.text("Ответ «\(option)»", "Answered “\(option)”"), chatID: id)
         }
         return outcome
     }

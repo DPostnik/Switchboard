@@ -181,7 +181,7 @@ private actor RunCounter {
     #expect(Set(model.archivableDoneChats(ids.filter { $0 != "unseen" })) == ["read", "checked"])
 }
 
-@Test @MainActor func aTileShowsThreeChatsThatDoNotWaitAndCountsTheRest() throws {
+@Test @MainActor func aTileShowsFourChatsAndCountsTheRest() throws {
     let fixture = try OverviewFixture(enabled: false), now = Date()
     defer { try? FileManager.default.removeItem(at: fixture.root) }
     func entry(_ id: String, _ state: ChatState, age: TimeInterval = 0, unread: Bool = false) -> OverviewChat {
@@ -191,14 +191,16 @@ private actor RunCounter {
                entry("old run", .inProgress(.running), age: 60), entry("run", .inProgress(.running)),
                entry("reply", .waiting(.reply)), entry("approval", .waiting(.approval), age: 60)]
     #expect(OverviewChat.ordered(all).map(\.id) == ["approval", "reply", "run", "old run", "server", "queued", "done", "read"])
-    // Answers, read or not, are never in a tile: "Needs you" lists the unread ones.
+    // Only an answer that is already read is not in the tile.
     let tile = OverviewTile.make(fixture.project, chats: all)
-    #expect(tile.rows.map(\.id) == ["run", "old run", "server"] && tile.more == 1 && tile.waiting == 2 && !tile.isQuiet)
+    #expect(tile.rows.map(\.id) == ["approval", "reply", "run", "old run"] && tile.more == 3 && tile.waiting == 2 && !tile.isQuiet)
+    #expect(tile.allRows.map(\.id).suffix(3) == ["server", "queued", "done"])
     let three = OverviewTile.make(fixture.project, chats: Array(all[1...3]))
-    #expect(three.rows.map(\.id) == ["server", "queued"] && three.more == 0 && three.waiting == 0)
-    #expect(OverviewTile.make(fixture.project, chats: []).isQuiet && OverviewTile.make(fixture.project, chats: Array(all[0...1])).isQuiet)
+    #expect(three.rows.map(\.id) == ["server", "queued", "done"] && three.more == 0 && three.waiting == 0)
+    #expect(OverviewTile.make(fixture.project, chats: []).isQuiet && OverviewTile.make(fixture.project, chats: [all[0]]).isQuiet)
+    #expect(!OverviewTile.make(fixture.project, chats: Array(all[0...1])).isQuiet)
     let asks = OverviewTile.make(fixture.project, chats: Array(all.suffix(2)), entries: 1)
-    #expect(asks.rows.isEmpty && asks.more == 0 && asks.waiting == 3 && !asks.isQuiet)
+    #expect(asks.rows.map(\.id) == ["approval", "reply"] && asks.more == 0 && asks.waiting == 3 && !asks.isQuiet)
     #expect(!OverviewTile.make(fixture.project, chats: [], entries: 1).isQuiet)
 }
 
@@ -266,7 +268,7 @@ private actor RunCounter {
     for chat in model.state.chats { model.runs[chat.id, default: ChatRunState()].running = true }
     func tile() throws -> OverviewTile { try #require(model.overviewTiles(model.overviewWaiting).first { $0.id == fixture.project.id }) }
     let full = try tile()
-    #expect(full.allRows.map(\.id) == (1...5).map { "run \($0)" } && full.rows == Array(full.allRows.prefix(3)) && full.more == 2)
+    #expect(full.allRows.map(\.id) == (1...5).map { "run \($0)" } && full.rows == Array(full.allRows.prefix(4)) && full.more == 1)
     #expect(OverviewTileView(tile: full, isExpanded: false, model: model) != OverviewTileView(tile: full, isExpanded: true, model: model))
 
     #expect(model.attentionState.expandedOverviewTileIDs.isEmpty)
@@ -277,7 +279,7 @@ private actor RunCounter {
     #expect(model.attentionState.expandedOverviewTileIDs == [fixture.project.id])
     #expect(WorkspaceAttentionStore().expandedOverviewTileIDs.isEmpty)
 
-    // Finished chats leave the tile, and with three left there is nothing to expand.
+    // Finished chats leave the tile, and with four or fewer left there is nothing to expand.
     for id in ["run 1", "run 2"] { model.runs[id]?.running = false }
     #expect(try tile().allRows.map(\.id) == ["run 3", "run 4", "run 5"] && tile().more == 0)
 }
@@ -302,7 +304,7 @@ private actor RunCounter {
     #expect(try entry("asks").state == .done && model.chat("asks")?.resolvedQuestion == "Which one?")
 }
 
-@Test @MainActor func anUnreadAnswerIsListedOnlyUnderReadUntilTheUserReadsIt() async throws {
+@Test @MainActor func anUnreadAnswerIsListedUntilTheUserReadsIt() async throws {
     let fixture = try OverviewFixture(), model = fixture.model, center = model.projectOverviews
     defer { try? FileManager.default.removeItem(at: fixture.root) }
     model.state.chats = [
@@ -312,10 +314,10 @@ private actor RunCounter {
     ]
     model.runs["run", default: ChatRunState()].running = true
     func tiles() -> [OverviewTile] { model.overviewTiles(model.overviewWaiting) }
-    #expect(tiles().map(\.id) == [fixture.project.id, fixture.other.id] && tiles()[1].rows.map(\.id) == ["run"])
+    #expect(tiles().map(\.id) == [fixture.project.id, fixture.other.id] && tiles()[1].rows.map(\.id) == ["run", "done"])
     #expect(model.overviewUnreadDone.map(\.id) == ["done"])
-    // The question is counted once and listed only on the other tab.
-    #expect(tiles()[0].waiting == 1 && tiles()[0].rows.isEmpty && !tiles()[0].isQuiet)
+    // The question is counted once, by its own row.
+    #expect(tiles()[0].waiting == 1 && tiles()[0].rows.map(\.id) == ["asks"] && !tiles()[0].isQuiet)
 
     // Steps of a running turn reach only the row's status text: neither the page nor a tile reads them.
     let fired = FiredFlag()
@@ -362,9 +364,10 @@ private actor RunCounter {
     let queue = model.overviewWaiting, rows = queue.map { $0.item.id(in: $0.project) }
     #expect(rows.count == 7 && Set(rows).count == rows.count && model.needsYouCount == rows.count)
     #expect(queue.compactMap(\.item.chatID).sorted() == ["asks", "blocked", "noticed", "review"])
-    // Neither the "Read" part nor a tile repeats a chat of the queue.
+    // The "Read" part repeats no chat of the queue; the tiles list every chat with something to do or read, and count the queue.
     #expect(model.overviewUnreadDone.map(\.id) == ["answer"])
-    #expect(model.overviewTiles(queue).flatMap(\.allRows).map(\.id) == ["run"])
+    let tiles = model.overviewTiles(queue)
+    #expect(Set(tiles.flatMap(\.allRows).map(\.id)) == Set(model.state.chats.map(\.id)) && tiles.map(\.waiting) == [7, 0])
     model.clearAttentionNotices()
     #expect(Set(model.overviewUnreadDone.map(\.id)) == ["answer", "noticed"] && model.needsYouCount == 6)
 }
@@ -522,9 +525,9 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
     #expect(progress { $0.finishedAt = Date() } == nil && progress { $0.cancelledAt = Date() } == nil)
     #expect(progress { $0.skippedStepIDs = ["s2", "s3", "s4"] } == nil)
 
-    #expect(OverviewPlanProgress.tabLink([], projectName: { _ in "app" }) == nil)
-    #expect(OverviewPlanProgress.tabLink([running], projectName: { _ in "app" }) == L10n.text("План: шаг 2 из 4 · app", "Plan: step 2 of 4 · app"))
-    #expect(OverviewPlanProgress.tabLink([running, running, running], projectName: { _ in "app" })?.hasSuffix(" · app +2") == true)
+    func chip(_ plans: [OverviewPlanProgress]) -> String? { OverviewTile.make(Project(path: "/tmp/app"), chats: [], plans: plans).planChip }
+    #expect(chip([]) == nil && chip([running]) == L10n.text("план 2/4", "plan 2/4"))
+    #expect(chip([running, running, running]) == L10n.text("план 2/4 +2", "plan 2/4 +2"))
 }
 
 @Test @MainActor func aProjectWithPlansKeepsItsTileAndPlansFollowTheirCurrentStep() throws {
@@ -546,17 +549,16 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
     model.mutateHandoffPlanControl(for: "one") { $0.skippedStepIDs = ["a"] }
     #expect(tiles().map { $0.plans.map(\.id) } == [["two"], ["one", "moved"]])
 
-    let tile = tiles()[0]
-    #expect(OverviewTileView(tile: tile, isExpanded: false, model: model) != OverviewTileView(tile: tile, isExpanded: false, expandedPlanIDs: ["two"], model: model))
-    #expect(WorkspaceAttentionStore().expandedOverviewPlanIDs.isEmpty && WorkspaceAttentionStore().overviewProjectFilter == .visible)
+    #expect(tiles().map(\.planChip) == [L10n.text("план 1/1", "plan 1/1"), L10n.text("план 2/2 +1", "plan 2/2 +1")])
+    #expect(WorkspaceAttentionStore().expandedOverviewPlanIDs.isEmpty)
 
     // A plan waiting to start is not work; a running step is, and its chat decides.
-    #expect(model.overviewProjectStatuses.allSatisfy { !$0.isActive })
+    #expect(tiles().flatMap(\.plans).allSatisfy { $0.health == .waiting })
     model.state.chats = [fixture.chat("run")]
     model.mutateHandoffPlanControl(for: "two") { $0.stepChatIDs = ["c": "run"] }
     #expect(tiles()[0].plans[0].health == .stopped)
     model.runs["run", default: ChatRunState()].running = true
-    #expect(tiles()[0].plans[0].health == .running && model.overviewProjectStatuses.first { $0.isActive }?.id == fixture.project.id)
+    #expect(tiles()[0].plans[0].health == .running && tiles()[0].allRows.map(\.id) == ["run"])
 }
 
 @Test @MainActor func aStepReportedAsNotDoneIsNotProgress() throws {
@@ -662,8 +664,7 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
     #expect(remote.steps.map(\.result) == ["done", nil, "not_done"] && remote.completedCount == 2)
 
     // A completed plan is no work in progress: only the plan archive of its project has it.
-    let statuses = Dictionary(uniqueKeysWithValues: model.overviewProjectStatuses.map { ($0.id, $0) })
-    #expect(statuses[app.id]?.isActive == false && statuses[other.id]?.isActive == false)
+    #expect(model.overviewTiles([]).first { $0.id == other.id }?.isQuiet == true)
     #expect(model.overviewUnfinishedPlans().isEmpty && model.overviewTiles([]).allSatisfy(\.plans.isEmpty))
     let archived = model.overviewArchivedPlans(for: app.id), page = model.projectPageSnapshot(app)
     #expect(archived.map(\.title) == ["Clean", "Older", "Not done", "Failed", "Skipped"] && archived.allSatisfy { $0.isCompleted && !$0.isClosed && !$0.canRestore })
@@ -841,7 +842,7 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
     #expect(reopened.overviewPlans.map(\.id) == [plan.id] && reopened.overviewPlans.first?.isReplaced == false && reopened.handoffProposals.count == 1)
 }
 
-@Test @MainActor func projectStatusNamesTheLatestChatAndOpensHiddenProjects() throws {
+@Test @MainActor func aHiddenProjectHasAPageButNoTile() throws {
     let fixture = try OverviewFixture(enabled: false), model = fixture.model, now = Date()
     defer { try? FileManager.default.removeItem(at: fixture.root) }
     model.claudeConnected = true
@@ -856,13 +857,9 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
         fixture.chat("Fix the header", in: fixture.other) { $0.updated = now.addingTimeInterval(-100) },
     ]
     _ = model.state.hideProject(fixture.other.id)
-    let statuses = model.overviewProjectStatuses
-    #expect(statuses.map(\.id) == [fixture.other.id, fixture.project.id, empty.id])
-    #expect(statuses.map(\.lastWork) == ["Fix the header", "Archived work", nil] && statuses.map(\.isHidden) == [true, false, false])
-    #expect(statuses[1].when(now: now) == L10n.shortDate(now.addingTimeInterval(-200), now: now) && statuses[2].when() == nil)
-    func filtered(_ filter: OverviewProjectFilter, _ query: String = "") -> [UUID] { OverviewProjectStatus.filtered(statuses, by: filter, query: query).map(\.id) }
-    #expect(filtered(.visible) == [fixture.project.id, empty.id] && filtered(.hidden) == [fixture.other.id] && filtered(.all).count == 3)
-    #expect(filtered(.all, " HEADER ") == [fixture.other.id] && filtered(.all, "empty") == [empty.id] && filtered(.visible, "header").isEmpty)
+    // The projects without work come last in the left column and have no tile in the center.
+    let tiles = model.overviewTiles(model.overviewWaiting)
+    #expect(tiles.map(\.id) == [fixture.project.id, empty.id] && tiles.allSatisfy { $0.isQuiet && $0.waiting == 0 })
 
     // A hidden project has a page with its chats, but no tile.
     model.openAttention(); model.attentionState.overviewProjectID = fixture.other.id
@@ -870,12 +867,12 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
     #expect(model.overviewChats(for: fixture.other).map(\.id) == ["Fix the header"] && model.overviewChats.map(\.id) == ["Old work"])
     #expect(model.archivableDoneChats(["Fix the header"]) == ["Fix the header"])
     model.runs["Fix the header", default: ChatRunState()].running = true
-    #expect(model.overviewProjectStatuses.first?.when() == L10n.text("сейчас", "now") && model.archivableDoneChats(["Fix the header"]).isEmpty)
+    #expect(model.overviewTiles(model.overviewWaiting).allSatisfy(\.isQuiet) && model.archivableDoneChats(["Fix the header"]).isEmpty)
     model.attentionState.overviewProjectID = removed.id
     #expect(model.overviewProject == nil)
 }
 
-@Test @MainActor func theCoordinatorStaysBetweenPagesAndLeavesTheNeedsYouTab() async throws {
+@Test @MainActor func theCoordinatorStaysOnEveryPageAndTab() async throws {
     let fixture = try OverviewFixture(enabled: false), model = fixture.model
     defer { try? FileManager.default.removeItem(at: fixture.root) }
     model.state.chats = [fixture.chat("coordinator") { $0.coordinator = true }]
@@ -898,9 +895,11 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
     try await Task.sleep(for: .milliseconds(200))
     #expect(conversation() === shown && shown.frame.size == size && model.coordinator.isExpanded)
     model.attentionState.overviewProjectID = nil; model.attentionState.overviewTab = .needsYou
-    #expect(await fixture.eventually { conversation() == nil && find(ComposerTextView.self, in: host) == nil })
-    model.attentionState.overviewTab = .projects
-    #expect(await fixture.eventually { conversation() != nil && find(ComposerTextView.self, in: host)?.string == "draft" })
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(conversation() === shown && shown.frame.size == size && find(ComposerTextView.self, in: host)?.string == "draft")
+    model.openOverviewPlanArchive(for: fixture.project.id)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(conversation() === shown && find(ComposerTextView.self, in: host)?.string == "draft")
     #expect(model.coordinator.isExpanded)
 }
 
@@ -1076,8 +1075,7 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
             model.attentionState.overviewProjectID = project; model.attentionState.overviewTab = tab
             model.attentionState.overviewShowingPlanArchive = name == "plan-archive"
             model.attentionState.expandedOverviewTileIDs = name == "tiles-expanded" ? [projects[0].id] : []
-            model.attentionState.expandedOverviewPlanIDs = name == "tiles-expanded" ? ["p1", "p2"] : name == "plan-archive" ? ["p3"] : []
-            model.attentionState.overviewProjectFilter = name == "tiles-expanded" ? .all : .visible
+            model.attentionState.expandedOverviewPlanIDs = name == "project" ? ["p1"] : name == "plan-archive" ? ["p3"] : []
             try capture(OverviewView(model: model), size: NSSize(width: 995, height: name == "tiles-expanded" ? 1500 : 748), theme,
                         to: folder.appendingPathComponent("\(name)-\(theme.isDark ? "dark" : "light")-\(zoom)-\(language).png"))
         }
@@ -1269,7 +1267,7 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
     let now = Date()
     func page() -> ProjectPageSnapshot { model.projectPageSnapshot(fixture.project, waiting: model.overviewWaiting, now: now) }
     let initial = page()
-    #expect(initial.chats.map(\.id) == ["shown"] && initial.archivable == ["shown"] && initial.chats[0].canArchive)
+    #expect(initial.chats.map(\.id) == ["shown"] && model.archivableDoneChats(["shown"]) == ["shown"] && initial.chats[0].canArchive)
     model.objectWillChange.send()
     model.runs["elsewhere", default: ChatRunState()].running = true
     model.state.chats[1].title = "Renamed"
@@ -1277,5 +1275,113 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
     model.state.chats[0].recap = "After"
     #expect(page().chats[0].detail == "After" && page() != initial)
     model.runs["shown", default: ChatRunState()].running = true
-    #expect(page().chats[0].entry.state == .inProgress(.running) && page().archivable.isEmpty)
+    #expect(page().chats[0].entry.state == .inProgress(.running) && page().chats[0].autoArchiveNote == nil && model.archivableDoneChats(["shown"]).isEmpty)
+}
+
+@Test @MainActor func whatWaitsIsGroupedByProjectWithUnknownOnesLast() {
+    let first = Project(path: "/tmp/first"), second = Project(path: "/tmp/second"), idle = Project(path: "/tmp/idle")
+    func entry(_ title: String, _ project: UUID?) -> OverviewWaitingGroup.Entry { (project, .notice(AppNotice(threadID: title, title: title, detail: ""))) }
+    let entries = [entry("a", nil), entry("b", second.id), entry("c", first.id), entry("d", UUID()), entry("e", second.id)]
+    let groups = OverviewWaitingGroup.grouped(entries, projects: [first, idle, second])
+    #expect(groups.map(\.title) == ["first", "second", L10n.text("Другое", "Other")] && groups.map(\.project?.id) == [first.id, second.id, nil])
+    #expect(groups.map { $0.entries.compactMap(\.item.chatID) } == [["c"], ["b", "e"], ["a", "d"]])
+    #expect(OverviewWaitingGroup.grouped([], projects: [first]).isEmpty)
+}
+
+@Test @MainActor func doneWorkStaysForOneHourWithTheSettledMessages() throws {
+    let fixture = try OverviewFixture(enabled: false), model = fixture.model, now = Date()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    model.state.chats = [fixture.chat("a"), fixture.chat("b", in: fixture.other)]
+    func message(_ text: String, _ ago: TimeInterval?, automatically: Bool = false) -> AttentionItem {
+        var item = AttentionItem(kind: .runProblem, text: text, jobID: nil, jobName: "Job", runID: nil, threadID: "b", now: now)
+        item.resolved = ago.map { now.addingTimeInterval(-$0) }; item.resolvedAutomatically = automatically
+        return item
+    }
+    model.attention.items = [message("open", nil), message("old", 3601), message("mine", 1200), message("auto", 30, automatically: true)]
+    model.recordOverviewDone("first", chatID: "a", now: now.addingTimeInterval(-3000))
+    model.recordOverviewDone("second", chatID: "b", now: now.addingTimeInterval(-600))
+    let recent = model.overviewRecentDone(now: now)
+    #expect(recent.map(\.title) == [L10n.text("Закрыто автоматически: auto", "Cleared automatically: auto"), "second", L10n.text("Решено: mine", "Resolved: mine"), "first"])
+    #expect(recent.map(\.projectID) == [fixture.other.id, fixture.other.id, fixture.other.id, fixture.project.id])
+    #expect(recent.map { $0.attentionID == nil } == [false, true, false, true])
+    #expect(recent[0].timeAgo(now: now) == L10n.text("только что", "just now") && recent[1].timeAgo(now: now) == L10n.text("10 мин назад", "10 min ago"))
+    // Time alone takes the old lines away, and a new line drops them from memory.
+    #expect(model.overviewRecentDone(now: now.addingTimeInterval(601)).map(\.title).contains("first") == false)
+    #expect(model.overviewRecentDone(now: now.addingTimeInterval(3000)) .map(\.title) == [recent[0].title, "second"])
+    #expect(model.overviewRecentDone(now: now.addingTimeInterval(3631)).isEmpty)
+    model.recordOverviewDone("third", chatID: "a", now: now.addingTimeInterval(1000))
+    #expect(model.attentionState.recentDone.map(\.title) == ["third", "second"])
+}
+
+@Test @MainActor func settlingThingsAddsThemToTheDoneList() async throws {
+    let fixture = try OverviewFixture(enabled: false), model = fixture.model
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    model.state.chats = [
+        fixture.chat("read") { $0.unreadCompletionID = "c" }, fixture.chat("failed") { $0.lastTurnFailed = true },
+        fixture.chat("asks") { $0.turnCheck = TurnCheck(checkedUpdatedAt: $0.updated, waits: true, summary: "Which?") }, fixture.chat("review"),
+    ]
+    func titles() -> [String] { model.overviewRecentDone().map(\.title) }
+    // Nothing to read, so nothing is done.
+    model.markOverviewChatRead("asks")
+    #expect(titles().isEmpty)
+    model.markOverviewChatRead("read"); model.clearChatWaiting("failed"); model.clearChatWaiting("asks", resolved: true)
+    let settled = [L10n.text("Решено: asks", "Resolved: asks"), L10n.text("Неактуально: failed", "Not relevant: failed"), L10n.text("Прочитано: read", "Read: read")]
+    #expect(titles() == settled)
+    model.clearChatWaiting("asks", resolved: true)
+    #expect(titles() == settled)
+
+    try await fixture.addPullRequestAlert(chat: "review")
+    let alert = try #require(model.pullRequests.openAlerts.first)
+    await model.resolvePullRequestAlert(alert.id); await model.resolvePullRequestAlert(alert.id)
+    #expect(titles().first == L10n.text("Решено: PR #7 Fix the header", "Resolved: PR #7 Fix the header") && titles().count == 4)
+
+    let action = PendingAction(interaction: AgentInteraction(id: UUID(), session: .init(connection: .appClaude, nativeID: "review"), turn: "t",
+                                                             kind: .approval(canAllow: true), reason: nil, details: "rm"), threadID: "review")
+    model.pending = [action]
+    let approved = await withCheckedContinuation { continuation in
+        model.appApprovalContinuations[action.interaction.id] = continuation
+        Task { _ = await model.answer(action, result: .deny) }
+    }
+    #expect(!approved)
+    #expect(titles().first == L10n.text("Отклонено: \(action.title)", "Denied: \(action.title)") && model.overviewRecentDone().first?.chatID == "review")
+}
+
+@Test @MainActor func theProjectPageListsItsWaitingChatsAndCountsDownToTheArchive() throws {
+    let fixture = try OverviewFixture(enabled: false), model = fixture.model, now = Date()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    model.claudeConnected = true
+    model.setAutoArchiveTimeout(.twentyMinutes)
+    model.state.chats = [
+        fixture.chat("asks") { $0.turnCheck = TurnCheck(checkedUpdatedAt: $0.updated, waits: true, summary: "Which?") },
+        fixture.chat("done") { $0.updated = now.addingTimeInterval(-300) },
+        fixture.chat("unread") { $0.unreadCompletionID = "c"; $0.turnCheck = TurnCheck(checkedUpdatedAt: $0.updated, waits: false, summary: "Ready") },
+        fixture.chat("pinned") { $0.pinned = true },
+    ]
+    func page(_ project: Project) -> ProjectPageSnapshot { model.projectPageSnapshot(project, waiting: nil, now: now) }
+    func notes() -> [String: String] { page(fixture.project).chats.reduce(into: [:]) { $0[$1.id] = $1.autoArchiveNote } }
+    #expect(page(fixture.project).showsWaiting && !page(fixture.other).showsWaiting)
+    #expect(notes() == ["done": L10n.text("готов · в архив через 15 мин", "done · archives in 15m")])
+    // Reading a chat starts its time anew.
+    model.state.chats[1].readAt = now
+    #expect(notes()["done"] == L10n.text("готов · в архив через 20 мин", "done · archives in 20m"))
+    model.setAutoArchiveEnabled(false)
+    #expect(notes().isEmpty)
+
+    typealias Row = ProjectPageSnapshot.ChatRow
+    #expect(Row.autoArchiveNote(timeLeft: -60, language: .english) == "done · archives in 1m" && Row.autoArchiveNote(timeLeft: 4 * 3600, language: .russian) == "готов · в архив через 4 ч")
+    #expect(Row.autoArchiveNote(timeLeft: 3 * 86_400, language: .english) == "done · archives in 3d")
+}
+
+@Test func theBuildQueueLineCountsAndNamesItsEntries() throws {
+    func queue(_ json: String, removed: Set<String> = []) throws -> BuildQueueOverview? {
+        BuildQueueOverview(ProjectVerificationSnapshot(status: try VerificationStatus.decode(Data(json.utf8)), removedWaitlistIDs: removed))
+    }
+    let slot = #"{"slot_id":"s","generation":1,"holder_title":"Voice","batch_id":"b","stage":"building","acquired_at":1,"stage_updated_at":1}"#
+    let tasks = #"[{"id":"live","title":"Live","status":"awaiting_live","batch_id":"b"},{"id":"q","status":"queued"},{"id":"p","status":"published"}]"#
+    let waitlist = ["w1", "w2"].map { #"{"id":"\#($0)","kind":"release","requester":{},"title":"\#($0)","queued_at":1,"attempts":0,"status":"waiting"}"# }.joined(separator: ",")
+    let busy = try #require(try queue(#"{"schemaVersion":1,"tasks":\#(tasks),"release_slot":\#(slot),"waitlist":[\#(waitlist)]}"#, removed: ["w2"]))
+    #expect(busy.chip == L10n.text("1 идёт · 2 ждут · 1 на проверке", "1 running · 2 waiting · 1 to check"))
+    #expect(busy.lines.map(\.id) == ["current", "task:live", "task:q", "waitlist:w1"] && busy.lines[0].text.contains("Voice"))
+    let idle = try #require(try queue(#"{"schemaVersion":1,"tasks":[]}"#))
+    #expect(idle.chip == L10n.text("свободна", "free") && idle.lines.isEmpty && BuildQueueOverview(ProjectVerificationSnapshot()) == nil)
 }

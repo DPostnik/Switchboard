@@ -121,20 +121,20 @@ import TestSupport
     await fixture.say("One")
     try fixture.endTurn()
     let chat = try #require(coordinator.chat)
-    func opens(keeping project: UUID?, _ open: () async -> Void) async {
+    func opens(on tab: OverviewTab, keeping project: UUID?, _ open: () async -> Void) async {
         coordinator.isExpanded = false
         let openings = coordinator.openings
         await open()
         #expect(await fixture.eventually { coordinator.isExpanded })
         #expect(model.mode == .overview && model.showingAttention && model.chatID != chat.id && coordinator.openings == openings + 1)
-        #expect(model.attentionState.overviewTab == .projects && model.attentionState.overviewProjectID == project)
+        #expect(model.attentionState.overviewTab == tab && model.attentionState.overviewProjectID == project)
     }
     model.openAttention(tab: .needsYou)
-    await opens(keeping: nil) { await model.openChat(chat) }
+    await opens(on: .needsYou, keeping: nil) { await model.openChat(chat) }
     model.attentionState.overviewProjectID = fixture.project.id
-    await opens(keeping: fixture.project.id) { await model.focusAction(threadID: chat.id) }
+    await opens(on: .needsYou, keeping: fixture.project.id) { await model.focusAction(threadID: chat.id) }
     model.showMode(.chats)
-    await opens(keeping: nil) { model.openChatLink(chat.id) }
+    await opens(on: .projects, keeping: nil) { model.openChatLink(chat.id) }
 
     // Even a pinned one is in no list that opens chats.
     let index = try #require(model.chatIndex(chat.id))
@@ -935,10 +935,8 @@ private extension CoordinatorFixture {
         var body: some View {
             VStack(spacing: 0) {
                 Color.clear
-                if model.attentionState.overviewTab != .needsYou {
-                    OverviewCoordinatorView(model: model, coordinator: model.coordinator, pageHeight: 900, contentWidth: 760)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight($0) }
-                }
+                OverviewCoordinatorView(model: model, coordinator: model.coordinator, pageHeight: 900, contentWidth: 760)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight($0) }
             }
         }
     }
@@ -981,7 +979,7 @@ private extension CoordinatorFixture {
     #expect(await showsQueue())
 
     model.attentionState.overviewTab = .needsYou
-    #expect(await shows([]))
+    #expect(await showsQueue())
     #expect(model.queue(for: chat.id).map(\.text) == ["Two", "Three"])
     model.attentionState.overviewTab = .projects
     #expect(await showsQueue())

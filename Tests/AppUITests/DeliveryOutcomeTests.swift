@@ -253,9 +253,10 @@ func anAnswerWithAnUnclearOutcomeIsNeverRepeated(_ submit: SubmitCase) async thr
     defer { try? FileManager.default.removeItem(at: fixture.root) }
     let asked = fixture.ask()
     #expect(await model.answerQuestion(fixture.id, option: "Measure first", checkedAt: asked) == .rejected)
-    #expect(fixture.waits && model.chat(fixture.id)?.currentTurnCheck?.reply == nil)
+    #expect(fixture.waits && model.chat(fixture.id)?.currentTurnCheck?.reply == nil && model.overviewRecentDone().isEmpty)
     await fixture.agent.setSubmitReply(nil)
     #expect(await model.answerQuestion(fixture.id, option: "Measure first", checkedAt: asked) == .accepted)
+    #expect(model.overviewRecentDone().map(\.title) == [L10n.text("Ответ «Measure first»", "Answered “Measure first”")])
 }
 
 @Test(.tags(.critical)) @MainActor func anAnswerButtonCannotTouchAPermissionRequestOrAChangedChat() async throws {

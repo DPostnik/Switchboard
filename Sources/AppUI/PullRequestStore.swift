@@ -324,7 +324,12 @@ extension WorkspaceModel {
     }
 
     func resolvePullRequestAlert(_ id: UUID) async {
+        let alert = pullRequests.openAlerts.first { $0.id == id }
         await pullRequests.resolve(id)
+        // A failed save leaves the alert open.
+        if let alert, !pullRequests.openAlerts.contains(where: { $0.id == id }) {
+            recordOverviewDone(L10n.text("Решено: PR #\(alert.number) \(alert.title)", "Resolved: PR #\(alert.number) \(alert.title)"), chatID: alert.chatID)
+        }
         removePullRequestNotifications([id])
         refreshDockBadge()
     }

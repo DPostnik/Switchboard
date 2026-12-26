@@ -217,6 +217,15 @@ import AgentContract
         guard let chat = chat(threadID) else { return }
         await openChat(chat)
     }
+    /// Names the request and the decision only: an answer's own text can be private.
+    private func recordOverviewAnswer(_ action: PendingAction, _ result: AgentInteractionResponse) {
+        let title = switch result {
+        case .allowOnce, .allowTurn, .allowChat: L10n.text("Разрешено: \(action.title)", "Allowed: \(action.title)")
+        case .deny: L10n.text("Отклонено: \(action.title)", "Denied: \(action.title)")
+        case .answers, .completed: L10n.text("Отвечено: \(action.title)", "Answered: \(action.title)")
+        }
+        recordOverviewDone(title, chatID: action.threadID)
+    }
     /// Returns a failure shown on the card itself; the answer is never retried automatically.
     @discardableResult
     func answer(_ action: PendingAction, result: AgentInteractionResponse) async -> String? {
@@ -229,6 +238,7 @@ import AgentContract
             pending.removeAll { $0.id == action.id }
             removeActionNotices([action])
             refreshDockBadge()
+            recordOverviewAnswer(action, result)
             continuation.resume(returning: approved)
             return nil
         }
@@ -242,6 +252,7 @@ import AgentContract
             pending.removeAll { $0.id == action.id }
             removeActionNotices([action])
             refreshDockBadge()
+            recordOverviewAnswer(action, result)
             return nil
         } catch {
             self.error = error.localizedDescription
