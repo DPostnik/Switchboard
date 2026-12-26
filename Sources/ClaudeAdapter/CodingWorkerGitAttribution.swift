@@ -99,7 +99,8 @@ enum CodingWorkerGit {
     }
 
     /// Takes the state after the run and compares it with `before`.
-    static func attribution(before: Snapshot?, touched: [CodingWorkerTouchedPaths.Path], cwd: String) async -> CodingWorkerAttribution {
+    static func attribution(before: Snapshot?, touched: [CodingWorkerTouchedPaths.Path],
+                            requestedFiles: [String] = [], cwd: String) async -> CodingWorkerAttribution {
         let after = await snapshot(cwd: cwd)
         var moved: String?, committed: [Entry]? = []
         if let before, let after, before.head != after.head {
@@ -114,12 +115,14 @@ enum CodingWorkerGit {
                 }.value
             }
         }
-        return attribute(before: before, after: after, committed: committed, headMoved: moved, touched: touched, cwd: cwd)
+        return attribute(before: before, after: after, committed: committed, headMoved: moved,
+                         touched: touched, requestedFiles: requestedFiles, cwd: cwd)
     }
 
     /// `committed` holds the files that differ between the two HEADs; nil when git could not list them.
     static func attribute(before: Snapshot?, after: Snapshot?, committed: [Entry]?, headMoved: String?,
-                          touched: [CodingWorkerTouchedPaths.Path], cwd: String) -> CodingWorkerAttribution {
+                          touched: [CodingWorkerTouchedPaths.Path], requestedFiles: [String] = [],
+                          cwd: String) -> CodingWorkerAttribution {
         let old = index(before?.entries ?? []), new = index(after?.entries ?? []), commits = index(committed ?? [])
         let top = after?.toplevel ?? before?.toplevel
 
@@ -142,20 +145,52 @@ enum CodingWorkerGit {
         else if before?.truncated == true || after?.truncated == true { incomplete = "more than \(entryLimit) dirty files" }
         else if committed == nil { incomplete = "HEAD moved and git could not compare the commits" }
 
+        // Workers often batch multi-file edits through Bash/python3; changes inside the assigned scope count as worker edits.
+        let scopeKeys: [String] = requestedFiles.compactMap { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            let resolved = location(trimmed, cwd: cwd, toplevel: top)
+            guard resolved.inside || top == nil else { return nil }
+            let normalized = resolved.key.hasSuffix("/") ? String(resolved.key.dropLast()) : resolved.key
+            return normalized.isEmpty ? nil : normalized
+        }
+        let scopeExact = Set(scopeKeys)
+        func inRequestedScope(_ entryKey: String) -> Bool {
+            scopeExact.contains(entryKey) || scopeKeys.contains { entryKey.hasPrefix($0 + "/") }
+        }
+
         var other: [String] = [], otherKeys: Set<String> = []
-        func add(_ key: String, _ line: String) {
-            if !workerKeys.contains(key), otherKeys.insert(key).inserted { other.append(line) }
+        func recordChange(_ key: String, _ line: String, workerLine: String) {
+            guard !workerKeys.contains(key) else { return }
+            if inRequestedScope(key) {
+                workerKeys.insert(key)
+                worker.append(workerLine)
+            } else if otherKeys.insert(key).inserted {
+                other.append(line)
+            }
         }
         if let before, let after, !before.truncated, !after.truncated {
             for entry in after.entries {
                 let key = Self.key(entry.path)
-                guard let earlier = old[key] else { add(key, entry.line); continue }
-                if earlier != entry { add(key, entry.line + " [already dirty before the run]") }
+                guard let earlier = old[key] else {
+                    recordChange(key, entry.line, workerLine: entry.line + " [in scope]")
+                    continue
+                }
+                if earlier != entry {
+                    recordChange(key, entry.line + " [already dirty before the run]",
+                                 workerLine: entry.line + " [modified on top of pre-existing changes] [in scope]")
+                }
             }
         }
-        for entry in committed ?? [] { add(key(entry.path), entry.line + " [committed]") }
+        for entry in committed ?? [] {
+            recordChange(key(entry.path), entry.line + " [committed]",
+                         workerLine: entry.line + " [committed] [in scope]")
+        }
         if let before, let after, !before.truncated, !after.truncated {
-            for entry in before.entries where new[key(entry.path)] == nil { add(key(entry.path), entry.path + " [no longer dirty]") }
+            for entry in before.entries where new[key(entry.path)] == nil {
+                recordChange(key(entry.path), entry.path + " [no longer dirty]",
+                             workerLine: entry.path + " [no longer dirty] [in scope]")
+            }
         }
 
         let untouched = before?.entries.filter { !workerKeys.contains(key($0.path)) && !otherKeys.contains(key($0.path)) }.map(\.line)

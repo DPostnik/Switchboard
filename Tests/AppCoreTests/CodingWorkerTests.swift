@@ -1203,6 +1203,24 @@ private let verificationCommand = "zsh scripts/test.sh --filter \"A|B\""
     #expect(degraded.incompleteReason?.contains("500") == true && degraded.preexistingDirtyCount == 500 && degraded.preexistingDirtyFiles.count == 10)
     let noGit = CodingWorkerGit.attribute(before: nil, after: nil, committed: [], headMoved: nil, touched: [touched[0]], cwd: "/none/repo")
     #expect(noGit.workerChangedFiles == ["/none/repo/mine.swift"] && noGit.incompleteReason != nil && noGit.preexistingDirtyCount == nil)
+
+    // Bash/python3 edits inside requestedFiles (exact path or directory prefix) count as worker changes; untouched preexisting files stay preexisting.
+    let scoped = CodingWorkerGit.attribute(
+        before: before,
+        after: after,
+        committed: [],
+        headMoved: nil,
+        touched: [],
+        requestedFiles: ["edited.swift", "dirty.swift", "reverted.swift", "Sources/"],
+        cwd: "/none/repo"
+    )
+    #expect(scoped.workerChangedFiles == [
+        "M edited.swift [modified on top of pre-existing changes] [in scope]",
+        "?? Sources/Caf\u{E9}.swift [in scope]",
+        "reverted.swift [no longer dirty] [in scope]",
+    ])
+    #expect(scoped.otherChangedDuringRun == ["M mine.swift [already dirty before the run]", "?? bash.txt"])
+    #expect(scoped.preexistingDirtyFiles == ["M dirty.swift"])
 }
 
 @Test func codingWorkerRunReportsWhoChangedWhatInARealRepository() async throws {

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Claude coding worker git attribution now counts Bash/script edits inside the worker's requested `files` scope as worker changes instead of `other_changed_during_run`, allowing parent chats to skip redundant test runs (including full `zsh scripts/test.sh`) before `verify-project.py`.
+
 - The Overview coordinator can now launch tasks in projects with Keychain secrets: the chat runs without them, outside folders, `.env` files and the browser, the reply says what is missing, and a step that needed one of them stops its plan with a "Launch manually with full access" button; it can also bring back a plan step whose card you closed when you ask for it, Settings limit autonomous agents to 1-3 at once, and automatic plan steps have their own budget (20 an hour, 80 a day).
 
 - Antigravity chats that reach 250k context tokens after a completed Claude coding worker run now show a dismissible strip suggesting a fresh chat for the next task.

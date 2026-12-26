@@ -165,7 +165,9 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         func makeFailure(status: CodingWorkerStatus, error: String, turns: Int = 0, summary: String = "",
                          lastActivity: String? = nil, resetsAt: Date? = nil, captureGit: Bool = false) async -> CodingWorkerResult {
             let git: (files: [String], stat: String) = captureGit ? await Self.captureGitSummary(cwd: input.cwd) : ([], "")
-            let attribution = captureGit ? await CodingWorkerGit.attribution(before: gitBefore, touched: touched.paths, cwd: input.cwd) : nil
+            let attribution = captureGit
+                ? await CodingWorkerGit.attribution(before: gitBefore, touched: touched.paths, requestedFiles: input.request.files, cwd: input.cwd)
+                : nil
             return CodingWorkerResult(
                 workerID: workerID,
                 status: status,
@@ -595,7 +597,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         }
 
         let git = await Self.captureGitSummary(cwd: input.cwd)
-        let attribution = await CodingWorkerGit.attribution(before: gitBefore, touched: touched.paths, cwd: input.cwd)
+        let attribution = await CodingWorkerGit.attribution(before: gitBefore, touched: touched.paths, requestedFiles: input.request.files, cwd: input.cwd)
         let finalStatus: CodingWorkerStatus = CodingWorkerResult.detectsPlanMismatch(finalText) ? .blocked : .completed
         return CodingWorkerResult(
             workerID: workerID,
