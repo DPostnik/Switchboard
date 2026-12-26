@@ -134,25 +134,33 @@ public enum AntigravityToolGuidance {
                 shape: #"review_plan: {"round*":1,"material":"","summary":"","feedback_summary":"","reviewer":"","effort":"low|medium|high|xhigh|max"}"#
             ))
         }
+        // `AgentAutonomy` names the values of `status` and `source` once for all four tools.
+        let backlogStatuses = AutonomyBacklogStatus.allCases.map(\.rawValue)
         if capabilities.backlogRead {
             specs.append(ToolSpec(
                 tool: "list_backlog",
-                enums: ["source": ["all", "local", "hub"], "status": ["all", "ready", "raw"], "view": ["short", "full"]],
-                shape: #"list_backlog: {"source":"all|local|hub","project":"","status":"all|ready|raw","view":"short|full","item":"","limit":50,"offset":0}"#
+                enums: ["source": ["all", "local", "hub"], "status": ["all"] + backlogStatuses, "view": ["short", "full"]],
+                shape: #"list_backlog: {"source":"","project":"","status":"","view":"","item":""}"#
             ))
         }
         if capabilities.backlogWrite {
             specs.append(ToolSpec(
                 tool: "add_backlog_item",
                 required: ["title"],
-                enums: ["status": ["ready", "raw"], "effort": ["light", "heavy"], "source": ["auto", "local", "hub"]],
-                shape: #"add_backlog_item: {"title*":"","details":"","status":"ready|raw","effort":"light|heavy","source":"auto|local|hub","project":""}"#
+                enums: ["status": backlogStatuses, "effort": ["light", "heavy"], "source": ["auto", "local", "hub"]],
+                shape: #"add_backlog_item: {"title*":"","details":"","status":"","effort":"","source":"","project":""}"#
+            ))
+            specs.append(ToolSpec(
+                tool: "update_backlog_item",
+                required: ["item"],
+                enums: ["status": backlogStatuses, "source": ["auto", "local", "hub"]],
+                shape: #"update_backlog_item: {"item*":"","status":"","details_append":"","expected_content_hash":"","source":"","project":""}"#
             ))
             specs.append(ToolSpec(
                 tool: "close_backlog_item",
                 required: ["item"],
                 enums: ["source": ["auto", "local", "hub"]],
-                shape: #"close_backlog_item: {"item*":"","resolution":"","source":"auto|local|hub","project":""}"#
+                shape: #"close_backlog_item: {"item*":"","resolution":"","source":"","project":""}"#
             ))
         }
         if capabilities.appState {

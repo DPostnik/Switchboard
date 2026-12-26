@@ -1,16 +1,21 @@
-"""App-owned project backlog tools (`list_backlog`, `add_backlog_item`, `close_backlog_item`).
+"""App-owned project backlog tools (`list_backlog`, `add_backlog_item`, `update_backlog_item`, `close_backlog_item`).
 
 Sibling module loaded lazily by `ChatDirectoryRuntime/server.py` under `/usr/bin/python3 -I -B`.
 Reuses text sanitization and file locking helpers from `handoff.py`; loads `_common.py` only to apply a byte budget
 and to resolve an explicit `project`.
+
+The only writer of backlog files: the app itself runs `backlog.py --host-update` for a decision of the user. Who made a
+decision is known only to the app, which keeps it in its own ledger; this module sees Markdown and inbox notes.
 """
 import sys
 
 sys.dont_write_bytecode = True
 
+import argparse
 import contextlib
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import stat
@@ -73,7 +78,13 @@ BACKLOG_CHECKBOX_RE = re.compile(r"^(\s*[-*]\s+)\[([ xX])\]\s+(.+)$")
 BACKLOG_HEADING_RE = re.compile(r"^(#{2,3})\s+(.+?)\s*$")
 BACKLOG_ADDED_RE = re.compile(r"_\((?:добавлено|added)\s+(\d{4}-\d{2}-\d{2})\)_", re.IGNORECASE)
 BACKLOG_BOLD_RE = re.compile(r"^\*\*(.+?)\*\*(.*)$")
-BACKLOG_NOTE_TARGET_RE = re.compile(r"^(?:закрыть|добавить|close|add)\b[^:]*`[^`]*`[^:]*:\s*(.+)$", re.IGNORECASE)
+BACKLOG_OPEN_STATUSES = ("raw", "needs_decision", "waiting_external", "ready", "deferred")
+# Tags match ASCII letters only, so the app can repeat the hashes below byte for byte (`AutonomyBacklogKey`).
+BACKLOG_STATUS_TAG_RE = re.compile(r"\[(" + "|".join(BACKLOG_OPEN_STATUSES) + r")\]", re.IGNORECASE | re.ASCII)
+BACKLOG_EFFORT_TAG_RE = re.compile(r"\[(light|heavy)\]", re.IGNORECASE | re.ASCII)
+BACKLOG_ANY_TAG_RE = re.compile(r"\[(" + "|".join(BACKLOG_OPEN_STATUSES + ("light", "heavy")) + r")\]", re.IGNORECASE | re.ASCII)
+BACKLOG_HASH_RE = re.compile(r"[0-9a-f]{64}")
+BACKLOG_NOTE_TARGET_RE = re.compile(r"^(?:закрыть|добавить|обновить|close|add|update)\b[^:]*`[^`]*`[^:]*:\s*(.+)$", re.IGNORECASE)
 BACKLOG_NOTE_SECTION_RE = re.compile(r"`###\s+([^`]+)`")
 BACKLOG_WIKILINK_RE = re.compile(r"\[\[(?:projects/)?([^\]|]+)(?:\|[^\]]+)?\]\]")
 CYRILLIC_TRANSLIT = {
@@ -82,6 +93,39 @@ CYRILLIC_TRANSLIT = {
     "у": "u", "ф": "f", "х": "h", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sch", "ъ": "", "ы": "y", "ь": "",
     "э": "e", "ю": "yu", "я": "ya",
 }
+
+
+class BacklogUpdateError(ValueError):
+    """A refused update; `code` lets the app show its own localized text."""
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def _fold(text):
+    return " ".join((text or "").split()).lower()
+
+
+def _length_prefixed_hash(parts):
+    digest = hashlib.sha256()
+    for part in parts:
+        encoded = part.encode("utf-8")
+        digest.update(f"{len(encoded)}:".encode("ascii") + encoded)
+    return digest.hexdigest()
+
+
+def _strip_status_tags(text):
+    return BACKLOG_STATUS_TAG_RE.sub(" ", text or "")
+
+
+def compute_item_key(project_id, source, section, title):
+    """Identity of an item: stable while its project, source, section and title stay."""
+    return _length_prefixed_hash([project_id.strip().lower(), source.strip().lower(), _fold(section), _fold(title)])
+
+
+def compute_content_hash(title, details):
+    """What a decision was made about. A change of the status alone keeps it."""
+    return _length_prefixed_hash([_fold(_strip_status_tags(title)), _fold(_strip_status_tags(details))])
 
 
 def backlog_read_available(options):
@@ -169,7 +213,8 @@ def _read_text_bounded(path_obj):
     size = path_obj.stat().st_size
     if size > BACKLOG_MAX_FILE_BYTES:
         raise ValueError(f"Backlog file too large ({size} bytes)")
-    return path_obj.read_text(encoding="utf-8", errors="replace")
+    # Bytes, so an update keeps the line endings of the file.
+    return path_obj.read_bytes().decode("utf-8", errors="replace")
 
 
 def _section_aliases(raw_heading):
@@ -182,6 +227,29 @@ def _section_aliases(raw_heading):
     for match in BACKLOG_WIKILINK_RE.finditer(cleaned):
         aliases.add(_backlog_normalize_key(match.group(1)))
     return {a for a in aliases if a}
+
+
+def _strip_tags(text):
+    return re.sub(r"\s*" + BACKLOG_ANY_TAG_RE.pattern + r"\s*", " ", text, flags=re.IGNORECASE | re.ASCII).strip()
+
+
+def _status_tag(body):
+    """The tag that gives an item its status: the first one after a bold title, else the first one of the line."""
+    bold = BACKLOG_BOLD_RE.match(body)
+    return (BACKLOG_STATUS_TAG_RE.search(body, bold.start(2)) if bold else None) or BACKLOG_STATUS_TAG_RE.search(body)
+
+
+def _mark_duplicate_titles(items):
+    """`items` come from one file. Their updates are refused, so the reader must see why."""
+    counts = {}
+    for item in items:
+        if not item["checked"]:
+            key = (_fold(item["section"]), _fold(item["title"]))
+            counts.setdefault(key, []).append(item)
+    for same in counts.values():
+        if len(same) > 1:
+            for item in same:
+                item["duplicate_title"] = True
 
 
 def _parse_backlog_markdown(text):
@@ -219,30 +287,22 @@ def _parse_backlog_markdown(text):
         added = added_match.group(1) if added_match else None
         body_wo_added = BACKLOG_ADDED_RE.sub("", body).strip()
 
-        readiness = None
-        if re.search(r"\[ready\]", body_wo_added, re.IGNORECASE):
-            readiness = "ready"
-        elif re.search(r"\[raw\]", body_wo_added, re.IGNORECASE):
-            readiness = "raw"
-
-        effort = None
-        if re.search(r"\[light\]", body_wo_added, re.IGNORECASE):
-            effort = "light"
-        elif re.search(r"\[heavy\]", body_wo_added, re.IGNORECASE):
-            effort = "heavy"
-
         bold = BACKLOG_BOLD_RE.match(body_wo_added)
+        status_tag = _status_tag(body_wo_added)
+        readiness = status_tag.group(1).lower() if status_tag else None
+        effort_tag = BACKLOG_EFFORT_TAG_RE.search(body_wo_added)
+        effort = effort_tag.group(1).lower() if effort_tag else None
+
         if bold:
             title = bold.group(1).strip()
             rest = bold.group(2).strip()
         else:
             split_sep = re.split(r"\s+[—–-]\s+", body_wo_added, maxsplit=1)
-            title = re.sub(r"\s*\[(?:ready|raw|light|heavy)\]\s*", " ", split_sep[0], flags=re.IGNORECASE).strip()
+            title = split_sep[0]
             rest = split_sep[1].strip() if len(split_sep) > 1 else ""
-
-        details = re.sub(r"^\s*(?:\[(?:ready|raw|light|heavy)\]\s*)+", "", rest, flags=re.IGNORECASE).strip()
-        details = re.sub(r"^[—–-]\s*", "", details).strip()
-        details = re.sub(r"\s*\[(?:ready|raw|light|heavy)\]\s*", " ", details, flags=re.IGNORECASE).strip()
+        title = _strip_tags(title) or title.strip()
+        # The separator follows the tags of a bold title.
+        details = _strip_tags(re.sub(r"^[—–-]\s*", "", re.sub(r"^\s*(?:" + BACKLOG_ANY_TAG_RE.pattern + r"\s*)+", "", rest, flags=re.IGNORECASE | re.ASCII).strip()))
 
         sec_raw = current_h3 or current_h2
         sec_name = (re.split(r"\s*[\(\[]", sec_raw, maxsplit=1)[0].strip() if sec_raw else None)
@@ -257,6 +317,7 @@ def _parse_backlog_markdown(text):
             "checked": checked,
             "line": line_no,
         })
+    _mark_duplicate_titles(items)
     return items, sections
 
 
@@ -438,14 +499,15 @@ def _one_line(text, limit):
     return line if len(line) <= limit else line[:limit - 1] + "…"
 
 
-def _fold(text):
-    return " ".join((text or "").split()).lower()
-
-
 def _note_action(note):
     name, heading = note["file"].lower(), note["heading"].lower()
-    if "backlog-close" in name or re.match(r"(?:закрыть|close)\b", heading):
+    named = re.search(r"backlog-(close|update)", name)
+    if named:
+        return named.group(1)
+    if re.match(r"(?:закрыть|close)\b", heading):
         return "close"
+    if re.match(r"(?:обновить|update)\b", heading):
+        return "update"
     if re.match(r"(?:добавить|add)\b", heading):
         return "add"
     return "note"
@@ -493,7 +555,7 @@ def _short_note(note):
 
 def _short_backlog_item(item):
     """One public item as a short row: the empty fields are left out and long details become an excerpt."""
-    out = {key: value for key, value in item.items() if value is not None and key != "details"}
+    out = {key: value for key, value in item.items() if value is not None and key not in ("details", "item_key")}
     details = " ".join((item["details"] or "").split())
     if details:
         out["excerpt"] = _one_line(details, BACKLOG_EXCERPT_CHARS)
@@ -503,7 +565,26 @@ def _short_backlog_item(item):
     return out
 
 
-def _public_backlog_item(item, source_file=None):
+def _project_ids(options, project_name, project_dir):
+    """A function that names the project of an item: the registered project of its hub section, else the current one."""
+    given = getattr(options, "backlog_project_id", None)
+    registered = [] if given else _handoff()._registered_projects(options)
+    current = given or next((p["id"] for p in registered if p.get("path") and os.path.realpath(p["path"]) == str(project_dir)), project_name)
+    owners = {}
+    for project in registered:
+        for key in _backlog_project_keys((project["name"], os.path.basename((project.get("path") or "").rstrip("/")))):
+            owners.setdefault(key, project["id"])
+    own_keys = _backlog_project_keys((project_name, project_dir.name))
+
+    def project_id(source, item):
+        aliases = set(item["section_aliases"])
+        if source == "local" or own_keys & aliases:
+            return current
+        return next((owners[key] for key in sorted(aliases) if key in owners), current)
+    return project_id
+
+
+def _public_backlog_item(item, source, project_id, source_file=None):
     out = {
         "title": item["title"],
         "details": item["details"],
@@ -511,7 +592,11 @@ def _public_backlog_item(item, source_file=None):
         "effort": item["effort"],
         "added": item["added"],
         "line": item["line"],
+        "item_key": compute_item_key(project_id(source, item), source, item["section"], item["title"]),
+        "content_hash": compute_content_hash(item["title"], item["details"]),
     }
+    if item.get("duplicate_title"):
+        out["duplicate_title"] = True
     if item.get("section"):
         out["section"] = item["section"]
     if source_file:
@@ -567,8 +652,8 @@ def list_backlog(options, arguments, ctx=None):
     if source not in ("all", "local", "hub"):
         raise ValueError("Invalid source (expected all, local, or hub)")
     status_filter = arguments.get("status") or "all"
-    if status_filter not in ("all", "ready", "raw"):
-        raise ValueError("Invalid status (expected all, ready, or raw)")
+    if status_filter != "all" and status_filter not in BACKLOG_OPEN_STATUSES:
+        raise ValueError(f"Invalid status (expected all, {', '.join(BACKLOG_OPEN_STATUSES)})")
     requested_view = arguments.get("view")
     if requested_view not in (None, "short", "full"):
         raise ValueError("Invalid view (expected short or full)")
@@ -590,6 +675,8 @@ def list_backlog(options, arguments, ctx=None):
     explicit = _explicit_project_names(options, raw_project) if raw_project and not list_all_hub else None
     project_keys = _backlog_project_keys(explicit or (project_name, project_dir.name))
 
+    project_id = _project_ids(options, project_name, project_dir)
+
     result = {
         "untrusted_data": True,
         "project": {"name": project_name, "folder": project_dir.name},
@@ -610,7 +697,7 @@ def list_backlog(options, arguments, ctx=None):
                     completed_count += 1
                     continue
                 if _matches_status_filter(item, status_filter):
-                    rows.append(("local", _public_backlog_item(item, source_file=rel)))
+                    rows.append(("local", _public_backlog_item(item, "local", project_id, source_file=rel)))
         result["local"] = {
             "found": bool(local_files),
             "files": [rel for rel, _ in local_files],
@@ -666,7 +753,7 @@ def list_backlog(options, arguments, ctx=None):
                 "items": [],
                 "pending_inbox_notes": [],
             }
-            rows += [("hub", _public_backlog_item(item)) for item in hub_items]
+            rows += [("hub", _public_backlog_item(item, "hub", project_id)) for item in hub_items]
             budgeted = ctx is not None and ctx.max_observation_bytes is not None
             unpaged = query is None and view == "full" and limit is None and not offset and not budgeted
             if unpaged and len(notes) > BACKLOG_MAX_NOTES:
@@ -802,8 +889,8 @@ def add_backlog_item(options, arguments):
     title = _sanitize_single_line(arguments.get("title"), BACKLOG_MAX_TITLE_BYTES, "title")
     details = _sanitize_multi_line(arguments.get("details"), BACKLOG_MAX_DETAILS_BYTES, "details", required=False)
     status = arguments.get("status") or "ready"
-    if status not in ("ready", "raw"):
-        raise ValueError("Invalid status (expected ready or raw)")
+    if status not in BACKLOG_OPEN_STATUSES:
+        raise ValueError(f"Invalid status (expected {', '.join(BACKLOG_OPEN_STATUSES)})")
     effort = arguments.get("effort")
     if effort is not None and effort not in ("light", "heavy"):
         raise ValueError("Invalid effort (expected light or heavy)")
@@ -1010,3 +1097,185 @@ def close_backlog_item(options, arguments):
         updated_text, closed_line = _mark_line_checked(current_text, fresh[0]["line"], resolution=resolution)
         _atomic_write_text(backlog_path, updated_text)
     return {"closed": True, "source": "hub", "mode": "direct", "file": hub_info["backlog_file"], "section": section_name, "title": matched_title, "entry": closed_line}
+
+
+def _updated_line(line, status, details_append):
+    """The bullet with a new status tag and more details; its effort and date tags stay."""
+    start = BACKLOG_CHECKBOX_RE.match(line).start(3)
+    head, body = line[:start], line[start:].rstrip()
+    if status:
+        tag = _status_tag(body)
+        bold = BACKLOG_BOLD_RE.match(body)
+        if tag:
+            body = f"{body[:tag.start()]}[{status}]{body[tag.end():]}"
+        elif bold:
+            body = f"{body[:bold.start(2)]} [{status}]{body[bold.start(2):]}"
+        else:
+            separator = re.search(r"\s+[—–-]\s+", body) or BACKLOG_ADDED_RE.search(body)
+            at = separator.start() if separator else len(body)
+            body = f"{body[:at].rstrip()} [{status}] {body[at:].lstrip()}".rstrip()
+    if details_append:
+        date = BACKLOG_ADDED_RE.search(body)
+        at = date.start() if date else len(body)
+        has_details = _parse_backlog_markdown(f"- [ ] {body}")[0][0]["details"]
+        body = f"{body[:at].rstrip()} {'' if has_details else '— '}{details_append} {body[at:]}".rstrip()
+    return head + body
+
+
+def _check_update(item, status, expected_content_hash, allow_promotion):
+    if expected_content_hash and compute_content_hash(item["title"], item["details"]) != expected_content_hash:
+        raise BacklogUpdateError("conflict", "The backlog item changed (content_hash differs); read it again with list_backlog")
+    if status == "ready" and item["readiness"] == "needs_decision" and not allow_promotion:
+        raise BacklogUpdateError("promotion_refused", "Only the user can move an item from needs_decision to ready in Switchboard")
+
+
+def update_backlog_item(options, arguments, allow_promotion=False):
+    """Changes the status or adds details to one open item. Only the app itself passes `allow_promotion`, for a decision it
+    saw the user make."""
+    if not backlog_write_available(options):
+        raise ValueError("Backlog writes are unavailable in this role")
+    if arguments.keys() - {"item", "status", "details_append", "expected_content_hash", "source", "project"}:
+        raise ValueError("Unexpected arguments")
+    query = _sanitize_single_line(arguments.get("item"), BACKLOG_MAX_QUERY_BYTES, "item")
+    status = arguments.get("status")
+    if status is not None and status not in BACKLOG_OPEN_STATUSES:
+        raise ValueError(f"Invalid status (expected {', '.join(BACKLOG_OPEN_STATUSES)})")
+    details_append = _sanitize_multi_line(arguments.get("details_append"), BACKLOG_MAX_DETAILS_BYTES, "details_append", required=False)
+    if details_append:
+        # A tag or date inside the text must not become the item's own.
+        details_append = BACKLOG_ANY_TAG_RE.sub(r"\1", BACKLOG_ADDED_RE.sub(r"\1", " ".join(details_append.split())))
+    if status is None and not details_append:
+        raise ValueError("Pass status or details_append")
+    expected = arguments.get("expected_content_hash")
+    if expected is not None and (not isinstance(expected, str) or not BACKLOG_HASH_RE.fullmatch(expected)):
+        raise ValueError("Invalid expected_content_hash (64 hex characters)")
+    source = arguments.get("source") or "auto"
+    if source not in ("auto", "local", "hub"):
+        raise ValueError("Invalid source (expected auto, local, or hub)")
+    target_project = arguments.get("project")
+    if target_project is not None:
+        target_project = _sanitize_single_line(target_project, BACKLOG_MAX_PROJECT_BYTES, "project")
+
+    project_dir = Path(os.path.realpath(options.backlog_project))
+    if not project_dir.is_dir():
+        raise ValueError("Current project directory is unavailable")
+    project_name = re.sub(r"[\r\n]+", " ", getattr(options, "backlog_project_name", None) or project_dir.name).strip() or project_dir.name
+    explicit = _explicit_project_names(options, target_project) if target_project else None
+    project_keys = _backlog_project_keys(explicit or (project_name, project_dir.name))
+    hub_info = _hub_config_from_options(options)
+    hub_available = bool(hub_info and hub_info.get("available"))
+
+    # `(source, file name, path, section keys, item)`
+    matches = []
+    if source in ("auto", "local"):
+        for rel, path in _discover_local_backlogs(project_dir):
+            parsed, _ = _parse_backlog_markdown(_read_text_bounded(path) or "")
+            matches += [("local", rel, path, None, item) for item in _find_matching_open_items(parsed, query)]
+    if source in ("auto", "hub") and hub_available and hub_info["backlog_path"].is_file():
+        path = hub_info["backlog_path"]
+        parsed, _ = _parse_backlog_markdown(_read_text_bounded(path) or "")
+        matches += [("hub", hub_info["backlog_file"], path, project_keys, item)
+                    for item in _find_matching_open_items(parsed, query, section_keys=project_keys)]
+    if len({match[0] for match in matches}) > 1:
+        raise BacklogUpdateError("ambiguous", "Item matches both local and hub backlogs; pass source='local' or source='hub'")
+    if len(matches) > 1:
+        titles = "; ".join(match[4]["title"] for match in matches[:5])
+        raise BacklogUpdateError("ambiguous", f"Multiple {matches[0][0]} backlog items match '{query}': {titles}. Pass the exact title; rename items with the same title first")
+    if source == "hub" and not hub_available:
+        raise ValueError("Central backlog hub is not configured or unavailable")
+    resolved_source = matches[0][0] if matches else ("local" if source == "local" or not hub_available else "hub")
+
+    mode = _hub_write_mode(hub_info, project_dir) if resolved_source == "hub" else "direct"
+    # An item that waits in the inbox itself is not in the hub file: nothing proves its content or status.
+    if not matches and (mode != "inbox" or expected or status == "ready"):
+        raise BacklogUpdateError("not_found", f"No open {resolved_source} backlog item matches '{query}'")
+    project_id = _project_ids(options, project_name, project_dir)
+
+    def described(item, updated=None):
+        updated = updated or item
+        return {"title": item["title"], "section": item["section"], "status": status or item["readiness"], "previous_status": item["readiness"],
+                "item_key": compute_item_key(project_id(resolved_source, item), resolved_source, item["section"], item["title"]),
+                "previous_content_hash": compute_content_hash(item["title"], item["details"]),
+                "content_hash": compute_content_hash(updated["title"], updated["details"])}
+
+    if mode == "inbox":
+        matched = matches[0][4] if matches else None
+        if matched:
+            _check_update(matched, status, expected, allow_promotion)
+        title = matched["title"] if matched else query
+        section_name = _hub_section_name(hub_info, explicit) if explicit else ((matched or {}).get("section") or project_name)
+        today = datetime.now().strftime("%Y-%m-%d")
+        chat_ref = f"switchboard-chat:{options.chat}" if options.chat else "Switchboard"
+        changes = (f"- **Новый статус:** `[{status}]`\n" if status else "") + (f"- **Добавить в описание:** {details_append}\n" if details_append else "")
+        if matched:
+            changes += f"- **Проверка (`content_hash` на момент записи):** `{compute_content_hash(matched['title'], matched['details'])}`\n"
+        note_body = (
+            f"---\n"
+            f"from: {project_name}\n"
+            f"to: {hub_info['name']}\n"
+            f"kind: task\n"
+            f"created: {today}\n"
+            f"status: open\n"
+            f"mode: send\n"
+            f"---\n\n"
+            f"# Обновить задачу в `{hub_info['backlog_file']}`: {title}\n\n"
+            f"- **Что изменить:** обновить пункт «{title}» в секции `### {section_name}` файла `{hub_info['backlog_file']}`, сохранив теги трудоёмкости и дату.\n"
+            f"{changes}"
+            f"- **Откуда:** {chat_ref} (проект `{project_name}`, {today}).\n"
+        )
+        note_path = _write_unique_inbox_note(hub_info["inbox_path"] / hub_info["name"], "backlog-update", _backlog_slug(title), note_body)
+        # The hub file is unchanged, so the hash stays that of the file until the note is applied.
+        return {"updated": True, "source": "hub", "mode": "inbox", "note_file": f"{hub_info['inbox_rel']}/{hub_info['name']}/{note_path.name}",
+                **(described(matched) if matched else {"title": title, "section": section_name, "status": status})}
+
+    _, rel, path, section_keys, matched = matches[0]
+    with _exclusive_file_lock(_backlog_lock_path(path)):
+        text = _read_text_bounded(path) or ""
+        parsed, _ = _parse_backlog_markdown(text)
+        fresh = [item for item in _find_matching_open_items(parsed, matched["title"], section_keys=section_keys)
+                 if _fold(item["title"]) == _fold(matched["title"])]
+        if len(fresh) != 1:
+            raise BacklogUpdateError("conflict", "Backlog file changed concurrently; retry after calling list_backlog")
+        _check_update(fresh[0], status, expected, allow_promotion)
+        lines = text.splitlines(keepends=True)
+        original = lines[fresh[0]["line"] - 1]
+        line = original.splitlines()[0]
+        entry = _updated_line(line, status, details_append)
+        lines[fresh[0]["line"] - 1] = entry + original[len(line):]
+        updated = _parse_backlog_markdown(entry)[0][0]
+        _atomic_write_text(path, "".join(lines))
+    return {"updated": True, "source": resolved_source, "mode": "direct", "file": rel, **described(fresh[0], updated), "entry": entry}
+
+
+def host_main(argv=None):
+    """Called by the app itself, never by an agent: JSON in, JSON out."""
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--host-update", action="store_true", help="update_backlog_item with the JSON arguments from stdin")
+    action.add_argument("--host-list", action="store_true", help="list_backlog with the JSON arguments from stdin")
+    parser.add_argument("--project-dir", required=True)
+    parser.add_argument("--project-name")
+    parser.add_argument("--project-id", required=True)
+    parser.add_argument("--hub-dir")
+    parser.add_argument("--hub-file")
+    parser.add_argument("--hub-inbox")
+    parser.add_argument("--allow-promotion", action="store_true", help="the app saw the user make this decision")
+    args = parser.parse_args(argv)
+    options = argparse.Namespace(
+        backlog_project=args.project_dir, backlog_project_name=args.project_name, backlog_project_id=args.project_id, backlog_hub=args.hub_dir,
+        backlog_hub_file=args.hub_file, backlog_hub_inbox=args.hub_inbox, backlog_allow_writes=args.host_update, chat="", root=None, snapshot=None)
+    try:
+        arguments = json.loads(sys.stdin.buffer.read(64 * 1024) or b"{}")
+        if not isinstance(arguments, dict):
+            raise ValueError("Arguments must be an object")
+        result = (update_backlog_item(options, arguments, allow_promotion=args.allow_promotion) if args.host_update
+                  else list_backlog(options, arguments))
+    except (ValueError, TypeError, OSError, RuntimeError) as error:
+        print(json.dumps({"error": str(error), "code": getattr(error, "code", "failed")}, ensure_ascii=False), file=sys.stderr)
+        return 1
+    sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8") + b"\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(host_main())

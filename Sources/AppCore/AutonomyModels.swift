@@ -236,3 +236,177 @@ public struct AutonomyFixRun: Codable, Hashable, Sendable {
         return seen > healthyAt && seen <= healthyAt.addingTimeInterval(Self.attribution)
     }
 }
+
+// MARK: - Backlog
+
+/// Status of an open backlog item, as its `[tag]` in Markdown. An item without a tag has none.
+public enum AutonomyBacklogStatus: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
+    case raw
+    /// Waits for the user.
+    case needsDecision = "needs_decision"
+    /// Waits for someone else.
+    case waitingExternal = "waiting_external"
+    case ready, deferred
+    public static var unknownFallback: Self { .needsDecision }
+}
+
+/// Who gave an item its status. Only the app sets it, from what it saw itself; it is never an argument of a tool.
+public enum AutonomyBacklogProvenance: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
+    case userUI, userCoordinatorTurn, groomerReady, fileTag
+    public static var unknownFallback: Self { .fileTag }
+    public var isUserConfirmed: Bool { self == .userUI || self == .userCoordinatorTurn }
+}
+
+public enum AutonomyBacklogPhase: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
+    case pending, grooming, groomed, failed
+    public static var unknownFallback: Self { .failed }
+}
+
+public struct AutonomyDecisionQuestion: Codable, Hashable, Sendable {
+    public var question: String
+    public var options: [String]
+    public var recommendation: String?
+    public init(question: String, options: [String] = [], recommendation: String? = nil) {
+        self.question = question; self.options = options; self.recommendation = recommendation
+    }
+}
+
+/// A Keychain item that the task may need: the name of its service, never an account or a secret.
+public struct AutonomyKeychainHint: Codable, Hashable, Sendable {
+    public var service: String
+    public var reason: String?
+    public init(service: String, reason: String? = nil) { self.service = service; self.reason = reason }
+}
+
+public struct AutonomyTaskSpec: Codable, Hashable, Sendable {
+    public var summary: String
+    public var predictedFiles: [String]
+    public var touchedModules: [String]
+    public var decisionQuestions: [AutonomyDecisionQuestion]
+    public var keychainHints: [AutonomyKeychainHint]
+    public var requiresDevEnvFiles: Bool
+    public var touchesProtectedPaths: Bool
+    public var effort: String?
+    public init(summary: String, predictedFiles: [String] = [], touchedModules: [String] = [], decisionQuestions: [AutonomyDecisionQuestion] = [],
+                keychainHints: [AutonomyKeychainHint] = [], requiresDevEnvFiles: Bool = false, touchesProtectedPaths: Bool = false, effort: String? = nil) {
+        self.summary = summary; self.predictedFiles = predictedFiles; self.touchedModules = touchedModules
+        self.decisionQuestions = decisionQuestions; self.keychainHints = keychainHints
+        self.requiresDevEnvFiles = requiresDevEnvFiles; self.touchesProtectedPaths = touchesProtectedPaths; self.effort = effort
+    }
+}
+
+public struct AutonomyBacklogUserDecision: Codable, Hashable, Sendable {
+    public var status: AutonomyBacklogStatus
+    public var note: String?
+    public var decidedAt: Date
+    public var provenance: AutonomyBacklogProvenance
+    public init(status: AutonomyBacklogStatus, note: String? = nil, decidedAt: Date, provenance: AutonomyBacklogProvenance) {
+        self.status = status; self.note = note; self.decidedAt = decidedAt; self.provenance = provenance
+    }
+}
+
+/// What the app knows about one backlog item beyond its Markdown line (`AutonomyLedger`, table `backlog_work_items`).
+public struct AutonomyBacklogWorkItem: Codable, Hashable, Sendable {
+    public var itemKey: String
+    public var projectID: UUID
+    /// `local` or `hub`.
+    public var source: String
+    public var section: String?
+    public var title: String
+    /// The content that the status was decided for.
+    public var contentHash: String
+    public var backlogStatus: AutonomyBacklogStatus
+    public var statusProvenance: AutonomyBacklogProvenance
+    public var phase: AutonomyBacklogPhase
+    public var attemptCount: Int
+    public var spec: AutonomyTaskSpec?
+    public var userDecision: AutonomyBacklogUserDecision?
+    public var groomedAt: Date?
+    public var updatedAt: Date
+    public init(itemKey: String, projectID: UUID, source: String, section: String?, title: String, contentHash: String,
+                backlogStatus: AutonomyBacklogStatus, statusProvenance: AutonomyBacklogProvenance, phase: AutonomyBacklogPhase = .pending,
+                attemptCount: Int = 0, spec: AutonomyTaskSpec? = nil, userDecision: AutonomyBacklogUserDecision? = nil, groomedAt: Date? = nil, updatedAt: Date) {
+        self.itemKey = itemKey; self.projectID = projectID; self.source = source; self.section = section; self.title = title
+        self.contentHash = contentHash; self.backlogStatus = backlogStatus; self.statusProvenance = statusProvenance; self.phase = phase
+        self.attemptCount = attemptCount; self.spec = spec; self.userDecision = userDecision; self.groomedAt = groomedAt; self.updatedAt = updatedAt
+    }
+
+    /// The status that counts. Everyone who can edit the file can write `[ready]`, so that tag needs a decision of the user about
+    /// this very content; `[deferred]` and `[waiting_external]` only stop work and win at once. Nil: closed, or without a status.
+    public static func effectiveStatus(fileTag: AutonomyBacklogStatus?, fileChecked: Bool, currentContentHash: String?,
+                                       ledgerItem: AutonomyBacklogWorkItem?) -> AutonomyBacklogStatus? {
+        guard !fileChecked else { return nil }
+        // What the ledger knows about older content no longer counts.
+        let known = ledgerItem.flatMap { currentContentHash == nil || $0.contentHash == currentContentHash ? $0 : nil }
+        let confirmed = known.flatMap { $0.statusProvenance.isUserConfirmed ? $0.backlogStatus : nil }
+        switch fileTag {
+        case .deferred, .waitingExternal: return fileTag
+        case .ready: return confirmed == .ready ? .ready : .needsDecision
+        // The hub file still has the old tag until the inbox note is applied.
+        case .needsDecision: return confirmed ?? .needsDecision
+        case .raw:
+            guard let known else { return .raw }
+            return known.backlogStatus == .ready && confirmed == nil ? .needsDecision : known.backlogStatus
+        case nil: return confirmed
+        }
+    }
+}
+
+/// One open item of a backlog file, for `AutonomyLedger.reconcileBacklogSnapshot`.
+public struct AutonomyBacklogSnapshotEntry: Hashable, Sendable {
+    public var itemKey: String
+    public var section: String?
+    public var title: String
+    public var contentHash: String
+    public var fileTag: AutonomyBacklogStatus?
+    public init(itemKey: String, section: String?, title: String, contentHash: String, fileTag: AutonomyBacklogStatus?) {
+        self.itemKey = itemKey; self.section = section; self.title = title; self.contentHash = contentHash; self.fileTag = fileTag
+    }
+}
+
+/// The keys of `ChatDirectoryRuntime/backlog.py`, byte for byte.
+public enum AutonomyBacklogKey {
+    public static func lengthPrefixedSHA256(_ parts: [String]) -> String {
+        var hash = SHA256()
+        for part in parts {
+            let bytes = Data(part.utf8)
+            hash.update(data: Data("\(bytes.count):".utf8)); hash.update(data: bytes)
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+    /// Python's `" ".join(text.split()).lower()`.
+    public static func normalize(_ text: String) -> String {
+        let words = text.unicodeScalars.split(whereSeparator: isPythonSpace).map { String(String.UnicodeScalarView($0)) }
+        return lowercased(words.joined(separator: " "))
+    }
+    public static func stripStatusTags(_ text: String) -> String {
+        statusTag.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: " ")
+    }
+    public static func itemKey(projectID: UUID, source: String, section: String?, title: String) -> String {
+        lengthPrefixedSHA256([projectID.uuidString.lowercased(), source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                              normalize(section ?? ""), normalize(title)])
+    }
+    public static func contentHash(title: String, details: String?) -> String {
+        lengthPrefixedSHA256([normalize(stripStatusTags(title)), normalize(stripStatusTags(details ?? ""))])
+    }
+
+    /// Written out letter by letter: a case-insensitive match would also accept other letters, such as `ſ`.
+    private static let statusTag: NSRegularExpression = {
+        let names = AutonomyBacklogStatus.allCases.map { $0.rawValue.map { $0.isLetter ? "[\($0)\($0.uppercased())]" : String($0) }.joined() }
+        return try! NSRegularExpression(pattern: "\\[(?:" + names.joined(separator: "|") + ")\\]")
+    }()
+    /// `str.split()` also splits at the four ASCII separators, which Unicode does not count as white space.
+    private static func isPythonSpace(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.isWhitespace || (0x1C...0x1F).contains(scalar.value)
+    }
+    /// `str.lower()` writes a sigma at the end of a word as `ς`; Swift does not.
+    private static func lowercased(_ text: String) -> String {
+        let scalars = Array(text.unicodeScalars)
+        guard scalars.contains("Σ") else { return scalars.map(\.properties.lowercaseMapping).joined() }
+        return scalars.indices.map { index in
+            guard scalars[index] == "Σ" else { return scalars[index].properties.lowercaseMapping }
+            let before = scalars[..<index].last { !$0.properties.isCaseIgnorable }, after = scalars[(index + 1)...].first { !$0.properties.isCaseIgnorable }
+            return before?.properties.isCased == true && after?.properties.isCased != true ? "ς" : "σ"
+        }.joined()
+    }
+}

@@ -1,0 +1,197 @@
+import AgentContract
+import AppCore
+import Foundation
+
+/// Where a status change comes from, as the caller in the app claims it.
+enum BacklogStatusUpdateOrigin: Hashable, Sendable {
+    /// The user clicked.
+    case userUI
+    /// A message of the coordinator chat; `WorkspaceModel.backlogProvenance` checks that the user wrote it.
+    case userCoordinatorTurn(chatID: String, messageID: String)
+    case background
+}
+
+struct BacklogUpdateRequest: Sendable {
+    var projectID: UUID
+    /// Title of the open item.
+    var item: String
+    var status: AutonomyBacklogStatus?
+    var detailsAppend: String?
+    /// `content_hash` of the item that the decision was made about.
+    var expectedContentHash: String?
+    /// `auto`, `local` or `hub`.
+    var source = "auto"
+    /// Another section of the hub: the name of its project.
+    var targetProject: String?
+}
+
+/// The answer of `backlog.py --host-update`. The keys are missing for a note about an item that is not in the hub file yet.
+struct BacklogUpdateResult: Codable, Hashable, Sendable {
+    var source: String
+    /// `direct`, or `inbox` when a note asks the hub to change its file.
+    var mode: String
+    var title: String
+    var section: String?
+    var status: AutonomyBacklogStatus?
+    var file: String?
+    var noteFile: String?
+    var itemKey: String?
+    var contentHash: String?
+    var previousContentHash: String?
+    enum CodingKeys: String, CodingKey {
+        case source, mode, title, section, status, file, noteFile = "note_file", itemKey = "item_key"
+        case contentHash = "content_hash", previousContentHash = "previous_content_hash"
+    }
+
+    /// The ledger row after this update; nil when there is nothing to store.
+    /// A new status belongs to whoever set it. Without one, the user's earlier decision stays only if the user wrote the text too.
+    func workItem(existing: AutonomyBacklogWorkItem?, projectID: UUID, newStatus: AutonomyBacklogStatus?, note: String?,
+                  provenance: AutonomyBacklogProvenance, now: Date) -> AutonomyBacklogWorkItem? {
+        guard let itemKey, let contentHash else { return nil }
+        var item = existing ?? AutonomyBacklogWorkItem(itemKey: itemKey, projectID: projectID, source: source, section: section, title: title, contentHash: contentHash,
+                                                       backlogStatus: .raw, statusProvenance: .fileTag, updatedAt: now)
+        item.projectID = projectID; item.section = section; item.title = title; item.updatedAt = now
+        if let newStatus {
+            item.backlogStatus = newStatus; item.statusProvenance = provenance
+            if provenance.isUserConfirmed { item.userDecision = .init(status: newStatus, note: note, decidedAt: now, provenance: provenance) }
+        } else if let existing, existing.contentHash == contentHash || (provenance.isUserConfirmed && existing.contentHash == previousContentHash) {
+            // The decision is still about this content.
+        } else {
+            guard let status else { return nil }
+            item.backlogStatus = status; item.statusProvenance = .fileTag
+        }
+        item.contentHash = contentHash
+        return item
+    }
+}
+
+/// Runs the only writer of backlog files, `ChatDirectoryRuntime/backlog.py`, outside of any chat.
+struct BacklogHostWriter: Sendable {
+    static let tool = "autonomy_backlog"
+    var script: URL
+    var timeout: TimeInterval = 20
+    private struct Refusal: Decodable { var error: String; var code: String }
+
+    static func arguments(script: URL, project: Project, ownerID: UUID, hub: BacklogHubConfig?, allowPromotion: Bool) -> [String] {
+        var arguments = ["-I", "-B", script.path, "--host-update", "--project-dir", project.path, "--project-name=" + project.name,
+                         "--project-id", ownerID.uuidString.lowercased()]
+        if let hub {
+            arguments += ["--hub-dir", hub.hubPath, "--hub-file=" + hub.backlogFile]
+            if let inbox = hub.inboxFolder { arguments.append("--hub-inbox=" + inbox) }
+        }
+        return allowPromotion ? arguments + ["--allow-promotion"] : arguments
+    }
+    static func input(_ request: BacklogUpdateRequest) throws -> Data {
+        var values = ["item": request.item, "source": request.source]
+        values["status"] = request.status?.rawValue
+        values["details_append"] = request.detailsAppend
+        values["expected_content_hash"] = request.expectedContentHash
+        values["project"] = request.targetProject
+        return try JSONEncoder().encode(values)
+    }
+
+    /// One attempt; a timeout leaves it open whether the file changed.
+    func update(_ request: BacklogUpdateRequest, project: Project, ownerID: UUID, hub: BacklogHubConfig?, allowPromotion: Bool) async throws -> BacklogUpdateResult {
+        let runner = GitRunner(executable: SwitchboardMCPServers.pythonExecutable, timeout: timeout, passesDirectoryFlag: false)
+        let output: GitRunner.Result
+        do {
+            output = try await runner.run(Self.arguments(script: script, project: project, ownerID: ownerID, hub: hub, allowPromotion: allowPromotion),
+                                          in: script.deletingLastPathComponent().path, input: Self.input(request))
+        } catch GitRunner.Failure.launch(let reason) {
+            throw Self.failure(reason)
+        } catch {
+            throw ClientFailure(L10n.text("Не удалось подтвердить изменение бэклога. Проверь файл перед повтором.",
+                                          "The backlog change could not be confirmed. Check the file before you try again."))
+        }
+        guard output.succeeded else {
+            let refusal = try? JSONDecoder().decode(Refusal.self, from: Data(output.errors.utf8))
+            throw Self.message(code: refusal?.code, detail: refusal?.error ?? String(output.errors.suffix(300)))
+        }
+        guard let result = try? JSONDecoder().decode(BacklogUpdateResult.self, from: output.output) else {
+            throw ClientFailure(L10n.text("Бэклог, вероятно, изменён, но ответ не прочитан. Проверь файл.", "The backlog was probably changed, but the reply could not be read. Check the file."))
+        }
+        return result
+    }
+
+    static func message(code: String?, detail: String) -> ClientFailure {
+        switch code {
+        case "conflict":
+            ClientFailure(L10n.text("Задача в бэклоге изменилась. Обнови список и реши ещё раз.", "The backlog item changed. Refresh the list and decide again."))
+        case "ambiguous":
+            ClientFailure(L10n.text("В бэклоге несколько таких задач. Переименуй их, чтобы заголовки различались.",
+                                    "Several backlog items match. Rename them so that their titles differ."))
+        case "not_found":
+            ClientFailure(L10n.text("Открытая задача в бэклоге не найдена.", "No such open backlog item was found."))
+        case "promotion_refused": promotionRefused
+        default: failure(detail)
+        }
+    }
+    static var promotionRefused: ClientFailure {
+        ClientFailure(L10n.text("Перевести задачу бэклога в `ready` может только пользователь.", "Only the user can move a backlog item to `ready`."))
+    }
+    private static func failure(_ detail: String) -> ClientFailure {
+        ClientFailure(L10n.text("Не удалось обновить бэклог: \(detail)", "Could not update the backlog: \(detail)"))
+    }
+}
+
+extension WorkspaceModel {
+    /// Who makes this change, from what the app itself knows. No argument of a tool reaches this.
+    func backlogProvenance(_ origin: BacklogStatusUpdateOrigin) -> AutonomyBacklogProvenance {
+        switch origin {
+        case .userUI: .userUI
+        case .userCoordinatorTurn(let chatID, let messageID):
+            chatID == coordinator.chat?.id && coordinator.trigger(for: messageID) == .user ? .userCoordinatorTurn : .fileTag
+        case .background: .fileTag
+        }
+    }
+
+    /// Changes one open backlog item and remembers who decided it.
+    @discardableResult
+    func updateBacklogItem(_ request: BacklogUpdateRequest, origin: BacklogStatusUpdateOrigin,
+                           script: URL? = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/backlog.py")) async throws -> BacklogUpdateResult {
+        let provenance = backlogProvenance(origin)
+        guard let project = project(request.projectID), !project.isRemoved else {
+            throw ClientFailure(L10n.text("Проект не найден.", "The project was not found."))
+        }
+        guard request.status != .ready || provenance.isUserConfirmed else {
+            await recordBacklogDecision(request, title: request.item, origin: origin, allowed: false)
+            throw BacklogHostWriter.promotionRefused
+        }
+        guard let script else { throw ClientFailure(L10n.text("В приложении нет модуля бэклога.", "The backlog module is missing from the app.")) }
+        // A section of another registered project belongs to that project in the ledger.
+        let target = request.targetProject.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        let owner = target.flatMap { name in state.projects.first { !$0.isRemoved && $0.name.lowercased() == name } } ?? project
+        let result = try await BacklogHostWriter(script: script).update(request, project: project, ownerID: owner.id, hub: backlogHub, allowPromotion: provenance.isUserConfirmed)
+        await recordBacklogDecision(request, title: result.title, origin: origin, allowed: true)
+        guard let key = result.itemKey else { return result }
+        let stored: Bool? = await autonomyIntake.commit { ledger in
+            let item = result.workItem(existing: try await ledger.backlogWorkItem(key: key), projectID: owner.id, newStatus: request.status, note: request.detailsAppend,
+                                       provenance: provenance, now: Date())
+            if let item { try await ledger.upsertBacklogWorkItem(item) }
+            return true
+        }
+        guard stored == true else {
+            throw ClientFailure(L10n.text("Бэклог изменён, но решение не сохранено, поэтому задача всё ещё ждёт решения.",
+                                          "The backlog was changed, but the decision was not stored, so the item still waits for one."))
+        }
+        return result
+    }
+
+    /// The status that counts for an item of a backlog file. A ledger that cannot be read confirms nothing.
+    func resolveEffectiveBacklogStatus(projectID: UUID, source: String, section: String?, title: String, fileTag: AutonomyBacklogStatus?,
+                                       fileChecked: Bool = false, currentContentHash: String?) async -> AutonomyBacklogStatus? {
+        let key = AutonomyBacklogKey.itemKey(projectID: projectID, source: source, section: section, title: title)
+        let item = try? await autonomyIntake.ledger.backlogWorkItem(key: key)
+        return AutonomyBacklogWorkItem.effectiveStatus(fileTag: fileTag, fileChecked: fileChecked, currentContentHash: currentContentHash, ledgerItem: item)
+    }
+
+    private func recordBacklogDecision(_ request: BacklogUpdateRequest, title: String, origin: BacklogStatusUpdateOrigin, allowed: Bool) async {
+        let chatID: String? = if case .userCoordinatorTurn(let chatID, _) = origin { chatID } else { nil }
+        let target = [request.status?.rawValue, CodingWorkerRedaction.redact(String(title.prefix(160)))].compactMap { $0 }.joined(separator: " ")
+        let record = AgentCapabilityRecord(tool: BacklogHostWriter.tool, capability: .writeInProject, target: target, decision: allowed ? .allowed : .denied,
+                                           requestID: UUID().uuidString, source: "autonomy", stage: allowed ? .completed : .requested, outcome: allowed ? .succeeded : nil,
+                                           reason: allowed ? AgentCapabilityRecord.Reason.autonomyBacklogStatusUpdated : AgentCapabilityRecord.Reason.autonomyBacklogPromotionRefused)
+        await capabilityLedger.record(CapabilityDecision(chatID: chatID, runID: nil, projectID: request.projectID, roleID: AgentRoleID.reader,
+                                                         agent: "switchboard", record: record, audit: false))
+    }
+}

@@ -209,4 +209,160 @@ struct AutonomyLedgerTests {
             #expect(try await other.launchAttemptCount(planID: "plan-b", stepID: "one") == 1)
         }
     }
+
+    // MARK: Backlog
+
+    private func entry(_ title: String, _ tag: AutonomyBacklogStatus?, details: String = "text", section: String? = "Work", project: UUID? = nil) -> AutonomyBacklogSnapshotEntry {
+        .init(itemKey: AutonomyBacklogKey.itemKey(projectID: project ?? self.project, source: "local", section: section, title: title), section: section, title: title,
+              contentHash: AutonomyBacklogKey.contentHash(title: title, details: details), fileTag: tag)
+    }
+    private func item(_ entry: AutonomyBacklogSnapshotEntry, _ status: AutonomyBacklogStatus, _ provenance: AutonomyBacklogProvenance) -> AutonomyBacklogWorkItem {
+        .init(itemKey: entry.itemKey, projectID: project, source: "local", section: entry.section, title: entry.title, contentHash: entry.contentHash,
+              backlogStatus: status, statusProvenance: provenance, updatedAt: now)
+    }
+
+    @Test func aBacklogItemKeepsEverythingInALedgerOfAnOlderBuild() async throws {
+        try await withLedger { ledger, file in
+            try await ledger.record(signal("x", project: project), now: now)
+            try await ledger.flush()
+            // A ledger from before the backlog table.
+            var db: OpaquePointer?
+            #expect(sqlite3_open(file.path, &db) == SQLITE_OK && sqlite3_exec(db, "DROP TABLE backlog_work_items", nil, nil, nil) == SQLITE_OK)
+            sqlite3_close(db)
+            let opened = AutonomyLedger(file: file)
+            var full = item(entry("Fix", .ready), .ready, .userUI)
+            full.phase = .groomed; full.attemptCount = 1; full.groomedAt = now
+            full.spec = AutonomyTaskSpec(summary: "Fix it", predictedFiles: ["a.swift"], touchedModules: ["AppCore"], decisionQuestions: [.init(question: "How?", options: ["A", "B"], recommendation: "A")],
+                                         keychainHints: [.init(service: "mail", reason: "test")], requiresDevEnvFiles: true, touchesProtectedPaths: true, effort: "heavy")
+            full.userDecision = .init(status: .ready, note: "Go", decidedAt: now, provenance: .userUI)
+            try await opened.upsertBacklogWorkItem(full)
+            try await opened.upsertBacklogWorkItem(full)
+            let again = AutonomyLedger(file: file)
+            #expect(try await again.backlogWorkItem(key: full.itemKey) == full)
+            #expect(try await again.backlogWorkItems(projectID: project) == [full])
+            #expect(try await again.backlogWorkItems(projectID: UUID()).isEmpty)
+            #expect(try await again.open().count == 1)
+            // Values of a newer build confirm nothing.
+            #expect(sqlite3_open(file.path, &db) == SQLITE_OK)
+            #expect(sqlite3_exec(db, "UPDATE backlog_work_items SET status_provenance = 'new', backlog_status = 'new', phase = 'new', spec_json = '{'", nil, nil, nil) == SQLITE_OK)
+            sqlite3_close(db)
+            let unknown = try #require(try await AutonomyLedger(file: file).backlogWorkItem(key: full.itemKey))
+            #expect(unknown.statusProvenance == .fileTag && unknown.backlogStatus == .needsDecision && unknown.phase == .failed && unknown.spec == nil)
+        }
+    }
+
+    @Test func aSnapshotStoresTagsAndNeverADecision() async throws {
+        try await withLedger { ledger, _ in
+            let chosen = entry("Chosen", .raw), tagged = entry("Tagged", .ready), untagged = entry("Untagged", nil), twin = entry("Twin", .raw)
+            try await ledger.upsertBacklogWorkItem(item(chosen, .ready, .userUI))
+            try await ledger.reconcileBacklogSnapshot(projectID: project, source: "local", items: [chosen, tagged, untagged, twin, twin], now: now)
+            #expect(try await ledger.backlogWorkItem(key: chosen.itemKey) == item(chosen, .ready, .userUI))
+            #expect(try await ledger.backlogWorkItem(key: tagged.itemKey) == item(tagged, .ready, .fileTag))
+            for entry in [untagged, twin] { #expect(try await ledger.backlogWorkItem(key: entry.itemKey) == nil) }
+            // New tags and content reach only the rows that came from the file.
+            let edited = [entry("Chosen", .deferred, details: "new"), entry("Tagged", .deferred, details: "new")]
+            try await ledger.reconcileBacklogSnapshot(projectID: project, source: "local", items: edited, now: now)
+            #expect(try await ledger.backlogWorkItem(key: chosen.itemKey) == item(chosen, .ready, .userUI))
+            #expect(try await ledger.backlogWorkItem(key: tagged.itemKey) == item(edited[1], .deferred, .fileTag))
+        }
+    }
+
+    /// The content hash holds the title too, so a new key with the old hash needs a title that differs only in a status tag.
+    @Test func aRenamedItemKeepsItsDecisionOnlyWhenItIsUnique() async throws {
+        let old = entry("Fix [raw] login", .raw), new = entry("Fix login", .raw)
+        #expect(old.itemKey != new.itemKey && old.contentHash == new.contentHash)
+        try await withLedger { ledger, _ in
+            try await ledger.upsertBacklogWorkItem(item(old, .ready, .userUI))
+            try await ledger.reconcileBacklogSnapshot(projectID: project, source: "local", items: [new], now: now)
+            let moved = try #require(try await ledger.backlogWorkItem(key: new.itemKey))
+            #expect(moved.statusProvenance == .userUI && moved.backlogStatus == .ready && moved.title == "Fix login")
+            #expect(try await ledger.backlogWorkItem(key: old.itemKey) == nil)
+            #expect(try await ledger.backlogWorkItems(projectID: project).count == 1)
+        }
+        let second = entry("Fix  [deferred] login [raw]", .raw)
+        #expect(second.contentHash == new.contentHash)
+        let elsewhere = entry("Fix login", .raw, section: "Other"), otherContent = entry("Fix login", .raw, details: "different")
+        // Two new items, a second old one, another section, another content, another source.
+        for (olds, news, source) in [([old], [new, second], "local"), ([old, second], [new], "local"), ([old], [elsewhere], "local"), ([old], [otherContent], "local"), ([old], [new], "hub")] {
+            try await withLedger { ledger, _ in
+                for old in olds { try await ledger.upsertBacklogWorkItem(item(old, .ready, .userUI)) }
+                try await ledger.reconcileBacklogSnapshot(projectID: project, source: source, items: news, now: now)
+                for new in news { #expect(try await ledger.backlogWorkItem(key: new.itemKey)?.statusProvenance == .fileTag) }
+                #expect(try await ledger.backlogWorkItem(key: old.itemKey)?.statusProvenance == .userUI)
+            }
+        }
+    }
+
+    @Test func aVanishedItemIsKeptForSevenDays() async throws {
+        try await withLedger { ledger, _ in
+            let gone = entry("Gone", .raw), back = entry("Back", .raw), stays = entry("Stays", .raw), day: TimeInterval = 86_400
+            for entry in [gone, back, stays] { try await ledger.upsertBacklogWorkItem(item(entry, .deferred, .userUI)) }
+            func reconcile(_ items: [AutonomyBacklogSnapshotEntry], day number: Double) async throws {
+                try await ledger.reconcileBacklogSnapshot(projectID: project, source: "local", items: items, now: now.addingTimeInterval(number * day))
+            }
+            try await reconcile([stays], day: 0)
+            #expect(try await ledger.backlogWorkItems(projectID: project).map(\.title) == ["Stays"])
+            // The first day counts, and an item that came back waits no more.
+            try await reconcile([stays, back], day: 5)
+            try await ledger.sweep(now: now.addingTimeInterval(7 * day))
+            #expect(try await ledger.backlogWorkItem(key: gone.itemKey) != nil)
+            try await ledger.sweep(now: now.addingTimeInterval(7 * day + 1))
+            #expect(try await ledger.backlogWorkItem(key: gone.itemKey) == nil)
+            #expect(try await ledger.backlogWorkItems(projectID: project).map(\.title).sorted() == ["Back", "Stays"])
+        }
+    }
+
+    @Test func aTagInTheFileNeverReplacesADecisionOfTheUser() {
+        let entry = entry("Fix", nil)
+        func status(_ tag: AutonomyBacklogStatus?, _ known: (AutonomyBacklogStatus, AutonomyBacklogProvenance)? = nil, hash: String? = nil, checked: Bool = false) -> AutonomyBacklogStatus? {
+            AutonomyBacklogWorkItem.effectiveStatus(fileTag: tag, fileChecked: checked, currentContentHash: hash ?? entry.contentHash, ledgerItem: known.map { item(entry, $0.0, $0.1) })
+        }
+        for provenance in [AutonomyBacklogProvenance.userUI, .userCoordinatorTurn] {
+            #expect(status(.ready, (.ready, provenance)) == .ready && status(.ready, (.ready, provenance), hash: "edited") == .needsDecision)
+            #expect(status(.ready, (.deferred, provenance)) == .needsDecision)
+            #expect(status(.needsDecision, (.ready, provenance)) == .ready && status(.needsDecision, (.ready, provenance), hash: "edited") == .needsDecision)
+            #expect(status(.raw, (.ready, provenance)) == .ready && status(.raw, (.ready, provenance), hash: "edited") == .raw)
+            #expect(status(nil, (.ready, provenance)) == .ready && status(nil, (.ready, provenance), hash: "edited") == nil)
+        }
+        for provenance in [AutonomyBacklogProvenance.groomerReady, .fileTag] {
+            #expect(status(.ready, (.ready, provenance)) == .needsDecision && status(.raw, (.ready, provenance)) == .needsDecision)
+            #expect(status(.needsDecision, (.ready, provenance)) == .needsDecision && status(nil, (.ready, provenance)) == nil)
+            #expect(status(.raw, (.waitingExternal, provenance)) == .waitingExternal)
+        }
+        #expect(status(.ready) == .needsDecision && status(.needsDecision) == .needsDecision && status(.raw) == .raw && status(nil) == nil)
+        for tag in [AutonomyBacklogStatus.deferred, .waitingExternal] { #expect(status(tag, (.ready, .userUI)) == tag) }
+        for tag in AutonomyBacklogStatus.allCases { #expect(status(tag, (.ready, .userUI), checked: true) == nil) }
+        #expect(AutonomyBacklogWorkItem.effectiveStatus(fileTag: .ready, fileChecked: false, currentContentHash: nil, ledgerItem: item(entry, .ready, .userUI)) == .ready)
+    }
+
+    @Test func backlogKeysMatchThePythonWriter() throws {
+        let texts = ["", "Fix login", "  Задача\u{A0}\tОДИН \n два ", "ΟΔΟΣ ΣΑΣ Σ Α.Σ", "İstanbul STRASSE ẞ", "a\u{1C}b\u{2028}c\u{85}d", "e\u{301}É 👩‍💻", "[RAW] x[Needs_Decision]y [ready][deferred]",
+                     "[raws] [ſ] [waiting external] [WAITING_EXTERNAL]", "[deferred"]
+        let script = """
+            import importlib.util, json, sys
+            spec = importlib.util.spec_from_file_location("backlog", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+            texts, project = json.load(sys.stdin.buffer)
+            print(json.dumps([[m.compute_item_key(project, " Local ", t, t), m.compute_content_hash(t, u), m._length_prefixed_hash([t, u])] for t in texts for u in texts]))
+            """
+        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let process = Process(), input = Pipe(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = ["-I", "-B", "-c", script, repository.appendingPathComponent("ChatDirectoryRuntime/backlog.py").path]
+        process.standardInput = input; process.standardOutput = output
+        try process.run()
+        input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: [texts, project.uuidString]))
+        try input.fileHandleForWriting.close()
+        let python = try JSONDecoder().decode([[String]].self, from: output.fileHandleForReading.readDataToEndOfFile())
+        process.waitUntilExit()
+        var index = 0
+        try #require(python.count == texts.count * texts.count)
+        for first in texts {
+            for second in texts {
+                #expect(python[index] == [AutonomyBacklogKey.itemKey(projectID: project, source: " Local ", section: first, title: first),
+                                          AutonomyBacklogKey.contentHash(title: first, details: second), AutonomyBacklogKey.lengthPrefixedSHA256([first, second])],
+                        "\(first.debugDescription) \(second.debugDescription)")
+                index += 1
+            }
+        }
+    }
 }

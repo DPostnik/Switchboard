@@ -432,7 +432,7 @@ struct PermissionsDocSyncTests {
             "Sources/AppCore/CoordinatorChatControlRequests.swift", "Sources/AppCore/HandoffPlan.swift", "Sources/AppCore/HandoffPlanAutoAdvance.swift",
             "Sources/AppUI/HandoffPlanHandling.swift", "Sources/AppUI/HandoffPlanView.swift", "Sources/AppUI/HandoffProposalHandling.swift",
             "Sources/AgentContract/AgentRuntimeEvents.swift", "Sources/AppCore/AutonomyLaunchGate.swift",
-            "Sources/AppUI/AutonomyPlanQueueReconciler.swift",
+            "Sources/AppUI/AutonomyPlanQueueReconciler.swift", "ChatDirectoryRuntime/backlog.py",
             "WatchdogRuntime/switchboard-watchdog.sh", "Tests/AppCoreTests/PermissionsDocSyncTests.swift",
             "Tests/AppCoreTests/AutonomyWatchdogTests.swift", "Tests/AppUITests/AutonomyWatchdogTests.swift",
         ]

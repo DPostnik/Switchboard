@@ -29,7 +29,8 @@ COORDINATOR_REASONS = ('coordinatorAllowOnce', 'coordinatorManualDeny', 'coordin
                        'autonomyFixLaunched', 'autonomyFixQuarantined', 'autonomyAutoPublishAllowed',
                        'autonomyCircuitBreakerTripped', 'autonomyStalledTaskStopped',
                        'autonomyNarrowAccessBlocked', 'autonomyLaunchGateRefused',
-                       'autonomyPlanQueueLaunched', 'autonomyPlanQueueBlocked', 'autonomyPlanQueueExpired')
+                       'autonomyPlanQueueLaunched', 'autonomyPlanQueueBlocked', 'autonomyPlanQueueExpired',
+                       'autonomyBacklogStatusUpdated', 'autonomyBacklogPromotionRefused')
 PATH_CAPABILITIES = {'read', 'writeInProject', 'writeOutside'}
 WRITE_CAPABILITIES = {'writeInProject', 'writeOutside'}
 FILE_TOOLS = {'Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob'}

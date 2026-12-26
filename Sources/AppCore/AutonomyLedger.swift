@@ -8,6 +8,8 @@ public actor AutonomyLedger {
     public static let fileName = "autonomy-ledger.sqlite"
     /// Closed incidents are kept this long; open ones forever.
     public static let retention: TimeInterval = 30 * 86_400
+    /// A backlog item that left its file keeps its row this long: it may come back, or turn out to be renamed.
+    public static let backlogOrphanRetention: TimeInterval = 7 * 86_400
     private let file: URL
     /// Closes the handle when released; dropped after a failure so the next call reopens the file.
     private final class Connection: @unchecked Sendable {
@@ -210,6 +212,101 @@ public actor AutonomyLedger {
         }
     }
 
+    // MARK: - Backlog
+
+    /// Stores what is known about an item that is in its backlog file.
+    public func upsertBacklogWorkItem(_ item: AutonomyBacklogWorkItem) throws {
+        try transaction { try Self.upsert($0, item) }
+    }
+    public func backlogWorkItem(key: String) throws -> AutonomyBacklogWorkItem? {
+        try withDatabase { try Self.backlogItems($0, where: "item_key = ?", [.text(key)]).first }
+    }
+    /// Items that are still in their files, latest first.
+    public func backlogWorkItems(projectID: UUID) throws -> [AutonomyBacklogWorkItem] {
+        try withDatabase {
+            try Self.backlogItems($0, where: "project_id = ? AND orphaned_at IS NULL ORDER BY updated_at DESC, item_key", [.text(projectID.uuidString)])
+        }
+    }
+
+    /// Compares the rows of one backlog with every open item that it holds now. A new item takes over the row of a vanished one
+    /// with the same content in the same section, if both are the only ones. The tag in the file never changes what the user or
+    /// the groomer decided, and a decision keeps the content it was made about.
+    public func reconcileBacklogSnapshot(projectID: UUID, source: String, items: [AutonomyBacklogSnapshotEntry], now: Date = Date()) throws {
+        struct Content: Hashable {
+            let section: String, hash: String
+            init(_ section: String?, _ hash: String) { self.section = AutonomyBacklogKey.normalize(section ?? ""); self.hash = hash }
+        }
+        try transaction { db in
+            var rows: [String: AutonomyBacklogWorkItem] = [:]
+            for row in try Self.backlogItems(db, where: "project_id = ? AND source = ?", [.text(projectID.uuidString), .text(source)]) { rows[row.itemKey] = row }
+            let live = Dictionary(grouping: items, by: \.itemKey)
+            var vanished = Dictionary(grouping: rows.values.filter { live[$0.itemKey] == nil }) { Content($0.section, $0.contentHash) }
+            let added = Dictionary(grouping: items.filter { rows[$0.itemKey] == nil }) { Content($0.section, $0.contentHash) }
+            for (content, entries) in added {
+                guard entries.count == 1, let entry = entries.first, live[entry.itemKey]?.count == 1, let old = vanished[content], old.count == 1 else { continue }
+                try Self.run(db, "UPDATE backlog_work_items SET item_key = ?, section = ?, title = ?, updated_at = ?, orphaned_at = NULL WHERE item_key = ?",
+                             [.text(entry.itemKey), .text(entry.section), .text(entry.title), .real(now), .text(old[0].itemKey)])
+                rows[entry.itemKey] = old[0]
+                vanished[content] = nil
+            }
+            for row in vanished.values.joined() {
+                try Self.run(db, "UPDATE backlog_work_items SET orphaned_at = COALESCE(orphaned_at, ?) WHERE item_key = ?", [.real(now), .text(row.itemKey)])
+            }
+            for (key, entries) in live {
+                try Self.run(db, "UPDATE backlog_work_items SET orphaned_at = NULL WHERE item_key = ?", [.text(key)])
+                // Two items with one title share a key, so neither can be told apart. An item without a tag has no status to store.
+                guard entries.count == 1, let entry = entries.first, let tag = entry.fileTag else { continue }
+                if let row = rows[key] {
+                    guard row.statusProvenance == .fileTag, row.backlogStatus != tag || row.contentHash != entry.contentHash else { continue }
+                    try Self.run(db, "UPDATE backlog_work_items SET backlog_status = ?, content_hash = ?, updated_at = ? WHERE item_key = ?",
+                                 [.text(tag.rawValue), .text(entry.contentHash), .real(now), .text(key)])
+                } else {
+                    try Self.upsert(db, AutonomyBacklogWorkItem(itemKey: key, projectID: projectID, source: source, section: entry.section, title: entry.title,
+                                                                contentHash: entry.contentHash, backlogStatus: tag, statusProvenance: .fileTag, updatedAt: now))
+                }
+            }
+        }
+    }
+
+    private static func upsert(_ db: OpaquePointer, _ item: AutonomyBacklogWorkItem) throws {
+        func json(_ value: (some Encodable)?) throws -> String? { try value.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) } }
+        try run(db, """
+            INSERT INTO backlog_work_items (item_key, project_id, source, section, title, content_hash, backlog_status, status_provenance, phase,
+                attempt_count, spec_json, user_decision_json, groomed_at, updated_at, orphaned_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)
+            ON CONFLICT(item_key) DO UPDATE SET project_id = excluded.project_id, source = excluded.source, section = excluded.section,
+                title = excluded.title, content_hash = excluded.content_hash, backlog_status = excluded.backlog_status,
+                status_provenance = excluded.status_provenance, phase = excluded.phase, attempt_count = excluded.attempt_count,
+                spec_json = excluded.spec_json, user_decision_json = excluded.user_decision_json, groomed_at = excluded.groomed_at,
+                updated_at = excluded.updated_at, orphaned_at = NULL
+            """, [.text(item.itemKey), .text(item.projectID.uuidString), .text(item.source), .text(item.section), .text(item.title), .text(item.contentHash),
+                  .text(item.backlogStatus.rawValue), .text(item.statusProvenance.rawValue), .text(item.phase.rawValue), .int(item.attemptCount),
+                  .text(try json(item.spec)), .text(try json(item.userDecision)), item.groomedAt.map(Value.real) ?? .text(nil), .real(item.updatedAt)])
+    }
+    private static func backlogItems(_ db: OpaquePointer, where condition: String, _ values: [Value]) throws -> [AutonomyBacklogWorkItem] {
+        let statement = try prepare(db, """
+            SELECT item_key, project_id, source, section, title, content_hash, backlog_status, status_provenance, phase, attempt_count,
+                spec_json, user_decision_json, groomed_at, updated_at FROM backlog_work_items WHERE \(condition)
+            """, values)
+        defer { sqlite3_finalize(statement) }
+        func text(_ index: Int32) -> String? { sqlite3_column_text(statement, index).map { String(cString: $0) } }
+        func date(_ index: Int32) -> Date? {
+            sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : Date(timeIntervalSince1970: sqlite3_column_double(statement, index))
+        }
+        func known<Stored: UnknownTolerantEnum>(_ index: Int32) -> Stored { text(index).flatMap(Stored.init(rawValue:)) ?? .unknownFallback }
+        func json<Stored: Decodable>(_ index: Int32) -> Stored? { text(index).flatMap { try? JSONDecoder().decode(Stored.self, from: Data($0.utf8)) } }
+        var result: [AutonomyBacklogWorkItem] = []
+        while true {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { return result }
+            guard step == SQLITE_ROW else { throw failure }
+            guard let key = text(0), let project = text(1).flatMap(UUID.init) else { continue }
+            result.append(AutonomyBacklogWorkItem(itemKey: key, projectID: project, source: text(2) ?? "", section: text(3), title: text(4) ?? "",
+                                                   contentHash: text(5) ?? "", backlogStatus: known(6), statusProvenance: known(7), phase: known(8),
+                                                   attemptCount: Int(sqlite3_column_int64(statement, 9)), spec: json(10), userDecision: json(11),
+                                                   groomedAt: date(12), updatedAt: date(13) ?? .distantPast))
+        }
+    }
+
     /// Start-up maintenance. Deletes by the closed states, so open incidents stay, also those in a state of a newer build.
     public func sweep(now: Date = Date()) throws {
         try transaction { db in
@@ -221,6 +318,8 @@ public actor AutonomyLedger {
             for table in ["incident_diagnoses", "fix_runs"] { try Self.run(db, "DELETE FROM \(table) WHERE incident NOT IN (SELECT id FROM incidents)", []) }
             try Self.run(db, "DELETE FROM fix_attempts WHERE date < ?", [cutoff])
             try Self.run(db, "DELETE FROM launch_attempts WHERE last_attempt < ?", [cutoff])
+            try Self.run(db, "DELETE FROM backlog_work_items WHERE orphaned_at IS NOT NULL AND orphaned_at < ?",
+                         [.real(now.addingTimeInterval(-Self.backlogOrphanRetention))])
         }
         try flush()
     }
@@ -334,6 +433,11 @@ public actor AutonomyLedger {
             CREATE TABLE IF NOT EXISTS fix_runs (incident TEXT PRIMARY KEY, updated REAL NOT NULL, run TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS fix_attempts (kind TEXT NOT NULL, fingerprint TEXT NOT NULL, date REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS launch_attempts (key TEXT PRIMARY KEY, attempts INTEGER NOT NULL, last_attempt REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS backlog_work_items (item_key TEXT PRIMARY KEY, project_id TEXT NOT NULL, source TEXT NOT NULL, section TEXT,
+                title TEXT NOT NULL, content_hash TEXT NOT NULL, backlog_status TEXT NOT NULL, status_provenance TEXT NOT NULL, phase TEXT NOT NULL,
+                attempt_count INTEGER NOT NULL DEFAULT 0, spec_json TEXT, user_decision_json TEXT, groomed_at REAL, updated_at REAL NOT NULL, orphaned_at REAL);
+            CREATE INDEX IF NOT EXISTS backlog_work_items_project ON backlog_work_items(project_id);
+            CREATE INDEX IF NOT EXISTS backlog_work_items_content ON backlog_work_items(project_id, content_hash);
             """)
         connection = opened
         return db

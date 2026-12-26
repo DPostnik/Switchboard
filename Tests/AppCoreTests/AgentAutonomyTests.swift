@@ -127,7 +127,9 @@ private func section(_ heading: String, in text: String) -> String {
     let readOnlyBacklog = AgentAutonomy.instructions(.init(chatDirectory: .init(backlogRead: true, backlogWrite: false)))
     #expect(readOnlyBacklog.contains("list_backlog") && !readOnlyBacklog.contains("add_backlog_item"))
     let rwBacklog = AgentAutonomy.instructions(.init(chatDirectory: .init(backlogRead: true, backlogWrite: true)))
-    #expect(rwBacklog.contains("list_backlog") && rwBacklog.contains("add_backlog_item"))
+    #expect(rwBacklog.contains("list_backlog") && rwBacklog.contains("add_backlog_item") && rwBacklog.contains("update_backlog_item"))
+    for status in AutonomyBacklogStatus.allCases { #expect(rwBacklog.contains("`\(status.rawValue)`"), "\(status)") }
+    #expect(!readOnlyBacklog.contains("update_backlog_item"))
 
     // SettingsProposalInbox omits shell-only rules when shell is off, keeping folderBoundaryRule.
     let noShellProposals = SettingsProposalInbox.instructions(shellEnabled: false)

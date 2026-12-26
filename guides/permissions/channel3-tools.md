@@ -35,7 +35,7 @@ All channel 3 servers run outside the external boundary behind the MCP relay (`S
 | `--backlog-hub` | When `SavedState.backlogHub` is configured | Central hub root (validated against `SharedRoots.refusal` and symlinks) |
 | `--backlog-hub-file` | Paired with `--backlog-hub` | Backlog markdown path inside hub |
 | `--backlog-hub-inbox` | Optional hub inbox folder | Writes hub items as `mode: send` inbox notes |
-| `--backlog-allow-writes` | Writable roles (`Editor`, `Developer`, `Routine operator`, `Operator`) and the Overview coordinator (`allowsWrites(_:coordinator:)`) | `add_backlog_item`, `close_backlog_item` (`Reader` stays read-only) |
+| `--backlog-allow-writes` | Writable roles (`Editor`, `Developer`, `Routine operator`, `Operator`) and the Overview coordinator (`allowsWrites(_:coordinator:)`) | `add_backlog_item`, `update_backlog_item`, `close_backlog_item` (`Reader` stays read-only) |
 | `--app-state` | Interactive built-in `Developer` and `Operator`, and the Overview coordinator (`appStateAllowed(roleID:coordinator:)`) | `list_scheduled_jobs`, `get_scheduled_job`, `get_project_settings`, `usage_summary`, `query_capability_ledger`, `search_chats.scheduled`, enriched `inspect_chat` (`PRAGMA query_only=ON`) |
 | `--schedule-control` | Interactive built-in `Operator` (`scheduleWriteAllowed`, with `--app-state`) | `create_scheduled_job`, `update_scheduled_job` via `ScheduleControl` atomic mailbox, including the `allow_remote_connectors` opt-in |
 | `--coding-worker` | Interactive Antigravity built-in `Developer`/`Operator` (`codingWorkerAllowed`, enabled in settings, `useSubagents != false`, never coordinator) | `run_coding_worker` (per-chat `coding-workers/<chatID>/` outside sandbox) |
@@ -138,9 +138,18 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   idempotent wakeup in `<coding-worker-report-<12hex> untrusted-data="true">` (app-exit interruption
   wakes once on next launch; user stop does not). Scheduled jobs, chat-search, `Reader`, `Editor`,
   `Routine operator`, coordinator, and non-Antigravity chats stay excluded.
-- **Project backlog (`list_backlog`, `add_backlog_item`, `close_backlog_item`, 2026-12-19):** paths
-  strictly from project root and `SavedState.backlogHub` (validated against `SharedRoots.refusal`
-  and symlinks, invariant 2); returned items marked `untrusted_data: true`.
+- **Project backlog (`list_backlog`, `add_backlog_item`, `update_backlog_item`, `close_backlog_item`,
+  2026-12-19, 2026-12-26):** paths strictly from project root and `SavedState.backlogHub` (validated
+  against `SharedRoots.refusal` and symlinks, invariant 2); returned items marked `untrusted_data: true`.
+  Open statuses: `raw`, `needs_decision`, `waiting_external`, `ready`, `deferred`; an untagged item has
+  none. `update_backlog_item` re-reads under `flock`, refuses an ambiguous title and a changed
+  `expected_content_hash`, and never moves `needs_decision` to `ready` for an agent (invariant 5).
+  `ChatDirectoryRuntime/backlog.py` is the only writer of backlog files and never opens SQLite; the app
+  runs it as `backlog.py --host-update` (`WorkspaceModel+Backlog.swift`), with `--allow-promotion` only
+  for a decision it saw the user make: a click (`userUI`) or a user turn of the coordinator
+  (`userCoordinatorTurn`). That provenance is never a tool argument and lives only in `backlog_work_items` of
+  `autonomy-ledger.sqlite`; a `[ready]` tag without it counts as `needs_decision`. Ledger reasons (tool
+  `autonomy_backlog`): `autonomyBacklogStatusUpdated`, `autonomyBacklogPromotionRefused`.
 - **Switchboard state & schedule control (`--app-state`, `--schedule-control`, 2026-12-19, 2026-12-21):**
   `--app-state` strictly for interactive built-in `Developer`/`Operator` and the coordinator (all-project read scope,
   `PRAGMA query_only=ON`, `untrusted_data: true`, redaction, non-secret metadata only, invariant 11;
