@@ -8,12 +8,13 @@ enum WorkspaceMode: Hashable { case overview, chats }
 
 /// Where Back leads in Overview.
 enum OverviewBack: Equatable {
-    case overview, project(Project), archive
+    case overview, project(Project), planArchive(Project), archive
 
     var title: String {
         switch self {
         case .overview: L10n.text("Обзор", "Overview")
         case .project(let project): project.name
+        case .planArchive: L10n.text("Архив планов", "Plan archive")
         case .archive: L10n.text("Архив", "Archive")
         }
     }
@@ -41,15 +42,17 @@ extension WorkspaceModel {
     /// Nil in Chats and on the page of all projects.
     var overviewBack: OverviewBack? {
         guard mode == .overview else { return nil }
-        if showingAttention { return overviewProject == nil ? nil : .overview }
+        let project = overviewProject, planArchive = attentionState.overviewShowingPlanArchive
+        if showingAttention { return project.map { planArchive ? .project($0) : .overview } }
         if showingArchive, archiveViewingChat, selectedChatIsArchived { return .archive }
-        return overviewProject.map(OverviewBack.project) ?? .overview
+        return project.map { planArchive ? .planArchive($0) : .project($0) } ?? .overview
     }
 
     func goBackInOverview() {
         switch overviewBack {
         case .overview: openAttention()
-        case .project: openAttention(keepingProject: true)
+        case .project: openAttention(keepingProject: true, keepingPlanArchive: false)
+        case .planArchive: openAttention(keepingProject: true)
         case .archive: archiveViewingChat = false
         case nil: break
         }

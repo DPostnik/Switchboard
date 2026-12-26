@@ -445,7 +445,7 @@ struct WorkspaceView: View {
     }
     private var page: WorkspacePage {
         if model.showingArchive { return .archive }
-        if model.showingAttention { return model.overviewProject.map { .project($0.id) } ?? .overview }
+        if model.showingAttention { return model.overviewProject.map { model.attentionState.overviewShowingPlanArchive ? .planArchive($0.id) : .project($0.id) } ?? .overview }
         return model.showingJobs ? .schedule : .chat
     }
     private var detailTitle: String {

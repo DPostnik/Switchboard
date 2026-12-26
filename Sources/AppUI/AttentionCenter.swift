@@ -79,12 +79,21 @@ import AppCore
     }
 
     /// A notification opens all projects, so the item it is about is on the page.
-    /// Without `tab` the page keeps the tab the user left.
-    func openAttention(keepingProject: Bool = false, tab: OverviewTab? = nil) {
+    /// Without `tab` the page keeps the tab the user left. The plan archive belongs to the project's page and stays with it by default.
+    func openAttention(keepingProject: Bool = false, keepingPlanArchive: Bool? = nil, tab: OverviewTab? = nil) {
         if !keepingProject { attentionState.overviewProjectID = nil }
+        if !keepingProject || keepingPlanArchive == false { attentionState.overviewShowingPlanArchive = false }
         showingArchive = false; archiveViewingChat = false; showingJobs = false
         if let tab { attentionState.overviewTab = tab }
         showingAttention = true
+    }
+    func openOverviewProject(_ id: UUID) {
+        attentionState.overviewProjectID = id
+        openAttention(keepingProject: true, keepingPlanArchive: false)
+    }
+    func openOverviewPlanArchive(for id: UUID) {
+        attentionState.overviewProjectID = id; attentionState.overviewShowingPlanArchive = true
+        openAttention(keepingProject: true)
     }
     /// The coordinator never opens as an ordinary chat: Overview shows its open panel, on the project page the user is on.
     func openCoordinator() {

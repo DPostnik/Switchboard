@@ -488,7 +488,7 @@ private func parallelChatFixture() throws -> (URL, URL) {
     model.state.defaultRoute = .direct; model.connected = true; model.authenticated = true
     let now = Date()
     let twoHoursAgo = now.addingTimeInterval(-7200)
-    let thirtyMinAgo = now.addingTimeInterval(-1800)
+    let tenMinAgo = now.addingTimeInterval(-600)
     var stale = Chat(id: "stale", projectID: project.id, title: "Stale", model: ""); stale.updated = twoHoursAgo
     var unreadChat = Chat(id: "unread", projectID: project.id, title: "Unread", model: "")
     unreadChat.updated = twoHoursAgo; unreadChat.unreadCompletionID = "turn:unread:1"
@@ -505,12 +505,13 @@ private func parallelChatFixture() throws -> (URL, URL) {
     var armedLimit = Chat(id: "armed-limit", projectID: project.id, title: "Armed limit", model: "")
     armedLimit.updated = twoHoursAgo; armedLimit.limitResume = LimitResume(resetsAt: now.addingTimeInterval(600), continueAt: now.addingTimeInterval(660))
     var protectedChat = Chat(id: "protected", projectID: project.id, title: "Protected", model: ""); protectedChat.updated = twoHoursAgo
-    var fresh = Chat(id: "fresh", projectID: project.id, title: "Fresh", model: ""); fresh.updated = thirtyMinAgo
+    var fresh = Chat(id: "fresh", projectID: project.id, title: "Fresh", model: ""); fresh.updated = tenMinAgo
+    var justStale = Chat(id: "just-stale", projectID: project.id, title: "Just stale", model: ""); justStale.updated = now.addingTimeInterval(-21 * 60)
     var busyChat = Chat(id: "busy", projectID: project.id, title: "Busy", model: ""); busyChat.updated = twoHoursAgo
     var typingChat = Chat(id: "typing", projectID: project.id, title: "Typing", model: ""); typingChat.updated = twoHoursAgo
     var queuedChat = Chat(id: "queued", projectID: project.id, title: "Queued", model: ""); queuedChat.updated = twoHoursAgo
     var attentionChat = Chat(id: "attention", projectID: project.id, title: "Attention", model: ""); attentionChat.updated = twoHoursAgo
-    model.state.chats = [stale, unreadChat, pinnedChat, activeJobChat, failedChat, unfinishedChat, unarmedLimit, armedLimit, protectedChat, fresh, busyChat, typingChat, queuedChat, attentionChat]
+    model.state.chats = [stale, unreadChat, pinnedChat, activeJobChat, failedChat, unfinishedChat, unarmedLimit, armedLimit, protectedChat, fresh, busyChat, typingChat, queuedChat, attentionChat, justStale]
     var triageCalls: [String] = []
     model.turnTriageOverride = { chat in
         triageCalls.append(chat.id)
@@ -528,7 +529,7 @@ private func parallelChatFixture() throws -> (URL, URL) {
     model.chatID = typingChat.id; model.draft = "unsent draft"
     model.state.queuedMessages = [QueuedMessage(id: "q1", threadID: queuedChat.id, projectID: project.id, text: "Later", model: "", effort: "")]
     let archived = await model.runAutoArchivePass(now: now)
-    #expect(archived == ["stale", "unarmed-limit"])
+    #expect(archived == ["stale", "unarmed-limit", "just-stale"])
     #expect(model.isArchived("stale"))
     #expect(model.state.chats.first { $0.id == "stale" }?.isAutoArchived == true)
     #expect(model.isArchived("unarmed-limit"))
@@ -556,6 +557,9 @@ private func parallelChatFixture() throws -> (URL, URL) {
     #expect(resolved)
     model.setAutoArchiveTimeout(.fourHours)
     #expect(!model.autoArchiveCandidates(now: now).contains("attention"))
+    #expect(model.state.autoArchiveTimeoutMinutes == 240 && model.state.autoArchiveTimeoutHours == 4)
+    model.setAutoArchiveTimeout(.twentyMinutes)
+    #expect(model.state.autoArchiveTimeoutMinutes == 20 && model.state.autoArchiveTimeoutHours == nil)
     model.setAutoArchiveTimeout(.oneHour)
     let archivedAfterResolve = await model.runAutoArchivePass(now: now)
     #expect(archivedAfterResolve.contains("attention"))

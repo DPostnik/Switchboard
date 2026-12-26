@@ -88,14 +88,43 @@ import Testing
     #expect(CodexDecoding.transcriptItem(.object(["id": .string("unknown"), "type": .string("future")])) == nil)
 }
 
+@Test func autoArchiveTimeoutMovesTheOldDefaultOnceAndKeepsLongerChoices() throws {
+    func legacy(_ hours: Int?) throws -> SavedState {
+        var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(SavedState())) as? [String: Any])
+        object["autoArchiveTimeoutHours"] = hours
+        return try JSONDecoder().decode(SavedState.self, from: JSONSerialization.data(withJSONObject: object))
+    }
+    for (hours, stored, moved) in [(nil, .twentyMinutes, .twentyMinutes), (1, .oneHour, .twentyMinutes), (4, .fourHours, .fourHours), (24, .oneDay, .oneDay),
+                                   (72, .threeDays, .threeDays), (7, .twentyMinutes, .twentyMinutes)] as [(Int?, AutoArchiveTimeout, AutoArchiveTimeout)] {
+        var state = try legacy(hours)
+        #expect(state.resolvedAutoArchiveTimeout == stored)
+        let applied = state.applyAutoArchive20MinDefault()
+        #expect(applied && state.resolvedAutoArchiveTimeout == moved && state.autoArchiveTimeoutHours == (hours == 1 ? nil : hours))
+        // A later choice of 1 hour survives the next launch.
+        state.autoArchiveTimeoutMinutes = 60; state.autoArchiveTimeoutHours = 1
+        var restored = try JSONDecoder().decode(SavedState.self, from: JSONEncoder().encode(state))
+        let repeated = restored.applyAutoArchive20MinDefault()
+        #expect(!repeated && restored.resolvedAutoArchiveTimeout == .oneHour)
+    }
+    var chosen = SavedState(); chosen.autoArchiveTimeoutMinutes = 60; chosen.autoArchiveTimeoutHours = 1
+    chosen.applyAutoArchive20MinDefault()
+    #expect(chosen.resolvedAutoArchiveTimeout == .oneHour)
+}
+
 @Test func turnTriageContractTimeoutAndHeuristic() throws {
     var state = SavedState()
-    #expect(state.resolvedAutoArchiveTimeout == .oneHour)
+    #expect(state.resolvedAutoArchiveTimeout == .twentyMinutes && AutoArchiveTimeout.twentyMinutes.interval == 1200)
     state.autoArchiveTimeoutHours = 24
     #expect(state.resolvedAutoArchiveTimeout == .oneDay)
     #expect(AutoArchiveTimeout.threeDays.interval == 72 * 3600)
     #expect(AutoArchiveTimeout.fourHours.title(language: .english) == "4h")
     #expect(AutoArchiveTimeout.fourHours.title(language: .russian) == "4 ч")
+    #expect(AutoArchiveTimeout.allCases.map { $0.title(language: .english) } == ["20m", "1h", "4h", "24h", "3d"])
+    #expect(AutoArchiveTimeout.allCases.map { $0.title(language: .russian) } == ["20 мин", "1 ч", "4 ч", "24 ч", "3 дн"])
+    #expect(AutoArchiveTimeout.allCases.map(\.legacyHours) == [nil, 1, 4, 24, 72])
+    // Minutes win over the hours an older build stored.
+    state.autoArchiveTimeoutMinutes = 60
+    #expect(state.resolvedAutoArchiveTimeout == .oneHour)
 
     let noQuestion = #","question":"","context":"","options":[]}"#, input = try TurnTriage.encode(.init(title: "Plan", messages: []))
     let validated = try TurnTriage.validate(#"{"decision":"waiting","summary":"Waiting for plan options\nfrom user""# + noQuestion, input: input)

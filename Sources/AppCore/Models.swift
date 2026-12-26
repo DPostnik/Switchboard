@@ -477,13 +477,18 @@ public struct SavedState: Codable, Sendable {
     public var coordinatorModel: CoordinatorModelChoice?
     /// The unsent message in the coordinator's field; absent when it is empty.
     public var coordinatorDraft: String?
-    /// Absent means on: Switchboard checks hourly and archives chats inactive longer than `resolvedAutoArchiveTimeout`.
+    /// Absent means on: Switchboard regularly archives done chats inactive longer than `resolvedAutoArchiveTimeout`.
     public var autoArchiveInactiveChats: Bool?
     public var isAutoArchiveEnabled: Bool { autoArchiveInactiveChats != false }
-    /// Inactivity timeout in hours (`AutoArchiveTimeout`); absent defaults to 1 hour.
+    /// Inactivity timeout in minutes (`AutoArchiveTimeout`); absent falls back to `autoArchiveTimeoutHours`.
+    public var autoArchiveTimeoutMinutes: Int?
+    /// The same timeout in whole hours, for states of older builds and for a downgrade.
     public var autoArchiveTimeoutHours: Int?
+    /// One-time move of the 1-hour default to 20 minutes (`applyAutoArchive20MinDefault`).
+    public var autoArchive20MinDefaultApplied: Bool?
     public var resolvedAutoArchiveTimeout: AutoArchiveTimeout {
-        autoArchiveTimeoutHours.flatMap(AutoArchiveTimeout.init(rawValue:)) ?? .oneHour
+        autoArchiveTimeoutMinutes.flatMap(AutoArchiveTimeout.init(rawValue:))
+            ?? autoArchiveTimeoutHours.flatMap(AutoArchiveTimeout.init(legacyHours:)) ?? .defaultTimeout
     }
     /// Default model of new chats for agents whose models come from their sessions (Gemini CLI), by agent ID; absent or
     /// empty keeps the agent's own default. `model` stays the setting of the first agent with listed models.

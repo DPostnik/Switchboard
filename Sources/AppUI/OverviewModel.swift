@@ -292,6 +292,30 @@ struct OverviewCompletedPlan: Identifiable, Equatable {
     }
 }
 
+/// A plan in a project's plan archive: completed, or unfinished and closed, replaced or stale.
+enum OverviewArchivedPlan: Identifiable, Equatable {
+    case completed(OverviewCompletedPlan), old(OverviewPlanProgress)
+
+    var id: String { switch self { case .completed(let plan): plan.id; case .old(let plan): plan.id } }
+    var title: String { switch self { case .completed(let plan): plan.title; case .old(let plan): plan.title } }
+    var steps: [OverviewPlanStep] { switch self { case .completed(let plan): plan.steps; case .old(let plan): plan.steps } }
+    var archivedAt: Date {
+        switch self {
+        case .completed(let plan): plan.finishedAt
+        case .old(let plan): plan.closedAt ?? plan.lastActivity
+        }
+    }
+    var isCompleted: Bool { if case .completed = self { true } else { false } }
+    /// Closed by the user or replaced by a newer version.
+    var isClosed: Bool { if case .old(let plan) = self { plan.closedAt != nil } else { false } }
+    var canRestore: Bool { isClosed }
+
+    func matches(query: String) -> Bool {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty || title.localizedCaseInsensitiveContains(query) || steps.contains { $0.title.localizedCaseInsensitiveContains(query) }
+    }
+}
+
 enum OverviewProjectFilter: CaseIterable, Hashable {
     case visible, all, hidden
 
@@ -319,8 +343,6 @@ struct OverviewProjectStatus: Identifiable, Equatable {
     /// The title of the latest chat; nil without chats.
     let lastWork: String?
     let lastActivity: Date?
-    /// The project's latest completed handoff plan.
-    var completedPlan: OverviewCompletedPlan? = nil
     var id: UUID { project.id }
     var tooltip: String { [project.path, lastWork].compactMap(\.self).joined(separator: "\n") }
 
@@ -413,8 +435,9 @@ struct ProjectPageSnapshot: Equatable {
     let notices: [String]
     /// The project has cards, messages or resolved messages; the section reads them itself.
     let showsWaiting: Bool
-    let unfinishedPlans: [OverviewPlanProgress]
-    let completedPlans: [OverviewCompletedPlan]
+    /// The unfinished plans without the old and the closed ones, which wait in the plan archive.
+    let activePlans: [OverviewPlanProgress]
+    let archivedPlanCount: Int
     let overview: ProjectOverview?
     /// Rows show the time of today's chats and the date of older ones.
     let day: Date
@@ -538,6 +561,14 @@ extension WorkspaceModel {
         return computed
     }
 
+    /// The plan archive of a project, the latest first. Without `now` it uses the cached unfinished plans.
+    func overviewArchivedPlans(for projectID: UUID, now: Date? = nil) -> [OverviewArchivedPlan] {
+        let unfinished = now.map { overviewUnfinishedPlans(now: $0) } ?? overviewUnfinishedPlans()
+        let plans = overviewCompletedPlans.filter { $0.projectID == projectID }.map(OverviewArchivedPlan.completed)
+            + unfinished.filter { $0.isOld && $0.targetProjectID == projectID }.map(OverviewArchivedPlan.old)
+        return plans.sorted { ($0.archivedAt, $0.id) > ($1.archivedAt, $1.id) }
+    }
+
     /// One line per unfinished plan and per project's latest completed plan, for the app log.
     func handoffPlanLogLines(now: Date = Date()) -> [String] {
         func line(_ id: String, _ project: UUID, _ status: String, _ done: Int, _ total: Int, _ date: Date, _ title: String) -> String {
@@ -569,11 +600,10 @@ extension WorkspaceModel {
         }
         var active = Set(allOverviewChats.lazy.filter { if case .inProgress = $0.state { true } else { false } }.map(\.chat.projectID))
         active.formUnion(overviewPlans.lazy.filter { $0.health == .running }.map(\.targetProjectID))
-        let completed = Dictionary(overviewCompletedPlans.map { ($0.projectID, $0) }) { latest, _ in latest }
         return state.projects.filter { !$0.isRemoved }.map { project in
             let chat = latest[project.id].map { chats[$0] }
             return OverviewProjectStatus(project: project, isHidden: project.isHidden, isActive: active.contains(project.id),
-                                         lastWork: chat?.title, lastActivity: chat?.updated, completedPlan: completed[project.id])
+                                         lastWork: chat?.title, lastActivity: chat?.updated)
         }.sorted {
             if $0.isActive != $1.isActive { return $0.isActive }
             return ($0.lastActivity ?? .distantPast) > ($1.lastActivity ?? .distantPast)
@@ -653,8 +683,8 @@ extension WorkspaceModel {
             notices: notices ?? overviewModuleNotices(project),
             // The list of chats names the waiting ones, so the section above it keeps only the cards.
             showsWaiting: attention.resolved.contains { projectID(of: $0) == project.id } || hasWaitingCards,
-            unfinishedPlans: overviewUnfinishedPlans().filter { $0.targetProjectID == project.id },
-            completedPlans: overviewCompletedPlans.filter { $0.projectID == project.id },
+            activePlans: overviewPlans.filter { $0.targetProjectID == project.id },
+            archivedPlanCount: overviewArchivedPlans(for: project.id).count,
             overview: resolvedOverview,
             day: Calendar.current.startOfDay(for: now))
     }

@@ -17,10 +17,11 @@ struct OverviewView: View {
     static var contentWidth: CGFloat { .ui(1080) }
 
     /// What the page scrolls: each starts at its top.
-    private struct PageID: Hashable { let project: UUID?, tab: OverviewTab? }
+    private struct PageID: Hashable { let project: UUID?, planArchive: Bool, tab: OverviewTab? }
 
     var body: some View {
         let project = model.overviewProject
+        let showsPlanArchive = project != nil && model.attentionState.overviewShowingPlanArchive
         let tab = project == nil ? model.attentionState.overviewTab : nil
         let everything = project == nil ? model.overviewWaiting : []
         VStack(spacing: 0) {
@@ -32,13 +33,14 @@ struct OverviewView: View {
             }
             ScrollView {
                 Group {
-                    if let project { projectPage(project) }
+                    if let project, showsPlanArchive { planArchivePage(project) }
+                    else if let project { projectPage(project) }
                     else if tab == .needsYou { needsYouTab(everything) }
                     else { projectsTab(everything) }
                 }.frame(maxWidth: Self.contentWidth, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(16)).frame(maxWidth: .infinity)
                 .background(OverlayScrollers())
             }
-            .id(PageID(project: project?.id, tab: tab))
+            .id(PageID(project: project?.id, planArchive: showsPlanArchive, tab: tab))
             // Outside the scroll view, so the panel keeps its state between the projects and a project's page.
             if tab != .needsYou, model.coordinator.home != nil {
                 OverviewCoordinatorView(model: model, coordinator: model.coordinator, pageHeight: height, contentWidth: Self.contentWidth)
@@ -56,7 +58,7 @@ struct OverviewView: View {
         return OverviewPlanProgress.tabLink(model.overviewPlans.filter { visible.contains($0.targetProjectID) }) { model.project($0)?.name }
     }
 
-    private func openProject(_ id: UUID) { model.attentionState.overviewProjectID = id }
+    private func openProject(_ id: UUID) { model.openOverviewProject(id) }
 
     // MARK: Projects tab
 
@@ -106,7 +108,8 @@ struct OverviewView: View {
                 if isShown {
                     ForEach(old) { plan in
                         let name = model.project(plan.targetProjectID)?.name
-                        OverviewPlanLine(old: plan, summaryProject: name ?? plan.steps.first?.projectName, projectName: name, model: model).equatable()
+                        OverviewPlanLine(old: plan, summaryProject: name ?? plan.steps.first?.projectName, projectName: name,
+                                         isExpanded: model.attentionState.expandedOverviewPlanIDs.contains(plan.id), model: model).equatable()
                     }
                 }
             }
@@ -130,10 +133,7 @@ struct OverviewView: View {
             if shown.isEmpty {
                 Text(L10n.text("Проекты не найдены.", "No projects found.")).font(.ui(.callout)).foregroundStyle(AppPalette.muted)
             }
-            VStack(alignment: .leading, spacing: 0) { ForEach(shown) { status in
-                statusRow(status)
-                if let plan = status.completedPlan { OverviewPlanLine(completed: plan, projectName: model.project(plan.projectID)?.name, model: model).equatable().padding(.leading, .ui(20)).padding(.trailing, .ui(8)).padding(.bottom, .ui(4)) }
-            } }.padding(.horizontal, .ui(-8))
+            VStack(alignment: .leading, spacing: 0) { ForEach(shown) { statusRow($0) } }.padding(.horizontal, .ui(-8))
         }
     }
 
@@ -166,6 +166,12 @@ struct OverviewView: View {
         let showingResolved = showingResolved
         return OverviewProjectPageContent(snapshot: model.projectPageSnapshot(project), showingResolved: showingResolved, model: model) {
             waitingSection(model.overviewWaiting.filter { $0.project == project.id && !$0.item.isChat }, project: project)
+        }.equatable()
+    }
+
+    private func planArchivePage(_ project: Project) -> some View {
+        OverviewPlanArchivePage(project: project, plans: model.overviewArchivedPlans(for: project.id), day: Calendar.current.startOfDay(for: Date()), model: model) {
+            closingPlans = OverviewPlanClosing(plans: $0)
         }.equatable()
     }
 
@@ -476,19 +482,29 @@ private struct OverviewProjectPageContent<Waiting: View>: View, Equatable {
         }
     }
 
-    /// Every plan of the project: in progress, completed, old and closed.
+    /// The plans in progress, and one row that opens the archive with all others.
     @ViewBuilder private func plans(_ project: Project) -> some View {
-        let unfinished = snapshot.unfinishedPlans, completed = snapshot.completedPlans
-        if !unfinished.isEmpty || !completed.isEmpty {
-            OverviewPageHeader(title: L10n.text("Планы", "Plans"), note: "\(unfinished.count + completed.count)").padding(.top, .ui(24))
-            ForEach(unfinished.filter { !$0.isOld }) {
+        let active = snapshot.activePlans, archived = snapshot.archivedPlanCount
+        if !active.isEmpty {
+            OverviewPageHeader(title: L10n.text("Планы", "Plans"), note: "\(active.count)").padding(.top, .ui(24))
+            ForEach(active) {
                 OverviewPlanBox(plan: $0, projectName: project.name, isExpanded: model.attentionState.expandedOverviewPlanIDs.contains($0.id), model: model)
                     .equatable().padding(.top, .ui(8))
             }
-            ForEach(completed) { OverviewPlanLine(completed: $0, projectName: project.name, model: model).equatable().padding(.top, .ui(8)) }
-            ForEach(unfinished.filter(\.isOld)) {
-                OverviewPlanLine(old: $0, summaryProject: nil, projectName: project.name, model: model).equatable().padding(.top, .ui(8))
+        }
+        if archived > 0 {
+            Button { model.openOverviewPlanArchive(for: project.id) } label: {
+                HStack(spacing: .ui(8)) {
+                    Image(systemName: "archivebox").font(.ui(size: 12)).foregroundStyle(AppPalette.muted).accessibilityHidden(true)
+                    Text(L10n.text("Архив планов", "Plan archive")).font(.ui(.callout).weight(.medium)).foregroundStyle(AppPalette.ink)
+                    Text("\(archived)").font(.ui(.caption).weight(.medium)).monospacedDigit().foregroundStyle(AppPalette.muted)
+                        .padding(.horizontal, .ui(6)).padding(.vertical, .ui(1)).background(AppPalette.subtle, in: Capsule())
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.ui(size: 9, weight: .semibold)).foregroundStyle(AppPalette.muted).accessibilityHidden(true)
+                }.accessibilityElement(children: .combine)
             }
+            .buttonStyle(OverviewCardStyle(wash: .clear, compact: true)).padding(.horizontal, .ui(-8)).padding(.top, .ui(active.isEmpty ? 24 : 8))
+            .help(L10n.text("Выполненные, закрытые, заменённые и старые планы", "Completed, closed, replaced and stale plans"))
         }
     }
 
@@ -510,6 +526,62 @@ private struct OverviewProjectPageContent<Waiting: View>: View, Equatable {
     private func chatRow(_ row: ProjectPageSnapshot.ChatRow) -> some View {
         OverviewProjectChatRow(row: row, day: snapshot.day, model: model).equatable()
             .padding(.top, .ui(2)).padding(.horizontal, .ui(-14)) // The rows' icons line up with the headers; only the hover fill sticks out.
+    }
+}
+
+/// A project's completed, closed, replaced and stale plans. Compared by value and lazy, like the project's page.
+private struct OverviewPlanArchivePage: View, Equatable {
+    let project: Project
+    let plans: [OverviewArchivedPlan]
+    /// A new day changes the dates in the rows.
+    let day: Date
+    let model: WorkspaceModel
+    let close: ([OverviewPlanProgress]) -> Void
+    @State private var search = ""
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.project == rhs.project && lhs.plans == rhs.plans && lhs.day == rhs.day && lhs.model === rhs.model
+    }
+
+    var body: some View {
+        let shown = plans.filter { $0.matches(query: search) }, expanded = model.attentionState.expandedOverviewPlanIDs
+        LazyVStack(alignment: .leading, spacing: 0) {
+            header
+            if plans.isEmpty {
+                note(L10n.text("В архиве нет планов.", "The plan archive is empty."))
+            } else {
+                AppSearchField(prompt: L10n.text("Найти план или шаг", "Find a plan or step"), text: $search, clearable: true)
+                    .frame(maxWidth: .ui(320)).padding(.top, .ui(12)).padding(.bottom, .ui(4))
+                if shown.isEmpty { note(L10n.text("Планы не найдены.", "No plans found.")) }
+            }
+            ForEach(shown) { line($0, isExpanded: expanded.contains($0.id)).equatable().padding(.top, .ui(8)) }
+        }
+    }
+
+    private var header: some View {
+        let closable = plans.compactMap { if case .old(let plan) = $0, plan.canClose { plan } else { nil } }
+        return HStack(spacing: .ui(8)) {
+            HStack(alignment: .firstTextBaseline, spacing: .ui(8)) {
+                Text(L10n.text("Архив планов", "Plan archive")).font(.ui(.title2).weight(.semibold)).foregroundStyle(AppPalette.ink).fixedSize()
+                Text("\(plans.count)").font(.ui(.callout)).monospacedDigit().foregroundStyle(AppPalette.muted).fixedSize()
+                Text(verbatim: project.name).font(.ui(.callout)).foregroundStyle(AppPalette.muted).lineLimit(1).help(project.path)
+            }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+            Spacer(minLength: .ui(8))
+            if closable.count > 1 {
+                Button(L10n.text("Закрыть планы…", "Close plans…")) { close(closable) }.buttonStyle(AppButtonStyle(kind: .text, compact: true)).fixedSize()
+            }
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(.ui(.callout)).foregroundStyle(AppPalette.muted).padding(.top, .ui(12))
+    }
+
+    private func line(_ plan: OverviewArchivedPlan, isExpanded: Bool) -> OverviewPlanLine {
+        switch plan {
+        case .completed(let plan): OverviewPlanLine(completed: plan, projectName: project.name, isExpanded: isExpanded, model: model)
+        case .old(let plan): OverviewPlanLine(old: plan, summaryProject: nil, projectName: project.name, isExpanded: isExpanded, model: model)
+        }
     }
 }
 
@@ -682,7 +754,7 @@ struct OverviewTileView: View, Equatable {
         .accessibilityElement(children: .contain)
     }
 
-    private func openProject() { model.attentionState.overviewProjectID = tile.id }
+    private func openProject() { model.openOverviewProject(tile.id) }
 
     private func row(_ entry: OverviewChat) -> some View {
         OverviewChatRowButton(chat: entry.chat, style: OverviewCardStyle(wash: .clear, compact: true), help: entry.tileTooltip()) {
@@ -834,29 +906,29 @@ private struct OverviewPlanLine: View, Equatable {
     let steps: [OverviewPlanStep]
     let projectName: String?
     let action: Action
+    let isExpanded: Bool
     let model: WorkspaceModel
 
-    init(completed plan: OverviewCompletedPlan, projectName: String?, model: WorkspaceModel) {
+    init(completed plan: OverviewCompletedPlan, projectName: String?, isExpanded: Bool, model: WorkspaceModel) {
         id = plan.id; title = plan.title; summary = plan.summary(); steps = plan.steps
         symbol = plan.hasIssues ? "exclamationmark.circle" : "checkmark.circle"
         action = .none
-        self.projectName = projectName; self.model = model
+        self.projectName = projectName; self.isExpanded = isExpanded; self.model = model
     }
-    /// `summaryProject` is nil on the project's own page.
-    init(old plan: OverviewPlanProgress, summaryProject: String?, projectName: String?, model: WorkspaceModel) {
+    /// `summaryProject` is nil in the project's own plan archive.
+    init(old plan: OverviewPlanProgress, summaryProject: String?, projectName: String?, isExpanded: Bool, model: WorkspaceModel) {
         id = plan.id; title = plan.title; summary = plan.summary(project: summaryProject); steps = plan.steps
         symbol = plan.closedAt == nil ? "clock" : "archivebox"
         action = plan.closedAt != nil ? .restore : plan.canClose ? .close : .none
-        self.projectName = projectName; self.model = model
+        self.projectName = projectName; self.isExpanded = isExpanded; self.model = model
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.title == rhs.title && lhs.summary == rhs.summary && lhs.symbol == rhs.symbol && lhs.steps == rhs.steps
-            && lhs.projectName == rhs.projectName && lhs.action == rhs.action && lhs.model === rhs.model
+            && lhs.projectName == rhs.projectName && lhs.action == rhs.action && lhs.isExpanded == rhs.isExpanded && lhs.model === rhs.model
     }
 
     var body: some View {
-        let isExpanded = model.attentionState.expandedOverviewPlanIDs.contains(id)
         VStack(alignment: .leading, spacing: .ui(2)) {
             HStack(spacing: .ui(8)) {
                 Button { model.attentionState.expandedOverviewPlanIDs.formSymmetricDifference([id]) } label: {
@@ -904,8 +976,8 @@ private struct OverviewClosePlansSheet: View {
         let selected = plans.map(\.id).filter { !kept.contains($0) }
         VStack(alignment: .leading, spacing: .ui(12)) {
             Text(L10n.text("Закрыть планы", "Close plans")).font(.ui(.title3).weight(.semibold)).foregroundStyle(AppPalette.ink).accessibilityAddTraits(.isHeader)
-            Text(L10n.text("Незапущенные карточки этих планов будут сняты. Чаты и история останутся, каждый план можно вернуть в «Старых планах».",
-                           "Unlaunched cards of these plans will be withdrawn. Chats and history stay, and you can restore each plan from Old plans."))
+            Text(L10n.text("Незапущенные карточки этих планов будут сняты. Чаты и история останутся, каждый план можно вернуть из архива планов.",
+                           "Unlaunched cards of these plans will be withdrawn. Chats and history stay, and you can restore each plan from the plan archive."))
                 .font(.ui(.callout)).foregroundStyle(AppPalette.muted).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: .ui(10)) {

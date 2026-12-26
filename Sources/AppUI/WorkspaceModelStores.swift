@@ -92,6 +92,8 @@ enum OverviewTab: Hashable { case projects, needsYou }
     private(set) var showingAttention = false
     /// The project whose page Overview shows; nil shows the tiles of all projects.
     var overviewProjectID: UUID?
+    /// That project's page shows its plan archive.
+    var overviewShowingPlanArchive = false
     /// Projects whose tile shows all its chats. In memory only, so tiles are collapsed after an app restart.
     var expandedOverviewTileIDs: Set<UUID> = []
     /// Handoff plans whose steps a tile lists; in memory only, like the tiles.

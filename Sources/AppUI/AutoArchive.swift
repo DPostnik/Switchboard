@@ -18,11 +18,12 @@ extension WorkspaceModel {
 
     func setAutoArchiveTimeout(_ timeout: AutoArchiveTimeout) {
         guard state.resolvedAutoArchiveTimeout != timeout else { return }
-        state.autoArchiveTimeoutHours = timeout.rawValue
+        state.autoArchiveTimeoutMinutes = timeout.rawValue
+        state.autoArchiveTimeoutHours = timeout.legacyHours
         persist()
     }
 
-    /// Active chats eligible for hourly auto-archiving: done (`ChatState`), inactive longer than `autoArchiveInactivityThreshold`,
+    /// Active chats eligible for auto-archiving: done (`ChatState`), inactive longer than `autoArchiveInactivityThreshold`,
     /// not pinned, protected, unread, open or running an active job, and not needed by an unfinished handoff plan. Never the coordinator.
     func autoArchiveCandidates(now: Date = Date()) -> [String] {
         guard state.isAutoArchiveEnabled, !shuttingDown else { return [] }
@@ -88,7 +89,7 @@ extension WorkspaceModel {
         return archived
     }
 
-    /// Periodic hourly pass that archives inactive chats while the app runs, with a catch-up pass after Mac wake.
+    /// Periodic pass that archives inactive chats while the app runs, with a catch-up pass after Mac wake.
     func startAutoArchiveClock() {
         if autoArchiveWakeObserver == nil {
             autoArchiveWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(

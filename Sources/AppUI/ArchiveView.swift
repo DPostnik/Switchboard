@@ -10,7 +10,7 @@ struct ArchiveView: View {
     @State private var showingSettings = false
     /// Narrows the list and the search to one project; nil shows every project.
     @State private var projectFilter: UUID?
-    /// When true, shows only chats archived automatically by the hourly pass, newest first.
+    /// When true, shows only chats archived automatically, newest first.
     @State private var autoArchivedOnly = false
     /// Chats whose messages match the search, with a snippet, from the local chat index, and the search they answer.
     @State private var textMatches: (query: String, matches: [String: String]) = ("", [:])
@@ -400,8 +400,8 @@ struct ArchiveView: View {
                     )
                     .disabled(!model.state.isAutoArchiveEnabled)
                 }
-                Text(L10n.text("Раз в час проверяет неактивные чаты. Пропускает закреплённые, непрочитанные, занятые, с ошибкой, активной задачей, ожидающие действия и твоего ответа. Ждёт ли чат ответа, проверяет выбранная модель сводок или лёгкая модель, примерно через 2 минуты после ответа агента.",
-                               "Checks inactive chats every hour. Skips pinned, unread, busy, failed, active-job, and action-waiting chats, and chats waiting for your reply. About 2 minutes after an agent's reply, the chosen summary model or a light model checks whether the chat waits for you."))
+                Text(L10n.text("Каждые 5 минут проверяет неактивные чаты. Пропускает закреплённые, непрочитанные, занятые, с ошибкой, активной задачей, ожидающие действия и твоего ответа. Ждёт ли чат ответа, проверяет выбранная модель сводок или лёгкая модель, примерно через 2 минуты после ответа агента.",
+                               "Checks inactive chats every 5 minutes. Skips pinned, unread, busy, failed, active-job, and action-waiting chats, and chats waiting for your reply. About 2 minutes after an agent's reply, the chosen summary model or a light model checks whether the chat waits for you."))
                     .font(.ui(.caption))
                     .foregroundStyle(AppPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)

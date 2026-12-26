@@ -442,12 +442,12 @@ struct ChatRunState: Equatable {
         set { transcript.replace(newValue) }
     }
     @Published var localHistoryNotice: String?
-    /// Periodic hourly pass that archives inactive chats (`AutoArchive.swift`).
+    /// Periodic pass that archives inactive chats (`AutoArchive.swift`).
     var autoArchiveTask: Task<Void, Never>?
     var autoArchiveWakeObserver: NSObjectProtocol?
     var autoArchiveInitialDelay: Duration = .seconds(120)
     var autoArchiveWakeDelay: Duration = .seconds(30)
-    var autoArchiveInterval: Duration = .seconds(3600)
+    var autoArchiveInterval: Duration = .seconds(300)
     var autoArchivePassRunning = false
     /// Waiting and running checks of finished turns by chat, and the last of them, which the next one waits for (`TurnChecks.swift`).
     var turnCheckTimers: [String: Task<Void, Never>] = [:]
@@ -955,6 +955,7 @@ struct ChatRunState: Equatable {
         if state.applyCodexSolDefault() { persist() }
         if state.applyCodexSol62Default() { persist() }
         if state.applyClaudeOpus56Default() { persist() }
+        if state.applyAutoArchive20MinDefault() { persist() }
         normalizeInterruptedCrossReviewsOnLaunch()
         await bootNormalizeInterruptedCodingWorkers()
         archiveOlderCoordinators()

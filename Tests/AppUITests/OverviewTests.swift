@@ -661,10 +661,14 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
     let remote = try #require(model.remoteHandoffPlan(for: member))
     #expect(remote.steps.map(\.result) == ["done", nil, "not_done"] && remote.completedCount == 2)
 
-    // The status row names only the latest plan, and a completed plan is no work in progress.
+    // A completed plan is no work in progress: only the plan archive of its project has it.
     let statuses = Dictionary(uniqueKeysWithValues: model.overviewProjectStatuses.map { ($0.id, $0) })
-    #expect(statuses[app.id]?.completedPlan?.title == "Clean" && statuses[other.id]?.completedPlan?.title == "Tie" && statuses[app.id]?.isActive == false)
+    #expect(statuses[app.id]?.isActive == false && statuses[other.id]?.isActive == false)
     #expect(model.overviewUnfinishedPlans().isEmpty && model.overviewTiles([]).allSatisfy(\.plans.isEmpty))
+    let archived = model.overviewArchivedPlans(for: app.id), page = model.projectPageSnapshot(app)
+    #expect(archived.map(\.title) == ["Clean", "Older", "Not done", "Failed", "Skipped"] && archived.allSatisfy { $0.isCompleted && !$0.isClosed && !$0.canRestore })
+    #expect(archived[0].archivedAt == now && archived[3].steps.map(\.chatID) == ["broken"])
+    #expect(page.activePlans.isEmpty && page.archivedPlanCount == 5 && model.overviewArchivedPlans(for: other.id).map(\.title) == ["Tie"])
     #expect(model.handoffPlanLogLines().contains { $0.hasPrefix("Handoff plan \(clean.id.prefix(8)) [\(app.name)] completed 3/3 ") })
 }
 
@@ -709,6 +713,68 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
     let lines = model.handoffPlanLogLines()
     #expect(lines.count == 8 && lines.contains { $0.hasPrefix("Handoff plan \(idle.id.prefix(8)) ") && $0.contains(" closed 0/2 ") }
             && lines.contains { $0.contains(" stale:neverLaunchedInArchivedChat 0/2 ") && $0.hasSuffix("Missing") })
+}
+
+@Test @MainActor func oldPlansMoveToThePlanArchiveOfTheirProjectAndComeBack() throws {
+    let fixture = try OverviewFixture(enabled: false), now = Date(), project = fixture.project
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    func plan(_ title: String, daysAgo: Double, in target: Project? = nil, status: HandoffPlanStepStatus = .pending, replaced: Bool = false) -> HandoffPlan {
+        let date = now.addingTimeInterval(-daysAgo * 86_400), target = target ?? project
+        let step = HandoffPlanStep(title: "Step of \(title)", targetProjectID: target.id, targetProjectName: target.name, prompt: "p", status: status,
+                                   completedAt: status == .completed ? date : nil)
+        var plan = HandoffPlan(sourceChatID: "live", title: title, steps: [step], createdAt: date, updatedAt: date)
+        if replaced { plan.replacedAt = date; plan.replacedByID = "new" }
+        return plan
+    }
+    let active = plan("Active", daysAgo: 1), stale = plan("Stale", daysAgo: 9), done = plan("Done", daysAgo: 2, status: .completed)
+    let replaced = plan("Replaced", daysAgo: 3, replaced: true), elsewhere = plan("Elsewhere", daysAgo: 10, in: fixture.other)
+    let model = try planFixture([active, stale, done, replaced, elsewhere], chats: [fixture.chat("live")], in: fixture)
+    func archive() -> [OverviewArchivedPlan] { model.overviewArchivedPlans(for: project.id) }
+    func page() -> ProjectPageSnapshot { model.projectPageSnapshot(project) }
+
+    #expect(archive().map(\.title) == ["Done", "Replaced", "Stale"] && archive().map(\.isCompleted) == [true, false, false])
+    #expect(archive().map(\.isClosed) == [false, true, false] && archive().map(\.canRestore) == [false, true, false])
+    #expect(page().activePlans.map(\.title) == ["Active"] && page().archivedPlanCount == 3)
+    #expect(model.overviewArchivedPlans(for: fixture.other.id).map(\.title) == ["Elsewhere"])
+    // With time the active plan grows old too.
+    #expect(model.overviewArchivedPlans(for: project.id, now: now.addingTimeInterval(8 * 86_400)).map(\.title) == ["Active", "Done", "Replaced", "Stale"])
+
+    #expect(model.closeHandoffPlan(active.id))
+    #expect(page().activePlans.isEmpty && page().archivedPlanCount == 4 && archive().first?.title == "Active" && archive().first?.canRestore == true)
+    #expect(model.restoreHandoffPlan(active.id))
+    #expect(page().activePlans.map(\.title) == ["Active"] && page().archivedPlanCount == 3 && !archive().contains { $0.id == active.id })
+
+    func found(_ query: String) -> [String] { archive().filter { $0.matches(query: query) }.map(\.title) }
+    #expect(found("  ").count == 3 && found(" STALE ") == ["Stale"] && found("step of rep") == ["Replaced"] && found("Active").isEmpty)
+}
+
+@Test @MainActor func backFromThePlanArchiveLeadsToTheProject() async throws {
+    let fixture = try OverviewFixture(enabled: false), model = fixture.model, project = fixture.project
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let step = fixture.chat("step"), archived = fixture.chat("archived") { $0.archived = true }
+    model.state.chats = [step, archived]
+    model.openOverviewProject(project.id)
+    #expect(model.showingAttention && model.overviewBack == .overview && !model.attentionState.overviewShowingPlanArchive)
+    model.openOverviewPlanArchive(for: project.id)
+    #expect(model.showingAttention && model.overviewProject == project && model.overviewBack == .project(project))
+    // A step's chat goes back to the plan archive, an archived one through the chat archive.
+    await model.openChat(step)
+    #expect(!model.showingAttention && model.overviewBack == .planArchive(project))
+    model.goBackInOverview()
+    #expect(model.showingAttention && model.attentionState.overviewShowingPlanArchive)
+    await model.openChat(archived)
+    #expect(model.overviewBack == .archive)
+    model.goBackInOverview()
+    #expect(model.showingArchive && model.overviewBack == .planArchive(project))
+    model.goBackInOverview()
+    #expect(model.showingAttention && model.overviewBack == .project(project))
+    model.goBackInOverview()
+    #expect(model.showingAttention && model.overviewProject == project && !model.attentionState.overviewShowingPlanArchive && model.overviewBack == .overview)
+    // All projects and another project's page start without the archive.
+    model.openOverviewPlanArchive(for: project.id); model.openAttention()
+    #expect(model.overviewBack == nil && !model.attentionState.overviewShowingPlanArchive)
+    model.openOverviewPlanArchive(for: project.id); model.openOverviewProject(fixture.other.id)
+    #expect(model.overviewProject == fixture.other && model.overviewBack == .overview)
 }
 
 @Test @MainActor func aClosedPlanWithdrawsItsCardSurvivesARestartAndComesBack() async throws {
@@ -990,16 +1056,27 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
                             status: index == 0 ? .completed : .pending)
         })
     }
+    // The plan archive: a completed, a closed and two stale plans.
+    model.handoffPlans += ["p3", "p4", "p5", "p6"].map { id in
+        let date = Date().addingTimeInterval(-10 * 86_400)
+        return HandoffPlan(id: id, sourceChatID: "x", title: "Earlier work \(id)", steps: titles.enumerated().map { index, title in
+            HandoffPlanStep(id: "\(id)-\(index)", title: title, targetProjectID: projects[0].id, targetProjectName: names[0], prompt: "p", status: id == "p3" ? .completed : .pending)
+        }, createdAt: date, updatedAt: date)
+    }
+    model.mutateHandoffPlanControl(for: "p3") { $0.stepChatIDs = ["p3-0": "Read before"] }
+    model.mutateHandoffPlanControl(for: "p4") { $0.closedAt = Date() }
     model.mutateHandoffPlanControl(for: "p1") { $0.stepChatIDs = ["p1-1": "Fix the header"]; $0.autoAdvanceEnabled = true }
     model.mutateHandoffPlanControl(for: "p2") { $0.stepChatIDs = ["p2-1": "Where the project goes next"]; $0.autoAdvanceEnabled = true; $0.pausedReason = .turnFailed }
     _ = model.state.hideProject(projects[5].id)
     defer { InterfaceZoom.shared.set(1) }
     for (theme, zoom) in [(AppTheme.swissZinc, 1), (.midnightSlate, 1), (.swissZinc, 1.4)] as [(AppTheme, Double)] {
         AppThemeStore.shared.set(theme); InterfaceZoom.shared.set(zoom)
-        for (name, project, tab) in [("tiles", nil, .projects), ("tiles-expanded", nil, .projects), ("needs-you", nil, .needsYou), ("project", projects[0].id, .projects)] as [(String, UUID?, OverviewTab)] {
+        for (name, project, tab) in [("tiles", nil, .projects), ("tiles-expanded", nil, .projects), ("needs-you", nil, .needsYou), ("project", projects[0].id, .projects),
+                                     ("plan-archive", projects[0].id, .projects)] as [(String, UUID?, OverviewTab)] {
             model.attentionState.overviewProjectID = project; model.attentionState.overviewTab = tab
+            model.attentionState.overviewShowingPlanArchive = name == "plan-archive"
             model.attentionState.expandedOverviewTileIDs = name == "tiles-expanded" ? [projects[0].id] : []
-            model.attentionState.expandedOverviewPlanIDs = name == "tiles-expanded" ? ["p1", "p2"] : []
+            model.attentionState.expandedOverviewPlanIDs = name == "tiles-expanded" ? ["p1", "p2"] : name == "plan-archive" ? ["p3"] : []
             model.attentionState.overviewProjectFilter = name == "tiles-expanded" ? .all : .visible
             try capture(OverviewView(model: model), size: NSSize(width: 995, height: name == "tiles-expanded" ? 1500 : 748), theme,
                         to: folder.appendingPathComponent("\(name)-\(theme.isDark ? "dark" : "light")-\(zoom)-\(language).png"))

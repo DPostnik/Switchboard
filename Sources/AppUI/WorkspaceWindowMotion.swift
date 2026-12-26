@@ -41,7 +41,7 @@ struct TitlebarModeSwitch: NSViewRepresentable {
 }
 
 /// What fills the window beside the sidebar.
-enum WorkspacePage: Hashable { case overview, project(UUID), schedule, archive, chat }
+enum WorkspacePage: Hashable { case overview, project(UUID), planArchive(UUID), schedule, archive, chat }
 
 /// Softens a change of the page or the sidebar. The window is laid out once, at its final size, and Core Animation moves the
 /// picture: an animated sidebar laid out the whole conversation again at every width, two or three frames in all.

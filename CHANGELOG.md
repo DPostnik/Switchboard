@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Completed, closed, replaced and stale handoff plans now leave the Overview project rows at once and open from one Plan archive row on the project's page, with search, steps, chat links and Restore; done chats are now auto-archived after 20 minutes by default (checked every 5 minutes; a stored 1-hour timeout moves to 20 minutes once, longer ones stay).
+
 - A restart requested by an agent no longer waits forever for the same chat: after 2 minutes of silence the app stops that chat's hung turn or leftover background tasks, 30 seconds later it stops waiting for them, and the `lifecycle` log names what holds a pending restart.
 
 - Overview project pages and the normal-mode Chat Archive now scroll smoothly without frame drops even during background chat activity: Overview project pages flatten plans and chats into a lazy value-compared list with cached plan state and single-pass plan rows, while the Archive loads incrementally (40 chats initially, +50 on scroll or via "Show more"), searches across the entire archive, and preserves your exact scroll position after opening and closing an archived chat.
