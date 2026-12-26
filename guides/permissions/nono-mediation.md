@@ -1,6 +1,6 @@
 # External boundary (`nono`), access sets & mediation
 
-Companion guide to [`PERMISSIONS.md`](../../PERMISSIONS.md) (§1, §3, §4, §5). State described: 2026-12-25.
+Companion guide to [`PERMISSIONS.md`](../../PERMISSIONS.md) (§1, §3, §4, §5). State described: 2026-12-26.
 
 ## Access sets (`AccessPresetCatalog.all`)
 
@@ -121,6 +121,15 @@ Retained until 7-day Wave 7 soak completes (Wave 4A-4):
     directly and fail closed with `.invalidAllowedDomains` if no valid hostnames remain.
   - `Project.proxyCredentials` injects phantom tokens in `envVar` and real Keychain secrets via
     `nono`'s host-side proxy (`--trust-proxy-ca` only when configured), never for Reader/Editor.
+- **No shell for shell-off ACP workers (`denyShellExecution`, 2026-12-26):** a chat worker whose role
+  has the shell off (`Reader`, the Overview coordinator) and every `ACPGenerationRunner` worker get
+  Seatbelt `(deny process-exec* …)` rules for `sh`, `bash`, `zsh`, `dash`, `csh`, `tcsh`, `ksh` and
+  Homebrew `bash`/`zsh`/`fish` with their Cellar targets (`ExternalSandboxPlan.shellDenyRules`). They
+  are last in the session rules, and `deny shell exec` is part of `plan.authority`.
+  - Other interpreters stay executable (`python3` runs the MCP relay), so `ACPIntegration.decide`
+    (`shellOff`) and the read-only grants stay necessary. An approved project MCP server that starts
+    through a shell script does not start in such a worker.
+  - Never on for Claude (its launcher is a zsh script) or Codex (shell off is an approximation there).
 - **Grant provenance & teardown:** `GrantOrigin` (`Project.grantOrigins`) records `addedAt`,
   `source`, optional `chatID` and `reason` (metadata only, invariant 1), shown in Project Settings
   and audited by `access-review`. `ProcessGroupTerminator` snapshots and terminates both the worker

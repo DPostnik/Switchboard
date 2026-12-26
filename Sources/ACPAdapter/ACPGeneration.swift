@@ -128,6 +128,7 @@ actor ACPGenerationRunner {
         )
         input.attachmentDirectories = []
         input.modelDomains = ["*.googleapis.com"]
+        input.denyShellExecution = true
         return input
     }
 

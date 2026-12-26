@@ -35,8 +35,8 @@ All channel 3 servers run outside the external boundary behind the MCP relay (`S
 | `--backlog-hub` | When `SavedState.backlogHub` is configured | Central hub root (validated against `SharedRoots.refusal` and symlinks) |
 | `--backlog-hub-file` | Paired with `--backlog-hub` | Backlog markdown path inside hub |
 | `--backlog-hub-inbox` | Optional hub inbox folder | Writes hub items as `mode: send` inbox notes |
-| `--backlog-allow-writes` | Writable roles (`Editor`, `Developer`, `Routine operator`, `Operator`) | `add_backlog_item`, `close_backlog_item` (`Reader` stays read-only) |
-| `--app-state` | Interactive built-in `Developer` and `Operator` (`appStateAllowed`) | `list_scheduled_jobs`, `get_scheduled_job`, `get_project_settings`, `usage_summary`, `query_capability_ledger`, `search_chats.scheduled`, enriched `inspect_chat` (`PRAGMA query_only=ON`) |
+| `--backlog-allow-writes` | Writable roles (`Editor`, `Developer`, `Routine operator`, `Operator`) and the Overview coordinator (`allowsWrites(_:coordinator:)`) | `add_backlog_item`, `close_backlog_item` (`Reader` stays read-only) |
+| `--app-state` | Interactive built-in `Developer` and `Operator`, and the Overview coordinator (`appStateAllowed(roleID:coordinator:)`) | `list_scheduled_jobs`, `get_scheduled_job`, `get_project_settings`, `usage_summary`, `query_capability_ledger`, `search_chats.scheduled`, enriched `inspect_chat` (`PRAGMA query_only=ON`) |
 | `--schedule-control` | Interactive built-in `Operator` (`scheduleWriteAllowed`, with `--app-state`) | `create_scheduled_job`, `update_scheduled_job` via `ScheduleControl` atomic mailbox, including the `allow_remote_connectors` opt-in |
 | `--coding-worker` | Interactive Antigravity built-in `Developer`/`Operator` (`codingWorkerAllowed`, enabled in settings, `useSubagents != false`, never coordinator) | `run_coding_worker` (per-chat `coding-workers/<chatID>/` outside sandbox) |
 | `--chat-archive` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`) | `archive_chat`, `unarchive_chat` (`chat-archive-requests/` outside sandbox) |
@@ -121,18 +121,21 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   strictly from project root and `SavedState.backlogHub` (validated against `SharedRoots.refusal`
   and symlinks, invariant 2); returned items marked `untrusted_data: true`.
 - **Switchboard state & schedule control (`--app-state`, `--schedule-control`, 2026-12-19, 2026-12-21):**
-  `--app-state` strictly for interactive built-in `Developer`/`Operator` (all-project read scope,
+  `--app-state` strictly for interactive built-in `Developer`/`Operator` and the coordinator (all-project read scope,
   `PRAGMA query_only=ON`, `untrusted_data: true`, redaction, non-secret metadata only, invariant 11;
   Antigravity gets `--max-observation-bytes 9000`). `--schedule-control` strictly for interactive
   built-in `Operator` (`ScheduleControl` atomic claim/receipt mailbox; `roleID`, `precondition`,
   `route`, one-time runs, deletion stay owner-only in UI; no auto-retry, invariant 13).
 - **Overview coordinator & archive (`OverviewCoordinator.swift`, `ChatArchiveHandling.swift`,
-  2026-12-24, 2026-12-25):** ordinary chat of the backlog hub (else first visible project) keeping
-  that project's chat role (`Developer` on `super-wiki`) and Claude/Codex/Antigravity picker, while
-  zeroing `extraRoots`, `keychainItems`, `proxyCredentials`, and `RoleAddOn`
-  (`AgentRole.profile(for:coordinator:)`, `Chat.permissions(in:)`). Accepted residual risk: retains
-  shell and writes inside its project folder while reading other chats (`CoordinatorNote` is
-  instruction-only). Role cannot be changed from composer or phone; picker lists only `.chatDirectory`
+  2026-12-24, 2026-12-26):** ordinary chat of the backlog hub (else first visible project) with a
+  strict `Reader` role on Claude, Codex and Antigravity, whatever role the project or the stored chat
+  has (`Chat.resolvedRole`, `AgentRole.profile(for:coordinator:)`): no shell, no file writes (no
+  `research/`), no connectors, extra roots, Keychain items, proxy credentials or `RoleAddOn`; network,
+  web search and the app browser stay. It changes state only through its tools here: backlog writes,
+  handoffs and plans, archive and chat control; it also gets `--app-state` and cross-review, never
+  diagnostics, `app_log`, restart, schedule control or a coding worker. An ordinary `Reader` chat gets
+  none of these exceptions. Accepted residual risk: Codex approximates the missing shell with its
+  read-only sandbox. Role cannot be changed from composer or phone; picker lists only `.chatDirectory`
   agents with empty `unmet` (no fallback); new conversation/provider switch refused while undecided
   cards, queued messages, parked tabs, background work, coding workers, cross-reviews, limit-resume,
   or restart-wait are open. Never auto-archived, refuses `keepActive` removal and `skipVerifyBuild`,

@@ -224,7 +224,9 @@ public enum ChatDirectory {
     /// Read-only Switchboard state tools (`--app-state`) are limited to interactive chats in the built-in
     /// `Developer` or `Operator` roles (user decision 3a.2, 2026-12-19). `Reader`, `Editor`, `Routine operator`,
     /// custom roles, `nil`, scheduled runs, chat-search, diagnostics-only and `--references` stay excluded.
-    public static func appStateAllowed(roleID: String?) -> Bool {
+    /// The Overview coordinator, a Reader, keeps them (user decision 2026-12-26).
+    public static func appStateAllowed(roleID: String?, coordinator: Bool = false) -> Bool {
+        if coordinator { return true }
         guard let roleID else { return false }
         return roleID == AgentRoleID.developer || roleID == AgentRoleID.fullOperator
     }

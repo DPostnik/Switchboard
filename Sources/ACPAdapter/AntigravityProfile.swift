@@ -97,8 +97,8 @@ public enum AntigravityProfile {
     }
 
     /// The Developer shape (file writes, shell and network on, prompts answered by the user or by the external boundary)
-    /// and Operator. Roles without network (Editor) or read-only roles (Reader) stay refused while fallback paths remain
-    /// outside the boundary; the integration itself adds the prompts requirement.
+    /// and Operator. `AgentPermissionSupport.acpPromptPolicy` drops file writes and shell under the external boundary, so
+    /// Reader runs there only; a role without network (Editor) stays refused.
     static let roleRequirements: Set<AgentRoleRequirement> = [.fileWrites, .shell, .network]
 
     /// `antigravity usage --json`, checked signed in on 1.6.2 (2026-12-22): one JSON line with `status` and

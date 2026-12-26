@@ -14,7 +14,7 @@ Companion guide to [`PERMISSIONS.md`](../../PERMISSIONS.md) (§4, §5, §8). Sta
 | Access requests (channel 4) | Per-chat `$SWITCHBOARD_SETTINGS_PROPOSALS` folder under boundary (thread ID or `codex-<uuid>` mapped in `settings-proposals-authors.json`); native path has none | Per-chat `$SWITCHBOARD_SETTINGS_PROPOSALS` folder (session ID) under boundary and CLI sandbox | Per-chat `$SWITCHBOARD_SETTINGS_PROPOSALS` folder under boundary (`AgentAutonomy` + `SettingsProposalInbox` via `_meta.antigravity.systemPrompt.append` + resumed `<switchboard-instructions>`) |
 | Request card & continuation | Author comes from folder (`SettingsProposalInbox.load`), never agent-written `chat`. Known author gets in-chat card (Mac & Web); Apply/Reject removes file and queues one fixed continuation. Unusable/no-op files queue `SettingsProposalOutcome.unusable` (rate-limited). `SettingsProposalBoundary` warns on no-effect `addCommands` | Same (`WorkspaceModel+SettingsProposals.swift`) | Same (`WorkspaceModel+SettingsProposals.swift`) |
 | Credentials | `CODEX_HOME/auth.json` inside provider home | Profile Keychain item read by app outside; bare token sent on stdin line 1 to zsh launcher -> fd 3; `CLAUDE_CODE_OAUTH_SCOPES` preserved. Worker replaced when `<10 min` remain; falls back to CLI sandbox within 5 min of expiry so CLI renews Keychain | Dedicated `Switchboard/antigravity/` (`--gemini-dir` + `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`); file token inside provider home; macOS login Keychain and `~/.gemini` untouched |
-| Ineligible cases | Operator, no network without `modelDomains`, command sandbox off, helper unverified, unrunnable trusted command (`ps` and `sysctl -n` exempt): native sandbox + visible RU/EN notice once per worker | Codex's cases + missing/expiring token; command sandbox off shows notice | Command sandbox off, unrunnable trusted command, missing helper, rollback switch: primary ACP process + visible RU/EN notice; Reader & Editor refused (`unsupportedPermissions`) |
+| Ineligible cases | Operator, no network without `modelDomains`, command sandbox off, helper unverified, unrunnable trusted command (`ps` and `sysctl -n` exempt): native sandbox + visible RU/EN notice once per worker | Codex's cases + missing/expiring token; command sandbox off shows notice | Command sandbox off, unrunnable trusted command, missing helper, rollback switch: primary ACP process + visible RU/EN notice for roles with a shell and prompts; `Reader` and every other role of `ACPIntegration.requiresBoundary` fail (`notSent`), never on the primary process; Editor refused (`unsupportedPermissions`) |
 | Revocation | Changed `plan.authority` / scope replaces worker on next send (`ProcessGroupTerminator`) | Changed `plan.authority` / launch replaces process group + separate-group descendants (`ProcessGroupTerminator`, SIGTERM 3 s -> SIGKILL), stops relay, deletes worker folder | Changed `plan.authority` / scope stops worker tree (`ProcessGroupTerminator`), deletes worker folder, starts new worker and resumes session |
 
 ## Fail-closed shell decision matrix (`AgentCommandPolicy.decideBash`)
@@ -95,8 +95,18 @@ another worktree. Nothing answers a request from this verdict yet.
   (`unattended`). `turnProgressV1` (`ACPGenerationRunner`, shared with `planReviewV1`) summarizes long
   turns inside a read-only, shell-off, network-restricted `nono` worker (`0o700`
   `.turn-progress-workspace`) and fails closed on any tool call or permission request.
-- **Roles:** Developer, Routine operator, and Operator are accepted; Reader and Editor stay refused
-  (`unsupportedPermissions`) while fallback paths remain outside the boundary.
+- **Roles (2026-12-26):** Developer, Routine operator, Operator and, under the external boundary,
+  Reader are accepted. Editor stays refused (`unsupportedPermissions`: no network).
+  - Reader needs a `nono` worker. `ACPIntegration.requiresBoundary` (read-only files, shell off or
+    `approvals == .never`, except the unrestricted role) makes `prepare` and `ensureTransport` fail with
+    `notSent` when no boundary can be planned. There is no fallback to the primary process. With the
+    rollback switch on, the role is refused up front.
+  - Three layers hold it: `nono` grants the project read-only (plus `research/`), `denyShellExecution`
+    closes shell executables ([`nono-mediation.md`](nono-mediation.md)), and `ACPIntegration.decide`
+    refuses commands (`shellOff`) and writes outside `research/` (`outsideBoundary`), while allowing
+    attached MCP server calls (`kind: "execute"` with structured `ServerName` + `ToolName`/`Uri` and
+    no shell command field, verified live on Antigravity 1.6.2).
+  - Only connectors stay an approximation for Reader; the coordinator's strict Reader has none.
 
 ## Provider, remote & surface decisions
 

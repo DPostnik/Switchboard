@@ -415,6 +415,16 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
     public static let browserMachRendezvousRules = [
         "(allow mach-register (global-name-regex #\"^[A-Za-z0-9._-]+\\.MachPortRendezvousServer\\.[0-9]+$\"))"
     ]
+    /// The role has no shell and its provider needs none to start: the session cannot execute a shell (`shellDenyRules`).
+    public var denyShellExecution = false
+    /// Seatbelt matches the resolved file, so Homebrew's `bin` links also need their Cellar targets. Other interpreters
+    /// (`python3` runs the MCP relay) stay executable: the adapter's own refusal of commands is the first layer.
+    public static let shellDenyRules = [
+        "/bin/sh", "/bin/bash", "/bin/zsh", "/bin/dash", "/bin/csh", "/bin/tcsh", "/bin/ksh",
+        "/opt/homebrew/bin/bash", "/opt/homebrew/bin/zsh", "/opt/homebrew/bin/fish",
+        "/usr/local/bin/bash", "/usr/local/bin/zsh", "/usr/local/bin/fish",
+    ].map { "(deny process-exec* (literal \"\($0)\"))" }
+        + ["(deny process-exec* (regex #\"^/(opt/homebrew|usr/local)/Cellar/(bash|zsh|fish)/[^/]+/bin/[^/]+$\"))"]
     /// When non-nil, outbound network is filtered through nono's HTTP CONNECT proxy to only these hostnames.
     /// Set for roles without network (provider model API hosts only) or when the project specifies `allowedDomains`.
     public var allowedDomains: [String]? = nil
@@ -477,12 +487,13 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
             + " except " + ProjectSecretFiles.templates.joined(separator: ",") + " in " + secretFileRoots.joined(separator: ",")]
         let development = readsDevelopmentEnv ? ["session reads " + ProjectSecretFiles.development.joined(separator: ",") + " in " + project] : []
         let browserMach = allowBrowserMachRendezvous ? ["browser mach-register"] : []
+        let shellDeny = denyShellExecution ? ["deny shell exec"] : []
         let network = allowedDomains.map { ["network allow " + $0.joined(separator: ",")] } ?? []
         let proxyCreds = proxyCredentials.map {
             "proxy cred \($0.name) \($0.upstream) \(ProxyCredentialRule.keyringURI($0)) \($0.envVar) \($0.injectHeader ?? "Authorization") \($0.credentialFormat ?? "Bearer {}")"
         }
         return ["project " + project] + paths + mediated + executableDirectories.map { "exec " + $0 } + secrets + development
-            + deniedSecretFiles.map { "closed file " + $0 } + browserMach + network + proxyCreds
+            + deniedSecretFiles.map { "closed file " + $0 } + browserMach + shellDeny + network + proxyCreds
     }
 
     /// Environment the wrapped process receives on top of the provider's: a private temp folder inside the grants,
@@ -603,6 +614,7 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
         if allowBrowserMachRendezvous {
             sessionSeatbeltRules += ExternalSandboxPlan.browserMachRendezvousRules
         }
+        if denyShellExecution { sessionSeatbeltRules += Self.shellDenyRules }
         if !sessionSeatbeltRules.isEmpty {
             document["unsafe_macos_seatbelt_rules"] = sessionSeatbeltRules
         }
@@ -685,6 +697,9 @@ public enum ExternalSandboxPlanner {
         /// `allow_domain`) is active: roles without network (`Editor`) get only these; projects with `allowedDomains` get
         /// these unioned with the project's list. Empty keeps roles without network on the native fallback.
         public var modelDomains: [String] = []
+        /// Deny shell executables to a role with the shell off. Only for providers that start without a shell (ACP): Claude's
+        /// launcher is a zsh script.
+        public var denyShellExecution = false
         public init(project: String, profile: AgentPermissionProfile, providerHome: URL, providerExecutable: URL, resources: URL?,
                     workflowDirectories: [URL] = [], workerID: String = String(UUID().uuidString.lowercased().prefix(8)),
                     home: URL = FileManager.default.homeDirectoryForCurrentUser) {
@@ -916,6 +931,7 @@ public enum ExternalSandboxPlanner {
         }.map(\.path)
         result.readsDevelopmentEnv = effective.developmentEnvFiles == true && effective.shell == .on && result.secretFileRoots.contains(project)
         result.allowBrowserMachRendezvous = effective.shell == .on && effective.commandSandbox?.browserMachRendezvous == true
+        result.denyShellExecution = input.denyShellExecution && effective.shell == .off
         result.allowedDomains = resolvedAllowedDomains
         if effective.shell == .on && effective.network, let creds = effective.commandSandbox?.proxyCredentials {
             result.proxyCredentials = ProxyCredentialRule.usable(creds)

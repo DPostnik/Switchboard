@@ -16,7 +16,8 @@ import AppCore
 /// secret `.env` denial, Keychain denial and mediated commands; the adapter applies the role's command inspection
 /// (`deny`/`ask` lists) and allows ordinary inside-boundary requests with `allow_once` (ledger reason `boundary`). On the
 /// native fallback path every prompt goes to the user (an unattended turn's are refused, see `decide`); in Operator (`isUnrestricted`) every prompt is allowed with
-/// `allow_once` (`unrestrictedRole`). The app never selects `allow_always` or `reject_always`.
+/// `allow_once` (`unrestrictedRole`). A role the primary process cannot hold (`requiresBoundary`, such as Reader) runs under
+/// the boundary or not at all. The app never selects `allow_always` or `reject_always`.
 /// Never retries a request after uncertain delivery and never answers a request it does not recognize except with -32601.
 public actor ACPIntegration: AgentIntegration {
     public nonisolated let events: AsyncStream<AgentEvent>
@@ -577,7 +578,10 @@ public actor ACPIntegration: AgentIntegration {
         let state = tool ?? ACPTurn.ACPToolState(title: request.toolCall.title ?? call, started: Date())
         let underBoundary = workers[session]?.connection === connection
         let settingsInbox = workers[session]?.inbox
-        let decision = Self.decide(state, turn: turn, profile: sessionProfiles[session], underBoundary: underBoundary, settingsInbox: settingsInbox)
+        var attachedMCPServers = Set(sessionMCP[session]?.keys.map { $0 } ?? [])
+        for server in sessionProjectMCP[session] ?? [] { attachedMCPServers.insert(server.name) }
+        let decision = Self.decide(state, turn: turn, profile: sessionProfiles[session], underBoundary: underBoundary,
+                                   settingsInbox: settingsInbox, attachedMCPServers: attachedMCPServers)
         switch decision {
         case .allow(let reason):
             if let option = request.options.first(where: { $0.kind == "allow_once" }) {
@@ -678,6 +682,23 @@ public actor ACPIntegration: AgentIntegration {
         return text
     }
 
+    /// Antigravity 1.6.2 classifies `call_mcp_tool` permission requests as `kind: "execute"` with structured
+    /// `ServerName` and `ToolName` (or resource `Uri`, or single-key `ServerName` for `list_resources`) fields and no
+    /// shell command field. Recognize only calls targeting an MCP server attached to this session so shell-off roles
+    /// allow their own MCP tools while refusing shell commands and unknown servers.
+    static func attachedMCPServer(_ state: ACPTurn.ACPToolState, attachedServers: Set<String>) -> String? {
+        guard state.kind == "execute",
+              ACPTurn.shellCommand(state) == nil,
+              let input = state.rawInput,
+              let server = input["ServerName"].string, !server.isEmpty,
+              attachedServers.contains(server) else { return nil }
+        let hasTool = input["ToolName"].string?.isEmpty == false
+        let hasResource = input["Uri"].string?.isEmpty == false
+        let isListResources = input.object.keys.count == 1
+        guard hasTool || hasResource || isListResources else { return nil }
+        return server
+    }
+
     /// Role and boundary decision for one `session/request_permission` prompt.
     /// Under the external boundary (`nono`), the OS holds the project roots, secrets, Keychain and mediated commands, so
     /// ordinary inside-boundary requests are allowed with `allow_once` (reason `boundary`), while role command inspection
@@ -685,16 +706,19 @@ public actor ACPIntegration: AgentIntegration {
     /// Routine operator) turn gets the same decision under the boundary, except that a question nobody can answer is
     /// refused (`unattended`); outside the boundary it is refused everything (user decision 2026-12-09, invariant 9).
     static func decide(_ state: ACPTurn.ACPToolState, turn: ACPTurn, profile: AgentPermissionProfile?,
-                       underBoundary: Bool = false, settingsInbox: URL? = nil) -> PermissionDecision {
+                       underBoundary: Bool = false, settingsInbox: URL? = nil,
+                       attachedMCPServers: Set<String> = []) -> PermissionDecision {
         if profile?.isUnrestricted == true { return .allow(reason: "unrestrictedRole") }
         guard turn.attended || underBoundary else { return .deny(reason: "unattended") }
-        let decision = roleDecision(state, turn: turn, profile: profile, underBoundary: underBoundary, settingsInbox: settingsInbox)
+        let decision = roleDecision(state, turn: turn, profile: profile, underBoundary: underBoundary,
+                                    settingsInbox: settingsInbox, attachedMCPServers: attachedMCPServers)
         if !turn.attended, case .ask = decision { return .deny(reason: "unattended") }
         return decision
     }
 
     private static func roleDecision(_ state: ACPTurn.ACPToolState, turn: ACPTurn, profile: AgentPermissionProfile?,
-                                     underBoundary: Bool, settingsInbox: URL?) -> PermissionDecision {
+                                     underBoundary: Bool, settingsInbox: URL?,
+                                     attachedMCPServers: Set<String>) -> PermissionDecision {
         if let profile {
             let outsideReason = underBoundary ? "outsideBoundary" : "outsideRoots"
             switch state.kind {
@@ -702,7 +726,10 @@ public actor ACPIntegration: AgentIntegration {
                 let inboxPath = underBoundary ? settingsInbox?.path : nil
                 func insideInbox(_ path: String) -> Bool { inboxPath.map { ACPTurn.isInside(path, $0) } == true }
                 if profile.filesystem == .readOnly {
-                    let scratchRoot = profile.scratch.map { URL(fileURLWithPath: turn.cwd).appendingPathComponent($0).path }
+                    // The same scratch folders as `ExternalSandboxPlanner.plan` grants.
+                    let scratchRoot = profile.scratch
+                        .flatMap { $0.isEmpty || $0.hasPrefix("/") || $0.split(separator: "/").contains("..") ? nil : $0 }
+                        .map { URL(fileURLWithPath: turn.cwd).appendingPathComponent($0).path }
                     let allowed = !state.locations.isEmpty && state.locations.allSatisfy { location in
                         (scratchRoot.map { ACPTurn.isInside(location.path, $0) } == true) || insideInbox(location.path)
                     }
@@ -715,6 +742,7 @@ public actor ACPIntegration: AgentIntegration {
                     return .deny(reason: outsideReason)
                 }
             case "execute":
+                if Self.attachedMCPServer(state, attachedServers: attachedMCPServers) != nil { break }
                 if profile.shell == .off { return .deny(reason: "shellOff") }
                 switch AgentCommandPolicy.inspectRestriction(command: commandText(state), profile: profile, cwd: turn.cwd, boundary: underBoundary) {
                 case .deny: return .deny(reason: "denyList")
@@ -1003,7 +1031,22 @@ public actor ACPIntegration: AgentIntegration {
         input.mediateProcessList = true
         input.commandInventory = true
         input.modelDomains = ["*.googleapis.com"]
+        input.denyShellExecution = permissions.effective.shell == .off
         return input
+    }
+
+    /// Whether only the external boundary can hold this role: the agent runs tools without asking, so a read-only, shell-off
+    /// or never-prompting role would be unprotected on the primary process.
+    static func requiresBoundary(_ profile: AgentPermissionProfile) -> Bool {
+        let effective = profile.effective
+        return !effective.isUnrestricted && (effective.filesystem == .readOnly || effective.shell == .off || effective.approvals == .never)
+    }
+
+    static func boundaryRequiredError(_ reason: ExternalSandboxPlanner.Ineligible?, productName: String, language: AppLanguage = L10n.language) -> String {
+        let detail = reason.map { ": " + $0.description(language: language) } ?? ""
+        return L10n.text("Роль этого чата работает в \(productName) только под внешней границей, а она недоступна\(detail). Ничего не отправлено.",
+                         "This chat's role runs in \(productName) only under the external boundary, which is unavailable\(detail). Nothing was sent.",
+                         language: language)
     }
 
     static func boundaryDecision(_ input: ExternalSandboxPlanner.Input, inbox: URL? = nil,
@@ -1119,12 +1162,17 @@ public actor ACPIntegration: AgentIntegration {
 
     /// Selects or replaces the connection serving `session` for `permissions`: keeps a warm worker when its compiled
     /// authority matches, replaces it on any settings or role change (invariant 10), and falls back to primary when ineligible.
+    /// A role that requires the boundary never reaches the primary process: it throws instead.
     private func ensureTransport(for session: String, cwd: String, permissions: AgentPermissionIntent,
                                  userChromeGrant: AgentUserChromeGrant?, mailGrant: AgentMailGrant?,
                                  chatDirectory: [String]?, projectServers: [ACPMCPServer],
                                  allowPrepared: Bool = false) async throws -> ACPConnection {
         guard let primary = transport else { throw ACPTransportError.notConnected }
-        guard profile.supportsExternalBoundary, boundaryHelper != nil else { return primary }
+        let boundaryOnly = permissions.profile.map(Self.requiresBoundary) == true
+        guard profile.supportsExternalBoundary, boundaryHelper != nil else {
+            if boundaryOnly { throw ClientFailure(Self.boundaryRequiredError(nil, productName: profile.productName)) }
+            return primary
+        }
         if allowPrepared, let prepared = preparedBoundaries.removeValue(forKey: session),
            !prepared.hasMissingFolders,
            Date().timeIntervalSince(prepared.preparedAt) < 5,
@@ -1175,6 +1223,7 @@ public actor ACPIntegration: AgentIntegration {
             await stopWorker(session)
             live.remove(session)
         }
+        if boundaryOnly { throw ClientFailure(Self.boundaryRequiredError(decision.fallback, productName: profile.productName)) }
         noteFallback(decision.fallback, session: session)
         return primary
     }
@@ -1211,6 +1260,9 @@ public actor ACPIntegration: AgentIntegration {
         let epoch = context
         let folder = Self.inboxFolderName(for: nil, agent: profile.agent.rawValue)
         let decision = planBoundary(project: request.projectPath, permissions: intent, inboxFolder: folder)
+        if decision.launch == nil, intent.profile.map(Self.requiresBoundary) == true {
+            return .failed(.init(delivery: .notSent, diagnostic: Self.boundaryRequiredError(decision.fallback, productName: profile.productName)))
+        }
         var startedWorker: (connection: ACPConnection, reader: Task<Void, Never>)?
         do {
             guard request.browserProfile == nil || browserResources != nil else { throw BrowserProfileError.scope }
@@ -1983,15 +2035,17 @@ public actor ACPIntegration: AgentIntegration {
 
 extension AgentPermissionSupport {
     /// ACP agents apply their own tool policy; the app answers their permission prompts. Role profiles are accepted when every
-    /// prompt can be asked or refused, and the external policy runs with every prompt refused. Prompts outside a read-only,
-    /// shell-off or network-off role are refused, but tools the agent runs without asking are not limited, so no rule is
-    /// enforced exactly and every one a role asks for is shown as an approximation. A restricted role without prompts is
-    /// refused, with the agent's own `requirements`: its prompts could only be approved silently. The unrestricted role
-    /// is accepted and every prompt of it allowed, because nothing is outside it. With `enforcesAuditRoles` (an agent under
-    /// the external boundary) an audit role is judged and run as written, so Routine operator is accepted.
+    /// prompt can be asked or refused, and the external policy runs with every prompt refused. Without the external boundary
+    /// tools the agent runs without asking are not limited, so a restricted role without prompts is refused, with the agent's
+    /// own `requirements`, and every rule outside `enforced` is shown as an approximation. The unrestricted role is accepted
+    /// and every prompt of it allowed, because nothing is outside it. With `enforcesAuditRoles` (an agent under the external
+    /// boundary) an audit role is judged and run as written, so Routine operator is accepted, and the boundary holds file
+    /// writes and the shell, so Reader is too (`ACPIntegration.requiresBoundary` refuses it a fallback). Network stays required.
     public static func acpPromptPolicy(_ requirements: Set<AgentRoleRequirement>, enforced: Set<AgentPermissionRule> = [],
                                        enforcesAuditRoles: Bool = false) -> Self {
-        Self(roleProfiles: true, externalPolicy: true, enforced: enforced, requires: requirements.union([.prompts]),
+        Self(roleProfiles: true, externalPolicy: true,
+             enforced: enforcesAuditRoles ? enforced.union([.shellOff, .scratchInReadOnly]) : enforced,
+             requires: enforcesAuditRoles ? requirements.subtracting([.fileWrites, .shell]) : requirements.union([.prompts]),
              enforcesAuditRoles: enforcesAuditRoles)
     }
 }

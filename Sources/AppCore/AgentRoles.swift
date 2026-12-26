@@ -67,14 +67,16 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
         return result
     }
     /// The project profile widened by the chat's add-ons; the rest of the role stays as it is.
-    /// The Overview coordinator (`coordinator`, user decision 2026-12-25) keeps the project's role, but gets no folder outside
-    /// the project, no Keychain item, no proxy credential and no add-on, whatever the project and the app settings grant.
+    /// The Overview coordinator (`coordinator`, user decision 2026-12-26) is a strict Reader whatever this role, the project
+    /// and the app settings grant: also no research folder and no connectors. It acts through the app's own chat tools.
     public func profile(for project: Project, addOns: Set<RoleAddOn>, sharedRoots: [AgentPermissionProfile.Root] = [],
                         coordinator: Bool = false) -> AgentPermissionProfile {
         if coordinator {
             var own = project
             own.extraRoots = nil; own.keychainItems = nil; own.proxyCredentials = nil
-            return profile(for: own)
+            var result = AgentRoleCatalog.preset(AgentRoleID.reader).profile(for: own)
+            result.scratch = nil; result.connectors = .off
+            return result
         }
         var result = profile(for: project, sharedRoots: sharedRoots)
         for addOn in addOns { addOn.apply(to: &result) }
@@ -186,8 +188,10 @@ extension Project {
 }
 
 extension Chat {
-    /// Explicit role, else the project default when the chat inherits, else the legacy stored mode.
+    /// Reader for the Overview coordinator, whatever is stored; otherwise the explicit role, else the project default when the
+    /// chat inherits, else the legacy stored mode.
     public func resolvedRole(in project: Project, catalog: AgentRoleCatalog) -> AgentRole {
+        if isCoordinator { return AgentRoleCatalog.preset(AgentRoleID.reader) }
         if let role = catalog.role(roleID) { return role }
         if inheritsProjectAccess == true { return project.chatRole(catalog) }
         return AgentRoleCatalog.preset((accessMode ?? .standard).legacyRoleID)
@@ -197,7 +201,7 @@ extension Chat {
         resolvedRole(in: project, catalog: catalog)
             .profile(for: project, addOns: resolvedAddOns(in: project), sharedRoots: sharedRoots, coordinator: isCoordinator)
     }
-    public var inheritsProjectRole: Bool { roleID == nil && inheritsProjectAccess == true }
+    public var inheritsProjectRole: Bool { !isCoordinator && roleID == nil && inheritsProjectAccess == true }
     /// The Overview coordinator has no add-ons (`AgentRole.profile(for:addOns:sharedRoots:coordinator:)`).
     public func resolvedAddOns(in project: Project) -> Set<RoleAddOn> { isCoordinator ? [] : Set((roleAddOns ?? project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:))) }
 }

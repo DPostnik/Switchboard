@@ -5,7 +5,7 @@ and approvals. Read this file and the relevant topic guide from section 5 before
 these areas, including a one-line fix. If a change makes a statement false, update the doc in the
 same commit.
 
-State described: 2026-12-25. Sections 1–4 are the model; section 5 routes to topic guides
+State described: 2026-12-26. Sections 1–4 are the model; section 5 routes to topic guides
 (`guides/permissions/*.md`). Historical rollout logs live in
 [`guides/archive/permissions-history.md`](guides/archive/permissions-history.md); local design
 notes live in `docs/improvements.md`. Where any older document disagrees with this file, this file
@@ -176,9 +176,10 @@ Do not reopen these without the user. Full specifications live in the topic guid
   `security`; Docker via `docker` set socket only; `.env*` closed globally except templates and
   Developer read-only project dev `.env*` (Claude `Read` aligned 2026-12-25); Hugging Face token
   files in `protectedHomePaths`; `vercel` set warns about `auth.json`.
-- **Overview coordinator (2026-12-25):** keeps project's chat role (`Developer` on `super-wiki`) and
-  Claude/Codex/Antigravity picker, but zeroes `extraRoots`, `keychainItems`, `proxyCredentials`, and
-  `RoleAddOn` (`Chat.permissions(in:)`). Keeps chat/backlog/handoff tools + coordinator-only
+- **Overview coordinator (2026-12-26):** a strict `Reader` on Claude, Codex and Antigravity, whatever
+  role the project has: no shell, file writes (`research/` included), connectors, extra roots, Keychain
+  items, proxy credentials or `RoleAddOn` (`Chat.resolvedRole`, `Chat.permissions(in:)`). Keeps
+  chat, backlog (writes too), app-state and handoff tools + coordinator-only
   `archive_chat`/`unarchive_chat` and chat control (send, stop, continue, model, list of pending
   requests). A mutating call needs the per-launch token and a turn the user started; app-started turns
   are refused, and a send at the user's request needs no second confirmation for any active chat.
@@ -193,8 +194,8 @@ Do not reopen these without the user. Full specifications live in the topic guid
   user's Chrome, mail/connectors, Keychain or proxy secrets, no sandbox or no `nono`, quota under 20%
   and a spent budget (6 an hour, 20 a day) refuse. Plans it manages repeat these checks before every
   auto-advance launch and pause when a switch goes off. Its chats carry a visible badge.
-  It answers no other approval and never gets `run_coding_worker`. Accepted residual risk: retains
-  shell and writes inside its project (`CoordinatorNote` is instruction-only). Details:
+  It answers no other approval and never gets `run_coding_worker`, diagnostics or restart. Accepted
+  residual risk: Codex only approximates the missing shell (read-only sandbox). Details:
   [`guides/permissions/channel3-tools.md`](guides/permissions/channel3-tools.md).
 - **Other standing decisions:** sub-agents inherit parent rights; stored rights from newer builds
   fail closed on downgrade; voice dictation, Web remote access/attachments/Overview, handoffs/plans,

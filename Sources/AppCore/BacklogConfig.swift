@@ -111,9 +111,11 @@ public enum BacklogHub {
         return BacklogHubConfig(hubPath: canonicalHub, backlogFile: detectedFile, inboxFolder: detectedInbox)
     }
 
-    /// Whether a role may call `add_backlog_item` and `close_backlog_item`. Read-only roles (`Reader`) only get `list_backlog`.
-    public static func allowsWrites(_ profile: AgentPermissionProfile) -> Bool {
-        switch profile.effective.filesystem {
+    /// Whether a role may call `add_backlog_item` and `close_backlog_item`. Read-only roles (`Reader`) only get
+    /// `list_backlog`, except the Overview coordinator: it records ideas through these tools and has no file writes.
+    public static func allowsWrites(_ profile: AgentPermissionProfile, coordinator: Bool = false) -> Bool {
+        if coordinator { return true }
+        return switch profile.effective.filesystem {
         case .readOnly: false
         case .project, .unrestricted: true
         }

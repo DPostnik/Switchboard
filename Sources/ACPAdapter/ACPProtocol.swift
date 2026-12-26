@@ -227,6 +227,12 @@ enum ACPMCPServer: Encodable, Equatable, Sendable {
     case stdio(name: String, command: String, args: [String], env: [EnvVariable] = [])
     case http(name: String, url: String, headers: [Header] = [])
 
+    var name: String {
+        switch self {
+        case .stdio(let name, _, _, _), .http(let name, _, _): name
+        }
+    }
+
     private enum CodingKeys: String, CodingKey { case type, name, command, args, env, url, headers }
 
     func encode(to encoder: Encoder) throws {

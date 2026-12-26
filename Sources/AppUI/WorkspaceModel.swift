@@ -1894,7 +1894,7 @@ struct ChatRunState: Equatable {
         if let chat = selectedChat { return chat.resolvedRole(in: project, catalog: roleCatalog) }
         return newChatRole(for: project) ?? project.chatRole(roleCatalog)
     }
-    /// The coordinator's role and add-ons are fixed: it follows its project (user decision 2026-12-24).
+    /// The coordinator's role and add-ons are fixed: a strict Reader (user decision 2026-12-26).
     var selectedChatIsCoordinator: Bool { selectedChat?.isCoordinator == true }
     /// The explicit role picked for the project's next new chat, if it still exists in the catalog.
     func newChatRole(for project: Project) -> AgentRole? { roleCatalog.role(newChatRoles[project.id]) }

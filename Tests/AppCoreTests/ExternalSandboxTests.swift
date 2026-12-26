@@ -1727,3 +1727,43 @@ private func seatbeltAllows(_ operation: String, _ path: String, rules: [String]
     }
     #expect(ExternalSandboxPlanner.mediatedCommandNames == ["codesign", "security", "git", "gh", "pgrep"])
 }
+
+/// Shell executables are denied only when the adapter asks for it and the role has no shell.
+@Test func shellExecutionIsDeniedOnlyForAShellOffRoleThatAsksForIt() throws {
+    let root = try fixtureProject()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let helper = try helperFromFixture()
+    let project = Project(path: root.appendingPathComponent("project").path)
+    func plan(_ role: String, deny: Bool) throws -> ExternalSandboxPlan {
+        var input = claudeInput(root, project: project, workerID: "sh-off")
+        #expect(!input.denyShellExecution)
+        input.profile = AgentRoleCatalog.preset(role).profile(for: project)
+        input.denyShellExecution = deny
+        return try ExternalSandboxPlanner.plan(input, helper: .success(helper)).get()
+    }
+    func rules(_ plan: ExternalSandboxPlan) -> [String] { plan.policyDocument()["unsafe_macos_seatbelt_rules"] as? [String] ?? [] }
+
+    let denied = try plan(AgentRoleID.reader, deny: true)
+    #expect(denied.denyShellExecution && denied.authority.contains("deny shell exec"))
+    for shell in ["/bin/sh", "/bin/bash", "/bin/zsh", "/opt/homebrew/bin/fish", "/usr/local/bin/bash"] {
+        #expect(rules(denied).contains("(deny process-exec* (literal \"\(shell)\"))"), "\(shell)")
+    }
+    // The last matching rule wins, so nothing may follow the denies.
+    #expect(Array(rules(denied).suffix(ExternalSandboxPlan.shellDenyRules.count)) == ExternalSandboxPlan.shellDenyRules)
+    #expect(!rules(denied).contains { $0.contains("python") })
+
+    let native = try plan(AgentRoleID.reader, deny: false)
+    let developer = try plan(AgentRoleID.developer, deny: true)
+    for open in [native, developer] {
+        #expect(!open.denyShellExecution && !open.authority.contains("deny shell exec"))
+        #expect(!rules(open).contains { $0.contains("deny process-exec") })
+    }
+    #expect(native.authority != denied.authority)
+
+    let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let nono = package.appendingPathComponent(".build/nono/nono").path
+    if FileManager.default.isExecutableFile(atPath: nono) {
+        let (code, stdout, stderr) = try runPinnedNono(nono, ["profile", "validate", "/dev/stdin"], document: denied.policyDocument(), fixture: root)
+        #expect(code == 0 && (stdout + stderr).contains("Result: valid"), "\(stdout + stderr)")
+    }
+}

@@ -18,15 +18,18 @@ extension WorkspaceModel {
         }
     }
 
-    /// The chat follows the project's chat role and add-ons like any new chat of the project; it gets nothing more, and the
-    /// Overview coordinator gets less (`AgentRole.profile(for:addOns:sharedRoots:coordinator:)`).
+    /// The chat follows the project's chat role and add-ons like any new chat of the project; it gets nothing more. The
+    /// Overview coordinator is a strict Reader instead (`AgentRole.profile(for:addOns:sharedRoots:coordinator:)`).
     func createBackgroundChat(in project: Project, agent: AgentConnectionID, model: String, effort: String, browserProfile: AgentBrowserProfile? = nil,
                               title: String, coordinator: Bool = false, _ mark: (inout Chat) -> Void) async throws -> (chat: Chat, session: AgentSessionReference) {
         guard let client = client(agent) else { throw ConversationIdentity.unavailable }
-        let role = project.chatRole(roleCatalog)
+        let role = coordinator ? AgentRoleCatalog.preset(AgentRoleID.reader) : project.chatRole(roleCatalog)
         let permissions = role.profile(for: project, addOns: Self.projectAddOns(project), sharedRoots: sharedRoots, coordinator: coordinator)
         if let support = agentState(agent).descriptor?.permissions, !support.unmet(permissions).isEmpty {
-            throw ClientFailure(L10n.text("Агент \(agentName(agent)) не поддерживает роль чатов проекта.", "\(agentName(agent)) does not support the project's chat role."))
+            throw ClientFailure(coordinator
+                ? L10n.text("Агент \(agentName(agent)) сейчас не может работать только для чтения, как нужно координатору. Чат не создан.",
+                            "\(agentName(agent)) cannot run read-only right now, as the coordinator requires. No chat was created.")
+                : L10n.text("Агент \(agentName(agent)) не поддерживает роль чатов проекта.", "\(agentName(agent)) does not support the project's chat role."))
         }
         let id = UUID().uuidString
         let chrome = try await UserChromeControl.shared.grant(chat: id, projectRoot: project.path,
@@ -38,7 +41,7 @@ extension WorkspaceModel {
         guard ConversationIdentity.appID(for: session.nativeID, in: state, connection: session.connection) == nil else { throw ConversationIdentity.invalidStorage }
         var chat = Chat(session: session, projectID: project.id, title: title, model: model)
         chat.id = id; chat.effort = effort; chat.route = .direct; chat.inheritsProjectAccess = true
-        if coordinator { chat.coordinator = true }
+        if coordinator { chat.coordinator = true; chat.roleID = role.id; chat.inheritsProjectAccess = false }
         mark(&chat)
         state.chats.append(chat)
         tokenTotals[id] = .zero

@@ -481,7 +481,7 @@ private func profileWithoutChatTools() -> AgentProfile {
     model.chatID = chat.id
     model.selectRole(AgentRoleID.fullOperator)
     RoleAddOn.allCases.forEach(model.toggleAddOn)
-    #expect(model.chat(chat.id)?.roleID == nil && model.chat(chat.id)?.inheritsProjectRole == true && model.chat(chat.id)?.roleAddOns == nil)
+    #expect(model.chat(chat.id)?.roleID == AgentRoleID.reader && model.chat(chat.id)?.inheritsProjectRole == false && model.chat(chat.id)?.roleAddOns == nil)
     #expect(model.remoteSettings(chat, project: fixture.project).roles?.count == 1)
     model.selectModel("gemini-4-flash")
     #expect(model.state.coordinatorModel?.choice.model == "gemini-4-flash")
@@ -498,7 +498,7 @@ private func profileWithoutChatTools() -> AgentProfile {
     #expect(try !codes(chat.id) && codes(ordinary.id))
 }
 
-/// User decision 2026-12-25: the project's role and every provider stay; folders, Keychain, credentials and add-ons go.
+/// User decision 2026-12-26: a strict Reader with every provider and all its app tools, whatever the project grants.
 @Test @MainActor func theCoordinatorLaunchesWithoutOutsideGrants() async throws {
     let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
     model.state.projects[0].chatRoleID = AgentRoleID.developer
@@ -510,9 +510,9 @@ private func profileWithoutChatTools() -> AgentProfile {
     await fixture.say("One")
     let chat = try #require(fixture.coordinator.chat), project = try #require(model.state.projects.first)
     let profile = chat.permissions(in: project, catalog: model.roleCatalog, sharedRoots: [.init(path: "/work/shared", writable: true)])
-    #expect(chat.resolvedRole(in: project, catalog: model.roleCatalog).id == AgentRoleID.developer)
-    #expect(profile.shell == .on && profile.filesystem == .project(extraRoots: []) && profile.browser == .app && profile.connectors == .off)
-    #expect(profile.commandSandbox?.keychainItems == nil && profile.commandSandbox?.proxyCredentials == nil)
+    #expect(chat.resolvedRole(in: project, catalog: model.roleCatalog).id == AgentRoleID.reader)
+    #expect(profile.shell == .off && profile.filesystem == .readOnly && profile.scratch == nil && profile.browser == .app && profile.connectors == .off)
+    #expect(profile.commandSandbox == nil)
     // What the provider really received, when the chat was created and with the message.
     let prepared = await fixture.agent.prepared, submitted = await fixture.agent.submitted
     let sent = (prepared + submitted).map(\.permissions)
@@ -528,10 +528,17 @@ private func profileWithoutChatTools() -> AgentProfile {
         .appendingPathComponent("ChatDirectoryRuntime/server.py")
     for connection in [fixture.connection, .appClaude, .originalCodex] {
         let arguments = try #require(all.initialChatDirectoryArguments(id: chat.id, agent: connection, projectPath: project.path, projectID: project.id,
-            projectName: project.name, permissions: profile, roleID: AgentRoleID.developer, coordinator: true, script: script))
+            projectName: project.name, permissions: profile, roleID: AgentRoleID.reader, coordinator: true, script: script))
         let tools = ChatDirectory.Capabilities.from(serverArguments: arguments)
         #expect(["--snapshot", "--index", "--root"].allSatisfy(arguments.contains), "\(connection)")
         #expect(tools.coreChats && tools.inspect && tools.backlogRead && tools.backlogWrite && tools.chatArchive && tools.chatControl && tools.handoff && tools.handoffPlan && !tools.codingWorker, "\(connection)")
+        #expect(tools.search && tools.crossReviewStart && tools.appState && tools.coordinator, "\(connection)")
+        #expect(!tools.diagnostics && !tools.hostLog && !tools.hostRestart && !tools.scheduleWrite, "\(connection)")
+        // The same profile in an ordinary Reader chat stays read-only.
+        let ordinary = ChatDirectory.Capabilities.from(serverArguments: try #require(all.initialChatDirectoryArguments(
+            id: "reader", agent: connection, projectPath: project.path, projectID: project.id, projectName: project.name,
+            permissions: profile, roleID: AgentRoleID.reader, script: script)))
+        #expect(ordinary.backlogRead && !ordinary.backlogWrite && !ordinary.appState && !ordinary.chatArchive && !ordinary.chatControl, "\(connection)")
     }
 }
 
@@ -645,14 +652,15 @@ private extension CoordinatorFixture {
     let chat = try await fixture.archiveSetup(), own = try #require(fixture.coordinator.chat)
     let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("ChatDirectoryRuntime/server.py")
-    func has(_ id: String, scheduled: Bool = false) throws -> Bool {
-        ChatDirectory.Capabilities.from(serverArguments: try #require(model.chatDirectoryArguments(for: id, scheduled: scheduled, script: script))).chatArchive
+    func has(_ id: String) throws -> Bool {
+        ChatDirectory.Capabilities.from(serverArguments: try #require(model.chatDirectoryArguments(for: id, script: script))).chatArchive
     }
-    func controls(_ id: String, scheduled: Bool = false) throws -> Bool {
-        ChatDirectory.Capabilities.from(serverArguments: try #require(model.chatDirectoryArguments(for: id, scheduled: scheduled, script: script))).chatControl
+    func controls(_ id: String) throws -> Bool {
+        ChatDirectory.Capabilities.from(serverArguments: try #require(model.chatDirectoryArguments(for: id, script: script))).chatControl
     }
-    #expect(try has(own.id) && !has(own.id, scheduled: true) && !has(chat.id))
-    #expect(try controls(own.id) && !controls(own.id, scheduled: true) && !controls(chat.id))
+    #expect(try has(own.id) && !has(chat.id))
+    #expect(try controls(own.id) && !controls(chat.id))
+    #expect(model.chatDirectoryArguments(for: own.id, scheduled: true, script: script) == nil)
 
     // Codex fixes the tools when it creates the session, before the chat exists.
     let role = own.resolvedRole(in: fixture.project, catalog: model.roleCatalog)

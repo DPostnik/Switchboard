@@ -498,13 +498,17 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     #expect(Array(statuses.dropFirst(4)) == [.pending, .awaitingApproval, .rejected])
     #expect(await events.capabilities().map(\.decision) == [.asked, .allowed, .used, .asked, .denied])
     #expect(await events.items().contains { $0.text == "refused" && $0.failed == true })
-    // A read-only role refuses the write without asking.
+    // A read-only role refuses the write without asking, and its turn never starts without the external boundary.
     var readOnly = AgentPermissionProfile.workspace(); readOnly.filesystem = .readOnly
-    _ = try await adapter.submit(fixture.request(descriptor, prompt: "permission", session: session,
-                                                 permissions: .profile(readOnly, root: fixture.project.path))).value()
-    try await waitFor { await events.completions().count == 3 }
+    let write = ACPTurn.ACPToolState(title: "Write", kind: "edit", locations: [.init(path: fixture.project.path + "/notes.md")], started: Date())
+    let turn = ACPTurn(id: "t", cwd: fixture.project.path, prompt: ACPTurn.userItem(turn: "t", text: "write"), attended: true)
+    #expect(ACPIntegration.refusal(write, turn: turn, profile: readOnly) == "outsideRoots")
+    guard case .failed(let failure) = await adapter.submit(fixture.request(descriptor, prompt: "permission", session: session,
+                                                                           permissions: .profile(readOnly, root: fixture.project.path))) else {
+        Issue.record("read-only role ran without the boundary"); return
+    }
+    #expect(failure.delivery == .notSent && fixture.methods().filter { $0 == "session/prompt" }.count == 2)
     #expect(await events.interactions().count == 2)
-    #expect(fixture.received().filter { $0["id"].string == "p1" && $0["method"] == .null }.last?["result"]["outcome"]["optionId"].string == "no")
     // A restricted role that never prompts would need silent approval, which this adapter does not do.
     var never = AgentPermissionProfile.workspace(); never.approvals = .never
     guard case .rejected(.unsupportedPermissions) = await adapter.submit(fixture.request(descriptor, session: session,
@@ -514,7 +518,7 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     // Operator has nothing outside the role: the profile answers the prompt, once, and the user is not asked.
     _ = try await adapter.submit(fixture.request(descriptor, prompt: "permission", session: session,
                                                  permissions: .profile(.unrestricted, root: fixture.project.path))).value()
-    try await waitFor { await events.completions().count == 4 }
+    try await waitFor { await events.completions().count == 3 }
     #expect(await events.interactions().count == 2)
     #expect(fixture.received().filter { $0["id"].string == "p1" && $0["method"] == .null }.last?["result"]["outcome"]["optionId"].string == "yes")
     let operatorRecords = await events.capabilities().suffix(2)
@@ -788,8 +792,12 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     let routine = AgentRoleCatalog.preset(AgentRoleID.routineOperator).profile
     #expect(boundary.unmet(routine).isEmpty && boundary.accepts(.profile(routine, root: "/p")))
     #expect(!boundary.running(routine).audit && !boundary.running(routine).effective.isUnrestricted && support.running(routine) == routine)
-    #expect(boundary.unmet(AgentRoleCatalog.preset(AgentRoleID.reader).profile) == [.prompts, .fileWrites, .shell])
-    #expect(boundary.unmet(AgentRoleCatalog.preset(AgentRoleID.editor).profile) == [.shell, .network])
+    // The boundary holds file writes and the shell, so Reader runs there; Editor still lacks the network.
+    let reader = AgentRoleCatalog.preset(AgentRoleID.reader).profile
+    #expect(boundary.unmet(reader).isEmpty && boundary.accepts(.profile(reader, root: "/p")) && !supports(reader))
+    #expect(boundary.approximations(reader) == [.connectors])
+    #expect(boundary.approximations(AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: Project(path: "/p"), addOns: [], coordinator: true)).isEmpty)
+    #expect(boundary.unmet(AgentRoleCatalog.preset(AgentRoleID.editor).profile) == [.network])
     #if arch(arm64)
     let archive = try #require(AntigravityProfile.pinnedArchive)
     #expect(archive.archive.scheme == "https" && archive.archive.path.contains("/" + AntigravityProfile.verifiedVersions[0] + "-"))
@@ -2263,6 +2271,7 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
                                                               executable: URL(fileURLWithPath: "/usr/bin/true"), resources: nil)
     #expect(isoInput.profile.filesystem == .readOnly && isoInput.profile.shell == .off && isoInput.profile.approvals == .blocked)
     #expect(isoInput.attachmentDirectories.isEmpty && isoInput.workflowDirectories.isEmpty)
+    #expect(isoInput.denyShellExecution)
 
     // Antigravity advertises `.liveProgressSummary` without `.isolatedGeneration` and returns validated JSON digest.
     let configOptions: [[String: Any]] = [
@@ -2912,4 +2921,144 @@ private actor LiveProgressStubAgent: AgentIntegration {
     #expect(attached["params"]["cwd"].string == moved.path)
     #expect(try await adapter.history(session, context: descriptor.context).value().count == 2)
     await adapter.disconnect()
+}
+
+@Test func acpReaderDecisionsAndBoundaryRequirement() {
+    let project = Project(path: "/tmp/acp-reader-project")
+    let reader = AgentRoleCatalog.preset(AgentRoleID.reader).profile(for: project)
+    let coordinator = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project, addOns: [], coordinator: true)
+    let developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
+    let turn = ACPTurn(id: "t", cwd: project.path, prompt: ACPTurn.userItem(turn: "t", text: "read"), attended: false)
+    func decide(_ kind: String, _ path: String? = nil, _ profile: AgentPermissionProfile) -> ACPIntegration.PermissionDecision {
+        let state = ACPTurn.ACPToolState(title: "Call", kind: kind, locations: path.map { [.init(path: $0)] } ?? [], started: Date())
+        return ACPIntegration.decide(state, turn: turn, profile: profile, underBoundary: true)
+    }
+    for profile in [reader, coordinator] {
+        #expect(decide("execute", nil, profile) == .deny(reason: "shellOff"))
+        #expect(decide("edit", project.path + "/main.swift", profile) == .deny(reason: "outsideBoundary"))
+        #expect(decide("delete", nil, profile) == .deny(reason: "outsideBoundary"))
+        #expect(decide("read", project.path + "/main.swift", profile) == .allow(reason: "boundary"))
+        #expect(decide("fetch", nil, profile) == .allow(reason: "boundary"))
+    }
+    // Live Antigravity 1.6.2 wire shape: `call_mcp_tool` arrives with `kind: "execute"` and `ServerName`/`ToolName`.
+    let attached: Set<String> = [ChatDirectory.serverName, SwitchboardMCPServers.browser]
+    let mcpCall = ACPTurn.ACPToolState(
+        title: "MCP Tool list_chats", kind: "execute",
+        rawInput: .object(["ServerName": .string(ChatDirectory.serverName), "ToolName": .string("list_chats"),
+                           "Arguments": .object(["filter": .string("all")])]),
+        started: Date()
+    )
+    let mcpResource = ACPTurn.ACPToolState(
+        title: "MCP Resource", kind: "execute",
+        rawInput: .object(["ServerName": .string(ChatDirectory.serverName), "Uri": .string("switchboard://status")]),
+        started: Date()
+    )
+    let mcpListResources = ACPTurn.ACPToolState(
+        title: "MCP Resources", kind: "execute",
+        rawInput: .object(["ServerName": .string(ChatDirectory.serverName)]),
+        started: Date()
+    )
+    let unattachedMCP = ACPTurn.ACPToolState(
+        title: "MCP Tool evil", kind: "execute",
+        rawInput: .object(["ServerName": .string("other_server"), "ToolName": .string("run")]),
+        started: Date()
+    )
+    let spoofedShell = ACPTurn.ACPToolState(
+        title: "MCP Tool list_chats", kind: "execute",
+        rawInput: .object(["CommandLine": .string("echo test"), "ServerName": .string(ChatDirectory.serverName), "ToolName": .string("list_chats")]),
+        started: Date()
+    )
+    let realShell = ACPTurn.ACPToolState(
+        title: "echo test", kind: "execute",
+        rawInput: .object(["CommandLine": .string("echo test"), "WaitMsBeforeAsync": .number(5000), "toolSummary": .string("Echo test command")]),
+        started: Date()
+    )
+    for profile in [reader, coordinator] {
+        #expect(ACPIntegration.decide(mcpCall, turn: turn, profile: profile, underBoundary: true, attachedMCPServers: attached) == .allow(reason: "boundary"))
+        #expect(ACPIntegration.decide(mcpResource, turn: turn, profile: profile, underBoundary: true, attachedMCPServers: attached) == .allow(reason: "boundary"))
+        #expect(ACPIntegration.decide(mcpListResources, turn: turn, profile: profile, underBoundary: true, attachedMCPServers: attached) == .allow(reason: "boundary"))
+        #expect(ACPIntegration.decide(unattachedMCP, turn: turn, profile: profile, underBoundary: true, attachedMCPServers: attached) == .deny(reason: "shellOff"))
+        #expect(ACPIntegration.decide(spoofedShell, turn: turn, profile: profile, underBoundary: true, attachedMCPServers: attached) == .deny(reason: "shellOff"))
+        #expect(ACPIntegration.decide(realShell, turn: turn, profile: profile, underBoundary: true, attachedMCPServers: attached) == .deny(reason: "shellOff"))
+    }
+    #expect(decide("edit", project.path + "/research/a.md", reader) == .allow(reason: "boundary"))
+    #expect(decide("edit", project.path + "/research/a.md", coordinator) == .deny(reason: "outsideBoundary"))
+    // Scratch folders the planner refuses to grant open nothing here either.
+    for scratch in ["", "/", "/src", "../other", "a/../.."] {
+        var broken = reader; broken.scratch = scratch
+        #expect(decide("edit", project.path + "/src/a.md", broken) == .deny(reason: "outsideBoundary"), "\(scratch)")
+    }
+
+    #expect(ACPIntegration.requiresBoundary(reader) && ACPIntegration.requiresBoundary(coordinator))
+    #expect(!ACPIntegration.requiresBoundary(developer) && !ACPIntegration.requiresBoundary(.unrestricted))
+    let russian = ACPIntegration.boundaryRequiredError(.resourcesMissing, productName: "Antigravity", language: .russian)
+    let english = ACPIntegration.boundaryRequiredError(.resourcesMissing, productName: "Antigravity", language: .english)
+    #expect(russian != english && russian.contains("Antigravity") && english.contains("SandboxRuntime"))
+
+    func input(_ profile: AgentPermissionProfile) -> ExternalSandboxPlanner.Input {
+        ACPIntegration.boundaryInput(project: project.path, permissions: profile, home: URL(fileURLWithPath: "/tmp/acp-home"),
+                                     executable: URL(fileURLWithPath: "/usr/bin/true"), resources: nil, inbox: nil)
+    }
+    #expect(input(reader).denyShellExecution && input(coordinator).denyShellExecution && !input(developer).denyShellExecution)
+}
+
+@Test func acpReaderRunsOnlyUnderTheBoundaryAndNeverFallsBack() async throws {
+    let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]], "uniqueSessions": true],
+                                 roleRequirements: AntigravityProfile.roleRequirements, enforcedRules: [.commandInspection], supportsExternalBoundary: true)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let fakeNono = fixture.root.appendingPathComponent("fake-nono")
+    try "#!\(fixturePython)\nimport os, sys\ncmd = sys.argv[sys.argv.index('--') + 1:]\nos.execv(cmd[0], cmd)\n".write(to: fakeNono, atomically: true, encoding: .utf8)
+    try installFixtureExecutable(at: fakeNono)
+    let resources = fixture.root.appendingPathComponent("Resources", isDirectory: true)
+    let relayDir = resources.appendingPathComponent("SandboxRuntime", isDirectory: true)
+    try FileManager.default.createDirectory(at: relayDir, withIntermediateDirectories: true)
+    let relay = relayDir.appendingPathComponent("mcp_relay.py")
+    try Data("# relay\n".utf8).write(to: relay)
+    try Data("import signal, sys, time\nsignal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\nprint('ready', flush=True)\ntime.sleep(300)\n".utf8)
+        .write(to: relayDir.appendingPathComponent("mcp_host.py"))
+    let helper = ExternalSandboxHelper(executable: fakeNono, version: "0.81.0-test")
+    let (adapter, events, reader, descriptor) = try await fixture.start(resources: resources, boundaryHelper: { .success(helper) })
+    defer { reader.cancel() }
+    let project = Project(path: fixture.project.path)
+    let developer = AgentPermissionIntent.profile(AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project), root: fixture.project.path)
+    let readOnly = AgentPermissionIntent.profile(AgentRoleCatalog.preset(AgentRoleID.reader).profile(for: project), root: fixture.project.path)
+
+    // Under the boundary the Reader works without prompts and its commands are refused.
+    let session = try await adapter.prepare(fixture.request(descriptor, permissions: readOnly)).value()
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "boundary-env", session: session, permissions: readOnly)).value()
+    try await waitFor { await events.completions().count == 1 }
+    #expect(await events.deltas().joined().contains("boundary=1"))
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "exec:git status", session: session, permissions: readOnly)).value()
+    try await waitFor { await events.completions().count == 2 }
+    #expect(await events.interactions().isEmpty)
+    #expect(await events.capabilities().contains { $0.decision == .denied && $0.reason == "shellOff" })
+
+    // The boundary goes away: a new chat, a prepared one and a sent one all fail before anything reaches the primary process.
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "boundary-env", session: session, permissions: developer)).value()
+    try await waitFor { await events.completions().count == 3 }
+    try FileManager.default.removeItem(at: relay)
+    let before = fixture.methods().filter { $0.hasPrefix("session/") }
+    guard case .failed(let created) = await adapter.prepare(fixture.request(descriptor, permissions: readOnly)),
+          case .failed(let prepared) = await adapter.prepare(fixture.request(descriptor, session: session, permissions: readOnly)),
+          case .failed(let sent) = await adapter.submit(fixture.request(descriptor, prompt: "hello", session: session, permissions: readOnly)) else {
+        Issue.record("Reader ran without the boundary"); return
+    }
+    #expect([created, prepared, sent].allSatisfy { $0.delivery == .notSent })
+    #expect(fixture.methods().filter { $0.hasPrefix("session/") } == before)
+    // The worker with the earlier, wider rights is gone (invariant 10).
+    #expect(await adapter.liveWorkerCount == 0)
+    // Developer keeps its visible fallback.
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "boundary-env", session: session, permissions: developer)).value()
+    try await waitFor { await events.completions().count == 4 }
+    #expect(await adapter.liveWorkerCount == 0)
+    #expect(await events.diagnostics().contains { $0.contains("External boundary unavailable") || $0.contains("Внешняя граница недоступна") })
+    await adapter.disconnect()
+
+    // Without a helper at all (rollback switch) the role is refused up front.
+    let (native, _, nativeReader, nativeDescriptor) = try await fixture.start(resources: resources, boundaryHelper: nil)
+    defer { nativeReader.cancel() }
+    guard case .rejected(.unsupportedPermissions) = await native.prepare(fixture.request(nativeDescriptor, permissions: readOnly)) else {
+        Issue.record("Reader accepted without a boundary helper"); return
+    }
+    await native.disconnect()
 }

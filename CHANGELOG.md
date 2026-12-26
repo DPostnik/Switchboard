@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The Overview coordinator is now strictly read-only on Claude, Codex and Antigravity (no shell, file writes or connectors) and keeps all its chat, backlog, plan and archive tools; the Reader role now also works with Antigravity, only inside the external boundary.
+
 - Redesigned Mac Overview pages: Projects shows only the projects in progress with their waiting, running and unread chats and a short plan chip, Needs you is grouped by project with a "Done in the last hour" list, a project's page has one-line chats with an auto-archive countdown and foldable plans and build queue, and the coordinator stays at the bottom of every Overview page.
 
 - Polished Mac window titlebar and chat composer strips: smaller Overview/Chats switch height, inset neutral "…" menu button, titlebar bottom border, vertical breathing room under the live activity strip, restored inline Queue panel above the composer, and a "Send all now" / "Interrupt and send all" button to combine and send the entire message queue at once.

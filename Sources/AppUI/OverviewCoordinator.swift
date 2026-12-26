@@ -4,7 +4,7 @@ import AppTranscript
 import Foundation
 
 /// The chat at the bottom of Overview: one for all projects. The user gives it tasks and asks what is going on; it prepares
-/// launch cards, which only the user starts (PERMISSIONS.md section 4). It is an ordinary chat with the project's own role,
+/// launch cards, which only the user starts (PERMISSIONS.md section 4). It is an ordinary chat with the strict Reader role,
 /// marked `Chat.coordinator`; `CoordinatorNote` tells the agent its part in the system prompt and the open project with a message.
 @MainActor final class OverviewCoordinator: ObservableObject {
     private unowned let model: WorkspaceModel
@@ -109,8 +109,7 @@ import Foundation
     /// Installed agents that give the coordinator its chat tools and keep every restriction of its role.
     var agents: [AgentConnectionID] {
         guard let project = chat.flatMap({ model.project($0.projectID) }) ?? home else { return [] }
-        let role = chat?.resolvedRole(in: project, catalog: model.roleCatalog) ?? project.chatRole(model.roleCatalog)
-        let permissions = role.profile(for: project, addOns: [], coordinator: true)
+        let permissions = AgentRoleCatalog.preset(AgentRoleID.reader).profile(for: project, addOns: [], coordinator: true)
         return model.selectableAgentIDs.filter {
             model.traits($0).contains(.chatDirectory) && model.agentState($0).descriptor?.permissions.unmet(permissions).isEmpty != false
         }

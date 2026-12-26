@@ -20,16 +20,17 @@ import AgentContract
         let review = crossReviews[id]?.arguments ?? revokedReviewArguments[id] ?? []
         let isInteractive = !scheduled && chat.chatSearch != true
         let supportsCrossReview = isInteractive && chat.nativeSession.map { AgentIntegrationFactory.planReview.defaultReviewer(for: $0.connection) != nil } == true
+        let isCoordinator = isInteractive && chat.isCoordinator
         let backlog: ChatDirectory.BacklogConfiguration? = {
             guard isInteractive, let project, let dir = workingDirectory(forChat: id) else { return nil }
             return ChatDirectory.BacklogConfiguration(
                 projectPath: dir,
                 projectName: project.name,
                 hub: backlogHub,
-                allowWrites: permissions.map(BacklogHub.allowsWrites) ?? false
+                allowWrites: permissions.map { BacklogHub.allowsWrites($0, coordinator: isCoordinator) } ?? false
             )
         }()
-        let appState = isInteractive && ChatDirectory.appStateAllowed(roleID: resolvedRole?.id)
+        let appState = isInteractive && ChatDirectory.appStateAllowed(roleID: resolvedRole?.id, coordinator: isCoordinator)
         let scheduleControl = appState && ChatDirectory.scheduleWriteAllowed(roleID: resolvedRole?.id) ? scheduleControlDirectory.path : nil
         let codingWorkerDir = codingWorkerDirectoryPath(
             chatID: id,
@@ -39,7 +40,6 @@ import AgentContract
             useSubagents: chat.useSubagents,
             isInteractive: isInteractive && !chat.isCoordinator
         )
-        let isCoordinator = isInteractive && chat.isCoordinator
         return ChatDirectory.serverArguments(script: script.path, snapshot: scheduled ? nil : chatDirectoryFile.path, chat: id,
                                              index: scheduled ? nil : chatSearchIndexFile.path,
                                              recipe: chat.chatSearch == true ? chatSearchRecipe.path : nil, root: scheduled ? nil : root,
@@ -76,9 +76,9 @@ import AgentContract
             projectPath: projectPath,
             projectName: resolvedName,
             hub: backlogHub,
-            allowWrites: BacklogHub.allowsWrites(permissions)
+            allowWrites: BacklogHub.allowsWrites(permissions, coordinator: coordinator && !scheduled)
         )
-        let appState = !scheduled && ChatDirectory.appStateAllowed(roleID: roleID)
+        let appState = !scheduled && ChatDirectory.appStateAllowed(roleID: roleID, coordinator: coordinator && !scheduled)
         let scheduleControl = appState && ChatDirectory.scheduleWriteAllowed(roleID: roleID) ? scheduleControlDirectory.path : nil
         let supportsCrossReview = !scheduled && AgentIntegrationFactory.planReview.defaultReviewer(for: agent) != nil
         let project = projectID.flatMap { id in state.projects.first { $0.id == id } } ?? state.projects.first { $0.path == projectPath }

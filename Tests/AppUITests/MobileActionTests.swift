@@ -167,9 +167,10 @@ import TestSupport
     try await withMobileActionFixture { model, _, store, project in
         var chat = Chat(id: "existing", projectID: project.id, title: "Coordinator", model: "fixture-model")
         chat.coordinator = true; chat.inheritsProjectAccess = true
+        model.state.projects[0].chatRoleID = AgentRoleID.developer
         model.state.chats = [chat]
         let expected = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.settings)
-        #expect(expected.roles?.map(\.id) == [AgentRoleID.editor])
+        #expect(expected.roles?.map(\.id) == [AgentRoleID.reader] && expected.options.role == AgentRoleID.reader)
         func configure(_ options: RemoteChatOptions) -> RemoteCommand {
             .configure(owner: UUID().uuidString, device: UUID().uuidString, project: project.id.uuidString, chat: chat.id, options: options, expected: expected)
         }
@@ -179,8 +180,16 @@ import TestSupport
         #expect(model.state.chats.first?.model == "fixture-model" && model.state.coordinatorModel == nil)
         #expect(try await model.executeRemote(configure(RemoteChatOptions(model: "fixture-alternate"))) == "submitted")
         let saved = try await store.load()
-        #expect(saved.chats.first?.model == "fixture-alternate" && saved.chats.first?.inheritsProjectRole == true)
+        #expect(saved.chats.first?.model == "fixture-alternate" && saved.chats.first?.inheritsProjectRole == false)
         #expect(saved.coordinatorModel?.choice.model == "fixture-alternate")
+        // The phone may name the fixed role, never the project's.
+        for (role, allowed) in [(AgentRoleID.reader, true), (AgentRoleID.developer, false)] {
+            let current = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.settings)
+            let command = RemoteCommand.configure(owner: UUID().uuidString, device: UUID().uuidString, project: project.id.uuidString, chat: chat.id,
+                                                  options: RemoteChatOptions(model: "fixture-model", role: role), expected: current)
+            if allowed { #expect(try await model.executeRemote(command) == "submitted") }
+            else { await #expect(throws: RemoteFailure.self) { try await model.executeRemote(command) } }
+        }
     }
 }
 

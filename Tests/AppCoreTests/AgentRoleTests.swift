@@ -710,7 +710,7 @@ private func fallbackPolicy(_ profile: AgentPermissionProfile) -> ClaudeLaunchPo
     }
 }
 
-@Test func theCoordinatorProfileKeepsTheRoleWithoutOutsideGrants() {
+@Test func theCoordinatorIsAStrictReaderWhateverTheProjectGrants() {
     var project = Project(path: "/work/wiki")
     project.accessPresets = ["github"]; project.chatRoleID = AgentRoleID.developer
     project.extraRoots = [.init(path: "/work/other", writable: true)]
@@ -724,9 +724,16 @@ private func fallbackPolicy(_ profile: AgentPermissionProfile) -> ClaudeLaunchPo
     chat.coordinator = true
     let own = chat.permissions(in: project, catalog: .init(), sharedRoots: shared)
     #expect(ordinary.extraRoots.count == 2 && ordinary.commandSandbox?.keychainItems?.count == 1 && ordinary.browser == .appAndUserChrome && ordinary.connectors == .askWrites)
-    #expect(own.filesystem == .project(extraRoots: []) && own.shell == .on && own.approvals == .ask)
-    #expect(own.commandSandbox?.keychainItems == nil && own.commandSandbox?.proxyCredentials == nil)
-    #expect(own.commandSandbox?.write.contains { $0.hasPrefix("/work/other") || $0.hasPrefix("/work/shared") } == false)
-    #expect(own.browser == .app && own.connectors == .off && chat.resolvedAddOns(in: project).isEmpty)
-    #expect(own.commandSandbox?.unsandboxed == ordinary.commandSandbox?.unsandboxed && own.commandInspection == ordinary.commandInspection)
+    #expect(own.filesystem == .readOnly && own.scratch == nil && own.shell == .off && own.approvals == .never)
+    #expect(own.network && own.webSearch && own.browser == .app && own.connectors == .off)
+    #expect(own.extraRoots.isEmpty && own.commandSandbox == nil && own.developmentEnvFiles == nil && chat.resolvedAddOns(in: project).isEmpty)
+    // Neither the project's role nor a stored one changes it.
+    for role in [nil] + AgentRoleID.order.map(Optional.some) {
+        project.chatRoleID = role; chat.roleID = role
+        #expect(chat.resolvedRole(in: project, catalog: .init()).id == AgentRoleID.reader && !chat.inheritsProjectRole)
+        #expect(chat.permissions(in: project, catalog: .init(), sharedRoots: shared) == own)
+    }
+    // An ordinary Reader keeps its research folder and connector reads.
+    let reader = AgentRoleCatalog.preset(AgentRoleID.reader).profile(for: project, addOns: [])
+    #expect(reader.scratch == "research" && reader.connectors == .read)
 }

@@ -337,8 +337,11 @@ func reservedChatToolScopeMatchesItsFirstSend(connection: AgentConnectionID) thr
     coordinator.inheritsProjectAccess = true; coordinator.coordinator = true
     model.state.chats.append(coordinator)
     let coordinatorArguments = try #require(model.chatDirectoryArguments(for: coordinator.id, script: directoryServer))
+    #expect(coordinatorArguments.contains(ChatDirectory.Flag.appState) && coordinatorArguments.contains(ChatDirectory.Flag.backlogAllowWrites))
+    #expect(!coordinatorArguments.contains(ChatDirectory.Flag.diagnosticsProject) && !coordinatorArguments.contains(ChatDirectory.Flag.scheduleControl))
     #expect(Array(coordinatorArguments.suffix(3)) == [ChatDirectory.Flag.coordinator, ChatDirectory.Flag.maxObservationBytes, "12000"])
-    #expect(model.chatDirectoryArguments(for: coordinator.id, scheduled: true, script: directoryServer)?.contains(ChatDirectory.Flag.coordinator) == false)
+    // A Reader has no diagnostics, so a scheduled run gets no server at all.
+    #expect(model.chatDirectoryArguments(for: coordinator.id, scheduled: true, script: directoryServer) == nil)
     for scheduled in [false, true] {
         let reserved = try #require(model.initialChatDirectoryArguments(id: coordinator.id, agent: connection, projectPath: root.path, permissions: permissions,
                                                                         roleID: resolvedRole.id, scheduled: scheduled, coordinator: true, script: directoryServer))
@@ -1380,6 +1383,11 @@ private actor HandoffTestAgent: AgentIntegration {
     for excluded in [AgentRoleID.reader, AgentRoleID.editor, AgentRoleID.routineOperator, "custom-dev", "", nil] as [String?] {
         #expect(ChatDirectory.appStateAllowed(roleID: excluded) == false, "Expected \(String(describing: excluded)) excluded")
     }
+    // The coordinator is a Reader that keeps state reads and backlog writes, and nothing else of the wider roles.
+    let reader = AgentRoleCatalog.preset(AgentRoleID.reader).profile
+    #expect(ChatDirectory.appStateAllowed(roleID: AgentRoleID.reader, coordinator: true))
+    #expect(BacklogHub.allowsWrites(reader, coordinator: true) && !BacklogHub.allowsWrites(reader))
+    #expect(!ChatDirectory.codingWorkerAllowed(roleID: AgentRoleID.reader) && !ChatDirectory.scheduleWriteAllowed(roleID: AgentRoleID.reader))
 
     // 2. Interactive chats across all roles and modes.
     for connection in [AgentConnectionID.appClaude, .originalCodex, AgentIntegrationFactory.antigravityProfile.connection] {

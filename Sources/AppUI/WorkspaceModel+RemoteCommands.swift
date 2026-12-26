@@ -571,7 +571,8 @@ import AgentContract
             let addOns = try remoteAddOns(change.options, allowed: remoteAllowedAddOns(project: project).union(currentAddOns))
             // Only the coordinator's model may change.
             if chat.isCoordinator {
-                guard (role ?? project.chatRole(roleCatalog)).id == chat.resolvedRole(in: project, catalog: roleCatalog).id,
+                let resolved = chat.resolvedRole(in: project, catalog: roleCatalog)
+                guard (role ?? resolved).id == resolved.id,
                       addOns.map({ $0 == currentAddOns }) != false else { throw RemoteFailure.invalidCommand }
             }
             let coordinatorModel = state.coordinatorModel
