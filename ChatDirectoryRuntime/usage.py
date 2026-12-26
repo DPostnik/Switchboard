@@ -5,7 +5,8 @@ Gated by `--app-state`.
 - Phase 3b: Optional bounded scan of Claude Code subagent transcripts (`agent-*.jsonl` under `claude/projects/`)
   with `realpath` containment, `O_NOFOLLOW`, `S_ISREG`, mtime pre-filter, 200-file / 64 MiB caps, and
   `(message.id, requestId)` max-deduplication matching `ClaudeUsageMeter`.
-- Coding worker runs (`codingWorker` and `codingWorkerHistory` of each chat in the app state).
+- Coding worker runs (`codingWorker` and `codingWorkerHistory` of each chat in the app state) and refused calls
+  (`coding-workers/<chat>/rejections.jsonl`, read with the same path checks and its own file and byte caps).
 """
 import sys
 
@@ -14,6 +15,7 @@ sys.dont_write_bytecode = True
 import importlib.util
 import json
 import os
+import re
 import sqlite3
 import stat
 import time
@@ -24,6 +26,10 @@ _COMMON_MODULE = None
 MAX_SUBAGENT_FILES = 200
 MAX_TOP_CODING_WORKERS = 5
 MAX_CODING_WORKER_GOAL_CHARS = 80
+CODING_WORKER_VERIFICATION_STATUSES = ("passed", "passed_then_modified", "failed", "in_flight", "ran_unverified", "not_run")
+MAX_REJECTION_FILES = 200
+MAX_REJECTION_FILE_BYTES = 256 * 1024  # `server.py` keeps 500 short lines per chat.
+REJECTION_REASON = re.compile(r"[a-z_]{1,64}")
 MAX_SUBAGENT_BYTES = 64 * 1024 * 1024
 MAX_SUBAGENT_WINDOW_SECONDS = 7 * 86400 + 3600  # 7 days + 1 h DST margin
 
@@ -322,7 +328,74 @@ def _scan_claude_subagents(
 
 
 def _empty_coding_workers():
-    return {"included": True, "runs": 0, "runs_without_tokens": 0, **_empty_totals()}
+    return {
+        "included": True, "runs": 0, "runs_without_tokens": 0, **_empty_totals(),
+        "verification_status_counts": {}, "capped_runs": 0, "timed_out_runs": 0,
+        "attribution_totals": {"worker_changed": 0, "unattributed_changed": 0, "preexisting_dirty": 0},
+        "schema_rejections_by_reason": {}, "chats_with_rejection": 0, "chats_with_attempts": 0,
+    }
+
+
+def _coding_worker_rejections(root, chats_by_id, since_ts, until_ts, target_project_id, target_chat_id):
+    """Refused `run_coding_worker` calls as `(lowercase chat ID, reason)`, and whether a cap cut the scan."""
+    base = os.path.join(str(root), "coding-workers")
+    if not os.path.isdir(base) or os.path.islink(base):
+        return [], False
+    base_real = os.path.realpath(base)
+    candidates = []
+    try:
+        folders = os.listdir(base_real)
+    except OSError:
+        return [], False
+    for folder in folders:
+        path = os.path.join(base_real, folder, "rejections.jsonl")
+        # A symlinked folder or file resolves to another path.
+        if os.path.realpath(path) != path:
+            continue
+        try:
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode) and (since_ts is None or info.st_mtime >= since_ts):
+            candidates.append((info.st_mtime, path))
+    candidates.sort(reverse=True)
+    truncated = len(candidates) > MAX_REJECTION_FILES
+    found = []
+    for _, path in candidates[:MAX_REJECTION_FILES]:
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            continue
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if info.st_size > MAX_REJECTION_FILE_BYTES:
+                truncated = True
+                handle.seek(info.st_size - MAX_REJECTION_FILE_BYTES)  # The newest lines are last.
+            try:
+                lines = handle.read(MAX_REJECTION_FILE_BYTES).splitlines()
+            except OSError:
+                continue
+        for line in lines:
+            try:
+                row = json.loads(line.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            chat_id, reason, ts = row.get("chat_id"), row.get("reason"), _parse_iso_unix(row.get("timestamp"))
+            if not isinstance(chat_id, str) or not isinstance(reason, str) or not REJECTION_REASON.fullmatch(reason) or ts is None:
+                continue
+            if (since_ts is not None and ts < since_ts) or (until_ts is not None and ts >= until_ts):
+                continue
+            chat = chats_by_id.get(chat_id.lower()) or {}
+            if target_chat_id is not None and chat_id.lower() != target_chat_id:
+                continue
+            if target_project_id is not None and str(chat.get("projectID") or "").lower() != target_project_id:
+                continue
+            found.append((chat_id.lower(), reason))
+    return found, truncated
 
 
 def _coding_worker_runs(chats, projects_by_id, since_ts, until_ts, target_project_id, target_chat_id):
@@ -706,9 +779,19 @@ def usage_summary(ctx, arguments):
     worker_summary = None
     if include_workers:
         worker_summary = _empty_coding_workers()
-        worker_runs = _coding_worker_runs(
-            chats, projects_by_id, since_ts, until_ts, target_project_id, target_chat_id
-        ) if agent_filter in (None, "claude-code") else []
+        worker_runs, rejections = [], []
+        if agent_filter in (None, "claude-code"):
+            worker_runs = _coding_worker_runs(chats, projects_by_id, since_ts, until_ts, target_project_id, target_chat_id)
+            rejections, truncated = _coding_worker_rejections(
+                ctx.root, chats_by_id, since_ts, until_ts, target_project_id, target_chat_id)
+            if truncated:
+                worker_summary["rejections_truncated"] = True
+        by_reason = worker_summary["schema_rejections_by_reason"]
+        for _, reason in rejections:
+            by_reason[reason] = by_reason.get(reason, 0) + 1
+        rejected_chats = {chat_id for chat_id, _ in rejections}
+        worker_summary["chats_with_rejection"] = len(rejected_chats)
+        worker_summary["chats_with_attempts"] = len(rejected_chats | {run["chat_id"].lower() for run in worker_runs})
         for run in worker_runs:
             usage = run["usage"]
             worker_summary["runs"] += 1
@@ -718,6 +801,18 @@ def usage_summary(ctx, arguments):
                 tokens_available_by_agent["claude-code"] = True
             else:
                 worker_summary["runs_without_tokens"] += 1
+            worker = run["worker"]
+            verification = worker.get("verificationStatus")
+            if isinstance(verification, str):
+                # The app also reads a status it does not know as `not_run`.
+                verification = verification if verification in CODING_WORKER_VERIFICATION_STATUSES else "not_run"
+                counts = worker_summary["verification_status_counts"]
+                counts[verification] = counts.get(verification, 0) + 1
+            worker_summary["capped_runs"] += worker.get("hitTurnCap") is True or worker.get("status") == "max_turns"
+            worker_summary["timed_out_runs"] += worker.get("status") == "timed_out"
+            for total, key in (("worker_changed", "workerChangedCount"), ("unattributed_changed", "unattributedChangedCount"),
+                               ("preexisting_dirty", "preexistingDirtyCount")):
+                worker_summary["attribution_totals"][total] += _non_neg_int(worker.get(key)) or 0
 
             # A chat keeps its own agent; only the agent grouping books the run under Claude Code.
             ns = run["chat"].get("nativeSession")

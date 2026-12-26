@@ -12,6 +12,10 @@ import os
 
 
 _COMMON_MODULE = None
+# The same defaults and limits as `CodingWorkerSettings` in the app; both sides read `coding-worker-settings-parity.json`.
+CODING_WORKER_DEFAULTS = {"enabled": True, "model": "claude-opus-5-6", "effort": "medium", "max_turns": 45, "timeout_seconds": 1200}
+CODING_WORKER_TURN_LIMITS = (5, 60)
+CODING_WORKER_TIMEOUT_LIMITS = (60, 1800)
 
 
 def _common():
@@ -129,7 +133,39 @@ def _grant_origins_view(raw):
     return out
 
 
-def _project_view(entry, catalog, include_origins=False):
+def _coding_worker_field(raw, key, kind, fallback):
+    """`raw[key]` of exactly the type `kind`, stripped when it is text; a missing, mistyped or blank value gives `fallback`."""
+    value = raw.get(key) if isinstance(raw, dict) else None
+    if type(value) is not kind:
+        return fallback
+    return (value.strip() or fallback) if kind is str else value
+
+
+def _coding_worker_settings(raw):
+    """`SavedState.resolvedCodingWorker`: the app-wide settings."""
+    defaults = CODING_WORKER_DEFAULTS
+    turns = _coding_worker_field(raw, "maxTurns", int, defaults["max_turns"])
+    timeout = _coding_worker_field(raw, "timeoutSeconds", int, defaults["timeout_seconds"])
+    return {
+        "enabled": _coding_worker_field(raw, "enabled", bool, defaults["enabled"]),
+        "model": _coding_worker_field(raw, "model", str, defaults["model"]),
+        "effort": _coding_worker_field(raw, "effort", str, defaults["effort"]),
+        "max_turns": min(max(turns, CODING_WORKER_TURN_LIMITS[0]), CODING_WORKER_TURN_LIMITS[1]),
+        "timeout_seconds": min(max(timeout, CODING_WORKER_TIMEOUT_LIMITS[0]), CODING_WORKER_TIMEOUT_LIMITS[1]),
+    }
+
+
+def _project_coding_worker(raw, app_settings):
+    """`CodingWorkerOverride.resolved(against:)`: a project overrides only these three fields."""
+    return {
+        **app_settings,
+        "enabled": _coding_worker_field(raw, "enabled", bool, app_settings["enabled"]),
+        "model": _coding_worker_field(raw, "model", str, app_settings["model"]),
+        "effort": _coding_worker_field(raw, "effort", str, app_settings["effort"]),
+    }
+
+
+def _project_view(entry, catalog, coding_worker, include_origins=False):
     common = _common()
     add_ons_raw = entry.get("chatRoleAddOns")
     add_ons = (
@@ -155,6 +191,7 @@ def _project_view(entry, catalog, include_origins=False):
         "cookie_sites": _string_list(entry.get("cookieSites")),
         "approved_mcp_servers": approved_mcp,
         "chat_models": _chat_models_view(entry.get("chatModels")),
+        "coding_worker": _project_coding_worker(entry.get("codingWorker"), coding_worker),
         "keychain_items": _keychain_items_view(entry.get("keychainItems")),
         "proxy_credentials": _proxy_credentials_view(entry.get("proxyCredentials")),
     }
@@ -193,6 +230,7 @@ def get_project_settings(ctx, arguments):
                 "status": "missing",
                 "as_of": common.as_of_now(),
                 "shared_roots": [],
+                "coding_worker": None,
                 "total_projects": 0,
                 "projects": [],
                 "next_offset": None,
@@ -202,6 +240,7 @@ def get_project_settings(ctx, arguments):
     raw_projects = app.get("projects") if isinstance(app.get("projects"), list) else []
     catalog = common.build_role_catalog(app)
     shared_roots = _roots_view(app.get("sharedRoots"))
+    coding_worker = _coding_worker_settings(app.get("codingWorker"))
 
     if project_query is not None:
         matched = common.find_project(raw_projects, project_query, include_removed=False)
@@ -215,12 +254,13 @@ def get_project_settings(ctx, arguments):
 
     total_projects = len(selected)
     page = selected[offset:offset + limit]
-    items = [_project_view(entry, catalog, include_origins=include_origins) for entry in page]
+    items = [_project_view(entry, catalog, coding_worker, include_origins=include_origins) for entry in page]
 
     result = {
         "status": "ok",
         "as_of": common.as_of_now(),
         "shared_roots": shared_roots,
+        "coding_worker": coding_worker,
         "total_projects": total_projects,
         "projects": items,
         "next_offset": offset + len(items) if offset + len(items) < total_projects else None,

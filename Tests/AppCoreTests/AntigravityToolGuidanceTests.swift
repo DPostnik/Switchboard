@@ -110,6 +110,9 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
     #expect(mailRW.contains("mail_draft") && mailRW.contains("mail_send"))
 
     #expect(chats.contains("via call_mcp_tool") && chats.contains(#""spec":"","spec_path":"""#))
+    // Blank, not a `low|medium|…` list: the model copied such a list as the value.
+    let worker = try #require(AntigravityToolGuidance.chatDirectorySpecs(for: .all).first { $0.tool == "run_coding_worker" })
+    #expect(worker.shape.contains(#""effort":"","#) && worker.enums == ["effort": ["low", "medium", "high", "xhigh", "max"]])
     #expect(chats.contains("Cheat-sheet") && mailRW.contains("Mail `switchboard_mail`"))
 }
 

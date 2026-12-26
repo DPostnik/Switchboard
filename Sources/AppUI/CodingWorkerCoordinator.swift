@@ -189,6 +189,7 @@ import AppTranscript
         let profile = role.profile(for: project, addOns: state.chats[chatIndex].resolvedAddOns(in: project), sharedRoots: sharedRoots)
         let maxTurns = request.resolvedMaxTurns(default: settings.maxTurns)
         let timeoutSeconds = request.resolvedTimeoutSeconds(default: settings.timeoutSeconds)
+        let (effort, effortClampedFrom) = CodingWorkerSettings.resolveEffort(requested: request.effort, base: settings.effort)
 
         // Minimal diagnostics-only `switchboard_chats` so the worker shares heavy-work `project_diagnostics`
         // without exposing `run_coding_worker` (prevents recursion) or cross-chat tools.
@@ -204,7 +205,7 @@ import AppTranscript
             id: request.id,
             goal: request.goal,
             model: settings.model,
-            effort: settings.effort,
+            effort: effort,
             maxTurns: maxTurns,
             timeoutSeconds: timeoutSeconds,
             status: .running,
@@ -224,7 +225,8 @@ import AppTranscript
         let input = CodingWorkerExecutionInput(
             request: request,
             model: settings.model,
-            effort: settings.effort,
+            effort: effort,
+            effortClampedFrom: effortClampedFrom,
             maxTurns: maxTurns,
             timeoutSeconds: timeoutSeconds,
             cwd: cwd,
@@ -235,8 +237,8 @@ import AppTranscript
             resources: Bundle.main.resourceURL
         )
 
-        AppLog.lifecycle.notice("Coding worker \(request.id, privacy: .public) started for chat \(chatID, privacy: .public) (model: \(settings.model, privacy: .public), effort: \(settings.effort, privacy: .public), maxTurns: \(maxTurns))")
-        ChatEventLog.append(chat: chatID, kind: "coding-worker", text: "Started \(settings.model) (\(settings.effort)), maxTurns=\(maxTurns), timeout=\(timeoutSeconds)s")
+        AppLog.lifecycle.notice("Coding worker \(request.id, privacy: .public) started for chat \(chatID, privacy: .public) (model: \(settings.model, privacy: .public), effort: \(effort, privacy: .public), maxTurns: \(maxTurns))")
+        ChatEventLog.append(chat: chatID, kind: "coding-worker", text: "Started \(settings.model) (\(effort)), maxTurns=\(maxTurns), timeout=\(timeoutSeconds)s")
 
         run.task = Task { [weak self, weak run] in
             guard let run else { return }

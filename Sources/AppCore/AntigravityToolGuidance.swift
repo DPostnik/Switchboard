@@ -205,7 +205,9 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "run_coding_worker",
                 required: ["goal"],
-                shape: #"run_coding_worker: {"goal*":"","files":[""],"decisions":[""],"constraints":[""],"spec":"","spec_path":"","verification_command":"","max_turns":45,"timeout_seconds":1200}"#
+                enums: ["effort": CodingWorkerSettings.effortLevels],
+                // Not `low|medium|…` as elsewhere: Gemini copied such a list as the value. Blank means the project's level.
+                shape: #"run_coding_worker: {"goal*":"","files":[""],"decisions":[""],"constraints":[""],"spec":"","spec_path":"","verification_command":"","effort":"","max_turns":45,"timeout_seconds":1200}"#
             ))
         }
         if capabilities.chatArchive {
@@ -298,7 +300,7 @@ public enum AntigravityToolGuidance {
     }
 
     private static func render(_ specs: [ToolSpec]) -> String {
-        specs.map { "  - \($0.shape)" }.joined(separator: "\n")
+        specs.map { "- \($0.shape)" }.joined(separator: "\n")
     }
 
     /// Antigravity cheat sheet for `switchboard_chats` (`<= 2,200` chars without `appState`, `<= 4,400` chars with `.all`).

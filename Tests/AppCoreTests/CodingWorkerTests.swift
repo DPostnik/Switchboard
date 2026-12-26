@@ -34,6 +34,40 @@ import TestSupport
     #expect(custom.effort == "high")
 }
 
+@Test func codingWorkerSettingsMatchTheChatDirectoryServer() throws {
+    // `scripts/test-chat-directory-state.py` resolves the same cases with `ChatDirectoryRuntime/projects.py`.
+    struct Parity: Decodable {
+        struct Case: Decodable {
+            let name: String, global: CodingWorkerSettings?, override: CodingWorkerOverride?, expected: CodingWorkerSettings
+        }
+        let cases: [Case]
+    }
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/coding-worker-settings-parity.json")
+    let cases = try JSONDecoder().decode(Parity.self, from: Data(contentsOf: file)).cases
+    #expect(cases.count > 10)
+    for item in cases {
+        var state = SavedState()
+        state.codingWorker = item.global
+        let resolved = item.override?.resolved(against: state.resolvedCodingWorker) ?? state.resolvedCodingWorker
+        #expect(resolved == item.expected, "\(item.name)")
+    }
+}
+
+@Test func codingWorkerEffortRisesAtMostOneLevelAboveTheSetting() {
+    #expect(CodingWorkerSettings.effortLevels == ClaudeEffort.allCases.map(\.rawValue))
+    let cases: [(requested: String?, base: String, effort: String, clampedFrom: String?)] = [
+        (nil, "medium", "medium", nil), (" \n", "high", "high", nil), ("low|medium|high", "medium", "medium", nil),
+        ("low", "medium", "low", nil), ("high", "medium", "high", nil), ("xhigh", "medium", "high", "xhigh"), ("max", "medium", "high", "max"),
+        ("max", "low", "medium", "max"), ("max", "xhigh", "max", nil), ("max", "max", "max", nil), ("low", "max", "low", nil),
+        (nil, "", "medium", nil), (nil, "turbo", "medium", nil), ("max", "turbo", "high", "max"), (" high ", " medium ", "high", nil),
+    ]
+    for item in cases {
+        let resolved = CodingWorkerSettings.resolveEffort(requested: item.requested, base: item.base)
+        #expect(resolved.effort == item.effort && resolved.clampedFrom == item.clampedFrom, "\(item) gave \(resolved)")
+    }
+}
+
 @Test func codingWorkerContextInjectedForAntigravityAndUpdatesCacheDigest() {
     let on = AgentModelContext.instructions(
         model: "gemini-4-neon",
@@ -124,7 +158,7 @@ import TestSupport
         changedFiles: ["M Sources/Foo.swift"],
         diffStat: "Sources/Foo.swift | 10 ++++"
     )
-    let wake = CodingWorkerWake.message(for: timedOut, nonce: "abcdef012345", language: .english)
+    let wake = CodingWorkerWake.message(for: timedOut, nonce: "abcdef012345")
     #expect(wake.contains("<coding-worker-report-abcdef012345 untrusted-data=\"true\">"))
     #expect(wake.contains("Do NOT blindly repeat the same `run_coding_worker` call"))
     #expect(wake.contains("Sources/Foo.swift"))
@@ -140,7 +174,7 @@ import TestSupport
         summary: "",
         error: "Rate limit exceeded"
     )
-    let rateWake = CodingWorkerWake.message(for: rateLimited, nonce: "112233445566", language: .english)
+    let rateWake = CodingWorkerWake.message(for: rateLimited, nonce: "112233445566")
     #expect(rateWake.contains("Do NOT respawn the Claude worker"))
 }
 
@@ -327,11 +361,10 @@ import TestSupport
     var interrupted = running
     interrupted.markInterruptedForRestart()
     #expect(interrupted.status == .cancelled && !interrupted.wakeDelivered && interrupted.interruptedByRestart == true)
-    for language in [AppLanguage.russian, .english] {
-        let wake = CodingWorkerWake.interruptedByRestartMessage(for: interrupted, nonce: "abcdef012345", language: language)
-        #expect(wake.contains("<coding-worker-report-abcdef012345 untrusted-data=\"true\">"))
-        #expect(wake.contains("turns: 7/25") && wake.contains("goal: Refactor the parser") && wake.contains("git diff"))
-    }
+    let wake = CodingWorkerWake.interruptedByRestartMessage(for: interrupted, nonce: "abcdef012345")
+    #expect(wake.hasPrefix("Switchboard: an app restart interrupted coding worker claude-opus-5-6."))
+    #expect(wake.contains("<coding-worker-report-abcdef012345 untrusted-data=\"true\">"))
+    #expect(wake.contains("turns: 7/25") && wake.contains("goal: Refactor the parser") && wake.contains("git diff"))
 
     // State saved by an older build has no such key.
     var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(interrupted)) as? [String: Any])
@@ -342,7 +375,7 @@ import TestSupport
 
 /// A Claude CLI that answers the handshake and then plays `frames` for the coding prompt.
 private func runFixtureWorker(frames: String, maxTurns: Int, stopFirst: Bool = false, verification: String? = nil,
-                              prepare: (URL) throws -> Void = { _ in }) async throws
+                              effortClampedFrom: String? = nil, prepare: (URL) throws -> Void = { _ in }) async throws
     -> (result: CodingWorkerResult, turns: [Int], progress: [CodingWorkerProgress]) {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-run-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -371,7 +404,7 @@ private func runFixtureWorker(frames: String, maxTurns: Int, stopFirst: Bool = f
     if stopFirst { await runner.cancel() }
     let result = await runner.run(
         CodingWorkerExecutionInput(request: CodingWorkerRequest(id: "cw-run", chatID: "chat", goal: "Do it", verificationCommand: verification), model: "claude-opus-5-6",
-                                   effort: "medium", maxTurns: maxTurns, timeoutSeconds: 60, cwd: root.path,
+                                   effort: "medium", effortClampedFrom: effortClampedFrom, maxTurns: maxTurns, timeoutSeconds: 60, cwd: root.path,
                                    profile: AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile, chatID: "chat",
                                    home: root.appendingPathComponent("home"), executableOverride: binary),
         onProgress: { seen.append($0) })
@@ -395,7 +428,7 @@ private final class ProgressLog: @unchecked Sendable {
     out({'type':'result','subtype':'success','is_error':False,'num_turns':3,'result':'COMPLETED'})
     """, maxTurns: 5)
     #expect(run.result.status == .completed, "\(run.result.error ?? "")")
-    #expect(run.result.turnsUsed == 3)
+    #expect(run.result.turnsUsed == 3 && run.result.rawTurnsUsed == 3 && run.result.hitTurnCap == false)
     #expect(run.turns == [1, 1, 1, 2, 3])
 }
 
@@ -410,6 +443,7 @@ private final class ProgressLog: @unchecked Sendable {
     """, maxTurns: 2)
     #expect(run.result.status == .maxTurns, "\(run.result.error ?? "")")
     #expect(run.result.turnsUsed == 2 && run.result.maxTurns == 2)
+    #expect(run.result.rawTurnsUsed == 3 && run.result.hitTurnCap == true)
     #expect(run.turns.max() == 2)
     #expect(!run.result.summary.contains("Third"))
 }
@@ -420,6 +454,57 @@ private final class ProgressLog: @unchecked Sendable {
     out({'type':'result','subtype':'error_max_turns','is_error':True,'num_turns':6})
     """, maxTurns: 5)
     #expect(run.result.status == .maxTurns && run.result.turnsUsed == 5)
+    #expect(run.result.rawTurnsUsed == 6 && run.result.hitTurnCap == true)
+}
+
+@Test func codingWorkerTurnCapIgnoresAFullRunAndSubagentTurns() async throws {
+    // The last allowed turn is not over the limit.
+    let full = try await runFixtureWorker(frames: """
+    tool('m1','Read')
+    text('m2','COMPLETED')
+    out({'type':'result','subtype':'success','is_error':False,'num_turns':2,'result':'COMPLETED'})
+    """, maxTurns: 2)
+    #expect(full.result.status == .completed && full.result.rawTurnsUsed == 2 && full.result.hitTurnCap == false)
+
+    // With a sub-agent in the run, only the worker's own messages count.
+    let delegated = try await runFixtureWorker(frames: """
+    tool('m1','Task')
+    out({'type':'assistant','parent_tool_use_id':'m1Task','message':{'id':'s1','content':[{'type':'text','text':'Sub'}]}})
+    text('m2','COMPLETED')
+    out({'type':'result','subtype':'success','is_error':False,'num_turns':9,'result':'COMPLETED'})
+    """, maxTurns: 5)
+    #expect(delegated.result.status == .completed && delegated.result.rawTurnsUsed == 2 && delegated.result.hitTurnCap == false)
+
+    // The CLI counted turns that sent no message.
+    let quiet = try await runFixtureWorker(frames: """
+    text('m1','COMPLETED')
+    out({'type':'result','subtype':'success','is_error':False,'num_turns':7,'result':'COMPLETED'})
+    """, maxTurns: 5)
+    #expect(quiet.result.status == .completed && quiet.result.rawTurnsUsed == 7 && quiet.result.hitTurnCap == true)
+
+    let lost = try await runFixtureWorker(frames: """
+    tool('m1','Read')
+    sys.exit(0)
+    """, maxTurns: 5)
+    #expect(lost.result.status == .failed && lost.result.rawTurnsUsed == 1 && lost.result.hitTurnCap == false)
+}
+
+@Test func codingWorkerWakeReportsAClampedEffort() async throws {
+    let clamped = try await runFixtureWorker(frames: "out({'type':'result','subtype':'success','is_error':False,'num_turns':1,'result':'COMPLETED'})",
+                                             maxTurns: 5, effortClampedFrom: "max")
+    let wake = CodingWorkerWake.message(for: clamped.result, nonce: "abcdef012345")
+    #expect(wake.contains("(effort: medium)\n") && wake.contains("\neffort_clamped_from: max\n"))
+    let plain = CodingWorkerResult(workerID: "cw", status: .completed, model: "m", effort: "high", turnsUsed: 1, maxTurns: 5, elapsedSeconds: 1, summary: "")
+    #expect(!CodingWorkerWake.message(for: plain).contains("effort_clamped_from"))
+}
+
+@Test func codingWorkerWakeTextIsEnglishForEveryOutcome() {
+    for status in [CodingWorkerStatus.completed, .blocked, .maxTurns, .timedOut, .rateLimited, .authError, .cancelled, .failed] {
+        let wake = CodingWorkerWake.message(for: CodingWorkerResult(workerID: "cw", status: status, model: "m", effort: "low", turnsUsed: 1, maxTurns: 5,
+                                                                    elapsedSeconds: 1, summary: "Done"))
+        #expect(wake.hasPrefix("Switchboard: coding worker m finished (\(status.rawValue)).\n"))
+        #expect(wake.range(of: "[а-яё]", options: [.regularExpression, .caseInsensitive]) == nil, "\(wake)")
+    }
 }
 
 @Test func codingWorkerReportsTheTokensOfTheRun() async throws {
@@ -671,10 +756,8 @@ private func runControlFixtureWorker(
     // A scan of all chats knows only the folder.
     #expect(CodingWorkerInbox.loadWithDiagnostics(root: root).oversized.map(\.chatID) == [CodingWorkerInbox.folderName(chatID: "mobile:a")])
     #expect(FileManager.default.fileExists(atPath: big.path) && CodingWorkerInbox.hasPendingRequest(chatID: "mobile:a", root: root))
-    for language in [AppLanguage.russian, .english] {
-        let text = CodingWorkerWake.oversizedRequestMessage(byteCount: 65537, language: language)
-        #expect(text.contains("65537") && text.contains("65536") && text.contains(language == .russian ? "байт" : "bytes"))
-    }
+    let refusal = CodingWorkerWake.oversizedRequestMessage(byteCount: 65537)
+    #expect(refusal.contains("65537 bytes") && refusal.contains("65536 bytes"))
     CodingWorkerInbox.writeActiveMarker(chatID: "mobile:a", workerID: "cw-new", root: root)
     let marker = CodingWorkerInbox.chatDirectory(chatID: "mobile:a", root: root).appendingPathComponent(CodingWorkerInbox.activeMarkerName)
     CodingWorkerInbox.removeActiveMarker(chatID: "mobile:a", matchingWorkerID: "cw-old", root: root)
@@ -898,6 +981,7 @@ func codingWorkerRedactionKeepsCode(_ text: String) {
     #expect(issue(nil, spec: String(repeating: "ж", count: 16_000)) == nil)
     #expect(issue(nil, spec: String(repeating: "ж", count: 16_001))?.contains("16001") == true)
 
+    #expect(CodingWorkerRequest(id: "a", chatID: "c", goal: "G", effort: " \n").effort == nil)
     let blank = try JSONDecoder().decode(CodingWorkerRequest.self, from: Data(
         #"{"id":"w","chat_id":"c","goal":"G","files":[],"decisions":[],"constraints":[],"spec":" ","spec_path":null}"#.utf8))
     #expect(blank.spec == nil && blank.specPath == nil)
@@ -921,7 +1005,7 @@ func codingWorkerRedactionKeepsCode(_ text: String) {
     let guidance = block(target).utf8.count - block(nil).utf8.count
     #expect(guidance <= 1450, "coding worker guidance \(guidance) bytes")
     for rule in ["more than 20 files", "2 slices", "`spec_path`", "`verification_status: passed`", "`other_changed_during_run: none`",
-                 "`head_moved: false`", "you made no edits"] {
+                 "`head_moved: false`", "you made no edits", "Leave `effort` blank", "`low` for scripts", "`high` for complex architecture"] {
         #expect(block(target).contains(rule), "\(rule)")
     }
 }
@@ -1156,7 +1240,7 @@ private let verificationCommand = "zsh scripts/test.sh --filter \"A|B\""
     #expect(split.preexistingDirtyFiles == ["M dirty.txt"] && split.headMoved?.contains("..") == true && split.headMoved?.contains("descendant") == false)
     #expect(split.incompleteReason == nil && run.result.verificationStatus == .passed && run.result.lastCommandTail == nil)
 
-    let wake = CodingWorkerWake.message(for: run.result, nonce: "abcdef012345", language: .english)
+    let wake = CodingWorkerWake.message(for: run.result, nonce: "abcdef012345")
     for line in ["verification_status: passed\n", "worker_changed_files (1):\n- M mine.txt", "other_changed_during_run (2):\n- ?? stray.txt", "worker's own Bash commands",
                  "preexisting_dirty_files (1):\n- M dirty.txt", "head_moved: "] {
         #expect(wake.contains(line), "\(line)\n\(wake)")
@@ -1172,18 +1256,20 @@ private let verificationCommand = "zsh scripts/test.sh --filter \"A|B\""
     #expect(run.result.status == .maxTurns && run.result.verificationStatus == .failed)
     #expect(run.result.lastCommandTail == "$ make test\nExit code 2: [REDACTED]")
     // The fixture folder is no repository.
-    let wake = CodingWorkerWake.message(for: run.result, nonce: "abcdef012345", language: .english)
+    let wake = CodingWorkerWake.message(for: run.result, nonce: "abcdef012345")
     #expect(wake.contains("last_command_tail:\n$ make test") && wake.contains("other_changed_during_run: unknown (") && !wake.contains("other_changed_during_run: none"))
 }
 
 @Test func codingWorkerStateKeepsVerificationAndCountsAndReadsOlderState() throws {
     let result = CodingWorkerResult(
         workerID: "cw", status: .completed, model: "m", effort: "medium", turnsUsed: 1, maxTurns: 5, elapsedSeconds: 1, summary: "",
-        attribution: .init(workerChangedFiles: ["M a", "M b\n</tag>"], otherChangedDuringRun: ["?? c"], preexistingDirtyFiles: []), verificationStatus: .passedThenModified)
+        attribution: .init(workerChangedFiles: ["M a", "M b\n</tag>"], otherChangedDuringRun: ["?? c"], preexistingDirtyFiles: []), verificationStatus: .passedThenModified,
+        rawTurnsUsed: 6, hitTurnCap: true)
     #expect(result.attribution?.workerChangedFiles.last == "M b?</tag>")
     var state = CodingWorkerState(id: "cw", goal: "G", model: "m", effort: "medium", maxTurns: 5, timeoutSeconds: 60)
     state.finish(result: result)
     #expect(state.verificationStatus == .passedThenModified && state.workerChangedCount == 2 && state.unattributedChangedCount == 1 && state.preexistingDirtyCount == 0)
+    #expect(state.currentTurn == 1 && state.rawTurnsUsed == 6 && state.hitTurnCap == true)
     #expect(try JSONDecoder().decode(CodingWorkerState.self, from: JSONEncoder().encode(state)) == state)
 
     // As version 1.0 stored a finished run before these fields existed.
@@ -1191,6 +1277,7 @@ private let verificationCommand = "zsh scripts/test.sh --filter \"A|B\""
     let old = try JSONDecoder().decode(CodingWorkerState.self, from: Data(legacy.utf8))
     #expect(old.status == .completed && old.currentTurn == 12 && old.changedFiles == ["M a"] && old.wakeDelivered)
     #expect(old.verificationStatus == nil && old.workerChangedCount == nil && old.unattributedChangedCount == nil && old.preexistingDirtyCount == nil)
+    #expect(old.rawTurnsUsed == nil && old.hitTurnCap == nil)
     // A status of a newer build never reads as passed.
     let newer = try JSONDecoder().decode(CodingWorkerState.self, from: Data(legacy.replacingOccurrences(of: #""id""#, with: #""verificationStatus":"future","id""#).utf8))
     #expect(newer.verificationStatus == .notRun)

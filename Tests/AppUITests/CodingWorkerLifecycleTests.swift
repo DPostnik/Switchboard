@@ -482,6 +482,7 @@ private enum RevocationSite: CaseIterable {
     #expect(!exists(request) && !model.isCodingWorkerActive(chatID: id))
     #expect(model.queuedMessages.map(\.id) == ["coding-worker-oversized:cw-big"])
     #expect(model.queuedMessages.first?.text == CodingWorkerWake.oversizedRequestMessage(byteCount: 65537))
+    #expect(model.queuedMessages.first?.text.hasPrefix("Switchboard: the Claude coding worker did not start.") == true)
 }
 
 @Test @MainActor func anUnusableSpecPathWakesTheChatWithoutAWorker() async throws {

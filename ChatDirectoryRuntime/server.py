@@ -273,10 +273,10 @@ GET_SCHEDULED_JOB_TOOL = {
 GET_PROJECT_SETTINGS_TOOL = {
     "name": "get_project_settings",
     "description": "Read-only Switchboard project settings (roles, add-ons, extra roots, access presets, command sandbox, allowed domains, "
-                   "cookie sites, approved MCP server names, chat models, non-secret keychain/proxy names, and app shared_roots). "
+                   "cookie sites, approved MCP server names, chat models, coding worker, non-secret keychain/proxy names, shared_roots). "
                    "Never returns secrets or mailAccount.",
     "inputSchema": {"type": "object", "properties": {
-        "project": {"type": "string", "description": "Optional project UUID or name"},
+        "project": {"type": "string", "description": "Project UUID or name"},
         "include_hidden": {"type": "boolean"},
         "include_origins": {"type": "boolean"},
         "limit": {"type": "integer", "minimum": 1, "maximum": 50},
@@ -293,11 +293,11 @@ USAGE_SUMMARY_TOOL = {
         "until": {"type": "string", "description": "YYYY-MM-DD (inclusive local day) or ISO-8601 end (exclusive)"},
         "project": {"type": "string", "description": "Filter by project name or UUID"},
         "agent": {"type": "string", "description": "Filter by agent name or alias"},
-        "chat_id": {"type": "string", "description": "Filter by single chat ID"},
+        "chat_id": {"type": "string", "description": "Single chat ID"},
         "group_by": {"type": "string", "enum": ["chat", "project", "agent", "day", "hour"]},
         "sort_by": {"type": "string", "enum": ["tokens", "turns", "duration", "time"]},
-        "include_claude_subagents": {"type": "boolean", "description": "Scan Claude subagent JSONL files (requires chat_id or window <= 7 days)"},
-        "include_coding_workers": {"type": "boolean", "description": "Count run_coding_worker runs as claude-code usage (default true)"},
+        "include_claude_subagents": {"type": "boolean", "description": "Scan subagent JSONL (needs chat_id or window <= 7 days)"},
+        "include_coding_workers": {"type": "boolean", "description": "Count worker runs as claude-code usage (default true)"},
         "limit": {"type": "integer", "minimum": 1, "maximum": 50},
         "offset": {"type": "integer", "minimum": 0}},
         "additionalProperties": False},
@@ -895,6 +895,8 @@ MAX_CODING_WORKER_SPEC_CHARS = 16000
 MAX_CODING_WORKER_SPEC_PATH_CHARS = 500
 MAX_CODING_WORKER_COMMAND_CHARS = 1000
 MAX_CODING_WORKER_TURNS = 60
+# `CodingWorkerSettings.effortLevels`; the app lowers a level more than one step above the project's setting.
+CODING_WORKER_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 # More files than this start the worker with a warning: such runs often end at the turn or time limit.
 CODING_WORKER_FILES_WARNING = 20
 CODING_WORKER_REJECTIONS_FILE = "rejections.jsonl"
@@ -910,8 +912,8 @@ def _coding_worker_list_schema(max_item_chars, **extra):
 
 CODING_WORKER_TOOL = {
     "name": "run_coding_worker",
-    "description": "Delegate a coding task to Switchboard's sandboxed Claude CLI worker in this workspace. "
-                   "Returns immediately (`wakeup: true`): end your turn without editing files and wait for its report.",
+    "description": "Delegate a coding task to a sandboxed Claude CLI worker in this workspace. "
+                   "Returns at once (`wakeup: true`): end your turn without edits and wait for its report.",
     "inputSchema": {"type": "object", "properties": {
         "goal": {"type": "string", "maxLength": MAX_CODING_WORKER_GOAL_CHARS, "description": "Task and acceptance criteria"},
         "files": _coding_worker_list_schema(MAX_CODING_WORKER_FILE_CHARS, description="Relative paths"),
@@ -922,6 +924,7 @@ CODING_WORKER_TOOL = {
         "spec_path": {"type": "string", "maxLength": MAX_CODING_WORKER_SPEC_PATH_CHARS,
                       "description": "Existing plan file, workspace-relative"},
         "verification_command": {"type": "string", "maxLength": MAX_CODING_WORKER_COMMAND_CHARS},
+        "effort": {"type": "string", "enum": CODING_WORKER_EFFORTS},
         "max_turns": {"type": "integer", "minimum": 5, "maximum": MAX_CODING_WORKER_TURNS},
         "timeout_seconds": {"type": "integer", "minimum": 60, "maximum": 1800}},
         "required": ["goal"], "additionalProperties": False},
@@ -1100,6 +1103,15 @@ def _validate_spec_path(value):
     return path
 
 
+def _validate_effort(value):
+    effort = value.strip() if isinstance(value, str) else value
+    if effort in (None, ""):
+        return None
+    if effort not in CODING_WORKER_EFFORTS:
+        raise CodingWorkerRejection("effort_invalid", f"effort must be one of {', '.join(CODING_WORKER_EFFORTS)}, or absent for the project's default")
+    return effort
+
+
 def _log_coding_worker_rejection(options, reason):
     """Adds one line to the chat's `rejections.jsonl`. The lock serializes writers; the replace keeps readers whole."""
     worker_dir = Path(options.coding_worker)
@@ -1136,7 +1148,8 @@ def run_coding_worker(options, arguments):
 
 
 def _start_coding_worker(options, arguments):
-    allowed = {"goal", "files", "decisions", "constraints", "spec", "spec_path", "verification_command", "max_turns", "timeout_seconds"}
+    allowed = {"goal", "files", "decisions", "constraints", "spec", "spec_path", "verification_command", "effort",
+               "max_turns", "timeout_seconds"}
     unknown = sorted(set(arguments.keys()) - allowed)
     if unknown:
         raise CodingWorkerRejection("unknown_argument", f"Unknown arguments: {', '.join(unknown)}")
@@ -1152,6 +1165,7 @@ def _start_coding_worker(options, arguments):
     spec_path = _validate_spec_path(arguments.get("spec_path"))
     verification_command = _validate_optional_text(arguments.get("verification_command"), "verification_command",
                                                    MAX_CODING_WORKER_COMMAND_CHARS)
+    effort = _validate_effort(arguments.get("effort"))
     max_turns = arguments.get("max_turns")
     if max_turns is not None:
         if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 5 or max_turns > MAX_CODING_WORKER_TURNS:
@@ -1179,6 +1193,7 @@ def _start_coding_worker(options, arguments):
         "spec": spec,
         "spec_path": spec_path,
         "verification_command": verification_command,
+        "effort": effort,
         "max_turns": max_turns,
         "timeout_seconds": timeout_seconds,
         "created_at": datetime.now(timezone.utc).isoformat(),

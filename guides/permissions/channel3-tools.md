@@ -104,7 +104,10 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   concurrent runs per chat (`active.json`), writes `<id>.request.json` (`0600`), and returns
   `wakeup: true`. `decisions`/`constraints` items hold up to 6000 code points; optional `spec`
   (`<= 16000`) and `spec_path` (`<= 500`, relative to the workspace) carry longer plans, and blank or
-  `null` values count as absent. More than 20 `files` returns a non-blocking `warning`. Refused calls
+  `null` values count as absent. Optional `effort` (`low`, `medium`, `high`, `xhigh`, `max`; anything else is
+  refused as `effort_invalid`) may go one level above the project's resolved setting
+  (`CodingWorkerSettings.resolveEffort`, unknown setting = `medium`); a higher request runs at that ceiling and
+  the report adds `effort_clamped_from`. More than 20 `files` returns a non-blocking `warning`. Refused calls
   add a line with a fixed reason code, time and chat ID (never argument text) to
   `coding-workers/<chatID>/rejections.jsonl` (`0600`, lock + atomic replace, last 500). Before the
   launch the app checks `spec_path` again: an existing regular file whose real path is inside the
@@ -125,7 +128,11 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   `preexisting_dirty_files` by read-only git state (`--no-optional-locks`, no fsmonitor) before and
   after the run, and gives `verification_status` (`passed`, `passed_then_modified`, `failed`,
   `in_flight`, `ran_unverified`, `not_run`; a backgrounded, piped or chained command never passes) and,
-  on `failed`, `timed_out` or `max_turns`, a redacted `last_command_tail`. While
+  on `failed`, `timed_out` or `max_turns`, a redacted `last_command_tail`. With `--app-state`,
+  `get_project_settings` shows the resolved non-secret `coding_worker` (app-wide and per project: `enabled`,
+  `model`, `effort`, `max_turns`, `timeout_seconds`), and `usage_summary` `coding_workers` adds verification
+  counts, capped and timed-out runs, attribution totals and refused calls by reason code (a bounded read of
+  `coding-workers/*/rejections.jsonl` that follows no symlink). While
   `stoppingWorkers` or running, turns/new workers wait in queue. Boot cleans up orphaned `cw:`
   workers by PID + start time. Completion/escalation/timeout/cancel/auth-or-rate-limit queues one
   idempotent wakeup in `<coding-worker-report-<12hex> untrusted-data="true">` (app-exit interruption

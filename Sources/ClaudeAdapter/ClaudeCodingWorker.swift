@@ -152,6 +152,9 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         var verification = CodingWorkerVerificationTracker(command: input.request.verificationCommand, cwd: input.cwd)
         var touched = CodingWorkerTouchedPaths()
         var gitBefore: CodingWorkerGit.Snapshot?
+        // Set once the frames ended.
+        var rawTurnsUsed: Int?
+        var hitTurnCap: Bool?
 
         func elapsed() -> Int {
             max(0, Int(Date().timeIntervalSince(startedAt)))
@@ -168,6 +171,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 status: status,
                 model: input.model,
                 effort: input.effort,
+                effortClampedFrom: input.effortClampedFrom,
                 turnsUsed: turns,
                 maxTurns: maxTurns,
                 elapsedSeconds: elapsed(),
@@ -180,7 +184,9 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 tokens: usedTokens(),
                 attribution: attribution,
                 verificationStatus: captureGit ? verification.status : nil,
-                lastCommandTail: captureGit && [.timedOut, .failed, .maxTurns].contains(status) ? verification.lastCommandTail : nil
+                lastCommandTail: captureGit && [.timedOut, .failed, .maxTurns].contains(status) ? verification.lastCommandTail : nil,
+                rawTurnsUsed: rawTurnsUsed,
+                hitTurnCap: hitTurnCap
             )
         }
 
@@ -390,6 +396,10 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
 
         // 6. Stream frames until result, timeout, cancel, or transport close.
         var turnsUsed = 0
+        // `turnsUsed` without the cut to `maxTurns`: the worker's own messages, and the CLI's count, which may include sub-agents.
+        var topLevelTurns = 0
+        var cliTurns = 0
+        var sawSubagentFrame = false
         // The CLI sends one frame per content block; the blocks of one turn share the message ID.
         var seenAssistantMessageIDs: Set<String> = []
         var exceededMaxTurns = false
@@ -412,6 +422,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             _ = background.observe(frame)
             verification.observe(frame, background: background)
             touched.observe(frame)
+            if frame["parent_tool_use_id"].string != nil { sawSubagentFrame = true }
             let type = frame["type"].string ?? ""
             switch type {
             case "control_request":
@@ -449,11 +460,12 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                     _ = usageMeter.observe(message: messageID, usage: frame["message"]["usage"])
                     // The CLI's own notices (limits, API errors) are not model turns.
                     if frame["message"]["model"].string != "<synthetic>", seenAssistantMessageIDs.insert(messageID).inserted {
-                        guard turnsUsed < maxTurns else {
+                        topLevelTurns += 1
+                        guard topLevelTurns <= maxTurns else {
                             exceededMaxTurns = true
                             break frames
                         }
-                        turnsUsed += 1
+                        turnsUsed = topLevelTurns
                     }
                     let content = frame["message"]["content"].array
                     steps.observeAssistant(content)
@@ -481,7 +493,8 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 resultSubtype = frame["subtype"].string
                 resultIsError = frame["is_error"].bool == true
                 if case .number(let n) = frame["num_turns"], n > 0 {
-                    turnsUsed = Swift.min(Int(n), maxTurns)
+                    cliTurns = Int(n)
+                    turnsUsed = Swift.min(cliTurns, maxTurns)
                 }
                 if let text = frame["result"].string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     resultText = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -499,6 +512,9 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         watchdog.cancel()
         await activeWire.closeAndWait()
 
+        let rawTurns = sawSubagentFrame ? topLevelTurns : max(topLevelTurns, cliTurns)
+        rawTurnsUsed = rawTurns
+        hitTurnCap = exceededMaxTurns || resultSubtype == "error_max_turns" || rawTurns > maxTurns
         let finalText = resultText.isEmpty ? latestAssistantText : resultText
         let errorText = resultErrors.joined(separator: "; ")
 
@@ -586,6 +602,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             status: finalStatus,
             model: input.model,
             effort: input.effort,
+            effortClampedFrom: input.effortClampedFrom,
             turnsUsed: turnsUsed,
             maxTurns: maxTurns,
             elapsedSeconds: elapsed(),
@@ -598,7 +615,9 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 : nil,
             tokens: usedTokens(),
             attribution: attribution,
-            verificationStatus: verification.status
+            verificationStatus: verification.status,
+            rawTurnsUsed: rawTurnsUsed,
+            hitTurnCap: hitTurnCap
         )
     }
 

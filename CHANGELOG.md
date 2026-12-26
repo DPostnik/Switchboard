@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Antigravity chats can now choose the effort of a Claude coding worker run (`run_coding_worker` `effort`, at most one level above the project setting, with `effort_clamped_from` in the report), worker reports to the chat are always in English, `get_project_settings` shows the resolved `coding_worker` settings, and `usage_summary` counts verification results, capped and timed-out runs, changed files and refused calls.
+
 - Claude coding worker (`run_coding_worker`) now accepts longer `decisions`/`constraints` items (up to 6,000 characters), optional `spec` and `spec_path` fields (pre-validated before launching the CLI), non-blocking warnings above 20 files, atomic rejection logging, 3-way git diff attribution (`worker_changed_files`, `other_changed_during_run`, `preexisting_dirty_files`), adaptive Bash timeouts, and strict verification tracking (`verification_status` and redacted `last_command_tail` on failure or timeout).
 
 - Opt-in live self-healing for Switchboard (`off` / `shadow` / `live` in Settings, with Overview status and Retry Publish / Revert controls for unpublished builds): runs a narrow `autonomy-fix-worker`, verifies fixes in three separate `nono` stages with independent evaluation, restarts via the Watchdog in idle windows, and publishes only after a 10-minute post-restart soak.

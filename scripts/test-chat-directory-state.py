@@ -966,6 +966,105 @@ class Phase3AppStateToolsTests(unittest.TestCase):
         data_vis = json.loads(replies[2]["result"]["content"][0]["text"])
         self.assertEqual([p["name"] for p in data_vis["projects"]], ["vacancy-prepare"])
 
+    def rebuild_metadata(self, extra_rows=None):
+        for path in (self.meta_db, Path(str(self.meta_db) + "-wal"), Path(str(self.meta_db) + "-shm")):
+            path.unlink(missing_ok=True)
+        create_metadata_db(self.meta_db, self.app_state, extra_rows=extra_rows or {})
+
+    def call_tool(self, name, *variants):
+        reqs = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+                for i, arguments in enumerate(variants)]
+        replies, _ = run_mcp(RUNTIME_DIR / "server.py", ["--root", str(self.root), "--chat", "own", "--app-state"], reqs)
+        return [json.loads(replies[i]["result"]["content"][0]["text"]) for i in range(len(variants))]
+
+    def test_project_settings_resolve_the_coding_worker_like_the_app(self):
+        # `CodingWorkerTests.swift` resolves the same cases with `CodingWorkerSettings` and `CodingWorkerOverride`.
+        cases = json.loads((ROOT / "Tests/Fixtures/coding-worker-settings-parity.json").read_text(encoding="utf-8"))["cases"]
+        module = load_module("_test_projects_parity", RUNTIME_DIR / "projects.py")
+        names = {"maxTurns": "max_turns", "timeoutSeconds": "timeout_seconds"}
+        self.assertGreater(len(cases), 10)
+        for case in cases:
+            resolved = module._project_coding_worker(case["override"], module._coding_worker_settings(case["global"]))
+            self.assertEqual(resolved, {names.get(key, key): value for key, value in case["expected"].items()}, case["name"])
+        # Broken stored values never reach the caller.
+        self.assertEqual(module._coding_worker_settings({"enabled": 1, "model": 5, "effort": None, "maxTurns": True, "timeoutSeconds": "9"}),
+                         module.CODING_WORKER_DEFAULTS)
+
+        self.app_state["codingWorker"] = {"enabled": True, "model": "claude-opus-5-6", "effort": "low", "maxTurns": 99, "timeoutSeconds": 5,
+                                          "unknownSecretField": "MUST_NEVER_BE_RETURNED"}
+        self.app_state["projects"][0]["codingWorker"] = {"effort": "high", "unknownSecretField": "MUST_NEVER_BE_RETURNED"}
+        self.rebuild_metadata()
+        settings, = self.call_tool("get_project_settings", {})
+        base = {"enabled": True, "model": "claude-opus-5-6", "effort": "low", "max_turns": 60, "timeout_seconds": 60}
+        self.assertEqual(settings["coding_worker"], base)
+        self.assertEqual({project["project_id"]: project["coding_worker"] for project in settings["projects"]},
+                         {self.proj_a: {**base, "effort": "high"}, self.proj_b: base})
+
+    def test_usage_summary_counts_worker_outcomes_and_refused_calls(self):
+        def worker(name, **extra):
+            end = self.apple_now - 50
+            return {"id": name, "status": "completed", "currentTurn": 4, "startedAt": end - 100, "updatedAt": end, "finishedAt": end, **extra}
+
+        chats = {chat["id"]: chat for chat in self.app_state["chats"]}
+        chats[self.chat_mob].update(codingWorker=worker(
+            "cw-1", verificationStatus="passed", hitTurnCap=False, workerChangedCount=3, unattributedChangedCount=1, preexistingDirtyCount=2,
+        ), codingWorkerHistory=[
+            worker("cw-2", verificationStatus="passed", hitTurnCap=True, workerChangedCount=4),
+            worker("cw-3", verificationStatus="in_flight", status="timed_out", preexistingDirtyCount=5),
+            worker("cw-4", verificationStatus="future", status="max_turns", hitTurnCap=True),
+            worker("cw-legacy", status="max_turns", workerChangedCount="7"),
+        ])
+        chats[self.chat_web]["codingWorker"] = worker("cw-web")
+        self.rebuild_metadata()
+
+        def row(chat, reason, age=60):
+            return json.dumps({"chat_id": chat, "reason": reason, "timestamp": datetime.fromtimestamp(self.now_ts - age, timezone.utc).isoformat()})
+
+        def log(folder, *lines):
+            path = self.root / "coding-workers" / folder / "rejections.jsonl"
+            path.parent.mkdir(parents=True)
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            return path
+
+        log("mobile_a", row(self.chat_mob, "effort_invalid"), row(self.chat_mob, "effort_invalid"), row(self.chat_mob, "goal_invalid", 40 * 86400),
+            row(self.chat_mob, "Free text"), "{broken", "[]", json.dumps({"chat_id": self.chat_mob, "reason": "goal_invalid"}))
+        log("int", row(self.chat_int, "spec_too_long"))
+        stale = log("stale", row(self.chat_sched, "goal_invalid"))
+        os.utime(stale, (self.now_ts - 40 * 86400,) * 2)
+        # Neither a linked file nor a linked folder may lead out of `coding-workers`.
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "rejections.jsonl").write_text(row(self.chat_int, "outside") + "\n", encoding="utf-8")
+        os.symlink(outside, self.root / "coding-workers/linked")
+        (self.root / "coding-workers/link").mkdir()
+        os.symlink(outside / "rejections.jsonl", self.root / "coding-workers/link/rejections.jsonl")
+        os.mkfifo(self.root / "coding-workers/int/other")
+        (self.root / "coding-workers/pipe").mkdir()
+        os.mkfifo(self.root / "coding-workers/pipe/rejections.jsonl")
+
+        since = {"since": datetime.fromtimestamp(self.now_ts - 86400, timezone.utc).isoformat()}
+        plain, chat, project, codex, unbounded = (reply["coding_workers"] for reply in self.call_tool(
+            "usage_summary", since, {**since, "chat_id": self.chat_mob}, {**since, "project": "hidden-proj"}, {**since, "agent": "codex"}, {}))
+        self.assertEqual(plain["verification_status_counts"], {"passed": 2, "in_flight": 1, "not_run": 1})
+        self.assertEqual((plain["capped_runs"], plain["timed_out_runs"]), (3, 1))
+        self.assertEqual(plain["attribution_totals"], {"worker_changed": 7, "unattributed_changed": 1, "preexisting_dirty": 7})
+        self.assertEqual(plain["schema_rejections_by_reason"], {"effort_invalid": 2, "spec_too_long": 1})
+        # Attempts: the mobile chat (runs and refusals), the web chat (a run) and the interactive chat (a refusal).
+        self.assertEqual((plain["chats_with_rejection"], plain["chats_with_attempts"]), (2, 3))
+        self.assertNotIn("rejections_truncated", plain)
+        self.assertEqual((chat["schema_rejections_by_reason"], chat["chats_with_rejection"], chat["chats_with_attempts"]), ({"effort_invalid": 2}, 1, 1))
+        self.assertEqual((project["schema_rejections_by_reason"], project["chats_with_attempts"], project["verification_status_counts"]), ({}, 1, {}))
+        self.assertEqual((codex["schema_rejections_by_reason"], codex["chats_with_attempts"]), ({}, 0))
+        self.assertEqual(unbounded["schema_rejections_by_reason"], {"effort_invalid": 2, "goal_invalid": 2, "spec_too_long": 1})
+
+        # A cap keeps the newest lines and files, and says so.
+        usage = load_module("_test_usage_rejections", RUNTIME_DIR / "usage.py")
+        usage.MAX_REJECTION_FILES = 1
+        os.utime(self.root / "coding-workers/int/rejections.jsonl", (self.now_ts + 60,) * 2)
+        usage.MAX_REJECTION_FILE_BYTES = len(row(self.chat_int, "spec_too_long")) + 1
+        found = usage._coding_worker_rejections(self.root, {}, None, None, None, None)
+        self.assertEqual(found, ([(self.chat_int, "spec_too_long")], True))
+
     def test_usage_summary_metadata_and_claude_subagents_dedup_and_symlink_safety(self):
         # Create Claude subagent transcripts (nested + legacy + main + symlink escape).
         slug_dir = self.root / "claude" / "projects" / "slug-vac"
@@ -1047,9 +1146,7 @@ class Phase3AppStateToolsTests(unittest.TestCase):
         chats[self.chat_mob].update(codingWorker=current, codingWorkerHistory=[
             current, worker("cw-legacy", 55), worker("cw-old", 40 * 86400, (70000, 0, 7))])
         chats[self.chat_web]["codingWorker"] = worker("cw-web", 45, (300, 0, 20))
-        for path in (self.meta_db, Path(str(self.meta_db) + "-wal"), Path(str(self.meta_db) + "-shm")):
-            path.unlink(missing_ok=True)
-        create_metadata_db(self.meta_db, self.app_state, extra_rows={
+        self.rebuild_metadata(extra_rows={
             f"timing:{self.chat_mob}": {"t": {"startedAt": self.apple_now - 70, "completedAt": self.apple_now - 60, "durationSeconds": 10,
                                               "tokens": {"counts": {"input": 10, "cached": 0, "output": 5}}}}})
         since = datetime.fromtimestamp(self.now_ts - 86400, timezone.utc).isoformat()
@@ -1068,7 +1165,10 @@ class Phase3AppStateToolsTests(unittest.TestCase):
         runs = plain["coding_workers"]
         self.assertEqual({key: value for key, value in runs.items() if key != "top_runs"}, {
             "included": True, "runs": 3, "runs_without_tokens": 1, "turns": 12, "duration_seconds": 300, "input_tokens": 5300,
-            "cached_tokens": 4000, "uncached_tokens": 1300, "output_tokens": 120, "total_tokens": 5420})
+            "cached_tokens": 4000, "uncached_tokens": 1300, "output_tokens": 120, "total_tokens": 5420,
+            "verification_status_counts": {}, "capped_runs": 0, "timed_out_runs": 0,
+            "attribution_totals": {"worker_changed": 0, "unattributed_changed": 0, "preexisting_dirty": 0},
+            "schema_rejections_by_reason": {}, "chats_with_rejection": 0, "chats_with_attempts": 2})
         self.assertEqual([run["worker_id"] for run in runs["top_runs"]], ["cw-1", "cw-web", "cw-legacy"])
         self.assertIsNone(runs["top_runs"][2]["total_tokens"])
         self.assertEqual(plain["totals"], {"turns": 1, "duration_seconds": 10, "input_tokens": 5310, "cached_tokens": 4000,
@@ -1562,6 +1662,7 @@ class SavedStateFixtureTests(unittest.TestCase):
         self.assertEqual(settings["shared_roots"], [{"path": "/sample/shared", "writable": True}])
         app_settings, legacy_settings = settings["projects"]
         self.assertTrue(app_settings["grant_origins"]["preset:swift"].pop("added_at"))
+        self.assertEqual(settings["coding_worker"], {"enabled": True, "model": "claude-opus-5-6", "effort": "medium", "max_turns": 45, "timeout_seconds": 1200})
         self.assertEqual(app_settings, {
             "project_id": app,
             "name": "sample-app",
@@ -1579,6 +1680,7 @@ class SavedStateFixtureTests(unittest.TestCase):
             "cookie_sites": ["example.com"],
             "approved_mcp_servers": ["sample-server"],
             "chat_models": {"codex": {"model": "sample-model", "effort": "high"}},
+            "coding_worker": settings["coding_worker"],
             "keychain_items": [{"service": "sample-service", "account": "sample-account"}],
             "proxy_credentials": [{"name": "sample-proxy", "upstream": "https://proxy.example.com", "env_var": "SAMPLE_PROXY"}],
             "grant_origins": {"preset:swift": {"source": "proposal", "chat_id": custom_role, "reason": "Sample build"}},
@@ -1745,8 +1847,15 @@ class CodingWorkerRequestSizeTests(unittest.TestCase):
             self.assertEqual((payload["spec"], payload["spec_path"]), (None, None))
             self.assertFalse((folder / "rejections.jsonl").exists())
 
+        for index, (value, stored) in enumerate([(None, None), ("", None), (" \n", None), (" high ", "high"), ("max", "max")]):
+            folder, _, error = self.run_worker(f"effort-{index}", {"goal": "G", "effort": value})
+            self.assertIsNone(error)
+            self.assertEqual(json.loads(next(folder.glob("*.request.json")).read_text())["effort"], stored)
+
         secret = "private text"
         cases = [
+            ({"effort": "low|medium|high"}, "effort_invalid"), ({"effort": "High"}, "effort_invalid"), ({"effort": 1}, "effort_invalid"),
+            ({"effort": ["low"]}, "effort_invalid"),
             ({"spec_path": "/etc/passwd"}, "spec_path_invalid"), ({"spec_path": "~/plan.md"}, "spec_path_invalid"),
             ({"spec_path": "docs/../../plan.md"}, "spec_path_invalid"), ({"spec_path": "a`b"}, "spec_path_invalid"),
             ({"spec_path": "a\0b"}, "spec_path_invalid"), ({"spec_path": "a\nb"}, "spec_path_invalid"), ({"spec_path": "a\rb"}, "spec_path_invalid"),
