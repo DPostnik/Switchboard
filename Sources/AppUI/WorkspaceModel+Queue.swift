@@ -173,6 +173,40 @@ import AgentContract
             }
         }
     }
+    /// Combines every unclaimed queued message of `threadID` into one message in order and sends it now
+    /// (interrupting the running turn first when the chat is busy).
+    func sendAllQueuedMessagesNow(threadID: String) async {
+        let messages = queuedMessages.filter { $0.threadID == threadID }
+        guard !messages.isEmpty, chatIsAvailable(threadID), chatConnected(threadID),
+              !isChangingChat(threadID), !isArchived(threadID) else { return }
+        guard !codingWorkerHoldsChat(threadID) else { noteMessageWaitsForCodingWorker(); return }
+        if messages.count == 1 {
+            await sendQueuedMessageNow(messages[0].id)
+            return
+        }
+        let claimed = claimedQueueIDs
+        guard messages.allSatisfy({ !claimed.contains($0.id) }) else { return }
+        let run = runs[threadID] ?? ChatRunState()
+        guard !run.sending, run.priorityMessageID == nil,
+              !run.running || run.turnID != nil else { return }
+        if let edit = queueEdit, messages.contains(where: { $0.id == edit.id }) { queueEdit = nil }
+        let first = messages[0], last = messages[messages.count - 1]
+        let combinedText = messages.map(\.text).joined(separator: "\n\n")
+        let sharedOrigin = messages.allSatisfy { $0.origin == first.origin } ? first.origin : nil
+        let combined = QueuedMessage(
+            id: "local-user:" + UUID().uuidString,
+            threadID: threadID,
+            projectID: first.projectID,
+            text: combinedText,
+            model: last.model,
+            effort: last.effort,
+            origin: sharedOrigin
+        )
+        let mergedIDs = Set(messages.map(\.id))
+        state.queuedMessages = [combined] + queuedMessages.filter { !mergedIDs.contains($0.id) }
+        persist()
+        await sendQueuedMessageNow(combined.id)
+    }
     /// Queues the fixed continuation message for chats that requested the restart; it is
     /// delivered like any queued message, with the chat's own model, route and failure handling.
     /// Keeps a message that arrived while the app was quitting. Nothing was delivered; the entry is marked so the next

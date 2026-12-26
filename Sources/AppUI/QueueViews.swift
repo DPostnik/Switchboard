@@ -31,13 +31,30 @@ struct QueuePanel: View {
     var body: some View {
         if let thread = threadID ?? model.chatID, case let queue = model.queue(for: thread), !queue.isEmpty {
             let paused = model.isQueuePaused(threadID: thread)
+            let priority = model.priorityMessageID(for: thread)
+            let anyClaimed = queue.contains { model.queuedMessageIsClaimed($0.id) }
             VStack(alignment: .leading, spacing: .ui(6)) {
-                HStack {
+                HStack(spacing: .ui(8)) {
                     Text(paused ? L10n.text("Очередь приостановлена", "Queue paused") : L10n.text("В очереди · \(queue.count)", "Queued · \(queue.count)"))
                         .foregroundStyle(.secondary)
                     Spacer()
-                    if paused && model.priorityMessageID(for: thread) == nil {
+                    if queue.count > 1 {
+                        Button {
+                            Task { await model.sendAllQueuedMessagesNow(threadID: thread) }
+                        } label: {
+                            Label(priority != nil ? L10n.text("Останавливаю…", "Stopping…")
+                                  : model.isBusy(threadID: thread) ? L10n.text("Прервать и отправить всё", "Interrupt and send all")
+                                  : L10n.text("Отправить всё сейчас", "Send all now"),
+                                  systemImage: "arrow.up.circle")
+                        }
+                        .controlSize(.small)
+                        .disabled(model.isSending(threadID: thread) || !model.chatConnected(thread) || priority != nil || !model.canChangeQueue(thread) || anyClaimed)
+                        .help(L10n.text("Объединить все сообщения в очереди (\(queue.count)) в одно и отправить сейчас",
+                                        "Combine all queued messages (\(queue.count)) into one and send now"))
+                    }
+                    if paused && priority == nil {
                         Button(L10n.text("Продолжить", "Resume")) { model.resumeQueue(threadID: thread) }
+                            .controlSize(.small)
                             .disabled(model.isBusy(threadID: thread) || !model.chatConnected(thread) || !model.canChangeQueue(thread))
                     }
                 }.font(.ui(.caption))
@@ -53,7 +70,7 @@ struct QueuePanel: View {
                         }
                     }
                 }.frame(maxHeight: maxHeight(queue))
-            }.frame(maxWidth: columnWidth).padding(.horizontal, horizontalPadding).padding(.top, .ui(8))
+            }.frame(maxWidth: columnWidth).padding(.horizontal, horizontalPadding).padding(.top, .ui(6)).padding(.bottom, .ui(8))
         }
     }
 

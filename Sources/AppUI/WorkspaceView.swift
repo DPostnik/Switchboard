@@ -174,16 +174,19 @@ struct WorkspaceView: View {
     }
     private var sidebar: some View {
             SplitColumn {
-            VStack(spacing: .ui(12)) {
-                ZStack {
-                    // The chat list stays built under Overview, so a switch of the mode does not build it again. It stands outside the
-                    // column meanwhile: its native rows would still show their tooltips.
-                    chatList.offset(x: model.mode == .overview ? -.ui(600) : 0).opacity(model.mode == .overview ? 0 : 1)
-                        .disabled(model.mode == .overview).allowsHitTesting(model.mode == .chats).accessibilityHidden(model.mode == .overview)
-                    if model.mode == .overview { OverviewSidebarView(model: model) }
-                }.clipped()
-                SidebarFooter(restart: restart, monitor: model.verificationObserver.runningBuild) { footerPages }
-                    .padding(.horizontal, .ui(10)).padding(.bottom, .ui(8))
+            VStack(spacing: 0) {
+                AppPalette.border.frame(height: 1)
+                VStack(spacing: .ui(12)) {
+                    ZStack {
+                        // The chat list stays built under Overview, so a switch of the mode does not build it again. It stands outside the
+                        // column meanwhile: its native rows would still show their tooltips.
+                        chatList.offset(x: model.mode == .overview ? -.ui(600) : 0).opacity(model.mode == .overview ? 0 : 1)
+                            .disabled(model.mode == .overview).allowsHitTesting(model.mode == .chats).accessibilityHidden(model.mode == .overview)
+                        if model.mode == .overview { OverviewSidebarView(model: model) }
+                    }.clipped()
+                    SidebarFooter(restart: restart, monitor: model.verificationObserver.runningBuild) { footerPages }
+                        .padding(.horizontal, .ui(10)).padding(.bottom, .ui(8))
+                }
             }
             }.background(AppPalette.sidebar)
                 .animation(sidebarAnimation, value: selection.isEmpty)
@@ -335,6 +338,7 @@ struct WorkspaceView: View {
     }
     private var detail: some View {
             VStack(spacing: 0) {
+                AppPalette.border.frame(height: 1)
                 if model.error != nil || model.warning != nil {
                 BoundedVerticalScroll(maxHeight: 150) {
                 if let error = model.error {
@@ -385,7 +389,7 @@ struct WorkspaceView: View {
                 .animation(AppMotion.standard(reduceMotion), value: model.warning)
                 .navigationTitle(detailTitle)
                 .toolbar {
-                    ToolbarItem(placement: .primaryAction) { WorkspaceToolbarButtons(model: model) }.hiddenItem(!WorkspaceToolbarButtons.shown(model))
+                    ToolbarItem(placement: .primaryAction) { WorkspaceToolbarButtons(model: model) }.plainItem().hiddenItem(!WorkspaceToolbarButtons.shown(model))
                 }
                 .toolbarBackground(AppPalette.canvas, for: .windowToolbar)
                 .modifier(ToolbarBreadcrumbTitle(project: breadcrumb.parent, title: breadcrumb.title, note: detailBreadcrumbNote, maxWidth: titleMaxWidth,

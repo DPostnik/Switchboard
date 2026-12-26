@@ -263,10 +263,10 @@ struct AppSegmentedControl<Selection: Hashable>: View {
                         selection = option.value
                     }
                 } label: {
-                    HStack(spacing: px(6)) {
+                    HStack(spacing: px(inToolbar ? 5 : 6)) {
                         if let symbol = option.symbol {
-                            Image(systemName: symbol).font(.system(size: px(13), weight: .medium))
-                                .foregroundStyle(selected ? AppPalette.ink : AppPalette.muted).frame(width: px(18))
+                            Image(systemName: symbol).font(.system(size: px(inToolbar ? 12 : 13), weight: .medium))
+                                .foregroundStyle(selected ? AppPalette.ink : AppPalette.muted).frame(width: px(16))
                         } else {
                             Text(option.title)
                                 .font(.system(size: px(inToolbar ? 13 : 12), weight: selected ? .semibold : .regular))
@@ -278,13 +278,13 @@ struct AppSegmentedControl<Selection: Hashable>: View {
                         if option.badge > 0 {
                             Text("\(option.badge)").font(.system(size: px(10), weight: .semibold)).monospacedDigit()
                                 .foregroundStyle(AppPalette.attentionBadgeText)
-                                .padding(.horizontal, px(6)).padding(.vertical, px(1))
+                                .padding(.horizontal, px(5)).padding(.vertical, px(1))
                                 .background(AppPalette.attention, in: Capsule())
                                 .contentTransition(.numericText())
                         }
                     }
-                        .padding(.horizontal, px(inToolbar && option.symbol == nil ? 20 : 10))
-                        .frame(height: px(inToolbar ? 30 : 26))
+                        .padding(.horizontal, px(inToolbar ? (option.symbol == nil ? 20 : 8) : 10))
+                        .frame(height: px(inToolbar ? 22 : 26))
                         .frame(maxWidth: .infinity)
                         .background {
                             if selected, !inToolbar {
@@ -296,7 +296,7 @@ struct AppSegmentedControl<Selection: Hashable>: View {
                                     .matchedGeometryEffect(id: "thumb", in: thumb)
                             }
                         }
-                        .contentShape(RoundedRectangle(cornerRadius: px(6), style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: px(inToolbar ? 5 : 6), style: .continuous))
                 }
                 .buttonStyle(PointerButtonStyle(base: .plain))
                 .anchorPreference(key: ThumbBounds.self, value: .bounds) { selected && inToolbar ? $0 : nil }
@@ -309,13 +309,13 @@ struct AppSegmentedControl<Selection: Hashable>: View {
         .backgroundPreferenceValue(ThumbBounds.self) { bounds in
             if let bounds {
                 GeometryReader { proxy in
-                    SlidingThumb(frame: proxy[bounds], radius: px(6), fill: AppPalette.surface, border: AppPalette.border,
+                    SlidingThumb(frame: proxy[bounds], radius: px(inToolbar ? 5 : 6), fill: AppPalette.surface, border: AppPalette.border,
                                  shadow: AppPalette.shadow, animated: !reduceMotion)
                 }.allowsHitTesting(false).accessibilityHidden(true)
             }
         }
-        .padding(px(3))
-        .background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: px(8), style: .continuous))
+        .padding(px(inToolbar ? 2 : 3))
+        .background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: px(inToolbar ? 7 : 8), style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
     }

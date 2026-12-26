@@ -4,8 +4,8 @@ import AgentContract
 import AppCore
 import AppTranscript
 
-/// One line above the composer with what the chat does right now: the running turn, sub-agents and background work, servers and the
-/// queue. Only active parts are there, each opens its panel; an idle chat has no line.
+/// One line above the composer with what the chat does right now: the running turn, sub-agents and background work, and active servers.
+/// Only active parts are there, each opens its panel; an idle chat has no line. Queued messages sit in their own `QueuePanel` directly below.
 struct ChatActivityStrip: View {
     @ObservedObject var model: WorkspaceModel
     @ObservedObject private var monitor = AgentServersMonitor.shared
@@ -14,23 +14,21 @@ struct ChatActivityStrip: View {
     let serverLabel: String?
     let folder: String?
     let columnWidth: CGFloat
-    let fileDrop: ChatFileDrop
     var serversOverride: [AgentServer]?
     /// Held here: the part stays while its panel is open, although the work it shows has ended.
     @State private var showingWork = false
 
-    enum Segment: Hashable { case turn, work, servers, queue }
+    enum Segment: Hashable { case turn, work, servers }
 
-    init(model: WorkspaceModel, chatID: String, serverLabel: String?, folder: String?, columnWidth: CGFloat, fileDrop: ChatFileDrop, serversOverride: [AgentServer]? = nil) {
+    init(model: WorkspaceModel, chatID: String, serverLabel: String?, folder: String?, columnWidth: CGFloat, serversOverride: [AgentServer]? = nil) {
         self.model = model; self.chatID = chatID; self.serverLabel = serverLabel; self.folder = folder
-        self.columnWidth = columnWidth; self.fileDrop = fileDrop; self.serversOverride = serversOverride
+        self.columnWidth = columnWidth; self.serversOverride = serversOverride
     }
 
     var body: some View {
         let work = ChatWork(model: model, chatID: chatID)
         let servers = serversOverride ?? AgentServers.servers(monitor.servers, chat: serverLabel, folder: folder)
-        let queue = model.queue(for: chatID)
-        let segments = Self.segments(busy: model.isBusy(threadID: chatID), work: work.isActive || showingWork, servers: servers.count, queued: queue.count)
+        let segments = Self.segments(busy: model.isBusy(threadID: chatID), work: work.isActive || showingWork, servers: servers.count)
         VStack(spacing: 0) {
             if !segments.isEmpty {
                 HStack(spacing: .ui(9)) {
@@ -40,15 +38,15 @@ struct ChatActivityStrip: View {
                         case .turn: TurnSegment(model: model, chatID: chatID)
                         case .work: WorkSegment(model: model, chatID: chatID, work: work, showing: $showingWork).fixedSize()
                         case .servers: ServersSegment(monitor: monitor, servers: servers).fixedSize()
-                        case .queue: QueueSegment(model: model, chatID: chatID, queue: queue, fileDrop: fileDrop).fixedSize()
                         }
                     }
                 }
                 .font(.ui(.caption)).foregroundStyle(AppPalette.inkSoft)
                 .padding(.horizontal, .ui(10)).frame(height: .ui(26))
                 .background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppPalette.border, lineWidth: 0.75))
                 .frame(maxWidth: columnWidth, alignment: .leading)
-                .padding(.horizontal, .ui(24)).padding(.top, .ui(4))
+                .padding(.horizontal, .ui(24)).padding(.top, .ui(6)).padding(.bottom, .ui(8))
             }
         }
         .task {
@@ -57,8 +55,8 @@ struct ChatActivityStrip: View {
         }
     }
 
-    static func segments(busy: Bool, work: Bool, servers: Int, queued: Int) -> [Segment] {
-        [(Segment.turn, busy), (.work, work), (.servers, servers > 0), (.queue, queued > 0)].filter(\.1).map(\.0)
+    static func segments(busy: Bool, work: Bool, servers: Int) -> [Segment] {
+        [(Segment.turn, busy), (.work, work), (.servers, servers > 0)].filter(\.1).map(\.0)
     }
 }
 
@@ -220,39 +218,5 @@ private struct ServersSegment: View {
     private func icon(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: symbol) }
             .buttonStyle(SidebarIconButtonStyle(width: .ui(28), height: .ui(26))).help(title).accessibilityLabel(title)
-    }
-}
-
-private struct QueueSegment: View {
-    @ObservedObject var model: WorkspaceModel
-    let chatID: String
-    let queue: [QueuedMessage]
-    let fileDrop: ChatFileDrop
-    @State private var showing = false
-    /// Fixed while the panel is open: a popover that grows covers the composer.
-    @State private var height: CGFloat = 0
-
-    var body: some View {
-        let paused = model.isQueuePaused(threadID: chatID)
-        let edited = queue.contains { $0.id == model.queueEdit?.id }
-        SegmentButton(help: L10n.text("Открыть очередь сообщений", "Open the message queue"), action: open) {
-            Image(systemName: edited ? "pencil" : paused ? "pause.circle" : "tray.full").foregroundStyle(paused ? AppPalette.attention : AppPalette.inkSoft)
-        } label: {
-            Text((paused ? L10n.text("очередь на паузе \(queue.count)", "queue paused \(queue.count)") : L10n.text("очередь \(queue.count)", "queue \(queue.count)"))
-                 + (edited ? L10n.text(" · правка", " · editing") : ""))
-        }
-        .onChange(of: edited, initial: true) { _, edited in if edited { open() } }
-        .popover(isPresented: $showing, arrowEdge: .top) {
-            QueuePanel(model: model, columnWidth: .ui(520), fileDrop: fileDrop, threadID: chatID, horizontalPadding: .ui(12)) {
-                showing = false
-                model.focusComposer()
-            }
-            .padding(.bottom, .ui(8)).frame(width: .ui(544)).frame(height: height, alignment: .top).appPopoverSurface()
-        }
-    }
-
-    private func open() {
-        if !showing { height = QueuePanel.estimatedHeight(count: queue.count) + .ui(64) }
-        showing = true
     }
 }

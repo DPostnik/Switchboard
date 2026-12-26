@@ -459,19 +459,16 @@ import AppTranscript
 /// The line above the composer shows only what is active, in one row of a constant height.
 @Test @MainActor func theActivityStripIsOneLineAndDisappearsWhenIdle() async {
     let fixture = ModeFixture(), model = fixture.model; defer { fixture.remove() }
-    #expect(ChatActivityStrip.segments(busy: false, work: false, servers: 0, queued: 0).isEmpty)
-    #expect(ChatActivityStrip.segments(busy: true, work: false, servers: 2, queued: 1) == [.turn, .servers, .queue])
+    #expect(ChatActivityStrip.segments(busy: false, work: false, servers: 0).isEmpty)
+    #expect(ChatActivityStrip.segments(busy: true, work: false, servers: 2) == [.turn, .servers])
     func height(width: CGFloat) -> CGFloat {
-        let strip = ChatActivityStrip(model: model, chatID: "a", serverLabel: nil, folder: nil, columnWidth: 720,
-                                      fileDrop: ChatFileDrop(enabled: true, targeted: .constant(false)) { _ in }, serversOverride: [])
+        let strip = ChatActivityStrip(model: model, chatID: "a", serverLabel: nil, folder: nil, columnWidth: 720, serversOverride: [])
         return NSHostingController(rootView: strip).sizeThatFits(in: CGSize(width: width, height: 1000)).height
     }
     #expect(height(width: 800) == 0)
-    model.state.queuedMessages = (0..<3).map {
-        QueuedMessage(id: "q\($0)", threadID: "a", projectID: fixture.first.id, text: longLine, model: "claude", effort: "")
-    }
+    model.runs["a"] = ChatRunState(running: true)
     let shown = height(width: 800)
-    #expect(shown > 0 && shown <= .ui(32) && height(width: 420) == shown)
+    #expect(shown > 0 && shown <= .ui(44) && height(width: 420) == shown)
 }
 
 private let longLine = String(repeating: "A long line about /Users/example/project/file.swift. ", count: 30)

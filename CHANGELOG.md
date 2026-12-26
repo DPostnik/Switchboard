@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Polished Mac window titlebar and chat composer strips: smaller Overview/Chats switch height, inset neutral "…" menu button, titlebar bottom border, vertical breathing room under the live activity strip, restored inline Queue panel above the composer, and a "Send all now" / "Interrupt and send all" button to combine and send the entire message queue at once.
+
 - One window shell for Overview and Chats: the same left column with projects or chats and one footer, a compact icon switch, ‹ › with ⌘[ / ⌘] and a two-finger swipe through the visited pages; chats have a plan chip and one "…" menu in the header, and a single status line above the message field
 
 - Mobile remote on Mac no longer stops reconnecting permanently after a transient Supabase Realtime join error, malformed frame, or 403 response, and waking the display now restarts a remote channel that stopped in a failed state (logging its state in `remote`).

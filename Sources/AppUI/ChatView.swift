@@ -484,10 +484,11 @@ struct ChatView: View {
             }
             BranchChangeBanner(model: model, width: columnWidth)
             if let chat = model.selectedChat {
-                ChatActivityStrip(model: model, chatID: chat.id, serverLabel: chat.nativeSession?.nativeID, folder: model.selectedWorkingDirectory, columnWidth: columnWidth,
-                                  fileDrop: ChatFileDrop(enabled: true, targeted: $fileDropTargeted) { model.addDroppedFiles($0) })
+                ChatActivityStrip(model: model, chatID: chat.id, serverLabel: chat.nativeSession?.nativeID, folder: model.selectedWorkingDirectory, columnWidth: columnWidth)
                     .id(chat.id)
             }
+            QueuePanel(model: model, columnWidth: columnWidth,
+                       fileDrop: ChatFileDrop(enabled: true, targeted: $fileDropTargeted) { model.addDroppedFiles($0) })
         }
         .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top).clipped()
     }

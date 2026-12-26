@@ -1,5 +1,6 @@
 import SwiftUI
 import AppCore
+import AppTranscript
 
 /// The trailing edge of the window's toolbar: the user's Chrome tabs while the open chat controls them, and one "…" menu with
 /// everything else of the chat. One toolbar item whose content changes: AppKit lays out the whole toolbar again for every item that
@@ -43,6 +44,7 @@ struct WorkspaceToolbarButtons: View {
                 } else { more }
             }
         }
+        .padding(.trailing, 8)
         .labelStyle(.iconOnly)
         .onChange(of: model.chatID) { showingJob = false }
         .onChange(of: Self.showsBrowser(model) ? model.selectedChat?.nativeSession : nil, initial: true) { _, session in
@@ -77,7 +79,11 @@ struct WorkspaceToolbarButtons: View {
                 }
             }.labelStyle(.titleAndIcon)
         } label: {
-            Label(L10n.text("Ещё", "More"), systemImage: "ellipsis")
+            Image(systemName: "ellipsis")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(AppPalette.inkSoft)
+                .frame(width: 28, height: 26)
+                .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().pointingHandCursor()
         .help(L10n.text("Файлы, терминал, браузер агента и задача чата", "Files, terminal, agent browser and chat job"))
