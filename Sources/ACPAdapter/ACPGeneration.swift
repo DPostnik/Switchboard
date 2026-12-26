@@ -12,35 +12,64 @@ struct ACPGenerationRejection: Error, Sendable {
     let reason: AgentRejection
 }
 
-/// Dedicated, read-only, tool-free ACP generation worker for Antigravity live progress digests and isolated plan reviews.
+/// Dedicated, read-only, tool-free ACP generation worker for Antigravity live progress digests, isolated plan reviews and incident diagnoses.
 /// Runs inside a minimal `nono` external boundary when available (empty `0o700` workspace, no project access,
 /// no shell, no MCP servers, no Keychain) and fails closed on any tool call or permission prompt.
 actor ACPGenerationRunner {
     /// What the worker generates: limits, output contract and user-facing wording.
     enum Purpose: Sendable {
-        case turnProgress, planReview
+        case turnProgress, planReview, autonomyIncidentTriage
 
-        var timeout: Duration { self == .planReview ? .seconds(600) : .seconds(45) }
-        var maxOutputBytes: Int { self == .planReview ? PlanReview.maximumFindingsBytes : TurnProgress.maxOutputBytes }
+        /// One worker, one session and exactly the requested model for one request.
+        var isOneShot: Bool { self != .turnProgress }
+        var timeout: Duration {
+            switch self {
+            case .turnProgress: .seconds(45)
+            case .planReview: .seconds(600)
+            case .autonomyIncidentTriage: .seconds(90)
+            }
+        }
+        var maxOutputBytes: Int {
+            switch self {
+            case .turnProgress: TurnProgress.maxOutputBytes
+            case .planReview: PlanReview.maximumFindingsBytes
+            case .autonomyIncidentTriage: AutonomyIncidentTriage.maximumOutputBytes
+            }
+        }
         /// The input's heading in the prompt, with and without the instructions in the system prompt.
         var inputHeading: (withSystemPrompt: String, inline: String) {
             switch self {
             case .turnProgress: ("Summarize the following turn observation JSON into the required JSON object:", "Turn observation JSON:")
             case .planReview: ("Review the implementation plan in the following JSON and answer with the findings only:", "Plan review JSON:")
+            case .autonomyIncidentTriage: ("Diagnose the incident in the following evidence block and answer with the required JSON object only:", "Incident evidence:")
             }
         }
         var ru: (name: String, genitive: String) {
-            self == .planReview ? ("Проверка плана", "проверки плана") : ("Сводка хода", "сводки хода")
+            switch self {
+            case .turnProgress: ("Сводка хода", "сводки хода")
+            case .planReview: ("Проверка плана", "проверки плана")
+            case .autonomyIncidentTriage: ("Диагностика сбоя", "диагностики сбоя")
+            }
         }
         var en: (name: String, inline: String) {
-            self == .planReview ? ("Plan review", "plan review") : ("Progress summary", "progress summary")
+            switch self {
+            case .turnProgress: ("Progress summary", "progress summary")
+            case .planReview: ("Plan review", "plan review")
+            case .autonomyIncidentTriage: ("Incident diagnosis", "incident diagnosis")
+            }
         }
         func validate(_ text: String) throws {
             switch self {
             case .turnProgress: _ = try TurnProgress.validate(text)
             case .planReview: _ = try PlanReview.validatedFindings(text)
+            case .autonomyIncidentTriage: _ = try ACPGenerationRunner.diagnosis(text)
             }
         }
+    }
+
+    /// The agent has no structured output, so its JSON may come inside a Markdown fence.
+    static func diagnosis(_ text: String) throws -> AgentIncidentDiagnosis {
+        try AutonomyIncidentTriage.validate(TurnProgress.extractJSONObject(from: text))
     }
 
     static let defaultIdleTimeout: Duration = .seconds(180)
@@ -215,7 +244,7 @@ actor ACPGenerationRunner {
                                            message: L10n.text("Агент не открыл сессию для \(purpose.ru.genitive).", "The agent did not open a \(purpose.en.inline) session."))
             }
             sessionID = openedID
-            if purpose == .planReview {
+            if purpose.isOneShot {
                 try await configureExactly(sessionID: sessionID, options: ACPConfigOption.session(sessionRaw) ?? [],
                                            model: model, effort: effort, on: worker)
             } else if let options = ACPConfigOption.session(sessionRaw) {
@@ -267,8 +296,8 @@ actor ACPGenerationRunner {
             }
             // Validate strictly at the adapter boundary before returning or caching the session.
             try purpose.validate(rawText)
-            if purpose == .planReview {
-                // The caller stops this one-shot worker next; delete the session with the plan text before that.
+            if purpose.isOneShot {
+                // The caller stops this one-shot worker next; delete the session with the submitted text before that.
                 sessionSettled = true
                 await cleanupSession(sessionID, on: worker)
                 return rawText
@@ -469,16 +498,16 @@ actor ACPGenerationRunner {
         }
     }
 
-    /// Sets exactly the requested reviewer. A model or effort the session does not offer fails before anything is sent:
-    /// a review never falls back to another reviewer.
+    /// Sets exactly the requested model. A model or effort the session does not offer fails before anything is sent:
+    /// a one-shot request never falls back to another model.
     private func configureExactly(sessionID: String, options: [ACPConfigOption], model: String, effort: String?, on worker: ACPConnection) async throws {
         var options = options
         for (category, value) in [("model", model), ("thought_level", effort ?? "")] {
             guard let option = options.first(where: { $0.category == category && $0.type == "select" }),
                   option.options.contains(where: { $0.value == value }) else {
                 throw ACPGenerationFailure(delivery: .notSent,
-                                           message: L10n.text("Ревьюер \(model) (\(effort ?? "—")) недоступен в \(profile.productName).",
-                                                              "Reviewer \(model) (\(effort ?? "—")) is unavailable in \(profile.productName)."))
+                                           message: L10n.text("Модель \(model) (\(effort ?? "—")) недоступна в \(profile.productName).",
+                                                              "Model \(model) (\(effort ?? "—")) is unavailable in \(profile.productName)."))
             }
             guard option.currentValue.string != value else { continue }
             let raw = try await worker.request("session/set_config_option",

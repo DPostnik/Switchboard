@@ -1,3 +1,4 @@
+import AgentContract
 import CryptoKit
 import Foundation
 
@@ -92,6 +93,18 @@ public struct AutonomyIncident: Identifiable, Hashable, Sendable {
     public var occurrences: Int
     public let firstSeen: Date
     public var lastSeen: Date
+    public var diagnosis: AutonomyDiagnosis?
+}
+
+/// The answer of one diagnosis and the model that gave it.
+public struct AutonomyDiagnosis: Hashable, Sendable {
+    public let outcome: AgentIncidentDiagnosis
+    public let agent: String
+    public let model: String
+    public let date: Date
+    public init(outcome: AgentIncidentDiagnosis, agent: String, model: String, date: Date) {
+        self.outcome = outcome; self.agent = agent; self.model = model; self.date = date
+    }
 }
 
 /// Identity of a recurring problem: text without the parts that change between occurrences.

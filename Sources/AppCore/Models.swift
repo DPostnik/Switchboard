@@ -556,6 +556,9 @@ public struct SavedState: Codable, Sendable {
     public var resolvedCodingWorker: CodingWorkerSettings { (codingWorker ?? .default).clamped }
     /// Whether the app may repair itself; absent means off.
     public var autonomySelfHealingMode: AutonomySelfHealingMode?
+    /// Whether incidents are diagnosed. This build only diagnoses, also when a newer one stored `.live`.
+    public var isAutonomyShadowEnabled: Bool { (autonomySelfHealingMode ?? .off) != .off }
+    public var autonomyTriageBudget: AutonomyTriageBudget?
     /// Agent IDs in the order autonomous work prefers them; absent keeps the app's order.
     public var autonomyProviderOrder: [String]?
     /// Digest of the watchdog script the user installed.

@@ -1,3 +1,4 @@
+import AgentContract
 import AppCore
 import AppTranscript
 import SwiftUI
@@ -35,6 +36,10 @@ struct AutonomyIncidentsView: View {
                 Text(verbatim: title).font(.ui(.body).weight(.semibold)).foregroundStyle(AppPalette.ink).fixedSize(horizontal: false, vertical: true)
                 Text(verbatim: incident.detail ?? incident.code).font(.ui(.callout)).foregroundStyle(AppPalette.inkSoft).textSelection(.enabled)
                     .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                if let outcome = incident.diagnosis?.outcome {
+                    Text(verbatim: Self.diagnosisText(outcome)).font(.ui(.callout)).foregroundStyle(AppPalette.ink).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         } buttons: {
             if let chat {
@@ -51,7 +56,32 @@ struct AutonomyIncidentsView: View {
     private func caption(_ incident: AutonomyIncident) -> String {
         var parts = [incident.projectID.flatMap(model.project)?.name ?? "Switchboard", incident.lastSeen.formatted(date: .abbreviated, time: .shortened)]
         if incident.occurrences > 1 { parts.append(L10n.text("повторялось: \(incident.occurrences)", "seen \(incident.occurrences) times")) }
+        if incident.state == .triaging { parts.append(L10n.text("выясняю причину", "finding the cause")) }
+        if let diagnosis = incident.diagnosis {
+            parts.append(L10n.text("диагноз: ", "diagnosed by ") + LocalHistory.agentName(for: AgentID(rawValue: diagnosis.agent)) + ", " + diagnosis.model)
+        }
         return parts.joined(separator: " · ")
+    }
+
+    /// The likely cause, what the diagnosis suggests, and its advice, each on a line. The texts are a model's and shown as plain text.
+    static func diagnosisText(_ outcome: AgentIncidentDiagnosis, language: AppLanguage = L10n.language) -> String {
+        var lines = [L10n.text("Вероятная причина: ", "Likely cause: ", language: language) + outcome.rootCause,
+                     L10n.text("Вывод: ", "Conclusion: ", language: language) + title(outcome.action, language: language)
+                        + (outcome.closeTail ? L10n.text("; основная работа уже сделана", "; the main work is already done", language: language) : "")]
+        if !outcome.targetFiles.isEmpty { lines.append(L10n.text("Файлы: ", "Files: ", language: language) + outcome.targetFiles.joined(separator: ", ")) }
+        if !outcome.regressionTestPlan.isEmpty { lines.append(L10n.text("Проверка: ", "Test: ", language: language) + outcome.regressionTestPlan) }
+        if !outcome.recommendedUserAction.isEmpty { lines.append(L10n.text("Что сделать: ", "What to do: ", language: language) + outcome.recommendedUserAction) }
+        return lines.joined(separator: "\n")
+    }
+
+    static func title(_ action: AgentIncidentDiagnosis.Action, language: AppLanguage = L10n.language) -> String {
+        switch action {
+        case .fix: L10n.text("нужно исправление", "needs a fix", language: language)
+        case .retrySameWorkspace: L10n.text("можно повторить в той же папке", "can be tried again in the same folder", language: language)
+        case .needsCodeContext: L10n.text("не хватило данных о коде", "not enough code to decide", language: language)
+        case .quarantine: L10n.text("решать тебе", "you need to decide", language: language)
+        case .ignoreTransient: L10n.text("разовый сбой, чинить нечего", "a one-time problem, nothing to repair", language: language)
+        }
     }
 
     static func tag(_ incident: AutonomyIncident) -> OverviewTag {

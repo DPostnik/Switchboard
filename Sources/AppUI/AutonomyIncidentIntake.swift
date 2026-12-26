@@ -4,7 +4,7 @@ import Foundation
 import Observation
 
 /// Turns what the app notices about its own work into incidents of the `AutonomyLedger`. It only observes: nothing is
-/// stopped, retried or sent to a model.
+/// stopped or retried. `AutonomyTriageHandling` diagnoses the incidents.
 ///
 /// Consent comes first: a signal of a project without autonomy is refused before any text of its chats or logs is read, so
 /// every text argument is a closure that runs after that check.
@@ -23,12 +23,12 @@ import Observation
 
     func attach(to model: WorkspaceModel) { self.model = model }
 
-    /// Launch: old closed incidents go, open ones are shown again, and the app's typed diagnostics arrive here.
+    /// Launch: old closed incidents go, open ones are shown again and wait for the diagnosis a restart cut off, and the app's typed diagnostics arrive here.
     func start(diagnostics: AutonomyDiagnostics = .shared) {
         diagnostics.setHandler { [weak self] diagnostic in
             Task { @MainActor in self?.receive(diagnostic) }
         }
-        write { try await $0.sweep() }
+        write { try await $0.returnTriaging(); try await $0.sweep() }
     }
     /// Waits for every accepted signal.
     func settle() async { await lastWrite?.value }
@@ -38,6 +38,12 @@ import Observation
     }
 
     func dismiss(_ id: UUID) { write { try await $0.transition(id, to: .ignored, reason: "dismissed by the user") } }
+
+    // MARK: - Diagnosis
+
+    func beginTriage(_ id: UUID) async -> Bool { await write { try await $0.beginTriage(id) }.value ?? false }
+    func finishTriage(_ id: UUID, _ diagnosis: AutonomyDiagnosis?) async { _ = await write { try await $0.finishTriage(id, diagnosis) }.value }
+    func returnTriaging() { write { try await $0.returnTriaging() } }
 
     // MARK: - Consent
 
@@ -64,16 +70,21 @@ import Observation
         return true
     }
 
-    private func write(_ change: @escaping @Sendable (AutonomyLedger) async throws -> Void) {
+    /// The task gives nil when the write failed.
+    @discardableResult
+    private func write<Result: Sendable>(_ change: @escaping @Sendable (AutonomyLedger) async throws -> Result) -> Task<Result?, Never> {
         let previous = lastWrite
-        lastWrite = Task { [weak self, ledger] in
+        let task = Task { [weak self, ledger] () -> Result? in
             await previous?.value
             do {
-                try await change(ledger)
-                let open = try await ledger.open()
+                let result = try await change(ledger), open = try await ledger.open()
                 if let self, self.incidents != open { self.incidents = open }
-            } catch { self?.log(error) }
+                self?.model?.reconcileAutonomyTriage()
+                return result
+            } catch { self?.log(error); return nil }
         }
+        lastWrite = Task { _ = await task.value }
+        return task
     }
     private func log(_ error: any Error) {
         AutonomyDiagnostics.log.error("Incident ledger failed: \(error.localizedDescription, privacy: .private)")

@@ -44,6 +44,48 @@ struct AutonomyLedgerTests {
         }
     }
 
+    @Test func aDiagnosisIsAddedToALedgerOfAnOlderBuildAndGoesWithItsIncident() async throws {
+        try await withLedger { ledger, file in
+            let incident = try await ledger.record(signal("x", project: project), now: now)
+            try await ledger.flush()
+            func sql(_ text: String) {
+                var db: OpaquePointer?
+                #expect(sqlite3_open(file.path, &db) == SQLITE_OK && sqlite3_exec(db, text, nil, nil, nil) == SQLITE_OK)
+                sqlite3_close(db)
+            }
+            sql("DROP TABLE incident_diagnoses")
+            let current = AutonomyLedger(file: file)
+            #expect(try await current.open().first?.diagnosis == nil)
+            let diagnosis = AutonomyDiagnosis(outcome: .init(action: .fix, closeTail: true, rootCause: "C", targetFiles: ["a"]), agent: "codex", model: "m", date: now)
+            // Only a running diagnosis can end, and only one runs per incident.
+            #expect(try await !current.finishTriage(incident.id, diagnosis, now: now))
+            #expect(try await current.beginTriage(incident.id, now: now))
+            #expect(try await !current.beginTriage(incident.id, now: now))
+            try await current.returnTriaging(now: now)
+            #expect(try await !current.finishTriage(incident.id, diagnosis, now: now))
+            let returned = try #require(try await current.incident(incident.id))
+            #expect(returned.diagnosis == nil && returned.state == .detected)
+            #expect(try await current.beginTriage(incident.id, now: now))
+            #expect(try await current.finishTriage(incident.id, diagnosis, now: now))
+            let diagnosed = try #require(try await current.open().first)
+            #expect(diagnosed.diagnosis == diagnosis && diagnosed.state == .detected)
+            // An action of a newer build waits for the user.
+            sql(#"UPDATE incident_diagnoses SET outcome = replace(outcome, '"fix"', '"rewrite"')"#)
+            #expect(try await current.incident(incident.id)?.diagnosis?.outcome.action == .quarantine)
+            // Dismissed while the model was thinking.
+            #expect(try await current.beginTriage(incident.id, now: now))
+            #expect(try await current.transition(incident.id, to: .ignored, now: now))
+            #expect(try await !current.finishTriage(incident.id, diagnosis, now: now))
+            try await current.sweep(now: now.addingTimeInterval(AutonomyLedger.retention + 1))
+            #expect(try await current.record(signal("x", project: project), now: now).diagnosis == nil)
+            var db: OpaquePointer?, rows: OpaquePointer?
+            defer { sqlite3_finalize(rows); sqlite3_close(db) }
+            #expect(sqlite3_open(file.path, &db) == SQLITE_OK)
+            #expect(sqlite3_prepare_v2(db, "SELECT count(*) FROM incident_diagnoses", -1, &rows, nil) == SQLITE_OK && sqlite3_step(rows) == SQLITE_ROW)
+            #expect(sqlite3_column_int(rows, 0) == 0)
+        }
+    }
+
     @Test func sweepDeletesOnlyOldClosedIncidents() async throws {
         try await withLedger { ledger, file in
             var ids: [AutonomyIncidentState: UUID] = [:]

@@ -409,7 +409,8 @@ struct ChatRunState: Equatable {
                 verificationObserver.reconcileAll(forceWritePaths: Set(state.projects.map(\.path)))
                 if restartRequested {
                     pauseActiveHandoffPlanCountdowns(reason: .restartPending)
-                }
+                    cancelAutonomyTriage()
+                } else { reconcileAutonomyTriage() }
             }
         }
     }
@@ -458,6 +459,7 @@ struct ChatRunState: Equatable {
     /// Digests and stall recovery (`CoordinatorEventRouter.swift`).
     let coordinatorAutomation = CoordinatorAutomationRuntime()
     let coordinatorAccess = CoordinatorAccessRuntime()
+    let autonomyTriage = AutonomyTriageRuntime()
     var turnTriageOverride: (@MainActor (Chat) async -> TurnTriage.Outcome)?
     var autoArchiveInactivityThreshold: TimeInterval { state.resolvedAutoArchiveTimeout.interval }
     /// One-time launch pass that reduces the tool bodies of archived chats (`ActivityCleanup.swift`).

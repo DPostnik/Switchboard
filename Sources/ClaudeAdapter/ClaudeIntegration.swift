@@ -1887,6 +1887,10 @@ public actor ClaudeIntegration: AgentIntegration {
                 input = request.historicalInput
                 instructions = CoordinatorAccessTriage.instructions(language: language)
                 schema = CoordinatorAccessTriage.schema
+            case .autonomyIncidentTriageV1:
+                input = request.historicalInput
+                instructions = AutonomyIncidentTriage.instructions(language: language)
+                schema = AutonomyIncidentTriage.schema
             case .archiveSummaryV1:
                 guard let directory = environment.recipeDirectory else { return .rejected(.invalidInput) }
                 let fragments = try JSONDecoder().decode([AgentSummaryFragment].self, from: Data(request.historicalInput.utf8))
@@ -1903,7 +1907,7 @@ public actor ClaudeIntegration: AgentIntegration {
             guard try await probeAccount(allowCache: true).value().authenticated, request.model.context == context else { return .rejected(.staleContext) }
             if let source = request.source {
                 _ = try peek(source.nativeID)
-            } else if ![.planReviewV1, .archiveSummaryV1, .turnTriageV1, .coordinatorDigestV1, .coordinatorAccessTriageV1].contains(request.recipe) { return .rejected(.wrongConnection) }
+            } else if ![.planReviewV1, .archiveSummaryV1, .turnTriageV1, .coordinatorDigestV1, .coordinatorAccessTriageV1, .autonomyIncidentTriageV1].contains(request.recipe) { return .rejected(.wrongConnection) }
         } catch { return failed(error) }
         guard let effort = Self.generationEffort(for: request) else { return .rejected(.invalidInput) }
         let runner = ClaudeGenerationRunner()
@@ -1939,6 +1943,9 @@ public actor ClaudeIntegration: AgentIntegration {
                     let outcome = try CoordinatorAccessTriage.validate(output.text)
                     return .success(.coordinatorAccessTriage(decision: outcome.decision, suggestDeny: outcome.suggestDeny, reason: outcome.reason,
                                                              usage: output.usage.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) }))
+                case .autonomyIncidentTriageV1:
+                    return .success(.autonomyIncidentTriage(try AutonomyIncidentTriage.validate(output.text),
+                                                            usage: output.usage.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) }))
                 case .archiveSummaryV1:
                     guard let recipe, let chunk else { return .rejected(.invalidInput) }
                     let content = try recipe.validate(output.text, chunk: chunk)
@@ -1972,6 +1979,7 @@ public actor ClaudeIntegration: AgentIntegration {
         switch recipe {
         case .chatTitleV1, .turnTriageV1, .turnProgressV1, .coordinatorDigestV1: 30
         case .coordinatorAccessTriageV1: 25
+        case .autonomyIncidentTriageV1: 90
         case .planReviewV1: 600
         case .archiveSummaryV1: 180
         }

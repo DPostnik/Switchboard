@@ -197,6 +197,9 @@ Do not reopen these without the user. Full specifications live in the topic guid
   It answers no other approval and never gets `run_coding_worker`, diagnostics or restart. Accepted
   residual risk: Codex only approximates the missing shell (read-only sandbox). Details:
   [`guides/permissions/channel3-tools.md`](guides/permissions/channel3-tools.md).
+- **Incident diagnosis (2026-12-26):** shadow mode only (default off, needs the autonomy switch): an isolated
+  model without tools names a likely cause. No role, grant, file change, command or chat message; projects
+  without `autonomyMode` never take part. Details: `guides/permissions/channel3-tools.md`.
 - **Other standing decisions:** sub-agents inherit parent rights; stored rights from newer builds
   fail closed on downgrade; voice dictation, Web remote access/attachments/Overview, handoffs/plans,
   cross-review, coding worker, backlog, app-state/schedule tools, parked tabs, card actions, and

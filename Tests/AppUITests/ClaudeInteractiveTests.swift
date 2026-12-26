@@ -100,7 +100,7 @@ private func interactiveFixture(_ root: URL) throws -> URL {
             refs=[f['reference'] for f in json.loads(text.split('\n',1)[1])]
             value={'overview':'Fixture overview','activities':[{'goal':'Say hello','actions':['Greeted'],'outcome':'Done','unfinished':[],
                 'reusableSteps':[],'variableInputs':[],'evidence':['missing/ref' if mode=='invalid' else refs[0]]}]}
-        else: value={k:(v['enum'][0] if 'enum' in v else 'Fixture '+k) for k,v in props.items()}
+        else: value={k:(v['enum'][0] if 'enum' in v else {'boolean':False,'array':[]}.get(v['type'],'Fixture '+k)) for k,v in props.items()}
         usage={'input_tokens':10,'cache_creation_input_tokens':20,'cache_read_input_tokens':70,'output_tokens':5}
         if mode=='error':
             print(json.dumps({'type':'result','subtype':'error_during_execution','is_error':True,'result':'boom','usage':usage,'permission_denials':[]})); sys.exit(1)
@@ -1722,6 +1722,29 @@ private func completedClaudeSession(_ adapter: ClaudeIntegration, binary: URL, h
     // Generation never resumes or extends the source conversation.
     #expect(try String(contentsOf: home.appendingPathComponent("submitted"), encoding: .utf8).split(separator: "\n").count == 1)
     #expect(try await adapter.history(session, context: descriptor.context).value().count == 1)
+    await adapter.disconnect()
+}
+
+@Test func claudeDiagnosesAnIncidentWithoutASourceSession() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let binary = try interactiveFixture(root), home = root.appendingPathComponent("home")
+    let adapter = ClaudeIntegration()
+    let (descriptor, _, _) = try await completedClaudeSession(adapter, binary: binary, home: home, root: root)
+    let request = AgentGenerationRequest(source: nil, recipe: .autonomyIncidentTriageV1, historicalInput: "<incident-evidence-1>",
+                                         model: .init(context: descriptor.context, model: "claude-test"), route: .direct, language: "ru")
+    let environment = AgentGenerationEnvironment(executable: nil, home: home, workspace: root.appendingPathComponent("workspace"))
+    guard case .autonomyIncidentTriage(let outcome, let usage) = try await adapter.generate(request, environment: environment, willStart: {}).value() else {
+        Issue.record("No diagnosis"); return
+    }
+    #expect(outcome == .init(action: .fix, rootCause: "Fixture rootCause", regressionTestPlan: "Fixture regressionTestPlan",
+                             recommendedUserAction: "Fixture recommendedUserAction"))
+    #expect(usage == AgentUsage(input: 100, cachedInput: 70, output: 5))
+    // The fixture itself refuses a call with tools, MCP servers or settings.
+    let call = try #require(generatedCalls(home).first)
+    #expect(call["input"].string == "<incident-evidence-1>")
+    #expect(call["args"].array.contains { $0.string?.contains("untrusted data") == true && $0.string?.contains("in Russian") == true })
+    #expect(ClaudeIntegration.generationTimeout(for: .autonomyIncidentTriageV1) == 90 && ClaudeIntegration.generationEffort(for: request) == .low)
     await adapter.disconnect()
 }
 

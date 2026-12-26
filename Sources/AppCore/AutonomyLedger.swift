@@ -57,6 +57,39 @@ public actor AutonomyLedger {
         }
     }
 
+    /// Takes a waiting incident for its diagnosis; false when it is closed or already on its way.
+    public func beginTriage(_ id: UUID, now: Date = Date()) throws -> Bool {
+        try transaction { try Self.move($0, id, from: .detected, to: .triaging, reason: nil, now: now) }
+    }
+    /// Ends the diagnosis of an incident, with its result if there is one. Shadow mode does nothing else, so the incident waits
+    /// again. False, and nothing stored, when the diagnosis was cancelled or the incident closed meanwhile.
+    @discardableResult public func finishTriage(_ id: UUID, _ diagnosis: AutonomyDiagnosis?, now: Date = Date()) throws -> Bool {
+        try transaction { db in
+            guard try Self.move(db, id, from: .triaging, to: .detected, reason: diagnosis?.outcome.action.rawValue ?? "diagnosis failed", now: now) else { return false }
+            if let diagnosis {
+                try Self.run(db, "INSERT OR REPLACE INTO incident_diagnoses (incident, diagnosed, agent, model, outcome) VALUES (?,?,?,?,?)",
+                             [.text(id.uuidString), .real(diagnosis.date), .text(diagnosis.agent), .text(diagnosis.model),
+                              .text(String(decoding: try JSONEncoder().encode(diagnosis.outcome), as: UTF8.self))])
+            }
+            return true
+        }
+    }
+    /// Gives back incidents whose diagnosis was cancelled, or ended with the app.
+    public func returnTriaging(now: Date = Date()) throws {
+        try transaction { db in
+            for incident in try Self.incidents(db, where: "state = ?", [.text(AutonomyIncidentState.triaging.rawValue)]) {
+                _ = try Self.move(db, incident.id, from: .triaging, to: .detected, reason: "diagnosis interrupted", now: now)
+            }
+        }
+    }
+    private static func move(_ db: OpaquePointer, _ id: UUID, from old: AutonomyIncidentState, to new: AutonomyIncidentState, reason: String?, now: Date) throws -> Bool {
+        try run(db, "UPDATE incidents SET state = ?, updated = ? WHERE id = ? AND state = ?",
+                [.text(new.rawValue), .real(now), .text(id.uuidString), .text(old.rawValue)])
+        guard sqlite3_changes(db) > 0 else { return false }
+        try event(db, id, new, reason: reason, now: now)
+        return true
+    }
+
     /// Every incident that is not closed, latest first.
     public func open(limit: Int = 100) throws -> [AutonomyIncident] {
         try withDatabase { try Self.incidents($0, where: "state NOT IN (\(Self.closedStates)) ORDER BY last_seen DESC LIMIT ?", [.int(limit)]) }
@@ -72,6 +105,8 @@ public actor AutonomyLedger {
             let cutoff = Value.real(now.addingTimeInterval(-Self.retention))
             try Self.run(db, "DELETE FROM incident_events WHERE incident IN (\(old))", [cutoff])
             try Self.run(db, "DELETE FROM incidents WHERE id IN (\(old))", [cutoff])
+            // Also those of incidents that an older build swept, which does not know this table.
+            try Self.run(db, "DELETE FROM incident_diagnoses WHERE incident NOT IN (SELECT id FROM incidents)", [])
         }
         try flush()
     }
@@ -117,12 +152,18 @@ public actor AutonomyLedger {
     }
     private static func incidents(_ db: OpaquePointer, where condition: String, _ values: [Value]) throws -> [AutonomyIncident] {
         let statement = try prepare(db, """
-            SELECT id, fingerprint, kind, severity, state, code, project, chat, detail, occurrences, first_seen, last_seen FROM incidents WHERE \(condition)
+            SELECT id, fingerprint, kind, severity, state, code, project, chat, detail, occurrences, first_seen, last_seen,
+                diagnosed, agent, model, outcome FROM incidents LEFT JOIN incident_diagnoses ON incident = id WHERE \(condition)
             """, values)
         defer { sqlite3_finalize(statement) }
         func text(_ index: Int32) -> String? { sqlite3_column_text(statement, index).map { String(cString: $0) } }
         func date(_ index: Int32) -> Date { Date(timeIntervalSince1970: sqlite3_column_double(statement, index)) }
         func known<Stored: UnknownTolerantEnum>(_ index: Int32) -> Stored { text(index).flatMap(Stored.init(rawValue:)) ?? .unknownFallback }
+        func diagnosis() -> AutonomyDiagnosis? {
+            guard let agent = text(13), let model = text(14), let outcome = text(15),
+                  let answer = try? JSONDecoder().decode(AgentIncidentDiagnosis.self, from: Data(outcome.utf8)) else { return nil }
+            return AutonomyDiagnosis(outcome: answer, agent: agent, model: model, date: date(12))
+        }
         var result: [AutonomyIncident] = []
         while true {
             let step = sqlite3_step(statement)
@@ -131,7 +172,7 @@ public actor AutonomyLedger {
             guard let id = text(0).flatMap(UUID.init) else { continue }
             result.append(AutonomyIncident(id: id, fingerprint: text(1) ?? "", kind: known(2), severity: known(3), state: known(4), code: text(5) ?? "",
                                            projectID: text(6).flatMap(UUID.init), chatID: text(7), detail: text(8),
-                                           occurrences: Int(sqlite3_column_int64(statement, 9)), firstSeen: date(10), lastSeen: date(11)))
+                                           occurrences: Int(sqlite3_column_int64(statement, 9)), firstSeen: date(10), lastSeen: date(11), diagnosis: diagnosis()))
         }
     }
 
@@ -172,6 +213,8 @@ public actor AutonomyLedger {
             CREATE TABLE IF NOT EXISTS incident_events (id INTEGER PRIMARY KEY AUTOINCREMENT, incident TEXT NOT NULL, date REAL NOT NULL,
                 state TEXT NOT NULL, reason TEXT);
             CREATE INDEX IF NOT EXISTS incident_events_incident ON incident_events(incident);
+            CREATE TABLE IF NOT EXISTS incident_diagnoses (incident TEXT PRIMARY KEY, diagnosed REAL NOT NULL, agent TEXT NOT NULL,
+                model TEXT NOT NULL, outcome TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS deployments (boot_nonce TEXT PRIMARY KEY, incident TEXT, batch_id TEXT NOT NULL, tree_sha TEXT NOT NULL,
                 bundle_sha256 TEXT NOT NULL, state TEXT NOT NULL, issued REAL NOT NULL, updated REAL NOT NULL);
             """)

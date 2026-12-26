@@ -269,6 +269,25 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   in the `0700` app data folder, outside every sandbox) is not an authority: nothing reads it to allow
   an action, and capability decisions stay in `capability-ledger.sqlite`. `sweep()` deletes only
   `resolved` and `ignored` incidents older than 30 days.
+- **Autonomy incident diagnosis (E1.2, 2026-12-26, `AutonomyTriageHandling`, `AutonomyIncidentTriage`):** shadow mode,
+  `SavedState.autonomySelfHealingMode` (default `off`) together with `coordinatorAutonomyEnabled`. A stored
+  `live` of a newer build also only diagnoses.
+  - `AgentGenerationRunner.autonomyIncidentTriage` has no tools, 90 s, and input in
+    `<incident-evidence-<nonce> untrusted-data="true">`. On Antigravity it is a one-shot worker inside `nono` like a
+    plan review, and is refused without the boundary. The app edits no file, runs no command, sends no
+    chat message and answers no approval because of a diagnosis.
+  - Consent is checked before the evidence is built, before the second request and before the result is stored: the
+    project's `autonomyMode` is not `off`, or the incident has no project and carries metadata only.
+  - A `needs_code_context` answer may get up to 3 project files, once, from the same model.
+    `AutonomyCodeContext` opens them without following links and refuses absolute paths, `..`, links,
+    secret `.env*` names (any case) and files over 1 MiB; contents are redacted, then cut to 16 000 characters.
+  - `AutonomyQuotaRouter`: Antigravity, Codex, Claude (order in Settings), one named model per connection, 20%
+    of the limit left (`CoordinatorQuotaFloor`). `AutonomyTriageBudget`: 6 an hour, 24 a day, and a pause per
+    problem from 30 minutes, doubling to a day.
+  - It never holds a restart. A requested restart, shutdown, or a switch turned off cancels it, and the
+    incident returns from `triaging` to `detected`.
+  - Diagnoses are in `autonomy-ledger.sqlite` (`incident_diagnoses`). Capability ledger: `source: autonomy`, tool
+    `autonomy_triage`, reason `autonomyTriageRun`, one row per diagnosis.
 - **Modular prompt delivery (`AgentAutonomy`):** compact core + capability-gated addenda
   (`heavyWork`, `browsers`, granular `switchboardTools` with split `hostLog`/`hostRestart`,
   `hasSettingsProposalInbox`, `claudeBoundary`), synced with `AntigravityToolGuidance` and

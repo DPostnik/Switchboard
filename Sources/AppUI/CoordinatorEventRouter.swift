@@ -47,7 +47,8 @@ import Foundation
         cancelCoordinatorAccessTriage()
         persist()
         AppLog.lifecycle.notice("Coordinator autonomy \(enabled ? "on" : "off", privacy: .public)")
-        if enabled { reconcileCoordinatorDigests(); return }
+        if enabled { reconcileCoordinatorDigests(); reconcileAutonomyTriage(); return }
+        cancelAutonomyTriage()
         pauseCoordinatorManagedPlans()
         cancelCoordinatorDigestWork()
         updateDigestOutbox { outbox in
@@ -81,6 +82,7 @@ import Foundation
         cancelCoordinatorDigestWork()
         await runner?.stop()
         await stopCoordinatorAccessTriage()
+        await stopAutonomyTriage()
     }
 
     /// Why autonomy does less than usual now; nil while it is off or nothing holds it.

@@ -384,7 +384,7 @@ public enum TurnProgress {
         return ParsedDigest(currentStep: current, done: done, nextStep: next)
     }
 
-    static func extractJSONObject(from raw: String) -> String {
+    public static func extractJSONObject(from raw: String) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("```") {
             if let firstNewline = trimmed.firstIndex(of: "\n") {

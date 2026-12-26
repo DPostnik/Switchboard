@@ -68,7 +68,7 @@ public struct AgentExecutionRequest: Sendable {
 /// Deliberately closed recipes; JSON schemas and native tool-disabling flags live in adapters.
 public struct AgentGenerationRequest: Sendable {
     public static let maximumInputBytes = 128 * 1024
-    public enum Recipe: String, Sendable { case chatTitleV1, archiveSummaryV1, planReviewV1, turnProgressV1, turnTriageV1, coordinatorDigestV1, coordinatorAccessTriageV1 }
+    public enum Recipe: String, Sendable { case chatTitleV1, archiveSummaryV1, planReviewV1, turnProgressV1, turnTriageV1, coordinatorDigestV1, coordinatorAccessTriageV1, autonomyIncidentTriageV1 }
     public let id: UUID
     /// A Codex archive summary can receive bounded excerpts from another adapter without a Codex session.
     public let source: AgentSessionReference?
@@ -98,6 +98,33 @@ public enum AgentGenerationOutput: Sendable {
     case coordinatorDigest(String, usage: AgentUsage?)
     /// What to do with one approval request that the app itself found harmless. `suggestDeny` is a hint for the user.
     case coordinatorAccessTriage(decision: AgentAccessTriageDecision, suggestDeny: Bool, reason: String, usage: AgentUsage?)
+    /// The likely cause of a failure the app noticed. A diagnosis only: nothing acts on it.
+    case autonomyIncidentTriage(AgentIncidentDiagnosis, usage: AgentUsage?)
+}
+
+/// What a model concluded about one incident. Plain text written by a model about untrusted evidence.
+public struct AgentIncidentDiagnosis: Codable, Hashable, Sendable {
+    public enum Action: String, Codable, CaseIterable, Sendable {
+        case fix, retrySameWorkspace = "retry_same_workspace", needsCodeContext = "needs_code_context", quarantine
+        case ignoreTransient = "ignore_transient"
+        /// A stored action of a newer build leaves the decision to the user.
+        public init(from decoder: Decoder) throws {
+            self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .quarantine
+        }
+    }
+    public let action: Action
+    /// The main work is finished; only a last step failed.
+    public let closeTail: Bool
+    public let rootCause: String
+    /// Names given by the model, relative to the project folder. Never a proof that such a file exists or may be read.
+    public let targetFiles: [String]
+    public let regressionTestPlan: String
+    public let recommendedUserAction: String
+    public init(action: Action, closeTail: Bool = false, rootCause: String, targetFiles: [String] = [], regressionTestPlan: String = "",
+                recommendedUserAction: String = "") {
+        self.action = action; self.closeTail = closeTail; self.rootCause = rootCause; self.targetFiles = targetFiles
+        self.regressionTestPlan = regressionTestPlan; self.recommendedUserAction = recommendedUserAction
+    }
 }
 
 /// There is no "deny": a request that should not be allowed goes to the user.

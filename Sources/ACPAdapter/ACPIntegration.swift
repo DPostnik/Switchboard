@@ -125,8 +125,8 @@ public actor ACPIntegration: AgentIntegration {
     var generatedImageBaselines: [String: Set<String>] = [:]
     /// Dedicated isolated worker for lightweight live turn progress digests (Antigravity only).
     private let generationRunner: ACPGenerationRunner
-    /// One worker per isolated plan review, so a long review never blocks progress digests or a review of another chat.
-    private var reviewRunners: [UUID: ACPGenerationRunner] = [:]
+    /// One worker per isolated plan review or incident diagnosis, so a long one never blocks progress digests or another chat.
+    private var oneShotRunners: [UUID: ACPGenerationRunner] = [:]
     private var cancelledGenerations = Set<UUID>()
 
     public init(profile: ACPLaunchProfile, drift: CompatibilityDrift = .shared, clientVersion: String? = nil,
@@ -264,7 +264,7 @@ public actor ACPIntegration: AgentIntegration {
 
     private func stopAllWorkers() async {
         await generationRunner.stop()
-        for runner in reviewRunners.values { await runner.stop() }
+        for runner in oneShotRunners.values { await runner.stop() }
         let running = Array(workers.values)
         workers.removeAll(); workerSessions.removeAll(); idleWorkers.removeAll(); preparedBoundaries.removeAll()
         await withTaskGroup(of: Void.self) { group in
@@ -2036,8 +2036,13 @@ public actor ACPIntegration: AgentIntegration {
 
     public func generate(_ request: AgentGenerationRequest, environment: AgentGenerationEnvironment,
                          willStart: @escaping @Sendable () async throws -> Void) async -> AgentResult<AgentGenerationOutput> {
-        let review = request.recipe == .planReviewV1
-        guard review || request.recipe == .turnProgressV1 else { return .rejected(.unsupported(.isolatedGeneration)) }
+        let purpose: ACPGenerationRunner.Purpose
+        switch request.recipe {
+        case .turnProgressV1: purpose = .turnProgress
+        case .planReviewV1: purpose = .planReview
+        case .autonomyIncidentTriageV1: purpose = .autonomyIncidentTriage
+        default: return .rejected(.unsupported(.isolatedGeneration))
+        }
         guard case .success(let desc) = descriptor() else { return .unavailable }
         if let reason = desc.validate(request) { return .rejected(reason) }
         guard authenticated, let home, let executable else { return .unavailable }
@@ -2050,7 +2055,12 @@ public actor ACPIntegration: AgentIntegration {
         }
         let epoch = request.model.context
         let language = AppLanguage(rawValue: request.language) ?? .english
-        let instructions = review ? PlanReview.plainTextInstructions(language: language) : TurnProgress.instructions(language: language)
+        let instructions: String, defaultEffort: String
+        switch purpose {
+        case .turnProgress: (instructions, defaultEffort) = (TurnProgress.instructions(language: language), AntigravityProfile.progressSummaryEffort)
+        case .planReview: (instructions, defaultEffort) = (PlanReview.plainTextInstructions(language: language), "high")
+        case .autonomyIncidentTriage: (instructions, defaultEffort) = (AutonomyIncidentTriage.instructions(language: language), AntigravityProfile.defaultEffort)
+        }
         let id = request.id
         let check: @Sendable () async throws -> Void = { [weak self] in
             guard let self else { throw CancellationError() }
@@ -2058,11 +2068,11 @@ public actor ACPIntegration: AgentIntegration {
             try await willStart()
             try await self.checkGeneration(id, context: epoch)
         }
-        let runner = review ? ACPGenerationRunner(purpose: .planReview, profile: profile, clientInfo: clientInfo) : generationRunner
-        if review { reviewRunners[id] = runner }
+        let runner = purpose.isOneShot ? ACPGenerationRunner(purpose: purpose, profile: profile, clientInfo: clientInfo) : generationRunner
+        if purpose.isOneShot { oneShotRunners[id] = runner }
         defer {
-            if review {
-                reviewRunners[id] = nil
+            if purpose.isOneShot {
+                oneShotRunners[id] = nil
                 Task { await runner.stop() }
             }
         }
@@ -2071,20 +2081,22 @@ public actor ACPIntegration: AgentIntegration {
             let effectiveScopeKey = request.source != nil ? request.scopeKey : nil
             let text = try await runner.generate(
                 id: id, input: request.historicalInput, instructions: instructions,
-                model: request.model.model, effort: request.model.effort ?? (review ? "high" : AntigravityProfile.progressSummaryEffort),
+                model: request.model.model, effort: request.model.effort ?? defaultEffort,
                 home: home, executable: executable, workspace: environment.workspace,
                 resources: resources, boundaryHelper: boundaryHelper, scopeKey: effectiveScopeKey, willStart: check
             )
             guard context == epoch else {
-                return .failed(.init(delivery: .confirmed, diagnostic: review
-                    ? L10n.text("Аккаунт изменился во время проверки плана.", "The account changed during the plan review.")
-                    : L10n.text("Аккаунт изменился во время обновления сводки.", "The account changed during progress summarization.")))
+                return .failed(.init(delivery: .confirmed, diagnostic:
+                    L10n.text("Аккаунт изменился во время \(purpose.ru.genitive).", "The account changed during the \(purpose.en.inline).")))
             }
-            return .success(review ? .planReview(try PlanReview.validatedFindings(text)) : .turnProgress(text))
+            switch purpose {
+            case .turnProgress: return .success(.turnProgress(text))
+            case .planReview: return .success(.planReview(try PlanReview.validatedFindings(text)))
+            case .autonomyIncidentTriage: return .success(.autonomyIncidentTriage(try ACPGenerationRunner.diagnosis(text), usage: nil))
+            }
         } catch is CancellationError {
-            return .failed(.init(delivery: .uncertain, diagnostic: review
-                ? L10n.text("Проверка плана остановлена.", "Plan review stopped.")
-                : L10n.text("Обновление сводки остановлено.", "Progress summary stopped.")))
+            return .failed(.init(delivery: .uncertain, diagnostic:
+                L10n.text("Остановлено: \(purpose.ru.name.lowercased()).", "\(purpose.en.name) stopped.")))
         } catch let rejection as ACPGenerationRejection {
             return .rejected(rejection.reason)
         } catch let failure as ACPGenerationFailure {
@@ -2101,7 +2113,7 @@ public actor ACPIntegration: AgentIntegration {
 
     public func cancelGeneration(_ id: UUID) async {
         cancelledGenerations.insert(id)
-        await (reviewRunners[id] ?? generationRunner).cancel(id: id)
+        await (oneShotRunners[id] ?? generationRunner).cancel(id: id)
     }
 
     public func releaseGenerationScope(_ scopeKey: String) async {

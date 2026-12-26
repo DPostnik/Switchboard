@@ -41,6 +41,66 @@ private func contractFixture(version: String = "0.160.0", disconnect: Bool = fal
     return (root, executable)
 }
 
+/// Answers one isolated request with `answer`, or with a command call before it.
+private func diagnosisFixture(answer: String, runsCommand: Bool = false) throws -> (URL, URL) {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try Data(answer.utf8).write(to: root.appendingPathComponent("answer"))
+    let executable = root.appendingPathComponent("engine.py")
+    try Data(#"""
+    #!\#(fixturePython)
+    import json,sys,os,pathlib
+    home=pathlib.Path(os.environ['CODEX_HOME'])
+    def out(value): print(json.dumps(value),flush=True)
+    for line in sys.stdin:
+        m=json.loads(line)
+        if 'id' not in m: continue
+        method=m['method']; p=m.get('params',{}); result={}
+        with (home/'requests.jsonl').open('a') as f: f.write(json.dumps({'method':method,'params':p})+'\n')
+        if method=='initialize': result={'userAgent':'codex/0.160.0 fixture'}
+        if method=='account/read': result={'account':{'planType':'fixture'}}
+        if method=='config/read': result={'config':{'mcp_servers':{}}}
+        if method=='mcpServerStatus/list': result={'data':[],'nextCursor':None}
+        if method=='thread/start': result={'thread':{'id':'iso','ephemeral':p.get('ephemeral'),'environments':[]},'sandbox':{'type':'readOnly'},
+                                           'modelProvider':p.get('modelProvider'),'model':p.get('model')}
+        if method=='turn/start': result={'turn':{'id':'turn'}}
+        out({'id':m['id'],'result':result})
+        if method=='turn/start':
+            if \#(runsCommand ? "True" : "False"): out({'method':'item/started','params':{'threadId':'iso','turnId':'turn','item':{'type':'commandExecution'}}})
+            out({'method':'item/completed','params':{'threadId':'iso','turnId':'turn','item':{'type':'agentMessage','text':(home/'answer').read_text()}}})
+            out({'method':'turn/completed','params':{'threadId':'iso','turn':{'id':'turn','status':'completed','error':None}}})
+    """#.utf8).write(to: executable)
+    try installFixtureExecutable(at: executable)
+    return (root, executable)
+}
+
+@Test func codexDiagnosesAnIncidentWithoutToolsAndRefusesOtherAnswers() async throws {
+    let answer = #"{"action":"quarantine","closeTail":true,"rootCause":"C","targetFiles":["a.swift"],"regressionTestPlan":"T","recommendedUserAction":"U"}"#
+    func diagnose(_ answer: String, runsCommand: Bool = false) async throws -> (AgentResult<AgentGenerationOutput>, [JSONValue]) {
+        let (root, executable) = try diagnosisFixture(answer: answer, runsCommand: runsCommand)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let adapter: any AgentIntegration = CodexIntegration()
+        let descriptor = try await adapter.connect(.init(executable: executable, home: root)).value()
+        let request = AgentGenerationRequest(source: nil, recipe: .autonomyIncidentTriageV1, historicalInput: "<incident-evidence-1>",
+                                             model: .init(context: descriptor.context, model: "fixture"), route: .direct, language: "en")
+        let result = await adapter.generate(request, environment: .init(executable: executable, home: root, workspace: root.appendingPathComponent("work")), willStart: {})
+        await adapter.disconnect()
+        let lines = try String(contentsOf: root.appendingPathComponent("requests.jsonl"), encoding: .utf8).split(separator: "\n")
+        return (result, try lines.map { try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) })
+    }
+    let (result, requests) = try await diagnose(answer)
+    guard case .autonomyIncidentTriage(let outcome, _) = try result.value() else { Issue.record("No diagnosis"); return }
+    #expect(outcome == .init(action: .quarantine, closeTail: true, rootCause: "C", targetFiles: ["a.swift"], regressionTestPlan: "T", recommendedUserAction: "U"))
+    let thread = try #require(requests.first { $0["method"].string == "thread/start" })["params"]
+    #expect(thread["sandbox"].string == "read-only" && thread["dynamicTools"].array.isEmpty && thread["model"].string == "fixture")
+    #expect(thread["developerInstructions"].string == AutonomyIncidentTriage.instructions(language: .english))
+    #expect(requests.first { $0["method"].string == "turn/start" }?["params"]["outputSchema"] == AutonomyIncidentTriage.schema)
+    guard case .failed(let invalid) = try await diagnose(#"{"action":"fix"}"#).0 else { Issue.record("Accepted an incomplete answer"); return }
+    #expect(invalid.delivery == .confirmed)
+    guard case .failed = try await diagnose(answer, runsCommand: true).0 else { Issue.record("Accepted a command"); return }
+    #expect(CodexIntegration.generationTimeout(for: .autonomyIncidentTriageV1) == .seconds(90))
+}
+
 @Test(arguments: ["999.0", "0.161.0", "0.159.2", "0.158.0-alpha.2.1", "1.160.0", "0.160.00", "999.0 metadata/0.160.0"])
 func contractRuntimeRejectsUnverifiedVersionsBeforeSessionDispatch(version: String) async throws {
     let (root, executable) = try contractFixture(version: version)

@@ -390,6 +390,38 @@ struct CoordinatorAutonomySettings: View {
             Text(CoordinatorAccessModeSelect.summary(model.state.resolvedCoordinatorAccessMode)).font(.ui(.caption)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Text(CoordinatorAccessModeSelect.trialSummary(model.state)).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            Toggle(Self.shadowTitle, isOn: Binding(get: { model.state.isAutonomyShadowEnabled }, set: { model.setAutonomyShadowEnabled($0) }))
+                .pointingHandCursor().disabled(!model.state.isCoordinatorAutonomyEnabled)
+            Text(Self.shadowSummary).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            providerOrder
+        }
+    }
+
+    static var shadowTitle: String { L10n.text("Выяснять причины сбоев (теневой режим)", "Find the causes of problems (shadow mode)") }
+    static var shadowSummary: String {
+        L10n.text("Когда включено вместе с автономией, модель без инструментов называет вероятную причину сбоев из Обзора: до 6 в час и 24 в сутки, при остатке лимита от 20 %. Ей уходит очищенное от секретов описание сбоя и, если нужно, до трёх файлов проекта. Проекты без автономии не участвуют. Режим ничего не меняет и не запускает. Автоматическое исправление пока недоступно.",
+                  "When on together with autonomy, a model without tools names the likely cause of the problems in Overview: up to 6 an hour and 24 a day, with at least 20% of the limit left. It gets a description of the problem without secrets and, if needed, up to three project files. Projects without autonomy take no part. This mode changes and starts nothing. Automatic repair is not available yet.")
+    }
+    static var orderTitle: String { L10n.text("Порядок провайдеров", "Provider order") }
+
+    /// The first provider with enough of its limit left is asked.
+    private var providerOrder: some View {
+        let order = AutonomyQuotaRouter.order(model.state.autonomyProviderOrder)
+        return VStack(alignment: .leading, spacing: .ui(4)) {
+            Text(Self.orderTitle)
+            ForEach(Array(order.enumerated()), id: \.element) { index, agent in
+                let name = LocalHistory.agentName(for: agent)
+                HStack(spacing: .ui(6)) {
+                    Text(verbatim: "\(index + 1). \(name)").frame(minWidth: .ui(120), alignment: .leading)
+                    Button { model.moveAutonomyProvider(agent, by: -1) } label: { Image(systemName: "chevron.up") }
+                        .buttonStyle(AppButtonStyle(compact: true)).disabled(index == 0)
+                        .accessibilityLabel(L10n.text("Поднять: ", "Move up: ") + name)
+                    Button { model.moveAutonomyProvider(agent, by: 1) } label: { Image(systemName: "chevron.down") }
+                        .buttonStyle(AppButtonStyle(compact: true)).disabled(index == order.count - 1)
+                        .accessibilityLabel(L10n.text("Опустить: ", "Move down: ") + name)
+                }
+            }
         }
     }
 }

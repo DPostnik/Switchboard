@@ -30,6 +30,16 @@ enum AgentIntegrationFactory {
         }
     }
 
+    /// Models that diagnose an incident (`AutonomyIncidentTriage`), preferred first. At most 24 requests a day, so the everyday models.
+    static func incidentTriageModels(for connection: AgentConnectionID) -> [String] {
+        switch connection {
+        case antigravityProfile.connection: [AntigravityProfile.defaultModel] + AntigravityProfile.progressSummaryModels
+        case codexProfile.connection: [CodexModelDefaults.model] + turnTriageModels(for: connection)
+        case claudeProfile.connection: ["claude-sonnet-5-6", "claude-sonnet-5-5"]
+        default: []
+        }
+    }
+
     static func progressSummaryEffort(for connection: AgentConnectionID) -> String? {
         connection == antigravityProfile.connection ? AntigravityProfile.progressSummaryEffort : nil
     }
