@@ -1005,7 +1005,7 @@ func codingWorkerRedactionKeepsCode(_ text: String) {
     let guidance = block(target).utf8.count - block(nil).utf8.count
     #expect(guidance <= 1450, "coding worker guidance \(guidance) bytes")
     for rule in ["more than 20 files", "2 slices", "`spec_path`", "`verification_status: passed`", "`other_changed_during_run: none`",
-                 "`head_moved: false`", "you made no edits", "Leave `effort` blank", "`low` for scripts", "`high` for complex architecture"] {
+                 "`head_moved: false`", "you made no edits", "--changed --paths", "Leave `effort` blank", "`low` for scripts", "`high` for complex architecture"] {
         #expect(block(target).contains(rule), "\(rule)")
     }
 }
