@@ -15,20 +15,40 @@ function jpeg(width, height) {
 const pageFunction = expression => expression?.match(/(?:^|\nreturn )\((?:async )?function (\w+)/)?.[1];
 const pageArgs = expression => JSON.parse(expression.replace(/;\}\)\(\)$/, '').split(')(').at(-1).slice(0, -1));
 function mockChrome(stored = {}) {
-  const calls = [], tabs = new Map([[10, {id: 10, url: 'https://example.org/', title: 'Existing'}]]);
+  const calls = [], tabs = new Map([[10, {id: 10, windowId: 1, url: 'https://example.org/', title: 'Existing'}]]);
+  const windows = new Map([[1, {id: 1, type: 'normal', focused: true, incognito: false, state: 'normal'}]]);
+  let nextTabId = 20, nextWindowId = 2;
   const chrome = {
-    calls, alarmCalls: [], tabsById: tabs, page: {}, viewport: {pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600}, jpeg: jpeg(800, 600),
+    calls, alarmCalls: [], tabsById: tabs, windowsById: windows, page: {}, viewport: {pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600}, jpeg: jpeg(800, 600),
     storage: {local: {async get() {return structuredClone(stored);}, async set(value) {Object.assign(stored, structuredClone(value));}}},
     runtime: {id: 'testextension', connectNative() {return {onMessage: event(), onDisconnect: event(), postMessage(value) {calls.push(['post', value]);}};}},
     alarms: {async create(name, info) {chrome.alarmCalls.push(['create', name, info]);}, async clear(name) {chrome.alarmCalls.push(['clear', name]);}},
+    windows: {
+      async getAll(info) {
+        calls.push(['windowsGetAll', info]);
+        const types = info?.windowTypes;
+        return [...windows.values()].filter(w => !types || types.includes(w.type)).map(w => ({...w}));
+      },
+      async create(value) {
+        calls.push(['windowCreate', value]);
+        const winId = nextWindowId++;
+        const tabId = nextTabId++;
+        const tab = {id: tabId, windowId: winId, url: value.url, active: true};
+        tabs.set(tabId, tab);
+        const win = {id: winId, type: value.type || 'normal', focused: value.focused !== false, incognito: false, state: 'normal', tabs: [{...tab}]};
+        windows.set(winId, win);
+        return {...win, tabs: [{...tab}]};
+      }
+    },
     tabs: {
       async update(id, value) {calls.push(['update', id, value]); Object.assign(tabs.get(id), value); return tabs.get(id);},
-      async query() {return [...tabs.values()];}, async get(id) {assert.ok(tabs.has(id)); return {...tabs.get(id)};},
-      async create(value) {calls.push(['create', value]); const tab = {id: 20, ...value}; tabs.set(20, tab); return tab;},
+      async query(filter = {}) {return [...tabs.values()].filter(tab => filter.windowId === undefined || tab.windowId === filter.windowId);},
+      async get(id) {assert.ok(tabs.has(id)); return {...tabs.get(id)};},
+      async create(value) {calls.push(['create', value]); const id = nextTabId++; const tab = {id, ...value}; tabs.set(id, tab); return tab;},
       async remove(id) {calls.push(['remove', id]); tabs.delete(id);},
       async group(value) {calls.push(['group', value]); return 42;}
     },
-    tabGroups: {async query() {return [{id: 42}];}, async update(id, value) {calls.push(['groupUpdate', id, value]);}},
+    tabGroups: {async query() {return [{id: 42, windowId: 1}];}, async update(id, value) {calls.push(['groupUpdate', id, value]);}},
     debugger: {
       async attach(target) {calls.push(['attach', target]);}, async detach(target) {calls.push(['detach', target]);},
       async sendCommand(target, method, params) {
@@ -340,6 +360,88 @@ test('an observed existing group is reused on the first grouping attempt', async
   assert.equal(groups.length, 1);
   assert.equal(groups[0][1].groupId, 42);
   assert.equal(chrome.calls.filter(call => call[0] === 'create').length, 1);
+});
+
+test('open targets a normal window when a PWA window is focused alongside a normal window', async () => {
+  const chrome = mockChrome();
+  chrome.windowsById.clear();
+  chrome.windowsById.set(1, {id: 1, type: 'app', focused: true, incognito: false, state: 'normal'});
+  chrome.windowsById.set(2, {id: 2, type: 'normal', focused: false, incognito: false, state: 'normal'});
+  const group = chrome.tabs.group;
+  chrome.tabs.group = async value => {
+    for (const tabId of value.tabIds) {
+      const win = chrome.windowsById.get(chrome.tabsById.get(tabId)?.windowId);
+      if (win?.type !== 'normal') throw new Error('Grouping is not supported by tabs in this window.');
+    }
+    return group(value);
+  };
+  const controller = await paired(chrome);
+  const result = await controller.dispatch(request(controller, 'open', {url: 'https://example.org/pwa-alongside'}, {leaseId: 'lease-pwa-1'}));
+  assert.equal(result.created, true);
+  assert.equal(chrome.tabsById.get(result.tabId).windowId, 2);
+  assert.equal(chrome.calls.find(call => call[0] === 'create')[1].windowId, 2);
+  assert.equal(chrome.calls.some(call => call[0] === 'windowCreate'), false);
+  assert.equal(controller.leases.get('lease-pwa-1')?.tabId, result.tabId);
+});
+
+test('open creates a background normal window when only a PWA window is open', async () => {
+  const chrome = mockChrome();
+  chrome.windowsById.clear();
+  chrome.windowsById.set(1, {id: 1, type: 'app', focused: true, incognito: false, state: 'normal'});
+  const group = chrome.tabs.group;
+  chrome.tabs.group = async value => {
+    for (const tabId of value.tabIds) {
+      const win = chrome.windowsById.get(chrome.tabsById.get(tabId)?.windowId);
+      if (win?.type !== 'normal') throw new Error('Grouping is not supported by tabs in this window.');
+    }
+    return group(value);
+  };
+  const controller = await paired(chrome);
+  const result = await controller.dispatch(request(controller, 'open', {url: 'https://example.org/pwa-only'}, {leaseId: 'lease-pwa-2'}));
+  assert.equal(result.created, true);
+  assert.equal(chrome.calls.some(call => call[0] === 'create'), false);
+  const windowCreate = chrome.calls.find(call => call[0] === 'windowCreate');
+  assert.deepEqual(windowCreate[1], {url: 'https://example.org/pwa-only', type: 'normal', focused: false});
+  const createdTab = chrome.tabsById.get(result.tabId);
+  assert.equal(chrome.windowsById.get(createdTab.windowId)?.type, 'normal');
+  assert.equal(chrome.windowsById.get(createdTab.windowId)?.focused, false);
+  assert.equal(controller.leases.get('lease-pwa-2')?.tabId, result.tabId);
+});
+
+test('open prefers the chat group normal window and otherwise the focused normal window', async () => {
+  const chrome = mockChrome();
+  chrome.windowsById.clear();
+  chrome.windowsById.set(1, {id: 1, type: 'normal', focused: false, incognito: false, state: 'normal'});
+  chrome.windowsById.set(2, {id: 2, type: 'normal', focused: true, incognito: false, state: 'normal'});
+  const controller = await paired(chrome);
+  const first = await controller.dispatch(request(controller, 'open', {url: 'https://example.org/focused'}, {leaseId: 'lease-norm-1'}));
+  assert.equal(chrome.tabsById.get(first.tabId).windowId, 2);
+  chrome.tabGroups.query = async () => [{id: 42, windowId: 1}];
+  const second = await controller.dispatch(request(controller, 'open', {url: 'https://example.org/grouped'}, {leaseId: 'lease-norm-2'}));
+  assert.equal(chrome.tabsById.get(second.tabId).windowId, 1);
+});
+
+test('failed tab grouping closes the newly created tab so no orphan unleased tab remains', async () => {
+  const chrome = mockChrome();
+  chrome.tabs.group = async () => { throw new Error('Grouping is not supported by tabs in this window.'); };
+  const controller = await paired(chrome);
+  await assert.rejects(
+    controller.dispatch(request(controller, 'open', {url: 'https://example.org/fail-group'}, {leaseId: 'lease-fail-1'})),
+    error => error.code === 'tab_group_failed' && /Grouping is not supported/.test(error.message)
+  );
+  assert.equal(controller.leases.size, 0);
+  assert.deepEqual([...chrome.tabsById.keys()], [10]);
+  assert.ok(chrome.calls.some(call => call[0] === 'remove' && call[1] === 20));
+
+  chrome.tabs.group = async () => 42;
+  chrome.tabGroups.update = async () => { throw new Error('Group update rejected'); };
+  await assert.rejects(
+    controller.dispatch(request(controller, 'open', {url: 'https://example.org/fail-update'}, {leaseId: 'lease-fail-2'})),
+    error => error.code === 'tab_group_failed' && /Group update rejected/.test(error.message)
+  );
+  assert.equal(controller.leases.size, 0);
+  assert.deepEqual([...chrome.tabsById.keys()], [10]);
+  assert.ok(chrome.calls.some(call => call[0] === 'remove' && call[1] === 21));
 });
 
 test('background typing validates ref and inserts text via isolated-world domType with userGesture', async () => {

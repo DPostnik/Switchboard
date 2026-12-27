@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed My Chrome `open` failing with `tab_group_failed` when a Chrome PWA window (such as YouTube Music) is focused or is the only open window: the extension now always targets a `normal` Chrome window (creating one in the background if none exists) and closes the newly created tab immediately if grouping still fails so no orphan unleased tabs are left behind.
+
 - Cleared stale needs-attention highlights on scheduled-job chats once follow-up turns finish cleanly without blockers or pending prompts and the user reads the response, and added a "Resolved" action for important-message chats in the sidebar menu.
 
 - Fixed app freezes with many chats: open access requests are matched to chats in one pass, capped cards are measured once per width during layout, and the app state is saved at most about once per second instead of up to five times.

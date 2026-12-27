@@ -461,6 +461,25 @@ export class Controller {
     this.assertLive(live, held);
     return result;
   }
+  async openTab(url, preferredWindowId, live) {
+    const windows = await this.chrome.windows.getAll({windowTypes: ['normal']});
+    this.assertLive(live);
+    const normalWindows = windows.filter(win => win.type === 'normal' && !win.incognito && Number.isInteger(win.id));
+    const target = (preferredWindowId !== undefined && normalWindows.find(win => win.id === preferredWindowId))
+      || normalWindows.find(win => win.focused)
+      || normalWindows.find(win => win.state !== 'minimized')
+      || normalWindows[0];
+    if (target) {
+      return this.chrome.tabs.create({url, active: false, windowId: target.id});
+    }
+    const createdWindow = await this.chrome.windows.create({url, type: 'normal', focused: false});
+    this.assertLive(live);
+    const tab = createdWindow?.tabs?.[0] || (Number.isInteger(createdWindow?.id)
+      ? (await this.chrome.tabs.query({windowId: createdWindow.id}))[0]
+      : undefined);
+    if (!tab || !Number.isInteger(tab.id)) throw fail('tab_create_failed');
+    return tab;
+  }
   async acquire(request, live) {
     const p = request.params;
     if (!identifier(request.leaseId) || this.stopped.has(request.leaseId)) throw fail('invalid_lease');
@@ -472,16 +491,20 @@ export class Controller {
     // Chrome removes a group when its last tab closes. Verify the cached group before
     // creating a tab; a failed lookup must not turn into a mutation or a blind retry.
     let groupId = created ? this.groups.get(request.chatId) : undefined;
+    let preferredWindowId;
     if (groupId !== undefined) {
       const groups = await this.chrome.tabGroups.query({});
       this.assertLive(live);
-      if (!groups.some(group => group.id === groupId)) {
+      const existingGroup = groups.find(group => group.id === groupId);
+      if (!existingGroup) {
         this.groups.delete(request.chatId);
         groupId = undefined;
+      } else if (Number.isInteger(existingGroup.windowId)) {
+        preferredWindowId = existingGroup.windowId;
       }
     }
     let tab;
-    if (created) tab = await this.chrome.tabs.create({url: p.url, active: false});
+    if (created) tab = await this.openTab(p.url, preferredWindowId, live);
     else tab = await this.chrome.tabs.get(p.tabId);
     this.assertLive(live);
     if (tab.incognito || !websiteURL(tab.url || p.url)) throw fail('unsupported_page');
@@ -505,6 +528,8 @@ export class Controller {
         await this.chrome.tabGroups.update(groupId, {title: `Switchboard ${request.chatId.slice(0, 8)}`, color: 'blue'});
       } catch (error) {
         if (this.leases.get(lease.leaseId) === lease) await this.dropLease(lease);
+        if (error.code === 'revoked') throw error;
+        try { await this.chrome.tabs.remove(tab.id); } catch { /* Tab may already be closed. */ }
         throw fail('tab_group_failed', error.message);
       }
     }

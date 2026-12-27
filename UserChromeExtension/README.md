@@ -68,7 +68,9 @@ Operations and parameters:
 
 - `status`, `list`: no tab lease. List returns only titles, URLs, IDs and leased state;
   it does not read page bodies. Output is bounded to 300 website tabs.
-- `open`: `{url}`. Creates an inactive tab in the chat's Switchboard group.
+- `open`: `{url}`. Creates an inactive tab in a `normal` Chrome window (never a PWA
+  or popup window; creates a background `normal` window when none exists) and places
+  it in the chat's Switchboard group, closing the new tab if grouping fails.
 - `select`: `{tabId,userSelected:true}`. Coordinator must verify the user's explicit
   request. Existing tabs stay in their original groups and remain open.
 - `read`, `find`, `verify`: optional `{frameId,query}`; find requires nonempty query;
