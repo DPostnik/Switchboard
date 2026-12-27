@@ -372,12 +372,13 @@ import Foundation
 
     // MARK: Groups
 
-    private func coordinatorGroupActivity() -> CoordinatorGroupResolver.Activity {
+    func coordinatorGroupActivity() -> CoordinatorGroupResolver.Activity {
         let running = runs.filter { $0.value.running || $0.value.sending }.map(\.key)
         let queued = queuedMessages.map(\.threadID).filter { !isQueuePaused(threadID: $0) }
         let limited = state.chats.filter { $0.limitResume?.isArmed == true }.map(\.id)
         return .init(busy: chatStateBackground.union(running).union(queued).union(limited).union(restartWaitingChatIDs).union(coordinatorAutomation.recovering),
-                     blocked: Set(state.chats.map(\.id).filter(chatHasBlockingCard)))
+                     // `chatHasBlockingCard` for every chat at once.
+                     blocked: Set(pending.map(\.threadID)).union(settingsProposalsByChat.keys).union(browserAssist.items.compactMap(\.chatID)))
     }
     private func coordinatorGroups(_ activity: CoordinatorGroupResolver.Activity, now: Date) -> [CoordinatorGroup] {
         CoordinatorGroupResolver.groups(state: state, plans: handoffPlans, proposals: handoffProposals, activity: activity, now: now)

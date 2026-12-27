@@ -130,3 +130,26 @@ private func remoteProposalFixture() -> (SavedState, SettingsProposal) {
         #expect(requests.take(handle: card.id.uppercased(), chat: "origin", allow: allow, sharedProjects: shared) == nil)
     }
 }
+
+@Test func proposalsByChatMatchesTheRequestingChatOfEachReview() {
+    let project = UUID()
+    func chat(_ id: String, session: String? = nil) -> Chat {
+        var chat = Chat(id: id, projectID: project, title: id, model: "")
+        if let session { chat.nativeSession = AgentSessionReference(connection: .appClaude, nativeID: session) }
+        return chat
+    }
+    var archived = chat("archived", session: "shared"); archived.archived = true
+    var record = chat("record", session: "run"); record.scheduledRecord = UUID()
+    // "shared" is the session of an archived chat, then of "first", then the ID of a later chat.
+    let chats = [archived, record, chat("first", session: "shared"), chat("shared", session: "late"), chat("second", session: "shared")]
+    let labels: [String?] = ["shared", "first", "late", "second", "archived", "record", "run", "unknown", "", nil, "shared"]
+    let reviews = labels.enumerated().map {
+        SettingsProposalReview(id: "\($0.offset).json", proposal: .init(chat: $0.element, changes: []), state: SavedState())
+    }
+    var expected: [String: [SettingsProposalReview]] = [:]
+    for review in reviews { if let chat = review.requestingChat(in: chats) { expected[chat.id, default: []].append(review) } }
+    let grouped = SettingsProposalReview.proposalsByChat(reviews, in: chats)
+    #expect(grouped == expected)
+    #expect(grouped["first"]?.map(\.id) == ["0.json", "1.json", "10.json"] && Set(grouped.keys) == ["first", "shared", "second"])
+    #expect(SettingsProposalReview.proposalsByChat([], in: chats).isEmpty)
+}

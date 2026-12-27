@@ -168,4 +168,22 @@ import Testing
         #expect(ChatState.Waiting.failed < .coordinatorPaused && ChatState.Waiting.coordinatorPaused < .reply)
         await fixture.remove()
     }
+
+    @Test func groupActivityBlocksTheSameChatsAsTheBlockingCard() async throws {
+        let fixture = try await Fixture(), model = fixture.model
+        func blocked() -> Set<String> { model.coordinatorGroupActivity().blocked }
+        func byCard() -> Set<String> { Set(model.state.chats.map(\.id).filter(model.chatHasBlockingCard)) }
+        #expect(blocked().isEmpty && byCard().isEmpty)
+        let session = try #require(model.chat("b")?.nativeSession)
+        model.pending = [PendingAction(interaction: AgentInteraction(id: UUID(), session: session, turn: "t", kind: .approval(canAllow: true),
+                                                                     reason: nil, details: ""), threadID: "b")]
+        let review = SettingsProposalReview(id: "p.json", proposal: .init(chat: "a", changes: []), state: model.state)
+        model.settingsProposals = [review]
+        #expect(blocked() == ["a", "b"] && byCard() == ["a", "b"])
+        #expect(model.hasSettingsProposal(for: "a") && !model.hasSettingsProposal(for: "b") && !model.hasSettingsProposal(for: "unknown"))
+        try fixture.change("a") { $0.archived = true }
+        #expect(blocked() == ["b"] && byCard() == ["b"])
+        model.pending = []; model.settingsProposals = []
+        await fixture.remove()
+    }
 }

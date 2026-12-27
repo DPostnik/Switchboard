@@ -208,6 +208,46 @@ private let wrappingText = String(repeating: "A long line that wraps at every le
     check(BoundedVerticalScroll(maxHeight: 150) { Text(wrappingText) }, BoundedVerticalScroll(maxHeight: 150) { Color.clear.frame(height: 40) })
 }
 
+/// Counts how often its content is measured; it has the given height at any width.
+private struct CountingLayout: Layout {
+    final class Counter: @unchecked Sendable { var calls = 0 }
+    let counter: Counter
+    let height: CGFloat
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        counter.calls += 1
+        return CGSize(width: proposal.width ?? 100, height: height)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {}
+}
+
+@Test @MainActor func cappedViewsMeasureOncePerWidthAndFollowTheirContent() {
+    let heights: [CGFloat?] = [nil, 0, 10, 80, 150, 400, .infinity]
+    let counter = CountingLayout.Counter()
+    probe(CappedHeightLayout(maxHeight: 150) { CountingLayout(counter: counter, height: 90) { Color.clear } }) { view in
+        counter.calls = 0
+        for height in heights { #expect(view.sizeThatFits(ProposedViewSize(width: 410, height: height)) == CGSize(width: 410, height: 90)) }
+        #expect(counter.calls <= 1)
+    }
+    probe(BoundedVerticalScroll(maxHeight: 150) { Text(wrappingText) }) { view in
+        for width in [400, 300, 400] as [CGFloat] {
+            for height in heights { #expect(view.sizeThatFits(ProposedViewSize(width: width, height: height)).height == 150) }
+        }
+    }
+    // The cached size must not outlive a change of the content or of the cap.
+    func column(_ height: CGFloat, cap: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            BoundedVerticalScroll(maxHeight: cap) { Color.clear.frame(height: height) }
+            CappedHeightLayout(maxHeight: cap) { Color.clear.frame(height: height) }
+        }.frame(width: 400)
+    }
+    let host = NSHostingView(rootView: column(40, cap: 150))
+    for (height, cap, expected) in [(40, 150, 80), (90, 150, 180), (500, 150, 300), (500, 200, 400), (40, 200, 80)] as [(CGFloat, CGFloat, CGFloat)] {
+        host.rootView = column(height, cap: cap)
+        host.layoutSubtreeIfNeeded()
+        #expect(host.fittingSize.height == expected, "content \(height), cap \(cap)")
+    }
+}
+
 @Test @MainActor func chatPaneKeepsTheFieldAndAPartOfTheConversation() {
     /// Frames of the five slots, from the top edge, for the given natural heights.
     func frames(top: CGFloat = 0, cards: CGFloat = 0, strips: CGFloat = 0, bottom: CGFloat = 150, in height: CGFloat = 600) -> [Int: CGRect] {

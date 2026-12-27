@@ -148,6 +148,24 @@ public struct SettingsProposalReview: Identifiable, Equatable, Sendable {
             !chat.isArchived && !chat.isScheduledRecord && (chat.nativeSession?.nativeID == label || chat.id == label)
         }
     }
+    /// Reviews by the ID of their `requestingChat`, in one pass over the chats; reviews without one are left out.
+    public static func proposalsByChat(_ reviews: [SettingsProposalReview], in chats: [Chat]) -> [String: [SettingsProposalReview]] {
+        guard !reviews.isEmpty else { return [:] }
+        let chatIDs = chatIDsByLabel(in: chats)
+        var result: [String: [SettingsProposalReview]] = [:]
+        for review in reviews { if let label = review.chat, let id = chatIDs[label] { result[id, default: []].append(review) } }
+        return result
+    }
+    /// `chat(labeled:in:)` for many labels: the first chat that has a label keeps it.
+    static func chatIDsByLabel(in chats: [Chat]) -> [String: String] {
+        var result: [String: String] = [:]
+        for chat in chats where !chat.isArchived && !chat.isScheduledRecord {
+            for label in [chat.id, chat.nativeSession?.nativeID] {
+                if let label, !label.isEmpty, result[label] == nil { result[label] = chat.id }
+            }
+        }
+        return result
+    }
 
     /// Shown on a global review (no requesting chat): nothing continues the task after the decision.
     public static func unknownAuthorNotice(language: AppLanguage = L10n.language) -> String {
@@ -327,6 +345,7 @@ public enum SettingsProposalInbox {
         func proposalFiles(_ urls: [URL]) -> [URL] { urls.filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasPrefix(".") } }
         var files: [(url: URL, folder: String?)] = proposalFiles(entries).map { ($0, nil) }
         var folders = 0
+        lazy var chatIDs = SettingsProposalReview.chatIDsByLabel(in: state.chats)
         for entry in entries where isFolderName(entry.lastPathComponent) {
             let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey])
             guard values?.isDirectory == true, values?.isSymbolicLink != true else { continue }
@@ -335,7 +354,7 @@ public enum SettingsProposalInbox {
             let name = entry.lastPathComponent
             let inside = proposalFiles((try? manager.contentsOfDirectory(at: entry, includingPropertiesForKeys: keys)) ?? [])
             if inside.isEmpty {
-                if SettingsProposalReview.chat(labeled: map[name] ?? name, in: state.chats) == nil,
+                if chatIDs[map[name] ?? name] == nil,
                    now.timeIntervalSince(values?.contentModificationDate ?? now) > staleFolderAge { removeEmptyFolder(entry) }
                 continue
             }

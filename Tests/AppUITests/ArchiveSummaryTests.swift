@@ -494,6 +494,7 @@ func chatTitleRunnerPreservesRouteAndIsolation(mode: String) async throws {
     let project = Project(path: root.path)
     model.state.projects = [project]
     model.state.chats = [Chat(id: "chat", projectID: project.id, title: ChatTitle.placeholder(), model: "test-model")]
+    model.persistDelay = .milliseconds(50)
     model.generateChatTitle("chat", firstMessage: "Please summarize weekly sales", model: "test-model", route: .direct)
     await model.titleTasks["chat"]?.value
     let expectedTitle = mode == "success" ? "Weekly sales report" : "Please summarize weekly sales"

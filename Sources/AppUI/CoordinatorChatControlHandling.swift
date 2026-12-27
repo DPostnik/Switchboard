@@ -166,7 +166,7 @@ struct CoordinatorTurn: Equatable {
 
     /// The chat waits for the user's decision, which a message or a continuation must not go around.
     func chatHasBlockingCard(_ id: String) -> Bool {
-        pending.contains { $0.threadID == id } || settingsProposalsByChat[id]?.isEmpty == false || browserAssist.items.contains { $0.chatID == id }
+        pending.contains { $0.threadID == id } || hasSettingsProposal(for: id) || browserAssist.items.contains { $0.chatID == id }
     }
 
     /// Why a message cannot go to the chat now, or nil.

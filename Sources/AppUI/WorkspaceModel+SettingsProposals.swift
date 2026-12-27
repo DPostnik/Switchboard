@@ -133,9 +133,15 @@ import AgentContract
     static func settingsProposalNoticeID(_ id: String) -> String { settingsProposalNoticePrefix + id }
     /// Pending proposals that have a card in their chat, by chat ID; the others stay global reviews (`globalSettingsProposals`).
     var settingsProposalsByChat: [String: [SettingsProposalReview]] {
-        var result: [String: [SettingsProposalReview]] = [:]
-        for review in settingsProposals { if let chat = review.requestingChat(in: state.chats) { result[chat.id, default: []].append(review) } }
-        return result
+        SettingsProposalReview.proposalsByChat(settingsProposals, in: state.chats)
+    }
+    /// Whether the chat has a card in `settingsProposalsByChat`; only a proposal with this chat's label searches the chats.
+    func hasSettingsProposal(for chatID: String) -> Bool {
+        guard !settingsProposals.isEmpty, let chat = chat(chatID) else { return false }
+        return settingsProposals.contains { review in
+            guard let label = review.chat, label == chat.id || label == chat.nativeSession?.nativeID else { return false }
+            return review.requestingChat(in: state.chats)?.id == chatID
+        }
     }
     /// Proposals without a valid chat: reviewed in the global sheet, as before.
     var globalSettingsProposals: [SettingsProposalReview] { settingsProposals.filter { $0.requestingChat(in: state.chats) == nil } }

@@ -30,6 +30,7 @@ import AppCore
     defer { try? FileManager.default.removeItem(at: root) }
     let store = AppStore(file: root.appendingPathComponent("state.sqlite"))
     let model = publicationModel(root, store: store)
+    model.persistDelay = .milliseconds(50)
     let log = WriteLog()
     model.persistWriter = { await log.record($0) }
     // Several calls within the delay: one write of the latest state.
@@ -39,7 +40,7 @@ import AppCore
     #expect(model.persistWrites == 0)
     // Under parallel test load the delayed task may run late; wait for it instead of assuming the delay.
     for _ in 0..<500 where model.persistWrites == 0 { try await Task.sleep(for: .milliseconds(10)) }
-    try await Task.sleep(for: WorkspaceModel.persistDelay * 2)
+    try await Task.sleep(for: model.persistDelay * 2)
     #expect(model.persistWrites == 1)
     #expect(log.snapshots.map(\.model) == ["three"])
     // Calls while a write runs: exactly one follow-up, carrying the state as it is at write time.
@@ -53,7 +54,7 @@ import AppCore
     await model.flushPersist()
     #expect(model.persistWrites == 3)
     #expect(log.snapshots.map(\.model) == ["three", "four", "six"])
-    try await Task.sleep(for: WorkspaceModel.persistDelay * 2)
+    try await Task.sleep(for: model.persistDelay * 2)
     #expect(model.persistWrites == 3)
     // The quit path writes at once through the store, without waiting for the delay.
     model.persistWriter = nil

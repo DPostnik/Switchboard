@@ -32,6 +32,7 @@ import AppTranscript
     let project = Project(path: folder.path)
     model.state.projects = [project]
     model.state.chats = [Chat(id: "thread", projectID: project.id, title: "Chat", model: "")]
+    model.persistDelay = .milliseconds(50)
     model.recordUnreadCompletion(threadID: "thread", completionID: "latest")
     model.notices = [AppNotice(threadID: "thread", title: "Ответ готов", detail: "", completionID: "latest"),
                      AppNotice(threadID: "thread", title: "Требуется действие", detail: "")]

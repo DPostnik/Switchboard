@@ -13,20 +13,34 @@ struct SplitColumn: Layout {
     }
 }
 
+/// The child's size at the last measured width. A stack probes one width with many heights, and the capped layouts below measure the child
+/// without regard to the offered height, so the probes share one measurement. SwiftUI calls `updateCache` when the layout or its content changes.
+struct WidthSizeCache {
+    private var entry: (width: CGFloat?, size: CGSize)?
+    mutating func size(width: CGFloat?, measure: () -> CGSize) -> CGSize {
+        if let entry, entry.width == width { return entry.size }
+        let size = measure()
+        entry = (width, size)
+        return size
+    }
+}
+
 /// Bounds a view's height to `maxHeight`; at zero width, where the split view's probe wraps every letter, it takes no height.
 struct CappedHeightLayout: Layout {
     let maxHeight: CGFloat
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func makeCache(subviews: Subviews) -> WidthSizeCache { WidthSizeCache() }
+    func updateCache(_ cache: inout WidthSizeCache, subviews: Subviews) { cache = WidthSizeCache() }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout WidthSizeCache) -> CGSize {
         guard let child = subviews.first, proposal.width.map({ $0 > 0 }) ?? true else { return .zero }
         let cap = max(0, maxHeight)
         // The child gets the cap itself, so a `ViewThatFits` inside chooses by it.
         // Keep the reported height independent of `proposal.height` so an outer `VStack` with a sibling
         // `ScrollView` (such as `OverviewView`) treats this view as fixed-size up to `maxHeight` instead of
         // splitting space 50/50 and crushing it on its zero-height flexibility probe.
-        let size = child.sizeThatFits(ProposedViewSize(width: proposal.width, height: cap))
+        let size = cache.size(width: proposal.width) { child.sizeThatFits(ProposedViewSize(width: proposal.width, height: cap)) }
         return CGSize(width: size.width, height: min(size.height, cap))
     }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout WidthSizeCache) {
         subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
@@ -47,17 +61,19 @@ struct BoundedVerticalScroll<Content: View>: View {
 
 private struct CappedScrollHeightLayout: Layout {
     let maxHeight: CGFloat
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func makeCache(subviews: Subviews) -> WidthSizeCache { WidthSizeCache() }
+    func updateCache(_ cache: inout WidthSizeCache, subviews: Subviews) { cache = WidthSizeCache() }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout WidthSizeCache) -> CGSize {
         guard let scroll = subviews.first, proposal.width.map({ $0 > 0 }) ?? true else { return .zero }
         let cap = max(0, maxHeight)
         // A scroll view takes any height it is offered; only without an offer does it report its content's.
         // Keep the reported height independent of `proposal.height` so an outer `VStack` with a sibling
         // `ScrollView` (such as `OverviewView`) treats the bounded card as fixed-size up to `maxHeight`
         // instead of splitting space 50/50 and crushing the card to zero height.
-        let natural = scroll.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        let natural = cache.size(width: proposal.width) { scroll.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) }
         return CGSize(width: natural.width, height: min(natural.height, cap))
     }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout WidthSizeCache) {
         subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }

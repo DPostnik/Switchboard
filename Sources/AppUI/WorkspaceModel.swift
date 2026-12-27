@@ -3044,7 +3044,10 @@ struct ChatRunState: Equatable {
     }
     // MARK: State persistence
     /// `persist()` calls within this delay share one write (a turn makes 2-3 of them).
-    static let persistDelay: Duration = .milliseconds(200)
+    /// A write stores the whole state (megabytes), so a short delay keeps the disk busy during turns.
+    static let persistDelay: Duration = .seconds(1)
+    /// Tests shorten it.
+    var persistDelay: Duration = WorkspaceModel.persistDelay
     private var persistTask: Task<Void, Never>?
     private var persistWriting = false
     private var persistDirty = false
@@ -3062,7 +3065,7 @@ struct ChatRunState: Equatable {
         guard persistTask == nil else { return }
         persistTask = Task {
             // flushPersist cancels only this delay; the write itself never checks for cancellation.
-            try? await Task.sleep(for: Self.persistDelay)
+            try? await Task.sleep(for: persistDelay)
             await writePendingState()
         }
     }
