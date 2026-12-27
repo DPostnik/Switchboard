@@ -150,6 +150,7 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 
 | Topic | Primary Files |
 | --- | --- |
+| User workflows, autonomy DoD & UX expectations (сценарии пользователя) | `guides/USER_WORKFLOWS.md` |
 | Agent rules & project invariants | `AGENTS.md`, `PERMISSIONS.md`, `app-identity.json` |
 | Building, signing & app restart flow | `guides/building.md`, `guides/app-restart.md`, `guides/renaming.md` |
 | Testing discipline, tags & CI | `guides/testing.md`, `guides/ci.md`, `.swiftlint.yml` |
