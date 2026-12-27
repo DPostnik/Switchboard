@@ -319,6 +319,13 @@ extension WorkspaceModel {
     private var differingLists: [UUID: String] = [:]
 
     init(model: WorkspaceModel) { self.model = model }
+    deinit {
+        schedule?.cancel()
+        wake?.task.cancel()
+        folderTimer?.cancel()
+        soakTask?.cancel()
+        for watcher in watchers.values { watcher.cancel() }
+    }
 
     private var intake: AutonomyIncidentIntake { model.autonomyIntake }
     private var deployment: AutonomyDeploymentCoordinator { model.autonomyDeployment }
@@ -1782,11 +1789,14 @@ extension WorkspaceModel {
         }
         deployed = run.bootNonce.map { .init(bootNonce: $0, healthyAt: healthyAt, runID: id, projectID: run.projectID) }
         soakTask?.cancel()
-        soakTask = Task { [weak self] in await self?.finishSoak(id) }
+        let duration = soak
+        soakTask = Task { [weak self] in
+            // The build must run quietly in one piece.
+            do { try await Task.sleep(for: .seconds(duration)) } catch { return }
+            await self?.finishSoak(id)
+        }
     }
     private func finishSoak(_ id: UUID) async {
-        // The build must run quietly in one piece.
-        do { try await Task.sleep(for: .seconds(soak)) } catch { return }
         // Signals of the last moments must be stored before the decision.
         await intake.settle()
         attributeIncidents()

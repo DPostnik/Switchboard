@@ -448,6 +448,29 @@ private typealias State = AutonomyBacklogExecutionState
         await fixture.finish()
     }
 
+    @Test func anOrphanedSoakTaskDoesNotOutliveItsWorkspaceModel() async throws {
+        weak var orphanedExecutor: Executor?
+        weak var droppedModel: WorkspaceModel?
+        do {
+            let fixture = try await Fixture(), _ = try await fixture.store(.restartIssued)
+            fixture.executor.soak = 1.0
+            orphanedExecutor = fixture.executor
+            droppedModel = fixture.model
+            await fixture.deployment.deploymentHealthy("nonce")
+            // Let `soakTask` enter `finishSoak` and suspend on `Task.sleep` before replacing the executor.
+            try await Task.sleep(for: .milliseconds(50))
+            // Simulates a crash that abandons the previous executor without calling `stop()`.
+            fixture.startAgain()
+            await fixture.finish()
+        }
+        // `WorkspaceModel` must be gone BEFORE the 1.0s soak timer fires.
+        #expect(droppedModel == nil)
+        // Let the soak sleep elapse past 1.0s: if `soakTask` retained the orphaned executor across `Task.sleep`,
+        // waking after `WorkspaceModel` deallocation crashes on `unowned let model`.
+        try await Task.sleep(for: .milliseconds(1200))
+        #expect(orphanedExecutor == nil)
+    }
+
     @Test func aQuitBeforeTheConfirmationStartsTheObservationAnew() async throws {
         let fixture = try await Fixture(), bundle = fixture.model.hostBundle.bundle
         try fixture.write("app", "new", in: bundle)

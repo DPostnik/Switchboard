@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed an `AutonomyBacklogExecutor` teardown crash where an active post-restart observation (`soakTask`) retained the executor across `Task.sleep`, allowing it to outlive `WorkspaceModel` and crash on `unowned let model` when the timer fired; the sleep now runs before capturing `self` strongly and `AutonomyBacklogExecutor.deinit` cancels pending background timers and watchers.
+
 - Coding worker OAuth pre-spawn check: before launching a Claude coding worker under the external boundary, Switchboard verifies that the `ClaudeHome` OAuth token covers `timeoutSeconds + 5 min`, proactively refreshes it on the host with an atomic Keychain update when expiring, and fails early with an auth error if refresh fails instead of running until mid-turn expiry.
 
 - Release verification queue: the full native test suite now needs a build/toolchain change or an explicit reason, a third submission after two consecutive failed batches on the same base is refused without an override, and web checks use a validated copy of the installed `Web/node_modules`, checked before the Swift build.
