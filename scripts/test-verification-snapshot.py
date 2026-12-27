@@ -289,9 +289,14 @@ class ChangelogFoldingTests(SnapshotFixture):
             env = dict(os.environ, GIT_INDEX_FILE=folder + '/index')
             snapshot.git(self.repo, 'read-tree', before, env=env)
             entries = b''
-            for path, text in files.items():
+            for index, (path, text) in enumerate(files.items()):
                 mode, text = text if isinstance(text, tuple) else ('100644', text)
-                blob = '0' * 40 if text is None else snapshot.git(self.repo, 'hash-object', '-w', '--stdin', input=text.encode()).decode().strip()
+                if text is None:
+                    blob = '0' * 40
+                else:
+                    blob_file = Path(folder) / f'blob-{index}'
+                    blob_file.write_bytes(text.encode('utf-8'))
+                    blob = snapshot.git(self.repo, 'hash-object', '-w', '--path', path, '--', str(blob_file)).decode().strip()
                 entries += f'{"0" if text is None else mode} {blob}\t{path}\0'.encode()
             snapshot.git(self.repo, 'update-index', '-z', '--index-info', env=env, input=entries)
             tree = snapshot.git(self.repo, 'write-tree', env=env).decode().strip()
@@ -319,6 +324,29 @@ class ChangelogFoldingTests(SnapshotFixture):
         # A new plan of the same snapshot is the same commit.
         again = snapshot.publication_plan(self.repo, Path(self.temp.name) / 'snapshot/manifest.json', {'one': 'Publish one'}, self.base)
         self.assertEqual(again, plan)
+
+    def test_fold_changelog_avoids_hash_object_stdin_and_cleans_up_tempfile(self):
+        real_git = snapshot.git
+        hash_calls = []
+        task = self.task('one', {'file': 'changed\n', 'changelog.d/e4-abc.md': '- New.\n'})
+
+        def recording_git(repo, *args, **kwargs):
+            if args and args[0] == 'hash-object':
+                hash_calls.append(args)
+                self.assertNotIn('--stdin', args)
+                self.assertNotIn('--stdin-paths', args)
+                self.assertIn('--path', args)
+                self.assertEqual(args[args.index('--path') + 1], 'CHANGELOG.md')
+                self.assertTrue(Path(args[-1]).is_file())
+            return real_git(repo, *args, **kwargs)
+
+        with patch.object(snapshot, 'git', side_effect=recording_git):
+            _, plan = self.plan(task)
+
+        self.assertGreaterEqual(len(hash_calls), 1)
+        for args in hash_calls:
+            self.assertFalse(Path(args[-1]).exists())
+        self.assertEqual(self.git('show', plan['head'] + ':CHANGELOG.md'), self.CHANGELOG.replace('- Old.', '- New.\n\n- Old.'))
 
     def test_every_commit_of_a_batch_is_folded(self):
         manifest, plan = self.plan(self.task('one', {'changelog.d/zz.md': '- Z.\n'}), self.task('two', {'file': 'changed\n'}),

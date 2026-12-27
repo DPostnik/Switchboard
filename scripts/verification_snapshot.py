@@ -105,9 +105,11 @@ def fold_changelog(repo, base, tree):
         merged = changelog.merge_fragments(found[1].decode('utf-8'), fragments)
     except ValueError as error:
         raise SnapshotError('Cannot fold changelog fragments: ' + str(error)) from error
-    blob = git(repo, 'hash-object', '-w', '--stdin', input=merged.encode()).decode().strip()
-    entries = [f'{found[0]} {blob}\tCHANGELOG.md'] + [f'0 {"0" * len(blob)}\t{path}' for path in fragments]
     with tempfile.TemporaryDirectory(prefix='verification-index-') as temporary:
+        changelog_file = Path(temporary) / 'CHANGELOG.md'
+        changelog_file.write_bytes(merged.encode('utf-8'))
+        blob = git(repo, 'hash-object', '-w', '--path', 'CHANGELOG.md', '--', str(changelog_file)).decode().strip()
+        entries = [f'{found[0]} {blob}\tCHANGELOG.md'] + [f'0 {"0" * len(blob)}\t{path}' for path in fragments]
         env = dict(os.environ, GIT_INDEX_FILE=str(Path(temporary) / 'index'))
         git(repo, 'read-tree', tree, env=env)
         git(repo, 'update-index', '-z', '--index-info', env=env, input=('\0'.join(entries) + '\0').encode())
