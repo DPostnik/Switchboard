@@ -1462,3 +1462,304 @@ private let verificationCommand = "zsh scripts/test.sh --filter \"A|B\""
     #expect(HighContextNudgePolicy.formattedTokens(250_000) == "250k")
     #expect(HighContextNudgePolicy.formattedTokens(1_200_000) == "1.2M")
 }
+
+@Test func claudeOAuthRefreshCodecBuildsRequestsParsesResponsesAndPreservesDocument() throws {
+    #expect(ClaudeBoundaryToken.requiredWorkerLifetime(timeoutSeconds: 1200) == 1500)
+    #expect(ClaudeBoundaryToken.requiredWorkerLifetime(timeoutSeconds: 1800) == 2100)
+    #expect(ClaudeBoundaryToken.requiredWorkerLifetime(timeoutSeconds: 60) == ClaudeBoundaryToken.minimumLifetime)
+
+    let original = Data(#"""
+    {"claudeAiOauth":{"accessToken":"old-access","refreshToken":"old-refresh","expiresAt":1700000000000,"scopes":["user:inference"],"subscriptionType":"max","rateLimitTier":"default"},"mcpOAuth":{"srv":{"token":"keep"}}}
+    """#.utf8)
+    #expect(ClaudeOAuthRefreshCodec.refreshToken(from: original) == "old-refresh")
+    #expect(ClaudeOAuthRefreshCodec.refreshToken(from: Data(#"{"claudeAiOauth":{"refreshToken":"bad\nline"}}"#.utf8)) == nil)
+
+    let request = try ClaudeOAuthRefreshCodec.makeRequest(refreshToken: "old-refresh")
+    #expect(request.url == ClaudeOAuthRefreshCodec.tokenEndpoint)
+    #expect(request.httpMethod == "POST")
+    #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
+    let requestBody = try JSONDecoder().decode([String: String].self, from: try #require(request.httpBody))
+    #expect(requestBody == [
+        "grant_type": "refresh_token",
+        "refresh_token": "old-refresh",
+        "client_id": ClaudeOAuthRefreshCodec.clientID,
+    ])
+
+    let responseData = Data(#"{"access_token":"new-access","refresh_token":"new-refresh","expires_in":28800,"scope":"user:inference user:profile"}"#.utf8)
+    let parsed = try ClaudeOAuthRefreshCodec.parseResponse(responseData).get()
+    #expect(parsed == ClaudeOAuthRefreshResponse(accessToken: "new-access", refreshToken: "new-refresh", expiresIn: 28800, scopes: ["user:inference", "user:profile"]))
+    #expect(ClaudeOAuthRefreshCodec.parseResponse(Data(#"{"access_token":"a\nb","expires_in":100}"#.utf8)) == .failure(.invalidResponse))
+    #expect(ClaudeOAuthRefreshCodec.parseResponse(Data(#"{"access_token":"ok","expires_in":0}"#.utf8)) == .failure(.invalidResponse))
+
+    let now = Date(timeIntervalSince1970: 1_750_000_000)
+    let updated = try #require(ClaudeOAuthRefreshCodec.updatedDocument(original: original, response: parsed, now: now))
+    #expect(updated.token.value == "new-access")
+    #expect(updated.token.scopes == ["user:inference", "user:profile"])
+    #expect(updated.token.expiresAt == now.addingTimeInterval(28800))
+
+    let decoded = try JSONSerialization.jsonObject(with: updated.data) as? [String: Any]
+    let oauth = decoded?["claudeAiOauth"] as? [String: Any]
+    #expect(oauth?["accessToken"] as? String == "new-access")
+    #expect(oauth?["refreshToken"] as? String == "new-refresh")
+    #expect(oauth?["subscriptionType"] as? String == "max")
+    #expect(oauth?["rateLimitTier"] as? String == "default")
+    #expect((oauth?["expiresAt"] as? NSNumber)?.int64Value == Int64((now.addingTimeInterval(28800).timeIntervalSince1970 * 1000).rounded()))
+    let mcp = decoded?["mcpOAuth"] as? [String: Any]
+    #expect((mcp?["srv"] as? [String: Any])?["token"] as? String == "keep")
+
+    let cmd = try #require(ClaudeOAuthRefreshCodec.securityInteractiveCommand(account: #"me"quote"#, service: "Claude Code-credentials-12345678", data: Data("{}".utf8)))
+    let cmdText = String(decoding: cmd, as: UTF8.self)
+    #expect(cmdText == "add-generic-password -U -a \"me\\\"quote\" -s \"Claude Code-credentials-12345678\" -X \"7b7d\"\n")
+    #expect(ClaudeOAuthRefreshCodec.securityInteractiveCommand(account: "me", service: "svc", data: Data(repeating: 0x61, count: 2500)) == nil)
+}
+
+@Test func claudeOAuthRefresherHandlesValidRefreshCoalescingAndFailures() async throws {
+    let now = Date(timeIntervalSince1970: 1_760_000_000)
+    let home = URL(fileURLWithPath: "/tmp/switchboard-claude-home-\(UUID().uuidString)")
+    @Sendable func makeDoc(access: String, refresh: String?, remaining: TimeInterval) -> Data {
+        let expiresMs = Int64((now.addingTimeInterval(remaining).timeIntervalSince1970 * 1000).rounded())
+        var oauth: [String: Any] = ["accessToken": access, "expiresAt": expiresMs, "scopes": ["user:inference"]]
+        if let refresh { oauth["refreshToken"] = refresh }
+        return try! JSONSerialization.data(withJSONObject: ["claudeAiOauth": oauth])
+    }
+
+    // 1. Valid token (> required lifetime): 0 HTTP calls, 0 writes.
+    final class Box<T>: @unchecked Sendable {
+        let lock = NSLock()
+        var value: T
+        init(_ value: T) { self.value = value }
+        func with<R>(_ body: (inout T) -> R) -> R { lock.withLock { body(&value) } }
+    }
+    let httpCalls = Box(0)
+    let writes = Box<[Data]>([])
+    let validRefresher = ClaudeOAuthRefresher(
+        readDocument: { _ in makeDoc(access: "tok-valid", refresh: "ref-1", remaining: 2400) },
+        writeDocument: { _, data in writes.with { $0.append(data) }; return .success(()) },
+        transport: { _ in httpCalls.with { $0 += 1 }; return (Data(), 200) },
+        now: { now }
+    )
+    let validOutcome = await validRefresher.ensureToken(home: home, minimumLifetime: 1500)
+    #expect(validOutcome == .valid(ClaudeAccessToken(value: "tok-valid", expiresAt: now.addingTimeInterval(2400), scopes: ["user:inference"])))
+    #expect(httpCalls.with { $0 } == 0 && writes.with { $0.count } == 0)
+
+    // 2. Expiring inside worker window (900s < 1500s): 1 HTTP call, atomic write, coalesced across concurrent callers.
+    let stored = Box(makeDoc(access: "tok-expiring", refresh: "ref-old", remaining: 900))
+    let refreshCalls = Box(0)
+    let coalescedRefresher = ClaudeOAuthRefresher(
+        readDocument: { _ in stored.with { $0 } },
+        writeDocument: { _, data in stored.with { $0 = data }; return .success(()) },
+        transport: { _ in
+            refreshCalls.with { $0 += 1 }
+            try await Task.sleep(for: .milliseconds(40))
+            return (Data(#"{"access_token":"tok-fresh","refresh_token":"ref-new","expires_in":28800}"#.utf8), 200)
+        },
+        now: { now }
+    )
+    async let first = coalescedRefresher.ensureToken(home: home, minimumLifetime: 1500)
+    async let second = coalescedRefresher.ensureToken(home: home, minimumLifetime: 1500)
+    let (r1, r2) = await (first, second)
+    let expectedFresh = ClaudeAccessToken(value: "tok-fresh", expiresAt: now.addingTimeInterval(28800), scopes: ["user:inference"])
+    #expect(r1 == .refreshed(expectedFresh))
+    #expect(r2 == .refreshed(expectedFresh))
+    #expect(refreshCalls.with { $0 } == 1)
+    #expect(ClaudeOAuthRefreshCodec.refreshToken(from: stored.with { $0 }) == "ref-new")
+
+    // 3. Failure paths: missing refresh token, HTTP 400, network error (single attempt), Keychain write failure, too short, missing doc.
+    let noRefresh = ClaudeOAuthRefresher(
+        readDocument: { _ in makeDoc(access: "tok-expiring", refresh: nil, remaining: 900) },
+        writeDocument: { _, _ in .success(()) },
+        transport: { _ in (Data(), 200) },
+        now: { now }
+    )
+    #expect(await noRefresh.ensureToken(home: home, minimumLifetime: 1500) == .refreshFailed(.missingRefreshToken))
+
+    let http400 = ClaudeOAuthRefresher(
+        readDocument: { _ in makeDoc(access: "tok-expiring", refresh: "ref-secret", remaining: 900) },
+        writeDocument: { _, _ in .success(()) },
+        transport: { _ in (Data(#"{"error":"invalid_grant"}"#.utf8), 400) },
+        now: { now }
+    )
+    #expect(await http400.ensureToken(home: home, minimumLifetime: 1500) == .refreshFailed(.httpStatus(400)))
+
+    let netAttempts = Box(0)
+    let netFail = ClaudeOAuthRefresher(
+        readDocument: { _ in makeDoc(access: "tok-expiring", refresh: "ref-secret", remaining: 900) },
+        writeDocument: { _, _ in .success(()) },
+        transport: { _ in netAttempts.with { $0 += 1 }; throw URLError(.notConnectedToInternet) },
+        now: { now }
+    )
+    #expect(await netFail.ensureToken(home: home, minimumLifetime: 1500) == .refreshFailed(.networkError))
+    #expect(netAttempts.with { $0 } == 1)
+
+    let writeFail = ClaudeOAuthRefresher(
+        readDocument: { _ in makeDoc(access: "tok-expiring", refresh: "ref-secret", remaining: 900) },
+        writeDocument: { _, _ in .failure(.keychainWriteFailed) },
+        transport: { _ in (Data(#"{"access_token":"tok-fresh","expires_in":28800}"#.utf8), 200) },
+        now: { now }
+    )
+    #expect(await writeFail.ensureToken(home: home, minimumLifetime: 1500) == .refreshFailed(.keychainWriteFailed))
+
+    let tooShort = ClaudeOAuthRefresher(
+        readDocument: { _ in makeDoc(access: "tok-expiring", refresh: "ref-secret", remaining: 900) },
+        writeDocument: { _, _ in .success(()) },
+        transport: { _ in (Data(#"{"access_token":"tok-short","expires_in":1200}"#.utf8), 200) },
+        now: { now }
+    )
+    #expect(await tooShort.ensureToken(home: home, minimumLifetime: 1500) == .refreshFailed(.refreshedTokenTooShort))
+
+    let missing = ClaudeOAuthRefresher(
+        readDocument: { _ in nil },
+        writeDocument: { _, _ in .success(()) },
+        transport: { _ in (Data(), 200) },
+        now: { now }
+    )
+    #expect(await missing.ensureToken(home: home, minimumLifetime: 1500) == .missing)
+}
+
+@Test func codingWorkerPreSpawnChecksOAuthLifetimeRefreshesAndFailsEarlyWithoutLeakingSecrets() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-oauth-\(UUID().uuidString)")
+    let project = root.appendingPathComponent("project")
+    let home = root.appendingPathComponent("home")
+    let resources = root.appendingPathComponent("resources")
+    let userHome = root.appendingPathComponent("user-home")
+    try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: userHome, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let repoRoot = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+    try FileManager.default.copyItem(at: repoRoot.appendingPathComponent("SandboxRuntime"), to: resources.appendingPathComponent("SandboxRuntime"))
+
+    let nono = root.appendingPathComponent("nono")
+    try Data(#"""
+    #!\#(fixturePython)
+    import os, sys
+    a = sys.argv
+    i = a.index('--')
+    os.execv(a[i + 1], a[i + 1:])
+    """#.utf8).write(to: nono)
+    try installFixtureExecutable(at: nono)
+
+    let spawnRecord = root.appendingPathComponent("spawn.json")
+    let binary = root.appendingPathComponent("claude.py")
+    try Data(#"""
+    #!\#(fixturePython)
+    import sys, os, json
+    if '--version' in sys.argv:
+        print('2.1.355 (Claude Code)')
+        sys.exit(0)
+    try:
+        fd_token = os.read(3, 4096).decode().strip()
+    except OSError:
+        fd_token = None
+    record = {
+        'fd_token': fd_token,
+        'env_has_token': bool(fd_token) and any(fd_token in v for v in os.environ.values()),
+        'argv_has_token': bool(fd_token) and any(fd_token in a for a in sys.argv),
+    }
+    open(\#(spawnRecord.path.debugDescription), 'w').write(json.dumps(record))
+    def out(v): print(json.dumps(v), flush=True)
+    for line in sys.stdin:
+        value = json.loads(line)
+        if value['type'] == 'control_request':
+            out({'type': 'control_response', 'response': {'subtype': 'success', 'request_id': value['request_id'], 'response': {}}})
+        elif value['type'] == 'user':
+            out({'type': 'result', 'subtype': 'success', 'is_error': False, 'num_turns': 1, 'result': 'COMPLETED'})
+            break
+    """#.utf8).write(to: binary)
+    try installFixtureExecutable(at: binary)
+
+    var devProfile = AgentRoleCatalog.preset(AgentRoleID.developer).profile
+    devProfile.commandSandbox = .init(read: [project.path], write: [project.path], unsandboxed: [])
+    let helper = ExternalSandboxHelper(executable: nono, version: "0.83.0")
+    let now = Date()
+
+    func makeInput(timeoutSeconds: Int) -> CodingWorkerExecutionInput {
+        CodingWorkerExecutionInput(
+            request: CodingWorkerRequest(id: "cw-oauth", chatID: "chat", goal: "Check OAuth"),
+            model: "claude-opus-5-6",
+            effort: "medium",
+            maxTurns: 5,
+            timeoutSeconds: timeoutSeconds,
+            cwd: project.path,
+            profile: devProfile,
+            chatID: "chat",
+            home: home,
+            resources: resources,
+            executableOverride: binary
+        )
+    }
+
+    // 1. Valid token (> timeoutSeconds + 300): launches under boundary, passes token on fd 3, no secret in env/argv.
+    let validToken = "sk-ant-oat01-valid-secret-111"
+    let validRuntime = ClaudeBoundaryRuntime(
+        helper: { .success(helper) },
+        tokens: ClaudeBoundaryToken.source({ _ in .valid(value: validToken, remainingLifetime: 2400, scopes: ["user:inference"]) }, now: { now }),
+        home: userHome,
+        binary: { $0 }
+    )
+    let validResult = await ClaudeCodingWorkerRunner(boundaryRuntime: validRuntime).run(makeInput(timeoutSeconds: 1200))
+    #expect(validResult.status == .completed, "\(validResult.error ?? "")")
+    let validSpawn = try JSONDecoder().decode([String: JSONValue].self, from: Data(contentsOf: spawnRecord))
+    #expect(validSpawn["fd_token"]?.string == validToken)
+    #expect(validSpawn["env_has_token"]?.bool == false)
+    #expect(validSpawn["argv_has_token"]?.bool == false)
+    try? FileManager.default.removeItem(at: spawnRecord)
+
+    // 2. Expiring inside worker window (900s < 1200 + 300) + succeeding host refresh: passes fresh token on fd 3.
+    let staleToken = "sk-ant-oat01-stale-secret-222"
+    let freshToken = "sk-ant-oat01-fresh-secret-333"
+    let refreshedRuntime = ClaudeBoundaryRuntime(
+        helper: { .success(helper) },
+        tokens: ClaudeBoundaryToken.source(
+            { _ in .valid(value: staleToken, remainingLifetime: 900, scopes: ["user:inference"]) },
+            now: { now },
+            refresher: { _, _ in .success(ClaudeAccessToken(value: freshToken, expiresAt: now.addingTimeInterval(28800), scopes: ["user:inference"])) }
+        ),
+        home: userHome,
+        binary: { $0 }
+    )
+    let refreshedResult = await ClaudeCodingWorkerRunner(boundaryRuntime: refreshedRuntime).run(makeInput(timeoutSeconds: 1200))
+    #expect(refreshedResult.status == .completed, "\(refreshedResult.error ?? "")")
+    let refreshedSpawn = try JSONDecoder().decode([String: JSONValue].self, from: Data(contentsOf: spawnRecord))
+    #expect(refreshedSpawn["fd_token"]?.string == freshToken)
+    #expect(refreshedSpawn["env_has_token"]?.bool == false)
+    #expect(refreshedSpawn["argv_has_token"]?.bool == false)
+    try? FileManager.default.removeItem(at: spawnRecord)
+
+    // 3. Expiring inside worker window + failing refresh: refuses launch BEFORE spawning CLI, returns .authError with no secret leak.
+    let failingRuntime = ClaudeBoundaryRuntime(
+        helper: { .success(helper) },
+        tokens: ClaudeBoundaryToken.source(
+            { _ in .valid(value: staleToken, remainingLifetime: 900) },
+            now: { now },
+            refresher: { _, _ in .failure(.httpStatus(400)) }
+        ),
+        home: userHome,
+        binary: { $0 }
+    )
+    let failedResult = await ClaudeCodingWorkerRunner(boundaryRuntime: failingRuntime).run(makeInput(timeoutSeconds: 1200))
+    #expect(failedResult.status == .authError)
+    #expect(!FileManager.default.fileExists(atPath: spawnRecord.path))
+    let errorText = failedResult.error ?? ""
+    #expect(errorText.contains("http_400"))
+    #expect(!errorText.contains(staleToken))
+    let wake = CodingWorkerWake.message(for: failedResult)
+    #expect(!wake.contains(staleToken) && !wake.contains("--build-only"))
+
+    // 4. Missing token (.missing): falls back cleanly to CLI Seatbelt without failing early.
+    let missingRuntime = ClaudeBoundaryRuntime(
+        helper: { .success(helper) },
+        tokens: ClaudeBoundaryToken.source({ _ in .missing }, now: { now }),
+        home: userHome,
+        binary: { $0 }
+    )
+    let missingResult = await ClaudeCodingWorkerRunner(boundaryRuntime: missingRuntime).run(makeInput(timeoutSeconds: 1200))
+    #expect(missingResult.status == .completed, "\(missingResult.error ?? "")")
+    let missingSpawn = try JSONDecoder().decode([String: JSONValue].self, from: Data(contentsOf: spawnRecord))
+    #expect(missingSpawn["fd_token"] == .null)
+}

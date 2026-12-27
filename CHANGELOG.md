@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Coding worker OAuth pre-spawn check: before launching a Claude coding worker under the external boundary, Switchboard verifies that the `ClaudeHome` OAuth token covers `timeoutSeconds + 5 min`, proactively refreshes it on the host with an atomic Keychain update when expiring, and fails early with an auth error if refresh fails instead of running until mid-turn expiry.
+
 - Release verification queue: the full native test suite now needs a build/toolchain change or an explicit reason, a third submission after two consecutive failed batches on the same base is refused without an override, and web checks use a validated copy of the installed `Web/node_modules`, checked before the Swift build.
 
 - Coding worker & verification workflow: added `scripts/swift-task.py test --build-only` (with `--target` and clean process-group `SIGTERM` teardown), proportional ×1.5 timeout scaling (up to 1800s) for `high` effort or expanded `max_turns`, `remaining_target_files` in timeout/max-turn wakeups, a pending-restart launch guard, `.authError` classification for refused `oauth_token_refresh` with full process-tree `SIGKILL` timeout escalation, and streamlined coding-worker guidance while trimming `AGENTS.md`.

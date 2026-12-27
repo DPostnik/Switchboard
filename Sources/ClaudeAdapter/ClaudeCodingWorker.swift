@@ -235,33 +235,45 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             if let explicit = boundaryRuntimeOverride { return explicit }
             return UserDefaults.standard.bool(forKey: "ClaudeExternalBoundaryOff") ? nil : .live
         }()
-        let boundaryLaunch: (launch: ClaudeBoundaryLaunch, token: ClaudeAccessToken)? = {
-            guard let runtime = effectiveBoundaryRuntime,
-                  ExternalSandboxPlanner.eligibility(input.profile, modelDomains: ClaudeIntegration.modelDomains) == nil else {
-                return nil
-            }
+        var boundaryLaunch: (launch: ClaudeBoundaryLaunch, token: ClaudeAccessToken)?
+        if let runtime = effectiveBoundaryRuntime,
+           ExternalSandboxPlanner.eligibility(input.profile, modelDomains: ClaudeIntegration.modelDomains) == nil {
             let helper = runtime.helper()
-            guard case .success(let verified) = helper else { return nil }
-            var planInput = ExternalSandboxPlanner.Input(
-                project: input.cwd,
-                profile: input.profile,
-                providerHome: input.home,
-                providerExecutable: binary,
-                resources: input.resources,
-                home: runtime.home
-            )
-            planInput.extraReads = ClaudeIntegration.sandboxReads(home: nil, skills: nil)
-                .filter { !$0.hasPrefix(input.home.path + "/") }
-            planInput.settingsFile = true
-            planInput.mediateProcessList = true
-            planInput.commandInventory = true
-            planInput.modelDomains = ClaudeIntegration.modelDomains
-            guard case .success(let plan) = ExternalSandboxPlanner.plan(planInput, helper: helper),
-                  case .success(let token) = runtime.tokens.token(home: input.home) else {
-                return nil
+            if case .success(let verified) = helper {
+                var planInput = ExternalSandboxPlanner.Input(
+                    project: input.cwd,
+                    profile: input.profile,
+                    providerHome: input.home,
+                    providerExecutable: binary,
+                    resources: input.resources,
+                    home: runtime.home
+                )
+                planInput.extraReads = ClaudeIntegration.sandboxReads(home: nil, skills: nil)
+                    .filter { !$0.hasPrefix(input.home.path + "/") }
+                planInput.settingsFile = true
+                planInput.mediateProcessList = true
+                planInput.commandInventory = true
+                planInput.modelDomains = ClaudeIntegration.modelDomains
+                if case .success(let plan) = ExternalSandboxPlanner.plan(planInput, helper: helper) {
+                    let requiredLifetime = ClaudeBoundaryToken.requiredWorkerLifetime(timeoutSeconds: timeoutSeconds)
+                    switch await runtime.tokens.ensureToken(home: input.home, minimumLifetime: requiredLifetime) {
+                    case .valid(let token), .refreshed(let token):
+                        boundaryLaunch = (ClaudeBoundaryLaunch(launch: ExternalSandboxLaunch(plan: plan, helper: verified)), token)
+                    case .missing:
+                        // No OAuth item in ClaudeHome Keychain (e.g. API key or signed out): fall back to CLI Seatbelt.
+                        boundaryLaunch = nil
+                    case .refreshFailed(let refreshError):
+                        return await makeFailure(
+                            status: .authError,
+                            error: L10n.text(
+                                "Срок действия токена Claude истекает раньше лимита воркера, а обновить его не удалось (\(refreshError.safeReason)). Проверь вход в Настройках → Аккаунты.",
+                                "Claude OAuth token expires before the worker timeout and host refresh failed (\(refreshError.safeReason)). Check sign-in in Settings → Accounts."
+                            )
+                        )
+                    }
+                }
             }
-            return (ClaudeBoundaryLaunch(launch: ExternalSandboxLaunch(plan: plan, helper: verified)), token)
-        }()
+        }
 
         let usingBoundary = boundaryLaunch != nil
         let policy = ClaudeLaunchPolicy(input.profile, scheduled: true, userChromeEnabled: false, boundary: usingBoundary)

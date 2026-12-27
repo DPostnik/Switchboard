@@ -39,14 +39,64 @@ public enum ClaudeBoundaryTokenState: Equatable, Sendable {
 /// Where the app reads the profile's token. Tests inject a fake; the app reads its Keychain item outside the boundary.
 public protocol ClaudeTokenSource: Sendable {
     func token(home: URL) -> Result<ClaudeAccessToken, ClaudeTokenFailure>
+    func token(home: URL, minimumLifetime: TimeInterval) -> Result<ClaudeAccessToken, ClaudeTokenFailure>
+    func ensureToken(home: URL, minimumLifetime: TimeInterval) async -> ClaudeTokenRefreshOutcome
+}
+
+public extension ClaudeTokenSource {
+    func token(home: URL, minimumLifetime: TimeInterval) -> Result<ClaudeAccessToken, ClaudeTokenFailure> {
+        switch token(home: home) {
+        case .success(let access):
+            return access.expiresAt.timeIntervalSinceNow > minimumLifetime ? .success(access) : .failure(.expiring)
+        case .failure(let error):
+            return .failure(error)
+        }
+    }
+
+    func ensureToken(home: URL, minimumLifetime: TimeInterval) async -> ClaudeTokenRefreshOutcome {
+        switch token(home: home, minimumLifetime: minimumLifetime) {
+        case .success(let access):
+            return .valid(access)
+        case .failure(.missing):
+            return .missing
+        case .failure(.expiring):
+            return .refreshFailed(.unavailable)
+        }
+    }
 }
 
 private struct InjectedClaudeTokenSource: ClaudeTokenSource {
     let provider: @Sendable (URL) -> ClaudeBoundaryTokenState
     let now: @Sendable () -> Date
     let minimumLifetime: TimeInterval
+    let refresher: (@Sendable (URL, TimeInterval) async -> Result<ClaudeAccessToken, ClaudeTokenRefreshError>)?
+
     func token(home: URL) -> Result<ClaudeAccessToken, ClaudeTokenFailure> {
         ClaudeBoundaryToken.resolve(provider(home), now: now(), minimumLifetime: minimumLifetime)
+    }
+
+    func token(home: URL, minimumLifetime: TimeInterval) -> Result<ClaudeAccessToken, ClaudeTokenFailure> {
+        ClaudeBoundaryToken.resolve(provider(home), now: now(), minimumLifetime: minimumLifetime)
+    }
+
+    func ensureToken(home: URL, minimumLifetime: TimeInterval) async -> ClaudeTokenRefreshOutcome {
+        switch token(home: home, minimumLifetime: minimumLifetime) {
+        case .success(let access):
+            return .valid(access)
+        case .failure(.missing):
+            return .missing
+        case .failure(.expiring):
+            guard let refresher else { return .refreshFailed(.unavailable) }
+            switch await refresher(home, minimumLifetime) {
+            case .success(let refreshed):
+                guard refreshed.expiresAt.timeIntervalSince(now()) > minimumLifetime else {
+                    return .refreshFailed(.refreshedTokenTooShort)
+                }
+                return .refreshed(refreshed)
+            case .failure(let error):
+                return .refreshFailed(error)
+            }
+        }
     }
 }
 
@@ -59,6 +109,12 @@ public enum ClaudeBoundaryToken {
     /// about 5 minutes of fallback per token, and a boundary turn that runs longer than its remaining lifetime ends with an
     /// authentication error (user decision 2026-11-14, was 30 minutes).
     public static let minimumLifetime: TimeInterval = 10 * 60
+    /// Extra margin beyond a coding worker's wall-clock timeout so an OAuth token does not expire mid-run.
+    public static let workerSafetyMargin: TimeInterval = 5 * 60
+    /// Required remaining OAuth lifetime before launching a coding worker under the external boundary.
+    public static func requiredWorkerLifetime(timeoutSeconds: Int) -> TimeInterval {
+        max(minimumLifetime, TimeInterval(max(0, timeoutSeconds)) + workerSafetyMargin)
+    }
     /// The OAuth document's `claudeAiOauth.accessToken` and `expiresAt` (milliseconds since 1970).
     public static func parse(_ data: Data, now: Date = Date(), minimumLifetime: TimeInterval = ClaudeBoundaryToken.minimumLifetime) -> Result<ClaudeAccessToken, ClaudeTokenFailure> {
         guard let document = try? JSONDecoder().decode(JSONValue.self, from: data),
@@ -89,8 +145,9 @@ public enum ClaudeBoundaryToken {
     /// Builds an injectable `ClaudeTokenSource` backed by a caller-supplied state provider (test seam).
     public static func source(_ provider: @escaping @Sendable (URL) -> ClaudeBoundaryTokenState,
                               now: @escaping @Sendable () -> Date = Date.init,
-                              minimumLifetime: TimeInterval = ClaudeBoundaryToken.minimumLifetime) -> any ClaudeTokenSource {
-        InjectedClaudeTokenSource(provider: provider, now: now, minimumLifetime: minimumLifetime)
+                              minimumLifetime: TimeInterval = ClaudeBoundaryToken.minimumLifetime,
+                              refresher: (@Sendable (URL, TimeInterval) async -> Result<ClaudeAccessToken, ClaudeTokenRefreshError>)? = nil) -> any ClaudeTokenSource {
+        InjectedClaudeTokenSource(provider: provider, now: now, minimumLifetime: minimumLifetime, refresher: refresher)
     }
 }
 
@@ -101,17 +158,46 @@ struct ClaudeKeychainTokenSource: ClaudeTokenSource {
     static func item(home: URL) -> String {
         "Claude Code-credentials-" + SHA256.hash(data: Data(home.path.utf8)).map { String(format: "%02x", $0) }.joined().prefix(8)
     }
-    func token(home: URL) -> Result<ClaudeAccessToken, ClaudeTokenFailure> { token(home: home, minimumLifetime: ClaudeBoundaryToken.minimumLifetime) }
-    func token(home: URL, minimumLifetime: TimeInterval) -> Result<ClaudeAccessToken, ClaudeTokenFailure> {
+    static func readRawDocument(home: URL) -> Data? {
         let process = Process(), output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
         process.arguments = ["find-generic-password", "-a", NSUserName(), "-w", "-s", Self.item(home: home)]
         process.standardOutput = output; process.standardError = FileHandle.nullDevice; process.standardInput = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return .failure(.missing) }
+        guard (try? process.run()) != nil else { return nil }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return .failure(.missing) }
+        guard process.terminationStatus == 0 else { return nil }
+        return data
+    }
+    static func writeRawDocument(home: URL, data: Data) -> Result<Void, ClaudeTokenRefreshError> {
+        guard let command = ClaudeOAuthRefreshCodec.securityInteractiveCommand(
+            account: NSUserName(),
+            service: Self.item(home: home),
+            data: data
+        ) else {
+            return .failure(.keychainDocumentTooLarge)
+        }
+        let process = Process(), input = Pipe(), err = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        process.arguments = ["-i"]
+        process.standardInput = input; process.standardOutput = FileHandle.nullDevice; process.standardError = err
+        guard (try? process.run()) != nil else { return .failure(.keychainWriteFailed) }
+        input.fileHandleForWriting.write(command)
+        try? input.fileHandleForWriting.close()
+        let stderrData = err.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0, stderrData.isEmpty else {
+            return .failure(.keychainWriteFailed)
+        }
+        return .success(())
+    }
+    func token(home: URL) -> Result<ClaudeAccessToken, ClaudeTokenFailure> { token(home: home, minimumLifetime: ClaudeBoundaryToken.minimumLifetime) }
+    func token(home: URL, minimumLifetime: TimeInterval) -> Result<ClaudeAccessToken, ClaudeTokenFailure> {
+        guard let data = Self.readRawDocument(home: home) else { return .failure(.missing) }
         return ClaudeBoundaryToken.parse(data, minimumLifetime: minimumLifetime)
+    }
+    func ensureToken(home: URL, minimumLifetime: TimeInterval) async -> ClaudeTokenRefreshOutcome {
+        await ClaudeOAuthRefresher.shared.ensureToken(home: home, minimumLifetime: minimumLifetime)
     }
 }
 

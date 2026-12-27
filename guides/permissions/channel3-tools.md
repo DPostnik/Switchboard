@@ -115,8 +115,11 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   Switchboard consumes each file once (invariant 13) and runs
   `ClaudeCodingWorkerRunner` (`--no-session-persistence`, `--max-turns`, timeout,
   `ProcessGroupTerminator`) with the parent chat's exact `AgentPermissionProfile` and workspace
-  (same `nono` boundary or fail-closed unattended CLI Seatbelt fallback, `policy.hooks` enforcing
-  `Bash` + own-subagent `SendMessage`, approved project MCP servers only, `AskUserQuestion`
+  (same `nono` boundary or fail-closed unattended CLI Seatbelt fallback; before launching under
+  `nono`, checks `ClaudeHome` OAuth `remainingLifetime > max(10 min, timeoutSeconds + 5 min)` and
+  proactively refreshes on the host via `ClaudeOAuthRefresher` with atomic `/usr/bin/security -i`
+  Keychain update, or refuses launch early with `.authError` if refresh fails; `policy.hooks`
+  enforcing `Bash` + own-subagent `SendMessage`, approved project MCP servers only, `AskUserQuestion`
   disallowed and denied before `unrestricted`, ledger attributed to parent `chatID`, minimal
   diagnostics-only `switchboard_chats` without `run_coding_worker`). Ten changes revoke running
   workers at once (invariant 10): `updateProjectRoles`, `selectRole`, `toggleAddOn`, mobile
