@@ -127,4 +127,54 @@ import Testing
         let confirmed = BacklogHostWriter.arguments(script: script, project: project, ownerID: project.id, hub: hub, allowPromotion: true)
         #expect(confirmed.contains("--allow-promotion") && confirmed.contains("--hub-inbox=inbox"))
     }
+
+    // MARK: - Closing
+
+    @Test func theAppClosesALocalItem() async throws {
+        let fixture = try await Fixture("## Work\n- [ ] **Fix** [ready] — text\n- [ ] **Next** [raw]\n"), project = fixture.base.project
+        let hash = AutonomyBacklogKey.contentHash(title: "Fix", details: "text"), closer = BacklogHostCloser(script: fixture.script)
+        let result = try await closer.close(.init(item: "Fix", resolution: "Published abc", expectedContentHash: hash), project: project, ownerID: project.id, hub: nil)
+        #expect(result.source == "local" && result.mode == "direct" && result.file == "BACKLOG.md" && result.noteFile == nil && result.contentHash == hash)
+        #expect(result.itemKey == AutonomyBacklogKey.itemKey(projectID: project.id, source: "local", section: "Work", title: "Fix"))
+        let text = try fixture.text()
+        #expect(text.hasPrefix("## Work\n- [x] **Fix** [ready] — text — done ") && text.hasSuffix(": Published abc\n- [ ] **Next** [raw]\n"))
+        await fixture.base.remove()
+    }
+
+    @Test func aHubInboxGetsACloseNote() async throws {
+        let fixture = try await Fixture(""), project = fixture.base.project, hub = fixture.base.root.appendingPathComponent("hub")
+        try FileManager.default.createDirectory(at: hub.appendingPathComponent("inbox"), withIntermediateDirectories: true)
+        let hubFile = hub.appendingPathComponent("BACKLOG.md"), content = "### \(project.name)\n- [ ] **Fix** [ready]\n"
+        try Data(content.utf8).write(to: hubFile)
+        let config = BacklogHubConfig(hubPath: hub.path, backlogFile: "BACKLOG.md", inboxFolder: "inbox")
+        let result = try await BacklogHostCloser(script: fixture.script).close(.init(item: "Fix", source: "hub"), project: project, ownerID: project.id, hub: config)
+        #expect(result.source == "hub" && result.mode == "inbox" && result.file == nil)
+        #expect(FileManager.default.fileExists(atPath: hub.appendingPathComponent(try #require(result.noteFile)).path))
+        #expect(try String(contentsOf: hubFile, encoding: .utf8) == content)
+        await fixture.base.remove()
+    }
+
+    @Test func aRefusedCloseChangesNothing() async throws {
+        let backlog = "- [ ] **Fix** [ready] — edited\n- [ ] **Twin**\n- [ ] **Twin**\n", fixture = try await Fixture(backlog), project = fixture.base.project
+        let seen = AutonomyBacklogKey.contentHash(title: "Fix", details: "text")
+        for (code, request) in [("conflict", BacklogCloseRequest(item: "Fix", expectedContentHash: seen)), ("ambiguous", .init(item: "Twin")), ("not_found", .init(item: "Missing"))] {
+            let error = await #expect(throws: ClientFailure.self) {
+                try await BacklogHostCloser(script: fixture.script).close(request, project: project, ownerID: project.id, hub: nil)
+            }
+            #expect(error?.localizedDescription == BacklogHostWriter.message(code: code, detail: "").localizedDescription)
+        }
+        #expect(try fixture.text() == backlog)
+        await fixture.base.remove()
+    }
+
+    @Test func aCloseNamesItsActionAndOnlyTheGivenFields() throws {
+        let project = Project(path: "/tmp/Shop"), hub = BacklogHubConfig(hubPath: "/tmp/hub", backlogFile: "b.md", inboxFolder: "inbox")
+        let arguments = BacklogHostCloser.arguments(script: URL(fileURLWithPath: "/app/backlog.py"), project: project, ownerID: project.id, hub: hub)
+        #expect(Array(arguments.prefix(4)) == ["-I", "-B", "/app/backlog.py", "--host-close"] && !arguments.contains("--allow-promotion"))
+        #expect(arguments.contains(project.id.uuidString.lowercased()) && arguments.contains("--hub-file=b.md") && arguments.contains("--hub-inbox=inbox"))
+        func fields(_ request: BacklogCloseRequest) throws -> [String: String] { try JSONDecoder().decode([String: String].self, from: BacklogHostCloser.input(request)) }
+        #expect(try fields(.init(item: "Fix")) == ["item": "Fix", "source": "auto"])
+        #expect(try fields(.init(item: "Fix", resolution: "Done", expectedContentHash: "h", source: "hub", targetProject: "Shop"))
+            == ["item": "Fix", "resolution": "Done", "expected_content_hash": "h", "source": "hub", "project": "Shop"])
+    }
 }

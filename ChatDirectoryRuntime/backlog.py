@@ -4,8 +4,9 @@ Sibling module loaded lazily by `ChatDirectoryRuntime/server.py` under `/usr/bin
 Reuses text sanitization and file locking helpers from `handoff.py`; loads `_common.py` only to apply a byte budget
 and to resolve an explicit `project`.
 
-The only writer of backlog files: the app itself runs `backlog.py --host-update` for a decision of the user. Who made a
-decision is known only to the app, which keeps it in its own ledger; this module sees Markdown and inbox notes.
+The only writer of backlog files: the app itself runs `backlog.py --host-update` for a decision of the user and `--host-close`
+for work that it published. Who made a decision is known only to the app, which keeps it in its own ledger; this module
+sees Markdown and inbox notes.
 """
 import sys
 
@@ -991,6 +992,30 @@ def _mark_line_checked(text, line_no, resolution=None):
     return "\n".join(lines).rstrip("\n") + "\n", updated_line
 
 
+def _write_close_note(options, hub_info, project_name, section_name, title, resolution, checked=""):
+    """Asks the hub to close an item. `checked` is one more line of the note. Returns the note's path inside the hub."""
+    today = datetime.now().strftime("%Y-%m-%d")
+    chat_ref = f"switchboard-chat:{options.chat}" if options.chat else "Switchboard"
+    res_line = f"- **Итог / проверка:** {' '.join(resolution.split())}\n" if resolution else ""
+    note_body = (
+        f"---\n"
+        f"from: {project_name}\n"
+        f"to: {hub_info['name']}\n"
+        f"kind: task\n"
+        f"created: {today}\n"
+        f"status: open\n"
+        f"mode: send\n"
+        f"---\n\n"
+        f"# Закрыть задачу в `{hub_info['backlog_file']}`: {title}\n\n"
+        f"- **Что изменить:** закрыть/удалить пункт «{title}» в секции `### {section_name}` файла `{hub_info['backlog_file']}` (и закрыть связанную открытую записку в `inbox/`, если пункт ещё не был перенесён).\n"
+        f"{res_line}{checked}"
+        f"- **Откуда:** {chat_ref} (проект `{project_name}`, {today}).\n"
+    )
+    inbox_dir = hub_info["inbox_path"] / hub_info["name"]
+    note_path = _write_unique_inbox_note(inbox_dir, "backlog-close", _backlog_slug(title), note_body)
+    return f"{hub_info['inbox_rel']}/{hub_info['name']}/{note_path.name}"
+
+
 def close_backlog_item(options, arguments):
     if not backlog_write_available(options):
         raise ValueError("Backlog writes are unavailable in this role")
@@ -1063,26 +1088,7 @@ def close_backlog_item(options, arguments):
     mode = _hub_write_mode(hub_info, project_dir)
     matched_title = hub_matches[0]["title"] if hub_matches else query
     if mode == "inbox":
-        today = datetime.now().strftime("%Y-%m-%d")
-        chat_ref = f"switchboard-chat:{options.chat}" if options.chat else "Switchboard"
-        res_line = f"- **Итог / проверка:** {' '.join(resolution.split())}\n" if resolution else ""
-        note_body = (
-            f"---\n"
-            f"from: {project_name}\n"
-            f"to: {hub_info['name']}\n"
-            f"kind: task\n"
-            f"created: {today}\n"
-            f"status: open\n"
-            f"mode: send\n"
-            f"---\n\n"
-            f"# Закрыть задачу в `{hub_info['backlog_file']}`: {matched_title}\n\n"
-            f"- **Что изменить:** закрыть/удалить пункт «{matched_title}» в секции `### {section_name}` файла `{hub_info['backlog_file']}` (и закрыть связанную открытую записку в `inbox/`, если пункт ещё не был перенесён).\n"
-            f"{res_line}"
-            f"- **Откуда:** {chat_ref} (проект `{project_name}`, {today}).\n"
-        )
-        inbox_dir = hub_info["inbox_path"] / hub_info["name"]
-        note_path = _write_unique_inbox_note(inbox_dir, "backlog-close", _backlog_slug(matched_title), note_body)
-        rel_note = f"{hub_info['inbox_rel']}/{hub_info['name']}/{note_path.name}"
+        rel_note = _write_close_note(options, hub_info, project_name, section_name, matched_title, resolution)
         return {"closed": True, "source": "hub", "mode": "inbox", "note_file": rel_note, "section": section_name, "title": matched_title}
 
     if not hub_matches:
@@ -1247,11 +1253,83 @@ def update_backlog_item(options, arguments, allow_promotion=False):
     return {"updated": True, "source": resolved_source, "mode": "direct", "file": rel, **described(fresh[0], updated), "entry": entry}
 
 
+def host_close_backlog_item(options, arguments):
+    """Closes one open item for the app itself. Unlike `close_backlog_item`, it takes only an exact title, compares
+    `expected_content_hash` under the lock, and refuses with a code."""
+    if not backlog_write_available(options):
+        raise ValueError("Backlog writes are unavailable in this role")
+    if arguments.keys() - {"item", "resolution", "expected_content_hash", "source", "project"}:
+        raise ValueError("Unexpected arguments")
+    title = _sanitize_single_line(arguments.get("item"), BACKLOG_MAX_QUERY_BYTES, "item")
+    resolution = _sanitize_multi_line(arguments.get("resolution"), BACKLOG_MAX_DETAILS_BYTES, "resolution", required=False)
+    expected = arguments.get("expected_content_hash")
+    if expected is not None and (not isinstance(expected, str) or not BACKLOG_HASH_RE.fullmatch(expected)):
+        raise ValueError("Invalid expected_content_hash (64 hex characters)")
+    source = arguments.get("source") or "auto"
+    if source not in ("auto", "local", "hub"):
+        raise ValueError("Invalid source (expected auto, local, or hub)")
+    target_project = arguments.get("project")
+    if target_project is not None:
+        target_project = _sanitize_single_line(target_project, BACKLOG_MAX_PROJECT_BYTES, "project")
+
+    project_dir = Path(os.path.realpath(options.backlog_project))
+    if not project_dir.is_dir():
+        raise ValueError("Current project directory is unavailable")
+    project_name = re.sub(r"[\r\n]+", " ", getattr(options, "backlog_project_name", None) or project_dir.name).strip() or project_dir.name
+    explicit = _explicit_project_names(options, target_project) if target_project else None
+    project_keys = _backlog_project_keys(explicit or (project_name, project_dir.name))
+    hub_info = _hub_config_from_options(options)
+    hub_available = bool(hub_info and hub_info.get("available"))
+    if source == "hub" and not hub_available:
+        raise ValueError("Central backlog hub is not configured or unavailable")
+
+    def open_items(text, section_keys):
+        return [item for item in _parse_backlog_markdown(text)[0] if not item["checked"] and _fold(item["title"]) == _fold(title)
+                and (section_keys is None or section_keys & set(item["section_aliases"]))]
+
+    # `(source, file name, path, section keys)`
+    files = [("local", rel, path, None) for rel, path in _discover_local_backlogs(project_dir)] if source in ("auto", "local") else []
+    if source in ("auto", "hub") and hub_available and hub_info["backlog_path"].is_file():
+        files.append(("hub", hub_info["backlog_file"], hub_info["backlog_path"], project_keys))
+    matches = [entry for entry in files for _ in open_items(_read_text_bounded(entry[2]) or "", entry[3])]
+    if not matches:
+        raise BacklogUpdateError("not_found", f"No open backlog item has the title '{title}'")
+    if len(matches) > 1:
+        raise BacklogUpdateError("ambiguous", f"Several open backlog items have the title '{title}'; pass source or rename them")
+
+    resolved_source, rel, path, section_keys = matches[0]
+    with _exclusive_file_lock(_backlog_lock_path(path)):
+        text = _read_text_bounded(path) or ""
+        fresh = open_items(text, section_keys)
+        if len(fresh) != 1:
+            raise BacklogUpdateError("conflict", "Backlog file changed concurrently; read it again")
+        item = fresh[0]
+        _check_update(item, None, expected, False)
+        content_hash = compute_content_hash(item["title"], item["details"])
+        result = {"closed": True, "source": resolved_source, "mode": "direct", "title": item["title"], "section": item["section"],
+                  "item_key": compute_item_key(_project_ids(options, project_name, project_dir)(resolved_source, item), resolved_source, item["section"], item["title"]),
+                  "content_hash": content_hash}
+        if resolved_source == "hub" and _hub_write_mode(hub_info, project_dir) == "inbox":
+            section_name = _hub_section_name(hub_info, explicit) if explicit else (item["section"] or project_name)
+            checked = f"- **Проверка (`content_hash` на момент записи):** `{content_hash}`\n"
+            return {**result, "mode": "inbox", "note_file": _write_close_note(options, hub_info, project_name, section_name, item["title"], resolution, checked)}
+        # Only this line changes; the other lines keep their endings.
+        lines = text.splitlines(keepends=True)
+        original = lines[item["line"] - 1]
+        line = original.splitlines()[0]
+        entry, _ = _mark_line_checked(line, 1, resolution=resolution)
+        entry = entry.rstrip("\n")
+        lines[item["line"] - 1] = entry + original[len(line):]
+        _atomic_write_text(path, "".join(lines))
+    return {**result, "file": rel, "entry": entry}
+
+
 def host_main(argv=None):
     """Called by the app itself, never by an agent: JSON in, JSON out."""
     parser = argparse.ArgumentParser(allow_abbrev=False)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--host-update", action="store_true", help="update_backlog_item with the JSON arguments from stdin")
+    action.add_argument("--host-close", action="store_true", help="host_close_backlog_item with the JSON arguments from stdin")
     action.add_argument("--host-list", action="store_true", help="list_backlog with the JSON arguments from stdin")
     parser.add_argument("--project-dir", required=True)
     parser.add_argument("--project-name")
@@ -1263,12 +1341,13 @@ def host_main(argv=None):
     args = parser.parse_args(argv)
     options = argparse.Namespace(
         backlog_project=args.project_dir, backlog_project_name=args.project_name, backlog_project_id=args.project_id, backlog_hub=args.hub_dir,
-        backlog_hub_file=args.hub_file, backlog_hub_inbox=args.hub_inbox, backlog_allow_writes=args.host_update, chat="", root=None, snapshot=None)
+        backlog_hub_file=args.hub_file, backlog_hub_inbox=args.hub_inbox, backlog_allow_writes=args.host_update or args.host_close, chat="", root=None, snapshot=None)
     try:
         arguments = json.loads(sys.stdin.buffer.read(64 * 1024) or b"{}")
         if not isinstance(arguments, dict):
             raise ValueError("Arguments must be an object")
         result = (update_backlog_item(options, arguments, allow_promotion=args.allow_promotion) if args.host_update
+                  else host_close_backlog_item(options, arguments) if args.host_close
                   else list_backlog(options, arguments))
     except (ValueError, TypeError, OSError, RuntimeError) as error:
         print(json.dumps({"error": str(error), "code": getattr(error, "code", "failed")}, ensure_ascii=False), file=sys.stderr)

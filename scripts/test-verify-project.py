@@ -110,7 +110,7 @@ class AppCodeTests(unittest.TestCase):
                      'Skills/verify-app/SKILL.md', '.agents/skills/cross-review/SKILL.md', 'scripts/build-app.sh',
                      'scripts/app-version.py'):
             self.assertTrue(module.is_app_code(path), path)
-        for path in ('Tests/AppCoreTests/CoreTests.swift', 'scripts/verify-project.py', 'scripts/test.sh', 'AGENTS.md', 'CHANGELOG.md',
+        for path in ('Tests/AppCoreTests/CoreTests.swift', 'scripts/verify-project.py', 'scripts/test.sh', 'AGENTS.md', 'CHANGELOG.md', 'changelog.d/e4-abc.md',
                      'scripts/test-app-version.py', 'Web/src/App.tsx', '.github/workflows/ci.yml', 'SandboxRuntime/test_mcp_host.py', 'SandboxRuntime/README.md',
                      'UserChromeExtension/controller.test.js', '.agents/skills/access-review/SKILL.md', 'SourcesOld/x.swift'):
             self.assertFalse(module.is_app_code(path), path)
@@ -733,6 +733,120 @@ class AttemptRecordTests(unittest.TestCase):
                 with patch.object(module.subprocess, 'run'), patch('sys.stderr'):
                     module.request_restart(Path(directory), record, environ=environ, allow_overwrite=True)
                 self.assertEqual(json.loads(record.read_text())['state'], state)
+
+
+class ChangelogFragmentTests(unittest.TestCase):
+    """submit, submit-files and publish with real Git and a local bare remote; no check runs."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.repo, self.remote = Path(self.temp.name) / 'repo', Path(self.temp.name) / 'remote.git'
+        subprocess.run(['git', 'init', '-q', '--bare', str(self.remote)], check=True)
+        subprocess.run(['git', 'init', '-q', '-b', 'main', str(self.repo)], check=True)
+        for pair in (('user.name', 'T'), ('user.email', 't@l')):
+            self.git('config', *pair)
+        self.git('remote', 'add', 'origin', str(self.remote))
+        for path, text in {'.gitignore': '.build/\nbuild/\n', 'a.txt': 'base\n', 'CHANGELOG.md': '# Changelog\n\n## [Unreleased]\n\n- Old.\n'}.items():
+            (self.repo / path).write_text(text)
+        self.git('add', '.')
+        self.git('commit', '-qm', 'init')
+        self.git('push', '-q', 'origin', 'main')
+        self.base = self.git('rev-parse', 'HEAD')
+        from verification_queue import VerificationQueue
+        self.state = self.repo / '.build/verification'
+        self.queue = VerificationQueue(self.state)
+        self.addCleanup(self.queue.close)
+        self.enterContext(patch.object(module, 'fingerprint', return_value={}))
+
+    def git(self, *args):
+        return subprocess.run(['git', '-C', str(self.repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    def write(self, files):
+        for path, text in files.items():
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / path).write_text(text)
+
+    def submit_files(self, *files):
+        argv = ['verify-project.py', '--repo', str(self.repo), '--state-dir', str(self.state), 'submit-files', '--title', 'Task', '--base', self.base,
+                '--verification-tests', '--files', *files]
+        with patch.object(sys, 'argv', argv), patch.object(module, 'emit') as emitted:
+            module.main()
+        return emitted.call_args[0][0]['id']
+
+    def submit(self, name, files):
+        """The files as a patch through `submit`; the working tree is clean again afterwards."""
+        self.write(files)
+        source = Path(self.temp.name) / (name + '.patch')
+        source.write_bytes(module.generate_files_patch(self.repo, self.base, list(files)))
+        self.git('checkout', '-q', '--', '.')
+        self.git('clean', '-qfd')
+        return module.submit_task_object(self.queue, self.repo, self.state, dict(id=name, base=self.base, patch=str(source), checks=[dict(kind='verification-tests')]))
+
+    def publish(self, message='Publish it', **kwargs):
+        from verification_snapshot import create_snapshot
+        batch = self.queue.execute_next(lambda *args: 0)
+        directory = self.state / 'batches' / batch['id']
+        manifest = create_snapshot(self.repo, self.base, batch['spec']['tasks'], directory / 'snapshot')
+        with patch('sys.stderr'):
+            result = module.publish_batch(self.queue, self.repo, self.state, batch['id'], expected_base=self.base, message=message, **kwargs)
+        self.assertEqual(json.loads((directory / 'publication-attempt.json').read_text())['plan'], result['plan'])
+        self.assertEqual((result['state'], result['local_sync']['state']), ('published', 'synced'))
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/main').split()[0], result['plan']['head'])
+        return manifest, result['plan']
+
+    def test_a_fragment_is_published_as_a_changelog_line(self):
+        self.submit('one', {'a.txt': 'new\n', 'changelog.d/e4-abc.md': '- New.\n'})
+        manifest, plan = self.publish()
+        self.assertEqual(self.git('diff', '--name-only', self.base, plan['head']).split(), ['CHANGELOG.md', 'a.txt'])
+        self.assertEqual((self.repo / 'CHANGELOG.md').read_text(), '# Changelog\n\n## [Unreleased]\n\n- New.\n\n- Old.\n')
+        self.assertEqual(self.queue.status('one')['status'], 'published')
+        # The installed bundle was built from the snapshot, before folding.
+        bundle = Path(self.temp.name) / 'App.app'
+        self.write({str(bundle / 'Contents/Resources/build-info.json'): json.dumps({'commit': manifest['commit'], 'dirty': False})})
+        self.assertNotEqual(manifest['tree'], plan['tree'])
+        self.assertTrue(module.bundle_contains(self.repo, bundle, plan['head']))
+
+    def test_two_fragment_tasks_publish_in_one_batch(self):
+        self.submit('one', {'changelog.d/bb.md': '- B.\n'})
+        self.submit('two', {'a.txt': 'new\n', 'changelog.d/aa.md': '- A.\n'})
+        messages = Path(self.temp.name) / 'messages.json'
+        messages.write_text(json.dumps({'one': 'First', 'two': 'Second'}))
+        _, plan = self.publish(message=None, messages_path=messages)
+        self.assertEqual(len(plan['commits']), 2)
+        self.assertEqual(self.git('log', '--format=%s', '-2'), 'Second\nFirst')
+        self.assertIn('- A.\n\n- B.\n\n- Old.\n', (self.repo / 'CHANGELOG.md').read_text())
+
+    def test_self_healing_publication_without_fragments_is_unchanged(self):
+        # Stage E2.2 publishes one verified candidate with `publish BATCH --message TITLE --expected-remote-base BASE`.
+        self.submit('autonomy-fix', {'a.txt': 'fixed\n', 'CHANGELOG.md': '# Changelog\n\n## [Unreleased]\n\n- Fixed.\n\n- Old.\n'})
+        manifest, plan = self.publish()
+        self.assertEqual((plan['tree'], plan['commits'][0]['tree']), (manifest['tree'], manifest['tasks'][0]['tree']))
+        self.assertEqual(self.git('rev-parse', plan['head'] + '^{tree}', plan['head'] + '^').split(), [manifest['tree'], self.base])
+
+    def test_submit_files_takes_a_valid_fragment(self):
+        self.write({'a.txt': 'new\n', 'changelog.d/e4-abc.md': '- New.\n'})
+        self.assertEqual(self.queue.status(self.submit_files('a.txt', 'changelog.d/e4-abc.md'))['status'], 'queued')
+
+    def test_bad_fragments_are_refused_by_both_commands(self):
+        for name, files in {'mixed': {'CHANGELOG.md': '## [Unreleased]\n\n- X.\n', 'changelog.d/ab.md': '- A.\n'}, 'header': {'changelog.d/ab.md': '## [2.0.0]\n'},
+                            'large': {'changelog.d/ab.md': '- ' + 'x' * 2047}, 'empty': {'changelog.d/ab.md': '\n'}, 'lines': {'changelog.d/ab.md': '- x\n' * 6},
+                            'prose': {'changelog.d/ab.md': 'Text\n'}, 'folder': {'changelog.d/sub/ab.md': '- A.\n'}, 'slug': {'changelog.d/AB.md': '- A.\n'}}.items():
+            with self.subTest(name=name):
+                self.write(files)
+                with self.assertRaises(ValueError):
+                    self.submit_files(*files)
+                with self.assertRaises(ValueError):
+                    self.submit(name, files)
+        (self.repo / 'changelog.d').mkdir(exist_ok=True)
+        os.symlink('../a.txt', self.repo / 'changelog.d/ab.md')
+        with self.assertRaisesRegex(ValueError, 'symlink'):
+            self.submit_files('changelog.d/ab.md')
+        link = Path(self.temp.name) / 'link.patch'
+        link.write_bytes(module.generate_files_patch(self.repo, self.base, ['changelog.d/ab.md']))
+        with self.assertRaisesRegex(ValueError, 'symlink'):
+            module.submit_task_object(self.queue, self.repo, self.state, dict(id='link', base=self.base, patch=str(link), checks=[dict(kind='verification-tests')]))
+        self.assertEqual(self.queue.db.execute('SELECT count(*) FROM tasks').fetchone()[0], 0)
 
 
 if __name__ == '__main__':

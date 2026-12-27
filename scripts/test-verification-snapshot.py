@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """Lightweight Git fixtures; no app build or shared Swift cache."""
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('snapshot', Path(__file__).with_name('verification_snapshot.py'))
 snapshot = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(snapshot)
 
 
-class SnapshotTests(unittest.TestCase):
+class SnapshotFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='snapshot-tests-')
         self.addCleanup(self.temp.cleanup)
@@ -42,6 +44,8 @@ class SnapshotTests(unittest.TestCase):
                                  tasks or [{'id': 'one', 'patch': self.patch()}], destination)
         return destination / 'manifest.json'
 
+
+class SnapshotTests(SnapshotFixture):
     def test_preserves_dirty_workspace_and_index(self):
         (self.repo / 'file').write_text('unrelated\n')
         self.git('add', 'file')
@@ -263,6 +267,132 @@ class SnapshotTests(unittest.TestCase):
         manifest = self.create()
         with self.assertRaises(snapshot.SnapshotError):
             snapshot.prepare_checkout(self.repo, manifest, self.repo)
+
+
+class ChangelogFoldingTests(SnapshotFixture):
+    CHANGELOG = '# Changelog\n\n## [Unreleased]\n\n- Old.\n\n## [1.0.0] - 2026-01-01\n\n- First.\n'
+
+    def setUp(self):
+        super().setUp()
+        (self.repo / 'CHANGELOG.md').write_text(self.CHANGELOG)
+        self.git('add', 'CHANGELOG.md')
+        self.git('commit', '-qm', 'changelog')
+        self.base = self.git('rev-parse', 'HEAD').strip()
+        # Fixed dates make the commit IDs of two equal plans equal.
+        self.enterContext(patch.dict('os.environ', GIT_AUTHOR_DATE='2026-01-01T00:00:00Z', GIT_COMMITTER_DATE='2026-01-01T00:00:00Z'))
+
+    def task(self, name, files, before=None, **extra):
+        """A task whose patch turns the tree `before` into one with `files` (path: text; None deletes)."""
+        import os
+        before = before or self.base
+        with tempfile.TemporaryDirectory() as folder:
+            env = dict(os.environ, GIT_INDEX_FILE=folder + '/index')
+            snapshot.git(self.repo, 'read-tree', before, env=env)
+            entries = b''
+            for path, text in files.items():
+                mode, text = text if isinstance(text, tuple) else ('100644', text)
+                blob = '0' * 40 if text is None else snapshot.git(self.repo, 'hash-object', '-w', '--stdin', input=text.encode()).decode().strip()
+                entries += f'{"0" if text is None else mode} {blob}\t{path}\0'.encode()
+            snapshot.git(self.repo, 'update-index', '-z', '--index-info', env=env, input=entries)
+            tree = snapshot.git(self.repo, 'write-tree', env=env).decode().strip()
+        path = Path(self.temp.name) / (name + '.patch')
+        path.write_bytes(snapshot.git(self.repo, 'diff', '--binary', '--full-index', '--no-renames', before, tree))
+        return dict(id=name, patch=str(path), **extra), tree
+
+    def plan(self, *tasks):
+        path = self.create([task for task, _ in tasks])
+        snapshot.prepare_checkout(self.repo, path)
+        manifest = json.loads(path.read_text())
+        return manifest, snapshot.publication_plan(self.repo, path, {t['id']: 'Publish ' + t['id'] for t in manifest['tasks']}, self.base)
+
+    def changed(self, before, after):
+        return self.git('diff', '--name-only', before, after).split()
+
+    def test_a_fragment_is_folded_and_removed(self):
+        manifest, plan = self.plan(self.task('one', {'file': 'changed\n', 'changelog.d/e4-abc.md': '- New.\n- Old.\n'}))
+        self.assertEqual(self.git('show', plan['head'] + ':CHANGELOG.md'), self.CHANGELOG.replace('- Old.', '- New.\n\n- Old.'))
+        self.assertEqual(self.changed(manifest['tree'], plan['tree']), ['CHANGELOG.md', 'changelog.d/e4-abc.md'])
+        self.assertEqual(self.changed(self.base, plan['head']), ['CHANGELOG.md', 'file'])
+        self.assertEqual(plan['commits'], [{'id': 'one', 'commit': plan['head'], 'tree': plan['tree']}])
+        self.assertEqual(self.git('rev-parse', plan['head'] + '^{tree}', plan['head'] + '^').split(), [plan['tree'], self.base])
+        self.assertIn(plan['head'] + ':refs/heads/main', plan['push_arguments'])
+        # A new plan of the same snapshot is the same commit.
+        again = snapshot.publication_plan(self.repo, Path(self.temp.name) / 'snapshot/manifest.json', {'one': 'Publish one'}, self.base)
+        self.assertEqual(again, plan)
+
+    def test_every_commit_of_a_batch_is_folded(self):
+        manifest, plan = self.plan(self.task('one', {'changelog.d/zz.md': '- Z.\n'}), self.task('two', {'file': 'changed\n'}),
+                                   self.task('three', {'changelog.d/aa.md': '- A.\n'}))
+        first, second, third = (c['commit'] for c in plan['commits'])
+        self.assertEqual(self.git('rev-list', '--reverse', self.base + '..' + plan['head']).split(), [first, second, third])
+        self.assertEqual([self.changed(*pair) for pair in ((self.base, first), (first, second), (second, third))], [['CHANGELOG.md'], ['file'], ['CHANGELOG.md']])
+        self.assertIn('\n\n- A.\n\n- Z.\n\n- Old.\n', self.git('show', third + ':CHANGELOG.md'))
+        self.assertEqual(self.changed(manifest['tree'], plan['tree']), ['CHANGELOG.md', 'changelog.d/aa.md', 'changelog.d/zz.md'])
+
+    def test_a_dependent_task_may_change_or_drop_a_fragment(self):
+        one = self.task('one', {'changelog.d/aa.md': '- A.\n', 'changelog.d/bb.md': '- B.\n'})
+        two = self.task('two', {'changelog.d/aa.md': None, 'changelog.d/bb.md': '- Better B.\n'}, before=one[1], dependencies=['one'])
+        _, plan = self.plan(one, two)
+        self.assertEqual(self.git('show', plan['head'] + ':CHANGELOG.md'), self.CHANGELOG.replace('- Old.', '- Better B.\n\n- Old.'))
+        self.assertNotIn('changelog.d', self.git('ls-tree', '-r', '--name-only', plan['head']))
+
+    def test_a_fragment_task_and_a_direct_edit_of_another_task_combine(self):
+        _, plan = self.plan(self.task('one', {'CHANGELOG.md': self.CHANGELOG.replace('- Old.', '- Direct.\n\n- Old.')}), self.task('two', {'changelog.d/aa.md': '- A.\n'}))
+        self.assertIn('- A.\n\n- Direct.\n\n- Old.\n', self.git('show', plan['head'] + ':CHANGELOG.md'))
+
+    def test_without_fragments_the_plan_is_byte_identical(self):
+        # A fragment that is already on main belongs to no task, so it changes nothing either.
+        self.git('update-index', '--add', '--cacheinfo', '100644', self.git('rev-parse', 'HEAD:file').strip(), 'changelog.d/Stray.md')
+        self.git('commit', '-qm', 'stray')
+        self.base = self.git('rev-parse', 'HEAD').strip()
+        manifest, plan = self.plan(self.task('one', {'file': 'changed\n'}), self.task('two', {'CHANGELOG.md': self.CHANGELOG + '\n'}))
+        parent = self.base
+        for task, commit in zip(manifest['tasks'], plan['commits'], strict=True):
+            parent = snapshot.git(self.repo, 'commit-tree', task['tree'], '-p', parent, input=f'Publish {task["id"]}\n'.encode()).decode().strip()
+            self.assertEqual(commit, {'id': task['id'], 'commit': parent, 'tree': task['tree']})
+        self.assertEqual((plan['head'], plan['tree']), (parent, manifest['tree']))
+        self.assertEqual(set(plan), {'snapshot_digest', 'expected_remote_base', 'target_ref', 'commits', 'head', 'tree', 'push_arguments'})
+
+    def test_bad_fragments_never_become_a_snapshot(self):
+        edited = self.CHANGELOG + '\n- Edit.\n'
+        for name, files in {'mixed': {'CHANGELOG.md': edited, 'changelog.d/ab.md': '- A.\n'}, 'header': {'changelog.d/ab.md': '## [2.0.0]\n'},
+                            'large': {'changelog.d/ab.md': '- ' + 'x' * 2047}, 'folder': {'changelog.d/sub/ab.md': '- A.\n'}, 'slug': {'changelog.d/AB.md': '- A.\n'},
+                            'link': {'changelog.d/ab.md': ('120000', '- A.')}, 'linked-folder': {'changelog.d': ('120000', 'file')},
+                            'broken': {'CHANGELOG.md': None, 'changelog.d/ab.md': '- A.\n'}}.items():
+            with self.subTest(name=name), self.assertRaises(snapshot.SnapshotError):
+                self.create([self.task(name, files)[0]])
+            self.assertFalse((Path(self.temp.name) / 'snapshot').exists())
+
+    def test_a_batch_without_an_unreleased_section_is_refused(self):
+        with self.assertRaisesRegex(snapshot.SnapshotError, 'Cannot fold'):
+            self.create([self.task('one', {'CHANGELOG.md': '# Changelog\n'})[0], self.task('two', {'changelog.d/ab.md': '- A.\n'})[0]])
+
+    def test_a_crash_during_the_push_resumes_with_the_folded_commit(self):
+        _, plan = self.plan(self.task('one', {'file': 'changed\n', 'changelog.d/ab.md': '- A.\n'}))
+        attempt = Path(self.temp.name) / 'publication-attempt.json'
+
+        def crash(args, **kwargs):
+            self.assertIn(plan['head'] + ':refs/heads/main', args)
+            recorded = json.loads(attempt.read_text())
+            self.assertEqual((recorded['state'], recorded['plan']['head'], recorded['plan']['tree']), ('unknown', plan['head'], plan['tree']))
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            snapshot.publish_plan(self.repo, plan, attempt, runner=crash)
+        result = snapshot.reconcile_publication(self.repo, attempt, runner=lambda args, **kwargs: subprocess.CompletedProcess(
+            args, 0, (plan['head'] + '\trefs/heads/main\n').encode(), b''))
+        self.assertEqual((result['state'], result['local_sync']['state']), ('published', 'synced'))
+        self.assertEqual((self.git('rev-parse', 'HEAD').strip(), self.git('status', '--porcelain')), (plan['head'], ''))
+        self.assertIn('- A.', (self.repo / 'CHANGELOG.md').read_text())
+
+    def test_a_checkout_that_still_has_the_fragment_keeps_its_files(self):
+        _, plan = self.plan(self.task('one', {'file': 'changed\n', 'changelog.d/ab.md': '- A.\n'}))
+        (self.repo / 'file').write_text('changed\n')
+        (self.repo / 'changelog.d').mkdir()
+        (self.repo / 'changelog.d/ab.md').write_text('- A.\n')
+        result = snapshot.publish_plan(self.repo, plan, Path(self.temp.name) / 'attempt.json', runner=lambda args, **kwargs: subprocess.CompletedProcess(args, 0))
+        self.assertEqual((result['state'], result['local_sync']['state']), ('published', 'blocked'))
+        self.assertEqual(self.git('status', '--porcelain', '-uall'), ' M file\n?? changelog.d/ab.md\n')
 
 
 if __name__ == '__main__':

@@ -20,6 +20,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+import changelog
 from app_identity import DISPLAY
 BUNDLE = DISPLAY['bundleName']
 EXECUTABLE = DISPLAY['executableName']
@@ -494,6 +495,9 @@ def validate_submit_file(src_root, raw_path):
     )
     if ignored.returncode == 0:
         raise ValueError(f'gitignored file cannot be submitted: {rel}')
+    # The snapshot checks the submitted tree as well; here the refusal names the file before a patch is made.
+    if parts[0] == changelog.FRAGMENT_DIR and full.exists():
+        changelog.parse_fragment(rel, full.read_bytes())
     return rel
 
 

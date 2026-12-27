@@ -7,6 +7,9 @@
 
 Keep a Changelog layout: `## [Unreleased]`, then `## [X.Y.Z] - YYYY-MM-DD` sections, and link
 references at the end (`[Unreleased]: …compare/vPREV...HEAD`, `[X.Y.Z]: …`).
+
+A task may add `changelog.d/<slug>.md` instead of editing CHANGELOG.md. `verify-project.py publish` folds these fragments
+into `## [Unreleased]`, so none of them should ever reach main; `rotate` refuses while one is there.
 """
 import argparse
 import datetime
@@ -18,9 +21,13 @@ REPOSITORY = 'https://github.com/DPostnik/Switchboard'
 VERSION = re.compile(r'^\d+\.\d+\.\d+$')
 SECTION = re.compile(r'^## \[([^\]]+)\](?: - (\d{4}-\d{2}-\d{2}))?\s*$', re.MULTILINE)
 LINK = re.compile(r'^\[([^\]]+)\]: \S+\s*$', re.MULTILINE)
+FRAGMENT_DIR = 'changelog.d'
+FRAGMENT_PATH = re.compile(FRAGMENT_DIR + r'/[a-z0-9][a-z0-9._-]{1,80}\.md')
+FRAGMENT_MAX_BYTES = 2048
+FRAGMENT_MAX_LINES = 5
 
 
-class ChangelogError(Exception):
+class ChangelogError(ValueError):
     pass
 
 
@@ -50,7 +57,58 @@ def unreleased(text):
     return body.strip()
 
 
-def rotate(text, version, today=None):
+def parse_fragment(path, data, mode='100644'):
+    """The bullets of one fragment. `path` is relative to the repository; `mode` is its Git file mode."""
+    if not FRAGMENT_PATH.fullmatch(path):
+        raise ChangelogError(f'invalid fragment path (expected {FRAGMENT_DIR}/<slug>.md with a lowercase slug): {path}')
+    if mode not in ('100644', '100755'):
+        raise ChangelogError(f'fragment is not a regular file: {path}')
+    if len(data) > FRAGMENT_MAX_BYTES:
+        raise ChangelogError(f'fragment exceeds {FRAGMENT_MAX_BYTES} bytes: {path}')
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError:
+        raise ChangelogError(f'fragment is not UTF-8: {path}') from None
+    # splitlines also breaks at \r and Unicode separators, as split() does: none of them can hide a header.
+    lines = text.splitlines()
+    if not 1 <= len(lines) <= FRAGMENT_MAX_LINES:
+        raise ChangelogError(f'fragment needs 1 to {FRAGMENT_MAX_LINES} lines: {path}')
+    for line in lines:
+        if re.match(r'(?:- )?\s*## \[', line):
+            raise ChangelogError(f'fragment must not contain a section header: {path}')
+        if not line.startswith('- ') or not line[2:].strip():
+            raise ChangelogError(f'every fragment line must be a "- " bullet: {path}')
+    return [line.rstrip() for line in lines]
+
+
+def merge_fragments(text, fragments):
+    """Put the bullets of `fragments` ({path: bytes}) on top of the Unreleased section, sorted by file name.
+
+    A bullet that the section already has is skipped, so a second merge changes nothing.
+    """
+    seen = {line.rstrip() for line in unreleased(text).splitlines()}
+    added = []
+    for path in sorted(fragments):
+        for bullet in parse_fragment(path, fragments[path]):
+            if bullet not in seen:
+                seen.add(bullet)
+                added.append(bullet)
+    if not added:
+        return text
+    start = SECTION.search(text).start()
+    header, _, rest = text[start:].partition('\n')
+    rest = rest.lstrip('\n')
+    return text[:start] + header + '\n\n' + '\n\n'.join(added) + ('\n\n' + rest if rest else '\n')
+
+
+def stray_fragments(root):
+    """Fragments in the checkout at `root` that no publication has folded."""
+    return sorted(path.relative_to(root).as_posix() for path in (Path(root) / FRAGMENT_DIR).rglob('*.md'))
+
+
+def rotate(text, version, today=None, stray=()):
+    if stray:
+        raise ChangelogError('unfolded fragments; move their lines under "## [Unreleased]" first: ' + ', '.join(stray))
     if not VERSION.match(version):
         raise ChangelogError(f'not a semantic version: {version}')
     preamble, sections, links = split(text)
@@ -92,7 +150,7 @@ def main(argv=None):
             return 0 if body else 1
         if not args.version:
             parser.error('rotate needs a version')
-        result = rotate(text, args.version)
+        result = rotate(text, args.version, stray=stray_fragments(path.parent))
     except ChangelogError as error:
         print(f'changelog: {error}', file=sys.stderr)
         return 1

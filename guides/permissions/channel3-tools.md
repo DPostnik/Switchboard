@@ -145,7 +145,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   none. `update_backlog_item` re-reads under `flock`, refuses an ambiguous title and a changed
   `expected_content_hash`, and never moves `needs_decision` to `ready` for an agent (invariant 5).
   `ChatDirectoryRuntime/backlog.py` is the only writer of backlog files and never opens SQLite; the app
-  runs it as `backlog.py --host-update` (`WorkspaceModel+Backlog.swift`), with `--allow-promotion` only
+  runs it as `backlog.py --host-update` and `--host-close` (`WorkspaceModel+Backlog.swift`), with `--allow-promotion` only
   for a decision it saw the user make: a click (`userUI`) or a user turn of the coordinator
   (`userCoordinatorTurn`). That provenance is never a tool argument and lives only in `backlog_work_items` of
   `autonomy-ledger.sqlite`; a `[ready]` tag without it counts as `needs_decision`. Ledger reasons (tool

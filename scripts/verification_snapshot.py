@@ -17,6 +17,7 @@ import tempfile
 
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+import changelog
 from app_identity import DISPLAY
 
 
@@ -62,6 +63,76 @@ def _validate_tree(repo, tree):
             continue
 
 
+def _tree_file(repo, tree, path):
+    """(mode, bytes) of a file in a tree, or None when the tree does not have it."""
+    entry = git(repo, 'ls-tree', '--full-tree', '-z', tree, '--', path)
+    if not entry:
+        return None
+    mode, _, oid = entry.split(b'\t', 1)[0].decode().split()
+    return mode, git(repo, 'cat-file', 'blob', oid)
+
+
+def _changed_paths(repo, before, after, *paths):
+    listed = git(repo, 'diff-tree', '-r', '--no-renames', '--name-only', '-z', before, after, '--', *paths)
+    return [os.fsdecode(path) for path in listed.split(b'\0') if path]
+
+
+def changelog_fragments(repo, before, after):
+    """The valid changelog fragments ({path: bytes}) that `after` adds to `before` or changes in it."""
+    fragments = {}
+    for path in _changed_paths(repo, before, after, changelog.FRAGMENT_DIR):
+        found = _tree_file(repo, after, path)
+        if found is None:
+            continue
+        mode, data = found
+        try:
+            changelog.parse_fragment(path, data, mode)
+        except changelog.ChangelogError as error:
+            raise SnapshotError(str(error)) from error
+        fragments[path] = data
+    return fragments
+
+
+def fold_changelog(repo, base, tree):
+    """`tree` with the fragments it adds to `base` moved into CHANGELOG.md; without such fragments, `tree` itself."""
+    fragments = changelog_fragments(repo, base, tree)
+    if not fragments:
+        return tree
+    found = _tree_file(repo, tree, 'CHANGELOG.md')
+    if found is None or found[0] not in ('100644', '100755'):
+        raise SnapshotError('Changelog fragments need a regular CHANGELOG.md')
+    try:
+        merged = changelog.merge_fragments(found[1].decode('utf-8'), fragments)
+    except ValueError as error:
+        raise SnapshotError('Cannot fold changelog fragments: ' + str(error)) from error
+    blob = git(repo, 'hash-object', '-w', '--stdin', input=merged.encode()).decode().strip()
+    entries = [f'{found[0]} {blob}\tCHANGELOG.md'] + [f'0 {"0" * len(blob)}\t{path}' for path in fragments]
+    with tempfile.TemporaryDirectory(prefix='verification-index-') as temporary:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(temporary) / 'index'))
+        git(repo, 'read-tree', tree, env=env)
+        git(repo, 'update-index', '-z', '--index-info', env=env, input=('\0'.join(entries) + '\0').encode())
+        folded = git(repo, 'write-tree', env=env).decode().strip()
+    # Everything except the changelog must stay exactly as it was verified.
+    if set(_changed_paths(repo, tree, folded)) - {'CHANGELOG.md', *fragments}:
+        raise SnapshotError('Folding changelog fragments changed other files')
+    try:
+        valid = bool(changelog.unreleased(_tree_file(repo, folded, 'CHANGELOG.md')[1].decode('utf-8')))
+    except changelog.ChangelogError as error:
+        raise SnapshotError('Folded CHANGELOG.md is invalid: ' + str(error)) from error
+    if not valid:
+        raise SnapshotError('Folded CHANGELOG.md has an empty Unreleased section')
+    return folded
+
+
+def _validate_task_changelog(repo, base, before, after):
+    """Refuse a task at submission when its fragments could not be folded at publication."""
+    if not changelog_fragments(repo, before, after):
+        return
+    if _changed_paths(repo, before, after, 'CHANGELOG.md'):
+        raise SnapshotError(f'A task may edit CHANGELOG.md or add {changelog.FRAGMENT_DIR}/*.md, not both')
+    fold_changelog(repo, base, after)
+
+
 def create_snapshot(repo, base, tasks, destination):
     repo, destination = Path(repo).resolve(), Path(destination).resolve()
     if destination.exists():
@@ -85,7 +156,7 @@ def create_snapshot(repo, base, tasks, destination):
     with tempfile.TemporaryDirectory(prefix='verification-index-') as temporary:
         env = dict(os.environ, GIT_INDEX_FILE=str(Path(temporary) / 'index'))
         git(repo, 'read-tree', base, env=env)
-        records = []
+        records, previous = [], base
         for number, (task_id, dependencies, data) in enumerate(pinned):
             # --numstat -z exposes decoded paths (including quoted/non-ASCII
             # names); --cached applies only to the isolated index, never disk.
@@ -109,6 +180,8 @@ def create_snapshot(repo, base, tasks, destination):
                 entry = git(repo, 'ls-tree', tree, '--', path)
                 if entry.startswith(b'120000 '):
                     raise SnapshotError('Patch introduces or modifies symlink: ' + path)
+            _validate_task_changelog(repo, base, previous, tree)
+            previous = tree
             records.append({'id': task_id, 'dependencies': dependencies,
                             'patch': f'{number:04d}.patch', 'sha256': digest(data), 'paths': paths, 'tree': tree})
         tree = git(repo, 'write-tree', env=env).decode().strip()
@@ -227,6 +300,8 @@ def publication_plan(repo, manifest_path, messages, expected_remote_base, branch
 
     This deliberately does not push or move any local branch. The caller must
     record transport outcomes and must not retry an uncertain push.
+    Each commit has the verified tree of its task, with the changelog fragments
+    of the batch so far folded into CHANGELOG.md.
     """
     manifest = verify_checkout(repo, manifest_path, checkout)
     if expected_remote_base != manifest['base']:
@@ -240,15 +315,16 @@ def publication_plan(repo, manifest_path, messages, expected_remote_base, branch
             raise SnapshotError('Explicit commit message required for ' + task['id'])
         if 'co-authored-by:' in message.lower():
             raise SnapshotError('Agent attribution is prohibited')
-        commit = git(repo, 'commit-tree', task['tree'], '-p', parent,
+        tree = fold_changelog(repo, manifest['base'], task['tree'])
+        commit = git(repo, 'commit-tree', tree, '-p', parent,
                      input=(message.rstrip() + '\n').encode()).decode().strip()
-        commits.append({'id': task['id'], 'commit': commit, 'tree': task['tree']})
+        commits.append({'id': task['id'], 'commit': commit, 'tree': tree})
         parent = commit
-    if git(repo, 'rev-parse', parent + '^{tree}').decode().strip() != manifest['tree']:
+    if manifest['tasks'][-1]['tree'] != manifest['tree']:
         raise SnapshotError('Publication tree differs from verified tree')
     return {'snapshot_digest': manifest['digest'], 'expected_remote_base': expected_remote_base,
             'target_ref': 'refs/heads/' + branch, 'commits': commits, 'head': parent,
-            'tree': manifest['tree'],
+            'tree': commits[-1]['tree'],
             'push_arguments': ['push', '--force-with-lease=refs/heads/' + branch + ':' + expected_remote_base,
                                'origin', parent + ':refs/heads/' + branch]}
 

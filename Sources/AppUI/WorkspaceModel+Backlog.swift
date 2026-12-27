@@ -189,13 +189,16 @@ struct BacklogHostWriter: Sendable {
         return try JSONEncoder().encode(values)
     }
 
-    /// One attempt; a timeout leaves it open whether the file changed.
     func update(_ request: BacklogUpdateRequest, project: Project, ownerID: UUID, hub: BacklogHubConfig?, allowPromotion: Bool) async throws -> BacklogUpdateResult {
+        try await run(Self.arguments(script: script, project: project, ownerID: ownerID, hub: hub, allowPromotion: allowPromotion), input: Self.input(request))
+    }
+
+    /// One attempt; a timeout leaves it open whether the file changed.
+    fileprivate func run<Answer: Decodable>(_ arguments: [String], input: Data) async throws -> Answer {
         let runner = GitRunner(executable: SwitchboardMCPServers.pythonExecutable, timeout: timeout, passesDirectoryFlag: false)
         let output: GitRunner.Result
         do {
-            output = try await runner.run(Self.arguments(script: script, project: project, ownerID: ownerID, hub: hub, allowPromotion: allowPromotion),
-                                          in: script.deletingLastPathComponent().path, input: Self.input(request))
+            output = try await runner.run(arguments, in: script.deletingLastPathComponent().path, input: input)
         } catch GitRunner.Failure.launch(let reason) {
             throw Self.failure(reason)
         } catch {
@@ -206,7 +209,7 @@ struct BacklogHostWriter: Sendable {
             let refusal = try? JSONDecoder().decode(Refusal.self, from: Data(output.errors.utf8))
             throw Self.message(code: refusal?.code, detail: refusal?.error ?? String(output.errors.suffix(300)))
         }
-        guard let result = try? JSONDecoder().decode(BacklogUpdateResult.self, from: output.output) else {
+        guard let result = try? JSONDecoder().decode(Answer.self, from: output.output) else {
             throw ClientFailure(L10n.text("Бэклог, вероятно, изменён, но ответ не прочитан. Проверь файл.", "The backlog was probably changed, but the reply could not be read. Check the file."))
         }
         return result
@@ -230,6 +233,57 @@ struct BacklogHostWriter: Sendable {
     }
     private static func failure(_ detail: String) -> ClientFailure {
         ClientFailure(L10n.text("Не удалось обновить бэклог: \(detail)", "Could not update the backlog: \(detail)"))
+    }
+}
+
+struct BacklogCloseRequest: Sendable {
+    /// Exact title of the open item.
+    var item: String
+    /// What was done; it goes into the closed line or into the note for the hub.
+    var resolution: String?
+    /// `content_hash` of the item that the work was done for. Another content refuses the close.
+    var expectedContentHash: String?
+    /// `auto`, `local` or `hub`.
+    var source = "auto"
+    /// Another section of the hub: the name of its project.
+    var targetProject: String?
+}
+
+/// The answer of `backlog.py --host-close`.
+struct BacklogCloseResult: Codable, Hashable, Sendable {
+    var source: String
+    /// `direct`, or `inbox` when a note asks the hub to close the item.
+    var mode: String
+    var title: String
+    var section: String?
+    var file: String?
+    var noteFile: String?
+    var itemKey: String
+    var contentHash: String
+    enum CodingKeys: String, CodingKey {
+        case source, mode, title, section, file, noteFile = "note_file", itemKey = "item_key", contentHash = "content_hash"
+    }
+}
+
+/// Closes a backlog item for the app itself, with the same script and the same refusals as `BacklogHostWriter`.
+struct BacklogHostCloser: Sendable {
+    var script: URL
+    var timeout: TimeInterval = 20
+
+    static func arguments(script: URL, project: Project, ownerID: UUID, hub: BacklogHubConfig?) -> [String] {
+        BacklogHostWriter.arguments(script: script, project: project, ownerID: ownerID, hub: hub, allowPromotion: false, action: "--host-close")
+    }
+    static func input(_ request: BacklogCloseRequest) throws -> Data {
+        var values = ["item": request.item, "source": request.source]
+        values["resolution"] = request.resolution
+        values["expected_content_hash"] = request.expectedContentHash
+        values["project"] = request.targetProject
+        return try JSONEncoder().encode(values)
+    }
+
+    func close(_ request: BacklogCloseRequest, project: Project, ownerID: UUID, hub: BacklogHubConfig?) async throws -> BacklogCloseResult {
+        try await BacklogHostWriter(script: script, timeout: timeout)
+            .run(Self.arguments(script: script, project: project, ownerID: ownerID, hub: hub), input: Self.input(request))
     }
 }
 

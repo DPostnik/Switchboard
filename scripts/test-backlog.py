@@ -230,6 +230,72 @@ class BacklogTests(unittest.TestCase):
         listed = json.loads(self.host({}, action="--host-list").stdout)
         self.assertEqual(listed["local"]["items"][0]["item_key"], json.loads(done.stdout)["item_key"])
 
+    def close(self, payload, *flags):
+        """`--host-close`: the answer, or the code of the refusal, which must change no file."""
+        before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        done = self.host(payload, *flags, action="--host-close")
+        if done.returncode == 0:
+            return json.loads(done.stdout)
+        self.assertEqual({p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}, before)
+        return json.loads(done.stderr)["code"]
+
+    def test_the_app_closes_a_local_item(self):
+        self.file.write_bytes("# B\r\n- [ ] **Один** [ready] — text _(added 2026-12-01)_\r\n\r\n* [ ] **Two** [raw]\n- [ ] Last".encode())
+        row = self.items()[0]
+        done = self.close({"item": "Один", "resolution": "Published\nabc123", "expected_content_hash": row["content_hash"]})
+        self.assertEqual((done["closed"], done["source"], done["mode"], done["file"], done["item_key"], done["content_hash"]),
+                         (True, "local", "direct", "BACKLOG.md", row["item_key"], row["content_hash"]))
+        text = self.file.read_bytes().decode()
+        self.assertRegex(text, r"^# B\r\n- \[x\] \*\*Один\*\* \[ready\] — text _\(added 2026-12-01\)_ — done \d{4}-\d\d-\d\d: Published abc123\r\n\r\n\* \[ \] \*\*Two\*\* \[raw\]\n- \[ \] Last$")
+        self.assertEqual(self.close({"item": "Last"})["entry"], "- [x] Last")
+        self.assertEqual([r["title"] for r in self.items()], ["Two"])
+        self.assertEqual([p.name for p in self.project.iterdir()], ["BACKLOG.md"])
+
+    def test_the_app_does_not_close_another_item(self):
+        self.file.write_text("- [ ] **Fix login** [ready] — Fix\n- [ ] **Twin**\n- [ ] **twin**\n- [x] **Done**\n", encoding="utf-8")
+        self.assertEqual(self.close({"item": "Fix login", "expected_content_hash": "0" * 64}), "conflict")
+        # Neither a part of a title nor a closed item counts.
+        for title in ("Fix", "Done", "Missing"):
+            self.assertEqual(self.close({"item": title}), "not_found")
+        self.assertEqual(self.close({"item": "Twin"}), "ambiguous")
+        for bad in ({}, {"item": "Fix login", "status": "ready"}, {"item": "Fix login", "expected_content_hash": "abc"}, {"item": "Fix login", "source": "hub"}):
+            self.assertEqual(self.close(bad), "failed")
+
+    def test_the_item_to_close_is_read_again_under_the_lock(self):
+        original, seen = backlog._exclusive_file_lock, backlog.compute_content_hash("One", "text")
+        self.addCleanup(setattr, backlog, "_exclusive_file_lock", original)
+        for text in ("- [ ] **One** — edited\n", "- [x] **One** — text\n", ""):
+            @contextlib.contextmanager
+            def edited_before_the_lock(path):
+                with original(path):
+                    self.file.write_text(text, encoding="utf-8")
+                    yield
+            self.file.write_text("- [ ] **One** — text\n", encoding="utf-8")
+            backlog._exclusive_file_lock = edited_before_the_lock
+            with self.assertRaises(backlog.BacklogUpdateError) as caught:
+                backlog.host_close_backlog_item(self.options(), {"item": "One", "expected_content_hash": seen})
+            self.assertEqual((caught.exception.code, self.file.read_text(encoding="utf-8")), ("conflict", text))
+
+    def test_the_app_closes_a_hub_item(self):
+        path = self.write_hub("- [ ] **One** [ready] — text", "- [ ] **Two** [ready]")
+        hub, before = ("--hub-dir", str(self.root / "hub")), path.read_bytes()
+        key = backlog.compute_content_hash("One", "text")
+        self.assertEqual(self.close({"item": "One", "expected_content_hash": "0" * 64}, *hub, "--hub-inbox=inbox"), "conflict")
+        self.assertEqual(self.close({"item": "Other"}, *hub, "--hub-inbox=inbox"), "not_found")
+        noted = self.close({"item": "One", "resolution": "Published abc", "expected_content_hash": key}, *hub, "--hub-inbox=inbox")
+        self.assertEqual((noted["source"], noted["mode"], path.read_bytes()), ("hub", "inbox", before))
+        note = (self.root / "hub" / noted["note_file"]).read_text(encoding="utf-8")
+        for part in ("Закрыть задачу в `BACKLOG.md`: One", "`### demo`", "Published abc", key):
+            self.assertIn(part, note)
+        items = self.items("hub", self.options(hub=True, inbox=True))
+        self.assertEqual([i.get("pending_close") for i in items], [True, None])
+        done = self.close({"item": "Two", "source": "hub"}, *hub)
+        self.assertEqual((done["mode"], done["file"], done["section"]), ("direct", "BACKLOG.md", "demo"))
+        self.assertIn("- [x] **Two** [ready]\n### other\n", path.read_text(encoding="utf-8"))
+        self.file.write_text("- [ ] **One**\n", encoding="utf-8")
+        self.assertEqual(self.close({"item": "One"}, *hub), "ambiguous")
+        self.assertEqual(self.close({"item": "One", "source": "local"}, *hub)["source"], "local")
+
     def test_an_agent_cannot_promote_through_the_server(self):
         self.file.write_text("- [ ] **One** [needs_decision]\n", encoding="utf-8")
         calls = [{"item": "One", "status": "ready"}, {"item": "One", "status": "ready", "allow_promotion": True}, {"item": "One", "status": "deferred"}]
@@ -247,6 +313,13 @@ class BacklogTests(unittest.TestCase):
         imported = {alias.name for node in ast.walk(ast.parse(text)) if isinstance(node, ast.Import) for alias in node.names}
         self.assertNotIn("sqlite3", imported)
         self.assertNotIn(".sqlite", text)
+        # Neither do the modules that a close loads.
+        self.file.write_text("- [ ] **One**\n", encoding="utf-8")
+        code = ("import runpy, sys\nsys.addaudithook(lambda event, _: sys.exit('database') if event.startswith('sqlite3.') else None)\n"
+                "sys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')")
+        done = subprocess.run(["/usr/bin/python3", "-I", "-B", "-c", code, str(SCRIPT), "--host-close", "--project-dir", str(self.project), "--project-id", PROJECT_ID],
+                              input='{"item": "One"}', capture_output=True, text=True, timeout=30)
+        self.assertEqual((done.returncode, self.file.read_text(encoding="utf-8")), (0, "- [x] **One**\n"), done.stderr)
 
 
 if __name__ == "__main__":
