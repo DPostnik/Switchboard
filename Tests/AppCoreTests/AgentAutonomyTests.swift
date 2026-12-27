@@ -216,6 +216,7 @@ private func section(_ heading: String, in text: String) -> String {
 @Test func contextProtectionAndEarlyClarificationGuidance() {
     let core = section("Autonomy in Switchboard", in: AgentAutonomy.instructions())
     #expect(core.contains("subagent") && core.contains("symptom"))
+    #expect(core.contains("verified end-to-end result") && core.contains("waiting to gather data") && core.contains("safe default"))
 }
 
 @Test func onlyTheCoordinatorGetsItsRoleInTheSystemPrompt() {

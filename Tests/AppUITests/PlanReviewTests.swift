@@ -692,4 +692,17 @@ import AgentContract
         #expect(files().isEmpty && model.queuedMessages.count == 1)
         model.stopTurnChecks()
     }
+
+    @Test func reviewerInstructionsCoverFivePlanningChecklistGates() {
+        for phrase in [
+            "working end-to-end user flow",
+            "wait and gather data",
+            "end-to-end user scenario gaps",
+            "waiting state has a timeout or recovery exit",
+            "compact layout, overflow, click count",
+            "blast radius"
+        ] {
+            #expect(PlanReview.instructions.contains(phrase), "Missing reviewer checklist gate: \(phrase)")
+        }
+    }
 }

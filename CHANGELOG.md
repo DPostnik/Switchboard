@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Plan drafting and `/cross-review` now enforce a five-gate planning checklist (working end-to-end delivery without unjustified wait-for-data pauses, five user scenarios, waiting-state exits for stateful flows, UX/Web sanity checks, and lightweight blast-radius/live verification), and agents avoid proposing data-gathering pauses when a safe default works.
+
 - With the project autonomy "Full cycle", Switchboard also installs and publishes its own finished backlog items: it restarts when you are away, watches the new build for 10 minutes and then publishes it; if something goes wrong after the installation, Overview offers Retry Publish and Revert to Previous Build.
 
 - With the project autonomy "Work on branches", Switchboard does the backlog items you confirmed as `ready` by itself, each in an isolated shallow clone: Overview shows what works or waits and why, merges or publishes a finished branch with one click, and keeps stopped work for a retry, a manual launch or removal; project settings hold the check command, shared files and protected files.
