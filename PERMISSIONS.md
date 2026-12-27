@@ -182,7 +182,7 @@ Do not reopen these without the user. Full specifications live in the topic guid
   requests). A mutating call needs the per-launch token and a turn the user started; app-started turns
   are refused, and a send at the user's request needs no second confirmation for any active chat.
   With autonomy on (default off), the app writes quiet digests (no tools) and once stops and continues a
-  silent turn (budgets, 20% quota): never in an open tool call or card, for `Operator` or outside `nono`.
+  silent turn (budgets, 10% quota): never in an open tool call or card, for `Operator` or outside `nono`.
   Yellow approvals (invariant 5) follow the access mode: `off`, `trial` (default, only recommends) or
   `live` (`allowOnce` alone; any doubt, failure or 25 s goes to the user).
   `decide_access_request` passes on the user's decision only in a user turn, in `live`, never on red.
@@ -190,7 +190,7 @@ Do not reopen these without the user. Full specifications live in the topic guid
   with autonomy). The target keeps its role; `Operator`, the user's Chrome, mail/connectors, no sandbox or
   no `nono` refuse. A project with secrets runs as `autonomy-no-secrets`; a refused secret stops the plan.
   `AutonomyLaunchGate` limits every launch without the user's click (1-3 agents, quota, budgets, attempts,
-  breaker), auto-advance and `queue_plan` too. A closed step card returns only by its exact ID in a user turn.
+  breaker), auto-advance (on by default in a user turn) and `queue_plan` too. A user-turn launch brings back closed step cards.
   It answers no other approval and never gets `run_coding_worker`, diagnostics or restart. Accepted risk:
   Codex only approximates the missing shell. Details: [`channel3-tools.md`](guides/permissions/channel3-tools.md).
 - **Autonomous self-healing (2026-12-26):** opt-in (`off`/`shadow`/`live`, needs autonomy). `shadow` diagnoses

@@ -111,7 +111,7 @@ import Foundation
         for planKey in waitingActivePlans() where mayWork { await resumeActive(planKey) }
         for planKey in queuedPlans() where mayWork { await launch(planKey) }
         guard mayWork else { return }
-        for (planKey, control) in controls where control.isLongQueueWait(now: Date()) && !control.isWithdrawn && control.finishedAt == nil {
+        for (planKey, control) in controls where control.isLongQueueWait(now: model.coordinatorAutomation.clock()) && !control.isWithdrawn && control.finishedAt == nil {
             await alert(planKey, control, reason: control.pausedReason ?? .queuedQuotaWait)
         }
     }
@@ -272,6 +272,7 @@ import Foundation
         }
         func holds() -> Bool {
             mayWork && model.holdsQueueClaim(claim, planID: planKey) && load(planKey) == plan
+                && !remaining.contains { model.isDismissed($0, of: plan) }
                 && predecessor(of: model.handoffPlanControl(for: planKey)) == .ended && !isProjectTaken(step.targetProjectID, by: planKey)
         }
         do { try await model.store.save(model.state) } catch {
@@ -284,7 +285,7 @@ import Foundation
         guard merged else { release(); return await block(planKey, .unmergedWorktreeCommits) }
         let decision = await model.autonomyLaunchDecision(.queueReconciler, approved: approved, projectID: step.targetProjectID, cardID: cardID, plan: plan, step: step, reserved: true)
         guard holds() else { return drift() }
-        guard let route = decision.route else { release(); return await refuse(planKey, decision.refusal ?? .noApprovedRoute) }
+        guard let route = decision.route else { release(); return await refuse(planKey, decision.refusal ?? .noApprovedRoute, resumeAfter: decision.resumeAfter) }
 
         let ledger = model.autonomyIntake.ledger, attempts = try? await ledger.launchAttemptCount(planID: planKey, stepID: stepKey)
         guard holds() else { return drift() }
@@ -314,12 +315,12 @@ import Foundation
         }
     }
 
-    private func refuse(_ planKey: String, _ refusal: AutonomyLaunchGate.Refusal) async {
+    private func refuse(_ planKey: String, _ refusal: AutonomyLaunchGate.Refusal, resumeAfter: Date?) async {
         // An open breaker holds the whole queue and has its own notice.
         guard refusal != .breakerOpen, refusal != .breakerCorrupt else { return }
         let pause = WorkspaceModel.handoffPlanPause(for: refusal)
         if pause.reason.isAutoResumableByQueue || pause.reason == .coordinatorMandatePaused {
-            model.pauseHandoffPlanAutoAdvance(planID: planKey, reason: pause.reason, detail: pause.detail)
+            model.pauseHandoffPlanAutoAdvance(planID: planKey, reason: pause.reason, detail: pause.detail, resumeAfter: resumeAfter)
         } else {
             await block(planKey, pause.reason, detail: pause.detail)
         }
@@ -342,22 +343,49 @@ import Foundation
 
     // MARK: - Waits
 
-    /// The time of the next try has come and one approved route has quota. Otherwise the next try is set.
+    /// One approved route may launch again. Otherwise the next try is set: at the reset of the limit, or, without a known one,
+    /// ever later until the plan stops for the user after a day.
     private func isQuotaBack(_ planKey: String) async -> Bool {
-        let control = model.handoffPlanControl(for: planKey), now = Date()
-        guard control.resumeAfter.map({ now >= $0 }) != false else { return false }
+        let control = model.handoffPlanControl(for: planKey), now = model.coordinatorAutomation.clock()
         guard let step = load(planKey).flatMap({ model.remainingStepsForAutoAdvanceReview(plan: $0).first }), let approved = approvedStep(step, control) else { return true }
         let routes: [(AgentConnectionID, String?)] = approved.routingMode == .autoQuota
             ? (approved.allowedRoutes ?? []).map { ($0.agent, $0.model) } : [(approved.agent, approved.model)]
+            .map { ($0.0, model.launchModel($0.0, $0.1, projectID: step.targetProjectID)) }
+        // Limits that arrived on their own may show quota before its time.
+        if routes.contains(where: { model.coordinatorQuota($0.0, model: $0.1, now: now) == .allowed }) { return true }
+        guard control.resumeAfter.map({ now >= $0 }) != false else { return false }
+        var resets: [Date] = [], isOpenEnded = false
         for (agent, name) in routes {
-            if await model.freshCoordinatorQuota(agent, model: model.launchModel(agent, name, projectID: step.targetProjectID), now: now) == .allowed { return true }
+            switch await model.freshCoordinatorQuota(agent, model: name, now: now) {
+            case .allowed: return true
+            case .low(let until?) where until > now: resets.append(until)
+            case .low: isOpenEnded = true
+            case .unknown:
+                if await model.allowsUnattendedUnknownQuota(agent) { return true }
+                isOpenEnded = true
+            }
         }
-        if model.handoffPlanControl(for: planKey).pausedReason == .queuedQuotaWait {
-            // The provider may give quota back before the time it named, and asking costs no tokens.
-            model.mutateHandoffPlanControl(for: planKey) { $0.resumeAfter = now.addingTimeInterval(AutonomyLaunchGate.quotaRetry) }
-            model.persist()
+        let latest = model.handoffPlanControl(for: planKey)
+        guard latest.pausedReason == .queuedQuotaWait else { return false }
+        let since = isOpenEnded ? latest.quotaUnknownSince ?? now : nil
+        if let since, resets.isEmpty, now.timeIntervalSince(since) >= AutonomyUnknownQuotaPolicy.maximumWait {
+            await stopWaiting(planKey, latest)
+            return false
         }
+        model.mutateHandoffPlanControl(for: planKey) {
+            $0.quotaUnknownSince = since
+            $0.resumeAfter = (resets + (since.map { [AutonomyUnknownQuotaPolicy.retry(since: $0, now: now)] } ?? [])).min()
+        }
+        model.persist()
         return false
+    }
+    /// The limits stayed unknown for a day. A started plan has no place in the queue to keep.
+    private func stopWaiting(_ planKey: String, _ control: HandoffPlanControl) async {
+        let detail = L10n.text("Лимиты агента неизвестны больше суток. Проверь подключение и подтверди план ещё раз.",
+                               "The agent's limits have been unknown for more than a day. Check the connection and approve the plan again.")
+        guard control.queueState == nil else { return await block(planKey, .coordinatorGuardrailBlocked, detail: detail) }
+        model.pauseHandoffPlanAutoAdvance(planID: planKey, reason: .coordinatorGuardrailBlocked, detail: detail)
+        await alert(planKey, control, reason: .coordinatorGuardrailBlocked, detail: detail)
     }
 
     private func resumeActive(_ planKey: String) async {
@@ -427,6 +455,18 @@ import Foundation
         let text = Self.alertText(plan: plan?.title ?? planKey, predecessor: before?.title, reason: reason, detail: detail)
         guard let digest = await deliver(text, key: key) else { return }
         enrich(digest, plan: before ?? plan)
+    }
+
+    /// The daily limit of launches without the user is reached (`AutonomyQueueBudget.takeDailyLimitNotice` allows one notice a day).
+    func tellDailyLimit() {
+        let text = L10n.text("За сутки без тебя запущено \(AutonomyQueueBudget.perDay) задач, это предел. Новые запуски ждут. Проверь, не повторяется ли одна и та же работа.",
+                             "\(AutonomyQueueBudget.perDay) tasks started without you within a day, which is the limit. New launches wait. Check that the same work is not repeating.")
+        AppLog.lifecycle.notice("The daily limit of launches without the user is reached")
+        Task { [model] in
+            _ = await model.planQueue.deliver(text, key: "queue-daily-limit")
+            model.refreshDockBadge()
+            model.mobileRemote.requestPublication(immediate: true)
+        }
     }
 
     nonisolated static func alertText(plan: String, predecessor: String?, reason: HandoffPlanPauseReason, detail: String?, language: AppLanguage = L10n.language) -> String {
@@ -535,7 +575,7 @@ extension HandoffPlanControl {
         default: break
         }
     }
-    mutating func clearTransientWait() { resumeAfter = nil; transientWaitSince = nil }
+    mutating func clearTransientWait() { resumeAfter = nil; transientWaitSince = nil; quotaUnknownSince = nil }
 
     /// In the queue or in a wait that ends by itself, with nothing for the user to do yet.
     var isQuietlyQueued: Bool { pausedReason == .queuedWaiting || pausedReason?.isAutoResumableByQueue == true }

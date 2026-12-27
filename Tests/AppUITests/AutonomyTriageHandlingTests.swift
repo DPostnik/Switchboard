@@ -79,7 +79,7 @@ private let fix = AutonomyIncidentTriage.Outcome(action: .fix, closeTail: true, 
         model.setCoordinatorAutonomyEnabled(true)
         #expect(model.autonomyTriage.task == nil)
         model.state.projects[0].autonomyMode = .groomingOnly
-        await fixture.setQuota(19)
+        await fixture.setQuota(9)
         model.reconcileAutonomyTriage()
         try await fixture.eventually { model.autonomyTriage.wake != nil }
         #expect(asked == 0 && fixture.first?.state == .detected && model.state.autonomyTriageBudget == nil)

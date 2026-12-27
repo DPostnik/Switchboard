@@ -261,7 +261,7 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(tool: "launch_handoff", required: ["proposal_id", "reason"],
                                   shape: #"launch_handoff: {"proposal_id*":"","model":"","effort":"","reason*":""}"#))
             specs.append(ToolSpec(tool: "launch_plan", required: ["plan_id", "reason"],
-                                  shape: #"launch_plan: {"plan_id*":"","auto_advance":false,"reason*":""}"#))
+                                  shape: #"launch_plan: {"plan_id*":"","auto_advance":true,"reason*":""}"#))
             specs.append(ToolSpec(tool: "pause_plan", required: ["plan_id", "reason"],
                                   shape: #"pause_plan: {"plan_id*":"","stop_active_step":false,"reason*":""}"#))
             specs.append(ToolSpec(tool: "resume_plan", required: ["plan_id", "reason"],
@@ -275,7 +275,7 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(tool: "advance_plan_step", required: ["plan_id", "reason"],
                                   shape: #"advance_plan_step: {"plan_id*":"","summary":"","reason*":""}"#))
             specs.append(ToolSpec(tool: "queue_plan", required: ["plan_id", "after_plan_id", "reason"],
-                                  shape: #"queue_plan: {"plan_id*":"","after_plan_id*":"","auto_advance":false,"reopen_dismissed_step_id":"","reason*":""}"#))
+                                  shape: #"queue_plan: {"plan_id*":"","after_plan_id*":"","auto_advance":true,"reason*":""}"#))
             specs.append(ToolSpec(tool: "dequeue_plan", required: ["plan_id", "reason"],
                                   shape: #"dequeue_plan: {"plan_id*":"","reason*":""}"#))
         }

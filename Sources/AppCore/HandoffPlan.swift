@@ -130,6 +130,8 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     public var stepChatIDs: [String: String]
     public var stepLaunchStates: [String: HandoffPlanStepLaunchState]
     public var dismissedStepIDs: Set<String>
+    /// When the coordinator last brought back a closed step card at the user's request, by lowercase step ID.
+    public var dismissedRestoredAt: [String: Date]
     public var skippedStepIDs: Set<String>
     public var manualStepCompletions: [String: HandoffPlanManualCompletion]
     public var cancelledAt: Date?
@@ -173,11 +175,14 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     public var resumeAfter: Date?
     /// Start of the current quota or slot wait.
     public var transientWaitSince: Date?
+    /// Since when that wait has no known end, because the limits are unknown or name no reset.
+    public var quotaUnknownSince: Date?
 
     public init(
         stepChatIDs: [String: String] = [:],
         stepLaunchStates: [String: HandoffPlanStepLaunchState] = [:],
         dismissedStepIDs: Set<String> = [],
+        dismissedRestoredAt: [String: Date] = [:],
         skippedStepIDs: Set<String> = [],
         manualStepCompletions: [String: HandoffPlanManualCompletion] = [:],
         cancelledAt: Date? = nil,
@@ -203,11 +208,13 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         queuedByCoordinatorChatID: String? = nil,
         queuedLaunchClaimID: String? = nil,
         resumeAfter: Date? = nil,
-        transientWaitSince: Date? = nil
+        transientWaitSince: Date? = nil,
+        quotaUnknownSince: Date? = nil
     ) {
         self.stepChatIDs = stepChatIDs
         self.stepLaunchStates = stepLaunchStates
         self.dismissedStepIDs = dismissedStepIDs
+        self.dismissedRestoredAt = dismissedRestoredAt
         self.skippedStepIDs = skippedStepIDs
         self.manualStepCompletions = manualStepCompletions
         self.cancelledAt = cancelledAt
@@ -234,14 +241,15 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         self.queuedLaunchClaimID = queuedLaunchClaimID
         self.resumeAfter = resumeAfter
         self.transientWaitSince = transientWaitSince
+        self.quotaUnknownSince = quotaUnknownSince
     }
 
     private enum CodingKeys: String, CodingKey {
-        case stepChatIDs, stepLaunchStates, dismissedStepIDs, skippedStepIDs, manualStepCompletions, cancelledAt, finishedAt, closedAt, replacedAt
+        case stepChatIDs, stepLaunchStates, dismissedStepIDs, dismissedRestoredAt, skippedStepIDs, manualStepCompletions, cancelledAt, finishedAt, closedAt, replacedAt
         case autoAdvanceEnabled, autoAdvanceOpenChat, planImmutableDigest, approvedSteps, stepOverrides, pausedReason, pausedDetail, evaluatedAutoAdvanceStepIDs, completionArchiveEvaluatedStepIDs
         case coordinatorDigestEligible, coordinatorManagedAutoAdvance
         case queueState, queuedAfterPlanID, queuedForProjectID, queuedAt, queuedEligibleSince, queuedAutoAdvance, queuedByCoordinatorChatID
-        case queuedLaunchClaimID, resumeAfter, transientWaitSince
+        case queuedLaunchClaimID, resumeAfter, transientWaitSince, quotaUnknownSince
     }
 
     public init(from decoder: Decoder) throws {
@@ -249,6 +257,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         stepChatIDs = try container.decodeIfPresent([String: String].self, forKey: .stepChatIDs) ?? [:]
         stepLaunchStates = try container.decodeIfPresent([String: HandoffPlanStepLaunchState].self, forKey: .stepLaunchStates) ?? [:]
         dismissedStepIDs = try container.decodeIfPresent(Set<String>.self, forKey: .dismissedStepIDs) ?? []
+        dismissedRestoredAt = try container.decodeIfPresent([String: Date].self, forKey: .dismissedRestoredAt) ?? [:]
         skippedStepIDs = try container.decodeIfPresent(Set<String>.self, forKey: .skippedStepIDs) ?? []
         manualStepCompletions = try container.decodeIfPresent([String: HandoffPlanManualCompletion].self, forKey: .manualStepCompletions) ?? [:]
         cancelledAt = try container.decodeIfPresent(Date.self, forKey: .cancelledAt)
@@ -276,6 +285,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         queuedLaunchClaimID = try container.decodeIfPresent(String.self, forKey: .queuedLaunchClaimID)
         resumeAfter = try container.decodeIfPresent(Date.self, forKey: .resumeAfter)
         transientWaitSince = try container.decodeIfPresent(Date.self, forKey: .transientWaitSince)
+        quotaUnknownSince = try container.decodeIfPresent(Date.self, forKey: .quotaUnknownSince)
     }
 }
 

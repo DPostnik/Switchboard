@@ -1757,8 +1757,9 @@ enum HandoffModelValidationOutcome: Equatable {
     }
 
     /// `detail` says what exactly is unavailable, refused or awaited; kept only for reasons with `keepsDetail`. A pause by a person
-    /// also takes the plan out of the queue, and any pause but a wait for quota or a slot ends such a wait.
-    func pauseHandoffPlanAutoAdvance(planID: String, reason: HandoffPlanPauseReason, detail: String? = nil) {
+    /// also takes the plan out of the queue, and any pause but a wait for quota or a slot ends such a wait. `resumeAfter` is when
+    /// the quota comes back, if known.
+    func pauseHandoffPlanAutoAdvance(planID: String, reason: HandoffPlanPauseReason, detail: String? = nil, resumeAfter: Date? = nil) {
         let planKey = planID.lowercased()
         cancelHandoffPlanCountdown(planID: planKey)
         mutateHandoffPlanControl(for: planKey) { control in
@@ -1766,9 +1767,10 @@ enum HandoffModelValidationOutcome: Equatable {
             control.pausedReason = reason
             control.pausedDetail = reason.keepsDetail ? detail : nil
             if reason.isAutoResumableByQueue {
-                let now = Date()
+                let now = coordinatorAutomation.clock()
                 control.transientWaitSince = control.transientWaitSince ?? now
-                control.resumeAfter = reason == .queuedQuotaWait ? now.addingTimeInterval(AutonomyLaunchGate.quotaRetry) : nil
+                control.resumeAfter = reason == .queuedQuotaWait ? resumeAfter ?? now.addingTimeInterval(AutonomyLaunchGate.quotaRetry) : nil
+                if reason != .queuedQuotaWait { control.quotaUnknownSince = nil }
             } else {
                 control.clearTransientWait()
             }

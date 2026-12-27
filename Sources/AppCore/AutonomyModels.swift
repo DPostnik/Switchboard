@@ -427,7 +427,7 @@ public enum AutonomyBacklogQuarantineReason: String, Codable, Hashable, Sendable
     case protectedPathsPredicted, protectedPathViolation, narrowAccessRequired, pendingAction, userTookOver
     case cloneTampered, unsafeFiles, directChangelogEdit, realDiffConflict, mergeConflict
     case diffTooLarge, diffTooLargeForAutoPublish, testsFailed, verifyTimedOut, evaluationRejected
-    case attemptsSpent, preparingFailed, uncertainOutcome, interruptedByRestart, mainKeepsMoving, watchdogRolledBack, revertedByUser
+    case attemptsSpent, preparingFailed, uncertainOutcome, interruptedByRestart, mainKeepsMoving, watchdogRolledBack, revertedByUser, quotaUnknown
     /// Also a run that this build cannot read.
     case unknown
     public static var unknownFallback: Self { .unknown }
@@ -456,6 +456,7 @@ public enum AutonomyBacklogQuarantineReason: String, Codable, Hashable, Sendable
         case .mainKeepsMoving: L10n.text("Основная ветка меняется быстрее, чем проходит проверка.", "The base branch changes faster than the check runs.", language: language)
         case .watchdogRolledBack: L10n.text("Новая сборка не запустилась, поэтому возвращена прежняя.", "The new build did not start, so the previous one was restored.", language: language)
         case .revertedByUser: L10n.text("Ты вернул прежнюю сборку.", "You went back to the previous build.", language: language)
+        case .quotaUnknown: L10n.text("Лимиты агента неизвестны больше суток.", "The agent's limits have been unknown for more than a day.", language: language)
         case .unknown: L10n.text("Причина остановки неизвестна этой версии Switchboard.", "This version of Switchboard does not know why the work stopped.", language: language)
         }
     }

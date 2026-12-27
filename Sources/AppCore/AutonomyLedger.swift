@@ -216,6 +216,86 @@ public actor AutonomyLedger {
         }
     }
 
+    // MARK: - Quota
+
+    /// The windows of every account that were low when they were last seen.
+    public func stickyLows() throws -> [AgentConnectionID: [CoordinatorStickyLow]] {
+        try withDatabase { db in
+            let statement = try Self.prepare(db, "SELECT connection_id, bucket_id, bucket_name, window, remaining, resets_at FROM quota_sticky_lows ORDER BY connection_id, window_id", [])
+            defer { sqlite3_finalize(statement) }
+            func text(_ index: Int32) -> String { sqlite3_column_text(statement, index).map { String(cString: $0) } ?? "" }
+            var result: [AgentConnectionID: [CoordinatorStickyLow]] = [:]
+            while true {
+                let step = sqlite3_step(statement)
+                if step == SQLITE_DONE { return result }
+                guard step == SQLITE_ROW else { throw Self.failure }
+                guard let connection = Self.connection(text(0)) else { continue }
+                result[connection, default: []].append(.init(
+                    bucketID: text(1), bucketName: text(2), window: text(3), remainingPercent: Int(sqlite3_column_int64(statement, 4)),
+                    resetsAt: sqlite3_column_type(statement, 5) == SQLITE_NULL ? nil : Date(timeIntervalSince1970: sqlite3_column_double(statement, 5))))
+            }
+        }
+    }
+    /// Replaces what is stored for one account.
+    public func saveStickyLows(_ lows: [CoordinatorStickyLow], for connection: AgentConnectionID) throws {
+        try transaction { db in
+            try Self.run(db, "DELETE FROM quota_sticky_lows WHERE connection_id = ?", [.text(Self.key(connection))])
+            for low in lows {
+                try Self.run(db, "INSERT OR REPLACE INTO quota_sticky_lows (connection_id, window_id, bucket_id, bucket_name, window, remaining, resets_at) VALUES (?,?,?,?,?,?,?)",
+                             [.text(Self.key(connection)), .text(low.windowID), .text(low.bucketID), .text(low.bucketName), .text(low.window), .int(low.remainingPercent),
+                              low.resetsAt.map(Value.real) ?? .text(nil)])
+            }
+        }
+    }
+    /// Launches without the user since the limits of each account became unknown.
+    public func unknownQuotaLaunches() throws -> [AgentConnectionID: Int] {
+        try withDatabase { db in
+            let statement = try Self.prepare(db, "SELECT connection_id, SUM(launches) FROM quota_unknown_launches GROUP BY connection_id", [])
+            defer { sqlite3_finalize(statement) }
+            var result: [AgentConnectionID: Int] = [:]
+            while true {
+                let step = sqlite3_step(statement)
+                if step == SQLITE_DONE { return result }
+                guard step == SQLITE_ROW else { throw Self.failure }
+                if let text = sqlite3_column_text(statement, 0), let connection = Self.connection(String(cString: text)) { result[connection] = Int(sqlite3_column_int64(statement, 1)) }
+            }
+        }
+    }
+    /// Takes one such launch; false when the account has none left. The model is stored because some accounts report the limits
+    /// of only a part of their models.
+    public func consumeUnknownQuotaLaunch(_ connection: AgentConnectionID, model: String, at now: Date = Date()) throws -> Bool {
+        try transaction { db in
+            let statement = try Self.prepare(db, "SELECT COALESCE(SUM(launches), 0) FROM quota_unknown_launches WHERE connection_id = ?", [.text(Self.key(connection))])
+            let step = sqlite3_step(statement), used = Int(sqlite3_column_int64(statement, 0))
+            sqlite3_finalize(statement)
+            guard step == SQLITE_ROW else { throw Self.failure }
+            guard used < AutonomyUnknownQuotaPolicy.maximumLaunches else { return false }
+            try Self.run(db, """
+                INSERT INTO quota_unknown_launches (connection_id, model, launches, last_launch) VALUES (?,?,1,?)
+                ON CONFLICT(connection_id, model) DO UPDATE SET launches = launches + 1, last_launch = excluded.last_launch
+                """, [.text(Self.key(connection)), .text(model), .real(now)])
+            return true
+        }
+    }
+    /// The limits of these models are known again.
+    public func endUnknownQuota(_ connection: AgentConnectionID, where isKnown: @Sendable (_ model: String) -> Bool = { _ in true }) throws {
+        try transaction { db in
+            let statement = try Self.prepare(db, "SELECT model FROM quota_unknown_launches WHERE connection_id = ?", [.text(Self.key(connection))])
+            var models: [String] = [], step = sqlite3_step(statement)
+            while step == SQLITE_ROW { models.append(sqlite3_column_text(statement, 0).map { String(cString: $0) } ?? ""); step = sqlite3_step(statement) }
+            sqlite3_finalize(statement)
+            guard step == SQLITE_DONE else { throw Self.failure }
+            for model in models where isKnown(model) {
+                try Self.run(db, "DELETE FROM quota_unknown_launches WHERE connection_id = ? AND model = ?", [.text(Self.key(connection)), .text(model)])
+            }
+        }
+    }
+    private static func key(_ connection: AgentConnectionID) -> String { connection.agent.rawValue + ":" + connection.id.uuidString }
+    private static func connection(_ key: String) -> AgentConnectionID? {
+        guard let colon = key.lastIndex(of: ":"), let id = UUID(uuidString: String(key[key.index(after: colon)...])) else { return nil }
+        return .init(agent: AgentID(rawValue: String(key[..<colon])), id: id)
+    }
+
     // MARK: - Backlog
 
     /// Stores what is known about an item that is in its backlog file.
@@ -506,6 +586,7 @@ public actor AutonomyLedger {
             // Also those of incidents that an older build swept, which does not know this table.
             for table in ["incident_diagnoses", "fix_runs"] { try Self.run(db, "DELETE FROM \(table) WHERE incident NOT IN (SELECT id FROM incidents)", []) }
             try Self.run(db, "DELETE FROM fix_attempts WHERE date < ?", [cutoff])
+            try Self.run(db, "DELETE FROM quota_sticky_lows WHERE resets_at <= ?", [.real(now)])
             // `backlog_completed_tombstones` is never swept: a finished item must not run again.
             try Self.run(db, "DELETE FROM backlog_executions WHERE state IN (\(Self.releasedStates)) AND updated_at < ?", [cutoff])
             // A run that still waits keeps its attempts (`antiSpinKey(itemKey:contentHash:epoch:)`).
@@ -629,6 +710,10 @@ public actor AutonomyLedger {
             CREATE TABLE IF NOT EXISTS fix_runs (incident TEXT PRIMARY KEY, updated REAL NOT NULL, run TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS fix_attempts (kind TEXT NOT NULL, fingerprint TEXT NOT NULL, date REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS launch_attempts (key TEXT PRIMARY KEY, attempts INTEGER NOT NULL, last_attempt REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS quota_sticky_lows (connection_id TEXT NOT NULL, window_id TEXT NOT NULL, bucket_id TEXT NOT NULL, bucket_name TEXT NOT NULL,
+                window TEXT NOT NULL, remaining INTEGER NOT NULL, resets_at REAL, PRIMARY KEY (connection_id, window_id));
+            CREATE TABLE IF NOT EXISTS quota_unknown_launches (connection_id TEXT NOT NULL, model TEXT NOT NULL, launches INTEGER NOT NULL,
+                last_launch REAL NOT NULL, PRIMARY KEY (connection_id, model));
             CREATE TABLE IF NOT EXISTS backlog_work_items (item_key TEXT PRIMARY KEY, project_id TEXT NOT NULL, source TEXT NOT NULL, section TEXT,
                 title TEXT NOT NULL, content_hash TEXT NOT NULL, backlog_status TEXT NOT NULL, status_provenance TEXT NOT NULL, phase TEXT NOT NULL,
                 attempt_count INTEGER NOT NULL DEFAULT 0, spec_json TEXT, user_decision_json TEXT, groomed_at REAL, updated_at REAL NOT NULL, orphaned_at REAL);

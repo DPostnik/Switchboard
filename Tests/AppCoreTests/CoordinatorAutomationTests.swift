@@ -181,8 +181,8 @@ import Testing
         #expect(loop.consecutiveAutoFailures.isEmpty && loop.lastAutoActionAt.keys.sorted() == ["b"])
     }
 
-    @Test(arguments: [(CoordinatorWakeupBudget.Bucket.digests, 12, 12), (.stallRecovery, 4, 12), (.accessTriage, 15, 60), (.taskLaunch, 6, 20),
-                      (.planQueueAlert, 4, 16)])
+    @Test(arguments: [(CoordinatorWakeupBudget.Bucket.digests, 12, 12), (.stallRecovery, 4, 12), (.accessTriage, 15, 60), (.taskLaunch, 10, 40),
+                      (.planQueueAlert, 4, 16), (.failureWakeup, 6, 30), (.idleTakeover, 4, 20)])
     func budgetsRollAndStaySeparate(bucket: CoordinatorWakeupBudget.Bucket, firstHour: Int, perDay: Int) {
         var budget = CoordinatorWakeupBudget()
         func spend(_ time: Date) -> Int { (0..<100).count { _ in budget.consume(bucket, now: time) } }
@@ -199,7 +199,7 @@ import Testing
         let taken = old.consume(.stallRecovery, now: now)
         #expect(taken)
         var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as? [String: Any])
-        json["taskLaunch"] = nil; json["digests"] = nil; json["planQueueAlert"] = nil
+        json["taskLaunch"] = nil; json["digests"] = nil; json["planQueueAlert"] = nil; json["failureWakeup"] = nil; json["idleTakeover"] = nil
         #expect(try JSONDecoder().decode(CoordinatorWakeupBudget.self, from: JSONSerialization.data(withJSONObject: json)) == old)
 
         var state = SavedState()
@@ -212,7 +212,7 @@ import Testing
         #expect(CoordinatorActionRecord.Undo.disablePlanAutoAdvance("p").planID == "p")
     }
 
-    @Test func quotaFloorLeavesTheLastFifthToTheUser() {
+    @Test func quotaFloorLeavesTheLastTenthToTheUser() {
         let reset = now.addingTimeInterval(3600)
         func decide(_ remaining: Int?, bucket: String = "all", age: TimeInterval = 0, model: String = "haiku") -> CoordinatorQuotaFloor.Decision {
             let window = LimitWindow(id: "w", remainingPercent: remaining, durationMinutes: 300, resetsAt: reset)
@@ -221,11 +221,58 @@ import Testing
                                        ordinaryUsageAllowed: nil, fetchedAt: now.addingTimeInterval(-age))
             return CoordinatorQuotaFloor.evaluate(limits, provider: .claude, model: model, now: now)
         }
-        #expect(decide(20) == .allowed && decide(19) == .low(until: reset) && decide(0) == .low(until: reset))
+        #expect(decide(10) == .allowed && decide(9) == .low(until: reset) && decide(0) == .low(until: reset))
         #expect(decide(50, age: 1800) == .allowed && decide(50, age: 1801) == .unknown && decide(nil) == .unknown)
         // Only the windows of the model count.
         #expect(decide(5, bucket: "opus") == .allowed && decide(5, bucket: "opus", model: "claude-opus-5-6") == .low(until: reset))
         #expect(CoordinatorQuotaFloor.evaluate(nil, provider: .unreported, model: "m", now: now) == .unknown)
+    }
+
+    @Test func aLowWindowStaysLowUntilFreshLimitsItsResetOrAnotherAccount() async throws {
+        let reset = now.addingTimeInterval(7200), haiku = "haiku", opus = "claude-opus-5-6"
+        func limits(_ all: Int?, opus: Int?, at date: Date) -> AccountLimits {
+            AccountLimits(buckets: [("all", all), ("opus", opus)].map { id, left in
+                .init(id: id, name: id, windows: [.init(id: "w", remainingPercent: left, durationMinutes: 300, resetsAt: reset)])
+            }, ordinaryUsageAllowed: nil, fetchedAt: date)
+        }
+        func decide(_ lows: [CoordinatorStickyLow], _ known: AccountLimits? = nil, model: String = "haiku", at date: Date) -> CoordinatorQuotaFloor.Decision {
+            CoordinatorQuotaFloor.evaluate(known, provider: .claude, model: model, now: date, stickyLows: lows)
+        }
+        let lows = CoordinatorStickyLow.updated([], with: limits(50, opus: 5, at: now), now: now), later = now.addingTimeInterval(3600)
+        #expect(lows.map(\.windowID) == ["opus/w"])
+        // Missing and old limits stay low, but only for the models of that window.
+        #expect(decide(lows, model: opus, at: later) == .low(until: reset) && decide(lows, limits(50, opus: 5, at: now), model: opus, at: later) == .low(until: reset))
+        #expect(decide(lows, model: haiku, at: later) == .unknown && decide(lows, model: opus, at: reset) == .unknown)
+        #expect(decide(lows, limits(50, opus: 60, at: later), model: opus, at: later) == .allowed)
+        // Old limits and a window without a value prove nothing.
+        #expect(CoordinatorStickyLow.updated(lows, with: limits(50, opus: 60, at: now), now: later) == lows)
+        #expect(CoordinatorStickyLow.updated(lows, with: limits(50, opus: nil, at: later), now: later) == lows)
+        #expect(CoordinatorStickyLow.updated(lows, with: limits(50, opus: 10, at: later), now: later).isEmpty)
+        #expect(CoordinatorStickyLow(bucketID: "all", bucketName: "All", window: "w", remainingPercent: 0, resetsAt: nil).isActive(now: .distantFuture))
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent(AutonomyLedger.fileName), ledger = AutonomyLedger(file: file)
+        try await ledger.saveStickyLows(lows, for: .appClaude)
+        for expected in [true, true, true, false] { #expect(try await ledger.consumeUnknownQuotaLaunch(.appClaude, model: expected ? "a" : "b") == expected) }
+        #expect(try await ledger.consumeUnknownQuotaLaunch(.originalCodex, model: "x"))
+        // Another process finds the same state.
+        let reopened = AutonomyLedger(file: file)
+        #expect(try await reopened.stickyLows() == [.appClaude: lows])
+        #expect(try await reopened.unknownQuotaLaunches() == [.appClaude: 3, .originalCodex: 1])
+        try await reopened.endUnknownQuota(.appClaude) { $0 == "b" }
+        #expect(try await reopened.unknownQuotaLaunches()[.appClaude] == 3)
+        try await reopened.endUnknownQuota(.appClaude) { $0 == "a" }
+        try await reopened.saveStickyLows([], for: .appClaude)
+        #expect(try await reopened.unknownQuotaLaunches() == [.originalCodex: 1])
+        #expect(try await reopened.stickyLows().isEmpty)
+    }
+
+    @Test func debugOverridesNameOneAgentAndShiftTheClock() {
+        let environment = ["SWITCHBOARD_DEBUG_QUOTA": "claude-code=low, codex=unknown,antigravity=x", "SWITCHBOARD_DEBUG_CLOCK_OFFSET": "86400"]
+        #expect(AutonomyDebugOverrides.quota(.claudeCode, environment: environment) == .low(until: nil) && AutonomyDebugOverrides.quota(.codex, environment: environment) == .unknown)
+        #expect(AutonomyDebugOverrides.quota(.antigravity, environment: environment) == nil && AutonomyDebugOverrides.quota(.codex, environment: [:]) == nil)
+        #expect(AutonomyDebugOverrides.now(environment: environment).timeIntervalSinceNow > 86_000 && abs(AutonomyDebugOverrides.now(environment: [:]).timeIntervalSinceNow) < 60)
     }
 
     // MARK: Transcript and context note

@@ -124,6 +124,8 @@ import Foundation
         var roleAddOns: [String]?
         /// What the narrowed chat does not have, for the reply; nil for the project's own role.
         var disclosure: String?
+        /// The agent's limits were unknown at the check.
+        var hasUnknownQuota = false
     }
 
     /// The rights for a chat the coordinator starts in this project with these settings. Throws the reason when it may start
@@ -179,8 +181,8 @@ import Foundation
         model ?? HandoffPlanAutoAdvance.normalizedSelection(resolvedDefaultModel(agent, project: projectID))
     }
 
-    private static var coordinatorQuotaRefusal: String {
-        L10n.text("У агента осталось меньше 20 % лимита, или лимиты неизвестны.", "The agent has less than 20% of its limit left, or its limits are unknown.")
+    private static var unknownQuotaWarning: String {
+        L10n.text(" Внимание: лимиты агента неизвестны, поэтому остаток не проверен.", " Warning: the agent's limits are unknown, so the quota left was not checked.")
     }
 
     /// Agents that work without the user now, apart from the launch being checked.
@@ -199,12 +201,15 @@ import Foundation
         let ref = plan.flatMap { plan in step.map { HandoffPlanRef(planID: plan.id.lowercased(), stepID: $0.id.lowercased()) } }
         var attempts: Int? = 0
         if let ref { attempts = try? await autonomyIntake.ledger.launchAttemptCount(planID: ref.planID, stepID: ref.stepID) }
+        let unknownLaunches = try? await autonomyIntake.ledger.unknownQuotaLaunches(), clock = coordinatorAutomation.clock
+        await loadQuotaMemory()
         let decision = await AutonomyLaunchGate.evaluate(
-            entryPoint, step: approved, order: AutonomyQuotaRouter.order(state.autonomyProviderOrder), now: Date(),
+            entryPoint, step: approved, order: AutonomyQuotaRouter.order(state.autonomyProviderOrder), now: clock(),
             conditions: {
                 // Before a restart for an autonomous change no slot is free; a launch that the user asks for goes on.
                 let isDraining = entryPoint != .coordinator && autonomyDeployment.isDrainingForAutonomousRestart
-                return .init(state: state, liveSlots: isDraining ? .max : autonomousSlotsInUse(excluding: reserved ? ref : nil, cardID: cardID), realAttempts: attempts)
+                return .init(state: state, liveSlots: isDraining ? .max : autonomousSlotsInUse(excluding: reserved ? ref : nil, cardID: cardID), realAttempts: attempts,
+                             unknownQuotaLaunches: unknownLaunches)
             },
             access: { agent, model in
                 // The project may have gained secrets since the approval, so its rights are found again, not only the role.
@@ -214,8 +219,8 @@ import Foundation
                 let role = handoffStepRole(access.roleID, in: target, roleAddOns: access.roleAddOns)
                 return .init(role: role.role, baseRoleID: role.baseRoleID, profile: role.profile, runsUnderExternalBoundary: true, permissions: support)
             },
-            quota: { coordinatorQuota($0, model: launchModel($0, $1, projectID: projectID), now: Date()) },
-            refreshQuota: { await self.freshCoordinatorQuota($0, model: self.launchModel($0, $1, projectID: projectID), now: Date()) })
+            quota: { coordinatorQuota($0, model: launchModel($0, $1, projectID: projectID), now: clock()) },
+            refreshQuota: { await self.freshCoordinatorQuota($0, model: self.launchModel($0, $1, projectID: projectID), now: clock()) })
         if let reason = decision.ledgerReason, let refusal = decision.refusal {
             recordPlanDecision(tool: "autonomy_launch", reason: reason, target: "\(refusal) " + (ref.map { "\($0.planID):\($0.stepID)" } ?? cardID), allowed: false,
                                projectID: projectID, requestID: UUID().uuidString, turnID: entryPoint == .coordinator ? coordinator.activeTurn?.turnID : nil, source: "autonomy")
@@ -231,7 +236,10 @@ import Foundation
         if let refusal = decision.refusal { return refusal }
         // The caller starts the approved agent; another route of an `autoQuota` step is not what the gate allowed for it.
         guard decision.route?.agent == approved.agent, decision.route?.model == approved.model else { return .noApprovedRoute }
-        let now = Date()
+        if decision.hasUnknownQuota, entryPoint != .coordinator {
+            guard await consumeUnknownQuotaLaunch(approved.agent, model: launchModel(approved.agent, approved.model, projectID: projectID)) else { return .quotaUnknown }
+        }
+        let now = coordinatorAutomation.clock()
         guard entryPoint == .coordinator ? consumeCoordinatorBudget(.taskLaunch, now: now) : consumeAutonomyQueueBudget(now: now) else { return .budgetSpent }
         if let plan, let step {
             do { try await autonomyIntake.ledger.recordRealLaunchAttempt(planID: plan.id, stepID: step.id) } catch {
@@ -260,7 +268,7 @@ import Foundation
         func currentAccess() throws -> LaunchAccess {
             try launchAccess(projectID: projectID, agent: selection.agent, model: selection.model, effort: selection.effort, roleAddOns: roleAddOns, step: step)
         }
-        let access = try currentAccess()
+        var access = try currentAccess()
         guard let target = project(projectID) else { throw PlanRefusal(L10n.text("Целевой проект не найден.", "The target project was not found.")) }
         let role = handoffStepRole(access.roleID, in: target, roleAddOns: access.roleAddOns)
         let approved = HandoffPlanApprovedStep(agent: selection.agent, roleID: access.roleID, effectiveRoleID: role.role.id, model: selection.model, effort: selection.effort,
@@ -269,21 +277,24 @@ import Foundation
         try checkPlanAuthority(turn, launches: true)
         if let refusal = decision.refusal { throw PlanRefusal(refusal.localizedDescription()) }
         guard try currentAccess() == access else { throw PlanRefusal(AutonomyLaunchGate.Refusal.roleChanged.localizedDescription()) }
+        access.hasUnknownQuota = decision.hasUnknownQuota
         return access
     }
 
     /// The checks of a step that may launch later by itself. Slots, budgets and attempts count only at its launch, and the quota
-    /// of a queued plan too.
-    private func checkFutureLaunch(_ step: HandoffPlanStep, config: ResolvedHandoffStepConfig, turn: CoordinatorTurn, checksQuota: Bool = true) async throws {
+    /// of a queued plan too. Returns whether the limits of its agent are unknown.
+    private func checkFutureLaunch(_ step: HandoffPlanStep, config: ResolvedHandoffStepConfig, turn: CoordinatorTurn, checksQuota: Bool = true) async throws -> Bool {
         func check() throws {
             _ = try launchAccess(projectID: step.targetProjectID, agent: config.agent, model: config.model, effort: config.effort, roleAddOns: config.roleAddOns, step: step)
         }
         try check()
-        guard checksQuota else { return }
+        guard checksQuota else { return false }
         let model = launchModel(config.agent, config.model, projectID: step.targetProjectID)
-        guard await freshCoordinatorQuota(config.agent, model: model, now: Date()) == .allowed else { throw PlanRefusal(Self.coordinatorQuotaRefusal) }
+        let quota = await freshCoordinatorQuota(config.agent, model: model, now: coordinatorAutomation.clock())
+        if case .low = quota { throw PlanRefusal(AutonomyLaunchGate.Refusal.quotaLow.localizedDescription()) }
         try checkPlanAuthority(turn, launches: true)
         try check()
+        return quota == .unknown
     }
 
     /// Why a plan the coordinator manages may not launch its next step now; nil when it may.
@@ -409,6 +420,7 @@ import Foundation
             result.message += " " + L10n.text("Чат работает в роли `autonomy-no-secrets`, без секретов проекта.", "The chat has the role `autonomy-no-secrets`, without the project's secrets.")
             if let disclosure = access?.disclosure { result.message += " " + disclosure }
         }
+        if result.status != .failed, access?.hasUnknownQuota == true { result.message += Self.unknownQuotaWarning }
         if let planID, let paused = handoffPlanControl(for: planID).pausedReason {
             result.message += " " + L10n.text("Автозапуск на паузе: ", "Auto-advance is paused: ") + paused.localizedDescription()
         }
@@ -426,30 +438,41 @@ import Foundation
         return dismissed.contains(step.id.lowercased()) || dismissed.contains(step.id)
     }
 
-    /// Nothing about the unstarted step stands against its launch. A step whose card the user closed starts only when the call
-    /// names exactly this step, as the refusal asked.
-    private func checkUnstartedStep(_ index: Int, of plan: HandoffPlan, reopening reopenID: String?) throws {
+    /// Nothing about the unstarted step stands against its launch. A closed card does not: every caller is the user's own
+    /// request, which brings it back (`restoreDismissed`).
+    private func checkUnstartedStep(_ index: Int, of plan: HandoffPlan) throws {
         let step = plan.steps[index]
         guard !isStartedStep(step, of: plan), !plan.steps[(index + 1)...].contains(where: { isStartedStep($0, of: plan) }) else {
             throw PlanRefusal(L10n.text("Этот или более поздний шаг уже запущен.", "This step or a later one has already started."))
         }
-        let named = reopenID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isDismissed(step, of: plan) || named?.caseInsensitiveCompare(step.id) == .orderedSame else {
-            throw PlanRefusal(HandoffPlanPauseReason.stepDismissed.localizedDescription()
-                + L10n.text(" Её закрыл пользователь: шаг «\(step.title)», step_id `\(step.id)`. Если пользователь хочет его запустить, повтори вызов с `reopen_dismissed_step_id` этого шага.",
-                            " The user closed it: step \"\(step.title)\", step_id `\(step.id)`. If the user wants it launched, repeat the call with `reopen_dismissed_step_id` of this step."))
-        }
     }
 
-    /// Brings back the closed card of this one step. Call it right after `checkUnstartedStep`, with no wait between.
-    private func reopenIfDismissed(_ step: HandoffPlanStep, of plan: HandoffPlan, request: Request, turn: CoordinatorTurn) throws {
-        guard isDismissed(step, of: plan) else { return }
+    /// Brings back those of the steps whose cards the user closed, because the user now asks for the launch. Call it after the
+    /// last check, with no wait between. Returns the sentence for the reply; empty when none was closed.
+    private func restoreDismissed(_ steps: [HandoffPlanStep], of plan: HandoffPlan, request: Request, turn: CoordinatorTurn) throws -> String {
+        let closed = steps.filter { isDismissed($0, of: plan) }
+        guard !closed.isEmpty else { return "" }
         try checkPlanAuthority(turn, launches: true)
-        let key = step.id.lowercased()
-        mutateHandoffPlanControl(for: plan.id) { $0.dismissedStepIDs.remove(key); $0.dismissedStepIDs.remove(step.id) }
+        let now = Date()
+        mutateHandoffPlanControl(for: plan.id) { control in
+            for step in closed {
+                control.dismissedStepIDs.remove(step.id.lowercased()); control.dismissedStepIDs.remove(step.id)
+                control.dismissedRestoredAt[step.id.lowercased()] = now
+            }
+        }
         persist()
-        recordPlanDecision(tool: request.action.rawValue, reason: AgentCapabilityRecord.Reason.coordinatorRestoreDismissedStep, target: launchTarget(planID: plan.id, stepID: key),
-                           allowed: true, outcome: .succeeded, projectID: step.targetProjectID, requestID: request.id, turnID: turn.turnID)
+        for step in closed {
+            recordPlanDecision(tool: request.action.rawValue, reason: AgentCapabilityRecord.Reason.coordinatorRestoreDismissedStep,
+                               target: launchTarget(planID: plan.id, stepID: step.id.lowercased()), allowed: true, outcome: .succeeded,
+                               projectID: step.targetProjectID, requestID: request.id, turnID: turn.turnID)
+        }
+        let names = closed.map { "\($0.title) (`\($0.id)`)" }.joined(separator: ", ")
+        return L10n.text(" Возвращены закрытые карточки шагов: \(names).", " Closed step cards were brought back: \(names).")
+    }
+
+    /// Without `auto_advance` in the call the user's request runs the whole plan; any other call keeps what the plan has.
+    static func resolvedAutoAdvance(_ requested: Bool?, trigger: CoordinatorTurnTrigger, control: HandoffPlanControl) -> Bool {
+        requested ?? (trigger == .user ? true : control.queueState != nil ? control.queuedAutoAdvance == true : control.autoAdvanceEnabled)
     }
 
     /// Launches a step after all checks. No wait may stand between the last check and this call.
@@ -475,21 +498,33 @@ import Foundation
         guard !plan.steps.contains(where: { isStartedStep($0, of: plan) }) else {
             throw PlanRefusal(L10n.text("План уже начат. Следующий шаг запускает `advance_plan_step`.", "The plan has already started. `advance_plan_step` launches its next step."))
         }
-        guard handoffPlanControl(for: plan.id).queueState == nil else { throw PlanRefusal(Self.planQueuedRefusal) }
-        try checkUnstartedStep(index, of: plan, reopening: request.reopenDismissedStepID)
+        let control = handoffPlanControl(for: plan.id)
+        guard control.queueState == nil else { throw PlanRefusal(Self.planQueuedRefusal) }
+        try checkUnstartedStep(index, of: plan)
         let config = try stepConfig(step, of: plan)
         let access = try await checkLaunch(projectID: step.targetProjectID, selection: (config.agent, config.model, config.effort), roleAddOns: config.roleAddOns,
                                            cardID: HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step.id), plan: plan, step: step, turn: turn)
-        let enables = request.autoAdvance == true && !handoffPlanControl(for: plan.id).autoAdvanceEnabled
-        if enables { try await enableManagedAutoAdvance(plan, turn: turn) }
+        let autoAdvance = Self.resolvedAutoAdvance(request.autoAdvance, trigger: turn.trigger, control: control)
+        let enables = autoAdvance && !handoffPlanControl(for: plan.id).autoAdvanceEnabled
+        var hasUnknownQuota = false
+        if enables {
+            do { hasUnknownQuota = try await enableManagedAutoAdvance(plan, turn: turn) } catch let refusal as PlanRefusal where request.autoAdvance == nil {
+                throw PlanRefusal(refusal.message + L10n.text(" Только первый шаг запускает `auto_advance: false`, если пользователь этого хочет.",
+                                                              " `auto_advance: false` launches only the first step, if the user wants that."))
+            }
+        }
         do {
             guard try controlledPlan(request) == plan else { throw PlanRefusal(Self.planChangedRefusal) }
-            try checkUnstartedStep(index, of: plan, reopening: request.reopenDismissedStepID)
-            try reopenIfDismissed(step, of: plan, request: request, turn: turn)
+            try checkUnstartedStep(index, of: plan)
+            let restored = try restoreDismissed(remainingStepsForAutoAdvanceReview(plan: plan), of: plan, request: request, turn: turn)
             var result = try await launchStep(index, of: plan, config: config, access: access, sourceChatID: nil, kind: .launchPlan, reason: "coordinatorLaunchPlan")
             if enables {
                 if result.status == .failed { disableHandoffPlanAutoAdvance(planID: plan.id) } else { result.undo = .disablePlanAutoAdvance(plan.id) }
+            } else if !autoAdvance, result.status != .failed, handoffPlanControl(for: plan.id).autoAdvanceEnabled {
+                disableHandoffPlanAutoAdvance(planID: plan.id)
             }
+            if hasUnknownQuota, !access.hasUnknownQuota, result.status != .failed { result.message += Self.unknownQuotaWarning }
+            result.message += restored
             return result
         } catch {
             if enables { disableHandoffPlanAutoAdvance(planID: plan.id) }
@@ -538,14 +573,6 @@ import Foundation
             throw PlanRefusal(L10n.text("В очереди проекта уже \(AutonomyPlanQueueReconciler.maximumQueuedPerProject) планов, это предел.",
                                         "The project's queue already has \(AutonomyPlanQueueReconciler.maximumQueuedPerProject) plans, the maximum."))
         }
-        // A closed step anywhere in the plan would stop it later, when the user is away.
-        let closed = remainingStepsForAutoAdvanceReview(plan: plan).filter { isDismissed($0, of: plan) }
-        if closed.count > 1 {
-            throw PlanRefusal(L10n.text("Пользователь закрыл карточки нескольких шагов: ", "The user closed the cards of several steps: ")
-                + closed.map { "\($0.title) (`\($0.id)`)" }.joined(separator: ", ")
-                + L10n.text(". Один вызов возвращает только одну. Остальные пользователь возвращает в плане.", ". One call brings back only one. The user restores the others in the plan."))
-        }
-        if let step = closed.first, let index = plan.stepIndex(id: step.id) { try checkUnstartedStep(index, of: plan, reopening: request.reopenDismissedStepID) }
         return previous
     }
 
@@ -553,18 +580,21 @@ import Foundation
         let plan = try controlledPlan(request), previous = try checkQueuePlace(plan, request), control = handoffPlanControl(for: plan.id)
         let steps = remainingStepsForAutoAdvanceReview(plan: plan)
         guard let first = steps.first else { throw PlanRefusal(L10n.text("План уже завершён.", "The plan is already finished.")) }
+        let autoAdvance = Self.resolvedAutoAdvance(request.autoAdvance, trigger: turn.trigger, control: control)
+        var restored = ""
         var result = PlanControlResult(message: "", logged: .queuePlan, ledgerReason: AgentCapabilityRecord.Reason.coordinatorQueuePlan, title: plan.title,
                                        projectID: first.targetProjectID, planID: plan.id, summary: previous.title)
-        if control.isQuietlyQueued, control.queuePlace?.afterPlanID == previous.id.lowercased(), control.queuePlace?.autoAdvance == (request.autoAdvance == true) {
+        if control.isQuietlyQueued, control.queuePlace?.afterPlanID == previous.id.lowercased(), control.queuePlace?.autoAdvance == autoAdvance {
             result.status = .unchanged; result.logged = nil
             result.message = L10n.text("План уже стоит в очереди за «\(previous.title)».", "The plan is already queued behind \"\(previous.title)\".")
+                + (try restoreDismissed(steps, of: plan, request: request, turn: turn))
             return result
         }
-        let place = HandoffPlanQueuePlace(afterPlanID: previous.id.lowercased(), projectID: first.targetProjectID, queuedAt: Date(), autoAdvance: request.autoAdvance == true,
+        let place = HandoffPlanQueuePlace(afterPlanID: previous.id.lowercased(), projectID: first.targetProjectID, queuedAt: Date(), autoAdvance: autoAdvance,
                                           coordinatorChatID: coordinator.chat?.id)
         try await approveForQueue(plan, place: place, turn: turn) {
             guard try controlledPlan(request) == plan, try checkQueuePlace(plan, request).id == previous.id else { throw PlanRefusal(Self.planChangedRefusal) }
-            for step in steps { try reopenIfDismissed(step, of: plan, request: request, turn: turn) }
+            restored = try restoreDismissed(steps, of: plan, request: request, turn: turn)
         }
         planQueue.reconcile()
         result.message = L10n.text("План поставлен в очередь. Его первый шаг запустится сам, когда план «\(previous.title)» успешно завершится.",
@@ -574,6 +604,7 @@ import Foundation
             result.message += " " + L10n.text("Чаты плана получат роль `autonomy-no-secrets`, без секретов проекта.", "The plan's chats get the role `autonomy-no-secrets`, without the project's secrets.")
                 + " " + hidden
         }
+        result.message += restored
         return result
     }
 
@@ -652,7 +683,7 @@ import Foundation
         }
         let previous = plan.steps[previousIndex], next = plan.steps[nextIndex]
         let previousChat = try checkStepEnded(previous, of: plan)
-        try checkUnstartedStep(nextIndex, of: plan, reopening: request.reopenDismissedStepID)
+        try checkUnstartedStep(nextIndex, of: plan)
         if !next.useWorktree, previous.targetProjectID == next.targetProjectID, let branch = previousChat.worktree?.branch, let target = project(next.targetProjectID) {
             // An unknown answer counts as unmerged.
             let engine = worktrees, ref = previous.commitSHA ?? branch, path = target.path
@@ -667,23 +698,27 @@ import Foundation
         refreshHandoffPlans()
         guard try controlledPlan(request) == plan, try firstUnfinishedStep(of: plan) == first else { throw PlanRefusal(Self.planChangedRefusal) }
         _ = try checkStepEnded(previous, of: plan)
-        try checkUnstartedStep(nextIndex, of: plan, reopening: request.reopenDismissedStepID)
-        try reopenIfDismissed(next, of: plan, request: request, turn: turn)
+        try checkUnstartedStep(nextIndex, of: plan)
+        let restored = try restoreDismissed([next], of: plan, request: request, turn: turn)
         if closesStep { stageNextHandoffPlanStep(planID: plan.id, currentStepID: previous.id, summary: summary, sourceChatID: previousChat.id) }
-        return try await launchStep(nextIndex, of: plan, config: config, access: access, sourceChatID: previousChat.id, kind: .advancePlan, reason: "coordinatorAdvancePlan")
+        var result = try await launchStep(nextIndex, of: plan, config: config, access: access, sourceChatID: previousChat.id, kind: .advancePlan, reason: "coordinatorAdvancePlan")
+        result.message += restored
+        return result
     }
 
     // MARK: Auto-advance
 
-    /// Approves every remaining step in the user's place, so each one must pass the launch checks.
-    private func enableManagedAutoAdvance(_ plan: HandoffPlan, turn: CoordinatorTurn, keepingPause: HandoffPlanPauseReason? = nil, checksQuota: Bool = true,
-                                          lastCheck: () throws -> Void = {}) async throws {
+    /// Approves every remaining step in the user's place, so each one must pass the launch checks. Returns whether the limits of
+    /// one of their agents are unknown.
+    @discardableResult private func enableManagedAutoAdvance(_ plan: HandoffPlan, turn: CoordinatorTurn, keepingPause: HandoffPlanPauseReason? = nil, checksQuota: Bool = true,
+                                          lastCheck: () throws -> Void = {}) async throws -> Bool {
         try checkPlanAuthority(turn, launches: true)
+        var hasUnknownQuota = false
         guard handoffPlanControl(for: plan.id).pausedReason != .narrowAccessBlocked else { throw PlanRefusal(HandoffPlanPauseReason.narrowAccessBlocked.localizedDescription()) }
         var selections: [String: HandoffPlanStepSelectionInput] = [:], noSecrets: Set<String> = []
         for step in remainingStepsForAutoAdvanceReview(plan: plan) {
             let config = try stepConfig(step, of: plan)
-            try await checkFutureLaunch(step, config: config, turn: turn, checksQuota: checksQuota)
+            if try await checkFutureLaunch(step, config: config, turn: turn, checksQuota: checksQuota) { hasUnknownQuota = true }
             selections[step.id.lowercased()] = HandoffPlanStepSelectionInput(agent: config.agent, model: config.model, effort: config.effort,
                                                                              roleAddOns: config.roleAddOns, skipVerifyBuild: config.skipVerifyBuild)
         }
@@ -703,6 +738,7 @@ import Foundation
             throw PlanRefusal(failure.localizedDescription())
         }
         if let keepingPause { pauseHandoffPlanAutoAdvance(planID: plan.id, reason: keepingPause) }
+        return hasUnknownQuota
     }
 
     private func setAutoAdvanceFromCoordinator(_ request: Request, turn: CoordinatorTurn) async throws -> PlanControlResult {
@@ -722,10 +758,11 @@ import Foundation
             return result
         }
         if enabled {
-            try await enableManagedAutoAdvance(plan, turn: turn)
+            let hasUnknownQuota = try await enableManagedAutoAdvance(plan, turn: turn)
             result.undo = .disablePlanAutoAdvance(plan.id)
             result.message = L10n.text("Автозапуск включён. Он сработает после следующего успешно завершённого шага.",
                                        "Auto-advance is on. It takes effect after the next step that ends successfully.")
+                + (hasUnknownQuota ? Self.unknownQuotaWarning : "")
         } else {
             disableHandoffPlanAutoAdvance(planID: plan.id)
             mobileRemote.requestPublication(immediate: true)
@@ -775,17 +812,18 @@ import Foundation
                                        logged: .resumePlan, ledgerReason: "coordinatorResumePlan", title: plan.title,
                                        projectID: plan.steps.first?.targetProjectID, planID: plan.id)
         if control.autoAdvanceEnabled, let paused = control.pausedReason {
+            var hasUnknownQuota = false
             switch paused {
             case .queuedWaiting, .queuedPredecessorFailed, .queuedExpired:
                 throw PlanRefusal(paused.localizedDescription() + " " + Self.planQueuedRefusal)
             case .planModified, .coordinatorGuardrailBlocked:
-                if let place = control.queuePlace { try await approveForQueue(plan, place: place, turn: turn) } else { try await enableManagedAutoAdvance(plan, turn: turn) }
+                if let place = control.queuePlace { try await approveForQueue(plan, place: place, turn: turn) } else { hasUnknownQuota = try await enableManagedAutoAdvance(plan, turn: turn) }
             case .boundaryCrossing:
                 throw PlanRefusal(paused.localizedDescription() + L10n.text(" Следующий шаг запускает `advance_plan_step`.", " `advance_plan_step` launches the next step."))
             case _ where !paused.isTransient:
                 throw PlanRefusal(paused.localizedDescription() + L10n.text(" Возобновить может только пользователь.", " Only the user can resume it."))
             default:
-                if control.coordinatorManagedAutoAdvance == true { try await checkRemainingSteps(plan, turn: turn, checksQuota: control.queueState == nil) }
+                if control.coordinatorManagedAutoAdvance == true { hasUnknownQuota = try await checkRemainingSteps(plan, turn: turn, checksQuota: control.queueState == nil) }
                 guard resumeHandoffPlanAutoAdvance(planID: plan.id) else {
                     throw PlanRefusal((handoffPlanControl(for: plan.id).pausedReason ?? .planModified).localizedDescription())
                 }
@@ -796,6 +834,7 @@ import Foundation
             result.message = control.queueState != nil ? L10n.text("План снова в очереди. Он запустится после предыдущего плана.", "The plan is back in the queue. It starts after the previous plan.")
                 : L10n.text("Автозапуск плана возобновлён. Если шаг уже завершён, следующий запускает `advance_plan_step`.",
                                        "The plan's auto-advance is resumed. If the step has already ended, `advance_plan_step` launches the next one.")
+            if hasUnknownQuota { result.message += Self.unknownQuotaWarning }
         }
         if let chat {
             let next = await continueFromCoordinator(Request(id: request.id, token: "", sourceChatID: request.sourceChatID, action: .continueChat, chatID: chat.id,
@@ -811,11 +850,13 @@ import Foundation
         return result
     }
 
-    private func checkRemainingSteps(_ plan: HandoffPlan, turn: CoordinatorTurn, checksQuota: Bool) async throws {
+    private func checkRemainingSteps(_ plan: HandoffPlan, turn: CoordinatorTurn, checksQuota: Bool) async throws -> Bool {
         try checkPlanAuthority(turn, launches: true)
+        var hasUnknownQuota = false
         for step in remainingStepsForAutoAdvanceReview(plan: plan) {
-            try await checkFutureLaunch(step, config: try stepConfig(step, of: plan), turn: turn, checksQuota: checksQuota)
+            if try await checkFutureLaunch(step, config: try stepConfig(step, of: plan), turn: turn, checksQuota: checksQuota) { hasUnknownQuota = true }
         }
+        return hasUnknownQuota
     }
 
     // MARK: Editing

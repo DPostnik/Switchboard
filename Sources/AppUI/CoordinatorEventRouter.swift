@@ -19,6 +19,13 @@ import Foundation
     /// Stuck turns outside the external boundary; their chats are not planned again at every check.
     var unboundedTurns: Set<String> = []
     var limitsAskedAt: [AgentConnectionID: Date] = [:]
+    /// The low windows of `AutonomyLedger.stickyLows`, with every change since the app started.
+    var stickyLows: [AgentConnectionID: [CoordinatorStickyLow]] = [:]
+    var isQuotaMemoryLoaded = false
+    /// The latest write of `stickyLows`; each one waits for the one before it.
+    var quotaMemoryWrite: Task<Void, Never>?
+    /// Connections that connected since the app started: another connect is a reconnect.
+    var connectedOnce: Set<AgentConnectionID> = []
     /// Cards outside a plan that the coordinator launches now. A plan step holds its slot as `.preparing` instead.
     var launchingCards: Set<String> = []
 
@@ -27,6 +34,11 @@ import Foundation
     var digestOverride: (@MainActor (WorkspaceModel.TurnTriageTarget, String) async throws -> String)?
     /// Tests have no sandbox helper.
     var boundaryOverride: ((Chat) -> Bool)?
+    /// The clock of quota waits and launch budgets, and a quota that replaces the real one (`AutonomyDebugOverrides`).
+    var clock: () -> Date = { AutonomyDebugOverrides.now() }
+    var quotaOverride: (AgentConnectionID, _ model: String?) -> CoordinatorQuotaFloor.Decision? = { connection, _ in AutonomyDebugOverrides.quota(connection.agent) }
+    /// How long a decision waits for fresh limits. A later answer still arrives and wakes the plan queue.
+    var limitsTimeout: Duration = .seconds(5)
 
     /// A digest delayed without a known reset time is tried again after this.
     static let retryInterval: TimeInterval = 1800
@@ -158,8 +170,10 @@ import Foundation
     func consumeAutonomyQueueBudget(now: Date) -> Bool {
         var budget = state.autonomyQueueBudget ?? .init()
         guard budget.consume(now: now) else { return false }
+        let tellsLimit = budget.takeDailyLimitNotice(now: now)
         state.autonomyQueueBudget = budget
         persist()
+        if tellsLimit { planQueue.tellDailyLimit() }
         return true
     }
     func noteCoordinatorUserTurn(_ chatID: String) { updateAntiLoop { $0.recordUserTurn(chatID: chatID) } }
@@ -180,17 +194,97 @@ import Foundation
     // MARK: Quota
 
     func coordinatorQuota(_ connection: AgentConnectionID, model: String?, now: Date) -> CoordinatorQuotaFloor.Decision {
+        if let forced = coordinatorAutomation.quotaOverride(connection, model) { return forced }
         guard let provider = profile(connection).flatMap({ AgentIntegrationFactory.quotaProvider($0.engine) }) else { return .unknown }
-        return CoordinatorQuotaFloor.evaluate(agentState(connection).limits, provider: provider, model: modelCatalog(connection)?.resolveModel(model) ?? model, now: now)
+        return CoordinatorQuotaFloor.evaluate(agentState(connection).limits, provider: provider, model: quotaModel(connection, model), now: now,
+                                              stickyLows: coordinatorAutomation.stickyLows[connection] ?? [])
     }
+    private func quotaModel(_ connection: AgentConnectionID, _ model: String?) -> String? { modelCatalog(connection)?.resolveModel(model) ?? model }
     /// Reads missing or old limits once before the decision.
     func freshCoordinatorQuota(_ connection: AgentConnectionID, model: String?, now: Date) async -> CoordinatorQuotaFloor.Decision {
+        await loadQuotaMemory()
         let known = coordinatorQuota(connection, model: model, now: now)
         guard known == .unknown,
               now.timeIntervalSince(coordinatorAutomation.limitsAskedAt[connection] ?? .distantPast) >= CoordinatorAutomationRuntime.limitsAskInterval else { return known }
         coordinatorAutomation.limitsAskedAt[connection] = now
-        await refreshLimits(connection, quiet: true)
-        return coordinatorQuota(connection, model: model, now: now)
+        let answer = FirstAnswer(), timeout = coordinatorAutomation.limitsTimeout
+        await withCheckedContinuation { continuation in
+            answer.continuation = continuation
+            Task { await refreshLimits(connection, quiet: true); answer.finish() }
+            Task { try? await Task.sleep(for: timeout); answer.finish() }
+        }
+        return coordinatorQuota(connection, model: model, now: coordinatorAutomation.clock())
+    }
+    /// Resumes once, for the limits or the timeout. The provider's request cannot be cancelled, so a task group would wait for it.
+    @MainActor private final class FirstAnswer {
+        var continuation: CheckedContinuation<Void, Never>?
+        func finish() { continuation?.resume(); continuation = nil }
+    }
+
+    /// Fresh limits arrived: remembers the low windows, and ends the count of launches with unknown limits.
+    func noteCoordinatorLimits(_ limits: AccountLimits, for connection: AgentConnectionID) {
+        let runtime = coordinatorAutomation, now = runtime.clock()
+        saveQuotaMemory(connection, CoordinatorStickyLow.updated(runtime.stickyLows[connection] ?? [], with: limits, now: now))
+        guard let provider = profile(connection).flatMap({ AgentIntegrationFactory.quotaProvider($0.engine) }) else { return }
+        Task { [ledger = autonomyIntake.ledger] in
+            do {
+                try await ledger.endUnknownQuota(connection) { CoordinatorQuotaFloor.evaluate(limits, provider: provider, model: $0, now: now) != .unknown }
+            } catch { AppLog.lifecycle.error("Launches with unknown limits were not reset: \(error.localizedDescription, privacy: .public)") }
+        }
+    }
+    /// Another account may answer now: nothing known about the old one counts.
+    func forgetCoordinatorQuota(_ connection: AgentConnectionID) {
+        coordinatorAutomation.limitsAskedAt[connection] = nil
+        saveQuotaMemory(connection, [])
+        Task { [ledger = autonomyIntake.ledger] in
+            do { try await ledger.endUnknownQuota(connection) } catch {
+                AppLog.lifecycle.error("Launches with unknown limits were not reset: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+    private func saveQuotaMemory(_ connection: AgentConnectionID, _ lows: [CoordinatorStickyLow]) {
+        let runtime = coordinatorAutomation, previous = runtime.quotaMemoryWrite, forgets = lows.isEmpty && agentState(connection).limits == nil && !runtime.isQuotaMemoryLoaded
+        guard !runtime.isQuotaMemoryLoaded || runtime.stickyLows[connection] ?? [] != lows else { return }
+        runtime.stickyLows[connection] = lows
+        runtime.quotaMemoryWrite = Task {
+            await previous?.value
+            await loadQuotaMemory()
+            // The stored windows came back with the load.
+            if forgets, agentState(connection).limits == nil { runtime.stickyLows[connection] = [] }
+            do { try await autonomyIntake.ledger.saveStickyLows(runtime.stickyLows[connection] ?? [], for: connection) } catch {
+                AppLog.lifecycle.error("Low limits were not stored: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+    /// Reads once what was low before the app started. The limits known by then count over it.
+    func loadQuotaMemory() async {
+        let runtime = coordinatorAutomation
+        guard !runtime.isQuotaMemoryLoaded else { return }
+        do {
+            let stored = try await autonomyIntake.ledger.stickyLows()
+            guard !runtime.isQuotaMemoryLoaded else { return }
+            runtime.isQuotaMemoryLoaded = true
+            let now = runtime.clock()
+            for (connection, lows) in stored {
+                runtime.stickyLows[connection] = agentState(connection).limits.map { CoordinatorStickyLow.updated(lows, with: $0, now: now) } ?? lows.filter { $0.isActive(now: now) }
+            }
+        } catch { AppLog.lifecycle.error("Low limits are unreadable: \(error.localizedDescription, privacy: .public)") }
+    }
+
+    /// Takes one launch without the user from an account with unknown limits; false when none is left or the ledger failed.
+    func consumeUnknownQuotaLaunch(_ connection: AgentConnectionID, model: String?) async -> Bool {
+        (try? await autonomyIntake.ledger.consumeUnknownQuotaLaunch(connection, model: quotaModel(connection, model) ?? "", at: coordinatorAutomation.clock())) == true
+    }
+    /// Whether work without the user may still start on an account with unknown limits.
+    func allowsUnattendedUnknownQuota(_ connection: AgentConnectionID) async -> Bool {
+        guard state.isUnattendedUnknownQuotaAllowed, let launches = try? await autonomyIntake.ledger.unknownQuotaLaunches() else { return false }
+        return launches[connection, default: 0] < AutonomyUnknownQuotaPolicy.maximumLaunches
+    }
+    func setUnknownQuotaAllowUnattended(_ allowed: Bool) {
+        guard allowed != state.isUnattendedUnknownQuotaAllowed else { return }
+        state.unknownQuotaAllowUnattended = allowed
+        persist()
+        planQueue.reconcile(); autonomyBacklogExecutor.reconcile()
     }
 
     // MARK: Groups

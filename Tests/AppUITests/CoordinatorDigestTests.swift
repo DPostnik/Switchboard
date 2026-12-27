@@ -139,7 +139,7 @@ import Testing
     @Test func lowOrUnknownQuotaAndASpentBudgetDelayTheDigest() async throws {
         let fixture = try await Fixture(), model = fixture.model
         try fixture.finishWave()
-        await fixture.setQuota(19)
+        await fixture.setQuota(9)
         model.setCoordinatorAutonomyEnabled(true)
         try await fixture.settle()
         #expect(fixture.outbox.first?.state == .pending && fixture.outbox.first?.deferReason == "lowQuota" && model.coordinatorAutonomyPause != nil)

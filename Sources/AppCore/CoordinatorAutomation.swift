@@ -243,9 +243,13 @@ public struct CoordinatorAntiLoopState: Codable, Hashable, Sendable {
 /// Rolling limits of autonomous work. One kind never spends the budget of another.
 public struct CoordinatorWakeupBudget: Codable, Hashable, Sendable {
     public enum Bucket: CaseIterable, Sendable {
-        case digests, stallRecovery, accessTriage, taskLaunch, planQueueAlert
-        var perHour: Int? { switch self { case .digests: nil; case .stallRecovery, .planQueueAlert: 4; case .accessTriage: 15; case .taskLaunch: 6 } }
-        var perDay: Int { switch self { case .digests, .stallRecovery: 12; case .accessTriage: 60; case .taskLaunch: 20; case .planQueueAlert: 16 } }
+        case digests, stallRecovery, accessTriage, taskLaunch, planQueueAlert, failureWakeup, idleTakeover
+        public var perHour: Int? {
+            switch self { case .digests: nil; case .stallRecovery, .planQueueAlert, .idleTakeover: 4; case .accessTriage: 15; case .taskLaunch: 10; case .failureWakeup: 6 }
+        }
+        public var perDay: Int {
+            switch self { case .digests, .stallRecovery: 12; case .accessTriage: 60; case .taskLaunch: 40; case .planQueueAlert: 16; case .failureWakeup: 30; case .idleTakeover: 20 }
+        }
     }
     private static let hour: TimeInterval = 3600, day: TimeInterval = 24 * 3600
 
@@ -254,8 +258,10 @@ public struct CoordinatorWakeupBudget: Codable, Hashable, Sendable {
     private var accessTriage: [Date] = []
     private var taskLaunch: [Date] = []
     private var planQueueAlert: [Date] = []
+    private var failureWakeup: [Date] = []
+    private var idleTakeover: [Date] = []
     public init() {}
-    private enum CodingKeys: String, CodingKey { case digests, stallRecovery, accessTriage, taskLaunch, planQueueAlert }
+    private enum CodingKeys: String, CodingKey { case digests, stallRecovery, accessTriage, taskLaunch, planQueueAlert, failureWakeup, idleTakeover }
     /// A budget saved before a bucket existed has no key for it.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -264,6 +270,8 @@ public struct CoordinatorWakeupBudget: Codable, Hashable, Sendable {
         accessTriage = try container.decodeIfPresent([Date].self, forKey: .accessTriage) ?? []
         taskLaunch = try container.decodeIfPresent([Date].self, forKey: .taskLaunch) ?? []
         planQueueAlert = try container.decodeIfPresent([Date].self, forKey: .planQueueAlert) ?? []
+        failureWakeup = try container.decodeIfPresent([Date].self, forKey: .failureWakeup) ?? []
+        idleTakeover = try container.decodeIfPresent([Date].self, forKey: .idleTakeover) ?? []
     }
 
     public func allows(_ bucket: Bucket, now: Date) -> Bool {
@@ -278,15 +286,25 @@ public struct CoordinatorWakeupBudget: Codable, Hashable, Sendable {
         return true
     }
     private subscript(_ bucket: Bucket) -> [Date] {
-        get { switch bucket { case .digests: digests; case .stallRecovery: stallRecovery; case .accessTriage: accessTriage; case .taskLaunch: taskLaunch; case .planQueueAlert: planQueueAlert } }
-        set { switch bucket { case .digests: digests = newValue; case .stallRecovery: stallRecovery = newValue; case .accessTriage: accessTriage = newValue; case .taskLaunch: taskLaunch = newValue; case .planQueueAlert: planQueueAlert = newValue } }
+        get {
+            switch bucket {
+            case .digests: digests; case .stallRecovery: stallRecovery; case .accessTriage: accessTriage; case .taskLaunch: taskLaunch
+            case .planQueueAlert: planQueueAlert; case .failureWakeup: failureWakeup; case .idleTakeover: idleTakeover
+            }
+        }
+        set {
+            switch bucket {
+            case .digests: digests = newValue; case .stallRecovery: stallRecovery = newValue; case .accessTriage: accessTriage = newValue; case .taskLaunch: taskLaunch = newValue
+            case .planQueueAlert: planQueueAlert = newValue; case .failureWakeup: failureWakeup = newValue; case .idleTakeover: idleTakeover = newValue
+            }
+        }
     }
 }
 
 /// Autonomous work leaves the last part of the account's quota to the user. Anything but `allowed` pauses stall recovery
 /// and keeps digests in the outbox.
 public enum CoordinatorQuotaFloor {
-    public static let minimumRemainingPercent = 20
+    public static let minimumRemainingPercent = 10
     public static let maximumAge: TimeInterval = 1800
 
     public enum Decision: Equatable, Sendable {
@@ -305,8 +323,94 @@ public enum CoordinatorQuotaFloor {
         }
         let low = ScheduledLimitPolicy.windows(limits, provider: provider, model: model).filter { ($0.remainingPercent ?? 0) < minimumRemainingPercent }
         guard !low.isEmpty else { return .allowed }
-        let resets = low.compactMap(\.resetsAt)
-        return .low(until: resets.count == low.count ? resets.max() : nil)
+        return .low(until: reset(low))
+    }
+    /// The same, but a window that was low when it was last seen stays low while the limits are missing or old.
+    public static func evaluate(_ limits: AccountLimits?, provider: ScheduledLimitPolicy.Provider, model: String?, now: Date, stickyLows: [CoordinatorStickyLow]) -> Decision {
+        let decision = evaluate(limits, provider: provider, model: model, now: now)
+        guard decision == .unknown else { return decision }
+        let known = AccountLimits(buckets: stickyLows.filter { $0.isActive(now: now) }.map(\.bucket), ordinaryUsageAllowed: nil, fetchedAt: now)
+        let low = ScheduledLimitPolicy.windows(known, provider: provider, model: model)
+        return low.isEmpty ? .unknown : .low(until: reset(low))
+    }
+    /// When the last of the windows resets; nil when one of them names no time.
+    private static func reset(_ windows: [LimitWindow]) -> Date? {
+        let resets = windows.compactMap(\.resetsAt)
+        return resets.count == windows.count ? resets.max() : nil
+    }
+}
+
+/// A window of an account that had less than `CoordinatorQuotaFloor.minimumRemainingPercent` left when it was last seen. It
+/// counts as low until fresh limits show enough, its reset passes, or the account changes (`AutonomyLedger.saveStickyLows`).
+public struct CoordinatorStickyLow: Hashable, Sendable {
+    public var bucketID: String
+    public var bucketName: String
+    public var window: String
+    public var remainingPercent: Int
+    public var resetsAt: Date?
+    public init(bucketID: String, bucketName: String, window: String, remainingPercent: Int, resetsAt: Date?) {
+        self.bucketID = bucketID; self.bucketName = bucketName; self.window = window; self.remainingPercent = remainingPercent; self.resetsAt = resetsAt
+    }
+    /// Window IDs repeat between the buckets of one account.
+    public var windowID: String { bucketID + "/" + window }
+    public func isActive(now: Date) -> Bool { resetsAt.map { $0 > now } ?? true }
+    var bucket: LimitBucket {
+        .init(id: bucketID, name: bucketName, windows: [.init(id: window, remainingPercent: remainingPercent, durationMinutes: nil, resetsAt: resetsAt)])
+    }
+
+    /// What is low after fresh limits arrived. Windows they do not report, or report without a value, stay as they were.
+    public static func updated(_ known: [Self], with limits: AccountLimits, now: Date) -> [Self] {
+        let age = now.timeIntervalSince(limits.fetchedAt)
+        guard age >= 0, age <= CoordinatorQuotaFloor.maximumAge else { return known.filter { $0.isActive(now: now) } }
+        var result = Dictionary(known.map { ($0.windowID, $0) }) { $1 }
+        for bucket in limits.buckets {
+            for window in bucket.windows {
+                guard let remaining = window.remainingPercent else { continue }
+                let low = Self(bucketID: bucket.id, bucketName: bucket.name, window: window.id, remainingPercent: remaining, resetsAt: window.resetsAt)
+                result[low.windowID] = remaining < CoordinatorQuotaFloor.minimumRemainingPercent ? low : nil
+            }
+        }
+        return result.values.filter { $0.isActive(now: now) }.sorted { $0.windowID < $1.windowID }
+    }
+}
+
+/// Launches without the user while the limits of an account are unknown.
+public enum AutonomyUnknownQuotaPolicy {
+    /// Per connection, until its limits are known again (`AutonomyLedger.consumeUnknownQuotaLaunch`).
+    public static let maximumLaunches = 3
+    /// After this long the work stops waiting and asks the user.
+    public static let maximumWait: TimeInterval = 24 * 3600
+    public static let longestRetry: TimeInterval = 3600
+    /// The wait doubles from `AutonomyLaunchGate.quotaRetry` to `longestRetry`.
+    public static func retry(since: Date, now: Date) -> Date {
+        now.addingTimeInterval(min(max(now.timeIntervalSince(since), AutonomyLaunchGate.quotaRetry), longestRetry))
+    }
+}
+
+/// Reproducible live checks of quota and time, read from the app's own environment. Release builds ignore it.
+public enum AutonomyDebugOverrides {
+    /// `SWITCHBOARD_DEBUG_QUOTA="claude-code=low,codex=unknown"`: `allowed`, `low` or `unknown` per agent.
+    public static func quota(_ agent: AgentID, environment: [String: String] = ProcessInfo.processInfo.environment) -> CoordinatorQuotaFloor.Decision? {
+        #if DEBUG
+        for entry in (environment["SWITCHBOARD_DEBUG_QUOTA"] ?? "").split(separator: ",") {
+            let pair = entry.split(separator: "=").map { $0.trimmingCharacters(in: .whitespaces) }
+            guard pair.count == 2, pair[0] == agent.rawValue else { continue }
+            switch pair[1] {
+            case "allowed": return .allowed
+            case "low": return .low(until: nil)
+            case "unknown": return .unknown
+            default: return nil
+            }
+        }
+        #endif
+        return nil
+    }
+    /// `SWITCHBOARD_DEBUG_CLOCK_OFFSET`: seconds added to the clock of quota waits and launch budgets.
+    public static func now(environment: [String: String] = ProcessInfo.processInfo.environment) -> Date {
+        #if DEBUG
+        if let offset = environment["SWITCHBOARD_DEBUG_CLOCK_OFFSET"].flatMap(TimeInterval.init), offset.isFinite { return Date().addingTimeInterval(offset) }
+        #endif
+        return Date()
     }
 }
 

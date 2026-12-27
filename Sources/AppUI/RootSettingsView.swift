@@ -370,8 +370,14 @@ struct CoordinatorAutonomySettings: View {
 
     static var launchTitle: String { L10n.text("Запуск задач", "Launch tasks") }
     static var launchSummary: String {
-        L10n.text("Когда включено вместе с автономией, координатор по твоей просьбе сам запускает карточки и шаги планов: до 6 в час и 20 в сутки, при остатке лимита от 20 %. Следующие шаги его планов запускаются сами: до 20 в час и 80 в сутки. В проекте с секретами из Связки ключей агент работает без них, без внешних папок, файлов .env и браузера. Координатор не запускает задачи в проектах с ролью «Оператор», без песочницы, а без таких секретов — и в проектах с твоим Chrome или почтой. Выключение сразу ставит его планы на паузу.",
-                  "When on together with autonomy, the coordinator launches cards and plan steps itself at your request: up to 6 an hour and 20 a day, with at least 20% of the limit left. The next steps of its plans start by themselves: up to 20 an hour and 80 a day. In a project with Keychain secrets the agent works without them, outside folders, .env files and the browser. The coordinator does not launch tasks in projects with the Operator role or no sandbox, nor, without such secrets, in projects with your Chrome or mail. Turning it off pauses its plans at once.")
+        L10n.text("Когда включено вместе с автономией, координатор по твоей просьбе сам запускает карточки и шаги планов: до \(CoordinatorWakeupBudget.Bucket.taskLaunch.perHour ?? 0) в час и \(CoordinatorWakeupBudget.Bucket.taskLaunch.perDay) в сутки, при остатке лимита от \(CoordinatorQuotaFloor.minimumRemainingPercent) %. Следующие шаги его планов запускаются сами: до \(AutonomyQueueBudget.perHour) в час и \(AutonomyQueueBudget.perDay) в сутки. В проекте с секретами из Связки ключей агент работает без них, без внешних папок, файлов .env и браузера. Координатор не запускает задачи в проектах с ролью «Оператор», без песочницы, а без таких секретов — и в проектах с твоим Chrome или почтой. Выключение сразу ставит его планы на паузу.",
+                  "When on together with autonomy, the coordinator launches cards and plan steps itself at your request: up to \(CoordinatorWakeupBudget.Bucket.taskLaunch.perHour ?? 0) an hour and \(CoordinatorWakeupBudget.Bucket.taskLaunch.perDay) a day, with at least \(CoordinatorQuotaFloor.minimumRemainingPercent)% of the limit left. The next steps of its plans start by themselves: up to \(AutonomyQueueBudget.perHour) an hour and \(AutonomyQueueBudget.perDay) a day. In a project with Keychain secrets the agent works without them, outside folders, .env files and the browser. The coordinator does not launch tasks in projects with the Operator role or no sandbox, nor, without such secrets, in projects with your Chrome or mail. Turning it off pauses its plans at once.")
+    }
+
+    static var unknownQuotaTitle: String { L10n.text("Запускать и при неизвестных лимитах", "Launch with unknown limits too") }
+    static var unknownQuotaSummary: String {
+        L10n.text("Если лимиты агента не удалось узнать, без тебя начнётся не больше \(AutonomyUnknownQuotaPolicy.maximumLaunches) задач, потом работа ждёт. Твои просьбы координатору выполняются с предупреждением.",
+                  "When an agent's limits cannot be read, at most \(AutonomyUnknownQuotaPolicy.maximumLaunches) tasks start without you, then the work waits. Your own requests to the coordinator go on with a warning.")
     }
 
     static var workersTitle: String { L10n.text("Автономных агентов одновременно", "Autonomous agents at once") }
@@ -398,6 +404,9 @@ struct CoordinatorAutonomySettings: View {
             Toggle(Self.launchTitle, isOn: Binding(get: { model.state.isCoordinatorLaunchMandateEnabled }, set: { model.setCoordinatorLaunchMandateEnabled($0) }))
                 .pointingHandCursor().disabled(!model.state.isCoordinatorAutonomyEnabled)
             Text(Self.launchSummary).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Toggle(Self.unknownQuotaTitle, isOn: Binding(get: { model.state.isUnattendedUnknownQuotaAllowed }, set: { model.setUnknownQuotaAllowUnattended($0) }))
+                .pointingHandCursor().disabled(!model.state.coordinatorMayLaunch)
+            Text(Self.unknownQuotaSummary).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             AppLabeledSelect(
                 title: Self.workersTitle,
                 selection: Binding(get: { model.state.resolvedMaxConcurrentAutonomousWorkers },
@@ -476,8 +485,8 @@ struct CoordinatorAutonomySettings: View {
             L10n.text("Выключено: сбои только показываются в Обзоре.",
                       "Off: problems are only listed in Overview.")
         case .shadow:
-            L10n.text("Теневой режим: модель без инструментов называет вероятную причину сбоев (до 6 в час и 24 в сутки, при остатке лимита от 20 %). Ничего не меняет и не запускает.",
-                      "Shadow mode: a model without tools names the likely cause of problems (up to 6 an hour and 24 a day, with at least 20% quota left). Changes and starts nothing.")
+            L10n.text("Теневой режим: модель без инструментов называет вероятную причину сбоев (до 6 в час и 24 в сутки, при остатке лимита от \(CoordinatorQuotaFloor.minimumRemainingPercent) %). Ничего не меняет и не запускает.",
+                      "Shadow mode: a model without tools names the likely cause of problems (up to 6 an hour and 24 a day, with at least \(CoordinatorQuotaFloor.minimumRemainingPercent)% quota left). Changes and starts nothing.")
         case .live:
             L10n.text("Боевой режим (только проект switchboard): узкий воркер готовит фикс в worktree, 3 стадии nono проверяют и собирают его, независимая модель оценивает дифф, Watchdog ставит сборку в окно простоя, а публикация идёт после 10 минут стабильной работы. Защищённые файлы и запросы доступа уходят тебе.",
                       "Live mode (switchboard project only): a narrow worker prepares a fix in a worktree, 3 nono stages test and build it, an independent model evaluates the diff, Watchdog installs it in the idle window, and publish runs after 10 minutes of stable operation. Protected files and approval prompts go to you.")

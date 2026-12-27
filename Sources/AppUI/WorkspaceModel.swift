@@ -1234,6 +1234,8 @@ struct ChatRunState: Equatable {
         agentStates[id]?.versionIssue = nil
         agentStates[id]?.connecting = true; agentStates[id]?.connected = false
         clearLimits(id)
+        // The first connect after a start keeps what the app knew about the account.
+        if !coordinatorAutomation.connectedOnce.insert(id).inserted { forgetCoordinatorQuota(id) }
         defer { agentStates[id]?.connecting = false }
         slot.historyBackfillTask?.cancel()
         if shared { await slot.client.stop() } else { agentStates[id]?.authenticated = false }
@@ -1348,7 +1350,7 @@ struct ChatRunState: Equatable {
     }
     func logout(_ id: AgentConnectionID) async {
         guard !anyBusy, let client = client(id) else { return }
-        do { try await client.signOut(); agentStates[id]?.authenticated = false; clearLimits(id); await refreshAccount(id) }
+        do { try await client.signOut(); agentStates[id]?.authenticated = false; clearLimits(id); forgetCoordinatorQuota(id); await refreshAccount(id) }
         catch { self.error = error.localizedDescription }
     }
     /// The connection whose new chats use `SavedState.model`: the first registered one without a model catalog. Another
@@ -1414,6 +1416,7 @@ struct ChatRunState: Equatable {
             let result = try await slot.client.limits()
             guard slot.limitsRequestID == requestID, agentState(id).authenticated, agentState(id).connected else { return }
             apply(limits: result, error: nil)
+            noteCoordinatorLimits(result, for: id)
             reconcileCoordinatorDigests()
             planQueue.reconcile()
             reconcileAutonomyBacklogGrooming()
@@ -3071,7 +3074,7 @@ struct ChatRunState: Equatable {
                     if owner == id || !isRegistered(owner) { task.cancel() }
                 }
             }
-            agentStates[id]?.models = []; clearLimits(id); resetAgentState(id)
+            agentStates[id]?.models = []; clearLimits(id); forgetCoordinatorQuota(id); resetAgentState(id)
             await interruptSummaries(id, issue: L10n.text("Аккаунт изменился. Проверь итог перед новым запуском.", "The account changed. Review the summary before starting again."))
             if traits.contains(.sharedEngine), let engine = profile(id)?.engine {
                 for run in jobLedger.runs where run.engine == engine && run.status.active {

@@ -28,10 +28,13 @@ public enum AutonomyQuotaRouter {
     }
 
     /// Candidates with enough quota, best first; a later one is used only when nothing was sent to the one before.
-    /// `excluding` keeps an independent check away from the connection whose work it judges.
-    public static func select(_ candidates: [Candidate], order: [AgentID] = defaultOrder, excluding: AgentConnectionID? = nil) -> [Candidate] {
-        order.flatMap { agent in
-            candidates.filter { $0.connection.agent == agent && $0.connection != excluding && $0.quota == .allowed && !$0.model.isEmpty }
+    /// `excluding` keeps an independent check away from the connection whose work it judges. `allowUnknown` adds those with
+    /// unknown limits after all others.
+    public static func select(_ candidates: [Candidate], order: [AgentID] = defaultOrder, excluding: AgentConnectionID? = nil, allowUnknown: Bool = false) -> [Candidate] {
+        (allowUnknown ? [CoordinatorQuotaFloor.Decision.allowed, .unknown] : [.allowed]).flatMap { quota in
+            order.flatMap { agent in
+                candidates.filter { $0.connection.agent == agent && $0.connection != excluding && $0.quota == quota && !$0.model.isEmpty }
+            }
         }
     }
 }

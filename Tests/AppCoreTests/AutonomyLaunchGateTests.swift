@@ -18,6 +18,7 @@ import Testing
         var state = SavedState()
         var liveSlots = 0
         var attempts: Int? = 0
+        var unknownLaunches: [AgentConnectionID: Int]? = [:]
         var access: [AgentConnectionID: AutonomyLaunchGate.RouteAccess] = [:]
         var quota: [AgentConnectionID: CoordinatorQuotaFloor.Decision] = [:]
         var refreshed: [AgentConnectionID] = []
@@ -30,7 +31,7 @@ import Testing
         func decide(_ entry: AutonomyLaunchEntryPoint, _ step: HandoffPlanApprovedStep, order: [AgentID] = AutonomyQuotaRouter.defaultOrder, now: Date) async -> AutonomyLaunchGate.Decision {
             await AutonomyLaunchGate.evaluate(
                 entry, step: step, order: order, now: now,
-                conditions: { .init(state: self.state, liveSlots: self.liveSlots, realAttempts: self.attempts) },
+                conditions: { .init(state: self.state, liveSlots: self.liveSlots, realAttempts: self.attempts, unknownQuotaLaunches: self.unknownLaunches) },
                 access: { connection, _ in self.access[connection] }, quota: { connection, _ in self.quota[connection] ?? .unknown },
                 refreshQuota: onRefresh.map { change in { connection, _ in
                     self.refreshed.append(connection)
@@ -93,8 +94,8 @@ import Testing
 
     @Test func theCoordinatorAndTheQueueSpendSeparateBudgets() async {
         var coordinator = CoordinatorWakeupBudget(), queue = AutonomyQueueBudget()
-        #expect((0..<50).count { _ in coordinator.consume(.taskLaunch, now: now) } == 6)
-        #expect((0..<50).count { _ in queue.consume(now: now) } == 20)
+        #expect((0..<50).count { _ in coordinator.consume(.taskLaunch, now: now) } == 10)
+        #expect((0..<50).count { _ in queue.consume(now: now) } == 30)
         let app = ready()
         app.state.coordinatorWakeupBudget = coordinator
         #expect(await app.decide(.coordinator, pinned(developer), now: now).refusal == .budgetSpent)
@@ -103,9 +104,14 @@ import Testing
         #expect(await app.decide(.coordinator, pinned(developer), now: now).isAllowed)
         for entry in [AutonomyLaunchEntryPoint.coordinatorManagedAutoAdvance, .queueReconciler] { #expect(await app.decide(entry, pinned(developer), now: now).refusal == .budgetSpent) }
 
-        var total = 20
-        for hour in 1..<24 { total += (0..<50).count { _ in queue.consume(now: now.addingTimeInterval(Double(hour) * 3600)) } }
-        #expect(total == 80 && queue.allows(now: now.addingTimeInterval(47 * 3600)))
+        var total = 30, notices = 0
+        for hour in 1..<24 {
+            let time = now.addingTimeInterval(Double(hour) * 3600)
+            total += (0..<50).count { _ in queue.consume(now: time) }
+            notices += (0..<3).count { _ in queue.takeDailyLimitNotice(now: time) }
+        }
+        #expect(notices == 1)
+        #expect(total == 300 && queue.allows(now: now.addingTimeInterval(47 * 3600)))
         #expect(try! JSONDecoder().decode(AutonomyQueueBudget.self, from: JSONEncoder().encode(queue)) == queue)
     }
 
@@ -119,6 +125,7 @@ import Testing
 
     @Test func unknownAndLowQuotaStayClosedAfterOneQuietRefresh() async {
         let app = ready(), step = pinned(developer), reset = now.addingTimeInterval(500)
+        app.unknownLaunches = [claude: 3]
         app.quota[claude] = .unknown
         #expect(await app.decide(step, now: now) == .refused(.quotaUnknown, resumeAfter: now.addingTimeInterval(300)))
         app.onRefresh = { _, _ in }
@@ -308,7 +315,7 @@ import Testing
         await AutonomyLaunchGate.evaluateBacklog(
             routes: [claude, codex, antigravity].compactMap { agent in (models ?? [claude: "c", codex: "x", antigravity: "g"])[agent].map { .init(agent: agent, model: $0, effort: "high") } },
             chatAgents: [.claudeCode, .codex, .antigravity], now: now, project: { project },
-            conditions: { .init(state: app.state, liveSlots: app.liveSlots, realAttempts: app.attempts, reserveSlotForSeriousIncident: reserve) },
+            conditions: { .init(state: app.state, liveSlots: app.liveSlots, realAttempts: app.attempts, reserveSlotForSeriousIncident: reserve, unknownQuotaLaunches: app.unknownLaunches) },
             access: { agent, _ in app.access[agent] }, quota: { agent, _ in app.quota[agent] ?? .unknown },
             refreshQuota: { agent, _ in
                 app.refreshed.append(agent)
@@ -334,7 +341,7 @@ import Testing
         #expect(try await refusal { $0.attempts = 2 } == .attemptsSpent)
         #expect(try await refusal { $0.attempts = nil } == .attemptsSpent)
         // The budget is the one of the plan queue.
-        var spent = AutonomyQueueBudget(); for _ in 0..<20 { _ = spent.consume(now: now) }
+        var spent = AutonomyQueueBudget(); for _ in 0..<30 { _ = spent.consume(now: now) }
         #expect(try await refusal { $0.state.autonomyQueueBudget = spent } == .budgetSpent)
         #expect(try await refusal { $0.access = [:] } == .routeUnavailable)
         #expect(try await refusal { app in for agent in app.access.keys { app.access[agent]?.runsUnderExternalBoundary = false } } == .noExternalBoundary)
@@ -356,6 +363,45 @@ import Testing
             var closed = backlogProject; closed.chatRoleID = role
             #expect(await decide(try backlogApp(closed), closed).refusal == .roleNotAllowed)
         }
+    }
+
+    @Test func unknownLimitsAllowTheUserAndAFewOtherLaunches() async throws {
+        let app = ready(), step = pinned(developer)
+        app.quota[claude] = .unknown
+        let unattended = [AutonomyLaunchEntryPoint.coordinatorManagedAutoAdvance, .queueReconciler]
+        for used in 0..<3 {
+            app.unknownLaunches = [claude: used, codex: 3]
+            for entry in unattended {
+                let decision = await app.decide(entry, step, now: now)
+                #expect(decision.isAllowed && decision.hasUnknownQuota)
+            }
+        }
+        func refusedWithoutTheUser() async {
+            for entry in unattended { #expect(await app.decide(entry, step, now: now).refusal == .quotaUnknown) }
+            let asked = await app.decide(.coordinator, step, now: now)
+            #expect(asked.isAllowed && asked.hasUnknownQuota)
+        }
+        app.unknownLaunches = [claude: 3]; await refusedWithoutTheUser()
+        app.unknownLaunches = nil; await refusedWithoutTheUser()
+        app.unknownLaunches = [:]; app.state.unknownQuotaAllowUnattended = false; await refusedWithoutTheUser()
+        app.quota[claude] = .low(until: nil)
+        #expect(await app.decide(.coordinator, step, now: now).refusal == .quotaLow)
+
+        // An agent with known quota comes before a preferred one without.
+        app.state.unknownQuotaAllowUnattended = nil
+        app.quota = [antigravity: .unknown, codex: .low(until: nil), claude: .allowed]
+        let route = await app.decide(routed(developer, [antigravity, codex, claude]), now: now)
+        #expect(route.route?.agent == claude && !route.hasUnknownQuota)
+        app.quota[claude] = .low(until: nil)
+        #expect(await app.decide(routed(developer, [antigravity, codex, claude]), now: now).route?.agent == antigravity)
+
+        let backlog = try backlogApp()
+        for agent in [claude, codex, antigravity] { backlog.quota[agent] = .unknown }
+        let item = await decide(backlog, backlogProject)
+        #expect(item.isAllowed && item.hasUnknownQuota)
+        #expect(AutonomyUnknownQuotaPolicy.retry(since: now, now: now) == now.addingTimeInterval(300))
+        #expect(AutonomyUnknownQuotaPolicy.retry(since: now.addingTimeInterval(-900), now: now) == now.addingTimeInterval(900))
+        #expect(AutonomyUnknownQuotaPolicy.retry(since: now.addingTimeInterval(-90_000), now: now) == now.addingTimeInterval(3600))
     }
 
     @Test func aSeriousIncidentKeepsOneSlotFreeOfBacklogWork() async throws {
@@ -380,7 +426,8 @@ import Testing
         for listed in [[], ["other"]] { project.autonomyAllowedProviders = listed; #expect(await decide(app, project).refusal == .noAllowedProvider) }
         #expect(await decide(app, backlogProject, models: [antigravity: ""]).refusal == .noAllowedProvider)
 
-        // Unknown limits are asked for once and stay closed.
+        // Unknown limits are asked for once and stay closed after the last launch without them.
+        app.unknownLaunches = [codex: 3]
         project.autonomyAllowedProviders = ["codex"]; app.quota[codex] = .unknown
         #expect(await decide(app, project) == .refused(.quotaUnknown, resumeAfter: now.addingTimeInterval(300)) && app.refreshed == [codex])
         app.onRefresh = { app, agent in app.quota[agent] = .allowed }

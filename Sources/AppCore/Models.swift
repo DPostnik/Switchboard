@@ -586,6 +586,9 @@ public struct SavedState: Codable, Sendable {
     }
     public var autonomyQueueBudget: AutonomyQueueBudget?
     public var autonomyGroomingBudget: AutonomyGroomingBudget?
+    /// Work without the user may start a few times while the limits of its agent are unknown (`AutonomyUnknownQuotaPolicy`); absent means yes.
+    public var unknownQuotaAllowUnattended: Bool?
+    public var isUnattendedUnknownQuotaAllowed: Bool { unknownQuotaAllowUnattended ?? true }
     public init() {}
 
     /// Move onto a project's position: before it when moving up, after it when moving down.

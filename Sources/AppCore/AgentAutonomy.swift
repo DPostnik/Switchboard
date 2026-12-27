@@ -204,7 +204,7 @@ public enum AgentAutonomy {
                     : "When asked to prepare a handoff or split work to another project/branch, call `list_projects` then `prepare_handoff` with a registered project (arbitrary paths are refused), short title and self-contained prompt (default `worktree: false`; set `worktree: true` only when the user explicitly asks for a separate branch/worktree or parallel edits in the same repo).")
             }
             if capabilities.handoffPlan {
-                rules.append("For `/handoff-plan` use `create_handoff_plan` (up to 15 steps) and `complete_handoff_step`; agents never enable auto-advance.")
+                rules.append("For `/handoff-plan` use `create_handoff_plan` (up to 15 steps) and `complete_handoff_step`" + (capabilities.coordinator ? "." : "; agents never enable auto-advance."))
             }
             let reader = !compact && capabilities.inspect ? " for `inspect_chat`" : ""
             rules.append("When the user names a model or effort, pass `model` (aliases like `neon`, `opus`, `sol` work) and `effort`; otherwise leave them empty and do not choose a model for the user. Handoffs and plans show a confirmation card and launch nothing on their own; a `switchboard-chat:<UUID>` link is attached automatically\(reader).")

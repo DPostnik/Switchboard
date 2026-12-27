@@ -27,7 +27,8 @@ MAX_CRITERIA_BYTES = 4096
 MAX_SUMMARY_BYTES = 4096
 MAX_PROJECT_BYTES = 1024
 
-# Argument name -> whether the tool requires it.
+# Argument name -> whether the tool requires it. An absent `auto_advance` stays absent: the app chooses the default.
+# `reopen_dismissed_step_id` is accepted from older prompts; the app brings back closed cards without it.
 ARGUMENTS = {
     "send_chat_message": {"chat_id": True, "text": True, "interrupt_if_busy": False, "reason": True},
     "stop_chat": {"chat_id": True, "reason": True},

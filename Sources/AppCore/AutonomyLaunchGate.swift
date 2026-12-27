@@ -61,9 +61,10 @@ public enum AutonomyConcurrencyPolicy {
 /// Stops a flood of launches that no model asked for (auto-advance, the plan queue and the backlog). Apart from
 /// `CoordinatorWakeupBudget.Bucket.taskLaunch`, which limits the coordinator's own turns.
 public struct AutonomyQueueBudget: Codable, Hashable, Sendable {
-    public static let perHour = 20, perDay = 80
+    public static let perHour = 30, perDay = 300
     private static let hour: TimeInterval = 3600, day: TimeInterval = 24 * 3600
     private var launches: [Date] = []
+    private var dailyLimitToldAt: Date?
     public init() {}
 
     public func allows(now: Date) -> Bool {
@@ -73,6 +74,13 @@ public struct AutonomyQueueBudget: Codable, Hashable, Sendable {
     public mutating func consume(now: Date) -> Bool {
         guard allows(now: now) else { return false }
         launches = launches.filter { now.timeIntervalSince($0) < Self.day } + [now]
+        return true
+    }
+    /// True once a day while the daily limit is reached. So many launches point to a loop, and the user hears of it.
+    public mutating func takeDailyLimitNotice(now: Date) -> Bool {
+        guard launches.count(where: { now.timeIntervalSince($0) < Self.day }) >= Self.perDay,
+              dailyLimitToldAt.map({ now.timeIntervalSince($0) >= Self.day }) ?? true else { return false }
+        dailyLimitToldAt = now
         return true
     }
 }
@@ -87,7 +95,7 @@ public enum AutonomyAntiSpinPolicy {
 /// The one check before any launch that the user does not make. It changes nothing: after `isAllowed` the caller takes the
 /// budget and records the attempt; after a refusal it records only `Decision.ledgerReason`.
 public enum AutonomyLaunchGate {
-    /// An account whose limits are unknown is asked again after this long.
+    /// An account whose limits are unknown is asked again after this long, and then ever later (`AutonomyUnknownQuotaPolicy.retry`).
     public static let quotaRetry: TimeInterval = 300
 
     public enum Refusal: Equatable, CaseIterable, Sendable {
@@ -134,7 +142,8 @@ public enum AutonomyLaunchGate {
             case .quotaUnknown:
                 L10n.text("Лимиты агента неизвестны или устарели.", "The agent's limits are unknown or out of date.", language: language)
             case .quotaLow:
-                L10n.text("У агента осталось меньше 20 % лимита.", "The agent has less than 20% of its limit left.", language: language)
+                L10n.text("У агента осталось меньше \(CoordinatorQuotaFloor.minimumRemainingPercent) % лимита.",
+                          "The agent has less than \(CoordinatorQuotaFloor.minimumRemainingPercent)% of its limit left.", language: language)
             case .projectNotAutonomous:
                 L10n.text("В настройках проекта не разрешено выполнять задачи бэклога без пользователя.", "The project settings do not allow backlog tasks without the user.", language: language)
             case .noAllowedProvider:
@@ -149,10 +158,14 @@ public enum AutonomyLaunchGate {
         public let refusal: Refusal?
         /// When asking again makes sense; nil when only a change of the settings or the user helps, or the time is unknown.
         public let resumeAfter: Date?
+        /// The limits of `route` are unknown. Without the user such a launch also takes one of `AutonomyUnknownQuotaPolicy.maximumLaunches`.
+        public var hasUnknownQuota = false
         public var isAllowed: Bool { refusal == nil }
         public var ledgerReason: String? { refusal == nil ? nil : AgentCapabilityRecord.Reason.autonomyLaunchGateRefused }
 
-        static func allowed(_ route: HandoffPlanApprovedRoute?) -> Self { .init(route: route, refusal: nil, resumeAfter: nil) }
+        static func allowed(_ route: HandoffPlanApprovedRoute?, hasUnknownQuota: Bool = false) -> Self {
+            .init(route: route, refusal: nil, resumeAfter: nil, hasUnknownQuota: hasUnknownQuota)
+        }
         static func refused(_ refusal: Refusal, resumeAfter: Date? = nil) -> Self { .init(route: nil, refusal: refusal, resumeAfter: resumeAfter) }
     }
 
@@ -166,13 +179,17 @@ public enum AutonomyLaunchGate {
         var liveSlots: Int
         var realAttempts: Int?
         var reserveSlotForSeriousIncident: Bool
+        var allowsUnknownQuota: Bool
+        var unknownQuotaLaunches: [AgentConnectionID: Int]?
         /// `liveSlots` is `AutonomyConcurrencyPolicy.liveSlotCount`; `realAttempts` is 0 for a card outside a plan.
         /// `reserveSlotForSeriousIncident`: a P0 or P1 incident is ready for its repair, which has no slot yet.
-        public init(state: SavedState, liveSlots: Int, realAttempts: Int?, reserveSlotForSeriousIncident: Bool = false) {
+        /// `unknownQuotaLaunches`: `AutonomyLedger.unknownQuotaLaunches`; nil when unreadable, which allows none.
+        public init(state: SavedState, liveSlots: Int, realAttempts: Int?, reserveSlotForSeriousIncident: Bool = false, unknownQuotaLaunches: [AgentConnectionID: Int]?) {
             mayLaunch = state.coordinatorMayLaunch; breaker = state.autonomyCircuitBreaker
             maxConcurrent = state.resolvedMaxConcurrentAutonomousWorkers
             coordinatorBudget = state.coordinatorWakeupBudget ?? .init(); queueBudget = state.autonomyQueueBudget ?? .init()
             self.liveSlots = liveSlots; self.realAttempts = realAttempts; self.reserveSlotForSeriousIncident = reserveSlotForSeriousIncident
+            allowsUnknownQuota = state.isUnattendedUnknownQuotaAllowed; self.unknownQuotaLaunches = unknownQuotaLaunches
         }
     }
 
@@ -208,7 +225,8 @@ public enum AutonomyLaunchGate {
         isolation: isolated (any Actor)? = #isolation
     ) async -> Decision {
         guard entryPoint != .manualUI else { return .allowed(nil) }
-        return await decide(routing: step.routingMode, order: order, now: now, quota: quota, refreshQuota: refreshQuota, isolation: isolation) {
+        return await decide(routing: step.routingMode, order: order, now: now, quota: quota, refreshQuota: refreshQuota,
+                            allowsUnknown: { allowsUnknownQuota(entryPoint, $0, conditions()) }, isolation: isolation) {
             if let refusal = refusal(entryPoint, conditions(), now: now) { return .failure(.init(refusal: refusal)) }
             return routes(step, access: access)
         }
@@ -236,7 +254,8 @@ public enum AutonomyLaunchGate {
         refreshQuota: ((AgentConnectionID, _ model: String?) async -> CoordinatorQuotaFloor.Decision)? = nil,
         isolation: isolated (any Actor)? = #isolation
     ) async -> Decision {
-        await decide(routing: .autoQuota, order: order, now: now, quota: quota, refreshQuota: refreshQuota, isolation: isolation) {
+        await decide(routing: .autoQuota, order: order, now: now, quota: quota, refreshQuota: refreshQuota,
+                     allowsUnknown: { allowsUnknownQuota(.backlogExecutor, $0, conditions()) }, isolation: isolation) {
             if let refusal = refusal(.backlogExecutor, conditions(), now: now) { return .failure(.init(refusal: refusal)) }
             guard let project = project(), !project.isRemoved, project.resolvedAutonomyMode >= .branchOnly else { return .failure(.init(refusal: .projectNotAutonomous)) }
             let allowed = AutonomyBacklogGroomer.allowedProviders(for: project, chatAgents: chatAgents)
@@ -261,6 +280,7 @@ public enum AutonomyLaunchGate {
         routing: HandoffStepRoutingMode?, order: [AgentID], now: Date,
         quota: (AgentConnectionID, String?) -> CoordinatorQuotaFloor.Decision,
         refreshQuota: ((AgentConnectionID, String?) async -> CoordinatorQuotaFloor.Decision)?,
+        allowsUnknown: (AgentConnectionID) -> Bool,
         isolation: isolated (any Actor)?,
         usableRoutes: () -> Result<[HandoffPlanApprovedRoute], RefusalError>
     ) async -> Decision {
@@ -280,12 +300,23 @@ public enum AutonomyLaunchGate {
             }
             decisions.removeAll { !usable.contains($0.route) }
         }
-        if let route = choose(decisions, routing: routing, order: order) { return .allowed(route) }
+        let choices = decisions.filter { $0.quota != .unknown || allowsUnknown($0.route.agent) }
+        if let choice = choose(choices, routing: routing, order: order) { return .allowed(choice.route, hasUnknownQuota: choice.quota == .unknown) }
         if decisions.contains(where: { $0.quota == .unknown }) { return .refused(.quotaUnknown, resumeAfter: now.addingTimeInterval(quotaRetry)) }
         let resets = decisions.compactMap { decision -> Date? in if case .low(let until) = decision.quota { until } else { nil } }
         // Every route left has quota, but the router does not know its agent or it names no model.
         guard decisions.contains(where: { $0.quota != .allowed }) else { return .refused(.noApprovedRoute) }
         return .refused(.quotaLow, resumeAfter: resets.min())
+    }
+
+    /// The user's own request may go on without known limits. Other launches may a few times, so that an account whose limits
+    /// cannot be read does not stop the work at once.
+    private static func allowsUnknownQuota(_ entryPoint: AutonomyLaunchEntryPoint, _ connection: AgentConnectionID, _ now: Conditions) -> Bool {
+        switch entryPoint {
+        case .manualUI, .coordinator: true
+        case .coordinatorManagedAutoAdvance, .queueReconciler, .backlogExecutor:
+            now.allowsUnknownQuota && now.unknownQuotaLaunches.map { $0[connection, default: 0] < AutonomyUnknownQuotaPolicy.maximumLaunches } == true
+        }
     }
 
     private struct RefusalError: Error { let refusal: Refusal }
@@ -329,11 +360,11 @@ public enum AutonomyLaunchGate {
     }
 
     private static func choose(_ decisions: [(route: HandoffPlanApprovedRoute, quota: CoordinatorQuotaFloor.Decision)],
-                               routing: HandoffStepRoutingMode?, order: [AgentID]) -> HandoffPlanApprovedRoute? {
+                               routing: HandoffStepRoutingMode?, order: [AgentID]) -> (route: HandoffPlanApprovedRoute, quota: CoordinatorQuotaFloor.Decision)? {
         // A pinned step may leave the model to the project's default and name an agent the router does not order.
-        guard routing == .autoQuota else { return decisions.first { $0.quota == .allowed }?.route }
+        guard routing == .autoQuota else { return decisions.first { $0.quota == .allowed } ?? decisions.first { $0.quota == .unknown } }
         let candidates = decisions.map { AutonomyQuotaRouter.Candidate(connection: $0.route.agent, model: $0.route.model ?? "", quota: $0.quota) }
-        guard let best = AutonomyQuotaRouter.select(candidates, order: order).first else { return nil }
-        return decisions.first { $0.route.agent == best.connection && $0.route.model == best.model && $0.quota == .allowed }?.route
+        guard let best = AutonomyQuotaRouter.select(candidates, order: order, allowUnknown: true).first else { return nil }
+        return decisions.first { $0.route.agent == best.connection && $0.route.model == best.model && $0.quota == best.quota }
     }
 }

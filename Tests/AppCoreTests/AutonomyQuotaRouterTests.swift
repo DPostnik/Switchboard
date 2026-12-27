@@ -31,8 +31,9 @@ private final class Budget {
                           ordinaryUsageAllowed: nil, fetchedAt: self.now)
         }
         func quota(_ remaining: Int) -> CoordinatorQuotaFloor.Decision { CoordinatorQuotaFloor.evaluate(limits(remaining), provider: .claude, model: "m", now: now) }
-        #expect(AutonomyQuotaRouter.select([candidate(antigravity, quota(19)), candidate(codex, .unknown), candidate(claude, quota(20))]).map(\.connection) == [claude])
-        #expect(AutonomyQuotaRouter.select([candidate(antigravity, quota(19)), candidate(codex, .unknown)]).isEmpty)
+        #expect(AutonomyQuotaRouter.select([candidate(antigravity, quota(9)), candidate(codex, .unknown), candidate(claude, quota(10))]).map(\.connection) == [claude])
+        #expect(AutonomyQuotaRouter.select([candidate(antigravity, quota(9)), candidate(codex, .unknown)]).isEmpty)
+        #expect(AutonomyQuotaRouter.select([candidate(antigravity, .unknown), candidate(codex, quota(9)), candidate(claude)], allowUnknown: true).map(\.connection) == [claude, antigravity])
     }
 
     @Test func anIndependentCheckLeavesOutTheWorkersConnection() {

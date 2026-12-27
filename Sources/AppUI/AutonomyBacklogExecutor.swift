@@ -308,6 +308,9 @@ extension WorkspaceModel {
     private var testLogs: [UUID: String] = [:]
     /// Items and runs that wait for a time.
     private var notBefore: [String: Date] = [:]
+    /// Since when the limits for an item have been unknown.
+    /// shortcut: in memory, because an unclaimed item has no row, so a restart starts the day of `AutonomyUnknownQuotaPolicy.maximumWait` again; store it when items wait across restarts often.
+    private var quotaUnknownSince: [String: Date] = [:]
     private var refusals: [String: AutonomyLaunchGate.Refusal] = [:]
     private var lastProject: UUID?
     /// Base commits whose own checks fail, and what is known about base commits with this command.
@@ -774,9 +777,20 @@ extension WorkspaceModel {
         try requireGoing(id)
         guard let route = decision.route, let modelName = route.model else {
             let refusal = decision.refusal ?? .noApprovedRoute
+            if refusal == .quotaUnknown {
+                let now = model.coordinatorAutomation.clock(), since = quotaUnknownSince[first.itemKey] ?? now
+                quotaUnknownSince[first.itemKey] = since
+                guard now.timeIntervalSince(since) < AutonomyUnknownQuotaPolicy.maximumWait else {
+                    quotaUnknownSince[first.itemKey] = nil
+                    throw Halt.quarantine(.quotaUnknown)
+                }
+                throw Halt.wait(.refused(refusal), .queuedQuotaWait, until: AutonomyUnknownQuotaPolicy.retry(since: since, now: now))
+            }
+            quotaUnknownSince[first.itemKey] = nil
             throw refusal == .attemptsSpent ? Halt.quarantine(.attemptsSpent)
                 : Halt.wait(.refused(refusal), refusal.backlogWaitState ?? .queued, until: decision.resumeAfter ?? Date().addingTimeInterval(retryInterval))
         }
+        quotaUnknownSince[first.itemKey] = nil
 
         let place = try? await AutonomyBacklogClone.locate(project)
         if provisional.contains(id) || first.clonePath == nil {
@@ -794,7 +808,13 @@ extension WorkspaceModel {
         }
         guard let place, var run = run(id) else { throw Halt.notPrepared }
         try requireGoing(id)
-        guard model.consumeAutonomyQueueBudget(now: Date()) else { throw Halt.wait(.refused(.budgetSpent), .queuedCapacityWait, until: Date().addingTimeInterval(retryInterval)) }
+        if decision.hasUnknownQuota {
+            guard await model.consumeUnknownQuotaLaunch(route.agent, model: modelName) else {
+                throw Halt.wait(.refused(.quotaUnknown), .queuedQuotaWait, until: Date().addingTimeInterval(AutonomyLaunchGate.quotaRetry))
+            }
+            try requireGoing(id)
+        }
+        guard model.consumeAutonomyQueueBudget(now: model.coordinatorAutomation.clock()) else { throw Halt.wait(.refused(.budgetSpent), .queuedCapacityWait, until: Date().addingTimeInterval(retryInterval)) }
 
         if run.clonePath == nil {
             let path = clonesRoot.appendingPathComponent(GitWorktrees.slug(project.name)).appendingPathComponent("backlog-" + run.runID.uuidString.prefix(8).lowercased()).path
@@ -852,19 +872,21 @@ extension WorkspaceModel {
             let choice = model.resolveValidatedHandoffModelAndEffort(agent: agent, model: nil, effort: effort, project: project.id)
             return .init(agent: agent, model: choice.model, effort: choice.effort)
         }
-        let attempts = await attempts(run)
+        let attempts = await attempts(run), unknownLaunches = try? await intake.ledger.unknownQuotaLaunches()
+        await model.loadQuotaMemory()
         let decision = await AutonomyLaunchGate.evaluateBacklog(
-            routes: routes, chatAgents: used, order: AutonomyQuotaRouter.order(model.state.autonomyProviderOrder), now: Date(),
+            routes: routes, chatAgents: used, order: AutonomyQuotaRouter.order(model.state.autonomyProviderOrder), now: model.coordinatorAutomation.clock(),
             project: { model.project(project.id) },
-            conditions: { .init(state: model.state, liveSlots: model.autonomousSlotsInUse(backlogRun: run.runID), realAttempts: attempts, reserveSlotForSeriousIncident: reservesSlot) },
+            conditions: { .init(state: model.state, liveSlots: model.autonomousSlotsInUse(backlogRun: run.runID), realAttempts: attempts, reserveSlotForSeriousIncident: reservesSlot,
+                                unknownQuotaLaunches: unknownLaunches) },
             access: { agent, _ in
                 guard let target = model.project(project.id), let support = model.agentState(agent).descriptor?.permissions,
                       let role = AgentRoleCatalog.internalRole(AgentRoleID.autonomyBacklogWorker) else { return nil }
                 // The boundary itself is proved with the worker's own chat, before anything is sent.
                 return .init(role: role, baseRoleID: target.chatRole(model.roleCatalog).id, profile: role.profile(for: target, catalog: model.roleCatalog), runsUnderExternalBoundary: true, permissions: support)
             },
-            quota: { model.coordinatorQuota($0, model: $1, now: Date()) },
-            refreshQuota: { await self.model.freshCoordinatorQuota($0, model: $1, now: Date()) })
+            quota: { model.coordinatorQuota($0, model: $1, now: model.coordinatorAutomation.clock()) },
+            refreshQuota: { await self.model.freshCoordinatorQuota($0, model: $1, now: self.model.coordinatorAutomation.clock()) })
         if let reason = decision.ledgerReason, let refusal = decision.refusal, refusals[run.itemKey] != refusal { await record(run, "\(refusal) \(run.itemKey)", .denied, reason) }
         refusals[run.itemKey] = decision.refusal
         return decision

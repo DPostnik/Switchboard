@@ -1025,9 +1025,9 @@ CHAT_CONTROL_TOOLS = [
         ["proposal_id", "reason"], for_chat=False),
     _chat_control_tool(
         "launch_plan",
-        "Launch the first step of a plan that has not started. `auto_advance` also lets later steps start by themselves.",
+        "Launch the first step of a plan that has not started; later steps start by themselves. Pass `auto_advance: false` only when the user asks for step by step. Brings back closed step cards.",
         {"plan_id": {"type": "string"}, "auto_advance": {"type": "boolean"},
-         "reopen_dismissed_step_id": {"type": "string", "description": "Only when the user wants the closed step that a refusal named"}},
+         "reopen_dismissed_step_id": {"type": "string", "description": "Not needed: a launch brings back closed cards"}},
         ["plan_id", "reason"], for_chat=False),
     _chat_control_tool(
         "pause_plan",
@@ -1065,7 +1065,7 @@ CHAT_CONTROL_TOOLS = [
         ["plan_id", "reason"], for_chat=False),
     _chat_control_tool(
         "queue_plan",
-        "Queue a plan that has not started; its first step launches after `after_plan_id` ends well.",
+        "Queue a plan that has not started; its first step launches after `after_plan_id` ends well, and later steps follow unless `auto_advance` is false.",
         {"plan_id": {"type": "string"}, "after_plan_id": {"type": "string"}, "auto_advance": {"type": "boolean"},
          "reopen_dismissed_step_id": {"type": "string"}},
         ["plan_id", "after_plan_id", "reason"], for_chat=False),

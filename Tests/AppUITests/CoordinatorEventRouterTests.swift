@@ -80,7 +80,7 @@ import Testing
 
     @Test func everyGuardLeavesTheTurnAlone() async throws {
         let guards: [(String, @MainActor (Fixture) async throws -> Void)] = [
-            ("low quota", { await $0.setQuota(19) }),
+            ("low quota", { await $0.setQuota(9) }),
             ("unknown quota", { await $0.setQuota(80, age: 3600) }),
             ("operator", { try $0.change("a") { $0.roleID = AgentRoleID.fullOperator } }),
             ("no boundary", { $0.model.coordinatorAutomation.boundaryOverride = { _ in false } }),

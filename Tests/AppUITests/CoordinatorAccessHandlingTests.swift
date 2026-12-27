@@ -111,7 +111,7 @@ import Testing
                 $0.access.holdDuration = .milliseconds(100)
                 $0.access.triageOverride = { _, _ in try? await Task.sleep(for: .milliseconds(400)); return .init(decision: .allowOnce, reason: "late") }
             }),
-            ("low quota", .escalated, { await $0.setQuota(19) }),
+            ("low quota", .escalated, { await $0.setQuota(9) }),
             ("spent budget", .escalated, {
                 var budget = CoordinatorWakeupBudget()
                 for _ in 0..<15 { _ = budget.consume(.accessTriage, now: Date()) }

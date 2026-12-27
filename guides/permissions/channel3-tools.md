@@ -189,7 +189,8 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     app code and starts no coordinator turn. Digests use `AgentGenerationRunner.coordinatorDigest`
     without tools. Stall recovery needs an unchanged silent turn without an open tool call or card, a
     role other than `Operator`, an eligible external boundary, `CoordinatorAntiLoopState`,
-    `CoordinatorWakeupBudget` and `CoordinatorQuotaFloor`; it sends only `coordinatorContinueText`.
+    `CoordinatorWakeupBudget` (`failureWakeup` 6 an hour, 30 a day and `idleTakeover` 4 an hour, 20 a day are reserved and
+    unused) and `CoordinatorQuotaFloor`; it sends only `coordinatorContinueText`.
     A stop without a continuation stays paused as `.coordinator` and waits for the user in Overview.
   - `send_chat_message` (`.user`; 1..16000 B) goes directly to any active chat, also with mail, My
     Chrome, Keychain items or `Operator` (user decision 2026-12-24), with the coordinator badge and
@@ -205,7 +206,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     and a yellow verdict; red requests, coordinators, archived chats and scheduled records are never
     checked. The check is `AgentGenerationRunner.coordinatorAccessTriage` without tools (25 s, input in
     `<pending-approval-<nonce> untrusted-data="true">`), within the `accessTriage` budget (15 an hour,
-    60 a day) and at 20% quota or more. The answer is `allow_once` or `escalate`; `suggestDeny` is only
+    60 a day) and at 10% quota or more. The answer is `allow_once` or `escalate`; `suggestDeny` is only
     a hint on the card, and the app never sends a denial by itself.
     - `trial` (default) notifies at once, shows the recommendation and counts the user's answers
       (`coordinatorAccessTrialStats`: ready at 20 observations and no allowed-but-declined case).
@@ -239,11 +240,22 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     - **`AutonomyLaunchGate`** decides every launch of a card or step without the user's click, before the checks
       end and again when the step holds its slot (`.preparing`): mandate, circuit breaker (a damaged stored state
       is open), at most 2 real attempts per step (`launch_attempts` in `autonomy-ledger.sqlite`), 1-3 agents at
-      once (`maxConcurrentAutonomousWorkers`, default 2, counted live with the fix worker), quota of 20% or more
-      and the budget: `taskLaunch` (6 an hour, 20 a day) at the user's request, `AutonomyQueueBudget` (20 an hour,
-      80 a day) for auto-advance. A refusal costs no budget and no attempt. The user's own launches skip it.
-    - `launch_plan` and `advance_plan_step` refuse a step whose card the user closed and name its ID and title. The
-      same ID in `reopen_dismissed_step_id` brings back this step only, after all checks passed.
+      once (`maxConcurrentAutonomousWorkers`, default 2, counted live with the fix worker), quota of 10% or more
+      (`CoordinatorQuotaFloor`) and the budget: `taskLaunch` (10 an hour, 40 a day) at the user's request, `AutonomyQueueBudget`
+      (30 an hour, 300 a day, one notice a day at the daily limit) for auto-advance. A refusal costs no budget and no attempt.
+      The user's own launches skip it.
+    - **Sticky low (`CoordinatorStickyLow`, `quota_sticky_lows` in `autonomy-ledger.sqlite`):** a window last seen below the floor
+      stays low while the limits are missing or old, also after a restart, until fresh limits show 10% or more, its reset passes,
+      or the account reconnects or changes. A plan that waits for a low window is tried again at its reset.
+    - **Unknown limits (not sticky low):** the app waits at most 5 s for fresh ones. A launch in the user's turn then goes on with
+      a warning. Auto-advance, the queue and the backlog get 3 launches per connection until its limits are known again
+      (`quota_unknown_launches`; none with `SavedState.unknownQuotaAllowUnattended` off or an unreadable ledger), and an agent with
+      known quota comes first. Then the work waits (retries from 5 minutes to an hour) and after 24 hours stops for the user.
+    - **`auto_advance`:** absent in a user turn means on for `launch_plan` and `queue_plan`; `false` launches step by step. An
+      absent value outside a user turn keeps the plan's own setting.
+    - **Closed step cards:** `launch_plan` and `queue_plan` bring back every closed card of the remaining steps, `advance_plan_step`
+      only its own step, after all checks passed; each has a ledger row, `dismissedRestoredAt` and a place in the reply.
+      `reopen_dismissed_step_id` is still accepted but not needed. A card closed later stops the plan (`stepDismissed`).
     - `advance_plan_step` refuses after a busy, waiting, failed or `not_done` step, with unmerged worktree
       commits, and without `summary` for a step its agent did not complete.
     - Edits touch only steps that have not started. Auto-advance stays bound only when the plan matched its
@@ -267,7 +279,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
         it launches nothing until the plan is resumed. `pause_plan`, `dequeue_plan`, cancel and close take it out. An older
         build reads `queuedWaiting` as `planModified` and does not start it.
       - An alert is one fixed text in the coordinator's chat and the badge, without a model. A model without tools may add
-        details within `planQueueAlert` (4 an hour) and with 20% quota.
+        details within `planQueueAlert` (4 an hour) and with 10% quota.
     - Launched chats keep `launchedByCoordinator` (badge). Ledger: `source: coordinator`, `tool` is the
       action, reasons `coordinatorLaunchHandoff`, `coordinatorLaunchPlan`, `coordinatorAdvancePlan`,
       `coordinatorPausePlan`, `coordinatorResumePlan`, `coordinatorEnableAutoAdvance`,
@@ -351,7 +363,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   - A `needs_code_context` answer may get up to 3 project files, once, from the same model.
     `AutonomyCodeContext` opens them without following links and refuses absolute paths, `..`, links,
     secret `.env*` names (any case) and files over 1 MiB; contents are redacted, then cut to 16 000 characters.
-  - `AutonomyQuotaRouter`: Antigravity, Codex, Claude (order in Settings), one named model per connection, 20%
+  - `AutonomyQuotaRouter`: Antigravity, Codex, Claude (order in Settings), one named model per connection, 10%
     of the limit left (`CoordinatorQuotaFloor`). `AutonomyTriageBudget`: 6 an hour, 24 a day, and a pause per
     problem from 30 minutes, doubling to a day.
   - It never holds a restart. A requested restart, shutdown, or a switch turned off cancels it, and the
@@ -366,7 +378,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   - `autonomyBacklogGroomV1` has no tools, 90 s, output up to 16 KiB in a strict schema, and input in
     `<backlog-item-<nonce> untrusted-data="true">`. Only an item tagged `[raw]` with a unique title is sent. A
     `needs_code_context` answer may get up to 3 files, once, from the same model (`AutonomyCodeContext`).
-  - Providers: `Project.autonomyAllowedProviders`, or else the agents the project already uses, and of them those with 20% of
+  - Providers: `Project.autonomyAllowedProviders`, or else the agents the project already uses, and of them those with 10% of
     the limit left (`AutonomyQuotaRouter`).
   - `AutonomyGroomingBudget`: 10 items an hour, 40 a day over all projects; the project that waited longest comes first.
     At most 2 at once. Two failures of the same content end in `failed`.
@@ -426,8 +438,8 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     A cancelled or quarantined run keeps its item until the user retries (next `epoch`) or dismisses it. Tombstones are never swept.
   - **`AutonomyLaunchGate.evaluateBacklog`:** switches, circuit breaker, project `autonomyMode` of `branchOnly` or higher, at most 2
     attempts per content and `epoch`, the 1-3 agents shared with the coordinator, the plan queue and the fix worker, the
-    `AutonomyQueueBudget`, `Project.autonomyAllowedProviders`, the external boundary, the role support of the agent and quota of 20%
-    or more. Unknown limits are asked for once and then refuse. A P0 or P1 incident ready for repair keeps one slot free. Only
+    `AutonomyQueueBudget`, `Project.autonomyAllowedProviders`, the external boundary, the role support of the agent and quota of 10%
+    or more. Unknown limits are asked for once and then follow the rule of 3 launches; after 24 hours the item is quarantined (`quotaUnknown`). A P0 or P1 incident ready for repair keeps one slot free. Only
     `preparing`, `running`, `verifying` and `evaluating` hold a slot.
   - **`AutonomyConflictGraph`:** items of one project run together only with disjoint files, modules and hotspots (shared
     manifests, lock files, `Project.autonomyHotspots` and every protected path). Without a prediction, or beside a self-repair or a

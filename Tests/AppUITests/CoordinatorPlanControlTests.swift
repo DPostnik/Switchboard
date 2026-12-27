@@ -70,7 +70,7 @@ import Testing
     var actions: [CoordinatorActionRecord] { model.state.coordinatorActions ?? [] }
     func launchesLeft() -> Int {
         var budget = model.state.coordinatorWakeupBudget ?? .init()
-        return (0..<10).count { _ in budget.consume(.taskLaunch, now: Date()) }
+        return (0..<20).count { _ in budget.consume(.taskLaunch, now: Date()) }
     }
     func autoLaunchesLeft() -> Int {
         var budget = model.state.autonomyQueueBudget ?? .init()
@@ -116,10 +116,10 @@ private typealias PlanFixture = CoordinatorPlanFixture
         #expect(reply.status == .done, "\(reply.message)")
         let chat = try #require(fixture.launched.first)
         #expect(reply.launchedChatID == chat.id && chat.title == "Fix login" && chat.inheritsProjectAccess == true && chat.handoffParentChatID == "boss")
-        #expect(fixture.launchesLeft() == 5)
+        #expect(fixture.launchesLeft() == 9)
         #expect(fixture.actions.map(\.kind) == [.launchHandoff] && fixture.actions.first?.chatID == chat.id && fixture.actions.first?.mode == .userRequested)
         #expect(await fixture.ask(.launchHandoff) { $0.proposalID = card.id }.status == .refused)
-        #expect(fixture.launched.count == 1 && fixture.launchesLeft() == 5)
+        #expect(fixture.launched.count == 1 && fixture.launchesLeft() == 9)
         await fixture.base.remove()
     }
 
@@ -150,11 +150,11 @@ private typealias PlanFixture = CoordinatorPlanFixture
             #expect(await fixture.ask(.launchHandoff, reason: reason) { $0.proposalID = card.id }.status == .refused)
         }
         #expect(await fixture.ask(.launchHandoff) { $0.proposalID = card.id; $0.token = "wrong" }.status == .refused)
-        #expect(fixture.launched.isEmpty && fixture.actions.isEmpty && fixture.launchesLeft() == 6)
+        #expect(fixture.launched.isEmpty && fixture.actions.isEmpty && fixture.launchesLeft() == 10)
         await fixture.base.remove()
     }
 
-    enum Unsafe: CaseIterable { case operatorRole, userChrome, mail, keychain, proxy, noSandbox, noBoundary, removed, lowQuota, unknownQuota, spentBudget, unknownModel }
+    enum Unsafe: CaseIterable { case operatorRole, userChrome, mail, keychain, proxy, noSandbox, noBoundary, removed, lowQuota, spentBudget, unknownModel }
 
     @Test(arguments: Unsafe.allCases) func anUnsafeTargetIsNeverLaunched(_ unsafe: Unsafe) async throws {
         let fixture = try await PlanFixture(), model = fixture.model, card = try fixture.card(), plan = try fixture.newPlan()
@@ -172,9 +172,8 @@ private typealias PlanFixture = CoordinatorPlanFixture
         case .noSandbox: model.state.projects[0].commandSandbox = false
         case .noBoundary: model.coordinatorAutomation.boundaryOverride = { _ in false }
         case .removed: model.state.projects[0].removed = true
-        case .lowQuota: await fixture.base.setQuota(19)
-        case .unknownQuota: await fixture.base.setQuota(80, age: 3600)
-        case .spentBudget: for _ in 0..<6 { #expect(model.consumeCoordinatorBudget(.taskLaunch, now: Date())) }
+        case .lowQuota: await fixture.base.setQuota(9)
+        case .spentBudget: for _ in 0..<10 { #expect(model.consumeCoordinatorBudget(.taskLaunch, now: Date())) }
         case .unknownModel: break
         }
         let name = unsafe == .unknownModel ? "no-such-model" : nil
@@ -228,14 +227,11 @@ private typealias PlanFixture = CoordinatorPlanFixture
         try fixture.base.change("a") { $0.lastTurnOutcome = .completed; $0.turnCheck = TurnCheck(checkedUpdatedAt: $0.updated, waits: true, summary: "Which one?") }
         await refused("waits")
         try fixture.base.change("a") { $0.turnCheck = nil }
-        model.mutateHandoffPlanControl(for: plan.id) { $0.dismissedStepIDs.insert(plan.steps[1].id) }
-        await refused("dismissed")
-        model.mutateHandoffPlanControl(for: plan.id) { $0.dismissedStepIDs = [] }
-        #expect(fixture.launched.isEmpty && fixture.launchesLeft() == 6)
+        #expect(fixture.launched.isEmpty && fixture.launchesLeft() == 10)
 
         let reply = await fixture.ask(.advancePlanStep, plan: plan)
         #expect(reply.status == .done && reply.stepID == plan.steps[1].id, "\(reply.message)")
-        #expect(fixture.launched.first?.handoffPlanRef?.stepID == plan.steps[1].id && fixture.launchesLeft() == 5)
+        #expect(fixture.launched.first?.handoffPlanRef?.stepID == plan.steps[1].id && fixture.launchesLeft() == 9)
         await fixture.base.remove()
     }
 
@@ -300,7 +296,7 @@ private typealias PlanFixture = CoordinatorPlanFixture
             #expect(fixture.control(plan).pausedReason == reason)
         }
         model.pauseHandoffPlanAutoAdvance(planID: plan.id, reason: .planModified)
-        await fixture.base.setQuota(10)
+        await fixture.base.setQuota(9)
         #expect(await fixture.ask(.resumePlan, plan: plan).status == .refused)
         await fixture.base.setQuota(80)
         #expect(await fixture.ask(.resumePlan, plan: plan).status == .done)
@@ -313,7 +309,7 @@ private typealias PlanFixture = CoordinatorPlanFixture
         let fixture = try await PlanFixture(), model = fixture.model, plan = try fixture.startedPlan()
         model.handoffPlanCountdownDuration = 0.05
         #expect(await fixture.ask(.setPlanAutoAdvance, plan: plan) { $0.enabled = true }.status == .done)
-        await fixture.base.setQuota(10)
+        await fixture.base.setQuota(9)
         await model.evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: "a", status: .completed, hasError: false, wasStopped: false)
         #expect(fixture.control(plan).pausedReason == .queuedQuotaWait && fixture.launched.isEmpty)
         #expect(fixture.control(plan).transientWaitSince != nil && fixture.control(plan).resumeAfter != nil)
@@ -323,7 +319,7 @@ private typealias PlanFixture = CoordinatorPlanFixture
         await model.evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: "a", status: .completed, hasError: false, wasStopped: false)
         try await fixture.base.eventually { fixture.actions.last?.kind == .advancePlan }
         // Auto-advance has its own budget; the refusal before it cost neither a launch nor an attempt.
-        #expect(fixture.launched.first?.handoffPlanRef?.stepID == plan.steps[1].id && fixture.launchesLeft() == 6 && fixture.autoLaunchesLeft() == 19)
+        #expect(fixture.launched.first?.handoffPlanRef?.stepID == plan.steps[1].id && fixture.launchesLeft() == 10 && fixture.autoLaunchesLeft() == 29)
         #expect(try await model.autonomyIntake.ledger.launchAttemptCount(planID: plan.id, stepID: plan.steps[1].id) == 1)
         #expect(try await fixture.ledger("autonomyLaunchGateRefused").map(\.target) == ["quotaLow \(plan.id):\(plan.steps[1].id)"])
         #expect(fixture.actions.last?.mode == .autonomous && fixture.actions.last?.outcome == .done)
@@ -332,28 +328,90 @@ private typealias PlanFixture = CoordinatorPlanFixture
 
     // MARK: Closed cards
 
-    @Test func aClosedStepNeedsItsExactIDInTheUsersTurn() async throws {
-        let fixture = try await PlanFixture(), model = fixture.model, plan = try fixture.newPlan(), step = plan.steps[0]
+    @Test func aLaunchBringsBackEveryClosedCardAndSaysSo() async throws {
+        let fixture = try await PlanFixture(), model = fixture.model, plan = try fixture.newPlan(), step = plan.steps[0], last = plan.steps[2]
         model.dismissHandoffPlanStep(planID: plan.id, stepID: step.id)
-        model.mutateHandoffPlanControl(for: plan.id) { $0.dismissedStepIDs.insert(plan.steps[2].id) }
-        let first = await fixture.ask(.launchPlan, plan: plan)
-        #expect(first.status == .refused && first.message.contains(step.id) && first.message.contains(step.title), "\(first.message)")
-        #expect(await fixture.ask(.launchPlan, plan: plan) { $0.reopenDismissedStepID = plan.steps[2].id }.status == .refused)
+        model.mutateHandoffPlanControl(for: plan.id) { $0.dismissedStepIDs.insert(last.id) }
         fixture.turn(.appInitiated)
-        #expect(await fixture.ask(.launchPlan, plan: plan) { $0.reopenDismissedStepID = step.id }.status == .refused)
-        #expect(fixture.control(plan).dismissedStepIDs.count == 2 && fixture.launched.isEmpty)
-
+        #expect(await fixture.ask(.launchPlan, plan: plan).status == .refused)
         fixture.turn(.user)
-        // A refused launch keeps the card closed.
-        await fixture.base.setQuota(10)
-        #expect(await fixture.ask(.launchPlan, plan: plan) { $0.reopenDismissedStepID = step.id }.status == .refused)
-        #expect(fixture.control(plan).dismissedStepIDs.count == 2)
+        // A refused launch keeps the cards closed.
+        await fixture.base.setQuota(9)
+        #expect(await fixture.ask(.launchPlan, plan: plan).status == .refused)
+        #expect(fixture.control(plan).dismissedStepIDs.count == 2 && fixture.control(plan).dismissedRestoredAt.isEmpty && fixture.launched.isEmpty)
         await fixture.base.setQuota(80)
-        let reply = await fixture.ask(.launchPlan, plan: plan) { $0.reopenDismissedStepID = " " + step.id.uppercased() }
-        #expect(reply.status == .done && fixture.launched.count == 1, "\(reply.message)")
+        // Older prompts still name one step.
+        let reply = await fixture.ask(.launchPlan, plan: plan) { $0.reopenDismissedStepID = step.id }
+        #expect(reply.status == .done && reply.message.contains(step.id) && reply.message.contains(last.id) && fixture.launched.count == 1, "\(reply.message)")
+        #expect(fixture.control(plan).dismissedStepIDs.isEmpty && Set(fixture.control(plan).dismissedRestoredAt.keys) == [step.id, last.id])
+        let rows = try await fixture.ledger("coordinatorRestoreDismissedStep", count: 2)
+        #expect(Set(rows.map(\.target)) == ["\(plan.id):\(step.id)", "\(plan.id):\(last.id)"] && rows.allSatisfy { $0.source == "coordinator" && $0.decision == .allowed })
+        let control = fixture.control(plan), saved = try JSONDecoder().decode(HandoffPlanControl.self, from: JSONEncoder().encode(control))
+        let loaded = try fixture.load(plan)
+        #expect(saved.dismissedRestoredAt.count == 2 && control.planImmutableDigest == HandoffPlanAutoAdvance.planImmutableDigest(for: loaded))
+        #expect(try JSONDecoder().decode(HandoffPlanControl.self, from: Data("{}".utf8)).dismissedRestoredAt.isEmpty)
+
+        // Closed after the launch: only the user goes on.
+        model.dismissHandoffPlanStep(planID: plan.id, stepID: plan.steps[1].id)
+        #expect(fixture.control(plan).pausedReason == .stepDismissed)
+        await fixture.base.remove()
+    }
+
+    @Test func theNextStepBringsBackOnlyItsOwnCard() async throws {
+        let fixture = try await PlanFixture(), model = fixture.model, plan = try fixture.startedPlan()
+        model.mutateHandoffPlanControl(for: plan.id) { $0.dismissedStepIDs = [plan.steps[1].id, plan.steps[2].id] }
+        let reply = await fixture.ask(.advancePlanStep, plan: plan)
+        #expect(reply.status == .done && reply.message.contains(plan.steps[1].id) && !reply.message.contains(plan.steps[2].id), "\(reply.message)")
         #expect(fixture.control(plan).dismissedStepIDs == [plan.steps[2].id])
-        let rows = try await fixture.ledger("coordinatorRestoreDismissedStep")
-        #expect(rows.map(\.target) == ["\(plan.id):\(step.id)"] && rows.first?.source == "coordinator" && rows.first?.decision == .allowed)
+        await fixture.base.remove()
+    }
+
+    // MARK: Defaults and unknown limits
+
+    @Test(arguments: [nil, true, false] as [Bool?]) func aPlanRunsToItsEndUnlessTheUserWantsSteps(_ asked: Bool?) async throws {
+        let fixture = try await PlanFixture(), plan = try fixture.newPlan()
+        let reply = await fixture.ask(.launchPlan, plan: plan) { $0.autoAdvance = asked }
+        #expect(reply.status == .done && reply.autoAdvanceEnabled == (asked ?? true) && fixture.control(plan).autoAdvanceEnabled == (asked ?? true), "\(reply.message)")
+        for kept in [true, false] {
+            var control = HandoffPlanControl(autoAdvanceEnabled: kept)
+            #expect(WorkspaceModel.resolvedAutoAdvance(asked, trigger: .appInitiated, control: control) == asked ?? kept)
+            // A queued plan is always approved; what was asked for is apart.
+            control.queueState = .waiting; control.autoAdvanceEnabled = true; control.queuedAutoAdvance = kept
+            #expect(WorkspaceModel.resolvedAutoAdvance(asked, trigger: .appInitiated, control: control) == asked ?? kept)
+            #expect(WorkspaceModel.resolvedAutoAdvance(asked, trigger: .user, control: control) == asked ?? true)
+        }
+        await fixture.base.remove()
+    }
+
+    @Test func unknownLimitsWarnTheUserAndKnownLowOnesStayLow() async throws {
+        let fixture = try await PlanFixture(), model = fixture.model, connection = fixture.base.connection, plan = try fixture.newPlan(), card = try fixture.card()
+        // The low limit was reported; later the provider gives only old data.
+        await fixture.base.setQuota(5)
+        await model.refreshLimits(connection)
+        await model.coordinatorAutomation.quotaMemoryWrite?.value
+        #expect(try await model.autonomyIntake.ledger.stickyLows()[connection]?.map(\.remainingPercent) == [5])
+        await fixture.base.setQuota(5, age: 3600)
+        let low = await fixture.ask(.launchPlan, plan: plan)
+        #expect(low.status == .refused && low.message.contains("\(CoordinatorQuotaFloor.minimumRemainingPercent)"), "\(low.message)")
+        // As after a restart.
+        model.coordinatorAutomation.stickyLows = [:]; model.coordinatorAutomation.isQuotaMemoryLoaded = false
+        #expect(await fixture.ask(.launchPlan, plan: plan).status == .refused && fixture.launched.isEmpty)
+
+        await fixture.base.setQuota(80)
+        await model.refreshLimits(connection)
+        await model.coordinatorAutomation.quotaMemoryWrite?.value
+        #expect(try await model.autonomyIntake.ledger.stickyLows().isEmpty)
+        await fixture.base.setQuota(80, age: 3600)
+        let known = await fixture.ask(.launchHandoff) { $0.proposalID = card.id }
+        #expect(known.status == .done && known.message.contains(L10n.text("лимиты агента неизвестны", "limits are unknown")), "\(known.message)")
+        // The user's launch takes none of the launches without the user.
+        #expect(try await model.autonomyIntake.ledger.unknownQuotaLaunches().isEmpty)
+        for expected in [true, true, true, false] {
+            #expect(await model.allowsUnattendedUnknownQuota(connection) == expected)
+            #expect(await model.consumeUnknownQuotaLaunch(connection, model: nil) == expected)
+        }
+        model.coordinatorAutomation.quotaOverride = { _, _ in .allowed }
+        #expect(model.coordinatorQuota(connection, model: nil, now: Date()) == .allowed)
         await fixture.base.remove()
     }
 
@@ -431,7 +489,7 @@ private typealias PlanFixture = CoordinatorPlanFixture
         }
         try fixture.write(plan)
         let reply = await fixture.ask(.launchPlan, plan: plan)
-        #expect(reply.status == .refused && fixture.launched.isEmpty && fixture.launchesLeft() == 6, "\(reply.message)")
+        #expect(reply.status == .refused && fixture.launched.isEmpty && fixture.launchesLeft() == 10, "\(reply.message)")
         #expect(try await model.autonomyIntake.ledger.launchAttemptCount(planID: plan.id, stepID: plan.steps[0].id) == 0)
         await fixture.base.remove()
     }
@@ -488,13 +546,13 @@ private typealias PlanFixture = CoordinatorPlanFixture
         model.state.autonomyCircuitBreaker = try JSONDecoder().decode(AutonomyCircuitBreaker.self, from: Data(#"{"failures":"x"}"#.utf8))
         #expect(await fixture.ask(.launchPlan, plan: plan).status == .refused)
         #expect(model.coordinatorAutonomyPause != nil)
-        #expect(fixture.launched.map(\.id) == ["b"] && fixture.launchesLeft() == 6)
+        #expect(fixture.launched.map(\.id) == ["b"] && fixture.launchesLeft() == 10)
         let refused = Set(try await fixture.ledger("autonomyLaunchGateRefused", count: 2).compactMap(\.target))
         #expect(refused == ["noFreeSlot \(card.id)", "breakerCorrupt \(plan.id):\(plan.steps[0].id)"], "\(refused)")
 
         let own = await model.launchHandoffProposal(card.id, projectID: card.targetProjectID, agent: fixture.base.connection, title: card.title, prompt: card.prompt,
                                                     useWorktree: false, openAfterLaunch: false)
-        #expect(own != nil && fixture.launchesLeft() == 6)
+        #expect(own != nil && fixture.launchesLeft() == 10)
         model.resetAutonomyCircuitBreaker()
         #expect(model.state.autonomyCircuitBreaker?.isOpen == false)
         await fixture.base.remove()
