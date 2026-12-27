@@ -216,9 +216,15 @@ import Foundation
         return coordinatorQuota(connection, model: model, now: coordinatorAutomation.clock())
     }
     /// Resumes once, for the limits or the timeout. The provider's request cannot be cancelled, so a task group would wait for it.
-    @MainActor private final class FirstAnswer {
+    @MainActor final class FirstAnswer {
         var continuation: CheckedContinuation<Void, Never>?
-        func finish() { continuation?.resume(); continuation = nil }
+        private(set) var timedOut = false
+        func finish(timedOut: Bool = false) {
+            guard let waiting = continuation else { return }
+            continuation = nil
+            self.timedOut = timedOut
+            waiting.resume()
+        }
     }
 
     /// Fresh limits arrived: remembers the low windows, and ends the count of launches with unknown limits.
@@ -246,11 +252,12 @@ import Foundation
         let runtime = coordinatorAutomation, previous = runtime.quotaMemoryWrite, forgets = lows.isEmpty && agentState(connection).limits == nil && !runtime.isQuotaMemoryLoaded
         guard !runtime.isQuotaMemoryLoaded || runtime.stickyLows[connection] ?? [] != lows else { return }
         runtime.stickyLows[connection] = lows
+        publishAccountLimitsSnapshot()
         runtime.quotaMemoryWrite = Task {
             await previous?.value
             await loadQuotaMemory()
             // The stored windows came back with the load.
-            if forgets, agentState(connection).limits == nil { runtime.stickyLows[connection] = [] }
+            if forgets, agentState(connection).limits == nil { runtime.stickyLows[connection] = []; publishAccountLimitsSnapshot() }
             do { try await autonomyIntake.ledger.saveStickyLows(runtime.stickyLows[connection] ?? [], for: connection) } catch {
                 AppLog.lifecycle.error("Low limits were not stored: \(error.localizedDescription, privacy: .public)")
             }
@@ -264,6 +271,7 @@ import Foundation
             let stored = try await autonomyIntake.ledger.stickyLows()
             guard !runtime.isQuotaMemoryLoaded else { return }
             runtime.isQuotaMemoryLoaded = true
+            defer { publishAccountLimitsSnapshot() }
             let now = runtime.clock()
             for (connection, lows) in stored {
                 runtime.stickyLows[connection] = agentState(connection).limits.map { CoordinatorStickyLow.updated(lows, with: $0, now: now) } ?? lows.filter { $0.isActive(now: now) }

@@ -85,7 +85,7 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | Scheduled jobs list & editor (расписания, кроны, регулярные задачи) | `Sources/AppUI/JobsView.swift`, `Sources/AppUI/JobEditorView.swift`, `Sources/AppUI/JobScheduling.swift` |
 | Chat-bound jobs & execution engine (выполнение расписаний, джобы) | `Sources/AppUI/ChatJobView.swift`, `Sources/AppUI/ChatScheduledExecutor.swift`, `Sources/AppCore/JobScheduler.swift` |
 | Queued messages per chat (очередь сообщений в чате) | `Sources/AppUI/QueueViews.swift`, `Sources/AppUI/WorkspaceModel+Queue.swift` |
-| Account limits & auto-resume (лимиты, квоты, автопродолжение) | `Sources/AppUI/AccountLimitsView.swift`, `Sources/AppUI/LimitResumeViews.swift`, `Sources/AppUI/LimitResumeScheduling.swift` |
+| Account limits & auto-resume (лимиты, квоты, автопродолжение) | `Sources/AppUI/AccountLimitsView.swift`, `Sources/AppUI/LimitResumeViews.swift`, `Sources/AppUI/LimitResumeScheduling.swift`, `Sources/AppUI/AccountLimitsSnapshotHandling.swift`, `Sources/AppCore/AccountLimitsSnapshot.swift`, `ChatDirectoryRuntime/limits.py` |
 | Chat archive, summaries & auto-archive (архив чатов, саммари) | `Sources/AppUI/ArchiveView.swift`, `Sources/AppUI/ArchiveSummaries.swift`, `Sources/AppUI/AutoArchive.swift` |
 | Full-text chat search (поиск по чатам) | `Sources/AppUI/ChatSearch.swift`, `Sources/AppCore/ChatSearchIndex.swift`, `ChatDirectoryRuntime/chats.py` |
 

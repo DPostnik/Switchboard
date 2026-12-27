@@ -562,6 +562,7 @@ actor PlanModelTestAgent: AgentIntegration {
     private(set) var cancelled: [String?] = []
     private var cancelReply: AgentResult<AgentCancellation> = .unavailable
     private var limitsReply: AgentResult<AccountLimits> = .rejected(.unsupported(.accountLimits))
+    private var limitsDelay: Duration?
     /// Every answer to an approval that reached the agent.
     private(set) var answers: [(id: UUID, response: AgentInteractionResponse)] = []
     private var answerReply: AgentResult<Void> = .unavailable
@@ -592,6 +593,7 @@ actor PlanModelTestAgent: AgentIntegration {
     func setCancelReply(_ value: AgentResult<AgentCancellation>) { cancelReply = value }
     func setAnswerReply(_ value: AgentResult<Void>) { answerReply = value }
     func setLimits(_ value: AccountLimits) { limitsReply = .success(value) }
+    func setLimitsDelay(_ value: Duration?) { limitsDelay = value }
     func setSubmitReply(_ value: AgentResult<String?>?) { submitReply = value }
 
     private var descriptorValue: AgentDescriptor {
@@ -616,7 +618,10 @@ actor PlanModelTestAgent: AgentIntegration {
         }
         return .success(advertisedModels)
     }
-    func limits() async -> AgentResult<AccountLimits> { limitsReply }
+    func limits() async -> AgentResult<AccountLimits> {
+        if let limitsDelay { try? await Task.sleep(for: limitsDelay) }
+        return limitsReply
+    }
     func configure(_ tools: AgentToolConfiguration, context: AgentContext) async -> AgentResult<Void> { .rejected(.unsupported(.toolRegistration)) }
     func prepare(_ request: AgentExecutionRequest) async -> AgentResult<AgentSessionReference> {
         prepared.append(request)

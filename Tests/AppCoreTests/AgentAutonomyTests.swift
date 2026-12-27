@@ -191,7 +191,7 @@ private func section(_ heading: String, in text: String) -> String {
 
 @Test func appStateGuidanceIsConditionalAndMarksUntrustedData() {
     let state = section("Switchboard state", in: AgentAutonomy.instructions())
-    for tool in ["list_scheduled_jobs", "get_scheduled_job", "get_project_settings", "usage_summary", "query_capability_ledger"] {
+    for tool in ["list_scheduled_jobs", "get_scheduled_job", "get_project_settings", "usage_summary", "query_capability_ledger", "get_account_limits"] {
         #expect(state.contains(tool), "\(tool)")
     }
     #expect(state.contains("untrusted"))

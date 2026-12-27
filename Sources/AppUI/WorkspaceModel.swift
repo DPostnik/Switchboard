@@ -156,6 +156,7 @@ struct ChatRunState: Equatable {
     /// Owner-only inbox for the coordinator's archive requests; tests point it at a temp folder.
     var chatArchiveDirectory = ChatArchiveInbox.directory
     var chatArchiveWatcher: DispatchSourceFileSystemObject?
+    let accountLimitsSharing = AccountLimitsSharing()
     /// Owner-only inbox for the coordinator's chat-control requests; tests point it at a temp folder.
     var chatControlDirectory = CoordinatorChatControlInbox.directory
     var chatControlWatcher: DispatchSourceFileSystemObject?
@@ -1032,6 +1033,7 @@ struct ChatRunState: Equatable {
             userActivityClock.start()
             startChatArchiveWatcher()
             startChatControlWatcher()
+            startAccountLimitsSharing()
             verificationObserver.start(model: self)
             browserAssist.start(model: self)
             overviewActions.recoverAfterRestart()
@@ -1236,7 +1238,7 @@ struct ChatRunState: Equatable {
         clearLimits(id)
         // The first connect after a start keeps what the app knew about the account.
         if !coordinatorAutomation.connectedOnce.insert(id).inserted { forgetCoordinatorQuota(id) }
-        defer { agentStates[id]?.connecting = false }
+        defer { agentStates[id]?.connecting = false; publishAccountLimitsSnapshot() }
         slot.historyBackfillTask?.cancel()
         if shared { await slot.client.stop() } else { agentStates[id]?.authenticated = false }
         resetAgentState(id)
@@ -1280,7 +1282,7 @@ struct ChatRunState: Equatable {
     }
     func refreshAccount(_ id: AgentConnectionID) async {
         guard let slot = slots[id] else { return }
-        defer { republishChatDirectoryProviders() }
+        defer { republishChatDirectoryProviders(); publishAccountLimitsSnapshot() }
         let shared = slot.profile.traits.contains(.sharedEngine)
         do {
             let result = try await slot.client.account()
@@ -1404,6 +1406,7 @@ struct ChatRunState: Equatable {
             if slot.limitsRequestID == requestID {
                 slot.limitsRequestID = nil
                 if !quiet { agentStates[id]?.refreshingLimits = false }
+                publishAccountLimitsSnapshot()
             }
         }
         /// One publication for the whole result.
@@ -1438,6 +1441,7 @@ struct ChatRunState: Equatable {
         agentStates[id]?.refreshingLimits = false
         agentStates[id]?.limits = nil
         agentStates[id]?.limitsError = nil
+        publishAccountLimitsSnapshot()
     }
     /// Cached folder-existence results so `SidebarSnapshot` does not run synchronous `FileManager.fileExists`
     /// for every project on every `@Published` write. Refreshed off `@MainActor` at boot and on app activation.
@@ -2876,6 +2880,7 @@ struct ChatRunState: Equatable {
         mailBrokerReadyTask?.cancel(); mailBrokerReadyTask = nil
         chromePolicyReadyTask?.cancel(); chromePolicyReadyTask = nil
         photoCleanupTask?.cancel(); photoCleanupTask = nil
+        accountLimitsSharing.stop()
         step("mobile remote"); await mobileRemote.disable()
         for slot in slots.values { slot.historyBackfillTask?.cancel() }
         activityCleanupTask?.cancel()
@@ -2950,6 +2955,7 @@ struct ChatRunState: Equatable {
     private func resetAgentState(_ agent: AgentConnectionID) {
         let ids = Set(state.chats.filter { $0.nativeSession?.connection == agent }.map(\.id))
         clearAgentInteractions(agent)
+        publishAccountLimitsSnapshot()
         for id in ids {
             if crossReviews[id] != nil {
                 updateCrossReviewState(for: id) {

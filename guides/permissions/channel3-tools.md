@@ -36,7 +36,7 @@ All channel 3 servers run outside the external boundary behind the MCP relay (`S
 | `--backlog-hub-file` | Paired with `--backlog-hub` | Backlog markdown path inside hub |
 | `--backlog-hub-inbox` | Optional hub inbox folder | Writes hub items as `mode: send` inbox notes |
 | `--backlog-allow-writes` | Writable roles (`Editor`, `Developer`, `Routine operator`, `Operator`) and the Overview coordinator (`allowsWrites(_:coordinator:)`) | `add_backlog_item`, `update_backlog_item`, `close_backlog_item` (`Reader` stays read-only) |
-| `--app-state` | Interactive built-in `Developer` and `Operator`, and the Overview coordinator (`appStateAllowed(roleID:coordinator:)`) | `list_scheduled_jobs`, `get_scheduled_job`, `get_project_settings`, `usage_summary`, `query_capability_ledger`, `search_chats.scheduled`, enriched `inspect_chat` (`PRAGMA query_only=ON`) |
+| `--app-state` | Interactive built-in `Developer` and `Operator`, and the Overview coordinator (`appStateAllowed(roleID:coordinator:)`) | `list_scheduled_jobs`, `get_scheduled_job`, `get_project_settings`, `usage_summary`, `query_capability_ledger`, `get_account_limits`, `search_chats.scheduled`, enriched `inspect_chat` (`PRAGMA query_only=ON`) |
 | `--schedule-control` | Interactive built-in `Operator` (`scheduleWriteAllowed`, with `--app-state`) | `create_scheduled_job`, `update_scheduled_job` via `ScheduleControl` atomic mailbox, including the `allow_remote_connectors` opt-in |
 | `--coding-worker` | Interactive Antigravity built-in `Developer`/`Operator` (`codingWorkerAllowed`, enabled in settings, `useSubagents != false`, never coordinator) | `run_coding_worker` (per-chat `coding-workers/<chatID>/` outside sandbox) |
 | `--chat-archive` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`) | `archive_chat`, `unarchive_chat` (`chat-archive-requests/` outside sandbox) |
@@ -156,6 +156,12 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   Antigravity gets `--max-observation-bytes 9000`). `--schedule-control` strictly for interactive
   built-in `Operator` (`ScheduleControl` atomic claim/receipt mailbox; `roleID`, `precondition`,
   `route`, one-time runs, deletion stay owner-only in UI; no auto-retry, invariant 13).
+- **Account limits (`get_account_limits`, `--app-state`, 2026-12-27):** `limits.py` reads only `account-limits.json`, a `0600`
+  file of its own in the data folder, never `chat-directory.json`, so chats without `--app-state` cannot reach it. The app
+  writes provider, state, windows and low windows; no email, account label, account ID or token. `refresh: true` puts a
+  request in `account-limits-refresh/` (`0700`, outside every sandbox): the app asks the connected agents at once, waits at
+  most 5 s and asks each at most once a minute. It changes nothing else and starts no turn. Without an answer the tool returns
+  the stored limits with `refresh_status: timeout`. The app also refreshes every 15 minutes.
 - **Overview coordinator & archive (`OverviewCoordinator.swift`, `ChatArchiveHandling.swift`,
   2026-12-24, 2026-12-26):** ordinary chat of the backlog hub (else first visible project) with a
   strict `Reader` role on Claude, Codex and Antigravity, whatever role the project or the stored chat

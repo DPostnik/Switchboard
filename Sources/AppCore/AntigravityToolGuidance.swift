@@ -183,12 +183,17 @@ public enum AntigravityToolGuidance {
                     "group_by": ["chat", "project", "agent", "day", "hour"],
                     "sort_by": ["tokens", "turns", "duration", "time"],
                 ],
-                shape: #"usage_summary: {"since":"YYYY-MM-DD","until":"YYYY-MM-DD","project":"","agent":"","chat_id":"","group_by":"chat|project|agent|day|hour","sort_by":"tokens|turns|duration|time","include_claude_subagents":false,"limit":20,"offset":0}"#
+                shape: #"usage_summary: {"since":"YYYY-MM-DD","until":"","project":"","agent":"","chat_id":"","group_by":"chat|project|agent|day|hour","sort_by":"tokens|turns|duration|time","include_claude_subagents":false,"limit":20,"offset":0}"#
             ))
             specs.append(ToolSpec(
                 tool: "query_capability_ledger",
                 enums: ["mode": ["events", "summary", "daily"]],
                 shape: #"query_capability_ledger: {"mode":"events|summary|daily","since":"","until":"","project":"","chat_id":"","role":"","agent":"","tool":"","capability":"","decision":"","only_non_allowed":false,"reason":"","limit":20,"offset":0}"#
+            ))
+            specs.append(ToolSpec(
+                tool: "get_account_limits",
+                enums: ["agent": ["claude", "codex", "antigravity"]],
+                shape: #"get_account_limits: {"agent":"claude|codex|antigravity","refresh":false}"#
             ))
         }
         if capabilities.scheduleWrite {
@@ -206,7 +211,7 @@ public enum AntigravityToolGuidance {
                 tool: "update_scheduled_job",
                 required: ["id"],
                 enums: scheduleEnums,
-                shape: #"update_scheduled_job: {"id*":"","name":"","prompt":"","rule":"","time_zone":"","engine":"codex|claude|antigravity","model":"","effort":"low|medium|high","enabled":true,"accept_external_policy":false,"allow_remote_connectors":false,"browser_session_import":{"profile":"Default","site":""},"clear_browser_session_import":false}"#
+                shape: #"update_scheduled_job: {"id*":"","name":"","prompt":"","rule":"","time_zone":"","engine":"","model":"","effort":"","enabled":true,"accept_external_policy":false,"allow_remote_connectors":false,"browser_session_import":{"profile":"Default","site":""},"clear_browser_session_import":false}"#
             ))
         }
         if capabilities.codingWorker {

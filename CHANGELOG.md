@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The Overview coordinator and `Developer`/`Operator` chats can read the remaining limits of your connected agents with the new `get_account_limits` tool (no email or account data), and Switchboard now refreshes limits every 15 minutes in the background.
+
 - The Overview coordinator now runs a plan to its end when you ask it to launch or queue one (say "step by step" for one step at a time) and brings back step cards you closed; work without you leaves 10% of each limit instead of 20%, remembers a low limit until it resets, starts at most 3 tasks per agent while limits are unknown (new switch in Settings), and has higher launch budgets.
 
 - Handoff plans keep auto-advance through a planned Switchboard restart; after an unexpected crash, Overview shows an incident for each paused plan with a "Resume plan" button, and `queue_plan` now reports the requested auto-advance correctly.

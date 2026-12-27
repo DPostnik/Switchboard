@@ -115,10 +115,11 @@ public enum ChatDirectory {
         static let queue = DispatchQueue(label: AppIdentity.bundleID + ".chat-directory", qos: .utility)
     }
 
-    /// Writes the snapshot owner-only and atomically; never leaves a world-readable copy behind.
-    public static func write(_ snapshot: Snapshot, to url: URL) throws {
+    public static func write(_ snapshot: Snapshot, to url: URL) throws { try writeOwnerOnly(snapshot, to: url) }
+    /// Writes the value owner-only and atomically; never leaves a world-readable copy behind.
+    static func writeOwnerOnly(_ value: some Encodable, to url: URL) throws {
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601; encoder.outputFormatting = [.sortedKeys]
-        let data = try encoder.encode(snapshot)
+        let data = try encoder.encode(value)
         let temporary = url.deletingLastPathComponent().appendingPathComponent("." + url.lastPathComponent + "." + UUID().uuidString)
         guard FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
             throw CocoaError(.fileWriteUnknown)

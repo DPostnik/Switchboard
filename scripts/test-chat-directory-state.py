@@ -853,7 +853,7 @@ class Phase3AppStateToolsTests(unittest.TestCase):
         r_off, _ = run_mcp(RUNTIME_DIR / "server.py", base_args, reqs)
         tools_off = r_off[1]["result"]["tools"]
         names_off = [t["name"] for t in tools_off]
-        for state_tool in ("list_scheduled_jobs", "get_scheduled_job", "get_project_settings", "usage_summary", "query_capability_ledger"):
+        for state_tool in ("list_scheduled_jobs", "get_scheduled_job", "get_project_settings", "usage_summary", "query_capability_ledger", "get_account_limits"):
             self.assertNotIn(state_tool, names_off)
         search_off = next(t for t in tools_off if t["name"] == "search_chats")
         self.assertNotIn("scheduled", search_off["inputSchema"]["properties"])
@@ -873,11 +873,11 @@ class Phase3AppStateToolsTests(unittest.TestCase):
         insp_ref = json.loads(r_ref[4]["result"]["content"][0]["text"])
         self.assertNotIn("role", insp_ref)
 
-        # 3) With --app-state (and no --references): all 5 tools + scheduled enum exposed, tools/list under ceiling.
+        # 3) With --app-state (and no --references): all 6 tools + scheduled enum exposed, tools/list under ceiling.
         r_on, _ = run_mcp(RUNTIME_DIR / "server.py", base_args + ["--app-state"], [reqs[0], reqs[3]])
         tools_on = r_on[1]["result"]["tools"]
         names_on = [t["name"] for t in tools_on]
-        for state_tool in ("list_scheduled_jobs", "get_scheduled_job", "get_project_settings", "usage_summary", "query_capability_ledger"):
+        for state_tool in ("list_scheduled_jobs", "get_scheduled_job", "get_project_settings", "usage_summary", "query_capability_ledger", "get_account_limits"):
             self.assertIn(state_tool, names_on)
         search_on = next(t for t in tools_on if t["name"] == "search_chats")
         self.assertEqual(search_on["inputSchema"]["properties"]["scheduled"]["enum"], ["all", "scheduled", "interactive"])
