@@ -225,6 +225,8 @@ public struct AutonomyFixRun: Codable, Hashable, Sendable {
     public var failureAttributed: Bool?
     /// The restart back to the previous build.
     public var revertNonce: String?
+    /// Since when the staged build waits for its restart, and new autonomous work with it.
+    public var awaitingWindowSince: Date?
     public init(incidentID: UUID, fingerprint: String, baseSHA: String) {
         self.incidentID = incidentID; self.fingerprint = fingerprint; self.workerBaseSHA = baseSHA; self.baseSHA = baseSHA
     }
@@ -404,6 +406,13 @@ public enum AutonomyBacklogExecutionState: String, Codable, Hashable, Sendable, 
         default: false
         }
     }
+    /// The run has the one way to a new running build (`AutonomyDeploymentCoordinator`).
+    public var holdsDeploymentLane: Bool {
+        switch self {
+        case .awaitingWindow, .installing, .restartIssued, .postRestartSoak, .publishing: true
+        default: false
+        }
+    }
     /// The new build is being installed or published, so nothing takes the run back any more.
     public var isPastPointOfNoReturn: Bool {
         switch self {
@@ -418,7 +427,7 @@ public enum AutonomyBacklogQuarantineReason: String, Codable, Hashable, Sendable
     case protectedPathsPredicted, protectedPathViolation, narrowAccessRequired, pendingAction, userTookOver
     case cloneTampered, unsafeFiles, directChangelogEdit, realDiffConflict, mergeConflict
     case diffTooLarge, diffTooLargeForAutoPublish, testsFailed, verifyTimedOut, evaluationRejected
-    case attemptsSpent, preparingFailed, uncertainOutcome, interruptedByRestart, mainKeepsMoving, watchdogRolledBack
+    case attemptsSpent, preparingFailed, uncertainOutcome, interruptedByRestart, mainKeepsMoving, watchdogRolledBack, revertedByUser
     /// Also a run that this build cannot read.
     case unknown
     public static var unknownFallback: Self { .unknown }
@@ -446,6 +455,7 @@ public enum AutonomyBacklogQuarantineReason: String, Codable, Hashable, Sendable
         case .interruptedByRestart: L10n.text("Работу прервал перезапуск приложения.", "A restart of the app interrupted the work.", language: language)
         case .mainKeepsMoving: L10n.text("Основная ветка меняется быстрее, чем проходит проверка.", "The base branch changes faster than the check runs.", language: language)
         case .watchdogRolledBack: L10n.text("Новая сборка не запустилась, поэтому возвращена прежняя.", "The new build did not start, so the previous one was restored.", language: language)
+        case .revertedByUser: L10n.text("Ты вернул прежнюю сборку.", "You went back to the previous build.", language: language)
         case .unknown: L10n.text("Причина остановки неизвестна этой версии Switchboard.", "This version of Switchboard does not know why the work stopped.", language: language)
         }
     }
@@ -505,6 +515,14 @@ public struct AutonomyBacklogRun: Codable, Hashable, Sendable {
     public var publishedCommit: String?
     /// A serious incident was already counted against this deployment.
     public var failureAttributed: Bool?
+    /// `.git/config` and hooks of the user's repository before the build.
+    public var gitIntegrity: String?
+    /// Since when the staged build waits for its restart, and new autonomous work with it.
+    public var awaitingWindowSince: Date?
+    /// Stable code: why an installed build was not published.
+    public var unpublishedReason: String?
+    /// The restart back to the previous build.
+    public var revertNonce: String?
     public let createdAt: Date
     public var updatedAt: Date
     public init(runID: UUID = UUID(), itemKey: String, projectID: UUID, contentHash: String, epoch: Int = 0, state: AutonomyBacklogExecutionState = .queued,

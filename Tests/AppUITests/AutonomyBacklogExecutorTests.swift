@@ -24,6 +24,8 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         try await onCheck(check)
         return "ok"
     }
+    func build(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> AutonomyStagedBuild { throw .queueBusy }
+    func publish(_ candidate: AutonomyCandidate, batchID: String, bundleSHA256: String, gitIntegrity: String) async throws(AutonomyVerificationFailure) -> String { throw .queueBusy }
     func buildBranch(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String { throw .queueBusy }
     func publishBranch(_ candidate: AutonomyCandidate, batchID: String, gitIntegrity: String) async throws(AutonomyVerificationFailure) -> String { throw .queueBusy }
     func pushCommit(_ commit: String, to branch: String, repository: String) async throws(AutonomyVerificationFailure) { pushed.append(branch + " " + commit) }

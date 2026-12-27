@@ -9,6 +9,8 @@ import Foundation
     /// The watched start of this process until it is confirmed or ends with a normal quit.
     var boot = AutonomyWatchdog.Boot()
     var task: Task<Void, Never>?
+    /// Stores how the restarts of earlier starts ended. Whoever settles own work after a launch waits for it.
+    var settling: Task<Void, Never>?
     /// How long the app must work before the watchdog may keep the build. The script waits 45 s in all.
     var stability: Duration = .seconds(10)
     var readSignature: @Sendable (URL) async throws -> AutonomyWatchdog.CodeSignature = { try await AutonomyWatchdog.codeSignature(of: $0) }
@@ -88,7 +90,7 @@ extension WorkspaceModel {
         guard readyForRestart else { throw RestartFailure.busy }
         try await autonomyIntake.ledger.recordDeployment(AutonomyDeployment(
             bootNonce: restart.bootNonce, incidentID: restart.incidentID, batchID: restart.batchID, treeSHA: restart.treeSHA,
-            bundleSHA256: restart.bundleSHA256, issued: Date()))
+            bundleSHA256: restart.bundleSHA256, issued: Date(), backlogItemKey: restart.backlogItemKey))
         let folders = watchdogBundleFolders
         let request = AutonomyWatchdog.Request(
             bootNonce: restart.bootNonce, bundle: hostBundle.bundle,
@@ -97,30 +99,32 @@ extension WorkspaceModel {
         return AutonomyWatchdogHandOver(watchdog: watchdog, request: request, scriptSHA256: script, launcher: runtime.launcher)
     }
 
-    /// The build never started, which says nothing about its quality: the incident waits for the user and the circuit
-    /// breaker stays as it is.
+    /// The build never started, which says nothing about its quality: the incident or the backlog run waits for the user and the
+    /// circuit breaker stays as it is.
     func abandonAutonomousRestart(_ restart: AutonomousRestart, reason: String = "preflight_or_backup_failed") async {
         AppLog.lifecycle.error("Autonomous restart abandoned: \(reason, privacy: .public)")
         autonomyWatchdog.watchdog.discard(restart.bootNonce)
-        await reportRolledBack(batchID: restart.batchID, incidentID: restart.incidentID, reason: reason)
+        await reportRolledBack(batchID: restart.batchID, incidentID: restart.incidentID, backlogItemKey: restart.backlogItemKey, reason: reason)
         _ = await autonomyIntake.commit { ledger in
             if let id = restart.incidentID { try await ledger.transition(id, to: .quarantined, reason: reason) }
             try await ledger.finishDeployment(restart.bootNonce, .aborted)
         }
+        await autonomyBacklogExecutor.restartTakenBack(restart.bootNonce)
     }
 
     private var watchdogBundleFolders: (replaced: URL, quarantined: URL) {
         let folder = hostBundle.bundle.deletingLastPathComponent()
         return (folder.appendingPathComponent(".replaced", isDirectory: true), folder.appendingPathComponent(".quarantined", isDirectory: true))
     }
-    /// The project that builds this app, or else the one the incident belongs to.
-    private func deployedProject(incidentID: UUID?) async -> Project? {
+    /// The project that builds this app, or else the one the backlog item or the incident belongs to.
+    private func deployedProject(incidentID: UUID?, backlogItemKey: String?) async -> Project? {
         if let host = verificationObserver.runningBuild.hostProject(in: self) { return host }
+        if let backlogItemKey { return (try? await autonomyIntake.ledger.backlogWorkItem(key: backlogItemKey)).flatMap { project($0.projectID) } }
         guard let incidentID, let incident = await autonomyIntake.commit({ try await $0.incident(incidentID) }) else { return nil }
         return incident?.projectID.flatMap { project($0) }
     }
-    private func reportRolledBack(batchID: String, incidentID: UUID?, reason: String) async {
-        guard let project = await deployedProject(incidentID: incidentID) else { return }
+    private func reportRolledBack(batchID: String, incidentID: UUID?, backlogItemKey: String?, reason: String) async {
+        guard let project = await deployedProject(incidentID: incidentID, backlogItemKey: backlogItemKey) else { return }
         await verificationObserver.recordRolledBackBatch(projectPath: project.path, batchID: batchID, reason: reason)
     }
 
@@ -147,10 +151,14 @@ extension WorkspaceModel {
             Task { [weak self] in await self?.autonomyEngine.start() }
             return
         }
-        runtime.task = Task { [weak self] in
+        let settling = Task { [weak self] in
             await self?.ingestWatchdogReport()
             await self?.settleOldDeployments()
+        }
+        runtime.settling = settling
+        runtime.task = Task { [weak self] in
             // After the results of earlier restarts are stored, before this start is confirmed.
+            await settling.value
             await self?.autonomyEngine.start()
             await self?.confirmWatchdogStart()
         }
@@ -164,7 +172,7 @@ extension WorkspaceModel {
         let reason = report.reason.rawValue, failed = report.reason.isFailedStart
         AppLog.lifecycle.error("The watchdog reports \(reason, privacy: .public) for restart \(report.bootNonce, privacy: .public)")
         if deployment == nil || deployment?.state == .restartIssued {
-            let project = await deployedProject(incidentID: deployment?.incidentID)
+            let project = await deployedProject(incidentID: deployment?.incidentID, backlogItemKey: deployment?.backlogItemKey)
             var signal: AutonomySignal?
             if failed {
                 let crash = await Task.detached { report.ips.flatMap { name in
@@ -189,7 +197,8 @@ extension WorkspaceModel {
             }
             guard stored != nil else { return }
         }
-        if let deployment { await reportRolledBack(batchID: deployment.batchID, incidentID: deployment.incidentID, reason: reason) }
+        if let deployment { await reportRolledBack(batchID: deployment.batchID, incidentID: deployment.incidentID, backlogItemKey: deployment.backlogItemKey, reason: reason) }
+        await autonomyBacklogExecutor.restartTakenBack(report.bootNonce)
         watchdog.removeReport()
     }
 
@@ -205,7 +214,8 @@ extension WorkspaceModel {
             // The app ended before it handed over. A script file without a journal may mean that the watchdog is just starting.
             case nil where !FileManager.default.fileExists(atPath: watchdog.runScript(nonce).path) || now.timeIntervalSince(deployment.issued) > 600:
                 await abandonAutonomousRestart(.init(bootNonce: nonce, incidentID: deployment.incidentID, batchID: deployment.batchID,
-                                                     treeSHA: deployment.treeSHA, bundleSHA256: deployment.bundleSHA256), reason: "watchdog_not_started")
+                                                     treeSHA: deployment.treeSHA, bundleSHA256: deployment.bundleSHA256, backlogItemKey: deployment.backlogItemKey),
+                                                reason: "watchdog_not_started")
             default: break
             }
         }
@@ -234,7 +244,7 @@ extension WorkspaceModel {
         runtime.boot = nil
         AppLog.lifecycle.notice("The new build works; the watchdog keeps it")
         _ = await autonomyIntake.commit { try await $0.finishDeployment(boot.nonce, .healthy) }
-        await autonomyEngine.deploymentHealthy(boot.nonce)
+        await autonomyDeployment.deploymentHealthy(boot.nonce)
     }
     /// The coordinator can open, and one connected agent answers; without an agent to connect at launch the app alone decides.
     private func worksAfterStart() async -> Bool {

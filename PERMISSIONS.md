@@ -200,6 +200,7 @@ Do not reopen these without the user. Full specifications live in the topic guid
 - **Backlog execution (2026-12-27, project mode `branchOnly` or higher):** `AutonomyBacklogExecutor` does only items the user made `ready`, as `autonomy-backlog-worker`
   (chat role without `github`/`apple-signing`/connectors/add-ons/secrets; closed for Operator, Reader or no sandbox), in a standalone clone; the user merges. `AutonomyLaunchGate`, conflict locks,
   `ChatDirectory` guard (no restart, control or backlog writes); `CoordinatorAccessHandling` never answers its cards, a `PendingAction` quarantines (`channel3-tools.md`).
+  `fullCycle` (Switchboard only, current watchdog): the app builds, restarts when idle, watches 10 min and publishes; new autonomous work waits at most 45 min for it.
 - **Other standing decisions:** sub-agents inherit parent rights; newer stored rights fail closed on
   downgrade; other surfaces (dictation, Web, plans, cross-review, backlog, cards) live in section 5 guides.
 

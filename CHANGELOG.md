@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- With the project autonomy "Full cycle", Switchboard also installs and publishes its own finished backlog items: it restarts when you are away, watches the new build for 10 minutes and then publishes it; if something goes wrong after the installation, Overview offers Retry Publish and Revert to Previous Build.
+
 - With the project autonomy "Work on branches", Switchboard does the backlog items you confirmed as `ready` by itself, each in an isolated shallow clone: Overview shows what works or waits and why, merges or publishes a finished branch with one click, and keeps stopped work for a retry, a manual launch or removal; project settings hold the check command, shared files and protected files.
 
 - Groundwork for backlog tasks that run without you: a narrow role that cannot push or sign, rules for which tasks may run at the same time, and a durable record that keeps a finished task from running twice.

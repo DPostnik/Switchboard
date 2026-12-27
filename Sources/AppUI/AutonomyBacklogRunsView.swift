@@ -22,14 +22,15 @@ struct AutonomyBacklogRunsView: View {
     }
 
     var body: some View {
-        let blocked = blockedProjects, active = activeEntries
+        let blocked = blockedProjects, active = activeEntries, notices = deliveryNotices
         let ready = executor.readyBranches.filter { shows($0.run.projectID) }
         let unpushed = executor.unpushedMerges.filter { shows($0.projectID) }
         let stopped = executor.runs.filter { shows($0.projectID) && Self.needsAttention($0) }.map(StoppedEntry.init)
-        if !blocked.isEmpty || !active.isEmpty || !ready.isEmpty || !unpushed.isEmpty || !stopped.isEmpty {
+        if !blocked.isEmpty || !notices.isEmpty || !active.isEmpty || !ready.isEmpty || !unpushed.isEmpty || !stopped.isEmpty {
             BoundedVerticalScroll(maxHeight: Self.maxHeight) {
                 VStack(alignment: .leading, spacing: .ui(12)) {
                     ForEach(blocked) { AutonomyBlockerBanner(projectName: projectID == nil ? $0.name : nil, blockers: $0.blockers) }
+                    ForEach(notices) { entry in warning([projectID == nil ? entry.name : nil, entry.notice.localizedDescription()].compactMap(\.self).joined(separator: " · ")) }
                     if !active.isEmpty { section(L10n.text("Бэклог в работе и в очереди", "Backlog in progress and queued"), active.count) { rows(active, content: activeRow) } }
                     if !ready.isEmpty || !unpushed.isEmpty {
                         section(L10n.text("Готово к слиянию", "Ready to merge"), ready.count + unpushed.count) {
@@ -52,6 +53,14 @@ struct AutonomyBacklogRunsView: View {
         executor.blockers.compactMap { id, blockers in
             guard shows(id), !blockers.isEmpty, let project = model.project(id) else { return nil }
             return BlockedProject(id: id, name: project.name, blockers: blockers)
+        }.sorted { ($0.name, $0.id.uuidString) < ($1.name, $1.id.uuidString) }
+    }
+
+    private struct NoticeEntry: Identifiable { let id: UUID, name: String, notice: AutonomyBacklogExecutor.DeliveryNotice }
+    private var deliveryNotices: [NoticeEntry] {
+        executor.deliveryNotices.compactMap { id, notice in
+            guard shows(id), let project = model.project(id) else { return nil }
+            return NoticeEntry(id: id, name: project.name, notice: notice)
         }.sorted { ($0.name, $0.id.uuidString) < ($1.name, $1.id.uuidString) }
     }
 
@@ -82,7 +91,7 @@ struct AutonomyBacklogRunsView: View {
     static func needsAttention(_ run: AutonomyBacklogRun) -> Bool {
         switch run.state {
         // Without its checkout a cancelled run still blocks its item until Retry or Dismiss.
-        case .quarantined, .publishedClosePending, .cancelled: true
+        case .quarantined, .publishedClosePending, .cancelled, .installedUnpublished: true
         default: false
         }
     }
@@ -109,6 +118,8 @@ struct AutonomyBacklogRunsView: View {
                 header(entry.run.map { Self.stateTitle($0.state) } ?? Self.stateTitle(.queued), .neutral, entry.projectID, entry.run)
                 titleText(entry.title)
                 if let reason = entry.reason { note(reason.localizedDescription()) }
+                if entry.run?.state == .awaitingWindow { note(Self.drainNote()) }
+                if entry.run?.suppressHostClose == true { note(Self.keepsItemNote()) }
                 if let id = entry.run?.runID { errorText(id) }
             }
         } buttons: {
@@ -131,8 +142,9 @@ struct AutonomyBacklogRunsView: View {
                 header(Self.verificationTitle(branch.isVerified), branch.isVerified ? .neutral : .attention, branch.run.projectID, branch.run)
                 titleText(branch.title)
                 if !branch.canDeliver { warning(Self.supersededTitle()) }
-                if branch.isStaleBase || branch.skippedReview {
+                if branch.isStaleBase || branch.skippedReview || branch.run.deliveryMode == .fullCycle {
                     WrapLayout(spacing: .ui(6)) {
+                        if branch.run.deliveryMode == .fullCycle { OverviewChip(text: Self.automaticDeliveryTitle()) }
                         if branch.isStaleBase { OverviewChip(text: Self.staleBaseTitle()) }
                         if branch.skippedReview { chip(Self.skippedReviewTitle()) }
                     }
@@ -187,6 +199,7 @@ struct AutonomyBacklogRunsView: View {
                 titleText(title)
                 note(Self.stopReason(run))
                 if run.isSupersededContent { warning(Self.supersededTitle()) }
+                if run.state == .installedUnpublished, run.suppressHostClose { note(Self.keepsItemNote()) }
                 if let path = run.clonePath {
                     Text(verbatim: L10n.text("Рабочая копия: ", "Checkout: ") + path).font(.ui(.caption)).foregroundStyle(AppPalette.muted).textSelection(.enabled)
                         .lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
@@ -198,6 +211,14 @@ struct AutonomyBacklogRunsView: View {
                 Button(L10n.text("Закрыть задачу в бэклоге", "Close Backlog Item")) { perform(id) { try await executor.closeBacklogItemPending(id) } }
                     .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id)).fixedSize()
             }
+            if run.state == .installedUnpublished {
+                Button(L10n.text("Повторить публикацию", "Retry Publish")) { perform(id) { try await executor.retryUnpublishedPublish(id) } }
+                    .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id) || run.revertNonce != nil).fixedSize()
+                    .help(L10n.text("Сначала проверит, не дошла ли прошлая публикация.", "First checks whether the earlier publication arrived."))
+                Button(L10n.text("Вернуть прежнюю сборку", "Revert to Previous Build")) { perform(id) { try await executor.revertToPreviousBuild(id) } }
+                    .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).disabled(isActing(id) || run.revertNonce != nil).fixedSize()
+                    .help(L10n.text("Перезапустит приложение в сборку, которая работала до этой.", "Restarts the app into the build that ran before this one."))
+            }
             if run.state.isRetryable {
                 Button(L10n.text("Повторить", "Retry")) { perform(id) { try await executor.retryRun(id) } }
                     .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id)).fixedSize()
@@ -208,8 +229,8 @@ struct AutonomyBacklogRunsView: View {
                 Button(L10n.text("Запустить вручную (полный доступ)", "Launch Manually (Full Access)")) { perform(id) { try await executor.launchManuallyFullAccess(id) } }
                     .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).disabled(isActing(id) || !executor.canLaunchManually(run)).fixedSize()
                     .help(Self.manualHelp(isAllowed: executor.canLaunchManually(run)))
-                discardButton(id, L10n.text("Удалить", "Dismiss / Discard"))
             }
+            if run.state.isRetryable || run.state == .installedUnpublished { discardButton(id, L10n.text("Удалить", "Dismiss / Discard")) }
         }
         .accessibilityLabel(Text(verbatim: title))
     }
@@ -340,8 +361,32 @@ struct AutonomyBacklogRunsView: View {
                 ? L10n.text("Работа остановлена до внесения изменений.", "The work was stopped before any changes were made.", language: language)
                 : L10n.text("Работа остановлена до конца. Изменения сохранены в рабочей копии.", "The work was stopped before its end. The changes are kept in the checkout.", language: language)
         case .publishedClosePending: L10n.text("Изменения приняты, но задачу в бэклоге закрыть не удалось.", "The changes are in, but the backlog item could not be closed.", language: language)
+        case .installedUnpublished: unpublishedReason(run.unpublishedReason, language: language)
         default: (run.quarantineReason ?? .unknown).localizedDescription(language: language)
         }
+    }
+    static let unpublishedReasons = ["autonomy_off", "crashed_during_soak", "quit_during_soak", "serious_incident", "remote_main_moved", "stale_base", "push_uncertain", "push_not_confirmed"]
+    static func unpublishedReason(_ code: String?, language: AppLanguage = L10n.language) -> String {
+        switch code {
+        case "autonomy_off": L10n.text("Автономию выключили во время наблюдения за новой сборкой, поэтому она не опубликована.", "Autonomy was switched off while the new build was watched, so it was not published.", language: language)
+        case "crashed_during_soak": L10n.text("Приложение аварийно завершилось во время наблюдения за новой сборкой. Автономия остановлена.", "The app crashed while the new build was watched. Autonomy is stopped.", language: language)
+        case "quit_during_soak": L10n.text("Приложение закрыли во время наблюдения за новой сборкой, поэтому она не опубликована.", "The app was closed while the new build was watched, so it was not published.", language: language)
+        case "serious_incident": L10n.text("После установки новой сборки случился серьёзный сбой. Автономия остановлена.", "A serious problem followed the installation of the new build. Autonomy is stopped.", language: language)
+        case "remote_main_moved", "stale_base": L10n.text("Ветка main изменилась после сборки, поэтому публикация не выполнена.", "The main branch changed after the build, so it was not published.", language: language)
+        case "push_uncertain": L10n.text("Неизвестно, дошла ли публикация до удалённого репозитория.", "It is unknown whether the publication reached the remote repository.", language: language)
+        case "push_not_confirmed": L10n.text("Публикация прервалась и не дошла до удалённого репозитория.", "The publication was cut off and did not reach the remote repository.", language: language)
+        default: L10n.text("Сборка установлена, но публикация не выполнена (\(code ?? "unknown")).", "The build is installed, but its publication failed (\(code ?? "unknown")).", language: language)
+        }
+    }
+    static func automaticDeliveryTitle(language: AppLanguage = L10n.language) -> String {
+        L10n.text("Установится и опубликуется сама", "Installs and publishes by itself", language: language)
+    }
+    static func drainNote(language: AppLanguage = L10n.language) -> String {
+        L10n.text("Приложение перезапустится, когда ты отойдёшь. До этого новые автономные задачи не начинаются, но не дольше 45 минут.",
+                  "The app restarts when you are away. Until then no new autonomous task starts, for 45 minutes at most.", language: language)
+    }
+    static func keepsItemNote(language: AppLanguage = L10n.language) -> String {
+        L10n.text("Задачу изменили после начала установки, поэтому приложение не закроет её в бэклоге.", "The item was edited after the installation began, so the app will not close it in the backlog.", language: language)
     }
 }
 

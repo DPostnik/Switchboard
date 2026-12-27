@@ -1,0 +1,594 @@
+import AgentContract
+import Foundation
+import TestSupport
+import Testing
+@testable import AppCore
+@testable import AppUI
+
+private typealias Executor = AutonomyBacklogExecutor
+private typealias Run = AutonomyBacklogRun
+private typealias State = AutonomyBacklogExecutionState
+
+/// Answers in place of the sandboxed stages; a build leaves a staged bundle like the real one.
+@MainActor private final class FakeStages: AutonomyBacklogVerifying {
+    /// The stages in their order.
+    var log: [String] = []
+    var candidates: [AutonomyCandidate] = []
+    var staged: (String) throws -> Void = { _ in }
+    var buildFailure: AutonomyVerificationFailure?
+    var publication: Result<String, AutonomyVerificationFailure> = .success(String(repeating: "c", count: 40))
+    var builds: Int { log.count { $0 == "build" } }
+    var publications: Int { log.count { $0 == "publish" } }
+
+    func runTests(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String { log.append("tests"); return "Test run with 1 test in 1 suite passed" }
+    func build(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> AutonomyStagedBuild {
+        log.append("build"); candidates.append(candidate)
+        if let buildFailure { throw buildFailure }
+        do { try staged("nonce-\(builds)") } catch { throw .files("test") }
+        return .init(bootNonce: "nonce-\(builds)", batchID: "batch-\(builds)", bundleSHA256: "hash")
+    }
+    func publish(_ candidate: AutonomyCandidate, batchID: String, bundleSHA256: String, gitIntegrity: String) async throws(AutonomyVerificationFailure) -> String {
+        log.append("publish")
+        return try publication.get()
+    }
+    func runProjectCheck(_ check: AutonomyProjectCheck) async throws(AutonomyVerificationFailure) -> String { throw .noTests }
+    func buildBranch(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String { throw .queueBusy }
+    func publishBranch(_ candidate: AutonomyCandidate, batchID: String, gitIntegrity: String) async throws(AutonomyVerificationFailure) -> String { throw .queueBusy }
+    func pushCommit(_ commit: String, to branch: String, repository: String) async throws(AutonomyVerificationFailure) { throw .queueBusy }
+    func stop() {}
+}
+
+/// The app over its own project in `fullCycle` with a current watchdog. Git, `backlog.py` and the ledger are real; the worker, the
+/// stages and the restart are made up.
+@MainActor private final class Fixture {
+    static let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../..").standardizedFileURL
+    private static var failed: [Fixture] = []
+    let root: URL, model: WorkspaceModel, agent: PlanModelTestAgent
+    let stages = FakeStages()
+    var base = "", restarts: [AutonomousRestart] = [], worked = 0, watchdogStatus = AutonomyWatchdogStatus.current, remote: String?
+
+    var executor: Executor { model.autonomyBacklogExecutor }
+    var deployment: AutonomyDeploymentCoordinator { model.autonomyDeployment }
+    var ledger: AutonomyLedger { model.autonomyIntake.ledger }
+    var watchdog: AutonomyWatchdog { model.autonomyWatchdog.watchdog }
+    var project: Project { model.state.projects[0] }
+    var repository: URL { URL(fileURLWithPath: project.path) }
+
+    init(_ titles: [String] = ["Fix"]) async throws {
+        root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("backlog-cycle-\(UUID().uuidString)")
+        let folder = root.appendingPathComponent("App")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var profile = AgentIntegrationFactory.claudeProfile
+        profile.installation = nil
+        let connection = profile.connection
+        agent = PlanModelTestAgent(connection: connection, models: [])
+        let window = LimitWindow(id: "w", remainingPercent: 80, durationMinutes: 300, resetsAt: Date().addingTimeInterval(3600))
+        await agent.setLimits(AccountLimits(buckets: [.init(id: "all", name: "all", windows: [window])], ordinaryUsageAllowed: nil, fetchedAt: Date()))
+        model = WorkspaceModel(agents: [AgentRegistration(profile: profile, integration: agent, home: root, generationHome: root, generationExecutable: nil)],
+                               store: AppStore(file: root.appendingPathComponent("meta.sqlite")), capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+                               summaryResources: nil, summaryHome: root.appendingPathComponent("claude"), jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+        model.handoffPlansDirectory = root.appendingPathComponent("plans"); model.handoffProposalDirectory = root.appendingPathComponent("proposals")
+        model.chatArchiveDirectory = root.appendingPathComponent("archive"); model.chatControlDirectory = root.appendingPathComponent("control")
+        model.turnCheckDelay = .seconds(60)
+        model.worktrees = GitWorktrees(root: root.appendingPathComponent("worktrees"))
+        model.hostBundle = (root.appendingPathComponent("build/\(AppIdentity.bundleName)"), nil)
+        model.autonomyWatchdog.boot = nil
+        var project = Project(path: folder.path)
+        project.chatRoleID = AgentRoleID.developer; project.autonomyMode = .fullCycle; project.autonomyAllowedProviders = [connection.agent.rawValue]
+        model.state.projects = [project]; model.state.browserEnabled = false
+        model.state.coordinatorAutonomyEnabled = true; model.state.coordinatorLaunchMandateEnabled = true
+        model.coordinatorAutomation.boundaryOverride = { _ in true }
+        model.requestAutonomousWatchdogRestart = { [weak self] in self?.restarts.append($0); return true }
+        model.autonomyBacklogGrooming.script = Self.sources.appendingPathComponent("ChatDirectoryRuntime/backlog.py")
+        deployment.watchdogStatus = { [weak self] in self?.watchdogStatus ?? .notInstalled }
+        let watchdog = model.autonomyWatchdog.watchdog
+        stages.staged = { try FileManager.default.createDirectory(at: watchdog.pendingBundle($0), withIntermediateDirectories: true) }
+        configure(model.autonomyBacklogExecutor)
+
+        try write("Sources/App/Value.swift", "let value = 1\n")
+        try write("Tests/AppTests/ValueTests.swift", "import Testing\n")
+        try write("guides/permissions/protected-paths.json", String(contentsOf: Self.sources.appendingPathComponent("guides/permissions/protected-paths.json"), encoding: .utf8))
+        try write(".gitignore", ".build/\n")
+        // The queue made its folder with the first build.
+        try write(".build/verification/status.json", #"{"schemaVersion":1,"tasks":[{"id":"t0","status":"awaiting_live","batch_id":"batch"},{"id":"t1","status":"awaiting_live","batch_id":"batch-1"},{"id":"t2","status":"awaiting_live","batch_id":"batch-2"}]}"#)
+        try write("BACKLOG.md", titles.map { "- [ ] **\($0)** [ready] — text\n" }.joined())
+        try await git(["init", "-q", "-b", "main"])
+        try await git(["config", "user.name", "T"]); try await git(["config", "user.email", "t@example.invalid"])
+        base = try await commit("base")
+        await model.connect(connection)
+        try await eventually { self.model.agentState(connection).limits != nil }
+        model.verificationObserver.start(model: model)
+    }
+    private func configure(_ executor: Executor) {
+        let id = project.id, list = Self.sources.appendingPathComponent("guides/permissions/protected-paths.json")
+        executor.bootSettleDelay = .zero; executor.safetyInterval = .seconds(3600); executor.watchDebounce = .milliseconds(20); executor.retryInterval = 0.25; executor.soak = 0
+        executor.hostProjectID = { id }; executor.freeDisk = { _ in 1 << 40 }; executor.heavyTasks = { 0 }; executor.remoteMain = { [weak self] _ in self?.remote }
+        executor.protectedPaths = { try AutonomyProtectedPaths(url: list) }
+        executor.idleWindow = AutonomyRepairFixture.window(night: true); executor.readyForRestart = { true }
+        executor.verification = stages
+        executor.evaluationOverride = { [weak self] _ in
+            self?.stages.log.append("review")
+            return .init(verdict: .approve, fixesRootCause: true, testCoversFix: true, summary: "ok")
+        }
+        executor.workerOverride = { [weak self] run, _ in
+            guard let self, let clone = run.clonePath else { return .uncertain }
+            self.worked += 1
+            do { try self.edit(clone, fragment: run.changelogFragmentPath) } catch { return .failed("test") }
+            return .finished
+        }
+    }
+    /// Another start of the app over the same data. Without `stop()` before it, the last one crashed.
+    func startAgain() { model.autonomyBacklogExecutor = Executor(model: model); configure(executor) }
+    func finish() async {
+        model.verificationObserver.stop()
+        await model.stopCoordinatorAutomation(); model.stopTurnChecks(); model.stopAllTurnStallWatches()
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    @discardableResult func git(_ arguments: [String]) async throws -> String { try await AutonomyGit.text(["-c", "commit.gpgsign=false"] + arguments, in: repository.path) }
+    @discardableResult func commit(_ message: String) async throws -> String {
+        try await git(["add", "-A"])
+        try await git(["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", message])
+        return try await git(["rev-parse", "HEAD"])
+    }
+    func write(_ path: String, _ text: String, in folder: URL? = nil) throws {
+        let file = (folder ?? repository).appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: file)
+    }
+    private func edit(_ clone: String, fragment: String?) throws {
+        let folder = URL(fileURLWithPath: clone)
+        try write("Sources/App/Value.swift", "let value = 2\n", in: folder)
+        try write("Tests/AppTests/ValueTests.swift", "import Testing\n\n@Test func valueIsTwo() {\n    #expect(value == 2)\n}\n", in: folder)
+        if let fragment { try write(fragment, "- The value is two.\n", in: folder) }
+    }
+
+    @discardableResult func confirm(_ title: String = "Fix", files: [String] = ["Sources/App/Value.swift"]) async throws -> AutonomyBacklogWorkItem {
+        let snapshot = try await BacklogHostReader(script: #require(model.autonomyBacklogGrooming.script)).list(project: project, hub: nil)
+        let item = try #require(snapshot.items.first { $0.title == title })
+        let row = AutonomyBacklogWorkItem(itemKey: item.itemKey, projectID: project.id, source: item.source, section: item.section, title: title, contentHash: item.contentHash,
+                                          backlogStatus: .ready, statusProvenance: .userUI, spec: .init(summary: "Do it", predictedFiles: files), updatedAt: Date())
+        try await ledger.upsertBacklogWorkItem(row)
+        return row
+    }
+    /// A verified run with a real checkout, which an earlier start left in `state`. From the window on it has a staged build.
+    @discardableResult func store(_ state: State, since: Date = Date(), change: (inout Run) -> Void = { _ in }) async throws -> UUID {
+        let row = try await confirm()
+        var run = Run(itemKey: row.itemKey, projectID: project.id, contentHash: row.contentHash, state: state, baseBranch: "main", baseSHA: base, deliveryMode: .fullCycle, createdAt: Date())
+        let clone = model.worktrees.root.appendingPathComponent("app/backlog-" + run.runID.uuidString.prefix(8).lowercased()).path
+        run.clonePath = clone; run.branch = Executor.branch(run.itemKey); run.connection = agent.connection; run.changelogFragmentPath = AutonomyConflictGraph.changelogFragment(itemKey: run.itemKey)
+        try await AutonomyBacklogClone.create(at: clone, branch: Executor.branch(run.itemKey), repository: repository.path, baseSHA: base)
+        try edit(clone, fragment: run.changelogFragmentPath)
+        let tree = try await AutonomyGit.snapshot(of: clone, base: base)
+        run.candidateTree = try await AutonomyGit.rebase(tree, from: base, onto: base, in: repository.path, source: clone)
+        run.actualChangedFiles = try await AutonomyGit.changedFiles(from: base, to: tree, in: repository.path)
+        if state != .branchReady {
+            run.bootNonce = "nonce"; run.batchID = "batch"; run.bundleSHA256 = "hash"; run.gitIntegrity = try AutonomyGit.integrity(of: repository.path); run.awaitingWindowSince = since
+            if state == .awaitingWindow { try stages.staged("nonce") }
+        }
+        change(&run)
+        #expect(try await ledger.claimBacklogRun(run) == .claimed)
+        return run.runID
+    }
+    /// A diagnosed incident; `now` also places it before or after a deployment.
+    @discardableResult func report(_ severity: AutonomySeverity, now: Date = Date()) async throws -> UUID {
+        let project = project.id
+        return try #require(await model.autonomyIntake.commit { ledger in
+            let id = try await ledger.record(AutonomySignal(kind: .turnFailed, severity: severity, code: "x", projectID: project, detail: "d"), now: now).id
+            _ = try await ledger.beginTriage(id)
+            try await ledger.finishTriage(id, .init(outcome: .init(action: .fix, closeTail: false, rootCause: "r"), agent: "claude", model: "m", date: now))
+            return id
+        })
+    }
+
+    func eventually(_ condition: () async throws -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        for _ in 0..<2000 {
+            if try await condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("Not reached; runs: \(executor.runs.map { "\($0.state) \($0.quarantineReason?.rawValue ?? $0.unpublishedReason ?? "-")" }), blockers: \(executor.blockers.values), waiting: \(executor.waiting.map(\.reason)), stages: \(stages.log)",
+                     sourceLocation: sourceLocation)
+        // Its tasks still run and use the model, which nothing else keeps after the throw.
+        Self.failed.append(self)
+        throw CancellationError()
+    }
+    func start(sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        executor.start()
+        try await eventually({ self.executor.isReady }, sourceLocation: sourceLocation)
+    }
+    func look(sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        executor.reconcile()
+        try await eventually({ self.executor.isSettled }, sourceLocation: sourceLocation)
+    }
+    @discardableResult func reach(_ state: State, _ id: UUID? = nil, sourceLocation: SourceLocation = #_sourceLocation) async throws -> Run {
+        var found: Run?
+        try await eventually({
+            if let id { found = try await self.ledger.backlogRun(id) } else { found = self.executor.runs.first }
+            return found?.state == state
+        }, sourceLocation: sourceLocation)
+        return try #require(found, sourceLocation: sourceLocation)
+    }
+    var rolledBack: [String] {
+        let file = repository.appendingPathComponent(".build/verification/host-directives.json")
+        return (try? JSONDecoder().decode(VerificationHostDirectives.self, from: Data(contentsOf: file)).rolledBackBatches.map(\.batch_id)) ?? []
+    }
+    func isStaged(_ nonce: String) -> Bool { FileManager.default.fileExists(atPath: watchdog.pendingBundle(nonce).path) }
+    var isBreakerOpen: Bool { model.state.autonomyCircuitBreaker?.isOpen == true }
+    func reasons() async throws -> [String] {
+        await model.capabilityLedger.flush()
+        return try await model.capabilityLedger.recent(days: 1).compactMap(\.reason)
+    }
+}
+
+@Suite @MainActor struct AutonomyBacklogFullCycleTests {
+    // MARK: The whole way
+
+    @Test func aReadyItemIsBuiltInstalledWatchedAndPublished() async throws {
+        let fixture = try await Fixture(), row = try await fixture.confirm()
+        try await fixture.start()
+        let run = try await fixture.reach(.restartIssued)
+        #expect(fixture.stages.log == ["tests", "review", "build"] && run.deliveryMode == .fullCycle && run.changelogFragmentPath != nil)
+        #expect(fixture.restarts == [.init(bootNonce: "nonce-1", incidentID: nil, batchID: "batch-1", treeSHA: try #require(run.candidateTree), bundleSHA256: "hash", backlogItemKey: row.itemKey)])
+        #expect(fixture.deployment.holder == .backlog(run.runID) && !fixture.deployment.claimBuild(.incident(UUID())))
+        // An older build could not tell the rights of a worker's chat, so none is open when the restart begins.
+        #expect(fixture.model.state.chats.contains { $0.autonomyBacklogItemKey == row.itemKey } && fixture.model.state.chats.allSatisfy { $0.autonomyBacklogItemKey == nil || $0.isArchived })
+
+        await fixture.deployment.deploymentHealthy("another")
+        #expect(fixture.stages.publications == 0)
+        await fixture.deployment.deploymentHealthy("nonce-1")
+        let published = try await fixture.reach(.published, run.runID)
+        #expect(published.publishedCommit == String(repeating: "c", count: 40) && published.expectedPublishedCommit == published.publishedCommit && fixture.stages.publications == 1)
+        #expect(try await fixture.ledger.completedBacklogOutcome(itemKey: row.itemKey, contentHash: row.contentHash) == .published)
+        try await fixture.eventually { !FileManager.default.fileExists(atPath: run.clonePath ?? "/") }
+        #expect(try !String(contentsOf: fixture.repository.appendingPathComponent("BACKLOG.md"), encoding: .utf8).contains("- [ ] **Fix**"))
+        #expect(Set(try await fixture.reasons()).isSuperset(of: ["autonomyBacklogExecLaunched", "autonomyBacklogExecBranchReady", "autonomyAutoPublishAllowed", "autonomyBacklogExecPublished"]))
+        #expect(!fixture.isBreakerOpen && fixture.worked == 1)
+        await fixture.finish()
+    }
+
+    enum Fallback: CaseIterable { case missing, outdated, otherProject }
+
+    @Test(arguments: Fallback.allCases) fileprivate func withoutTheWatchdogTheBranchWaitsForTheUser(_ fallback: Fallback) async throws {
+        let fixture = try await Fixture()
+        try await fixture.confirm()
+        switch fallback {
+        case .missing: fixture.watchdogStatus = .notInstalled
+        case .outdated: fixture.watchdogStatus = .changed
+        case .otherProject:
+            // Another checkout of the same source: the same rules, but not what this app is built from.
+            fixture.executor.hostProjectID = { nil }
+            try fixture.write("scripts/verify-project.py", ""); try fixture.write("app-identity.json", "{}")
+            fixture.base = try await fixture.commit("source")
+        }
+        try await fixture.start()
+        let run = try await fixture.reach(.branchReady)
+        try await fixture.look()
+        #expect(run.deliveryMode == .branchOnly && fixture.stages.builds == 0 && fixture.restarts.isEmpty && fixture.executor.run(run.runID)?.state == .branchReady)
+        let notice: Executor.DeliveryNotice = switch fallback { case .missing: .watchdogMissing; case .outdated: .watchdogOutdated; case .otherProject: .otherProject }
+        #expect(fixture.executor.deliveryNotices == [fixture.project.id: notice])
+        await fixture.finish()
+    }
+
+    @Test func aBuildThatFailsNeverReachesTheRestart() async throws {
+        for (failure, expected) in [(AutonomyVerificationFailure.commandFailed(status: 1, log: ""), State.quarantined), (.notAllowed("apple-signing"), .branchReady)] {
+            let fixture = try await Fixture(), id = try await fixture.store(.branchReady)
+            fixture.stages.buildFailure = failure
+            try await fixture.start()
+            try await fixture.eventually { fixture.stages.builds == 1 && fixture.executor.isSettled }
+            let run = try #require(fixture.executor.run(id))
+            #expect(run.state == expected && (expected == .quarantined ? run.quarantineReason == .testsFailed : run.deliveryMode == .branchOnly))
+            #expect(fixture.stages.builds == 1 && fixture.restarts.isEmpty && fixture.deployment.holder == nil)
+            await fixture.finish()
+        }
+    }
+
+    // MARK: Lane
+
+    @Test func aSeriousRepairGoesFirst() async throws {
+        let fixture = try await Fixture(), engine = fixture.model.autonomyEngine
+        engine.hostProject = { [weak model = fixture.model] in model?.state.projects.first }
+        fixture.model.state.autonomySelfHealingMode = .live
+        fixture.executor.idleWindow = AutonomyRepairFixture.window(night: false)
+        let id = try await fixture.store(.branchReady), minor = try await fixture.report(.p2)
+        try await fixture.start()
+        try await fixture.reach(.awaitingWindow)
+        #expect(!fixture.deployment.isSeriousRepairPending)
+        try await fixture.ledger.transition(minor, to: .ignored)
+
+        // A staged build gives the lane up, and no other one is built until the repair is over.
+        let serious = try await fixture.report(.p0, now: Date().addingTimeInterval(1))
+        try await fixture.eventually { fixture.executor.run(id)?.bootNonce == nil }
+        try await fixture.eventually { fixture.executor.run(id)?.state == .branchReady }
+        try await fixture.look()
+        #expect(fixture.stages.builds == 1 && !fixture.isStaged("nonce-1") && fixture.rolledBack == ["batch-1"] && !fixture.deployment.claimBuild(.backlog(id)))
+        #expect(fixture.deployment.claimBuild(.incident(serious)) && fixture.deployment.holder == .incident(serious))
+        fixture.deployment.releaseBuild(.incident(serious))
+
+        _ = await fixture.model.autonomyIntake.commit { try await $0.transition(serious, to: .resolved) }
+        fixture.executor.reconcile()
+        try await fixture.reach(.awaitingWindow)
+        #expect(fixture.stages.builds == 2)
+        await fixture.finish()
+    }
+
+    @Test func restartsForTheBacklogKeepTheirDistance() async throws {
+        let fixture = try await Fixture(), id = try await fixture.store(.branchReady), coordinator = fixture.deployment
+        #expect(coordinator.backlogCooldown == 1800 && coordinator.backlogDrain == 2700 && coordinator.incidentDrain == 1800)
+        func record(_ nonce: String, minutesAgo: Double, _ state: AutonomyDeploymentState, item: String?) async throws {
+            try await fixture.ledger.recordDeployment(.init(bootNonce: nonce, incidentID: nil, batchID: "b", treeSHA: "t", bundleSHA256: "h", state: state, issued: Date().addingTimeInterval(-minutesAgo * 60), backlogItemKey: item))
+        }
+        try await record("old", minutesAgo: 31, .healthy, item: "k")
+        try await record("repair", minutesAgo: 5, .healthy, item: nil)
+        try await record("never-began", minutesAgo: 1, .aborted, item: "k")
+        #expect(await coordinator.backlogCooldownEnd() == nil)
+        try await record("recent", minutesAgo: 20, .healthy, item: "k")
+        let end = try #require(await coordinator.backlogCooldownEnd())
+        #expect(abs(end.timeIntervalSinceNow - 600) < 30)
+        try await fixture.start()
+        try await fixture.look()
+        #expect(fixture.stages.builds == 0 && fixture.executor.run(id)?.state == .branchReady && !coordinator.isDrainingForAutonomousRestart)
+
+        coordinator.backlogCooldown = 60
+        fixture.executor.reconcile()
+        try await fixture.reach(.restartIssued)
+        await fixture.finish()
+    }
+
+    // MARK: Drain
+
+    @Test func newWorkWaitsForTheRestartButNotLongerThanTheLimit() async throws {
+        let fixture = try await Fixture(["Fix", "Other"]), executor = fixture.executor
+        executor.idleWindow = AutonomyRepairFixture.window(night: false)
+        let id = try await fixture.store(.branchReady)
+        let other = try await fixture.confirm("Other", files: ["docs/other.md"])
+        fixture.model.state.maxConcurrentAutonomousWorkers = 1
+        // The build takes the only place first; the other item then finds the staged build.
+        try await fixture.start()
+        try await fixture.eventually { executor.run(id)?.state == .awaitingWindow }
+        try await fixture.eventually { executor.waiting.contains { $0.itemKey == other.itemKey && $0.reason == .restart } || fixture.worked > 0 }
+        if fixture.worked == 0 {
+            #expect(fixture.deployment.isDrainingForAutonomousRestart && fixture.restarts.isEmpty)
+        }
+        let staged = try #require(executor.run(id))
+        #expect(abs(try #require(fixture.deployment.drainDeadline).timeIntervalSince(try #require(staged.awaitingWindowSince)) - 2700) < 1)
+
+        fixture.deployment.backlogDrain = 0
+        executor.reconcile()
+        try await fixture.eventually { executor.run(id)?.bootNonce == nil && !fixture.isStaged("nonce-1") && fixture.rolledBack == ["batch-1"] }
+        #expect(executor.run(id)?.state == .queuedForVerify && !fixture.deployment.isDrainingForAutonomousRestart && fixture.deployment.holder == nil)
+        #expect(fixture.restarts.isEmpty)
+        // The other item gets its turn, and the first one does not build again at once.
+        try await fixture.eventually { fixture.worked == 1 }
+        #expect(fixture.stages.builds == 1 && !fixture.isBreakerOpen)
+        await fixture.finish()
+    }
+
+    @Test func aStagedBuildGoesOnAfterAnotherStart() async throws {
+        let fixture = try await Fixture(), id = try await fixture.store(.awaitingWindow)
+        try await fixture.start()
+        try await fixture.reach(.restartIssued, id)
+        #expect(fixture.restarts.map(\.bootNonce) == ["nonce"] && fixture.stages.builds == 0)
+        await fixture.finish()
+
+        // One that waited past its limit while the app was closed does not.
+        let late = try await Fixture(), old = try await late.store(.awaitingWindow, since: Date().addingTimeInterval(-3600))
+        try await late.start()
+        try await late.eventually { late.executor.run(old)?.bootNonce == nil }
+        #expect(late.restarts.isEmpty && !late.isStaged("nonce") && late.executor.run(old)?.state == .queuedForVerify)
+        await late.finish()
+    }
+
+    @Test func aBaseThatMovesDuringTheWaitEndsTheWindow() async throws {
+        let fixture = try await Fixture()
+        fixture.executor.idleWindow = AutonomyRepairFixture.window(night: false)
+        let id = try await fixture.store(.awaitingWindow)
+        try await fixture.start()
+        try await fixture.look()
+        #expect(fixture.executor.run(id)?.state == .awaitingWindow)
+        try fixture.write("user.txt", "mine\n")
+        let moved = try await fixture.commit("user")
+        try await fixture.eventually { fixture.executor.run(id)?.bootNonce == "nonce-1" }
+        // Every check ran again on the new base before the second build.
+        #expect(fixture.stages.log == ["tests", "review", "build"] && fixture.stages.candidates.map(\.baseSHA) == [moved] && fixture.restarts.isEmpty)
+        await fixture.finish()
+    }
+
+    @Test func aRefusedOrWithdrawnRestartWaitsAgain() async throws {
+        let fixture = try await Fixture()
+        var asked = 0
+        fixture.model.requestAutonomousWatchdogRestart = { [weak fixture] in asked += 1; if asked > 1 { fixture?.restarts.append($0) }; return asked > 1 }
+        let id = try await fixture.store(.awaitingWindow)
+        try await fixture.start()
+        try await fixture.reach(.restartIssued, id)
+        #expect(asked == 2)
+        fixture.executor.idleWindow = AutonomyRepairFixture.window(night: false)
+        fixture.deployment.restartWithdrawn(try #require(fixture.restarts.first))
+        try await fixture.reach(.awaitingWindow, id)
+        #expect(fixture.isStaged("nonce"))
+        await fixture.finish()
+    }
+
+    // MARK: Point of no return
+
+    @Test func anEditDuringTheInstallationKeepsTheItemOpen() async throws {
+        let fixture = try await Fixture(), id = try await fixture.store(.restartIssued)
+        // The watched start is not confirmed yet, so the run stays where it is.
+        fixture.model.autonomyWatchdog.boot = .init(arguments: ["--watchdog-boot-nonce", "nonce", "--watchdog-attempt", "1"])
+        try await fixture.start()
+        try fixture.write("BACKLOG.md", "- [ ] **Fix** [ready] — something else\n")
+        try await fixture.look()
+        let run = try #require(fixture.executor.run(id))
+        #expect(run.state == .restartIssued && run.suppressHostClose)
+        await fixture.executor.stopRun(id)
+        #expect(fixture.executor.run(id)?.state == .restartIssued)
+
+        fixture.model.autonomyWatchdog.boot = nil
+        await fixture.deployment.deploymentHealthy("nonce")
+        try await fixture.reach(.publishedClosePending, id)
+        #expect(try String(contentsOf: fixture.repository.appendingPathComponent("BACKLOG.md"), encoding: .utf8).contains("something else"))
+        await fixture.finish()
+    }
+
+    @Test(arguments: [false, true]) func onlyACrashDuringTheObservationIsAFailure(cleanQuit: Bool) async throws {
+        let fixture = try await Fixture(), id = try await fixture.store(.restartIssued)
+        fixture.executor.soak = 60
+        await fixture.deployment.deploymentHealthy("nonce")
+        // The start that watches the build does not take its own observation for a cut-off one.
+        await fixture.executor.recover()
+        #expect(fixture.executor.run(id)?.state == .postRestartSoak && !fixture.isBreakerOpen)
+        if cleanQuit { await fixture.executor.noteCleanQuit() }
+        #expect(try await fixture.ledger.backlogRun(id)?.cleanQuitRequested == cleanQuit)
+
+        fixture.startAgain()
+        try await fixture.start()
+        let run = try await fixture.reach(.installedUnpublished, id)
+        #expect(run.unpublishedReason == (cleanQuit ? "quit_during_soak" : "crashed_during_soak") && fixture.isBreakerOpen == !cleanQuit)
+        #expect(try await fixture.reasons().contains("autonomyCircuitBreakerTripped") == !cleanQuit)
+        #expect(fixture.stages.publications == 0)
+        await fixture.finish()
+    }
+
+    @Test func aQuitBeforeTheConfirmationStartsTheObservationAnew() async throws {
+        let fixture = try await Fixture(), bundle = fixture.model.hostBundle.bundle
+        try fixture.write("app", "new", in: bundle)
+        let hash = try AutonomyWatchdog.bundleSHA256(at: bundle), id = try await fixture.store(.restartIssued) { $0.bundleSHA256 = hash }
+        try await fixture.ledger.recordDeployment(.init(bootNonce: "nonce", incidentID: nil, batchID: "batch", treeSHA: "t", bundleSHA256: hash, state: .cleanQuit, issued: Date(), backlogItemKey: "k"))
+        try await fixture.start()
+        try await fixture.reach(.published, id)
+        #expect(!fixture.isBreakerOpen)
+        await fixture.finish()
+    }
+
+    @Test(arguments: ["autonomy", "mode"]) func switchingOffDuringTheObservationKeepsTheBuildUnpublished(_ off: String) async throws {
+        let fixture = try await Fixture(), id = try await fixture.store(.restartIssued)
+        fixture.executor.soak = 60
+        await fixture.deployment.deploymentHealthy("nonce")
+        try await fixture.start()
+        if off == "autonomy" { fixture.model.setCoordinatorAutonomyEnabled(false) } else { fixture.model.updateProjectAutonomyMode(fixture.project.id, .branchOnly) }
+        let run = try await fixture.reach(.installedUnpublished, id)
+        #expect(run.unpublishedReason == "autonomy_off" && fixture.stages.publications == 0 && !fixture.isBreakerOpen && fixture.deployment.holder == nil)
+        await fixture.finish()
+    }
+
+    @Test func aRemoteThatMovedDuringTheObservationIsNeverOverwritten() async throws {
+        let fixture = try await Fixture(), id = try await fixture.store(.restartIssued)
+        fixture.remote = String(repeating: "d", count: 40)
+        await fixture.deployment.deploymentHealthy("nonce")
+        let run = try await fixture.reach(.installedUnpublished, id)
+        #expect(run.unpublishedReason == "remote_main_moved" && fixture.stages.publications == 0 && !fixture.isBreakerOpen)
+        await fixture.finish()
+    }
+
+    @Test(arguments: [false, true]) func aSeriousIncidentCountsAgainstTheDeployment(afterPublication: Bool) async throws {
+        let fixture = try await Fixture(), id = try await fixture.store(.restartIssued)
+        if !afterPublication { fixture.executor.soak = 60 }
+        await fixture.deployment.deploymentHealthy("nonce")
+        try await fixture.reach(afterPublication ? .published : .postRestartSoak, id)
+        // Older, minor and late ones have nothing to do with it.
+        try await fixture.report(.p2, now: Date().addingTimeInterval(1))
+        #expect(!fixture.isBreakerOpen)
+        fixture.model.autonomyIntake.collect(.diagnosticError, .p1, code: "late", now: Date().addingTimeInterval(1900))
+        await fixture.model.autonomyIntake.settle()
+        #expect(!fixture.isBreakerOpen)
+        fixture.model.autonomyIntake.collect(.diagnosticError, .p1, code: "new", now: Date().addingTimeInterval(60))
+        try await fixture.eventually { fixture.isBreakerOpen }
+        let run = try #require(try await fixture.ledger.backlogRun(id))
+        #expect(afterPublication ? run.state == .published : run.state == .installedUnpublished && run.unpublishedReason == "serious_incident" && run.failureAttributed == true)
+        #expect(fixture.stages.publications == (afterPublication ? 1 : 0))
+        await fixture.finish()
+    }
+
+    // MARK: Watchdog
+
+    @Test(arguments: [false, true]) func aBuildThatTheWatchdogTookBackWaitsForTheUser(crashed: Bool) async throws {
+        let fixture = try await Fixture(), id = try await fixture.store(.restartIssued), key = try #require(try await fixture.ledger.backlogRun(id)).itemKey
+        let restart = AutonomousRestart(bootNonce: "nonce", incidentID: nil, batchID: "batch", treeSHA: "t", bundleSHA256: "hash", backlogItemKey: key)
+        try await fixture.ledger.recordDeployment(.init(bootNonce: "nonce", incidentID: nil, batchID: "batch", treeSHA: "t", bundleSHA256: "hash", issued: Date(), backlogItemKey: key))
+        if crashed {
+            try fixture.write("rollback-report.json", #"{"reason": "crash_loop", "boot_nonce": "nonce", "timestamp": 5}"#, in: fixture.watchdog.folder)
+            await fixture.model.ingestWatchdogReport(crashReports: fixture.root)
+            #expect(fixture.watchdog.report() == nil)
+        } else { await fixture.model.abandonAutonomousRestart(restart) }
+        let run = try await fixture.reach(.quarantined, id)
+        #expect(run.quarantineReason == .watchdogRolledBack && run.clonePath != nil && fixture.rolledBack == ["batch"])
+        #expect(try await fixture.ledger.deployment("nonce")?.state == (crashed ? .rolledBack : .aborted))
+        #expect(fixture.isBreakerOpen == crashed && fixture.stages.publications == 0 && fixture.deployment.holder == nil)
+        await fixture.finish()
+    }
+
+    // MARK: The user's decisions
+
+    @Test func theUserPublishesAnInstalledBuildAgain() async throws {
+        let fixture = try await Fixture(), id = try await fixture.store(.installedUnpublished) { $0.unpublishedReason = "crashed_during_soak" }
+        // The crash stopped autonomy; the user's own click still counts.
+        fixture.model.state.autonomyCircuitBreaker = .init()
+        fixture.model.state.autonomyCircuitBreaker?.trip()
+        try await fixture.start()
+        let attempted = try await fixture.git(["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "candidate"])
+        try fixture.write(".build/verification/batches/batch/publication-attempt.json", #"{"state":"pushing","plan":{"head":"\#(attempted)"}}"#)
+        await #expect(throws: Executor.ActionFailure.uncertainPush) { try await fixture.executor.retryUnpublishedPublish(id) }
+        #expect(fixture.stages.publications == 0)
+
+        fixture.remote = fixture.base
+        fixture.stages.publication = .failure(.bundle("not_running"))
+        await #expect(throws: Executor.ActionFailure.failed("bundle_not_running")) { try await fixture.executor.retryUnpublishedPublish(id) }
+        #expect(fixture.executor.run(id)?.state == .installedUnpublished && fixture.executor.run(id)?.unpublishedReason == "bundle_not_running")
+        fixture.stages.publication = .success("second")
+        try await fixture.executor.retryUnpublishedPublish(id)
+        let run = try await fixture.reach(.published, id)
+        #expect(run.publishedCommit == "second" && fixture.stages.publications == 2)
+        await fixture.finish()
+    }
+
+    @Test func theUserGoesBackToThePreviousBuild() async throws {
+        let fixture = try await Fixture(), id = try await fixture.store(.installedUnpublished), executor = fixture.executor
+        try await fixture.start()
+        await #expect(throws: Executor.ActionFailure.noPreviousBuild) { try await executor.revertToPreviousBuild(id) }
+        try fixture.write("app", "old", in: fixture.model.hostBundle.bundle.deletingLastPathComponent().appendingPathComponent(".replaced/\(AppIdentity.executableName)-nonce.app"))
+        try await executor.revertToPreviousBuild(id)
+        let restart = try #require(fixture.restarts.first)
+        // It is no restart for the backlog, so it neither counts for the distance nor for the deployment.
+        #expect(restart.backlogItemKey == nil && restart.bootNonce != "nonce" && executor.run(id)?.state == .installedUnpublished && executor.run(id)?.revertNonce == restart.bootNonce)
+        #expect(try AutonomyWatchdog.bundleSHA256(at: fixture.watchdog.pendingBundle(restart.bootNonce)) == restart.bundleSHA256)
+        await fixture.deployment.deploymentHealthy(restart.bootNonce)
+        let run = try await fixture.reach(.quarantined, id)
+        #expect(run.quarantineReason == .revertedByUser && fixture.rolledBack == ["batch"] && fixture.stages.publications == 0)
+        await fixture.finish()
+    }
+
+    // MARK: Older builds and texts
+
+    @Test func runsOfOlderAndNewerBuildsAreReadable() throws {
+        // As the build before the full cycle wrote it.
+        let id = UUID(), project = UUID()
+        let old = #"{"runID":"\#(id)","itemKey":"k","projectID":"\#(project)","contentHash":"h","epoch":0,"state":"awaitingWindow","baseBranch":"main","baseSHA":"s","workerBaseSHA":"s","deliveryMode":"fullCycle","isSupersededContent":false,"suppressHostClose":false,"cleanQuitRequested":false,"createdAt":1,"updatedAt":1}"#
+        var run = try JSONDecoder().decode(Run.self, from: Data(old.utf8))
+        #expect(run.runID == id && run.state == .awaitingWindow && run.awaitingWindowSince == nil && run.unpublishedReason == nil && run.revertNonce == nil && run.gitIntegrity == nil)
+        // What this build adds are optional keys, and a reason that an older build reads as unknown.
+        let before = try #require(JSONSerialization.jsonObject(with: Data(old.utf8)) as? [String: Any]).keys
+        run.awaitingWindowSince = Date(); run.unpublishedReason = "x"; run.revertNonce = "n"; run.gitIntegrity = "g"
+        let after = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(run)) as? [String: Any]).keys
+        #expect(Set(after).subtracting(before) == ["awaitingWindowSince", "unpublishedReason", "revertNonce", "gitIntegrity"] && Set(before).isSubset(of: after))
+        #expect(try JSONDecoder().decode([AutonomyBacklogQuarantineReason].self, from: Data(#"["reason of a newer build"]"#.utf8)) == [.unknown])
+        let fix = #"{"incidentID":"\#(id)","fingerprint":"f","workerBaseSHA":"s","baseSHA":"s"}"#
+        #expect(try JSONDecoder().decode(AutonomyFixRun.self, from: Data(fix.utf8)).awaitingWindowSince == nil)
+    }
+
+    @Test func everyNewTextSpeaksBothLanguages() {
+        typealias RunsView = AutonomyBacklogRunsView
+        func check(_ name: String, _ text: (AppLanguage) -> String) {
+            func isCyrillic(_ text: String) -> Bool { text.unicodeScalars.contains { (0x400...0x4FF).contains($0.value) } }
+            #expect(isCyrillic(text(.russian)) && !isCyrillic(text(.english)) && !text(.english).isEmpty, "\(name)")
+        }
+        for notice in Executor.DeliveryNotice.allCases { check("\(notice)") { notice.localizedDescription(language: $0) } }
+        for code in RunsView.unpublishedReasons + ["other"] { check(code) { RunsView.unpublishedReason(code, language: $0) } }
+        check("restart") { Executor.WaitReason.restart.localizedDescription(language: $0) }
+        check("no previous build") { Executor.ActionFailure.noPreviousBuild.localizedDescription(language: $0) }
+        check("delivery") { RunsView.automaticDeliveryTitle(language: $0) }
+        check("drain") { RunsView.drainNote(language: $0) }
+        check("item") { RunsView.keepsItemNote(language: $0) }
+        var run = Run(itemKey: "k", projectID: UUID(), contentHash: "h", state: .installedUnpublished, baseBranch: "main", baseSHA: "s", createdAt: Date())
+        run.unpublishedReason = "autonomy_off"
+        #expect(RunsView.needsAttention(run) && !RunsView.isActive(run.state) && RunsView.stopReason(run) == RunsView.unpublishedReason("autonomy_off"))
+    }
+}

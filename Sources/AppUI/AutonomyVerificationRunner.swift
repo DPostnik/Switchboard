@@ -75,15 +75,13 @@ struct AutonomyProjectCheck: Equatable, Sendable {
 }
 
 /// What the backlog executor needs from the verification; tests replace it.
-@MainActor protocol AutonomyBacklogVerifying: AnyObject {
-    func runTests(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String
+@MainActor protocol AutonomyBacklogVerifying: AutonomyVerifying {
     /// `testsFailed` and `timedOut` speak about the command; `commandFailed` about the preparation of the base commit.
     func runProjectCheck(_ check: AutonomyProjectCheck) async throws(AutonomyVerificationFailure) -> String
     /// Builds through the project's own queue and returns the batch, which waits for its publication.
     func buildBranch(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String
     func publishBranch(_ candidate: AutonomyCandidate, batchID: String, gitIntegrity: String) async throws(AutonomyVerificationFailure) -> String
     func pushCommit(_ commit: String, to branch: String, repository: String) async throws(AutonomyVerificationFailure)
-    func stop()
 }
 
 /// Host-side git for autonomous work. Settings of the repository can neither run a program nor change an answer.
@@ -164,7 +162,7 @@ enum AutonomyGit {
 
 /// Verifies, builds and publishes a candidate in three separate sandboxes, without any model. Each one is planned from the
 /// project's settings at that moment, and a stage whose rights change while it runs is ended at once.
-@MainActor final class AutonomyVerificationRunner: AutonomyVerifying, AutonomyBacklogVerifying {
+@MainActor final class AutonomyVerificationRunner: AutonomyBacklogVerifying {
     enum Stage: String, CaseIterable, Sendable {
         /// The candidate's own tests: untrusted code without network, signing, GitHub or the repository.
         case tests

@@ -98,7 +98,7 @@ import Foundation
     private var hasWork: Bool { controls.values.contains { $0.queueState == .waiting || $0.pausedReason?.isAutoResumableByQueue == true } }
     private var mayWork: Bool {
         !model.shuttingDown && model.state.coordinatorMayLaunch && !model.restartRequested && model.restartWaitingChatIDs.isEmpty
-            && model.state.autonomyCircuitBreaker?.isOpen != true
+            && model.state.autonomyCircuitBreaker?.isOpen != true && !model.autonomyDeployment.isDrainingForAutonomousRestart
     }
 
     // MARK: - Pass

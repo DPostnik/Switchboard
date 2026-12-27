@@ -380,9 +380,9 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     items return to `pending` without an attempt. An open circuit breaker starts nothing.
   - Capability ledger: `source: autonomy`, tool `autonomy_backlog_groom`, capability `read`, reason
     `autonomyBacklogGroomed`, one row per item asked about.
-- **Backlog execution (E4.2-E4.3, 2026-12-27, `AutonomyBacklogExecutor`, `AutonomyConflictGraph`, `AutonomyLedger`, `AutonomyLaunchGate`):**
+- **Backlog execution (E4.2-E4.4, 2026-12-27, `AutonomyBacklogExecutor`, `AutonomyDeploymentCoordinator`, `AutonomyConflictGraph`, `AutonomyLedger`, `AutonomyLaunchGate`):**
   in a project with `autonomyMode` of `branchOnly` or higher, one worker per item that the user made `ready`. The result is a branch
-  that waits in Overview; `fullCycle` delivers backlog items the same way for now.
+  that waits in Overview; only `fullCycle` of Switchboard itself also installs and publishes it (below).
   - **Standalone clone (`AutonomyBacklogClone`):** a repository of its own with the last 50 commits and no remote, under the worktrees
     folder. `accessProject` makes it the project folder of the chat, so the worker reaches neither the user's repository nor its `.git`.
   - **`ChatDirectory` guard:** `chatDirectoryArguments` and `initialChatDirectoryArguments` both derive `autonomousBacklog` (the role or
@@ -394,8 +394,23 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     runs git there only when they are untouched. Then it checks the real diff: protected paths, links, submodules, mode changes and
     secret files quarantine the run. Checks and an independent review follow; without `Project.autonomyVerifyCommand` a branch of
     another project stays unverified.
-  - **Delivery is the user's click:** Switchboard goes through `verify-project.py`; another project gets a local merge, and a push is a
+  - **Delivery is the user's click (`branchOnly`):** Switchboard goes through `verify-project.py`; another project gets a local merge, and a push is a
     separate click that needs the `github` set (D3). An unverified branch needs a second confirmation, and an edited item blocks the merge.
+  - **`fullCycle` (E4.4):** only for the project this app is built from, and only while `autonomyWatchdogStatus()` is `current`.
+    Otherwise the branch waits for the user, and Overview says why. The security gate, the checks and the independent review pass before the build.
+    - **One lane (`AutonomyDeploymentCoordinator`):** self-repair and backlog work share it. A P0 or P1 repair goes first and takes the lane
+      from a staged backlog build. At least 30 minutes lie between two restarts for backlog work.
+    - **Drain:** while a staged build waits for an idle moment, no new autonomous work starts: 45 minutes at most for backlog work, 30 for a
+      repair. Turns that run go on to their end. After the limit a backlog build is discarded and its item goes back to the queue. Work the user
+      starts is never held.
+    - **Before the installation** the base commit, the item and the backlog are read again, and finished worker chats are archived. A base that
+      moved sends the item back through every check, 3 times at most, then `mainKeepsMoving`.
+    - **From `.installing` on** nothing cancels silently: an edited item is published but not closed (`suppressHostClose`). Autonomy or
+      `fullCycle` switched off, a moved `origin/main` or a crash during the 10-minute observation gives `.installedUnpublished`.
+      A crash also opens the circuit breaker; `cleanQuitRequested` tells it from a normal quit.
+    - **Attribution:** a P0 or P1 incident within 30 minutes after a healthy start counts against that build once and opens the breaker.
+    - **`.installedUnpublished` is the user's decision:** Retry Publish repeats only the publication and never after an uncertain push; Revert to
+      Previous Build stages the build that the watchdog kept. Both are clicks in Overview; no tool or agent has them.
   - **Blockers (D2):** switches, breaker, role, sandbox, failing base checks, 5 branches that wait and less than 2 GiB of free disk give one
     banner per project in Overview (`AutonomyBacklogRunsView`) and in the project settings; no item is quarantined for them.
   - **Manual launch:** a new chat with the project's full role in the kept clone, never after `protectedPathViolation` or `cloneTampered`.
@@ -421,7 +436,8 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   - **Protected files:** Switchboard uses `protected-paths.json`; other projects use `AutonomyProtectedPaths.universal` with
     `Project.autonomyProtectedPaths`. An empty or impossible pattern stops the check.
   - Capability ledger, `source: autonomy`, tool `autonomy_backlog_exec`: `autonomyBacklogExecLaunched`,
-    `autonomyBacklogExecBranchReady`, `autonomyBacklogExecPublished`, and `denied` `autonomyBacklogExecQuarantined`.
+    `autonomyBacklogExecBranchReady`, `autonomyBacklogExecPublished`, and `denied` `autonomyBacklogExecQuarantined` and
+    `autonomyCircuitBreakerTripped`. Tool `autonomy_publish`: `autonomyAutoPublishAllowed` before each push of `fullCycle`.
 - **Watchdog, snapshot and protected paths (E2.1, 2026-12-26, `AutonomyWatchdog`, `AutonomyWatchdogHandling`,
   `WatchdogRuntime/switchboard-watchdog.sh`):** the way back from a self-made build. Nothing starts such a restart yet.
   - Only the user's click in Settings installs the script. Its SHA-256 is `SavedState.autonomyWatchdogSHA256`; the app

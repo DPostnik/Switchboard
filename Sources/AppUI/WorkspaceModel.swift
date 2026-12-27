@@ -417,7 +417,7 @@ struct ChatRunState: Equatable {
                     cancelAutonomyTriage()
                     cancelAutonomyBacklogGrooming()
                     autonomyEngine.stopStalledTasksForRestart()
-                } else { reconcileAutonomyTriage(); autonomyEngine.reconcile(); planQueue.reconcile(); reconcileAutonomyBacklogGrooming() }
+                } else { reconcileAutonomyTriage(); autonomyEngine.reconcile(); planQueue.reconcile(); reconcileAutonomyBacklogGrooming(); autonomyBacklogExecutor.reconcile() }
             }
         }
     }
@@ -473,6 +473,7 @@ struct ChatRunState: Equatable {
     lazy var autonomyEngine = AutonomySelfHealingEngine(model: self)
     lazy var planQueue = AutonomyPlanQueueReconciler(model: self)
     lazy var autonomyBacklogExecutor = AutonomyBacklogExecutor(model: self)
+    lazy var autonomyDeployment = AutonomyDeploymentCoordinator(model: self)
     /// Starts a restart into a self-made build; false when another one waits. Set by the app delegate.
     var requestAutonomousWatchdogRestart: ((AutonomousRestart) -> Bool)?
     /// Why the last installation of the watchdog failed; shown in Settings.
@@ -2853,6 +2854,8 @@ struct ChatRunState: Equatable {
         // Each awaited phase is logged so a stalled quit names the phase that never returned.
         let log = AppLog.lifecycle
         func step(_ name: String) { log.notice("Shutdown step: \(name, privacy: .public)") }
+        // First: a shutdown that is cut off later must not look like a crash of a new build.
+        await autonomyBacklogExecutor.noteCleanQuit()
         flushDeltas()
         coordinator.flushDraft()
         autonomyWatchdog.task?.cancel(); autonomyWatchdog.task = nil

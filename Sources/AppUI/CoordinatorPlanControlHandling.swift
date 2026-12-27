@@ -197,7 +197,9 @@ import Foundation
         let decision = await AutonomyLaunchGate.evaluate(
             entryPoint, step: approved, order: AutonomyQuotaRouter.order(state.autonomyProviderOrder), now: Date(),
             conditions: {
-                .init(state: state, liveSlots: autonomousSlotsInUse(excluding: reserved ? ref : nil, cardID: cardID), realAttempts: attempts)
+                // Before a restart for an autonomous change no slot is free; a launch that the user asks for goes on.
+                let isDraining = entryPoint != .coordinator && autonomyDeployment.isDrainingForAutonomousRestart
+                return .init(state: state, liveSlots: isDraining ? .max : autonomousSlotsInUse(excluding: reserved ? ref : nil, cardID: cardID), realAttempts: attempts)
             },
             access: { agent, model in
                 // The project may have gained secrets since the approval, so its rights are found again, not only the role.

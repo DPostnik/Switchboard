@@ -19,6 +19,8 @@ struct AutonomousRestart: Equatable, Sendable {
     let batchID: String
     let treeSHA: String
     let bundleSHA256: String
+    /// The backlog item whose change the build holds; nil for a repair and for the way back to an earlier build.
+    var backlogItemKey: String?
 }
 enum RestartKind: Equatable, Sendable { case manual, autonomousWatchdog(AutonomousRestart) }
 
@@ -226,7 +228,7 @@ struct RestartContinuation: Codable, Equatable {
         guard !terminating else { return }
         if case .autonomousWatchdog(let restart) = kind {
             AppLog.lifecycle.notice("A manual restart replaces the waiting autonomous one")
-            delegate?.model?.autonomyEngine.restartWithdrawn(restart)
+            delegate?.model?.autonomyDeployment.restartWithdrawn(restart)
         }
         kind = .manual
         enqueue(now: now)
@@ -257,7 +259,7 @@ struct RestartContinuation: Codable, Equatable {
         if requested {
             AppLog.lifecycle.notice("Restart request cancelled; it waited for: \(self.blockers.joined(separator: "; "), privacy: .public)")
         }
-        if case .autonomousWatchdog(let restart) = kind { delegate?.model?.autonomyEngine.restartWithdrawn(restart) }
+        if case .autonomousWatchdog(let restart) = kind { delegate?.model?.autonomyDeployment.restartWithdrawn(restart) }
         requested = false; kind = .manual; announced = false; timer?.invalidate(); timer = nil
         continuationChatIDs = []; continuationTitles = [:]; blockers = []
         continuationRequestedAt = [:]; initiatorRecoveryAttemptedAt = [:]; initiatorProtectedAt = [:]

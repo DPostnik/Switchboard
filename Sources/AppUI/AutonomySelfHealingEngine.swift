@@ -103,6 +103,7 @@ import Foundation
     /// Goes on with the running fix, or starts the most severe waiting one. Safe to call at any event.
     func reconcile(now: Date = Date()) {
         attributeIncidents()
+        model.autonomyBacklogExecutor.attributeIncidents()
         guard mayWork, task == nil, !model.restartRequested else { return }
         guard let incident = nextIncident() else { return }
         task = Task { [weak self] in
@@ -117,7 +118,9 @@ import Foundation
         if let active = open.first(where: { [.fixing, .verifying, .evaluating, .awaitingWindow, .installing, .restartIssued, .postRestartSoak, .publishing].contains($0.state) }) {
             return [.awaitingWindow, .postRestartSoak].contains(active.state) ? active : nil
         }
-        return open.filter { $0.state == .detected && $0.diagnosis != nil && ($0.projectID == nil || $0.projectID == project?.id) }
+        // Only a serious problem starts a repair while a build of the backlog waits for its restart.
+        let isDraining = model.autonomyDeployment.isDrainingForAutonomousRestart
+        return open.filter { $0.state == .detected && $0.diagnosis != nil && ($0.projectID == nil || $0.projectID == project?.id) && (!isDraining || AutonomyDeploymentCoordinator.isSerious($0)) }
             .min { left, right in
                 guard left.severity == right.severity else { return left.severity.mostSevere(right.severity) == left.severity }
                 return left.lastSeen > right.lastSeen
@@ -501,15 +504,19 @@ import Foundation
 
     private func buildAndStage(_ id: UUID, title: String) async throws {
         await move(id, .verifying, "building")
-        let deadline = Date().addingTimeInterval(workerTimeout)
+        let deadline = Date().addingTimeInterval(workerTimeout), deployment = model.autonomyDeployment
+        defer { deployment.releaseBuild(.incident(id)) }
         while true {
             do {
+                // Backlog work that waits for its restart gives the lane up to a serious repair by itself.
+                guard deployment.claimBuild(.incident(id)) else { throw AutonomyVerificationFailure.queueBusy }
                 let staged = try await verification.build(candidate(id, title: title))
-                update(id) { $0.batchID = staged.batchID; $0.bootNonce = staged.bootNonce; $0.bundleSHA256 = staged.bundleSHA256 }
+                update(id) { $0.batchID = staged.batchID; $0.bootNonce = staged.bootNonce; $0.bundleSHA256 = staged.bundleSHA256; $0.awaitingWindowSince = Date() }
                 try await save(id)
                 await move(id, .awaitingWindow)
                 return
             } catch AutonomyVerificationFailure.queueBusy {
+                deployment.releaseBuild(.incident(id))
                 guard Date() < deadline else { throw Quarantine(reason: "verification_queue_busy") }
                 try await Task.sleep(for: .seconds(retryInterval))
             } catch AutonomyVerificationFailure.staleBase { return await startAnew(id, "main moved before the build") }
@@ -521,7 +528,7 @@ import Foundation
             if let nonce = run.bootNonce { model.autonomyWatchdog.watchdog.discard(nonce) }
             if let batch = run.batchID, let project { await model.verificationObserver.recordRolledBackBatch(projectPath: project.path, batchID: batch, reason: "stale_base") }
         }
-        update(id) { $0.bootNonce = nil; $0.batchID = nil; $0.bundleSHA256 = nil }
+        update(id) { $0.bootNonce = nil; $0.batchID = nil; $0.bundleSHA256 = nil; $0.awaitingWindowSince = nil }
         guard let incident = ledger.incidents.first(where: { $0.id == id }), let diagnosis = incident.diagnosis?.outcome, let path = runs[id]?.worktreePath, let run = runs[id] else { return }
         let tree = ChatWorktree(path: path, branch: run.branch)
         AppLog.lifecycle.notice("Autonomous fix is verified again: \(reason, privacy: .public)")
@@ -541,6 +548,8 @@ import Foundation
         guard try await AutonomyGit.main(in: project.path) == run.baseSHA else { return await startAnew(id, "main moved before the installation") }
         try Task.checkCancellation()
         guard idleWindow.isOpen(lastActivityAt: model.userActivityClock.lastActivityAt, readyForRestart: model.readyForRestart), !model.restartRequested else { throw Later() }
+        // Checks and workers of the backlog end first, but only as long as nothing new of them starts.
+        guard model.autonomyBacklogExecutor.isQuiet || !model.autonomyDeployment.isDrainingForAutonomousRestart else { throw Later() }
         // Stored first: the restart may follow at once.
         await move(id, .installing)
         let restart = AutonomousRestart(bootNonce: nonce, incidentID: id, batchID: batch, treeSHA: tree, bundleSHA256: hash)
@@ -647,20 +656,8 @@ import Foundation
         if let chatID = runs[id]?.chatID, model.canArchiveChat(chatID) { await model.archiveChats([chatID], source: .coordinator) }
     }
 
-    /// Whether the push of this batch arrived; nil when the remote cannot tell.
     private func publishedCommit(_ batchID: String, repository: String) async -> (known: Bool, commit: String?) {
-        let attempt = AutonomyVerificationRunner.attemptedCommit(batchID, repository: repository)
-        let entry = VerificationQueueIO.readStatus(projectPath: repository).status?.tasks.first { $0.batch_id == batchID }
-        if entry?.status == "published" || attempt?.confirmed == true, let commit = entry?.commit ?? attempt?.commit { return (true, commit) }
-        guard let attempt else { return (true, nil) }
-        guard let tip = await remoteMain(repository) else { return (false, nil) }
-        if tip == attempt.commit { return (true, tip) }
-        // Other commits may lie on top of it; that needs the remote's commit here.
-        switch await model.worktrees.isAncestor(attempt.commit, of: tip, in: repository) {
-        case true?: return (true, attempt.commit)
-        case false?: return (true, nil)
-        case nil: return (false, nil)
-        }
+        await model.autonomyDeployment.publishedCommit(batchID, repository: repository, remoteMain: remoteMain)
     }
     /// The app ended while it published: only a look at the queue and the remote tells what happened. Nothing is sent again.
     private func reconcilePublication(_ id: UUID) async {
@@ -697,17 +694,8 @@ import Foundation
     func revertToPreviousBuild(_ id: UUID) async throws(ActionFailure) {
         guard task == nil, let run = runs[id], let nonce = run.bootNonce, let batch = run.batchID, let tree = run.candidateTree, !model.restartRequested,
               ledger.incidents.first(where: { $0.id == id })?.state == .installedUnpublished else { throw .unavailable }
-        let watchdog = model.autonomyWatchdog.watchdog, new = UUID().uuidString, staged = watchdog.pendingBundle(new)
-        let previous = model.hostBundle.bundle.deletingLastPathComponent().appendingPathComponent(".replaced/\(AppIdentity.executableName)-\(nonce).app", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: previous.path) else { throw .noPreviousBuild }
-        let hash: String
-        do {
-            hash = try await Task.detached {
-                try FileManager.default.createDirectory(at: staged.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                try FileManager.default.copyItem(at: previous, to: staged)
-                return try AutonomyWatchdog.bundleSHA256(at: staged)
-            }.value
-        } catch { watchdog.discard(new); throw .noPreviousBuild }
+        let watchdog = model.autonomyWatchdog.watchdog
+        guard let (new, hash) = await model.autonomyDeployment.stagePreviousBuild(before: nonce) else { throw .noPreviousBuild }
         update(id) { $0.revertNonce = new }
         do { try await save(id) } catch { watchdog.discard(new); throw .unavailable }
         // No incident: a revert that cannot start must leave this one as it is.

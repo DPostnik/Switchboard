@@ -92,9 +92,11 @@ extension WorkspaceModel {
 // MARK: - Executor
 
 /// Does the backlog items that the user made `ready`: one worker in its own checkout per item, then the app's checks, then a branch
-/// that waits for the user. What must survive a restart is in `AutonomyLedger`; `runs` mirrors it.
+/// that waits for the user. In the app's own project with `fullCycle` and the watchdog, a branch that passed everything is built,
+/// installed, watched and published through `AutonomyDeploymentCoordinator`. What must survive a restart is in `AutonomyLedger`;
+/// `runs` mirrors it.
 ///
-/// A run takes its slot before the first wait, and everything is asked again after each wait. Nothing here installs a build.
+/// A run takes its slot before the first wait, and everything is asked again after each wait.
 @MainActor final class AutonomyBacklogExecutor: ObservableObject {
     static let tool = "autonomy_backlog_exec"
     static let maximumUnreviewed = 5
@@ -131,7 +133,7 @@ extension WorkspaceModel {
 
     /// Why one item waits.
     enum WaitReason: Equatable, Sendable {
-        case otherWork, conflict(title: String), slot, refused(AutonomyLaunchGate.Refusal), backlogUnreadable, checks, review, retry
+        case otherWork, conflict(title: String), slot, refused(AutonomyLaunchGate.Refusal), backlogUnreadable, checks, review, retry, restart
 
         func localizedDescription(language: AppLanguage = L10n.language) -> String {
             switch self {
@@ -143,12 +145,35 @@ extension WorkspaceModel {
             case .checks: L10n.text("Ждёт очереди на проверку.", "Waits for its turn to be checked.", language: language)
             case .review: L10n.text("Ждёт независимой проверки.", "Waits for the independent review.", language: language)
             case .retry: L10n.text("Повторит попытку позже.", "Will try again later.", language: language)
+            case .restart: L10n.text("Ждёт перезапуска в новую сборку.", "Waits for the restart into a new build.", language: language)
             }
         }
     }
     struct WaitingItem: Identifiable, Equatable, Sendable {
         let itemKey: String, projectID: UUID, title: String, reason: WaitReason
         var id: String { itemKey }
+    }
+    /// Why a project with `fullCycle` still leaves its finished branches to the user.
+    enum DeliveryNotice: Hashable, CaseIterable, Sendable {
+        case watchdogMissing, watchdogOutdated, otherProject
+
+        func localizedDescription(language: AppLanguage = L10n.language) -> String {
+            switch self {
+            case .watchdogMissing: L10n.text("Watchdog не установлен, поэтому готовые ветки ждут тебя. Установи его в Настройках, чтобы приложение само ставило и публиковало сборки.",
+                                             "The Watchdog is not installed, so finished branches wait for you. Install it in Settings to let the app install and publish builds by itself.", language: language)
+            case .watchdogOutdated: L10n.text("Watchdog устарел или изменён, поэтому готовые ветки ждут тебя. Обнови его в Настройках.",
+                                              "The Watchdog is outdated or modified, so finished branches wait for you. Update it in Settings.", language: language)
+            case .otherProject: L10n.text("Полный цикл работает только в проекте, из которого собрано это приложение. Здесь готовые ветки ждут тебя.",
+                                          "The full cycle works only in the project this app is built from. Finished branches here wait for you.", language: language)
+            }
+        }
+    }
+    /// The restart whose build serious incidents count against for a while, also after its publication.
+    private struct Deployed {
+        let bootNonce: String, healthyAt: Date, runID: UUID?, projectID: UUID?
+        func isBlamed(for incident: AutonomyIncident) -> Bool {
+            AutonomyDeploymentCoordinator.isSerious(incident) && incident.firstSeen > healthyAt && incident.firstSeen <= healthyAt.addingTimeInterval(AutonomyFixRun.attribution)
+        }
     }
     /// A finished branch with what the user needs for the decision.
     struct ReadyBranch: Identifiable, Equatable, Sendable {
@@ -164,7 +189,7 @@ extension WorkspaceModel {
 
     enum ActionFailure: LocalizedError, Equatable {
         case unavailable, backlogUnreadable, itemChanged, notConfirmed, branchChanged, confirmationNeeded, otherBranch(String), uncommittedChanges, operationInProgress, mergeConflict
-        case checksFailed, baseTestsFailing, baseMoved, protectedFiles, noIdentity, checkRunning, noGitHub, uncertainPush, failed(String)
+        case checksFailed, baseTestsFailing, baseMoved, protectedFiles, noIdentity, checkRunning, noGitHub, uncertainPush, noPreviousBuild, failed(String)
         var errorDescription: String? { localizedDescription(language: L10n.language) }
         func localizedDescription(language: AppLanguage) -> String {
             switch self {
@@ -186,6 +211,7 @@ extension WorkspaceModel {
             case .checkRunning: L10n.text("Сейчас идёт другая проверка. Повтори, когда она закончится.", "Another check is running. Try again when it ends.", language: language)
             case .noGitHub: L10n.text("В проекте не включён набор доступа GitHub.", "The GitHub access set is off in this project.", language: language)
             case .uncertainPush: L10n.text("Неизвестно, дошла ли публикация. Проверь удалённый репозиторий.", "It is unknown whether the push arrived. Check the remote repository.", language: language)
+            case .noPreviousBuild: L10n.text("Прошлая сборка не найдена.", "The previous build was not found.", language: language)
             case .failed(let code): L10n.text("Не удалось: \(code).", "Failed: \(code).", language: language)
             }
         }
@@ -218,6 +244,7 @@ extension WorkspaceModel {
     @Published private(set) var runs: [Run] = []
     @Published private(set) var blockers: [UUID: [ProjectBlocker]] = [:]
     @Published private(set) var waiting: [WaitingItem] = []
+    @Published private(set) var deliveryNotices: [UUID: DeliveryNotice] = [:]
     @Published private(set) var unpushedMerges: [UnpushedMerge] = []
     /// Runs whose button the user pressed.
     @Published private(set) var acting: Set<UUID> = []
@@ -246,8 +273,13 @@ extension WorkspaceModel {
     var evaluationOverride: (@MainActor (String) async throws -> AutonomyFixEvaluator.Outcome)?
     var closeOverride: (@MainActor (BacklogCloseRequest, Project) async throws -> BacklogCloseResult)?
     var remoteMain: (String) async -> String? = { await AutonomyGit.remoteMain(in: $0) }
+    var soak: TimeInterval = AutonomyFixRun.soak
+    var idleWindow = AutonomyIdleWindow()
+    lazy var readyForRestart: () -> Bool = { [unowned model] in model.readyForRestart }
     lazy var verification: any AutonomyBacklogVerifying = AutonomyVerificationRunner(model: model) { [weak self] in
-        self?.checkedProject.flatMap { self?.activeProject($0) }
+        guard let self, let id = self.checkedProject else { return nil }
+        // The user may publish an installed build again while autonomy is off.
+        return self.checksForUser ? self.model.project(id) : self.activeProject(id)
     }
 
     // MARK: Work under way
@@ -264,6 +296,11 @@ extension WorkspaceModel {
     private var evaluator: AgentGenerationRunner?
     /// The project whose candidate `verification` checks now.
     private var checkedProject: UUID?
+    private var checksForUser = false
+    private var soakTask: Task<Void, Never>?
+    /// Runs whose observation this very start of the app began; any other one was cut off.
+    private var soaking: Set<UUID> = []
+    private var deployed: Deployed?
     /// Runs that took a slot but are not `preparing` in the ledger yet, and those of them that the ledger does not know.
     private var launching: Set<UUID> = [], provisional: Set<UUID> = []
     private var stops: [UUID: StopReason] = [:]
@@ -281,6 +318,7 @@ extension WorkspaceModel {
     init(model: WorkspaceModel) { self.model = model }
 
     private var intake: AutonomyIncidentIntake { model.autonomyIntake }
+    private var deployment: AutonomyDeploymentCoordinator { model.autonomyDeployment }
     func run(_ id: UUID) -> Run? { runs.first { $0.runID == id } }
     func title(of run: Run) -> String { titles[run.itemKey] ?? L10n.text("Задача бэклога", "Backlog task") }
     var clonesRoot: URL { model.worktrees.root }
@@ -314,6 +352,7 @@ extension WorkspaceModel {
         schedule = Task { [weak self] in
             guard let delay = self?.bootSettleDelay else { return }
             do { try await Task.sleep(for: delay) } catch { return }
+            await self?.model.autonomyWatchdog.settling?.value
             await self?.recover()
             guard !Task.isCancelled else { return }
             self?.isReady = true
@@ -337,7 +376,9 @@ extension WorkspaceModel {
         }
     }
     /// Nothing is being looked at, prepared, done or checked.
-    var isSettled: Bool { passTask == nil && tasks.isEmpty && checkTask == nil && reviewTask == nil }
+    var isSettled: Bool { passTask == nil && isQuiet }
+    /// No worker, check or review runs that a restart would cut off.
+    var isQuiet: Bool { tasks.isEmpty && checkTask == nil && reviewTask == nil }
 
     private func lookAgain(after seconds: TimeInterval) {
         let date = Date().addingTimeInterval(seconds)
@@ -356,6 +397,7 @@ extension WorkspaceModel {
         verification.stop()
         if let evaluator { Task { await evaluator.stop() } }
         reviewTask?.cancel()
+        Task { await settleSwitches() }
         reconcile()
     }
     func projectModeChanged(_ id: UUID) {
@@ -363,30 +405,39 @@ extension WorkspaceModel {
             for run in runs where run.projectID == id && tasks[run.runID] != nil { requestStop(run.runID, .autonomyOff) }
             if checkedProject == id { verification.stop() }
         }
+        Task { await settleSwitches() }
         reconcile()
+    }
+    /// The user or an ordinary restart ends the app. Without this mark the next start takes the end of an observed build for a crash.
+    func noteCleanQuit() async {
+        isStopping = true
+        soakTask?.cancel()
+        for run in runs where run.state == .postRestartSoak && soaking.contains(run.runID) { await move(run.runID, from: .postRestartSoak) { $0.cleanQuitRequested = true } }
     }
     /// The app quits. Nothing is moved: the next start sees how far each run came.
     func stop() async {
-        isStopping = true
+        await noteCleanQuit()
         schedule?.cancel(); schedule = nil
         wake?.task.cancel(); wake = nil
         for watcher in watchers.values { watcher.cancel() }
         watchers = [:]
         verification.stop()
-        let running = [passTask, checkTask, reviewTask].compactMap(\.self) + Array(tasks.values)
+        // The push has its own time limit, and the next start asks the remote; the quit does not wait for it.
+        let isPublishing = runs.contains { $0.state == .publishing && $0.deliveryMode == .fullCycle }
+        let running = [passTask, reviewTask].compactMap(\.self) + Array(tasks.values) + (isPublishing ? [] : [checkTask, soakTask].compactMap(\.self))
         for task in running { task.cancel() }
         if let evaluator { await evaluator.stop() }
         for task in running { await task.value }
-        passTask = nil; checkTask = nil; reviewTask = nil; tasks = [:]
+        passTask = nil; checkTask = nil; reviewTask = nil; soakTask = nil; tasks = [:]
         needsAnotherPass = false; isReady = false
         await intake.settle()
     }
 
     // MARK: - Stored state
 
-    /// The only way a run changes. False when it is no longer in the state that the caller saw.
-    @discardableResult private func move(_ id: UUID, to state: State? = nil, _ change: (inout Run) -> Void = { _ in }) async -> Bool {
-        guard let old = run(id), !provisional.contains(id) else { return false }
+    /// The only way a run changes. False when it is no longer in the state that the caller saw (`seen`, or the current one).
+    @discardableResult private func move(_ id: UUID, to state: State? = nil, from seen: State? = nil, _ change: (inout Run) -> Void = { _ in }) async -> Bool {
+        guard let old = run(id), !provisional.contains(id), seen == nil || old.state == seen else { return false }
         var new = old
         change(&new)
         if let state { new.state = state }
@@ -422,6 +473,20 @@ extension WorkspaceModel {
         if (hostProjectID.map { $0() } ?? model.verificationObserver.runningBuild.hostProject(in: model)?.id) == project.id { return true }
         // Another checkout of the same source keeps its publication rules.
         return [AutonomyProtectedPaths.repositoryPath, "scripts/verify-project.py", "app-identity.json"].allSatisfy { FileManager.default.fileExists(atPath: project.path + "/" + $0) }
+    }
+    /// This very app is built from the project; another checkout of its source does not count.
+    private func isHost(_ project: Project) -> Bool { (hostProjectID.map { $0() } ?? model.verificationObserver.runningBuild.hostProject(in: model)?.id) == project.id }
+    /// The user lets the app install and publish the work on this project.
+    func wantsFullCycle(_ id: UUID) -> Bool { activeProject(id).map { $0.resolvedAutonomyMode == .fullCycle && isHost($0) } ?? false }
+    private func deliversFullCycle(_ id: UUID) -> Bool { wantsFullCycle(id) && deployment.watchdogStatus() == .current }
+    private func deliveryNotice(_ project: Project) -> DeliveryNotice? {
+        guard project.resolvedAutonomyMode == .fullCycle else { return nil }
+        guard isHost(project) else { return .otherProject }
+        return switch deployment.watchdogStatus() {
+        case .current: nil
+        case .notInstalled: .watchdogMissing
+        case .changed: .watchdogOutdated
+        }
     }
     private func protectedList(_ project: Project) throws -> AutonomyProtectedPaths {
         isSwitchboard(project) ? try protectedPaths() : try .universal(extraPatterns: project.autonomyProtectedPaths ?? [])
@@ -555,7 +620,7 @@ extension WorkspaceModel {
     private func pass() async {
         await reload()
         var queues: [AutonomyConflictGraph.ProjectQueue] = [], blockers: [UUID: [ProjectBlocker]] = [:], folders: Set<String> = []
-        var candidates: [String: (row: AutonomyBacklogWorkItem, run: Run?)] = [:], reasons: [WaitingItem] = []
+        var candidates: [String: (row: AutonomyBacklogWorkItem, run: Run?)] = [:], reasons: [WaitingItem] = [], notices: [UUID: DeliveryNotice] = [:]
         for project in model.state.projects where !project.isRemoved {
             let isActive = project.resolvedAutonomyMode >= .branchOnly, hasRuns = runs.contains { $0.projectID == project.id }
             guard isActive || hasRuns, let rows = try? await intake.ledger.backlogWorkItems(projectID: project.id) else { continue }
@@ -575,6 +640,7 @@ extension WorkspaceModel {
             }
             let found = await currentBlockers(project)
             if isActive, !found.isEmpty { blockers[project.id] = found }
+            if let notice = deliveryNotice(project) { notices[project.id] = notice }
             guard !Task.isCancelled, isActive, let snapshot else { continue }
 
             var ready: [AutonomyConflictGraph.Candidate] = []
@@ -596,14 +662,22 @@ extension WorkspaceModel {
         }
         watch(folders)
         if self.blockers != blockers { self.blockers = blockers }
+        if deliveryNotices != notices { deliveryNotices = notices }
+        await settleSwitches()
+        guard !Task.isCancelled, !model.restartRequested, !model.shuttingDown else { return }
+        await openWindow()
         guard !Task.isCancelled, !model.restartRequested, !model.shuttingDown else { return }
 
         // Finished work first: it frees the files that new work waits for.
-        await startCheck()
-        startReview()
+        if !deployment.isDrainingForAutonomousRestart {
+            await startDeployment()
+            await startCheck()
+            startReview()
+        }
         guard !Task.isCancelled else { return }
+        let isDraining = deployment.isDrainingForAutonomousRestart
         let plan = AutonomyConflictGraph.schedule(queues, freeSlots: freeSlots, after: lastProject)
-        for key in plan.launches {
+        for key in plan.launches where !isDraining {
             // Read again: an event during the checks may have started or ended something.
             guard let candidate = candidates[key], !runs.contains(where: { $0.itemKey == key && $0.runID != candidate.run?.runID }), freeSlots > 0 else { continue }
             launch(candidate.row, candidate.run)
@@ -612,7 +686,8 @@ extension WorkspaceModel {
             guard let row = candidates[key]?.row else { return }
             reasons.append(.init(itemKey: key, projectID: row.projectID, title: row.title, reason: reason))
         }
-        for key in plan.waitingForSlot { wait(key, .slot) }
+        if isDraining { for key in plan.launches { wait(key, .restart) } }
+        for key in plan.waitingForSlot { wait(key, isDraining ? .restart : .slot) }
         for (key, blocker) in plan.blocked {
             switch blocker {
             case .otherWork: wait(key, .otherWork)
@@ -621,7 +696,7 @@ extension WorkspaceModel {
             }
         }
         for run in runs where run.state == .queuedForVerify || run.state == .queuedForEvaluation {
-            reasons.append(.init(itemKey: run.itemKey, projectID: run.projectID, title: title(of: run), reason: run.state == .queuedForVerify ? .checks : .review))
+            reasons.append(.init(itemKey: run.itemKey, projectID: run.projectID, title: title(of: run), reason: isDraining ? .restart : run.state == .queuedForVerify ? .checks : .review))
         }
         reasons.sort { $0.itemKey < $1.itemKey }
         if waiting != reasons { waiting = reasons }
@@ -674,10 +749,17 @@ extension WorkspaceModel {
         guard !isStopping, !Task.isCancelled else { throw Halt.quitting }
         if let reason = stops[id] { throw Halt.stopped(reason) }
     }
+    /// No turn starts while a staged build waits for its restart; what the next one should correct is kept.
+    private func requireNoDrain(_ id: UUID, _ feedback: Feedback?) throws {
+        guard deployment.isDrainingForAutonomousRestart else { return }
+        feedbacks[id] = feedback
+        throw Halt.wait(.restart, .queued, until: nil)
+    }
 
     /// Everything from the gate to a worker that may start. Each wait is followed by the checks that the wait could have made wrong.
     private func prepare(_ id: UUID, _ feedback: Feedback?) async throws -> (chat: Chat, project: Project, prompt: String) {
         guard let first = run(id), let project = activeProject(first.projectID) else { throw Halt.wait(.refused(.mandateOff), .queued, until: nil) }
+        try requireNoDrain(id, feedback)
         let found = try await requireEligible(first, project), spec = found.row.spec
         try requireGoing(id)
         if first.clonePath == nil {
@@ -731,6 +813,7 @@ extension WorkspaceModel {
         let current = try await requireEligible(first, project)
         try requireGoing(id)
         guard let project = activeProject(first.projectID), model.state.coordinatorMayLaunch, !model.restartRequested else { throw Halt.wait(.refused(.mandateOff), .queued, until: nil) }
+        try requireNoDrain(id, feedback)
         run = self.run(id) ?? run
         let counted = run
         guard await intake.commit({ try await $0.recordBacklogAttempt(counted) }) != nil else { throw Halt.wait(.retry, .queued, until: Date().addingTimeInterval(retryInterval)) }
@@ -1049,7 +1132,12 @@ extension WorkspaceModel {
         await wait(run, .retry, .queued, until: Date().addingTimeInterval(retryInterval))
     }
     private func finishStopped(_ id: UUID, _ reason: StopReason) async {
-        guard let run = run(id) else { return }
+        guard var run = run(id) else { return }
+        if run.state == .awaitingWindow {
+            // The restart may begin at this moment, and then nothing takes the run back.
+            guard await returnFromWindow(run, "stopped"), let left = self.run(id) else { return }
+            run = left
+        }
         // The files decide first: nothing reopens a checkout that was attacked.
         if run.clonePath != nil, reason != .pendingAction || run.actualChangedFiles == nil {
             do {
@@ -1170,6 +1258,7 @@ extension WorkspaceModel {
                     // A change without a Swift test, such as a text or a script, was not proved by a run.
                     return await finish(id, verified: false)
                 }
+                if case .passed(let diff) = result, diff.bytes > AutonomyFixEvaluator.backlogMaxEvaluatorDiffBytes, deliversFullCycle(project.id) { throw Halt.quarantine(.diffTooLargeForAutoPublish) }
                 guard case .passed(let diff) = result, diff.bytes <= AutonomyFixEvaluator.backlogMaxEvaluatorDiffBytes else { return await finish(id, verified: true, skippedReview: true) }
                 await move(id, to: .queuedForEvaluation)
             } else if let command = project.autonomyVerifyCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty {
@@ -1267,7 +1356,10 @@ extension WorkspaceModel {
     private func finish(_ id: UUID, verified: Bool, skippedReview: Bool = false) async {
         testLogs[id] = nil
         if let reason = stops.removeValue(forKey: id) { return await finishStopped(id, reason) }
-        guard let run = run(id), await move(id, to: verified ? .branchReady : .branchReadyUnverified) else { return }
+        // Only a change that another model judged goes on without the user.
+        guard let run = run(id) else { return }
+        let mode: AutonomyBacklogDeliveryMode = verified && !skippedReview && deliversFullCycle(run.projectID) ? .fullCycle : .branchOnly
+        guard await move(id, to: verified ? .branchReady : .branchReadyUnverified, { $0.deliveryMode = mode }) else { return }
         if skippedReview { unreviewed.insert(id) }
         await record(run, verified ? "verified" : "unverified", .allowed, AgentCapabilityRecord.Reason.autonomyBacklogExecBranchReady)
     }
@@ -1348,6 +1440,7 @@ extension WorkspaceModel {
     /// Settles what the last end of the app cut off. No step is repeated whose effect is unknown.
     func recover() async {
         await reload()
+        await loadDeployed()
         for run in runs {
             let id = run.runID
             switch run.state {
@@ -1358,8 +1451,12 @@ extension WorkspaceModel {
             case .awaitingWindow: await recoverStagedBuild(run)
             case .installing, .restartIssued: await recoverInstallation(run)
             case .postRestartSoak:
-                if !run.cleanQuitRequested { await tripBreaker(run) }
-                await move(id, to: .installedUnpublished)
+                guard !soaking.contains(id) else { break }
+                if !run.cleanQuitRequested { await tripBreaker("crashed_during_soak", runID: id, projectID: run.projectID) }
+                await leaveUnpublished(id, run.cleanQuitRequested ? "quit_during_soak" : "crashed_during_soak", from: .postRestartSoak)
+            case .installedUnpublished:
+                // The app ended before it could tell that the previous build works.
+                if let nonce = run.revertNonce, (try? await intake.ledger.deployment(nonce))?.state == .healthy { await finishRevert(run) }
             case .publishing: await recoverPublication(run)
             case .branchReady, .branchReadyUnverified:
                 // The app ended between the merge and the closing of the item.
@@ -1368,7 +1465,7 @@ extension WorkspaceModel {
                     await move(id, to: .publishedClosePending) { $0.publishedCommit = commit }
                 }
             case .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .queuedForVerify, .queuedForEvaluation, .published, .publishedClosePending, .mergedByUser,
-                 .installedUnpublished, .quarantined, .cancelled, .dismissed, .superseded: break
+                 .quarantined, .cancelled, .dismissed, .superseded: break
             }
         }
     }
@@ -1390,40 +1487,342 @@ extension WorkspaceModel {
         let watchdog = model.autonomyWatchdog.watchdog
         guard let project = model.project(run.projectID) else { return }
         if let nonce = run.bootNonce, FileManager.default.fileExists(atPath: watchdog.pendingBundle(nonce).path), (try? await tip(run.baseBranch, project)) == run.baseSHA { return }
-        if let nonce = run.bootNonce { watchdog.discard(nonce) }
-        if let batch = run.batchID { await model.verificationObserver.recordRolledBackBatch(projectPath: project.path, batchID: batch, reason: "stale_base") }
-        let key = run.runID.uuidString
-        guard await intake.commit({ try await $0.consumeAttempt("backlog-base-moves", fingerprint: key, limit: 3) }) == true else { return await quarantine(run.runID, .mainKeepsMoving) }
-        await move(run.runID, to: .queuedForVerify) { $0.bootNonce = nil; $0.batchID = nil; $0.bundleSHA256 = nil }
+        if await returnFromWindow(run, "stale_base") { await countBaseMove(run.runID) }
     }
     private func recoverInstallation(_ run: Run) async {
         guard let nonce = run.bootNonce else { return await quarantine(run.runID, .uncertainOutcome) }
+        // This start is the one that the watchdog watches; `deploymentHealthy` follows.
+        guard model.autonomyWatchdog.boot?.nonce != nonce else { return }
         guard let deployment = try? await intake.ledger.deployment(nonce) else { await move(run.runID, to: .awaitingWindow); return await recoverStagedBuild(self.run(run.runID) ?? run) }
+        // The watchdog has not told the end of this restart yet.
+        guard deployment.state != .restartIssued else { return }
         let bundle = model.hostBundle.bundle
         let running = try? await Task.detached(operation: { try AutonomyWatchdog.bundleSHA256(at: bundle) }).value
         guard deployment.state == .healthy || deployment.state == .cleanQuit, running != nil, running == run.bundleSHA256 else { return await quarantine(run.runID, .watchdogRolledBack) }
-        await move(run.runID, to: .installedUnpublished) { $0.healthyAt = $0.healthyAt ?? deployment.updated }
+        guard wantsFullCycle(run.projectID) else {
+            await leaveUnpublished(run.runID, "autonomy_off", from: run.state) { $0.healthyAt = $0.healthyAt ?? deployment.updated }
+            return
+        }
+        await beginSoak(run, healthyAt: deployment.updated)
     }
     private func recoverPublication(_ run: Run) async {
         let id = run.runID, undelivered: State = run.deliveryMode == .fullCycle ? .installedUnpublished : .branchReady
         guard let batch = run.batchID, let project = model.project(run.projectID) else { return await quarantine(id, .uncertainOutcome) }
-        // Without a record the push never began.
-        guard let attempt = AutonomyVerificationRunner.attemptedCommit(batch, repository: project.path) else { await move(id, to: undelivered); return }
-        var arrived: Bool? = attempt.confirmed ? true : nil
-        if arrived == nil, let tip = await remoteMain(project.path) { arrived = tip == attempt.commit ? true : await model.worktrees.isAncestor(attempt.commit, of: tip, in: project.path) }
-        switch arrived {
-        case true?: await deliver(id, commit: attempt.commit, as: .published)
-        case false?: await move(id, to: undelivered)
-        case nil: if run.deliveryMode == .fullCycle { await move(id, to: .installedUnpublished) } else { await quarantine(id, .uncertainOutcome) }
-        }
+        let result = await deployment.publishedCommit(batch, repository: project.path, remoteMain: remoteMain)
+        if let commit = result.commit { return await deliver(id, commit: commit, as: .published) }
+        guard result.known || run.deliveryMode == .fullCycle else { return await quarantine(id, .uncertainOutcome) }
+        await move(id, to: undelivered) { if run.deliveryMode == .fullCycle { $0.unpublishedReason = result.known ? "push_not_confirmed" : "push_uncertain" } }
     }
-    private func tripBreaker(_ run: Run) async {
+    private func tripBreaker(_ target: String, runID: UUID?, projectID: UUID?) async {
         var breaker = model.state.autonomyCircuitBreaker ?? .init()
         guard !breaker.isOpen else { return }
         breaker.trip()
-        await record(run, "crashed_during_soak", .denied, "autonomyCircuitBreakerTripped")
+        await model.recordAutonomyDecision(tool: Self.tool, target: target, decision: .denied, outcome: nil, reason: "autonomyCircuitBreakerTripped", requestID: runID?.uuidString,
+                                           projectID: projectID, chatID: nil)
         model.state.autonomyCircuitBreaker = breaker
         model.persist()
+    }
+
+    // MARK: - Full cycle: build and restart
+
+    /// Builds the oldest branch that passed everything and may go on without the user.
+    private func startDeployment() async {
+        func next() -> Run? {
+            runs.first { run in
+                run.state == .branchReady && run.deliveryMode == .fullCycle && !run.isSupersededContent && !acting.contains(run.runID)
+                    && notBefore[run.runID.uuidString].map { $0 <= Date() } != false && deliversFullCycle(run.projectID)
+            }
+        }
+        guard checkTask == nil, next() != nil else { return }
+        if let end = await deployment.backlogCooldownEnd() { return lookAgain(after: end.timeIntervalSinceNow) }
+        guard model.autonomousSlotsInUse() < model.state.resolvedMaxConcurrentAutonomousWorkers, await heavyTasks() < 2 else { return lookAgain(after: min(retryInterval, 30)) }
+        guard checkTask == nil, !isStopping, !model.restartRequested, let run = next() else { return }
+        let owner = AutonomyDeploymentCoordinator.Owner.backlog(run.runID)
+        guard deployment.claimBuild(owner) else { return lookAgain(after: retryInterval) }
+        checkedProject = run.projectID
+        checkTask = Task { [weak self] in
+            await self?.buildAndStage(run.runID)
+            guard let self else { return }
+            self.deployment.releaseBuild(owner)
+            self.checkTask = nil; self.checkedProject = nil
+            if !self.isStopping { self.reconcile() }
+        }
+    }
+
+    private func buildAndStage(_ id: UUID) async {
+        guard await move(id, to: .verifying, from: .branchReady) else { return }
+        do {
+            guard let run = run(id), let tree = run.candidateTree, let project = activeProject(run.projectID) else { throw AutonomyVerificationFailure.revoked }
+            guard try await tip(run.baseBranch, project) == run.baseSHA else { throw AutonomyVerificationFailure.staleBase }
+            // A build on commits that the remote does not have, or without some that it has, could never be published.
+            let remote = await remoteMain(project.path)
+            guard remote == nil || remote == run.baseSHA else { throw AutonomyVerificationFailure.queueBusy }
+            let integrity = try AutonomyGit.integrity(of: project.path)
+            let staged = try await verification.build(.init(incidentID: id, baseSHA: run.baseSHA, tree: tree, title: title(of: run)))
+            let isStored = stops[id] == nil && !isStopping ? await move(id, to: .awaitingWindow, from: .verifying) {
+                $0.bootNonce = staged.bootNonce; $0.batchID = staged.batchID; $0.bundleSHA256 = staged.bundleSHA256; $0.gitIntegrity = integrity; $0.awaitingWindowSince = Date()
+            } : false
+            guard !isStored else {
+                // A stop that came while the state was stored.
+                if let reason = stops.removeValue(forKey: id) { await finishStopped(id, reason) }
+                return
+            }
+            await discardStage(nonce: staged.bootNonce, batch: staged.batchID, run, "stopped")
+            throw AutonomyVerificationFailure.revoked
+        } catch {
+            guard !isStopping else { return }
+            if let reason = stops.removeValue(forKey: id) { return await finishStopped(id, reason) }
+            switch error {
+            case AutonomyVerificationFailure.staleBase:
+                if await move(id, to: .queuedForVerify, from: .verifying) { await countBaseMove(id) }
+            case AutonomyVerificationFailure.queueBusy, AutonomyVerificationFailure.revoked:
+                notBefore[id.uuidString] = Date().addingTimeInterval(retryInterval)
+                lookAgain(after: retryInterval)
+                await move(id, to: .branchReady, from: .verifying)
+            case AutonomyVerificationFailure.commandFailed: await quarantine(id, .testsFailed)
+            default:
+                // The app cannot build by itself here, so the branch goes to the user like any other.
+                AppLog.lifecycle.error("Backlog build did not run: \((error as? AutonomyVerificationFailure)?.code ?? "failed", privacy: .public)")
+                await move(id, to: .branchReady, from: .verifying) { $0.deliveryMode = .branchOnly }
+            }
+        }
+    }
+
+    /// Takes a run whose build waits for the restart back to the checks; false when the restart began first.
+    private func returnFromWindow(_ run: Run, _ reason: String) async -> Bool {
+        guard await move(run.runID, to: .queuedForVerify, from: .awaitingWindow, {
+            $0.bootNonce = nil; $0.batchID = nil; $0.bundleSHA256 = nil; $0.gitIntegrity = nil; $0.awaitingWindowSince = nil
+        }) else { return false }
+        AppLog.lifecycle.notice("Staged backlog build discarded: \(reason, privacy: .public)")
+        await discardStage(nonce: run.bootNonce, batch: run.batchID, run, reason)
+        model.planQueue.reconcile()
+        return true
+    }
+    private func discardStage(nonce: String?, batch: String?, _ run: Run, _ reason: String) async {
+        if let nonce { model.autonomyWatchdog.watchdog.discard(nonce) }
+        if let batch, let project = model.project(run.projectID) { await model.verificationObserver.recordRolledBackBatch(projectPath: project.path, batchID: batch, reason: reason) }
+    }
+    /// After a few rounds with a base that moved in the meantime the user decides.
+    private func countBaseMove(_ id: UUID) async {
+        let key = id.uuidString
+        guard await intake.commit({ try await $0.consumeAttempt("backlog-base-moves", fingerprint: key, limit: 3) }) != true else { return }
+        await quarantine(id, .mainKeepsMoving)
+    }
+
+    /// What the switches forbid now: a staged build goes back, and an observed one stays installed without a publication.
+    private func settleSwitches() async {
+        for run in runs where !wantsFullCycle(run.projectID) {
+            if run.state == .awaitingWindow { _ = await returnFromWindow(run, "autonomy_off") }
+            if run.state == .postRestartSoak, soaking.contains(run.runID) { await leaveUnpublished(run.runID, "autonomy_off", from: .postRestartSoak) }
+        }
+    }
+
+    /// Asks for the restart into the staged build when the user is away and nothing runs, or gives up after the time limit.
+    private func openWindow() async {
+        guard let run = runs.first(where: { $0.state == .awaitingWindow }), let project = activeProject(run.projectID) else { return }
+        let id = run.runID
+        guard let nonce = run.bootNonce, let batch = run.batchID, let hash = run.bundleSHA256, let tree = run.candidateTree, let deadline = deployment.drainDeadline,
+              deployment.watchdogStatus() == .current, !deployment.isSeriousRepairPending else { _ = await returnFromWindow(run, "withdrawn"); return }
+        guard deadline > Date() else {
+            // The next build waits as well, so that other work gets its turn.
+            notBefore[id.uuidString] = Date().addingTimeInterval(deployment.backlogCooldown)
+            lookAgain(after: deployment.backlogCooldown)
+            _ = await returnFromWindow(run, "drain_expired")
+            return
+        }
+        func again() { lookAgain(after: min(retryInterval, max(deadline.timeIntervalSinceNow, 0.05))) }
+        func isBaseCurrent() async -> Bool { (try? await tip(run.baseBranch, project)) == run.baseSHA }
+        func isOpen() -> Bool {
+            isQuiet && !model.autonomyEngine.isFixWorkerActive && !model.restartRequested && idleWindow.isOpen(lastActivityAt: model.userActivityClock.lastActivityAt, readyForRestart: readyForRestart())
+        }
+        guard await isBaseCurrent() else {
+            if await returnFromWindow(run, "stale_base") { await countBaseMove(id) }
+            return
+        }
+        guard isOpen() else { return again() }
+        // An older build could not tell the rights of these chats, so none of them stays open.
+        await archiveFinishedChats()
+        guard let snapshot = try? await list(project) else { return again() }
+        guard Self.eligible(await workItem(run), in: snapshot)?.contentHash == run.contentHash else { return await end(id, .itemChanged) }
+        guard await isBaseCurrent(), isOpen(), !isStopping, !Task.isCancelled, wantsFullCycle(project.id) else { return again() }
+        // Stored first: the restart may follow at once.
+        guard await move(id, to: .installing, from: .awaitingWindow, { $0.cleanQuitRequested = false }) else { return }
+        let restart = AutonomousRestart(bootNonce: nonce, incidentID: nil, batchID: batch, treeSHA: tree, bundleSHA256: hash, backlogItemKey: run.itemKey)
+        guard model.requestAutonomousWatchdogRestart?(restart) == true else {
+            await move(id, to: .awaitingWindow, from: .installing)
+            return again()
+        }
+        await move(id, to: .restartIssued, from: .installing)
+    }
+    private func archiveFinishedChats() async {
+        let finished = model.state.chats.filter { chat in
+            guard let key = chat.autonomyBacklogItemKey, !chat.isArchived, chat.userJoined != true else { return false }
+            guard let run = runs.first(where: { $0.itemKey == key }), run.chatID == chat.id else { return true }
+            return [.awaitingWindow, .branchReady, .branchReadyUnverified, .publishedClosePending].contains(run.state)
+        }.map(\.id).filter(model.canArchiveChat)
+        if !finished.isEmpty { await model.archiveChats(finished, source: .coordinator) }
+    }
+
+    /// A pending restart was withdrawn, or a manual one took its place.
+    func restartWithdrawn(_ restart: AutonomousRestart) {
+        Task {
+            await intake.settle()
+            if let run = runs.first(where: { $0.revertNonce == restart.bootNonce }) {
+                model.autonomyWatchdog.watchdog.discard(restart.bootNonce)
+                await move(run.runID) { $0.revertNonce = nil }
+            }
+            guard let run = runs.first(where: { $0.bootNonce == restart.bootNonce }), run.state == .installing || run.state == .restartIssued else { return }
+            await move(run.runID, to: .awaitingWindow, from: run.state)
+            lookAgain(after: retryInterval)
+        }
+    }
+    /// The build did not start, or the watchdog brought the previous one back. Its batch is already recorded.
+    func restartTakenBack(_ bootNonce: String) async {
+        if !isReady { await reload() }
+        if let run = runs.first(where: { $0.revertNonce == bootNonce }) { await move(run.runID) { $0.revertNonce = nil } }
+        guard let run = runs.first(where: { $0.bootNonce == bootNonce }), [.awaitingWindow, .installing, .restartIssued].contains(run.state) else { return }
+        await quarantine(run.runID, .watchdogRolledBack)
+    }
+
+    // MARK: - Full cycle: observation
+
+    /// The watchdog keeps the build of this start.
+    func deploymentHealthy(_ bootNonce: String, now: Date = Date()) async {
+        if !isReady { await reload() }
+        if let run = runs.first(where: { $0.revertNonce == bootNonce }) { return await finishRevert(run) }
+        guard let run = runs.first(where: { $0.bootNonce == bootNonce }), run.state == .installing || run.state == .restartIssued else { return }
+        await beginSoak(run, healthyAt: now)
+    }
+    private func beginSoak(_ run: Run, healthyAt: Date) async {
+        let id = run.runID
+        soaking.insert(id)
+        guard await move(id, to: .postRestartSoak, from: run.state, { $0.healthyAt = $0.healthyAt ?? healthyAt; $0.soakStartedAt = Date(); $0.cleanQuitRequested = false }) else {
+            soaking.remove(id); return
+        }
+        deployed = run.bootNonce.map { .init(bootNonce: $0, healthyAt: healthyAt, runID: id, projectID: run.projectID) }
+        soakTask?.cancel()
+        soakTask = Task { [weak self] in await self?.finishSoak(id) }
+    }
+    private func finishSoak(_ id: UUID) async {
+        // The build must run quietly in one piece.
+        do { try await Task.sleep(for: .seconds(soak)) } catch { return }
+        // Signals of the last moments must be stored before the decision.
+        await intake.settle()
+        attributeIncidents()
+        guard !Task.isCancelled, !isStopping, let run = run(id), run.state == .postRestartSoak else { return }
+        guard wantsFullCycle(run.projectID) else { return await leaveUnpublished(id, "autonomy_off", from: .postRestartSoak) }
+        await publish(id)
+        reconcile()
+    }
+    private func leaveUnpublished(_ id: UUID, _ reason: String, from state: State, _ change: (inout Run) -> Void = { _ in }) async {
+        if soaking.remove(id) != nil { soakTask?.cancel() }
+        AppLog.lifecycle.notice("Backlog build stays unpublished: \(reason, privacy: .public)")
+        await move(id, to: .installedUnpublished, from: state) { change(&$0); $0.unpublishedReason = reason }
+    }
+
+    /// The last restart, when an earlier start of the app installed the running build for a backlog item.
+    private func loadDeployed() async {
+        guard deployed == nil, let last = (try? await intake.ledger.deployments())?.first(where: { $0.state == .healthy }), last.backlogItemKey != nil,
+              last.updated.addingTimeInterval(AutonomyFixRun.attribution) > Date() else { return }
+        let run = runs.first { $0.bootNonce == last.bootNonce }
+        deployed = .init(bootNonce: last.bootNonce, healthyAt: run?.healthyAt ?? last.updated, runID: run?.runID, projectID: run?.projectID)
+    }
+    /// Counts a new serious incident once against the build that was deployed shortly before it. Called at every change of the incidents.
+    func attributeIncidents() {
+        guard let blamed = deployed, let incident = intake.incidents.first(where: blamed.isBlamed) else { return }
+        deployed = nil
+        let isSoaking = blamed.runID.map { soaking.contains($0) && run($0)?.state == .postRestartSoak } ?? false
+        if isSoaking { soakTask?.cancel() }
+        Task {
+            if isSoaking, let id = blamed.runID { await leaveUnpublished(id, "serious_incident", from: .postRestartSoak) { $0.failureAttributed = true } }
+            // Once per deployment, also after the user reset the breaker and started the app again.
+            guard await intake.commit({ try await $0.consumeAttempt("backlog-attribution", fingerprint: blamed.bootNonce, limit: 1) }) != false else { return }
+            await tripBreaker(incident.code, runID: blamed.runID, projectID: blamed.projectID)
+        }
+    }
+
+    // MARK: - Full cycle: publication
+
+    /// Waits until no other check uses the runner, which does one thing at a time.
+    private func withRunner<Output: Sendable>(_ project: UUID, forUser: Bool, _ body: @escaping @MainActor () async throws -> Output) async throws -> Output {
+        while checkTask != nil { try await Task.sleep(for: .milliseconds(100)) }
+        let work = Task { try await body() }
+        checkedProject = project; checksForUser = forUser
+        checkTask = Task { _ = await work.result }
+        defer { checkTask = nil; checkedProject = nil; checksForUser = false }
+        return try await work.value
+    }
+
+    /// The only way to the push of an installed build. Every end other than a confirmed push leaves the build to the user. Returns why.
+    @discardableResult private func publish(_ id: UUID, forUser: Bool = false) async -> String? {
+        guard let run = run(id) else { return "run_missing" }
+        func leave(_ reason: String, from state: State) async -> String { await leaveUnpublished(id, reason, from: state); return reason }
+        guard let project = model.project(run.projectID), let batch = run.batchID, let hash = run.bundleSHA256, let integrity = run.gitIntegrity, let tree = run.candidateTree else {
+            return await leave("run_missing", from: run.state)
+        }
+        let remote = await remoteMain(project.path)
+        guard remote == nil || remote == run.baseSHA else { return await leave("remote_main_moved", from: run.state) }
+        let name = await workItem(run)?.title ?? title(of: run)
+        guard !isStopping, await move(id, to: .publishing, from: run.state) else { return "state_changed" }
+        await model.recordAutonomyDecision(tool: "autonomy_publish", target: batch, decision: .allowed, outcome: nil, reason: "autonomyAutoPublishAllowed", requestID: id.uuidString,
+                                           projectID: project.id, chatID: run.chatID)
+        let candidate = AutonomyCandidate(incidentID: id, baseSHA: run.baseSHA, tree: tree, title: name)
+        do {
+            let commit = try await withRunner(project.id, forUser: forUser) { try await self.verification.publish(candidate, batchID: batch, bundleSHA256: hash, gitIntegrity: integrity) }
+            await finishPublication(id, commit)
+            return nil
+        } catch {
+            let attempt = AutonomyVerificationRunner.attemptedCommit(batch, repository: project.path)
+            if let attempt, attempt.confirmed { await finishPublication(id, attempt.commit); return nil }
+            // The next start asks the remote.
+            guard !isStopping else { return "stopped" }
+            var reason = (error as? AutonomyVerificationFailure)?.code ?? "failed"
+            if let attempt {
+                await move(id) { $0.expectedPublishedCommit = attempt.commit }
+                if let tip = await remoteMain(project.path), tip != run.baseSHA, await model.worktrees.isAncestor(attempt.commit, of: tip, in: project.path) == false { reason = "remote_main_moved" }
+            }
+            return await leave(reason, from: .publishing)
+        }
+    }
+    private func finishPublication(_ id: UUID, _ commit: String) async {
+        soaking.remove(id)
+        await move(id) { $0.expectedPublishedCommit = commit }
+        await deliver(id, commit: commit, as: .published)
+    }
+
+    /// Publishes an installed build again. First the remote must show that the earlier push did not arrive.
+    func retryUnpublishedPublish(_ id: UUID) async throws {
+        try await act(id) {
+            guard let run = run(id), run.state == .installedUnpublished, run.revertNonce == nil, let batch = run.batchID, let project = model.project(run.projectID), !project.isRemoved,
+                  !model.restartRequested, deployment.holder == nil else { throw ActionFailure.unavailable }
+            let earlier = await deployment.publishedCommit(batch, repository: project.path, remoteMain: remoteMain)
+            if let commit = earlier.commit { return await finishPublication(id, commit) }
+            guard earlier.known else { throw ActionFailure.uncertainPush }
+            if AutonomyVerificationRunner.attemptedCommit(batch, repository: project.path) != nil { AutonomyVerificationRunner.setAsideAttempt(batch, repository: project.path) }
+            if let reason = await publish(id, forUser: true) { throw ActionFailure.failed(reason) }
+        }
+    }
+
+    /// Restarts into the build that the watchdog kept from before the installation. Works while autonomy is off.
+    func revertToPreviousBuild(_ id: UUID) async throws {
+        try await act(id) {
+            guard let run = run(id), run.state == .installedUnpublished, let nonce = run.bootNonce, let batch = run.batchID, let tree = run.candidateTree, !model.restartRequested else {
+                throw ActionFailure.unavailable
+            }
+            guard let previous = await deployment.stagePreviousBuild(before: nonce) else { throw ActionFailure.noPreviousBuild }
+            // Without the item: a way back that cannot start must leave this run as it is.
+            guard await move(id, from: .installedUnpublished, { $0.revertNonce = previous.bootNonce }),
+                  model.requestAutonomousWatchdogRestart?(.init(bootNonce: previous.bootNonce, incidentID: nil, batchID: batch, treeSHA: tree, bundleSHA256: previous.bundleSHA256)) == true else {
+                model.autonomyWatchdog.watchdog.discard(previous.bootNonce)
+                await move(id) { $0.revertNonce = nil }
+                throw ActionFailure.unavailable
+            }
+        }
+    }
+    private func finishRevert(_ run: Run) async {
+        deployed = nil
+        await discardStage(nonce: nil, batch: run.batchID, run, "reverted_by_user")
+        await quarantine(run.runID, .revertedByUser)
     }
 
     // MARK: - Delivery
@@ -1651,8 +2050,11 @@ extension WorkspaceModel {
     /// Ends a run for good: its content never starts again, and its checkout is deleted.
     func discardRun(_ id: UUID) async throws {
         try await act(id) {
-            guard let run = run(id), run.state.isRetryable, tasks[id] == nil, run.chatID.map({ model.isBusy(threadID: $0) }) != true else { throw ActionFailure.unavailable }
-            guard await move(id, to: .dismissed) else { throw ActionFailure.unavailable }
+            // An installed build that can no longer be published must not hold its item forever.
+            guard let run = run(id), run.state.isRetryable || run.state == .installedUnpublished, tasks[id] == nil, run.chatID.map({ model.isBusy(threadID: $0) }) != true,
+                  run.revertNonce == nil || !model.restartRequested else { throw ActionFailure.unavailable }
+            guard await move(id, to: .dismissed, from: run.state) else { throw ActionFailure.unavailable }
+            if run.state == .installedUnpublished { await discardStage(nonce: nil, batch: run.batchID, run, "dismissed_by_user") }
             if let path = run.clonePath { await deleteFolder(path) }
             await removeLeftovers(of: run.itemKey, besides: nil)
             await archive(run.chatID)
