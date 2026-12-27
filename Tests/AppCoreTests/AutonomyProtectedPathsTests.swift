@@ -47,6 +47,25 @@ struct AutonomyProtectedPathsTests {
         }
     }
 
+    @Test func otherProjectsHaveAnEmbeddedListAndTheirOwnAdditions() async throws {
+        let plain = try AutonomyProtectedPaths.universal(), own = try AutonomyProtectedPaths.universal(extraPatterns: ["infra/", "./deploy", "**/*.pem"])
+        for path in [".github/workflows/ci.yml", ".gitlab-ci.yml", ".circleci/config.yml", "Jenkinsfile", ".buildkite/pipeline.yml", ".gitattributes", ".gitmodules",
+                     ".husky/pre-commit", ".githooks/pre-push", "AGENTS.md", "claude.md", ".claude/settings.json", ".codex/rules/a", ".agents/skills/a/SKILL.md", ".mcp.json",
+                     "ios/App.entitlements", "ios/App/Info.plist"] + BacklogHub.localCandidates {
+            #expect(plain.pattern(covering: path) != nil, "\(path)")
+        }
+        for path in ["src/a.ts", "package.json", "README.md", ".github/CODEOWNERS"] { #expect(plain.pattern(covering: path) == nil, "\(path)") }
+        for path in ["infra", "infra/a/b.tf", "Deploy/run.sh", "certs/a.pem"] { #expect(plain.pattern(covering: path) == nil && own.pattern(covering: path) != nil, "\(path)") }
+        for pattern in ["", "  ", "/", ".", "a/../b"] {
+            #expect(throws: AutonomyProtectedPaths.Failure.listInvalid, "\(pattern)") { try AutonomyProtectedPaths.universal(extraPatterns: ["ok", pattern]) }
+        }
+        #expect(throws: AutonomyProtectedPaths.Failure.listInvalid) { try AutonomyProtectedPaths(patterns: [], extraPatterns: ["ok"]) }
+        #expect(try own.violations(inRawDiff: Data(":000000 120000 a b A\0infra/link\0".utf8)).map(\.reason) == [.protected(pattern: "infra/"), .symlink])
+        // No commit of such a project holds the list, but the revision is still checked.
+        try await plain.verify(against: String(repeating: "a", count: 40), in: "/nonexistent")
+        await #expect(throws: AutonomyProtectedPaths.Failure.invalidRevision) { try await plain.verify(against: "HEAD", in: "/nonexistent") }
+    }
+
     @Test func aListThatCannotBeReadFails() throws {
         #expect(throws: AutonomyProtectedPaths.Failure.listMissing) { try AutonomyProtectedPaths(url: nil) }
         #expect(throws: AutonomyProtectedPaths.Failure.listMissing) { try AutonomyProtectedPaths(url: URL(fileURLWithPath: "/nonexistent.json")) }

@@ -52,6 +52,7 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
                         catalog: AgentRoleCatalog = AgentRoleCatalog()) -> AgentPermissionProfile {
         if id == AgentRoleID.autonomyFixWorker { return fixWorkerProfile(for: project) }
         if id == AgentRoleID.autonomyNoSecrets { return noSecretsProfile(for: project, catalog: catalog) }
+        if id == AgentRoleID.autonomyBacklogWorker { return backlogWorkerProfile(for: project, catalog: catalog) }
         var result = profile
         if case .project = result.filesystem {
             let roots = acceptsExtraRoots ? SharedRoots.merged(project: project, shared: sharedRoots) : []
@@ -83,12 +84,15 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
             return result
         }
         var result = profile(for: project, sharedRoots: sharedRoots, catalog: catalog)
-        if id == AgentRoleID.autonomyFixWorker || id == AgentRoleID.autonomyNoSecrets { return result }
+        if [AgentRoleID.autonomyFixWorker, AgentRoleID.autonomyNoSecrets, AgentRoleID.autonomyBacklogWorker].contains(id) { return result }
         for addOn in addOns { addOn.apply(to: &result) }
         return result
     }
-    /// Access sets that reach a sign-in or the Keychain; the autonomous worker never gets them or their commands.
+    /// Access sets that reach a sign-in or the Keychain; the autonomous workers never get them or their commands.
     static let fixWorkerExcludedPresets = ["github", "apple-signing"]
+    private static let fixWorkerExcludedCommands = fixWorkerExcludedPresets.compactMap(AccessPresetCatalog.preset).flatMap(\.unsandboxed)
+    /// The same for the text of a command: without the access set it would still run, only without the sign-in.
+    static let workerDeniedCommands = ["git push", "gh ", "codesign"]
     /// The autonomous worker gets its own project folder and toolchain sets only: nothing the user granted to the project for
     /// attended work (folders, credentials, sockets, MCP servers), no network, and always the command sandbox.
     private func fixWorkerProfile(for project: Project) -> AgentPermissionProfile {
@@ -106,7 +110,7 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
         result.commandSandbox = result.shell == .on ? own.commandSandbox(extraRoots: []) : nil
         // A daemon socket would reach the network and other folders past the sandbox.
         result.commandSandbox?.unixSockets = nil
-        result.commandSandbox?.removeTrusted(Self.fixWorkerExcludedPresets.compactMap(AccessPresetCatalog.preset).flatMap(\.unsandboxed))
+        result.commandSandbox?.removeTrusted(Self.fixWorkerExcludedCommands)
         return result
     }
 
@@ -146,6 +150,27 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
         if readOnly { result.commandSandbox?.write = [] }
         result.commandSandbox?.unixSockets = nil
         result.commandSandbox?.removeTrusted(Self.noSecretsExcludedCommands)
+        return result
+    }
+
+    /// The project's own chat role for a backlog task without the user (user decision D1, 2026-12-27): no GitHub or signing sign-in,
+    /// connectors, add-ons or folders shared by every project, so only the app or the user can push. A project with secrets starts
+    /// from `noSecretsProfile`. A role that cannot do the work inside a sandbox closes it.
+    private func backlogWorkerProfile(for project: Project, catalog: AgentRoleCatalog) -> AgentPermissionProfile {
+        guard profile != Self.unreadableProfile, !profile.effective.isUnrestricted, !profile.audit, project.usesCommandSandbox,
+              let base = Self.noSecretsBase(for: project, catalog: catalog), base.profile.filesystem != .readOnly, base.profile.shell != .off else { return Self.unreadableProfile }
+        var own = project
+        own.accessPresets = project.accessPresets?.filter { !Self.fixWorkerExcludedPresets.contains($0) }
+        let hasSecrets = project.keychainItems?.isEmpty == false || project.proxyCredentials?.isEmpty == false
+        var result = hasSecrets ? noSecretsProfile(for: own, catalog: catalog) : base.profile(for: own)
+        guard result != Self.unreadableProfile else { return result }
+        result.connectors = .off
+        // The user's own Chrome is an add-on (`RoleAddOn.userChrome`), also when a custom role includes it.
+        if result.browser == .appAndUserChrome { result.browser = .app }
+        // Only a role with a shell has a sandbox compiled from the project; a stored one could hold secrets.
+        if result.shell != .on { result.commandSandbox = nil }
+        result.commandSandbox?.removeTrusted(Self.fixWorkerExcludedCommands)
+        result.commandInspection.deny += Self.workerDeniedCommands.filter { !result.commandInspection.deny.contains($0) }
         return result
     }
 
@@ -235,6 +260,8 @@ public enum AgentRoleID {
     public static let autonomyFixWorker = "autonomy-fix-worker"
     /// Internal: the project's own chat role without secrets, outside folders and browser, for launches of the coordinator.
     public static let autonomyNoSecrets = "autonomy-no-secrets"
+    /// Internal: the project's own chat role without a way to push or sign, for one backlog task.
+    public static let autonomyBacklogWorker = "autonomy-backlog-worker"
     /// Internal roles of any build start with this.
     static let internalPrefix = "autonomy-"
     public static let order = [reader, editor, developer, routineOperator, fullOperator]
@@ -282,7 +309,7 @@ public struct AgentRoleCatalog: Codable, Hashable, Sendable {
                   summaryEN: "Internal Switchboard role: edits only project files and runs checks. No network, browser, connectors or secrets.",
                   profile: .init(filesystem: .project(extraRoots: []), network: false, webSearch: false, shell: .on, projectWrites: .silent, browser: .off,
                                  connectors: .off, cookieImport: .none, approvals: .ask,
-                                 commandInspection: .init(deny: preset(AgentRoleID.developer).profile.commandInspection.deny + ["git push", "gh ", "codesign"],
+                                 commandInspection: .init(deny: preset(AgentRoleID.developer).profile.commandInspection.deny + AgentRole.workerDeniedCommands,
                                                           ask: preset(AgentRoleID.developer).profile.commandInspection.ask)),
                   acceptsExtraRoots: false),
         // Its rights come from the project's chat role (`AgentRole.noSecretsProfile`); the profile here only bounds what that can be.
@@ -292,6 +319,15 @@ public struct AgentRoleCatalog: Codable, Hashable, Sendable {
                   profile: .init(filesystem: .project(extraRoots: []), network: true, webSearch: true, shell: .on, projectWrites: .silent, browser: .off,
                                  connectors: .off, cookieImport: .none, approvals: .ask,
                                  commandInspection: preset(AgentRoleID.developer).profile.commandInspection),
+                  acceptsExtraRoots: false),
+        // Its rights come from the project's chat role too (`AgentRole.backlogWorkerProfile`).
+        AgentRole(id: AgentRoleID.autonomyBacklogWorker, titleRU: "Исполнитель бэклога", titleEN: "Backlog worker",
+                  summaryRU: "Служебная роль Switchboard: роль проекта без отправки в GitHub, подписи приложений, коннекторов и дополнений.",
+                  summaryEN: "Internal Switchboard role: the project's role without pushing to GitHub, app signing, connectors and add-ons.",
+                  profile: .init(filesystem: .project(extraRoots: []), network: true, webSearch: true, shell: .on, projectWrites: .silent, browser: .off,
+                                 connectors: .off, cookieImport: .none, approvals: .ask,
+                                 commandInspection: .init(deny: preset(AgentRoleID.developer).profile.commandInspection.deny + AgentRole.workerDeniedCommands,
+                                                          ask: preset(AgentRoleID.developer).profile.commandInspection.ask)),
                   acceptsExtraRoots: false)
     ]
     public static func internalRole(_ id: String) -> AgentRole? { internalRoles.first { $0.id == id } }

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Groundwork for backlog tasks that run without you: a narrow role that cannot push or sign, rules for which tasks may run at the same time, and a durable record that keeps a finished task from running twice. Nothing starts by itself yet.
+
 - With autonomy on for a project (new choice in Project settings, Overview), an isolated model without tools prepares its `raw` backlog items without changing files, and Overview lists the items that wait for you, with one-click Ready, Defer, Waiting external and Reply in Coordinator.
 
 - Backlog items now have five open statuses (`raw`, `needs_decision`, `waiting_external`, `ready`, `deferred`), agents can change a status or add details with the new `update_backlog_item` tool, which refuses changed or ambiguous items, and only you can move an item from `needs_decision` to `ready`.

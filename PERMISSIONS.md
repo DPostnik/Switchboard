@@ -166,16 +166,14 @@ Do not reopen these without the user. Full specifications live in the topic guid
   `git clean` (under `nono` too: card per command, `roleAsk`, no turn-grant; unattended refuses
   without settings hint) and denies `sudo`, `launchctl`, `defaults write`, `diskutil`, `security`,
   `git push --force`, `osascript`. Under `nono`, Claude `rm -r "$TMPDIR/<path>"` runs without a
-  prompt (real parent inside worker temp dir; ACP keeps asking). Routine operator runs as written
-  under `nono` with `denyRootRemoval` (replaces `rm -rf /` prefix; custom roles keep user prefixes).
+  prompt (ACP keeps asking). Routine operator runs as written under `nono` with `denyRootRemoval`.
 - **Scheduled runs (2026-12-25):** no cross-chat read tools, no add-ons, no `request_app_restart`
   (`--no-restart`); only `project_diagnostics` (and `app_log` in Switchboard's own project).
   `Routine operator` has connectors and mail off; a job's `allowRemoteConnectors` opt-in (job editor
   or Operator schedule tools) widens `off` to `read` on every provider, only for a role with network.
 - **Secrets, `.env*`, Docker, Keychain:** shared roots opt-in; named Keychain items via mediated
   `security`; Docker via `docker` set socket only; `.env*` closed globally except templates and
-  Developer read-only project dev `.env*` (Claude `Read` aligned 2026-12-25); Hugging Face token
-  files in `protectedHomePaths`; `vercel` set warns about `auth.json`.
+  Developer read-only project dev `.env*`; Hugging Face token files in `protectedHomePaths`.
 - **Overview coordinator (2026-12-26):** a strict `Reader` on Claude, Codex and Antigravity, whatever
   role the project has: no shell, file writes (`research/` included), connectors, extra roots, Keychain
   items, proxy credentials or `RoleAddOn` (`Chat.resolvedRole`, `Chat.permissions(in:)`). Keeps
@@ -183,26 +181,25 @@ Do not reopen these without the user. Full specifications live in the topic guid
   `archive_chat`/`unarchive_chat` and chat control (send, stop, continue, model, list of pending
   requests). A mutating call needs the per-launch token and a turn the user started; app-started turns
   are refused, and a send at the user's request needs no second confirmation for any active chat.
-  With autonomy on (default off), the app itself writes quiet digests (isolated, no tools) and once stops
-  and continues a silent turn (budgets, 20% quota): never in an open tool call or card, for `Operator` or outside `nono`.
-  Yellow approvals (invariant 5) follow the access mode: `off`, `trial` (default: a recommendation on
-  the card, no answer) or `live` (`allowOnce` alone; any doubt, failure or 25 s goes to the user).
+  With autonomy on (default off), the app writes quiet digests (no tools) and once stops and continues a
+  silent turn (budgets, 20% quota): never in an open tool call or card, for `Operator` or outside `nono`.
+  Yellow approvals (invariant 5) follow the access mode: `off`, `trial` (default, only recommends) or
+  `live` (`allowOnce` alone; any doubt, failure or 25 s goes to the user).
   `decide_access_request` passes on the user's decision only in a user turn, in `live`, never on red.
   Launching cards and plan steps (2026-12-26) needs a user turn and the launch mandate (default off, only
   with autonomy). The target keeps its role; `Operator`, the user's Chrome, mail/connectors, no sandbox or
-  no `nono` refuse. A project with Keychain or proxy secrets runs as `autonomy-no-secrets`: its role without
-  them, extra roots, `.env*`, browser and add-ons; a refused secret stops the plan for the user.
+  no `nono` refuse. A project with secrets runs as `autonomy-no-secrets`; a refused secret stops the plan.
   `AutonomyLaunchGate` limits every launch without the user's click (1-3 agents, quota, budgets, attempts,
-  breaker), auto-advance too. A closed step card returns only by its exact ID in a user turn.
-  `queue_plan` (user turn) approves a plan to start by itself after another; the queue passes the same gate.
+  breaker), auto-advance and `queue_plan` too. A closed step card returns only by its exact ID in a user turn.
   It answers no other approval and never gets `run_coding_worker`, diagnostics or restart. Accepted risk:
   Codex only approximates the missing shell. Details: [`channel3-tools.md`](guides/permissions/channel3-tools.md).
-- **Autonomous self-healing (2026-12-26):** opt-in (`off`/`shadow`/`live`, needs autonomy; `off` projects
-  excluded). `shadow` diagnoses without tools; `live` (Switchboard only) runs `autonomy-fix-worker` (no
-  `github`/`apple-signing`/extra roots/Keychain/add-ons/restart; fail-closed downgrade), 3 `nono` stages
-  from `git archive <baseSHA>`, independent evaluation, Watchdog idle restart, and 10-min soak before
-  publish; protected paths or `PendingAction` quarantine (`channel3-tools.md`, `nono-mediation.md`).
+- **Autonomous self-healing (2026-12-26):** opt-in (`off`/`shadow`/`live`, needs autonomy). `shadow` diagnoses
+  without tools; `live` (Switchboard only) runs `autonomy-fix-worker`, 3 `nono` stages, independent evaluation, idle
+  restart and 10-min soak before publish; protected paths or `PendingAction` quarantine (`channel3-tools.md`).
 - **Backlog grooming (2026-12-26):** `autonomyBacklogGroomV1` has no tools and writes no file (10/hour, 40/day; `off` projects are never read); only the user (a click in Overview or a coordinator turn) makes an item `ready`.
+- **Backlog execution (2026-12-27; rules only, nothing starts one yet):** only items the user made `ready`, as `autonomy-backlog-worker`:
+  the chat role without `github`/`apple-signing`/connectors/add-ons, without secrets if the project has any; closed for Operator,
+  Reader or no sandbox. `AutonomyLaunchGate`, one run per item, conflict locks, no rerun of finished content (`channel3-tools.md`).
 - **Other standing decisions:** sub-agents inherit parent rights; newer stored rights fail closed on
   downgrade; other surfaces (dictation, Web, plans, cross-review, backlog, cards) live in section 5 guides.
 

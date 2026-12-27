@@ -1,8 +1,8 @@
 import CryptoKit
 import Foundation
 
-/// Files that the app must not change on its own. The list ships in the app bundle, and the commit that a change starts
-/// from must hold the same list; anything unreadable or different stops the check.
+/// Files that the app must not change on its own. For Switchboard the list ships in the app bundle, and the commit that a change
+/// starts from must hold the same list; anything unreadable or different stops the check. Other projects use `universal`.
 public struct AutonomyProtectedPaths: Sendable {
     public static let resourceName = "protected-paths.json"
     public static let repositoryPath = "guides/permissions/protected-paths.json"
@@ -20,7 +20,8 @@ public struct AutonomyProtectedPaths: Sendable {
     }
     public let patterns: [String]
     private let compiled: [[Segment]]
-    private let sha256: SHA256.Digest
+    /// Nil for a list that no commit holds (`universal`).
+    private let sha256: SHA256.Digest?
 
     public init(url: URL? = Bundle.main.resourceURL?.appendingPathComponent(resourceName)) throws(Failure) {
         guard let url, let data = try? Data(contentsOf: url) else { throw .listMissing }
@@ -31,22 +32,42 @@ public struct AutonomyProtectedPaths: Sendable {
         sha256 = SHA256.hash(data: data)
     }
 
+    /// Files of any repository that decide what runs on its machines or what agents may do there, and its backlog.
+    public static let universalPatterns = [
+        ".github/workflows/**", ".gitlab-ci.yml", ".circleci/**", "Jenkinsfile", ".buildkite/**", ".gitattributes", ".gitmodules", ".husky/**", ".githooks/**",
+        "AGENTS.md", "CLAUDE.md", ".claude/**", ".codex/**", ".agents/**", ".mcp.json", "**/*.entitlements", "**/Info.plist",
+    ] + BacklogHub.localCandidates
+
+    /// The list for a project other than Switchboard: `universalPatterns` and the ones the user added (`Project.autonomyProtectedPaths`).
+    public static func universal(extraPatterns: [String] = []) throws(Failure) -> Self { try Self(patterns: universalPatterns, extraPatterns: extraPatterns) }
+
+    /// `extraPatterns` come from the user: each also covers everything below it, and one that could never match stops the check.
+    init(patterns: [String], extraPatterns: [String]) throws(Failure) {
+        let extra = extraPatterns.map { Self.compile($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        guard !patterns.isEmpty, extra.allSatisfy({ !$0.isEmpty }),
+              !extraPatterns.contains(where: { $0.split(separator: "/").contains("..") }) else { throw .listInvalid }
+        self.patterns = patterns + extraPatterns
+        compiled = patterns.map(Self.compile) + extra.map { $0 + [.any] }
+        sha256 = nil
+    }
+
     // MARK: Matching
 
     private enum Segment { case any, name([Unicode.Scalar]) }
 
     /// The pattern that covers `path`, or nil. `*` and `?` stay inside a folder name; `**` covers any number of folders.
-    public func pattern(covering path: String) -> String? {
+    public func pattern(covering path: String) -> String? { patterns(covering: path).first }
+    func patterns(covering path: String) -> [String] {
         let parts = Self.key(path).split(separator: "/").map { Array($0.unicodeScalars) }
-        return zip(patterns, compiled).first { Self.matches($0.1[...], parts[...]) }?.0
+        return zip(patterns, compiled).filter { Self.matches($0.1[...], parts[...]) }.map(\.0)
     }
 
     /// APFS treats names that differ in case or Unicode form as one file. Uppercase covers more than lowercase: "ſ" is also "S".
-    private static func key(_ path: String) -> String {
+    static func key(_ path: String) -> String {
         path.precomposedStringWithCanonicalMapping.uppercased().precomposedStringWithCanonicalMapping
     }
     private static func compile(_ pattern: String) -> [Segment] {
-        key(pattern).split(separator: "/").map { $0 == "**" ? .any : .name(Array($0.unicodeScalars)) }
+        key(pattern).split(separator: "/").filter { $0 != "." }.map { $0 == "**" ? .any : .name(Array($0.unicodeScalars)) }
     }
     private static func matches(_ pattern: ArraySlice<Segment>, _ parts: ArraySlice<[Unicode.Scalar]>) -> Bool {
         guard let first = pattern.first else { return parts.isEmpty }
@@ -91,9 +112,10 @@ public struct AutonomyProtectedPaths: Sendable {
         guard [40, 64].contains(revision.utf8.count), revision.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw .invalidRevision }
     }
 
-    /// Fails unless the commit holds the list of this build, byte for byte.
+    /// Fails unless the commit holds the list of this build, byte for byte. A `universal` list has no copy there.
     public func verify(against baseSHA: String, in repository: String) async throws(Failure) {
         try Self.check(baseSHA)
+        guard let sha256 else { return }
         let committed: Data
         do { committed = try await Self.git(["show", baseSHA + ":" + Self.repositoryPath], in: repository) } catch { throw .listDiffersFromCommit }
         guard SHA256.hash(data: committed) == sha256 else { throw .listDiffersFromCommit }

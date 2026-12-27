@@ -364,6 +364,158 @@ public struct AutonomyBacklogSnapshotEntry: Hashable, Sendable {
     }
 }
 
+// MARK: - Backlog runs
+
+/// Where one autonomous run of a backlog item is. A state of a newer build reads as `quarantined`, which waits for the user.
+public enum AutonomyBacklogExecutionState: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
+    case queued, queuedConflict, queuedQuotaWait, queuedCapacityWait
+    case preparing, running, queuedForVerify, verifying, queuedForEvaluation, evaluating
+    case branchReady, branchReadyUnverified
+    case awaitingWindow, installing, restartIssued, postRestartSoak, publishing
+    case published, publishedClosePending, mergedByUser
+    case installedUnpublished, quarantined, cancelled, dismissed, superseded
+    public static var unknownFallback: Self { .quarantined }
+
+    /// An agent or a check works now, so the run takes one of the `AutonomyConcurrencyPolicy` slots.
+    public var holdsLiveSlot: Bool {
+        switch self {
+        case .preparing, .running, .verifying, .evaluating: true
+        default: false
+        }
+    }
+    /// The run is over and its item may get another one. The partial unique index of `backlog_executions` names the same states.
+    public var releasesItem: Bool {
+        switch self {
+        case .published, .mergedByUser, .dismissed, .superseded: true
+        default: false
+        }
+    }
+    /// This content of the item is done for good, so it never runs again.
+    public var completesContent: Bool {
+        switch self {
+        case .published, .publishedClosePending, .mergedByUser, .dismissed: true
+        default: false
+        }
+    }
+    /// The run ended without a delivery, and only the user may start the item again.
+    public var isRetryable: Bool {
+        switch self {
+        case .branchReady, .branchReadyUnverified, .quarantined, .cancelled: true
+        default: false
+        }
+    }
+    /// The new build is being installed or published, so nothing takes the run back any more.
+    public var isPastPointOfNoReturn: Bool {
+        switch self {
+        case .installing, .restartIssued, .postRestartSoak, .publishing, .installedUnpublished: true
+        default: false
+        }
+    }
+}
+
+/// Why a run stopped and waits for the user; its checkout stays.
+public enum AutonomyBacklogQuarantineReason: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
+    case protectedPathsPredicted, protectedPathViolation, narrowAccessRequired, pendingAction, userTookOver
+    case cloneTampered, unsafeFiles, directChangelogEdit, realDiffConflict, mergeConflict
+    case diffTooLarge, diffTooLargeForAutoPublish, testsFailed, verifyTimedOut, evaluationRejected
+    case attemptsSpent, preparingFailed, uncertainOutcome, interruptedByRestart, mainKeepsMoving, watchdogRolledBack
+    /// Also a run that this build cannot read.
+    case unknown
+    public static var unknownFallback: Self { .unknown }
+
+    public func localizedDescription(language: AppLanguage = L10n.language) -> String {
+        switch self {
+        case .protectedPathsPredicted: L10n.text("Задача затрагивает защищённые файлы. Её может выполнить только пользователь.", "The task touches protected files. Only the user can do it.", language: language)
+        case .protectedPathViolation: L10n.text("Агент изменил защищённые файлы.", "The agent changed protected files.", language: language)
+        case .narrowAccessRequired: L10n.text("Задаче нужны секреты, которых нет у автономного агента.", "The task needs secrets that an autonomous agent does not have.", language: language)
+        case .pendingAction: L10n.text("Агент запросил подтверждение, поэтому работа остановлена.", "The agent asked for an approval, so the work was stopped.", language: language)
+        case .userTookOver: L10n.text("Ты продолжил этот чат сам.", "You continued this chat yourself.", language: language)
+        case .cloneTampered: L10n.text("Служебные файлы Git в рабочей копии изменены.", "Git's own files in the checkout were changed.", language: language)
+        case .unsafeFiles: L10n.text("В изменениях есть ссылки, подмодули, смена прав или файлы с секретами.", "The changes contain links, submodules, mode changes or secret files.", language: language)
+        case .directChangelogEdit: L10n.text("Агент изменил список изменений напрямую.", "The agent edited the changelog directly.", language: language)
+        case .realDiffConflict: L10n.text("Более ранняя задача изменила те же файлы.", "An earlier task changed the same files.", language: language)
+        case .mergeConflict: L10n.text("Изменения конфликтуют с основной веткой.", "The changes conflict with the base branch.", language: language)
+        case .diffTooLarge: L10n.text("Изменений слишком много для автоматической проверки.", "The changes are too large for an automatic check.", language: language)
+        case .diffTooLargeForAutoPublish: L10n.text("Изменений слишком много для автоматической публикации.", "The changes are too large to publish automatically.", language: language)
+        case .testsFailed: L10n.text("Проверки не прошли.", "The checks failed.", language: language)
+        case .verifyTimedOut: L10n.text("Проверки не закончились вовремя.", "The checks did not finish in time.", language: language)
+        case .evaluationRejected: L10n.text("Независимая проверка отклонила изменения.", "The independent review rejected the changes.", language: language)
+        case .attemptsSpent: L10n.text("Попытки выполнить задачу без пользователя исчерпаны.", "No attempts to do the task without the user are left.", language: language)
+        case .preparingFailed: L10n.text("Не удалось подготовить рабочую копию.", "The checkout could not be prepared.", language: language)
+        case .uncertainOutcome: L10n.text("Неизвестно, чем закончилась работа агента.", "The outcome of the agent's work is unknown.", language: language)
+        case .interruptedByRestart: L10n.text("Работу прервал перезапуск приложения.", "A restart of the app interrupted the work.", language: language)
+        case .mainKeepsMoving: L10n.text("Основная ветка меняется быстрее, чем проходит проверка.", "The base branch changes faster than the check runs.", language: language)
+        case .watchdogRolledBack: L10n.text("Новая сборка не запустилась, поэтому возвращена прежняя.", "The new build did not start, so the previous one was restored.", language: language)
+        case .unknown: L10n.text("Причина остановки неизвестна этой версии Switchboard.", "This version of Switchboard does not know why the work stopped.", language: language)
+        }
+    }
+}
+
+/// How a finished run reaches the project.
+public enum AutonomyBacklogDeliveryMode: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
+    case branchOnly, fullCycle
+    public static var unknownFallback: Self { .branchOnly }
+    public func localizedDescription(language: AppLanguage = L10n.language) -> String {
+        switch self {
+        case .branchOnly: L10n.text("Готовая ветка ждёт решения пользователя.", "The finished branch waits for the user.", language: language)
+        case .fullCycle: L10n.text("Сборка, перезапуск и публикация без пользователя.", "Build, restart and publication without the user.", language: language)
+        }
+    }
+}
+
+/// Everything one autonomous run of a backlog item must remember over a restart (`AutonomyLedger`, table `backlog_executions`).
+public struct AutonomyBacklogRun: Codable, Hashable, Sendable {
+    public let runID: UUID
+    public var itemKey: String
+    public let projectID: UUID
+    /// The content that the user confirmed.
+    public let contentHash: String
+    /// Grows with every retry by the user; each one has its own attempts.
+    public var epoch: Int
+    public var state: AutonomyBacklogExecutionState
+    public var baseBranch: String
+    /// The commit that the verified candidate belongs to.
+    public var baseSHA: String
+    /// The commit the checkout was made from; the worker's files are always compared with this one.
+    public var workerBaseSHA: String
+    /// Nil until the checkout exists, and again after it was removed.
+    public var clonePath: String?
+    public var branch: String?
+    public var chatID: String?
+    public var connection: AgentConnectionID?
+    public var candidateTree: String?
+    public var changelogFragmentPath: String?
+    public var quarantineReason: AutonomyBacklogQuarantineReason?
+    public var deliveryMode: AutonomyBacklogDeliveryMode
+    /// The item was edited after this run started, so its branch is out of date.
+    public var isSupersededContent: Bool
+    /// The item changed after the point of no return, so the app must not close it.
+    public var suppressHostClose: Bool
+    public var expectedPublishedCommit: String?
+    /// The user quit the app during the soak; without it the end of the app counts as a crash.
+    public var cleanQuitRequested: Bool
+    /// From the real diff; nil until the first check after a turn.
+    public var actualChangedFiles: [String]?
+    public var actualTouchedModules: [String]?
+    public var batchID: String?
+    public var bootNonce: String?
+    public var bundleSHA256: String?
+    public var healthyAt: Date?
+    public var soakStartedAt: Date?
+    public var publishedCommit: String?
+    /// A serious incident was already counted against this deployment.
+    public var failureAttributed: Bool?
+    public let createdAt: Date
+    public var updatedAt: Date
+    public init(runID: UUID = UUID(), itemKey: String, projectID: UUID, contentHash: String, epoch: Int = 0, state: AutonomyBacklogExecutionState = .queued,
+                baseBranch: String, baseSHA: String, deliveryMode: AutonomyBacklogDeliveryMode = .branchOnly, createdAt: Date) {
+        self.runID = runID; self.itemKey = itemKey; self.projectID = projectID; self.contentHash = contentHash; self.epoch = epoch; self.state = state
+        self.baseBranch = baseBranch; self.baseSHA = baseSHA; self.workerBaseSHA = baseSHA; self.deliveryMode = deliveryMode
+        isSupersededContent = false; suppressHostClose = false; cleanQuitRequested = false
+        self.createdAt = createdAt; self.updatedAt = createdAt
+    }
+}
+
 /// The keys of `ChatDirectoryRuntime/backlog.py`, byte for byte.
 public enum AutonomyBacklogKey {
     public static func lengthPrefixedSHA256(_ parts: [String]) -> String {

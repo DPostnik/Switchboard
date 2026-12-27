@@ -403,6 +403,233 @@ struct AutonomyLedgerTests {
         }
     }
 
+    // MARK: Backlog runs
+
+    private func run(_ entry: AutonomyBacklogSnapshotEntry, at offset: Double = 0) -> AutonomyBacklogRun {
+        .init(itemKey: entry.itemKey, projectID: project, contentHash: entry.contentHash, baseBranch: "main", baseSHA: "base", createdAt: now.addingTimeInterval(offset))
+    }
+    private func sql(_ file: URL, _ text: String) {
+        var db: OpaquePointer?
+        #expect(sqlite3_open(file.path, &db) == SQLITE_OK && sqlite3_exec(db, text, nil, nil, nil) == SQLITE_OK, "\(String(cString: sqlite3_errmsg(db)))")
+        sqlite3_close(db)
+    }
+
+    @Test func onlyAnItemThatTheUserConfirmedIsClaimed() async throws {
+        try await withLedger { ledger, _ in
+            let fix = entry("Fix", .ready), edited = entry("Fix", .ready, details: "new")
+            #expect(try await ledger.claimBacklogRun(run(fix)) == .notConfirmed)
+            for (status, provenance) in [(AutonomyBacklogStatus.ready, AutonomyBacklogProvenance.groomerReady), (.ready, .fileTag), (.deferred, .userUI), (.needsDecision, .userCoordinatorTurn)] {
+                try await ledger.upsertBacklogWorkItem(item(fix, status, provenance))
+                #expect(try await ledger.claimBacklogRun(run(fix)) == .notConfirmed, "\(status) \(provenance)")
+            }
+            try await ledger.upsertBacklogWorkItem(item(fix, .ready, .userCoordinatorTurn))
+            #expect(try await ledger.claimBacklogRun(run(edited)) == .notConfirmed)
+            // The item left its file.
+            try await ledger.reconcileBacklogSnapshot(projectID: project, source: "local", items: [], now: now)
+            #expect(try await ledger.claimBacklogRun(run(fix)) == .notConfirmed)
+            try await ledger.reconcileBacklogSnapshot(projectID: project, source: "local", items: [fix], now: now)
+            #expect(try await ledger.claimBacklogRun(run(fix)) == .claimed)
+        }
+    }
+
+    @Test func anItemHasOneRunWhateverItsContent() async throws {
+        try await withLedger { ledger, file in
+            let fix = entry("Fix", .ready), edited = entry("Fix", .ready, details: "new")
+            try await ledger.upsertBacklogWorkItem(item(fix, .ready, .userUI))
+            var first = run(fix)
+            #expect(try await ledger.claimBacklogRun(first) == .claimed)
+            #expect(try await ledger.claimBacklogRun(run(fix)) == .alreadyActive)
+            try await ledger.upsertBacklogWorkItem(item(edited, .ready, .userUI))
+            // No waiting or stopped state frees the item, nor does a state of a newer build.
+            for state in AutonomyBacklogExecutionState.allCases where !state.releasesItem && !state.completesContent {
+                let old = first.state
+                first.state = state
+                #expect(try await ledger.updateBacklogRun(first, from: old, now: now))
+                #expect(try await ledger.claimBacklogRun(run(edited)) == .alreadyActive, "\(state)")
+            }
+            sql(file, "UPDATE backlog_executions SET state = 'refining'")
+            #expect(try await ledger.claimBacklogRun(run(edited)) == .alreadyActive)
+            let unknown = try #require(try await ledger.backlogRun(first.runID))
+            #expect(unknown.state == .quarantined && unknown.quarantineReason == .unknown)
+            // The index holds without the check before it.
+            var db: OpaquePointer?
+            #expect(sqlite3_open(file.path, &db) == SQLITE_OK)
+            #expect(sqlite3_exec(db, "INSERT INTO backlog_executions SELECT 'other', item_key, project_id, 'h', 0, 'queued', 0, '{}' FROM backlog_executions", nil, nil, nil) == SQLITE_CONSTRAINT)
+            sqlite3_close(db)
+        }
+    }
+
+    @Test func aRunSurvivesARestartAndChangesOnlyFromTheExpectedState() async throws {
+        try await withLedger { ledger, file in
+            let fix = entry("Fix", .ready)
+            try await ledger.upsertBacklogWorkItem(item(fix, .ready, .userUI))
+            var stored = run(fix)
+            #expect(try await ledger.claimBacklogRun(stored) == .claimed)
+            stored.state = .running; stored.clonePath = "/tmp/clone"; stored.branch = "b"; stored.chatID = "chat"; stored.connection = .appClaude
+            stored.candidateTree = "tree"; stored.changelogFragmentPath = "changelog.d/e4-a.md"; stored.quarantineReason = .testsFailed; stored.deliveryMode = .fullCycle
+            stored.isSupersededContent = true; stored.suppressHostClose = true; stored.cleanQuitRequested = true; stored.expectedPublishedCommit = "c"
+            stored.actualChangedFiles = ["a.swift"]; stored.actualTouchedModules = ["AppCore"]; stored.batchID = "batch"; stored.bootNonce = "nonce"
+            stored.bundleSHA256 = "sha"; stored.healthyAt = now; stored.soakStartedAt = now; stored.publishedCommit = "p"; stored.failureAttributed = true
+            #expect(try await !ledger.updateBacklogRun(stored, from: .preparing, now: now))
+            #expect(try await ledger.updateBacklogRun(stored, from: .queued, now: now.addingTimeInterval(5)))
+            stored.updatedAt = now.addingTimeInterval(5)
+            #expect(try await AutonomyLedger(file: file).backlogRun(stored.runID) == stored)
+            #expect(try await AutonomyLedger(file: file).activeBacklogRuns() == [stored])
+            #expect(try await ledger.backlogRun(UUID()) == nil)
+            // A damaged run still blocks its item, and the user can put it away.
+            sql(file, "UPDATE backlog_executions SET run_json = '{'")
+            var damaged = try #require(try await ledger.activeBacklogRuns().first)
+            #expect(damaged.runID == stored.runID && damaged.itemKey == fix.itemKey && damaged.contentHash == fix.contentHash && damaged.state == .quarantined && damaged.quarantineReason == .unknown)
+            damaged.state = .dismissed
+            #expect(try await ledger.updateBacklogRun(damaged, from: .quarantined, now: now))
+            #expect(try await !ledger.updateBacklogRun(stored, from: .dismissed, now: now))
+            #expect(try await ledger.activeBacklogRuns().isEmpty)
+        }
+    }
+
+    @Test func aFinishedContentNeverRunsAgainEvenAfterTheSweep() async throws {
+        for outcome in AutonomyBacklogExecutionState.allCases where outcome.completesContent {
+            try await withLedger { ledger, file in
+                let fix = entry("Fix", .ready), edited = entry("Fix", .ready, details: "new")
+                try await ledger.upsertBacklogWorkItem(item(fix, .ready, .userUI))
+                var done = run(fix)
+                #expect(try await ledger.claimBacklogRun(done) == .claimed)
+                #expect(try await ledger.completedBacklogOutcome(itemKey: fix.itemKey, contentHash: fix.contentHash) == nil)
+                done.state = outcome
+                #expect(try await ledger.updateBacklogRun(done, from: .queued, now: now))
+                #expect(try await ledger.completedBacklogOutcome(itemKey: fix.itemKey, contentHash: fix.contentHash) == outcome)
+                if outcome == .publishedClosePending {
+                    #expect(try await ledger.claimBacklogRun(run(fix)) == .alreadyActive)
+                    done.state = .published
+                    #expect(try await ledger.updateBacklogRun(done, from: .publishedClosePending, now: now))
+                }
+                try await ledger.sweep(now: now.addingTimeInterval(10 * AutonomyLedger.retention))
+                let later = AutonomyLedger(file: file)
+                #expect(try await later.backlogRun(done.runID) == nil)
+                #expect(try await later.claimBacklogRun(run(fix)) == .alreadyCompleted, "\(outcome)")
+                // New content that the user confirmed is new work.
+                try await later.upsertBacklogWorkItem(item(edited, .ready, .userUI))
+                #expect(try await later.claimBacklogRun(run(edited)) == .claimed)
+            }
+        }
+    }
+
+    @Test func aCancelledRunWaitsForTheUsersRetryWithNewAttempts() async throws {
+        try await withLedger { ledger, _ in
+            let fix = entry("Fix", .ready), edited = entry("Fix", .ready, details: "new")
+            try await ledger.upsertBacklogWorkItem(item(fix, .ready, .userUI))
+            var first = run(fix)
+            #expect(try await ledger.claimBacklogRun(first) == .claimed)
+            #expect(try await ledger.recordBacklogAttempt(first, at: now) == 1)
+            #expect(try await ledger.recordBacklogAttempt(first, at: now) == 2)
+            first.state = .running
+            #expect(try await ledger.updateBacklogRun(first, from: .queued, now: now))
+            #expect(try await ledger.replaceBacklogRun(first.runID, with: run(fix)) == .notReplaceable)
+            first.state = .cancelled
+            #expect(try await ledger.updateBacklogRun(first, from: .running, now: now))
+            try await ledger.sweep(now: now.addingTimeInterval(10 * AutonomyLedger.retention))
+            #expect(try await ledger.claimBacklogRun(run(fix)) == .alreadyActive)
+            #expect(try await !AutonomyAntiSpinPolicy.allows(attempts: ledger.backlogAttemptCount(first)))
+            // A retry that may not start leaves everything as it is.
+            #expect(try await ledger.replaceBacklogRun(first.runID, with: run(edited)) == .notConfirmed)
+            #expect(try await ledger.backlogRun(first.runID)?.state == .cancelled)
+
+            let second = run(fix, at: 1)
+            #expect(try await ledger.replaceBacklogRun(first.runID, with: second) == .claimed)
+            var retried = try #require(try await ledger.backlogRun(second.runID))
+            #expect(retried.epoch == 1 && retried.state == .queued)
+            #expect(try await ledger.backlogAttemptCount(retried) == 0)
+            #expect(try await ledger.backlogAttemptCount(first) == 2)
+            #expect(try await ledger.backlogRun(first.runID)?.state == .superseded)
+            #expect(try await ledger.activeBacklogRuns().map(\.runID) == [second.runID])
+            // Edited and confirmed again: the epoch still grows, so going back to old content brings no old attempts back.
+            retried.state = .branchReady; retried.isSupersededContent = true
+            #expect(try await ledger.updateBacklogRun(retried, from: .queued, now: now))
+            try await ledger.upsertBacklogWorkItem(item(edited, .ready, .userUI))
+            let third = run(edited, at: 2)
+            #expect(try await ledger.replaceBacklogRun(second.runID, with: third) == .claimed)
+            #expect(try await ledger.backlogRun(third.runID)?.epoch == 2)
+            #expect(try await ledger.replaceBacklogRun(first.runID, with: run(edited)) == .notReplaceable)
+        }
+    }
+
+    @Test func attemptsOfAPlanAndOfAnItemStayApart() async throws {
+        try await withLedger { ledger, _ in
+            let known = run(entry("Fix", .ready))
+            try await ledger.recordBacklogAttempt(known, at: now)
+            for plan in ["backlog", "backlog/" + known.itemKey] { try await ledger.clearLaunchAttempts(planID: plan) }
+            #expect(try await ledger.backlogAttemptCount(known) == 1)
+            // Without a run that waits, old attempts go.
+            try await ledger.sweep(now: now.addingTimeInterval(AutonomyLedger.retention + 1))
+            #expect(try await ledger.backlogAttemptCount(known) == 0)
+        }
+    }
+
+    @Test func aRenamedItemKeepsItsRunAndWhatItCompleted() async throws {
+        let old = entry("Fix [raw] login", .ready), new = entry("Fix login", .ready)
+        #expect(old.itemKey != new.itemKey && old.contentHash == new.contentHash)
+        try await withLedger { ledger, _ in
+            try await ledger.upsertBacklogWorkItem(item(old, .ready, .userUI))
+            var known = run(old)
+            #expect(try await ledger.claimBacklogRun(known) == .claimed)
+            try await ledger.reconcileBacklogSnapshot(projectID: project, source: "local", items: [new], now: now)
+            #expect(try await ledger.claimBacklogRun(run(new)) == .alreadyActive)
+            // Its worker still has the run with the old key.
+            known.state = .mergedByUser
+            #expect(try await ledger.updateBacklogRun(known, from: .queued, now: now))
+            #expect(try await ledger.claimBacklogRun(run(new)) == .alreadyCompleted)
+            try await ledger.reconcileBacklogSnapshot(projectID: project, source: "local", items: [old], now: now)
+            #expect(try await ledger.claimBacklogRun(run(old)) == .alreadyCompleted)
+        }
+    }
+
+    /// The tables, writes and reads of the build before backlog runs (E3.4), as that build has them.
+    @Test func aLedgerMovesBetweenThisBuildAndTheOneBeforeBacklogRuns() async throws {
+        let oldTables = """
+            CREATE TABLE IF NOT EXISTS deployments (boot_nonce TEXT PRIMARY KEY, incident TEXT, batch_id TEXT NOT NULL, tree_sha TEXT NOT NULL,
+                bundle_sha256 TEXT NOT NULL, state TEXT NOT NULL, issued REAL NOT NULL, updated REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS launch_attempts (key TEXT PRIMARY KEY, attempts INTEGER NOT NULL, last_attempt REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS backlog_work_items (item_key TEXT PRIMARY KEY, project_id TEXT NOT NULL, source TEXT NOT NULL, section TEXT,
+                title TEXT NOT NULL, content_hash TEXT NOT NULL, backlog_status TEXT NOT NULL, status_provenance TEXT NOT NULL, phase TEXT NOT NULL,
+                attempt_count INTEGER NOT NULL DEFAULT 0, spec_json TEXT, user_decision_json TEXT, groomed_at REAL, updated_at REAL NOT NULL, orphaned_at REAL);
+            """
+        func oldDeployment(_ nonce: String, _ issued: Date) -> String {
+            """
+            INSERT INTO deployments (boot_nonce, incident, batch_id, tree_sha, bundle_sha256, state, issued, updated)
+            VALUES ('\(nonce)', NULL, 'batch', 'tree', 'hash', 'restartIssued', \(issued.timeIntervalSince1970), \(issued.timeIntervalSince1970));
+            """
+        }
+        func deployment(_ nonce: String, _ issued: Date, item: String? = nil) -> AutonomyDeployment {
+            .init(bootNonce: nonce, incidentID: nil, batchID: "batch", treeSHA: "tree", bundleSHA256: "hash", issued: issued, backlogItemKey: item)
+        }
+        try await withLedger { ledger, file in
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            sql(file, oldTables + oldDeployment("old", now))
+            let fix = entry("Fix", .ready), done = entry("Done", .ready)
+            #expect(try await ledger.deployment("old") == deployment("old", now))
+            try await ledger.recordDeployment(deployment("new", now.addingTimeInterval(1), item: fix.itemKey))
+            for entry in [fix, done] { try await ledger.upsertBacklogWorkItem(item(entry, .ready, .userUI)) }
+            let working = run(fix); var finished = run(done)
+            for run in [working, finished] { #expect(try await ledger.claimBacklogRun(run) == .claimed) }
+            finished.state = .published
+            #expect(try await ledger.updateBacklogRun(finished, from: .queued, now: now))
+            try await ledger.flush()
+
+            // The older build opens the file, stores and ends a restart, and sweeps.
+            sql(file, oldTables + oldDeployment("downgraded", now.addingTimeInterval(2)) + """
+                UPDATE deployments SET state = 'healthy', updated = 0 WHERE boot_nonce = 'new' AND state = 'restartIssued';
+                SELECT boot_nonce, incident, batch_id, tree_sha, bundle_sha256, state, issued, updated FROM deployments;
+                DELETE FROM launch_attempts WHERE last_attempt < 9e9;
+                """)
+            let again = AutonomyLedger(file: file)
+            #expect(try await again.deployments().map(\.bootNonce) == ["downgraded", "new", "old"])
+            #expect(try await again.deployments().map(\.backlogItemKey) == [nil, fix.itemKey, nil])
+            #expect(try await again.deployment("new")?.state == .healthy)
+            #expect(try await again.activeBacklogRuns() == [working])
+            #expect(try await again.claimBacklogRun(run(done)) == .alreadyCompleted)
+        }
+    }
+
     @Test func aTagInTheFileNeverReplacesADecisionOfTheUser() {
         let entry = entry("Fix", nil)
         func status(_ tag: AutonomyBacklogStatus?, _ known: (AutonomyBacklogStatus, AutonomyBacklogProvenance)? = nil, hash: String? = nil, checked: Bool = false) -> AutonomyBacklogStatus? {

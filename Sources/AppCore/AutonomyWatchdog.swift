@@ -13,6 +13,8 @@ public enum AutonomyDeploymentState: String, Codable, Hashable, Sendable, CaseIt
 public struct AutonomyDeployment: Hashable, Sendable {
     public let bootNonce: String
     public let incidentID: UUID?
+    /// The backlog item whose build this is; nil for a self-repair.
+    public let backlogItemKey: String?
     public let batchID: String
     public let treeSHA: String
     public let bundleSHA256: String
@@ -20,9 +22,10 @@ public struct AutonomyDeployment: Hashable, Sendable {
     public let issued: Date
     public var updated: Date
     public init(bootNonce: String, incidentID: UUID?, batchID: String, treeSHA: String, bundleSHA256: String,
-                state: AutonomyDeploymentState = .restartIssued, issued: Date, updated: Date? = nil) {
+                state: AutonomyDeploymentState = .restartIssued, issued: Date, updated: Date? = nil, backlogItemKey: String? = nil) {
         self.bootNonce = bootNonce; self.incidentID = incidentID; self.batchID = batchID; self.treeSHA = treeSHA
         self.bundleSHA256 = bundleSHA256; self.state = state; self.issued = issued; self.updated = updated ?? issued
+        self.backlogItemKey = backlogItemKey
     }
 }
 

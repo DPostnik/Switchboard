@@ -380,6 +380,31 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     items return to `pending` without an attempt. An open circuit breaker starts nothing.
   - Capability ledger: `source: autonomy`, tool `autonomy_backlog_groom`, capability `read`, reason
     `autonomyBacklogGroomed`, one row per item asked about.
+- **Backlog execution rules (E4.2, 2026-12-27, `AutonomyConflictGraph`, `AutonomyLedger`, `AutonomyLaunchGate`):** building blocks
+  only. Nothing starts such a run yet.
+  - **Role `autonomy-backlog-worker` (user decision D1):** internal, compiled only in `AgentRole.profile(for:)` from the project's
+    chat role. It drops the `github` and `apple-signing` sets and trusted commands that match theirs, denies `git push`, `gh` and
+    `codesign`, and has no connectors, add-ons, user's Chrome or shared roots. The project's own folders stay. A project with Keychain
+    items or proxy credentials starts from `autonomy-no-secrets` instead. `Operator`, unrestricted, audit, unknown, unreadable,
+    read-only and shell-off roles and a project without the command sandbox give `AgentRole.unreadableProfile`; a build that does
+    not know the role does the same.
+  - **Claim (`AutonomyLedger.claimBacklogRun`, one transaction):** the row in `backlog_work_items` is `ready` by `userUI` or
+    `userCoordinatorTurn` for this very content and still in its file; the item has no other run
+    (`backlog_executions_item_active_unique`, whatever the content); `backlog_completed_tombstones` does not hold the content.
+    A cancelled or quarantined run keeps its item until the user retries (next `epoch`) or dismisses it. Tombstones are never swept.
+  - **`AutonomyLaunchGate.evaluateBacklog`:** switches, circuit breaker, project `autonomyMode` of `branchOnly` or higher, at most 2
+    attempts per content and `epoch`, the 1-3 agents shared with the coordinator, the plan queue and the fix worker, the
+    `AutonomyQueueBudget`, `Project.autonomyAllowedProviders`, the external boundary, the role support of the agent and quota of 20%
+    or more. Unknown limits are asked for once and then refuse. A P0 or P1 incident ready for repair keeps one slot free. Only
+    `preparing`, `running`, `verifying` and `evaluating` hold a slot.
+  - **`AutonomyConflictGraph`:** items of one project run together only with disjoint files, modules and hotspots (shared
+    manifests, lock files, `Project.autonomyHotspots` and every protected path). Without a prediction, or beside a self-repair or a
+    handoff plan, an item runs alone. A branch that waits for the user keeps the locks of its real changes. If two runs change one
+    file, the earlier claim stays. Projects take turns.
+  - **Protected files:** Switchboard uses `protected-paths.json`; other projects use `AutonomyProtectedPaths.universal` with
+    `Project.autonomyProtectedPaths`. An empty or impossible pattern stops the check.
+  - Capability ledger, `source: autonomy`, tool `autonomy_backlog_exec`: `autonomyBacklogExecLaunched`,
+    `autonomyBacklogExecBranchReady`, `autonomyBacklogExecPublished`, and `denied` `autonomyBacklogExecQuarantined`.
 - **Watchdog, snapshot and protected paths (E2.1, 2026-12-26, `AutonomyWatchdog`, `AutonomyWatchdogHandling`,
   `WatchdogRuntime/switchboard-watchdog.sh`):** the way back from a self-made build. Nothing starts such a restart yet.
   - Only the user's click in Settings installs the script. Its SHA-256 is `SavedState.autonomyWatchdogSHA256`; the app

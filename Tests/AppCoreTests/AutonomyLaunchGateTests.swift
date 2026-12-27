@@ -256,4 +256,141 @@ import Testing
         #expect(count(["launched", "narrow"]) == 3)
         #expect(count(["launched", "narrow"], own: .init(planID: "P", stepID: "two")) == 2)
     }
+
+    // MARK: Backlog
+
+    private func run(_ item: String, _ state: AutonomyBacklogExecutionState, chat: String? = nil) -> AutonomyBacklogRun {
+        var run = AutonomyBacklogRun(itemKey: item, projectID: UUID(), contentHash: "h", state: state, baseBranch: "main", baseSHA: "b", createdAt: now)
+        run.chatID = chat
+        return run
+    }
+
+    @Test func fourKindsOfWorkShareTheSlots() {
+        var state = SavedState()
+        func chat(_ id: String, role: String? = nil, item: String? = nil) -> Chat {
+            var chat = Chat(id: id, projectID: UUID(), title: "", model: ""); chat.roleID = role; chat.autonomyBacklogItemKey = item
+            if role == nil { chat.launchedByCoordinator = true }
+            return chat
+        }
+        state.chats = [chat("launched"), chat("worker", role: AgentRoleID.autonomyBacklogWorker, item: "a"), chat("new", role: AgentRoleID.autonomyBacklogWorker, item: "b")]
+        state.handoffPlanControls = ["p": HandoffPlanControl(stepLaunchStates: ["one": .preparing])]
+        func count(_ busy: Set<String>, fix: Bool = false, _ runs: [AutonomyBacklogRun]) -> Int {
+            AutonomyConcurrencyPolicy.liveSlotCount(state: state, busyChatIDs: busy, fixWorkerActive: fix, activeBacklogRuns: runs)
+        }
+        #expect(count(["launched"], fix: true, [run("c", .verifying)]) == 4)
+        // One worker, seen as a chat and as a run; the run of `new` does not know its chat yet.
+        #expect(count(["worker", "new"], [run("a", .running, chat: "worker"), run("b", .preparing)]) == 3)
+        #expect(count([], [run("a", .running, chat: "worker")]) == 2)
+        let twice = run("c", .evaluating)
+        #expect(count([], [twice, twice]) == 2)
+        // Waiting for the Mac, the evaluator's budget, quota or the user takes no slot, however many wait.
+        for state in AutonomyBacklogExecutionState.allCases {
+            let runs = (0..<5).map { run("i\($0)", state) }
+            #expect(count([], runs) == ([.preparing, .running, .verifying, .evaluating].contains(state) ? 6 : 1), "\(state)")
+        }
+    }
+
+    /// A Developer project whose backlog may be worked on.
+    private var backlogProject: Project {
+        var project = Project(path: "/tmp/gate"); project.chatRoleID = AgentRoleID.developer; project.autonomyMode = .branchOnly
+        return project
+    }
+    private func workerAccess(_ project: Project, boundary: Bool = true, permissions: AgentPermissionSupport? = nil) throws -> AutonomyLaunchGate.RouteAccess {
+        let role = try #require(AgentRoleCatalog.internalRole(AgentRoleID.autonomyBacklogWorker))
+        return .init(role: role, baseRoleID: project.chatRoleID, profile: role.profile(for: project), runsUnderExternalBoundary: boundary, permissions: permissions ?? anyRole)
+    }
+    private func backlogApp(_ project: Project? = nil) throws -> App {
+        let app = App()
+        for agent in [claude, codex, antigravity] { app.access[agent] = try workerAccess(project ?? backlogProject); app.quota[agent] = .allowed }
+        return app
+    }
+    private func decide(_ app: App, _ project: Project?, reserve: Bool = false, models: [AgentConnectionID: String]? = nil) async -> AutonomyLaunchGate.Decision {
+        await AutonomyLaunchGate.evaluateBacklog(
+            routes: [claude, codex, antigravity].compactMap { agent in (models ?? [claude: "c", codex: "x", antigravity: "g"])[agent].map { .init(agent: agent, model: $0, effort: "high") } },
+            chatAgents: [.claudeCode, .codex, .antigravity], now: now, project: { project },
+            conditions: { .init(state: app.state, liveSlots: app.liveSlots, realAttempts: app.attempts, reserveSlotForSeriousIncident: reserve) },
+            access: { agent, _ in app.access[agent] }, quota: { agent, _ in app.quota[agent] ?? .unknown },
+            refreshQuota: { agent, _ in
+                app.refreshed.append(agent)
+                await Task.yield()
+                app.onRefresh?(app, agent)
+                return app.quota[agent] ?? .unknown
+            })
+    }
+
+    @Test func aBacklogItemPassesEveryLimitOfTheGate() async throws {
+        let allowed = await decide(try backlogApp(), backlogProject)
+        let access = try workerAccess(backlogProject)
+        #expect(allowed.route == .init(agent: antigravity, model: "g", effort: "high", roleProfileDigest: HandoffPlanAutoAdvance.roleProfileDigest(
+            for: access.role, baseRoleID: AgentRoleID.developer, profile: access.profile)))
+        func refusal(_ project: Project? = nil, _ change: (App) throws -> Void) async throws -> AutonomyLaunchGate.Refusal? {
+            let app = try backlogApp(); try change(app); return await decide(app, project ?? backlogProject).refusal
+        }
+        #expect(try await refusal { $0.state.coordinatorLaunchMandateEnabled = nil } == .mandateOff)
+        #expect(try await refusal { $0.state.autonomyCircuitBreaker = .init(); $0.state.autonomyCircuitBreaker?.trip() } == .breakerOpen)
+        #expect(try await refusal { $0.state.autonomyCircuitBreaker = try JSONDecoder().decode(AutonomyCircuitBreaker.self, from: Data(#""damaged""#.utf8)) } == .breakerCorrupt)
+        #expect(try await refusal { $0.liveSlots = 2 } == .noFreeSlot)
+        #expect(try await refusal { $0.attempts = 1 } == nil)
+        #expect(try await refusal { $0.attempts = 2 } == .attemptsSpent)
+        #expect(try await refusal { $0.attempts = nil } == .attemptsSpent)
+        // The budget is the one of the plan queue.
+        var spent = AutonomyQueueBudget(); for _ in 0..<20 { _ = spent.consume(now: now) }
+        #expect(try await refusal { $0.state.autonomyQueueBudget = spent } == .budgetSpent)
+        #expect(try await refusal { $0.access = [:] } == .routeUnavailable)
+        #expect(try await refusal { app in for agent in app.access.keys { app.access[agent]?.runsUnderExternalBoundary = false } } == .noExternalBoundary)
+        // Antigravity has no way to run the Editor's rights, so another agent takes the item, or none.
+        var edited = backlogProject; edited.chatRoleID = AgentRoleID.editor
+        let app = try backlogApp(edited); app.access[antigravity] = try workerAccess(edited, permissions: antigravitySupport)
+        #expect(await decide(app, edited).route?.agent == codex)
+        #expect(await decide(app, edited, models: [antigravity: "g"]).refusal == .permissionsUnmet)
+        // Another role than the worker's own, also a wider one, starts nothing.
+        #expect(try await refusal { $0.access[claude] = self.access(developer) } == .roleNotAllowed)
+        #expect(await decide(try backlogApp(), nil).refusal == .projectNotAutonomous)
+        for mode in [ProjectAutonomyMode.off, .groomingOnly, .branchOnly, .fullCycle] {
+            var project = backlogProject; project.autonomyMode = mode
+            #expect(try await refusal(project) { _ in } == (mode >= .branchOnly ? nil : .projectNotAutonomous))
+        }
+        var removed = backlogProject; removed.removed = true
+        #expect(try await refusal(removed) { _ in } == .projectNotAutonomous)
+        for role in [AgentRoleID.fullOperator, AgentRoleID.reader] {
+            var closed = backlogProject; closed.chatRoleID = role
+            #expect(await decide(try backlogApp(closed), closed).refusal == .roleNotAllowed)
+        }
+    }
+
+    @Test func aSeriousIncidentKeepsOneSlotFreeOfBacklogWork() async throws {
+        let app = try backlogApp()
+        for (maximum, live, expected) in [(1, 0, false), (2, 0, true), (2, 1, false), (3, 1, true), (3, 2, false)] {
+            app.state.maxConcurrentAutonomousWorkers = maximum; app.liveSlots = live
+            #expect(await decide(app, backlogProject, reserve: true).refusal == (expected ? nil : .noFreeSlot), "\(maximum) \(live)")
+            #expect(await decide(app, backlogProject).isAllowed)
+        }
+        // Only backlog work yields.
+        for entry in AutonomyLaunchEntryPoint.allCases where entry != .backlogExecutor {
+            #expect(AutonomyConcurrencyPolicy.limit(1, for: entry, reserveSlotForSeriousIncident: true) == 1)
+        }
+    }
+
+    @Test func aBacklogItemStaysWithTheAllowedProvidersAndTheirQuota() async throws {
+        var project = backlogProject; project.autonomyAllowedProviders = ["claude-code"]
+        let app = try backlogApp()
+        #expect(await decide(app, project).route?.agent == claude)
+        app.quota[claude] = .low(until: now.addingTimeInterval(60))
+        #expect(await decide(app, project) == .refused(.quotaLow, resumeAfter: now.addingTimeInterval(60)))
+        for listed in [[], ["other"]] { project.autonomyAllowedProviders = listed; #expect(await decide(app, project).refusal == .noAllowedProvider) }
+        #expect(await decide(app, backlogProject, models: [antigravity: ""]).refusal == .noAllowedProvider)
+
+        // Unknown limits are asked for once and stay closed.
+        project.autonomyAllowedProviders = ["codex"]; app.quota[codex] = .unknown
+        #expect(await decide(app, project) == .refused(.quotaUnknown, resumeAfter: now.addingTimeInterval(300)) && app.refreshed == [codex])
+        app.onRefresh = { app, agent in app.quota[agent] = .allowed }
+        #expect(await decide(app, project).route?.agent == codex)
+        app.quota[codex] = .unknown
+        app.onRefresh = { app, agent in app.quota[agent] = .allowed; app.liveSlots = 2 }
+        #expect(await decide(app, project).refusal == .noFreeSlot)
+
+        let waits = Dictionary(grouping: AutonomyLaunchGate.Refusal.allCases, by: \.backlogWaitState)
+        #expect(Set(waits.keys) == [nil, .queuedQuotaWait, .queuedCapacityWait])
+        #expect(waits[.queuedQuotaWait] == [.quotaUnknown, .quotaLow] && waits[.queuedCapacityWait] == [.noFreeSlot, .budgetSpent])
+    }
 }

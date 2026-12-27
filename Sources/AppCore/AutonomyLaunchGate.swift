@@ -11,6 +11,8 @@ public enum AutonomyLaunchEntryPoint: CaseIterable, Sendable {
     case coordinatorManagedAutoAdvance
     /// The plan queue.
     case queueReconciler
+    /// A `ready` item of a backlog.
+    case backlogExecutor
 }
 
 /// How many agents may work at once without the user. The number in use always comes from the live state, never from a
@@ -20,11 +22,19 @@ public enum AutonomyConcurrencyPolicy {
     public static let defaultLimit = 2
     public static func clamp(_ value: Int) -> Int { min(max(value, limits.lowerBound), limits.upperBound) }
 
+    /// How many agents may work at once for this kind of launch. A serious incident that waits for its repair keeps one place free
+    /// of backlog work, also the only one.
+    public static func limit(_ maximum: Int, for entryPoint: AutonomyLaunchEntryPoint, reserveSlotForSeriousIncident: Bool = false) -> Int {
+        entryPoint == .backlogExecutor && reserveSlotForSeriousIncident ? max(0, maximum - 1) : maximum
+    }
+
     /// - Parameters:
     ///   - busyChatIDs: chats that run, send or do background work now.
     ///   - fixWorkerActive: a self-repair is under way, also while its chat does not run.
     ///   - own: the step being launched, which its caller has already marked `.preparing`.
-    public static func liveSlotCount(state: SavedState, busyChatIDs: Set<String>, fixWorkerActive: Bool, excluding own: HandoffPlanRef? = nil) -> Int {
+    ///   - activeBacklogRuns: the backlog runs, apart from the one being launched. Those that wait hold no slot.
+    public static func liveSlotCount(state: SavedState, busyChatIDs: Set<String>, fixWorkerActive: Bool, excluding own: HandoffPlanRef? = nil,
+                                     activeBacklogRuns: [AutonomyBacklogRun] = []) -> Int {
         let chats = state.chats.filter {
             busyChatIDs.contains($0.id) && ($0.isLaunchedByCoordinator || $0.roleID?.hasPrefix(AgentRoleID.internalPrefix) == true)
         }
@@ -39,11 +49,16 @@ public enum AutonomyConcurrencyPolicy {
             }
         }
         let fixWorker = fixWorkerActive && !chats.contains { $0.roleID == AgentRoleID.autonomyFixWorker }
-        return chatIDs.count + steps.count + (fixWorker ? 1 : 0)
+        // The chat of a run can exist before the run knows it.
+        let chatItems = Set(chats.compactMap(\.autonomyBacklogItemKey))
+        let runs = Set(activeBacklogRuns.filter { run in
+            run.state.holdsLiveSlot && !chatItems.contains(run.itemKey) && run.chatID.map(chatIDs.contains) != true
+        }.map(\.runID))
+        return chatIDs.count + steps.count + runs.count + (fixWorker ? 1 : 0)
     }
 }
 
-/// Stops a flood of launches that no model asked for (auto-advance and the plan queue). Apart from
+/// Stops a flood of launches that no model asked for (auto-advance, the plan queue and the backlog). Apart from
 /// `CoordinatorWakeupBudget.Bucket.taskLaunch`, which limits the coordinator's own turns.
 public struct AutonomyQueueBudget: Codable, Hashable, Sendable {
     public static let perHour = 20, perDay = 80
@@ -79,6 +94,16 @@ public enum AutonomyLaunchGate {
         case mandateOff, breakerOpen, breakerCorrupt, noFreeSlot, budgetSpent, attemptsSpent
         case noApprovedRoute, routeUnavailable, roleChanged, roleNotAllowed, noExternalBoundary, permissionsUnmet
         case quotaUnknown, quotaLow
+        case projectNotAutonomous, noAllowedProvider
+
+        /// The state in which a backlog item waits for this to pass by itself, without a slot; nil when only the user or a setting helps.
+        public var backlogWaitState: AutonomyBacklogExecutionState? {
+            switch self {
+            case .quotaUnknown, .quotaLow: .queuedQuotaWait
+            case .noFreeSlot, .budgetSpent: .queuedCapacityWait
+            default: nil
+            }
+        }
 
         public func localizedDescription(language: AppLanguage = L10n.language) -> String {
             switch self {
@@ -110,6 +135,10 @@ public enum AutonomyLaunchGate {
                 L10n.text("Лимиты агента неизвестны или устарели.", "The agent's limits are unknown or out of date.", language: language)
             case .quotaLow:
                 L10n.text("У агента осталось меньше 20 % лимита.", "The agent has less than 20% of its limit left.", language: language)
+            case .projectNotAutonomous:
+                L10n.text("В настройках проекта не разрешено выполнять задачи бэклога без пользователя.", "The project settings do not allow backlog tasks without the user.", language: language)
+            case .noAllowedProvider:
+                L10n.text("Ни одному доступному агенту не разрешено работать с бэклогом этого проекта.", "No available agent is allowed to work on this project's backlog.", language: language)
             }
         }
     }
@@ -136,19 +165,21 @@ public enum AutonomyLaunchGate {
         var queueBudget: AutonomyQueueBudget
         var liveSlots: Int
         var realAttempts: Int?
+        var reserveSlotForSeriousIncident: Bool
         /// `liveSlots` is `AutonomyConcurrencyPolicy.liveSlotCount`; `realAttempts` is 0 for a card outside a plan.
-        public init(state: SavedState, liveSlots: Int, realAttempts: Int?) {
+        /// `reserveSlotForSeriousIncident`: a P0 or P1 incident is ready for its repair, which has no slot yet.
+        public init(state: SavedState, liveSlots: Int, realAttempts: Int?, reserveSlotForSeriousIncident: Bool = false) {
             mayLaunch = state.coordinatorMayLaunch; breaker = state.autonomyCircuitBreaker
             maxConcurrent = state.resolvedMaxConcurrentAutonomousWorkers
             coordinatorBudget = state.coordinatorWakeupBudget ?? .init(); queueBudget = state.autonomyQueueBudget ?? .init()
-            self.liveSlots = liveSlots; self.realAttempts = realAttempts
+            self.liveSlots = liveSlots; self.realAttempts = realAttempts; self.reserveSlotForSeriousIncident = reserveSlotForSeriousIncident
         }
     }
 
     /// The step's role as it is now on one connection.
     public struct RouteAccess: Sendable {
         public var role: AgentRole
-        /// The project role that `role` narrows now; nil unless `role` is `autonomyNoSecrets`.
+        /// The project role that `role` narrows now; nil unless `role` is `autonomyNoSecrets` or `autonomyBacklogWorker`.
         public var baseRoleID: String?
         /// `role` resolved for the target project.
         public var profile: AgentPermissionProfile
@@ -177,10 +208,62 @@ public enum AutonomyLaunchGate {
         isolation: isolated (any Actor)? = #isolation
     ) async -> Decision {
         guard entryPoint != .manualUI else { return .allowed(nil) }
-        func usableRoutes() -> Result<[HandoffPlanApprovedRoute], RefusalError> {
+        return await decide(routing: step.routingMode, order: order, now: now, quota: quota, refreshQuota: refreshQuota, isolation: isolation) {
             if let refusal = refusal(entryPoint, conditions(), now: now) { return .failure(.init(refusal: refusal)) }
             return routes(step, access: access)
         }
+    }
+
+    /// One connection and model that may do a backlog task.
+    public struct BacklogRoute: Equatable, Sendable {
+        public let agent: AgentConnectionID
+        public let model: String
+        public let effort: String?
+        public init(agent: AgentConnectionID, model: String, effort: String? = nil) { self.agent = agent; self.model = model; self.effort = effort }
+    }
+
+    /// Whether a backlog task may start now, and on which route. The caller has checked the item itself: `AutonomyLedger.claimBacklogRun`
+    /// and `AutonomyConflictGraph`. Its budget is the one of the plan queue, and its attempts are `AutonomyLedger.backlogAttemptCount`.
+    /// - Parameters:
+    ///   - project: read again after `refreshQuota`, like `conditions`; nil when it is gone.
+    ///   - chatAgents: the agents that the project's chats use (`AutonomyBacklogGroomer.allowedProviders`).
+    public static func evaluateBacklog(
+        routes candidates: [BacklogRoute], chatAgents: Set<AgentID>, order: [AgentID] = AutonomyQuotaRouter.defaultOrder, now: Date,
+        project: () -> Project?,
+        conditions: () -> Conditions,
+        access: (AgentConnectionID, _ model: String?) -> RouteAccess?,
+        quota: (AgentConnectionID, _ model: String?) -> CoordinatorQuotaFloor.Decision,
+        refreshQuota: ((AgentConnectionID, _ model: String?) async -> CoordinatorQuotaFloor.Decision)? = nil,
+        isolation: isolated (any Actor)? = #isolation
+    ) async -> Decision {
+        await decide(routing: .autoQuota, order: order, now: now, quota: quota, refreshQuota: refreshQuota, isolation: isolation) {
+            if let refusal = refusal(.backlogExecutor, conditions(), now: now) { return .failure(.init(refusal: refusal)) }
+            guard let project = project(), !project.isRemoved, project.resolvedAutonomyMode >= .branchOnly else { return .failure(.init(refusal: .projectNotAutonomous)) }
+            let allowed = AutonomyBacklogGroomer.allowedProviders(for: project, chatAgents: chatAgents)
+            let candidates = candidates.filter { allowed.contains($0.agent.agent) && !$0.model.isEmpty }
+            guard !candidates.isEmpty else { return .failure(.init(refusal: .noAllowedProvider)) }
+            var usable: [HandoffPlanApprovedRoute] = [], first: Refusal?
+            for route in candidates {
+                guard let access = access(route.agent, route.model) else { first = first ?? .routeUnavailable; continue }
+                guard access.role.id == AgentRoleID.autonomyBacklogWorker, access.baseRoleID != nil else { return .failure(.init(refusal: .roleNotAllowed)) }
+                switch refusal(access) {
+                case .roleNotAllowed?: return .failure(.init(refusal: .roleNotAllowed))
+                case let refusal?: first = first ?? refusal
+                case nil: usable.append(.init(agent: route.agent, model: route.model, effort: route.effort, roleProfileDigest: access.digest))
+                }
+            }
+            return usable.isEmpty ? .failure(.init(refusal: first ?? .routeUnavailable)) : .success(usable)
+        }
+    }
+
+    /// Finds a route with quota among the usable ones, and asks for unknown limits once. `usableRoutes` runs again after that wait.
+    private static func decide(
+        routing: HandoffStepRoutingMode?, order: [AgentID], now: Date,
+        quota: (AgentConnectionID, String?) -> CoordinatorQuotaFloor.Decision,
+        refreshQuota: ((AgentConnectionID, String?) async -> CoordinatorQuotaFloor.Decision)?,
+        isolation: isolated (any Actor)?,
+        usableRoutes: () -> Result<[HandoffPlanApprovedRoute], RefusalError>
+    ) async -> Decision {
         var usable: [HandoffPlanApprovedRoute]
         switch usableRoutes() {
         case .failure(let error): return .refused(error.refusal)
@@ -197,7 +280,7 @@ public enum AutonomyLaunchGate {
             }
             decisions.removeAll { !usable.contains($0.route) }
         }
-        if let route = choose(decisions, routing: step.routingMode, order: order) { return .allowed(route) }
+        if let route = choose(decisions, routing: routing, order: order) { return .allowed(route) }
         if decisions.contains(where: { $0.quota == .unknown }) { return .refused(.quotaUnknown, resumeAfter: now.addingTimeInterval(quotaRetry)) }
         let resets = decisions.compactMap { decision -> Date? in if case .low(let until) = decision.quota { until } else { nil } }
         // Every route left has quota, but the router does not know its agent or it names no model.
@@ -211,7 +294,8 @@ public enum AutonomyLaunchGate {
         guard now.mayLaunch else { return .mandateOff }
         if let breaker = now.breaker, breaker.isOpen { return breaker.isCorrupt ? .breakerCorrupt : .breakerOpen }
         guard AutonomyAntiSpinPolicy.allows(attempts: now.realAttempts) else { return .attemptsSpent }
-        guard now.liveSlots < now.maxConcurrent else { return .noFreeSlot }
+        let limit = AutonomyConcurrencyPolicy.limit(now.maxConcurrent, for: entryPoint, reserveSlotForSeriousIncident: now.reserveSlotForSeriousIncident)
+        guard now.liveSlots < limit else { return .noFreeSlot }
         let budget = entryPoint == .coordinator ? now.coordinatorBudget.allows(.taskLaunch, now: date) : now.queueBudget.allows(now: date)
         return budget ? nil : .budgetSpent
     }
@@ -229,13 +313,19 @@ public enum AutonomyLaunchGate {
             // Only an ordinary step approved before digests existed has none; its role ID is all there is to compare.
             guard access.role.id == step.effectiveRoleID, access.baseRoleID == step.baseRoleID, narrowed == (access.baseRoleID != nil),
                   route.digest.map({ $0 == access.digest }) ?? !narrowed else { return .failure(.init(refusal: .roleChanged)) }
-            guard access.role.id != AgentRoleID.fullOperator, !access.profile.effective.isUnrestricted,
-                  access.profile != AgentRole.unreadableProfile else { return .failure(.init(refusal: .roleNotAllowed)) }
-            guard access.runsUnderExternalBoundary else { first = first ?? .noExternalBoundary; continue }
-            guard access.permissions.unmet(access.profile).isEmpty else { first = first ?? .permissionsUnmet; continue }
-            usable.append(.init(agent: route.agent, model: route.model, effort: route.effort, roleProfileDigest: access.digest))
+            switch refusal(access) {
+            case .roleNotAllowed?: return .failure(.init(refusal: .roleNotAllowed))
+            case let refusal?: first = first ?? refusal
+            case nil: usable.append(.init(agent: route.agent, model: route.model, effort: route.effort, roleProfileDigest: access.digest))
+            }
         }
         return usable.isEmpty ? .failure(.init(refusal: first ?? .noApprovedRoute)) : .success(usable)
+    }
+    /// Why no chat without the user may have these rights on this connection.
+    private static func refusal(_ access: RouteAccess) -> Refusal? {
+        guard access.role.id != AgentRoleID.fullOperator, !access.profile.effective.isUnrestricted, access.profile != AgentRole.unreadableProfile else { return .roleNotAllowed }
+        guard access.runsUnderExternalBoundary else { return .noExternalBoundary }
+        return access.permissions.unmet(access.profile).isEmpty ? nil : .permissionsUnmet
     }
 
     private static func choose(_ decisions: [(route: HandoffPlanApprovedRoute, quota: CoordinatorQuotaFloor.Decision)],

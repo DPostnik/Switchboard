@@ -56,6 +56,14 @@ public struct Project: Identifiable, Codable, Hashable, Sendable {
     public var resolvedAutonomyMode: ProjectAutonomyMode { autonomyMode ?? .off }
     /// Agent IDs that may see this project's backlog without the user; absent means the agents the project already uses.
     public var autonomyAllowedProviders: [String]?
+    /// The project's own files that only one autonomous task may touch at a time (`AutonomyHotspotPolicy`).
+    public var autonomyHotspots: [String]?
+    /// The project's own files that autonomous work must not change (`AutonomyProtectedPaths.universal`).
+    public var autonomyProtectedPaths: [String]?
+    /// Checks a finished autonomous branch; absent means that such a branch stays unverified. Set only by the user.
+    public var autonomyVerifyCommand: String?
+    /// Prepares the dependencies of `autonomyVerifyCommand` on the unchanged base commit. Set only by the user.
+    public var autonomyVerifyPrepareCommand: String?
     public init(path: String) {
         self.id = UUID(); self.path = URL(fileURLWithPath: path).standardizedFileURL.path
         self.name = URL(fileURLWithPath: path).lastPathComponent
@@ -266,6 +274,8 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     }
     /// The autonomy incident this chat works on (`AutonomyLedger`).
     public var autonomyIncidentID: UUID?
+    /// The backlog item this chat works on without the user (`AutonomyBacklogRun.itemKey`).
+    public var autonomyBacklogItemKey: String?
     /// Link to the handoff plan and step this chat executes, when launched from a `/handoff-plan` card.
     public var handoffPlanRef: HandoffPlanRef?
     public var sidebarOrder: Int?

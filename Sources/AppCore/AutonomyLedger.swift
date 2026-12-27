@@ -105,9 +105,10 @@ public actor AutonomyLedger {
     /// Stores a restart before it starts. A boot nonce is used once, so a second record of it fails.
     public func recordDeployment(_ deployment: AutonomyDeployment) throws {
         try transaction { db in
-            try Self.run(db, "INSERT INTO deployments (boot_nonce, incident, batch_id, tree_sha, bundle_sha256, state, issued, updated) VALUES (?,?,?,?,?,?,?,?)",
+            try Self.run(db, "INSERT INTO deployments (boot_nonce, incident, batch_id, tree_sha, bundle_sha256, state, issued, updated, backlog_item_key) VALUES (?,?,?,?,?,?,?,?,?)",
                          [.text(deployment.bootNonce), .text(deployment.incidentID?.uuidString), .text(deployment.batchID), .text(deployment.treeSHA),
-                          .text(deployment.bundleSHA256), .text(deployment.state.rawValue), .real(deployment.issued), .real(deployment.updated)])
+                          .text(deployment.bundleSHA256), .text(deployment.state.rawValue), .real(deployment.issued), .real(deployment.updated),
+                          .text(deployment.backlogItemKey)])
         }
     }
     /// Stores how an issued restart ended; false for an unknown nonce or one that already has a result.
@@ -127,7 +128,7 @@ public actor AutonomyLedger {
     }
     private static func deployments(_ db: OpaquePointer, where condition: String, _ values: [Value]) throws -> [AutonomyDeployment] {
         let statement = try prepare(db, """
-            SELECT boot_nonce, incident, batch_id, tree_sha, bundle_sha256, state, issued, updated FROM deployments WHERE \(condition)
+            SELECT boot_nonce, incident, batch_id, tree_sha, bundle_sha256, state, issued, updated, backlog_item_key FROM deployments WHERE \(condition)
             """, values)
         defer { sqlite3_finalize(statement) }
         func text(_ index: Int32) -> String { sqlite3_column_text(statement, index).map { String(cString: $0) } ?? "" }
@@ -138,7 +139,8 @@ public actor AutonomyLedger {
             if step == SQLITE_DONE { return result }
             guard step == SQLITE_ROW else { throw failure }
             result.append(AutonomyDeployment(bootNonce: text(0), incidentID: UUID(uuidString: text(1)), batchID: text(2), treeSHA: text(3), bundleSHA256: text(4),
-                                             state: AutonomyDeploymentState(rawValue: text(5)) ?? .unknownFallback, issued: date(6), updated: date(7)))
+                                             state: AutonomyDeploymentState(rawValue: text(5)) ?? .unknownFallback, issued: date(6), updated: date(7),
+                                             backlogItemKey: sqlite3_column_text(statement, 8).map { String(cString: $0) }))
         }
     }
 
@@ -188,8 +190,10 @@ public actor AutonomyLedger {
     }
     /// Counts a launch that starts now. A launch that `AutonomyLaunchGate` refused is not one and must not be counted.
     @discardableResult public func recordRealLaunchAttempt(planID: String, stepID: String, at now: Date = Date()) throws -> Int {
-        let key = Self.antiSpinKey(planID: planID, stepID: stepID)
-        return try transaction { db in
+        try countLaunchAttempt(Self.antiSpinKey(planID: planID, stepID: stepID), at: now)
+    }
+    private func countLaunchAttempt(_ key: String, at now: Date) throws -> Int {
+        try transaction { db in
             try Self.run(db, """
                 INSERT INTO launch_attempts (key, attempts, last_attempt) VALUES (?,1,?)
                 ON CONFLICT(key) DO UPDATE SET attempts = attempts + 1, last_attempt = excluded.last_attempt
@@ -246,6 +250,12 @@ public actor AutonomyLedger {
                 guard entries.count == 1, let entry = entries.first, live[entry.itemKey]?.count == 1, let old = vanished[content], old.count == 1 else { continue }
                 try Self.run(db, "UPDATE backlog_work_items SET item_key = ?, section = ?, title = ?, updated_at = ?, orphaned_at = NULL WHERE item_key = ?",
                              [.text(entry.itemKey), .text(entry.section), .text(entry.title), .real(now), .text(old[0].itemKey)])
+                // Its runs and what it completed belong to it under the new key too.
+                try Self.run(db, "UPDATE OR IGNORE backlog_executions SET item_key = ? WHERE item_key = ?", [.text(entry.itemKey), .text(old[0].itemKey)])
+                try Self.run(db, """
+                    INSERT OR IGNORE INTO backlog_completed_tombstones (item_key, content_hash, outcome, completed_at)
+                    SELECT ?, content_hash, outcome, completed_at FROM backlog_completed_tombstones WHERE item_key = ?
+                    """, [.text(entry.itemKey), .text(old[0].itemKey)])
                 rows[entry.itemKey] = old[0]
                 vanished[content] = nil
             }
@@ -319,6 +329,134 @@ public actor AutonomyLedger {
         }
     }
 
+    // MARK: - Backlog runs
+
+    public enum BacklogClaim: Equatable, Sendable {
+        case claimed
+        /// The item has a run that is under way or waits for the user, whatever content it was started for.
+        case alreadyActive
+        /// This very content was delivered or dismissed before.
+        case alreadyCompleted
+        /// The user has not confirmed this content as `ready`, or the item left its file.
+        case notConfirmed
+        /// The run to replace is gone or not one that the user may replace.
+        case notReplaceable
+    }
+
+    /// Stores a new run if the item may have one. The caller compared the item with its file right before.
+    public func claimBacklogRun(_ run: AutonomyBacklogRun) throws -> BacklogClaim {
+        try transaction { try Self.claim($0, run) }
+    }
+    /// The user's Retry: replaces a run that waits for the user with a new one in the next epoch, which has its own attempts. Nothing
+    /// changes unless the new run is claimed.
+    public func replaceBacklogRun(_ oldID: UUID, with run: AutonomyBacklogRun) throws -> BacklogClaim {
+        try transaction { db in
+            guard var old = try Self.backlogRuns(db, where: "run_id = ?", [.text(oldID.uuidString)]).first, old.itemKey == run.itemKey, old.projectID == run.projectID,
+                  old.state.isRetryable else { return .notReplaceable }
+            var run = run
+            run.epoch = old.epoch + 1
+            if let refusal = try Self.refusal(db, run, replacing: oldID) { return refusal }
+            old.state = .superseded; old.updatedAt = run.createdAt
+            try Self.store(db, old)
+            return try Self.claim(db, run)
+        }
+    }
+    /// Stores a run with its new state, together with the mark that its content is done. False and unchanged when the run is over or
+    /// no longer in `expected`; the state may stay the same.
+    @discardableResult public func updateBacklogRun(_ run: AutonomyBacklogRun, from expected: AutonomyBacklogExecutionState, now: Date = Date()) throws -> Bool {
+        try transaction { db in
+            guard let stored = try Self.backlogRuns(db, where: "run_id = ?", [.text(run.runID.uuidString)]).first, stored.state == expected, !expected.releasesItem else { return false }
+            var run = run
+            // The key moves with a renamed item (`reconcileBacklogSnapshot`), and the caller may still have the old one.
+            run.itemKey = stored.itemKey; run.updatedAt = now
+            try Self.store(db, run)
+            if run.state.completesContent {
+                try Self.run(db, """
+                    INSERT INTO backlog_completed_tombstones (item_key, content_hash, outcome, completed_at) VALUES (?,?,?,?)
+                    ON CONFLICT(item_key, content_hash) DO UPDATE SET outcome = excluded.outcome, completed_at = excluded.completed_at
+                    """, [.text(stored.itemKey), .text(stored.contentHash), .text(run.state.rawValue), .real(now)])
+            }
+            return true
+        }
+    }
+    public func backlogRun(_ runID: UUID) throws -> AutonomyBacklogRun? {
+        try withDatabase { try Self.backlogRuns($0, where: "run_id = ?", [.text(runID.uuidString)]).first }
+    }
+    /// Every run whose item cannot get another one, oldest first.
+    public func activeBacklogRuns() throws -> [AutonomyBacklogRun] {
+        try withDatabase { try Self.backlogRuns($0, where: "state NOT IN (\(Self.releasedStates))", []) }.sorted { ($0.createdAt, $0.itemKey) < ($1.createdAt, $1.itemKey) }
+    }
+    /// How this content of an item ended; nil while it may still run.
+    public func completedBacklogOutcome(itemKey: String, contentHash: String) throws -> AutonomyBacklogExecutionState? {
+        try withDatabase { try Self.completedOutcome($0, itemKey: itemKey, contentHash: contentHash) }
+    }
+
+    /// Never the key of a plan step: those hold a colon.
+    public static func antiSpinKey(itemKey: String, contentHash: String, epoch: Int) -> String { "backlog/\(itemKey)/\(contentHash)/\(epoch)" }
+    /// How often an agent really started on this content since the user's last Retry (`AutonomyAntiSpinPolicy`).
+    public func backlogAttemptCount(_ run: AutonomyBacklogRun) throws -> Int {
+        try withDatabase { try Self.launchAttempts($0, Self.antiSpinKey(itemKey: run.itemKey, contentHash: run.contentHash, epoch: run.epoch)) }
+    }
+    @discardableResult public func recordBacklogAttempt(_ run: AutonomyBacklogRun, at now: Date = Date()) throws -> Int {
+        try countLaunchAttempt(Self.antiSpinKey(itemKey: run.itemKey, contentHash: run.contentHash, epoch: run.epoch), at: now)
+    }
+
+    private static func claim(_ db: OpaquePointer, _ run: AutonomyBacklogRun) throws -> BacklogClaim {
+        if let refusal = try refusal(db, run, replacing: nil) { return refusal }
+        try Self.run(db, "INSERT INTO backlog_executions (run_id, item_key, project_id, content_hash, epoch, state, updated_at, run_json) VALUES (?,?,?,?,?,?,?,?)",
+                     [.text(run.runID.uuidString), .text(run.itemKey), .text(run.projectID.uuidString), .text(run.contentHash), .int(run.epoch),
+                      .text(run.state.rawValue), .real(run.updatedAt), .text(try json(run))])
+        return .claimed
+    }
+    private static func refusal(_ db: OpaquePointer, _ run: AutonomyBacklogRun, replacing oldID: UUID?) throws -> BacklogClaim? {
+        let active = try backlogRuns(db, where: "item_key = ? AND state NOT IN (\(releasedStates))", [.text(run.itemKey)])
+        guard active.allSatisfy({ $0.runID == oldID }) else { return .alreadyActive }
+        guard try completedOutcome(db, itemKey: run.itemKey, contentHash: run.contentHash) == nil else { return .alreadyCompleted }
+        let item = try backlogItems(db, where: "item_key = ? AND project_id = ? AND content_hash = ? AND orphaned_at IS NULL",
+                                    [.text(run.itemKey), .text(run.projectID.uuidString), .text(run.contentHash)]).first
+        return item?.backlogStatus == .ready && item?.statusProvenance.isUserConfirmed == true ? nil : .notConfirmed
+    }
+    private static func store(_ db: OpaquePointer, _ run: AutonomyBacklogRun) throws {
+        try Self.run(db, "UPDATE backlog_executions SET state = ?, updated_at = ?, run_json = ? WHERE run_id = ?",
+                     [.text(run.state.rawValue), .real(run.updatedAt), .text(try json(run)), .text(run.runID.uuidString)])
+    }
+    private static func json(_ run: AutonomyBacklogRun) throws -> String { String(decoding: try JSONEncoder().encode(run), as: UTF8.self) }
+    private static func completedOutcome(_ db: OpaquePointer, itemKey: String, contentHash: String) throws -> AutonomyBacklogExecutionState? {
+        let statement = try prepare(db, "SELECT outcome FROM backlog_completed_tombstones WHERE item_key = ? AND content_hash = ?", [.text(itemKey), .text(contentHash)])
+        defer { sqlite3_finalize(statement) }
+        switch sqlite3_step(statement) {
+        // An outcome of a newer build is one too.
+        case SQLITE_ROW: return sqlite3_column_text(statement, 0).flatMap { .init(rawValue: String(cString: $0)) } ?? .dismissed
+        case SQLITE_DONE: return nil
+        default: throw failure
+        }
+    }
+    /// The columns decide over the JSON. A run that this build cannot read still blocks its item and waits for the user.
+    private static func backlogRuns(_ db: OpaquePointer, where condition: String, _ values: [Value]) throws -> [AutonomyBacklogRun] {
+        let statement = try prepare(db, "SELECT run_id, item_key, project_id, content_hash, epoch, state, updated_at, run_json FROM backlog_executions WHERE \(condition)", values)
+        defer { sqlite3_finalize(statement) }
+        func text(_ index: Int32) -> String { sqlite3_column_text(statement, index).map { String(cString: $0) } ?? "" }
+        var result: [AutonomyBacklogRun] = []
+        while true {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { return result }
+            guard step == SQLITE_ROW else { throw failure }
+            guard let id = UUID(uuidString: text(0)), let project = UUID(uuidString: text(2)) else { throw failure }
+            let state = AutonomyBacklogExecutionState(rawValue: text(5)) ?? .unknownFallback
+            if var run = try? JSONDecoder().decode(AutonomyBacklogRun.self, from: Data(text(7).utf8)), run.runID == id {
+                run.itemKey = text(1); run.state = state
+                if AutonomyBacklogExecutionState(rawValue: text(5)) == nil { run.quarantineReason = .unknown }
+                result.append(run)
+            } else {
+                var run = AutonomyBacklogRun(runID: id, itemKey: text(1), projectID: project, contentHash: text(3), epoch: Int(sqlite3_column_int64(statement, 4)),
+                                             state: state.releasesItem ? state : .quarantined, baseBranch: "", baseSHA: "",
+                                             createdAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 6)))
+                run.quarantineReason = .unknown
+                result.append(run)
+            }
+        }
+    }
+
     private static func upsert(_ db: OpaquePointer, _ item: AutonomyBacklogWorkItem) throws {
         func json(_ value: (some Encodable)?) throws -> String? { try value.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) } }
         try run(db, """
@@ -368,7 +506,13 @@ public actor AutonomyLedger {
             // Also those of incidents that an older build swept, which does not know this table.
             for table in ["incident_diagnoses", "fix_runs"] { try Self.run(db, "DELETE FROM \(table) WHERE incident NOT IN (SELECT id FROM incidents)", []) }
             try Self.run(db, "DELETE FROM fix_attempts WHERE date < ?", [cutoff])
-            try Self.run(db, "DELETE FROM launch_attempts WHERE last_attempt < ?", [cutoff])
+            // `backlog_completed_tombstones` is never swept: a finished item must not run again.
+            try Self.run(db, "DELETE FROM backlog_executions WHERE state IN (\(Self.releasedStates)) AND updated_at < ?", [cutoff])
+            // A run that still waits keeps its attempts (`antiSpinKey(itemKey:contentHash:epoch:)`).
+            try Self.run(db, """
+                DELETE FROM launch_attempts WHERE last_attempt < ? AND key NOT IN
+                    (SELECT 'backlog/' || item_key || '/' || content_hash || '/' || epoch FROM backlog_executions WHERE state NOT IN (\(Self.releasedStates)))
+                """, [cutoff])
             try Self.run(db, "DELETE FROM backlog_work_items WHERE orphaned_at IS NOT NULL AND orphaned_at < ?",
                          [.real(now.addingTimeInterval(-Self.backlogOrphanRetention))])
         }
@@ -384,6 +528,7 @@ public actor AutonomyLedger {
     // MARK: - SQLite
 
     private static let closedStates = AutonomyIncidentState.allCases.filter(\.isTerminal).map { "'\($0.rawValue)'" }.joined(separator: ",")
+    private static let releasedStates = AutonomyBacklogExecutionState.allCases.filter(\.releasesItem).map { "'\($0.rawValue)'" }.joined(separator: ",")
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     private static var failure: ClientFailure { ClientFailure(L10n.text("Не удалось записать журнал инцидентов", "Could not write the incident ledger")) }
     private enum Value { case text(String?), int(Int), real(Date) }
@@ -489,9 +634,34 @@ public actor AutonomyLedger {
                 attempt_count INTEGER NOT NULL DEFAULT 0, spec_json TEXT, user_decision_json TEXT, groomed_at REAL, updated_at REAL NOT NULL, orphaned_at REAL);
             CREATE INDEX IF NOT EXISTS backlog_work_items_project ON backlog_work_items(project_id);
             CREATE INDEX IF NOT EXISTS backlog_work_items_content ON backlog_work_items(project_id, content_hash);
+            CREATE TABLE IF NOT EXISTS backlog_executions (run_id TEXT PRIMARY KEY, item_key TEXT NOT NULL, project_id TEXT NOT NULL, content_hash TEXT NOT NULL,
+                epoch INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, updated_at REAL NOT NULL, run_json TEXT NOT NULL);
+            CREATE UNIQUE INDEX IF NOT EXISTS backlog_executions_item_active_unique ON backlog_executions(item_key)
+                WHERE state NOT IN ('published', 'mergedByUser', 'dismissed', 'superseded');
+            CREATE TABLE IF NOT EXISTS backlog_completed_tombstones (item_key TEXT NOT NULL, content_hash TEXT NOT NULL, outcome TEXT NOT NULL,
+                completed_at REAL NOT NULL, PRIMARY KEY (item_key, content_hash));
             """)
+        try Self.addBacklogItemToDeployments(db)
         connection = opened
         return db
+    }
+
+    /// Builds before backlog runs name every column they read and write, so they keep working with the new one.
+    private static func addBacklogItemToDeployments(_ db: OpaquePointer) throws {
+        func exists() throws -> Bool {
+            let statement = try prepare(db, "SELECT 1 FROM pragma_table_info('deployments') WHERE name = 'backlog_item_key'", [])
+            defer { sqlite3_finalize(statement) }
+            let step = sqlite3_step(statement)
+            guard step == SQLITE_ROW || step == SQLITE_DONE else { throw failure }
+            return step == SQLITE_ROW
+        }
+        guard try !exists() else { return }
+        try exec(db, "BEGIN IMMEDIATE")
+        do {
+            // Another process may have added it before the lock.
+            if try !exists() { try exec(db, "ALTER TABLE deployments ADD COLUMN backlog_item_key TEXT") }
+            try exec(db, "COMMIT")
+        } catch { sqlite3_exec(db, "ROLLBACK", nil, nil, nil); throw error }
     }
 
     func pragmasForTesting() throws -> (synchronous: Int, journalMode: String) {

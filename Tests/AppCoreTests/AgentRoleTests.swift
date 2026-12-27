@@ -177,6 +177,89 @@ private func grantedProject(role: String?) -> Project {
     for broken in [audited, unrestricted, unreadable] { #expect(broken.profile(for: grantedProject(role: AgentRoleID.developer)) == AgentRole.unreadableProfile) }
 }
 
+@Test func theBacklogWorkerIsTheProjectRoleWithoutAWayToPushOrSign() throws {
+    let id = AgentRoleID.autonomyBacklogWorker, role = try #require(catalog.role(id)), narrow = try #require(catalog.role(AgentRoleID.autonomyNoSecrets))
+    #expect(role == AgentRoleCatalog.internalRole(id) && role.legacyAccessMode == .standard && !role.acceptsExtraRoots && id.hasPrefix(AgentRoleID.internalPrefix))
+    #expect(role.title(language: .russian) != role.title(language: .english) && role.summary(language: .russian) != role.summary(language: .english))
+    for listed in [AgentRoleCatalog.presets, catalog.all, catalog.interactive, catalog.scheduled] { #expect(!listed.contains { $0.id == id }) }
+    let shared = [AgentPermissionProfile.Root(path: "/Users/me/shared", writable: true)]
+
+    var project = grantedProject(role: AgentRoleID.developer)
+    project.commandSandbox = true; project.sandboxCommands = ["/opt/homebrew/bin/gh pr", "git", "codesign", "zsh scripts/test.sh"]
+    var open = project; open.keychainItems = nil; open.proxyCredentials = nil
+    // Without secrets it keeps the project's folders, servers and .env files.
+    let developer = preset(AgentRoleID.developer).profile(for: open), result = role.profile(for: open, addOns: Set(RoleAddOn.allCases), sharedRoots: shared)
+    #expect(result == role.profile(for: open))
+    var expected = developer
+    expected.commandSandbox = result.commandSandbox; expected.commandInspection = result.commandInspection
+    #expect(result == expected && result.connectors == .off && result.browser == .app)
+    // With them it is the narrower role, whatever the kind of secret.
+    for secret in [{ $0.proxyCredentials = nil }, { $0.keychainItems = nil }] as [(inout Project) -> Void] {
+        var secretive = project; secret(&secretive)
+        var closed = role.profile(for: secretive), base = narrow.profile(for: secretive)
+        #expect(closed.commandSandbox?.keychainItems == nil && closed.commandSandbox?.proxyCredentials == nil && closed.commandSandbox?.unixSockets == nil)
+        closed.commandSandbox = nil; closed.commandInspection = .init(); base.commandSandbox = nil; base.commandInspection = .init()
+        #expect(closed == base && closed.extraRoots.isEmpty && closed.developmentEnvFiles == nil)
+    }
+    for (project, base) in [(open, developer), (project, narrow.profile(for: project))] {
+        let profile = role.profile(for: project), sandbox = try #require(profile.commandSandbox), whole = try #require(base.commandSandbox)
+        #expect(sandbox.unsandboxed == AccessPresetCatalog.baseUnsandboxed + ["swift build", "swift test", "swift run", "swift package", "xcodebuild", "zsh scripts/test.sh"])
+        #expect(Set(sandbox.read).isSubset(of: whole.read) && Set(sandbox.write).isSubset(of: whole.write) && !sandbox.write.contains { $0.contains("Provisioning") })
+        #expect(Set(profile.commandInspection.deny).isSuperset(of: base.commandInspection.deny) && profile.commandInspection.ask == base.commandInspection.ask)
+        for command in ["git push origin main", "gh pr create", "codesign -s - x"] {
+            guard case .deny = AgentCommandPolicy.inspectRestriction(command: command, profile: profile, cwd: project.path, boundary: true) else { Issue.record("Not denied: \(command)"); continue }
+        }
+        #expect(AgentCommandPolicy.inspectRestriction(command: "git commit -m x", profile: profile, cwd: project.path, boundary: true) == .allow)
+    }
+    // The rights of an add-on that a custom role includes go too.
+    var wideBrowser = preset(AgentRoleID.developer); wideBrowser.id = "chrome"; wideBrowser.builtin = false
+    wideBrowser.profile.browser = .appAndUserChrome; wideBrowser.profile.connectors = .askWrites
+    open.chatRoleID = "chrome"
+    let custom = role.profile(for: open, catalog: AgentRoleCatalog(custom: [wideBrowser]))
+    #expect(custom.browser == .app && custom.connectors == .off && custom.shell == .on)
+}
+
+@Test func theBacklogWorkerStaysClosedWithoutASandboxedBaseRole() throws {
+    let id = AgentRoleID.autonomyBacklogWorker, role = try #require(AgentRoleCatalog.internalRole(id))
+    func changed(_ id: String, _ change: (inout AgentRole) -> Void) -> AgentRole { var role = preset(AgentRoleID.developer); role.id = id; role.builtin = false; change(&role); return role }
+    let catalog = AgentRoleCatalog(custom: [changed("wide") { $0.profile = .unrestricted }, changed("audited") { $0.profile.audit = true }, changed("damaged") { $0.profile = AgentRole.unreadableProfile },
+                                            changed("viewer") { $0.profile.filesystem = .readOnly }, changed("mute") { $0.profile.shell = .off }])
+    for secrets in [false, true] {
+        for base in [AgentRoleID.fullOperator, AgentRoleID.routineOperator, AgentRoleID.reader, "wide", "audited", "damaged", "viewer", "mute", "deleted-custom",
+                     AgentRoleID.autonomyFixWorker, AgentRoleID.autonomyNoSecrets, id] {
+            var project = grantedProject(role: base); project.commandSandbox = nil
+            if !secrets { project.keychainItems = nil; project.proxyCredentials = nil }
+            #expect(role.profile(for: project, addOns: Set(RoleAddOn.allCases), catalog: catalog) == AgentRole.unreadableProfile, "\(base)")
+        }
+        var unsandboxed = grantedProject(role: AgentRoleID.developer)
+        if !secrets { unsandboxed.keychainItems = nil; unsandboxed.proxyCredentials = nil }
+        #expect(unsandboxed.commandSandbox == false && role.profile(for: unsandboxed) == AgentRole.unreadableProfile)
+        unsandboxed.commandSandbox = nil
+        #expect(role.profile(for: unsandboxed) != AgentRole.unreadableProfile)
+        for broken in [changed(id) { $0.profile = .unrestricted }, changed(id) { $0.profile.audit = true }, changed(id) { $0.profile = AgentRole.unreadableProfile }] {
+            #expect(broken.profile(for: unsandboxed) == AgentRole.unreadableProfile)
+        }
+    }
+}
+
+/// A build before backlog runs reads the chat of a worker, and this build reads a chat of that one.
+@Test func aBacklogWorkerChatIsClosedInAnOlderBuild() throws {
+    struct OlderChat: Codable { var id: String; var roleID: String? }
+    var project = Project(path: "/tmp/older"); project.chatRoleID = AgentRoleID.fullOperator
+    var chat = Chat(id: "a", projectID: project.id, title: "", model: "")
+    chat.roleID = AgentRoleID.autonomyBacklogWorker; chat.autonomyBacklogItemKey = "key"; chat.inheritsProjectAccess = true
+    #expect(try JSONDecoder().decode(OlderChat.self, from: JSONEncoder().encode(chat)).roleID == "autonomy-backlog-worker")
+    // Every build since the first internal role closes a role with this prefix that it does not know.
+    chat.roleID = "autonomy-backlog-worker-of-a-newer-build"
+    #expect(chat.permissions(in: project, catalog: catalog, sharedRoots: []) == AgentRole.unreadableProfile)
+
+    var stored = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(chat)) as? [String: Any])
+    stored["autonomyBacklogItemKey"] = nil
+    #expect(try JSONDecoder().decode(Chat.self, from: JSONSerialization.data(withJSONObject: stored)).autonomyBacklogItemKey == nil)
+    project.autonomyHotspots = ["a"]; project.autonomyProtectedPaths = ["b"]; project.autonomyVerifyCommand = "make test"; project.autonomyVerifyPrepareCommand = "make deps"
+    #expect(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project)) == project)
+}
+
 @Test func theNoSecretsSummaryNamesOnlyWhatIsTakenAway() {
     var project = grantedProject(role: AgentRoleID.developer)
     #expect(AgentRole.strippedExtraRoots(for: project).map(\.path) == ["/Users/me/data", "/Users/me/docs"])
