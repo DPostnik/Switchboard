@@ -11,15 +11,19 @@ import Foundation
 /// explanation is shown only in Overview and in the archived log (`Chat.isWakeupAudit`).
 @MainActor final class CoordinatorWakeupRouter {
     static let tool = "coordinator_wakeup"
+    static let takeoverTool = "coordinator_idle_takeover"
     /// Logs older than this are deleted, like their claims.
     static let auditRetention = AutonomyLedger.retention
     private static let sourcePrefix = "chat:"
+    private static let takeoverEpisodePrefix = "takeover:"
 
     private unowned let model: WorkspaceModel
 
     // Tests replace these.
     var triageTimeout = CoordinatorWakeupTriage.totalTimeout
+    var takeoverTriageTimeout = CoordinatorTakeoverTriage.totalTimeout
     var generationOverride: (@MainActor (WorkspaceModel.TurnTriageTarget, String) async throws -> CoordinatorWakeupVerdict)?
+    var takeoverGenerationOverride: (@MainActor (WorkspaceModel.TurnTriageTarget, String) async throws -> CoordinatorTakeoverVerdict)?
 
     private struct Run {
         let claimID: UUID
@@ -31,6 +35,10 @@ import Foundation
     private var runs: [String: Run] = [:]
     /// Failures of this launch that were already looked at; saves the question to the ledger.
     private var settled: Set<String> = []
+    /// Active idle takeover evaluations keyed by `takeover:<chatID>:<turnID>`.
+    private var takeoverRuns: [String: Task<Void, Never>] = [:]
+    /// Idle takeovers past CAS that must finish recording their outcome.
+    private var takeoverActing: Set<String> = []
 
     init(model: WorkspaceModel) { self.model = model }
 
@@ -438,16 +446,429 @@ import Foundation
         return L10n.text("Журнал разбора сбоя. Он остаётся в архиве и удаляется, если \(days) дней не меняется. Здесь можно задать вопрос: агент ответит в роли «\(AgentRoleCatalog.preset(AgentRoleID.reader).title)».",
                          "The log of a failure. It stays in the archive and is deleted after \(days) days without changes. You can ask about it here: the agent answers in the \(AgentRoleCatalog.preset(AgentRoleID.reader).title) role.")
     }
-
-    /// The user wrote in the chat, so its failure is in their hands.
-    func resolveEvents(ofChat chatID: String) {
-        let prefix = CoordinatorWakeupClaim.key(sourceID: Self.sourcePrefix + chatID, failureFingerprint: "")
-        for event in model.autonomyIntake.openOverviewEvents where event.episodeKey.hasPrefix(prefix) { model.autonomyIntake.resolveOverviewEvent(id: event.id) }
+    static var takeoverAuditNotice: String {
+        let days = Int(auditRetention / 86_400)
+        return L10n.text("Журнал авто-ответа после 5 мин простоя. Он остаётся в архиве и удаляется, если \(days) дней не меняется. Здесь можно задать вопрос: агент ответит в роли «\(AgentRoleCatalog.preset(AgentRoleID.reader).title)».",
+                         "The log of a 5-minute idle auto-reply. It stays in the archive and is deleted after \(days) days without changes. You can ask about it here: the agent answers in the \(AgentRoleCatalog.preset(AgentRoleID.reader).title) role.")
     }
 
-    /// The same for the log of the failure.
+    /// The user wrote in the chat, so its failure or takeover decision is in their hands.
+    func resolveEvents(ofChat chatID: String) {
+        let wakeupPrefix = CoordinatorWakeupClaim.key(sourceID: Self.sourcePrefix + chatID, failureFingerprint: "")
+        let takeoverPrefix = Self.takeoverEpisodePrefix + chatID + ":"
+        for event in model.autonomyIntake.openOverviewEvents where event.episodeKey.hasPrefix(wakeupPrefix) || event.episodeKey.hasPrefix(takeoverPrefix) {
+            model.autonomyIntake.resolveOverviewEvent(id: event.id)
+        }
+    }
+
+    /// The same for the log of the failure or takeover.
     func resolveEvents(ofAudit auditID: String) {
         for event in model.autonomyIntake.openOverviewEvents where event.chatID == auditID { model.autonomyIntake.resolveOverviewEvent(id: event.id) }
+    }
+
+    // MARK: - 5-Minute Idle Chat Takeover
+
+    private var mayRunIdleTakeover: Bool {
+        !model.shuttingDown && !model.restartRequested && model.restartWaitingChatIDs.isEmpty
+            && model.state.isCoordinatorAutonomyEnabled && model.state.isIdleChatTakeoverEnabled
+            && model.state.autonomyCircuitBreaker?.isOpen != true
+    }
+
+    /// Evaluates idle chats waiting on an open text question after 5 minutes of Mac + Switchboard + Web inactivity.
+    func reconcileIdleTakeovers() {
+        ensureIdleTakeoverRolloutTimestamp()
+        guard mayRunIdleTakeover else { return }
+        let current = now
+        let effectiveActivity = model.userActivityClock.effectiveLastActivityAt(at: current)
+        guard AutonomyIdleWindow().isChatTakeoverOpen(now: current, lastActivityAt: effectiveActivity) else { return }
+        let scope = model.state.resolvedIdleChatTakeoverScope
+        let enabledAt = model.state.idleTakeoverEnabledAt
+        for chat in model.state.chats {
+            guard isIdleTakeoverCandidate(chat, scope: scope, enabledAt: enabledAt, now: current) else { continue }
+            let turnID = Self.fingerprint(chat)
+            let key = Self.takeoverKey(chatID: chat.id, turnID: turnID)
+            guard takeoverRuns[key] == nil else { continue }
+            takeoverRuns[key] = Task { [model] in
+                let router = model.wakeups
+                await router.runIdleTakeover(chatID: chat.id, turnID: turnID, key: key)
+                router.takeoverRuns[key] = nil
+                router.takeoverActing.remove(key)
+            }
+        }
+    }
+
+    func ensureIdleTakeoverRolloutTimestamp() {
+        guard model.state.isIdleChatTakeoverEnabled, model.state.idleTakeoverEnabledAt == nil else { return }
+        model.state.idleTakeoverEnabledAt = now
+        model.persist()
+    }
+
+    private static func takeoverKey(chatID: String, turnID: String) -> String { Self.takeoverEpisodePrefix + chatID + ":" + turnID }
+
+    private func isIdleTakeoverCandidate(_ chat: Chat, scope: CoordinatorDeliveryGuard.Scope, enabledAt: Date?, now: Date) -> Bool {
+        guard isEligible(chat), !chat.disableIdleTakeover,
+              !model.isBusy(threadID: chat.id), !model.isSending(threadID: chat.id), !model.isChangingChat(chat.id),
+              !model.codingWorkerHoldsChat(chat.id), !model.isCrossReviewActive(chatID: chat.id),
+              chat.turnInFlightID == nil, chat.limitResume?.isArmed != true,
+              !model.queuedMessages.contains(where: { $0.threadID == chat.id }),
+              chat.lastTurnOutcome == .completed, chat.lastTurnFailed != true,
+              chat.currentTurnCheck?.waits == true,
+              !model.chatHasBlockingCard(chat.id) else { return false }
+        if let enabledAt, chat.updated < enabledAt { return false }
+        let age = now.timeIntervalSince(chat.updated)
+        guard age >= AutonomyIdleWindow.chatTakeoverIdle, age < CoordinatorTakeoverTriage.maximumTurnAge else { return false }
+        let expected = takeoverExpectation(chat, at: now)
+        return takeoverDeliveryDecision(chat, expected: expected, scope: scope, now: now) == .allow
+    }
+
+    private func takeoverExpectation(_ chat: Chat, at date: Date) -> CoordinatorDeliveryGuard.Expectation {
+        .init(lastTurnID: Self.fingerprint(chat), userActivityAt: model.userActivityClock.deliveryGuardActivityAt(at: date))
+    }
+
+    private func takeoverDeliveryDecision(_ chat: Chat, expected: CoordinatorDeliveryGuard.Expectation,
+                                          scope: CoordinatorDeliveryGuard.Scope, now: Date) -> CoordinatorDeliveryGuard.Decision {
+        var facts = CoordinatorDeliveryGuard.ChatFacts(current: takeoverExpectation(chat, at: now))
+        facts.hasBlockingCard = model.chatHasBlockingCard(chat.id)
+        facts.isOptedOut = chat.disableIdleTakeover
+        facts.isCoordinatorOrPlanWork = chat.isLaunchedByCoordinator || chat.handoffPlanRef != nil
+        facts.isInAutonomousProject = model.project(chat.projectID)?.resolvedAutonomyMode != .off
+        facts.draftUpdatedAt = model.chatDraftUpdatedAt[chat.id]
+        return CoordinatorDeliveryGuard.decide(facts, expected: expected, scope: scope, now: now)
+    }
+
+    private func runIdleTakeover(chatID: String, turnID: String, key: String) async {
+        let startNow = now
+        let existing = await model.autonomyIntake.commit { try await $0.takeoverTriage(chatID: chatID, turnID: turnID) } ?? nil
+        if let existing {
+            switch existing.status {
+            case .decided, .unknown:
+                return
+            case .deferred:
+                guard existing.attemptCount < CoordinatorTakeoverTriage.maximumAttempts,
+                      startNow.timeIntervalSince(existing.decidedAt) >= AutonomyIdleWindow.chatTakeoverIdle else { return }
+            case .timedOut:
+                guard existing.attemptCount < CoordinatorTakeoverTriage.maximumAttempts else { return }
+            }
+        }
+        let attempt = (existing?.attemptCount ?? 0) + 1
+        let scope = model.state.resolvedIdleChatTakeoverScope
+        guard !Task.isCancelled, mayRunIdleTakeover,
+              let chat = model.chat(chatID), Self.fingerprint(chat) == turnID,
+              isIdleTakeoverCandidate(chat, scope: scope, enabledAt: model.state.idleTakeoverEnabledAt, now: startNow) else { return }
+
+        if let loopRefusal = refusal(chatID) {
+            switch loopRefusal {
+            case .coolingDown:
+                return
+            case .needsUserTurn, .repeatedFailures, .turnAlreadyRecovered:
+                await escalateIdleTakeover(
+                    chat: chat, turnID: turnID, key: key, verdict: nil, attempt: attempt,
+                    cause: L10n.text("Достигнут лимит авто-ответов координатора в этом чате (\(CoordinatorAntiLoopState.maximumConsecutiveActions) подряд). Нужен твой ответ.",
+                                     "Reached the coordinator auto-reply limit in this chat (\(CoordinatorAntiLoopState.maximumConsecutiveActions) in a row). Your reply is needed."),
+                    code: "anti_loop", evidence: nil, persistStatus: .decided
+                )
+                return
+            }
+        }
+
+        guard model.consumeCoordinatorBudget(.idleTakeover, now: startNow) else { return }
+        let expected = takeoverExpectation(chat, at: startNow)
+        let (evidence, offeredOptions) = await collectTakeoverEvidence(chat)
+        guard !Task.isCancelled else { return }
+
+        let input: String
+        let verdict: CoordinatorTakeoverVerdict
+        do {
+            input = try CoordinatorTakeoverTriage.encode(evidence)
+            let raw = try await triageTakeover(input, project: chat.projectID)
+            if raw.action == .selectOption {
+                guard let idx = raw.optionIndex, offeredOptions.contains(where: { $0.index == idx }) else {
+                    throw TriageFailure(cause: .notAllowed)
+                }
+            }
+            verdict = CoordinatorTakeoverVerdict(
+                action: raw.action, optionIndex: raw.optionIndex, escalationReason: raw.escalationReason,
+                explanation: CoordinatorWakeupTriage.explanation(raw.explanation)
+            )
+        } catch {
+            guard !Task.isCancelled else { return }
+            let cause = (error as? TriageFailure)?.cause ?? .triageFailed
+            let input = try? CoordinatorTakeoverTriage.encode(evidence)
+            if cause == .timedOut {
+                if attempt < CoordinatorTakeoverTriage.maximumAttempts {
+                    let record = CoordinatorTakeoverTriageRecord(chatID: chatID, turnID: turnID, status: .timedOut, verdict: nil, decidedAt: now, attemptCount: attempt)
+                    _ = await model.autonomyIntake.commit { try await $0.saveTakeoverTriage(record) }
+                    return
+                }
+                await escalateIdleTakeover(
+                    chat: chat, turnID: turnID, key: key, verdict: nil, attempt: attempt,
+                    cause: L10n.text("Оценка вопроса в чате не уложилась в отведённое время после повтора.",
+                                     "Evaluating the question in the idle chat timed out after retry."),
+                    code: "timed_out", evidence: input, persistStatus: .timedOut
+                )
+                return
+            }
+            await escalateIdleTakeover(
+                chat: chat, turnID: turnID, key: key, verdict: nil, attempt: attempt,
+                cause: cause.localizedDescription(), code: cause.code, evidence: input, persistStatus: .decided
+            )
+            return
+        }
+
+        guard !Task.isCancelled else { return }
+        model.recordPlanDecision(tool: Self.takeoverTool, reason: AgentCapabilityRecord.Reason.autonomyIdleTakeoverTriaged,
+                                 target: "\(verdict.action.rawValue) chat:\(chatID)", allowed: true,
+                                 outcome: .succeeded, projectID: chat.projectID, requestID: key, turnID: turnID, source: "autonomy")
+
+        switch verdict.action {
+        case .noAction:
+            let record = CoordinatorTakeoverTriageRecord(chatID: chatID, turnID: turnID, status: .decided, verdict: verdict, decidedAt: now, attemptCount: attempt)
+            _ = await model.autonomyIntake.commit { try await $0.saveTakeoverTriage(record) }
+            return
+        case .escalateToDecisions:
+            await escalateIdleTakeover(
+                chat: chat, turnID: turnID, key: key, verdict: verdict, attempt: attempt,
+                cause: takeoverEscalationDescription(verdict.escalationReason ?? .unclearQuestion),
+                code: (verdict.escalationReason ?? .unclearQuestion).rawValue, evidence: input, persistStatus: .decided
+            )
+            return
+        case .selectOption, .useRecommendedDefault:
+            break
+        }
+
+        guard let replyText = CoordinatorTakeoverTriage.replyText(for: verdict, offeredOptions: offeredOptions) else {
+            await escalateIdleTakeover(
+                chat: chat, turnID: turnID, key: key, verdict: verdict, attempt: attempt,
+                cause: ParkCause.notAllowed.localizedDescription(), code: "invalid_option", evidence: input, persistStatus: .decided
+            )
+            return
+        }
+
+        let launch = await gate(chat)
+        guard !Task.isCancelled else { return }
+        guard let launch else {
+            await escalateIdleTakeover(chat: chat, turnID: turnID, key: key, verdict: verdict, attempt: attempt,
+                                       cause: AutonomyLaunchGate.Refusal.routeUnavailable.localizedDescription(),
+                                       code: "gate_routeUnavailable", evidence: input, persistStatus: .decided)
+            return
+        }
+        if let gateRefusal = launch.refusal {
+            await escalateIdleTakeover(chat: chat, turnID: turnID, key: key, verdict: verdict, attempt: attempt,
+                                       cause: gateRefusal.localizedDescription(), code: "gate_\(gateRefusal)", evidence: input, persistStatus: .decided)
+            return
+        }
+
+        // Compare-and-send right before delivery: nothing suspends between this check and the send.
+        let deliverNow = now
+        guard mayRunIdleTakeover,
+              let currentChat = model.chat(chatID),
+              !model.isBusy(threadID: chatID), !model.isSending(threadID: chatID), !model.isChangingChat(chatID),
+              !model.codingWorkerHoldsChat(chatID), !model.isCrossReviewActive(chatID: chatID),
+              currentChat.turnInFlightID == nil, !model.queuedMessages.contains(where: { $0.threadID == chatID }),
+              let project = model.project(currentChat.projectID),
+              let connection = currentChat.nativeSession?.connection else {
+            let record = CoordinatorTakeoverTriageRecord(chatID: chatID, turnID: turnID, status: .deferred, verdict: verdict, decidedAt: deliverNow, attemptCount: attempt)
+            _ = await model.autonomyIntake.commit { try await $0.saveTakeoverTriage(record) }
+            return
+        }
+        let cas = takeoverDeliveryDecision(currentChat, expected: expected, scope: model.state.resolvedIdleChatTakeoverScope, now: deliverNow)
+        switch cas {
+        case .allow:
+            break
+        case .deferred, .blocked(.freshDraft), .blocked(.turnChanged), .blocked(.userActive):
+            let record = CoordinatorTakeoverTriageRecord(chatID: chatID, turnID: turnID, status: .deferred, verdict: verdict, decidedAt: deliverNow, attemptCount: attempt)
+            _ = await model.autonomyIntake.commit { try await $0.saveTakeoverTriage(record) }
+            return
+        case .blocked(.blockingCard), .blocked(.optedOut), .blocked(.outOfScope):
+            let record = CoordinatorTakeoverTriageRecord(chatID: chatID, turnID: turnID, status: .decided, verdict: verdict, decidedAt: deliverNow, attemptCount: attempt)
+            _ = await model.autonomyIntake.commit { try await $0.saveTakeoverTriage(record) }
+            return
+        }
+        if refusal(chatID) != nil {
+            await escalateIdleTakeover(
+                chat: currentChat, turnID: turnID, key: key, verdict: verdict, attempt: attempt,
+                cause: L10n.text("Достигнут лимит авто-ответов координатора в этом чате. Нужен твой ответ.",
+                                 "Reached the coordinator auto-reply limit in this chat. Your reply is needed."),
+                code: "anti_loop", evidence: input, persistStatus: .decided
+            )
+            return
+        }
+
+        if launch.hasUnknownQuota {
+            guard await model.consumeUnknownQuotaLaunch(connection, model: model.dispatchModel(currentChat)) else {
+                await escalateIdleTakeover(chat: currentChat, turnID: turnID, key: key, verdict: verdict, attempt: attempt,
+                                           cause: AutonomyLaunchGate.Refusal.quotaUnknown.localizedDescription(),
+                                           code: "gate_quotaUnknown", evidence: input, persistStatus: .decided)
+                return
+            }
+            guard let refreshed = model.chat(chatID),
+                  takeoverDeliveryDecision(refreshed, expected: expected, scope: model.state.resolvedIdleChatTakeoverScope, now: now) == .allow else {
+                let record = CoordinatorTakeoverTriageRecord(chatID: chatID, turnID: turnID, status: .deferred, verdict: verdict, decidedAt: now, attemptCount: attempt)
+                _ = await model.autonomyIntake.commit { try await $0.saveTakeoverTriage(record) }
+                return
+            }
+        }
+
+        takeoverActing.insert(key)
+        model.updateAntiLoop {
+            $0.prune(keeping: Set(model.state.chats.map(\.id)))
+            $0.recordAction(chatID: chatID, now: now)
+        }
+        let actionID = UUID().uuidString
+        let outcome = await model.deliver(
+            text: replyText, project: project, threadID: chatID, localID: "local-user:takeover:" + actionID,
+            selectedModel: model.dispatchModel(currentChat), selectedEffort: model.dispatchEffort(currentChat),
+            origin: .coordinatorAutoReply, coordinatorActionID: actionID
+        )
+        model.updateAntiLoop { $0.recordOutcome(chatID: chatID, failed: outcome != .accepted) }
+        model.logCoordinatorAction(
+            id: actionID, kind: .sendMessage, mode: .autonomous,
+            outcome: outcome == .accepted ? .done : outcome == .rejected ? .failed : .uncertain,
+            chat: currentChat, summary: replyText, reason: verdict.explanation
+        )
+
+        let delivered = outcome == .accepted
+        let safeTitle = CodingWorkerRedaction.redact(currentChat.title)
+        let title = delivered
+            ? L10n.text("Авто-ответ координатора в чате «\(safeTitle)»", "Coordinator auto-reply in \"\(safeTitle)\"")
+            : L10n.text("Не удалось отправить авто-ответ в «\(safeTitle)»", "Could not send auto-reply to \"\(safeTitle)\"")
+        let detail = delivered
+            ? [verdict.explanation, L10n.text("Отправлено: ", "Sent: ") + replyText].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            : [ParkCause.notDelivered.localizedDescription(), verdict.explanation].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let auditID = await saveTakeoverAudit(chat: currentChat, auditUUID: UUID(uuidString: actionID) ?? UUID(), title: title, detail: detail, verdict: verdict, evidence: input)
+        let date = now
+        let event = OverviewAutonomyEvent(
+            episodeKey: key, kind: delivered ? .digest : .queueBlocked, tone: delivered ? .info : .warning,
+            title: title, detail: detail.isEmpty ? nil : detail, projectID: currentChat.projectID,
+            chatID: auditID, needsAttention: !delivered, createdAt: date
+        )
+        _ = await model.autonomyIntake.recordOverviewEvent(event)
+        let record = CoordinatorTakeoverTriageRecord(chatID: chatID, turnID: turnID, status: .decided, verdict: verdict, decidedAt: date, attemptCount: attempt, auditChatID: auditID)
+        _ = await model.autonomyIntake.commit { try await $0.saveTakeoverTriage(record) }
+        model.recordPlanDecision(
+            tool: Self.takeoverTool,
+            reason: delivered ? AgentCapabilityRecord.Reason.autonomyIdleTakeoverDelivered : AgentCapabilityRecord.Reason.autonomyIdleTakeoverEscalated,
+            target: "\(verdict.action.rawValue) chat:\(chatID)", allowed: delivered,
+            outcome: delivered ? .succeeded : .failed, projectID: currentChat.projectID, requestID: actionID, turnID: turnID, source: "autonomy"
+        )
+        model.refreshDockBadge()
+        model.mobileRemote.requestPublication(immediate: true)
+    }
+
+    private func collectTakeoverEvidence(_ chat: Chat) async -> (CoordinatorTakeoverTriage.Evidence, [CoordinatorTakeoverTriage.OfferedOption]) {
+        let items = ((try? await model.store.loadTranscript(conversationID: chat.id)) ?? nil).map(LocalHistory.items) ?? []
+        let nonUser = items.suffix(12).filter { $0.kind != "user" }
+        let output = nonUser.map(\.text).joined(separator: "\n")
+        let lastAssistant = items.last(where: { $0.kind == "assistant" })?.text ?? output
+        let options = CoordinatorTakeoverTriage.extractOptions(from: lastAssistant)
+        let step = chat.handoffPlanRef.flatMap { ref in model.handoffPlan(id: ref.planID)?.steps.first { $0.id.lowercased() == ref.stepID.lowercased() }?.title }
+        let questionText = [chat.currentTurnCheck?.question?.text, chat.currentTurnCheck?.question?.context].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: "\n")
+        let evidence = CoordinatorTakeoverTriage.Evidence(
+            project: model.project(chat.projectID)?.name ?? "",
+            chat: chat.title,
+            planStep: step,
+            question: questionText.isEmpty ? chat.currentTurnCheck?.summary : questionText,
+            lastOutput: output.isEmpty ? nil : output,
+            offeredOptions: options
+        )
+        return (evidence, options)
+    }
+
+    private func triageTakeover(_ input: String, project projectID: UUID) async throws -> CoordinatorTakeoverVerdict {
+        let answer = WorkspaceModel.FirstAnswer(), limit = takeoverTriageTimeout
+        let work = Task {
+            defer { answer.finish() }
+            let targets = await connectedTargets(project: projectID)
+            try Task.checkCancellation()
+            guard !targets.isEmpty else { throw TriageFailure(cause: .noAgent) }
+            return try await askTakeover(targets, input)
+        }
+        let timer = Task {
+            do { try await Task.sleep(for: limit) } catch { return }
+            answer.finish(timedOut: true)
+        }
+        defer { work.cancel(); timer.cancel() }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { answer.continuation = $0 }
+        } onCancel: { Task { @MainActor in answer.finish() } }
+        try Task.checkCancellation()
+        guard !answer.timedOut else { throw TriageFailure(cause: .timedOut) }
+        return try await work.value
+    }
+
+    private func askTakeover(_ targets: [WorkspaceModel.TurnTriageTarget], _ input: String) async throws -> CoordinatorTakeoverVerdict {
+        try await model.runCoordinatorGeneration(targets) { target in
+            try Task.checkCancellation()
+            if let takeoverGenerationOverride { return try await takeoverGenerationOverride(target, input) }
+            guard let client = model.client(target.connection) else { return nil }
+            return try await AgentGenerationRunner(integration: client.integration).coordinatorTakeoverTriage(
+                input: input, model: target.model, route: target.route,
+                environment: model.generationEnvironment(connection: target.connection, workspace: ".takeover-triage-workspace")).verdict
+        }
+    }
+
+    private func takeoverEscalationDescription(_ reason: CoordinatorTakeoverVerdict.EscalationReason) -> String {
+        switch reason {
+        case .irreversibleAction: L10n.text("Вопрос касается необратимого действия — нужно твоё решение.", "The question involves an irreversible action — your decision is needed.")
+        case .needsProductDecision: L10n.text("Вопрос требует продуктового или архитектурного решения.", "The question requires a product or architecture decision.")
+        case .restrictedAction: L10n.text("Дальше идёт ограниченное действие, которое может разрешить только пользователь.", "The next step is a restricted action that only the user may authorize.")
+        case .missingAccess: L10n.text("Чату не хватает доступа или учётных данных.", "The chat lacks access or credentials.")
+        case .unclearQuestion: L10n.text("Вопрос неоднозначен — лучше ответить тебе.", "The question is unclear — left for you.")
+        }
+    }
+
+    private func escalateIdleTakeover(chat: Chat, turnID: String, key: String, verdict: CoordinatorTakeoverVerdict?, attempt: Int,
+                                      cause: String, code: String, evidence: String?, persistStatus: CoordinatorTakeoverTriageRecord.Status) async {
+        let safeTitle = CodingWorkerRedaction.redact(chat.title)
+        let title = L10n.text("Чат «\(safeTitle)» ждёт твоего решения", "Chat \"\(safeTitle)\" waits for your decision")
+        let detail = [cause, verdict?.explanation].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let auditID = await saveTakeoverAudit(chat: chat, auditUUID: UUID(), title: title, detail: detail, verdict: verdict, evidence: evidence)
+        let date = now
+        let event = OverviewAutonomyEvent(
+            episodeKey: key, kind: .queueBlocked, tone: .warning,
+            title: title, detail: detail.isEmpty ? nil : detail,
+            projectID: chat.projectID, chatID: auditID, needsAttention: true, createdAt: date
+        )
+        _ = await model.autonomyIntake.recordOverviewEvent(event)
+        let record = CoordinatorTakeoverTriageRecord(chatID: chat.id, turnID: turnID, status: persistStatus, verdict: verdict, decidedAt: date, attemptCount: attempt, auditChatID: auditID)
+        _ = await model.autonomyIntake.commit { try await $0.saveTakeoverTriage(record) }
+        model.recordPlanDecision(tool: Self.takeoverTool, reason: AgentCapabilityRecord.Reason.autonomyIdleTakeoverEscalated,
+                                 target: "\(code) chat:\(chat.id)", allowed: false,
+                                 projectID: chat.projectID, requestID: key, turnID: turnID, source: "autonomy")
+        model.refreshDockBadge()
+        model.mobileRemote.requestPublication(immediate: true)
+    }
+
+    private func saveTakeoverAudit(chat source: Chat, auditUUID: UUID, title: String, detail: String,
+                                   verdict: CoordinatorTakeoverVerdict?, evidence: String?) async -> String? {
+        let id = auditUUID.uuidString
+        guard model.project(source.projectID) != nil,
+              let connection = source.nativeSession?.connection ?? model.agentIDs.first else { return nil }
+        let session = AgentSessionReference(connection: connection, nativeID: "takeover-" + id.lowercased())
+        if model.chat(id) == nil {
+            var audit = Chat(session: session, projectID: source.projectID, title: title, model: source.model)
+            audit.effort = source.effort
+            audit.id = id; audit.autonomyRoleKind = .takeoverAudit
+            audit.roleID = AgentRoleID.reader; audit.accessMode = .standard; audit.inheritsProjectAccess = false
+            audit.updated = now; audit.archived = true; audit.autoArchivedAt = now
+            model.state.chats.append(audit)
+        }
+        var items = evidence.map { [TranscriptItem(id: "evidence:" + id, kind: "user", text: $0, origin: .system)] } ?? []
+        let verdictLine = verdict.map {
+            let extra = $0.optionIndex.map { " · option \($0)" } ?? $0.escalationReason.map { " · " + $0.rawValue } ?? ""
+            return "\n\n" + $0.action.rawValue + extra
+        } ?? ""
+        let link = "\n\nswitchboard-chat:" + source.id
+        items.append(TranscriptItem(id: "result:" + id, kind: "assistant", text: title + (detail.isEmpty ? "" : "\n\n" + detail) + verdictLine + link))
+        for index in items.indices { items[index].turnID = id }
+        do {
+            try await model.store.save(model.state)
+            try await model.store.saveTranscript(LocalHistory.snapshot(conversation: ConversationID(id), source: session, items: items, completeness: .complete))
+            return id
+        } catch {
+            AppLog.lifecycle.error("The log of an idle takeover was not saved: \(error.localizedDescription, privacy: .public)")
+            return model.chat(id)?.id
+        }
     }
 
     // MARK: - Life cycle
@@ -473,9 +894,16 @@ import Foundation
     /// Stops every triage; its claim stays open for `recoverClaims`. An action under way ends by itself.
     func cancel() {
         for run in runs.values where !run.isActing { run.task?.cancel() }
+        cancelIdleTakeovers()
+    }
+    func cancelIdleTakeovers() {
+        for (key, task) in takeoverRuns where !takeoverActing.contains(key) { task.cancel() }
     }
     /// Every run has ended.
-    func finished() async { for run in Array(runs.values) { await run.task?.value } }
+    func finished() async {
+        for run in Array(runs.values) { await run.task?.value }
+        for task in Array(takeoverRuns.values) { await task.value }
+    }
 
     private func deleteOldAudits() async {
         let cutoff = now.addingTimeInterval(-Self.auditRetention)

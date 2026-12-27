@@ -400,6 +400,18 @@ struct CoordinatorAutonomySettings: View {
         L10n.text("Понятные light-задачи (1–\(AutonomyBacklogGroomer.autoReadyLightMaxFiles) файлов, без вопросов, секретов и защищённых путей), разобранные после включения, сами получают статус ready (до \(AutonomyBacklogGroomer.autoReadyLightDailyCapPerProject) в проект в сутки). Перед слиянием и публикацией приложение снова проверяет реальный git diff. После выключения новые задачи не продвигаются и не стартуют; уже запущенные доходят до границы шага и ждут решения.",
                   "Clear light items (1–\(AutonomyBacklogGroomer.autoReadyLightMaxFiles) files, no questions, secrets or protected paths) groomed after enabling auto-promote to ready (up to \(AutonomyBacklogGroomer.autoReadyLightDailyCapPerProject) per project per day). The app re-checks the real git diff before merge and deploy. After turning off, no new items auto-promote or launch; in-flight runs finish to their step boundary and wait for you.")
     }
+    static var idleTakeoverTitle: String { L10n.text("Авто-ответ после 5 мин простоя", "Auto-reply after 5 min idle") }
+    static var idleTakeoverSummary: String {
+        L10n.text("Если тебя нет 5 минут (Mac, Switchboard и Web) и в чате открыт текстовый вопрос без свежего черновика и без карточек доступа, модель без инструментов отвечает только выбором предложенного варианта или обратимым дефолтом (до \(CoordinatorWakeupBudget.Bucket.idleTakeover.perHour ?? 0) в час и \(CoordinatorWakeupBudget.Bucket.idleTakeover.perDay) в сутки). Необратимые вопросы уходят в Решения. После выключения новые авто-ответы не начинаются, а уже отправленные остаются в чате.",
+                  "When you are away for 5 minutes (Mac, Switchboard and Web) and a chat waits on a text question with no fresh draft or approval card, a tool-less model replies only by selecting an offered option or a reversible default (up to \(CoordinatorWakeupBudget.Bucket.idleTakeover.perHour ?? 0) an hour and \(CoordinatorWakeupBudget.Bucket.idleTakeover.perDay) a day). Irreversible questions go to Decisions. After turning off, no new auto-replies start; already delivered messages stay.")
+    }
+    static var idleTakeoverScopeTitle: String { L10n.text("Область авто-ответов", "Auto-reply scope") }
+    static func idleTakeoverScopeLabel(_ scope: CoordinatorDeliveryGuard.Scope) -> String {
+        switch scope {
+        case .coordinatorAndPlans: L10n.text("Чаты координатора и планы", "Coordinator chats and plans")
+        case .allAutonomousProjects: L10n.text("Все чаты автономных проектов", "All chats in autonomous projects")
+        }
+    }
     /// A model set elsewhere stays selectable.
     static func wakeupModels(_ current: String) -> [String] {
         CoordinatorWakeupTriage.choices.contains(current) ? CoordinatorWakeupTriage.choices : CoordinatorWakeupTriage.choices + [current]
@@ -446,6 +458,15 @@ struct CoordinatorAutonomySettings: View {
             Toggle(Self.autoReadyLightTitle, isOn: Binding(get: { model.state.isBacklogAutoReadyLightEnabled }, set: { model.setBacklogAutoReadyLightEnabled($0) }))
                 .pointingHandCursor().disabled(!model.state.isCoordinatorAutonomyEnabled)
             Text(Self.autoReadyLightSummary).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Toggle(Self.idleTakeoverTitle, isOn: Binding(get: { model.state.isIdleChatTakeoverEnabled }, set: { model.setIdleChatTakeoverEnabled($0) }))
+                .pointingHandCursor().disabled(!model.state.isCoordinatorAutonomyEnabled)
+            Text(Self.idleTakeoverSummary).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            AppLabeledSelect(
+                title: Self.idleTakeoverScopeTitle,
+                selection: Binding(get: { model.state.resolvedIdleChatTakeoverScope }, set: { model.setIdleChatTakeoverScope($0) }),
+                options: CoordinatorDeliveryGuard.Scope.allCases.map { AppSelectOption(value: $0, title: Self.idleTakeoverScopeLabel($0)) }
+            )
+            .disabled(!model.state.isCoordinatorAutonomyEnabled || !model.state.isIdleChatTakeoverEnabled)
             HStack(spacing: .ui(10)) {
                 Text(CoordinatorAccessModeSelect.title)
                 CoordinatorAccessModeSelect(model: model)

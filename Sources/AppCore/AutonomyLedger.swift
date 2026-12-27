@@ -819,6 +819,52 @@ public actor AutonomyLedger {
         }
     }
 
+    // MARK: - Idle takeover triages
+
+    public func takeoverTriage(chatID: String, turnID: String) throws -> CoordinatorTakeoverTriageRecord? {
+        try withDatabase { db in
+            let statement = try Self.prepare(db, """
+                SELECT chat_id, turn_id, status, verdict, decided_at, attempt_count, audit_chat_id
+                FROM takeover_triages WHERE chat_id = ? AND turn_id = ?
+                """, [.text(chatID), .text(turnID)])
+            defer { sqlite3_finalize(statement) }
+            switch sqlite3_step(statement) {
+            case SQLITE_DONE: return nil
+            case SQLITE_ROW:
+                func text(_ index: Int32) -> String? { sqlite3_column_text(statement, index).map { String(cString: $0) } }
+                let status = text(2).flatMap(CoordinatorTakeoverTriageRecord.Status.init(rawValue:)) ?? .unknownFallback
+                let verdict = text(3).flatMap { try? JSONDecoder().decode(CoordinatorTakeoverVerdict.self, from: Data($0.utf8)) }
+                return CoordinatorTakeoverTriageRecord(
+                    chatID: text(0) ?? chatID,
+                    turnID: text(1) ?? turnID,
+                    status: status,
+                    verdict: verdict,
+                    decidedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 4)),
+                    attemptCount: max(1, Int(sqlite3_column_int64(statement, 5))),
+                    auditChatID: text(6)
+                )
+            default: throw Self.failure
+            }
+        }
+    }
+
+    public func saveTakeoverTriage(_ record: CoordinatorTakeoverTriageRecord) throws {
+        let verdictJSON = try record.verdict.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
+        try transaction { db in
+            try Self.run(db, """
+                INSERT INTO takeover_triages (chat_id, turn_id, status, verdict, decided_at, attempt_count, audit_chat_id)
+                VALUES (?,?,?,?,?,?,?)
+                ON CONFLICT(chat_id, turn_id) DO UPDATE SET
+                    status = excluded.status,
+                    verdict = COALESCE(excluded.verdict, takeover_triages.verdict),
+                    decided_at = excluded.decided_at,
+                    attempt_count = excluded.attempt_count,
+                    audit_chat_id = COALESCE(excluded.audit_chat_id, takeover_triages.audit_chat_id)
+                """, [.text(record.chatID), .text(record.turnID), .text(record.status.rawValue), .text(verdictJSON),
+                      .real(record.decidedAt), .int(record.attemptCount), .text(record.auditChatID)])
+        }
+    }
+
     /// Start-up maintenance. Deletes by the closed states, so open incidents stay, also those in a state of a newer build.
     public func sweep(now: Date = Date()) throws {
         try transaction { db in
@@ -844,6 +890,7 @@ public actor AutonomyLedger {
             try Self.run(db, "DELETE FROM backlog_work_items WHERE orphaned_at IS NOT NULL AND orphaned_at < ?",
                          [.real(now.addingTimeInterval(-Self.backlogOrphanRetention))])
             try Self.run(db, "DELETE FROM backlog_auto_ready_daily WHERE updated_at < ?", [cutoff])
+            try Self.run(db, "DELETE FROM takeover_triages WHERE decided_at < ?", [cutoff])
         }
         try flush()
     }
@@ -983,6 +1030,8 @@ public actor AutonomyLedger {
                 delivered_at REAL, created_at REAL NOT NULL, updated_at REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS backlog_auto_ready_daily (project_id TEXT NOT NULL, day_key TEXT NOT NULL, count INTEGER NOT NULL,
                 updated_at REAL NOT NULL, PRIMARY KEY (project_id, day_key));
+            CREATE TABLE IF NOT EXISTS takeover_triages (chat_id TEXT NOT NULL, turn_id TEXT NOT NULL, status TEXT NOT NULL, verdict TEXT,
+                decided_at REAL NOT NULL, attempt_count INTEGER NOT NULL DEFAULT 1, audit_chat_id TEXT, PRIMARY KEY (chat_id, turn_id));
             """)
         try Self.addBacklogItemToDeployments(db)
         connection = opened

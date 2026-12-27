@@ -327,4 +327,23 @@ public actor AgentGenerationRunner {
             Task { await integration.cancelGeneration(request.id) }
         }
     }
+    /// One isolated choice about an idle chat waiting on a text question, at low effort; `input` comes from `CoordinatorTakeoverTriage.encode`.
+    public func coordinatorTakeoverTriage(input: String, model: String, route: RequestRoute, environment: AgentGenerationEnvironment,
+                                          language: AppLanguage = L10n.language) async throws -> (verdict: CoordinatorTakeoverVerdict, usage: AgentUsage?) {
+        let context = try await integration.descriptor().value().context
+        let request = AgentGenerationRequest(source: nil, recipe: .coordinatorTakeoverTriageV1, historicalInput: input,
+            model: .init(context: context, model: model, effort: "low"), route: route.agentRoute, language: language.rawValue)
+        try Task.checkCancellation()
+        active = request.id; defer { active = nil }
+        return try await withTaskCancellationHandler {
+            let result = await integration.generate(request, environment: environment, willStart: { try Task.checkCancellation() })
+            try Task.checkCancellation()
+            guard case .coordinatorTakeoverTriage(let verdict, let usage) = try result.value() else {
+                throw AgentOperationFailure(rejection: .invalidResponse, failure: nil)
+            }
+            return (verdict, usage)
+        } onCancel: { [integration] in
+            Task { await integration.cancelGeneration(request.id) }
+        }
+    }
 }

@@ -68,7 +68,7 @@ public struct AgentExecutionRequest: Sendable {
 /// Deliberately closed recipes; JSON schemas and native tool-disabling flags live in adapters.
 public struct AgentGenerationRequest: Sendable {
     public static let maximumInputBytes = 128 * 1024
-    public enum Recipe: String, Sendable { case chatTitleV1, archiveSummaryV1, planReviewV1, turnProgressV1, turnTriageV1, coordinatorDigestV1, coordinatorAccessTriageV1, autonomyIncidentTriageV1, autonomyFixEvaluateV1, autonomyBacklogGroomV1, coordinatorWakeupTriageV1 }
+    public enum Recipe: String, Sendable { case chatTitleV1, archiveSummaryV1, planReviewV1, turnProgressV1, turnTriageV1, coordinatorDigestV1, coordinatorAccessTriageV1, autonomyIncidentTriageV1, autonomyFixEvaluateV1, autonomyBacklogGroomV1, coordinatorWakeupTriageV1, coordinatorTakeoverTriageV1 }
     public let id: UUID
     /// A Codex archive summary can receive bounded excerpts from another adapter without a Codex session.
     public let source: AgentSessionReference?
@@ -106,6 +106,43 @@ public enum AgentGenerationOutput: Sendable {
     case autonomyBacklogGroom(AgentBacklogGroomingOutcome, usage: AgentUsage?)
     /// What to do about one failure in a chat the app started. A choice from a closed list: the app picks the chat and writes every message.
     case coordinatorWakeupTriage(AgentWakeupVerdict, usage: AgentUsage?)
+    /// What to do about one open text question in an idle chat. Never free text: only an offered option index, a fixed template, or escalate.
+    case coordinatorTakeoverTriage(AgentTakeoverVerdict, usage: AgentUsage?)
+}
+
+/// What a model without tools chose for one idle chat waiting on a text question. Never carries free text for the target chat;
+/// `explanation` is shown only to the user in Overview and the audit log.
+public struct AgentTakeoverVerdict: Codable, Hashable, Sendable {
+    public enum Action: String, Codable, CaseIterable, Sendable {
+        case selectOption = "select_option"
+        case useRecommendedDefault = "use_recommended_default"
+        case escalateToDecisions = "escalate_to_decisions"
+        case noAction = "no_action"
+        /// A stored action of a newer build leaves the decision to the user.
+        public init(from decoder: Decoder) throws {
+            self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .escalateToDecisions
+        }
+    }
+    public enum EscalationReason: String, Codable, CaseIterable, Sendable {
+        case irreversibleAction = "irreversible_action"
+        case needsProductDecision = "needs_product_decision"
+        case restrictedAction = "restricted_action"
+        case missingAccess = "missing_access"
+        case unclearQuestion = "unclear_question"
+        public init(from decoder: Decoder) throws {
+            self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unclearQuestion
+        }
+    }
+    public let action: Action
+    /// 1-based index into the numbered options offered by the chat itself; set only for `selectOption`.
+    public let optionIndex: Int?
+    /// Set only for `escalateToDecisions`.
+    public let escalationReason: EscalationReason?
+    /// Never sent to an agent.
+    public let explanation: String
+    public init(action: Action, optionIndex: Int? = nil, escalationReason: EscalationReason? = nil, explanation: String) {
+        self.action = action; self.optionIndex = optionIndex; self.escalationReason = escalationReason; self.explanation = explanation
+    }
 }
 
 /// What a model without tools chose for one failed chat. It names no chat, plan or command; `explanation` is only for the user to read.

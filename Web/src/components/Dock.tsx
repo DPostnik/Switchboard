@@ -312,7 +312,11 @@ function QueueList({ engine, state, device, chat }: { engine: EngineLike; state:
                   <span className="queue-origin" title={row.remote ? s('fromBrowser') : s('fromMac')}>
                     <Icon name={row.remote ? 'phone' : 'desktop'} size={14} label={row.remote ? s('fromBrowser') : s('fromMac')} />
                   </span>
-                  {row.origin === 'coordinator' && <span className="tag" title={s('fromCoordinator')}>{s('coordinator')}</span>}
+                  {(row.origin === 'coordinator' || row.origin === 'coordinatorAutoReply') && (
+                    <span className="tag" title={row.origin === 'coordinatorAutoReply' ? s('coordinatorAutoReply') : s('fromCoordinator')}>
+                      {row.origin === 'coordinatorAutoReply' ? s('coordinatorAutoReply') : s('coordinator')}
+                    </span>
+                  )}
                   <span className="queue-text" title={row.text.trim()}>{row.text.trim()}</span>
                   {row.note ? (
                     <span className="queue-note">{row.note}</span>

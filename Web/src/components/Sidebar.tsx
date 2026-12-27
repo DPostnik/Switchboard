@@ -534,6 +534,13 @@ function ChatContextMenu({ engine, device, chat, point, onClose }: {
     onClose()
   }
 
+  const toggleIdleTakeoverOptOut = () => {
+    if (disabled || typeof chat.disableIdleTakeover !== 'boolean') return
+    const next = !chat.disableIdleTakeover
+    void engine.perform((owner) => commands.setIdleTakeoverOptOut({ owner, device: device.id, project: chat.project }, chat.id, next))
+    onClose()
+  }
+
   const copy = (kind: 'id' | 'ref', text: string) => {
     void navigator.clipboard?.writeText(text).then(() => {
       setCopied(kind)
@@ -601,6 +608,23 @@ function ChatContextMenu({ engine, device, chat, point, onClose }: {
           </span>
           {chat.pinned === true && <Icon name="check" size={14} className="composer-menu-row-check" />}
         </button>
+        {typeof chat.disableIdleTakeover === 'boolean' && (
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={chat.disableIdleTakeover}
+            className={'composer-menu-row' + (chat.disableIdleTakeover ? ' selected' : '')}
+            disabled={disabled}
+            onClick={toggleIdleTakeoverOptOut}
+          >
+            <Icon name="lock" size={14} className="composer-menu-row-icon" />
+            <span className="composer-menu-row-text">
+              <span className="composer-menu-row-title">{s('dontAnswerForMe')}</span>
+              <span className="composer-menu-row-summary">{s('dontAnswerForMeSummary')}</span>
+            </span>
+            {chat.disableIdleTakeover && <Icon name="check" size={14} className="composer-menu-row-check" />}
+          </button>
+        )}
         <div className="composer-popover-divider" role="separator" />
         <div className="composer-popover-head">{s('forAgents')}</div>
         <button

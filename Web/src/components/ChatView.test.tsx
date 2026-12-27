@@ -131,7 +131,7 @@ describe('restoring a chat from an archive-search answer', () => {
 })
 
 describe('messages from the coordinator', () => {
-  let chats: RemoteChat[], engine: Engine, root: Root, container: HTMLElement
+  let stored: Map<string, RemoteCommand>, chats: RemoteChat[], engine: Engine, root: Root, container: HTMLElement
 
   const refresh = () => act(async () => {
     await (engine as unknown as { synchronize(): Promise<void> }).synchronize()
@@ -155,7 +155,8 @@ describe('messages from the coordinator', () => {
       messages: [{ id: 'sent', role: 'user', text: 'Go', origin: 'coordinator' }, { id: 'own', role: 'user', text: 'Go' },
         { id: 'answer', role: 'assistant', text: 'Done', origin: 'coordinator' }],
     }]
-    engine = testEngine(() => chats, new Map())
+    stored = new Map()
+    engine = testEngine(() => chats, stored)
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
@@ -204,5 +205,29 @@ describe('messages from the coordinator', () => {
     expect(merged.map(([message]) => [message.text, message.origin])).toEqual(
       [['Go', 'coordinator'], ['Go', 'coordinator'], ['Go', 'coordinator'], ['Go on', 'coordinator'], ['Go on', 'coordinator']])
     expect(mergeTranscript([row], [])[0]).not.toHaveProperty('origin')
+  })
+
+  it.each(['en', 'ru'] as const)('shows Coordinator auto-reply badge and toggles Don\'t answer for me (%s)', async (lang) => {
+    setLanguage(lang)
+    chats = [{
+      id: 'c', project, title: 'c', running: false, approvals: [], disableIdleTakeover: false,
+      messages: [
+        { id: 'auto', role: 'user', text: 'Choose option 1: JSON config', origin: 'coordinatorAutoReply' },
+        { id: 'own', role: 'user', text: 'Manual reply' },
+      ],
+    }]
+    await refresh()
+    const autoBadge = message('auto').querySelector('.message-origin')
+    expect(autoBadge?.textContent).toBe(s('coordinatorAutoReply'))
+    expect(message('auto').querySelector('h3')?.textContent).toBe(s('coordinatorAutoReply'))
+    expect(message('own').querySelector('.message-origin')).toBeNull()
+
+    const optOutButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find((btn) => btn.textContent?.includes(s('dontAnswerForMe')))
+    expect(optOutButton).toBeTruthy()
+    expect(optOutButton?.getAttribute('aria-pressed')).toBe('false')
+    await act(async () => { optOutButton?.click() })
+    const sent = [...stored.values()].find((cmd) => cmd.kind === 'control')
+    expect(sent?.chat).toBe('takeover-opt-out:c')
+    expect(JSON.parse(sent!.text)).toEqual({ action: 'set_idle_takeover_opt_out', chat: 'c', disabled: true })
   })
 })

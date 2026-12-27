@@ -788,6 +788,17 @@ public actor CodexIntegration: AgentIntegration {
                         output = .coordinatorWakeupTriage(try CoordinatorWakeupTriage.validate(answer.text),
                                                           usage: answer.tokens.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) })
                     } catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
+                case .coordinatorTakeoverTriageV1:
+                    let answer = try await runner.structured(input: request.historicalInput,
+                        instructions: CoordinatorTakeoverTriage.instructions(language: AppLanguage(rawValue: request.language) ?? .english),
+                        schema: CoordinatorTakeoverTriage.schema, model: request.model.model, route: route,
+                        responseTimeout: Self.generationTimeout(for: request.recipe),
+                        executable: executable, home: environment.home, workspace: environment.workspace,
+                        providerArguments: [], willStart: start)
+                    do {
+                        output = .coordinatorTakeoverTriage(try CoordinatorTakeoverTriage.validate(answer.text),
+                                                            usage: answer.tokens.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) })
+                    } catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
                 case .archiveSummaryV1:
                     guard let directory = environment.recipeDirectory else { return .rejected(.invalidInput) }
                     let fragments = try JSONDecoder().decode([AgentSummaryFragment].self, from: Data(request.historicalInput.utf8))
@@ -824,7 +835,7 @@ public actor CodexIntegration: AgentIntegration {
         switch recipe {
         case .chatTitleV1, .turnTriageV1, .turnProgressV1, .coordinatorDigestV1: .seconds(30)
         case .coordinatorAccessTriageV1: .seconds(25)
-        case .autonomyIncidentTriageV1, .autonomyFixEvaluateV1, .autonomyBacklogGroomV1, .coordinatorWakeupTriageV1: .seconds(90)
+        case .autonomyIncidentTriageV1, .autonomyFixEvaluateV1, .autonomyBacklogGroomV1, .coordinatorWakeupTriageV1, .coordinatorTakeoverTriageV1: .seconds(90)
         case .planReviewV1: .seconds(600)
         case .archiveSummaryV1: .seconds(180)
         }

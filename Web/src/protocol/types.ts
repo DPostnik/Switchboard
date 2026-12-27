@@ -250,7 +250,7 @@ export interface RemoteImage {
 }
 
 /** Who wrote a user message; absent means the user or an older Mac app. */
-export type MessageOrigin = 'user' | 'coordinator' | 'system'
+export type MessageOrigin = 'user' | 'coordinator' | 'coordinatorAutoReply' | 'system'
 
 export interface RemoteMessage {
   id: string
@@ -435,6 +435,7 @@ export interface RemoteHandoffPlanStep {
   roleAddOns?: string[] | null
   effectiveRoleAddOns?: string[] | null
   skipVerifyBuild?: boolean | null
+  disableIdleTakeover?: boolean | null
   supportsVerifyBuild?: boolean | null
   selectionIssue?: string | null
 }
@@ -488,6 +489,7 @@ export interface RemoteHandoffPlanAutoStep {
   useDefaultModel?: boolean | null
   roleAddOns?: string[] | null
   skipVerifyBuild?: boolean | null
+  disableIdleTakeover?: boolean | null
 }
 
 export interface RemoteHandoffPlanStepConfig {
@@ -501,6 +503,7 @@ export interface RemoteHandoffPlanStepConfig {
   roleAddOns?: string[] | null
   inheritProjectAddOns?: boolean | null
   skipVerifyBuild?: boolean | null
+  disableIdleTakeover?: boolean | null
 }
 
 export interface RemoteHandoffPlanAuto {
@@ -532,6 +535,7 @@ export interface RemoteHandoffLaunch {
   useDefaultModel?: boolean | null
   roleAddOns?: string[] | null
   skipVerifyBuild?: boolean | null
+  disableIdleTakeover?: boolean | null
   title: string
   prompt: string
   worktree?: boolean | null
@@ -561,6 +565,7 @@ export interface RemoteChat {
   canQueue?: boolean | null
   canInterrupt?: boolean | null
   skipVerifyBuild?: boolean | null
+  disableIdleTakeover?: boolean | null
   /** Web additions. */
   web?: boolean | null
   webMessages?: number | null

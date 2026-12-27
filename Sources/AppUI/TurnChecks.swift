@@ -78,6 +78,7 @@ extension WorkspaceModel {
         state.chats[index].turnCheck = check
         persist(); refreshDockBadge()
         reconcileCoordinatorDigests()
+        if check.waits { wakeups.reconcileIdleTakeovers() }
         if let planID = state.chats[index].handoffPlanRef?.planID {
             Task { [weak self] in _ = await self?.autoArchiveCompletedPlanChats(planID: planID) }
         }

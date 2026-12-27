@@ -109,6 +109,10 @@ export const jobChatPrefix = 'job:'
 export const cardChatPrefix = 'card:'
 /** Synthetic chat column of a `control` command cancelling an auto-ready light item, followed by its item key. */
 export const autoReadyChatPrefix = 'auto-ready:'
+/** Synthetic chat column of a `control` command reporting Web focus/typing presence. */
+export const presenceChatPrefix = 'presence:'
+/** Synthetic chat column of a `control` command toggling per-chat idle takeover opt-out. */
+export const takeoverOptOutChatPrefix = 'takeover-opt-out:'
 export const progressRefreshPrefix = 'progress-refresh:'
 export const crossReviewDismissPrefix = 'cross-review-dismiss:'
 export const handoffDismissPrefix = 'handoff-dismiss:'
@@ -289,6 +293,18 @@ export const commands = {
   /** Cancels an auto-ready light item (queued/running -> needs_decision, finished -> manual review). */
   cancelAutoReady(base: Base, itemKey: string): RemoteCommand {
     return make(base, autoReadyChatPrefix + itemKey, 'control', { text: JSON.stringify({ action: 'cancel_auto_ready', itemKey }) })
+  },
+  /** Reports Web/mobile focus or typing presence so 5-minute idle chat takeover stays paused. */
+  presenceHeartbeat(base: Base, chat?: string | null, typing = false): RemoteCommand {
+    return make(base, presenceChatPrefix + (chat ?? 'app'), 'control', {
+      text: JSON.stringify({ action: 'presence_heartbeat', ...(chat ? { chat } : {}), typing }),
+    })
+  },
+  /** Toggles per-chat opt-out ("Don't answer for me") for 5-minute idle coordinator auto-replies. */
+  setIdleTakeoverOptOut(base: Base, chat: string, disabled: boolean): RemoteCommand {
+    return make(base, takeoverOptOutChatPrefix + chat, 'control', {
+      text: JSON.stringify({ action: 'set_idle_takeover_opt_out', chat, disabled }),
+    })
   },
   /** Requests an immediate live progress digest refresh on the Mac for the observed running turn. */
   refreshProgress(base: Base, chat: string, turnID: string): RemoteCommand {

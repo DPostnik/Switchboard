@@ -214,6 +214,22 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     unread/notifications, slots, `isProjectTaken`, triggers, cross-review and coding workers; if the user opens and writes in it, it counts as
     user activity, runs strictly as `Reader` and wraps the recorded log in `untrusted_data` framing). `recoverClaims()` allows 1 re-triage after
     planned restart without duplicating delivery (invariant 13). Ledger (`source: autonomy`, tool `coordinator_wakeup`): `autonomyWakeupTriaged`, `autonomyWakeupParked`.
+  - **Race-safe 5-minute idle chat takeover (`CoordinatorTakeoverTriage.swift`, `CoordinatorWakeupRouter.swift`, `AutonomyIdleWindow.chatTakeoverIdle = 300`, 2026-12-27):**
+    gated by `coordinatorAutonomyEnabled`, `idleChatTakeoverEnabled` (default true, storing rollout cutoff `idleTakeoverEnabledAt`; only waiting turns
+    updated at or after `idleTakeoverEnabledAt` and `< 24 h` old are evaluated), and `idleChatTakeoverScope` (`.coordinatorAndPlans` default | `.allAutonomousProjects`),
+    with per-chat opt-out `Chat.disableIdleTakeover` ("Don't answer for me" on Mac + Web). `UserActivityClock` combines macOS system idle (`CGEventSource`),
+    Switchboard UI activity (including user typing in audit chats; never system writes), and 30 s Web/mobile focus/typing heartbeats (`RemoteControl.presenceHeartbeat`).
+    Strictly skips `PendingAction`, `SettingsProposal`, `BrowserAssist` (invariant 5), busy/sending/queued chats, `Operator`/unrestricted/non-`nono` chats,
+    and fresh drafts (`draftUpdatedAt < 30 min`; stale drafts `>= 30 min` do not block forever). Uses `idleTakeover` budget (4/h, 20/d), 3-min tool-less
+    triage (`coordinatorTakeoverTriageV1`, `allowedProviders` fallback, max 1 timeout retry -> 1 Decisions entry), and persists verdicts in
+    `AutonomyLedger.takeover_triages(chat_id, turn_id PRIMARY KEY, status, verdict, decided_at)` (`decided` | `deferred` | `timed_out`) so 60 s ticks
+    never repeat a decided turn. For reversible/isolated questions, the model selects ONLY a 1-based option index extracted from the chat itself or a fixed
+    reversible default template (never free text). Compare-and-send via `CoordinatorDeliveryGuard` right before delivery discards the reply and marks
+    `deferred` (allowing 1 re-check after 5 min idle) if the user typed or replied during triage. Delivered auto-replies carry `MessageOrigin.coordinatorAutoReply`
+    ("Coordinator auto-reply" badge on Mac + Web), `CoordinatorMessageNote.autoReplyText`, an archived strict-`Reader` `.takeoverAudit` chat (same exclusions
+    and 30-day retention as `.wakeupAudit`), and an Overview link; irreversible questions and `CoordinatorAntiLoopState` limits (2 consecutive) each create
+    exactly 1 Decisions entry. Ledger (`source: autonomy`, tool `coordinator_idle_takeover`): `autonomyIdleTakeoverTriaged`, `autonomyIdleTakeoverDelivered`,
+    `autonomyIdleTakeoverEscalated`.
   - `send_chat_message` (`.user`; 1..16000 B) goes directly to any active chat, also with mail, My
     Chrome, Keychain items or `Operator` (user decision 2026-12-24), with the coordinator badge and
     `CoordinatorMessageNote`; a busy chat queues it. `interrupt_if_busy` refuses while a tool call is
@@ -338,7 +354,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   - Web Overview (`RemoteOverview.swift`, `runRemoteControl`): publishes visible enabled projects
     (`<= 48 KB` each) as data; owner `control` commands: `run_job` (stored job only, no custom
     prompt/role/options), `card_action` (same checks, refuses Mac-only or truncated-text actions),
-    `unlock_card`, `cancel_auto_ready` (cancels one active auto-ready `light` item in a shared project); all others rejected.
+    `unlock_card`, `cancel_auto_ready` (cancels one active auto-ready `light` item in a shared project), `presence_heartbeat` (records remote focus/typing presence in `UserActivityClock` and fresh draft timestamp when typing), `set_idle_takeover_opt_out` (toggles per-chat `disableIdleTakeover` in a shared project); all others rejected.
 - **Parked browser tabs (`browser_assist`, 2026-12-23, 2026-12-24):** available with
   `switchboard_browser` to every role and unattended run; grants nothing. "Done" is app-written
   state (idle ordinary chat gets one fixed continuation). App may close abandoned agent tabs: parked

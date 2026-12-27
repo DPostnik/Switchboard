@@ -96,9 +96,20 @@ export function VoiceButton({
 export function Composer({ engine, state, device, chat }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat }) {
   const key = chatKey(device.id, chat.id)
   const [draft, setDraftState] = useState(() => drafts.get(key) ?? '')
+  const project = findProject(device, chat.project)
+  const lastTypingHeartbeat = useRef<number>(0)
+  const sendTypingHeartbeat = () => {
+    if (state.connection !== 'connected' || !state.macs.has(device.id.toLowerCase())) return
+    if (project?.overview == null && typeof chat.disableIdleTakeover !== 'boolean') return
+    const now = Date.now()
+    if (now - lastTypingHeartbeat.current < 30_000) return
+    lastTypingHeartbeat.current = now
+    void engine.perform((owner) => commands.presenceHeartbeat({ owner, device: device.id, project: chat.project }, chat.id, true))
+  }
   const setDraft = (value: string) => {
     drafts.set(key, value)
     setDraftState(value)
+    if (value.trim() !== '') sendTypingHeartbeat()
   }
   const appendDraft = (words: string) => {
     setDraftState((previous) => {

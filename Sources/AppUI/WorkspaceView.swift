@@ -609,6 +609,10 @@ struct WorkspaceView: View {
             SidebarMenuAction(title: L10n.text("Не архивировать автоматически", "Keep from auto-archiving"),
                               state: chat.isProtectedFromAutoArchive ? .on : .off) { model.toggleChatKeepActive(chat.id) },
         ]
+        if !chat.isCoordinator && !chat.isWakeupAudit && !chat.isScheduledRecord {
+            actions.append(SidebarMenuAction(title: L10n.text("Не отвечать за меня", "Don't answer for me"),
+                                             state: chat.disableIdleTakeover ? .on : .off) { model.toggleChatIdleTakeoverOptOut(chat.id) })
+        }
         switch model.chatState(chat, model.chatStateContext()) {
         case .waiting(.failed), .waiting(.reply):
             actions += [

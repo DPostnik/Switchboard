@@ -113,12 +113,39 @@ import AgentContract
                   autoReadyOverviewItems(projectID: project.id).contains(where: { $0.id == itemKey && $0.canCancel }) else { throw RemoteFailure.invalidCommand }
             do { try await autonomyBacklogExecutor.cancelAutoReady(itemKey: itemKey) } catch { throw RemoteFailure.invalidCommand }
             return "submitted"
+        case RemoteControl.presenceHeartbeat:
+            guard command.chat.hasPrefix(RemoteControl.presenceChatPrefix),
+                  state.remoteProjectIDs.contains(command.project),
+                  state.projects.contains(where: { $0.id.uuidString == command.project && !$0.isRemoved }) else { throw RemoteFailure.invalidCommand }
+            let now = coordinatorAutomation.clock()
+            userActivityClock.recordRemoteHeartbeat(at: now)
+            if control.typing == true, let targetChatID = control.chat, !targetChatID.isEmpty,
+               state.chats.contains(where: { $0.id == targetChatID && $0.projectID.uuidString == command.project && !$0.isArchived }) {
+                noteRemoteTypingDraft(chatID: targetChatID, at: now)
+            }
+            return "submitted"
+        case RemoteControl.setIdleTakeoverOptOut:
+            guard let targetChatID = control.chat, !targetChatID.isEmpty,
+                  let disabled = control.disabled,
+                  command.chat == RemoteControl.takeoverOptOutChatPrefix + targetChatID,
+                  state.remoteProjectIDs.contains(command.project),
+                  let index = state.chats.firstIndex(where: {
+                      $0.id == targetChatID && $0.projectID.uuidString == command.project && !$0.isArchived && !$0.isCoordinator && !$0.isWakeupAudit && !$0.isScheduledRecord
+                  }) else { throw RemoteFailure.invalidCommand }
+            let previous = state.chats[index].coordinatorTakeoverOptOut
+            state.chats[index].disableIdleTakeover = disabled
+            do { try await store.save(state) }
+            catch {
+                if let current = chatIndex(targetChatID) { state.chats[current].coordinatorTakeoverOptOut = previous }
+                throw error
+            }
+            return "submitted"
         default: throw RemoteFailure.invalidCommand
         }
     }
     func executeRemote(_ command: RemoteCommand) async throws -> String {
         try command.validate()
-        userActivityClock.recordRemoteActivity(at: Date())
+        userActivityClock.recordRemoteActivity(at: coordinatorAutomation.clock())
         if command.kind == "search" { return try await startRemoteChatSearch(command) }
         if command.kind == "restore" { return try await restoreWebChat(command) }
         if command.createsChat { return try await createRemoteChat(command) }

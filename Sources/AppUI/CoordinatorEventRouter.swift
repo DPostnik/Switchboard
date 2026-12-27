@@ -71,7 +71,7 @@ import Foundation
         cancelCoordinatorAccessTriage()
         persist()
         AppLog.lifecycle.notice("Coordinator autonomy \(enabled ? "on" : "off", privacy: .public)")
-        if enabled { wakeups.resume(); reconcileCoordinatorDigests(); reconcileAutonomyTriage(); autonomyEngine.reconcile(); planQueue.reconcile(); reconcileAutonomyBacklogGrooming(); autonomyBacklogExecutor.reconcile(); return }
+        if enabled { wakeups.resume(); wakeups.reconcileIdleTakeovers(); reconcileCoordinatorDigests(); reconcileAutonomyTriage(); autonomyEngine.reconcile(); planQueue.reconcile(); reconcileAutonomyBacklogGrooming(); autonomyBacklogExecutor.reconcile(); return }
         wakeups.cancel()
         autonomyEngine.cancel()
         autonomyBacklogExecutor.cancel()
@@ -113,6 +113,37 @@ import Foundation
         AppLog.lifecycle.notice("Backlog auto-ready light \(enabled ? "on" : "off", privacy: .public)")
         reconcileAutonomyBacklogGrooming()
         autonomyBacklogExecutor.reconcile()
+    }
+
+    /// Rollback switch for 5-minute idle chat takeover. Turning on sets `idleTakeoverEnabledAt` so older waiting turns never stampede.
+    func setIdleChatTakeoverEnabled(_ enabled: Bool) {
+        guard enabled != state.isIdleChatTakeoverEnabled else { return }
+        state.idleChatTakeoverEnabled = enabled
+        if enabled { state.idleTakeoverEnabledAt = coordinatorAutomation.clock() }
+        persist()
+        AppLog.lifecycle.notice("Idle chat takeover \(enabled ? "on" : "off", privacy: .public)")
+        if enabled { wakeups.reconcileIdleTakeovers() } else { wakeups.cancelIdleTakeovers() }
+    }
+
+    func setIdleChatTakeoverScope(_ scope: CoordinatorDeliveryGuard.Scope) {
+        guard scope != state.resolvedIdleChatTakeoverScope else { return }
+        state.idleChatTakeoverScope = scope == .coordinatorAndPlans ? nil : scope
+        persist()
+        AppLog.lifecycle.notice("Idle chat takeover scope set to \(scope.rawValue, privacy: .public)")
+        wakeups.reconcileIdleTakeovers()
+    }
+
+    func setChatIdleTakeoverOptOut(_ chatID: String, disabled: Bool) {
+        guard let index = chatIndex(chatID), !state.chats[index].isCoordinator, !state.chats[index].isWakeupAudit, !state.chats[index].isScheduledRecord else { return }
+        guard state.chats[index].disableIdleTakeover != disabled else { return }
+        state.chats[index].disableIdleTakeover = disabled
+        persist()
+        mobileRemote.requestPublication(immediate: true)
+    }
+
+    func toggleChatIdleTakeoverOptOut(_ chatID: String) {
+        guard let chat = chat(chatID) else { return }
+        setChatIdleTakeoverOptOut(chatID, disabled: !chat.disableIdleTakeover)
     }
 
     func setCoordinatorLaunchMandateEnabled(_ enabled: Bool) {
@@ -163,6 +194,9 @@ import Foundation
         if !budget.allows(.stallRecovery, now: now) { reasons.append(L10n.text("исчерпан бюджет восстановлений", "recovery budget spent")) }
         if state.resolvedCoordinatorAccessMode != .off, !budget.allows(.accessTriage, now: now) {
             reasons.append(L10n.text("исчерпан бюджет проверок доступа", "access check budget spent"))
+        }
+        if state.isIdleChatTakeoverEnabled, !budget.allows(.idleTakeover, now: now) {
+            reasons.append(L10n.text("исчерпан бюджет авто-ответов", "idle auto-reply budget spent"))
         }
         if state.isCoordinatorLaunchMandateEnabled, !budget.allows(.taskLaunch, now: now) {
             reasons.append(L10n.text("исчерпан бюджет запусков", "launch budget spent"))

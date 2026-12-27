@@ -486,6 +486,8 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var canInterrupt: Bool?
     /// True when the user explicitly disabled verify build for this chat (`Chat.skipVerifyBuild == true`).
     public var skipVerifyBuild: Bool?
+    /// True when the user opted this chat out of 5-minute idle coordinator auto-replies (`Chat.disableIdleTakeover`); nil on older hosts or ineligible chats.
+    public var disableIdleTakeover: Bool?
     /// A web-originated or restored chat (`WebChats`) with full 500-message cloud retention; nil for regular Mac chats
     /// (which also appear on Web and read their full text from `remote_web_messages` when published).
     public var web: Bool?
@@ -2046,6 +2048,18 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.autoReadyChatPrefix + itemKey, kind: controlKind,
                     text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
     }
+    /// Reports Web/mobile focus or typing presence so idle chat takeover stays paused while the user is active remotely.
+    public static func presenceHeartbeat(owner: String, device: String, project: String, chat: String? = nil, typing: Bool = false) throws -> Self {
+        let control = RemoteControl(action: RemoteControl.presenceHeartbeat, chat: chat, typing: typing)
+        return Self(owner: owner, device: device, project: project, chat: RemoteControl.presenceChatPrefix + (chat ?? "app"), kind: controlKind,
+                    text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
+    }
+    /// Toggles per-chat opt-out ("Don't answer for me") for 5-minute idle coordinator auto-replies.
+    public static func setIdleTakeoverOptOut(owner: String, device: String, project: String, chat: String, disabled: Bool) throws -> Self {
+        let control = RemoteControl(action: RemoteControl.setIdleTakeoverOptOut, chat: chat, disabled: disabled)
+        return Self(owner: owner, device: device, project: project, chat: RemoteControl.takeoverOptOutChatPrefix + chat, kind: controlKind,
+                    text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
+    }
     public func control() throws -> RemoteControl {
         guard kind == Self.controlKind, text.utf8.count <= RemoteControl.textBytes,
               let control = try? JSONDecoder().decode(RemoteControl.self, from: Data(text.utf8)) else { throw RemoteFailure.invalidCommand }
@@ -2204,6 +2218,14 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let cancelAutoReady = "cancel_auto_ready"
     /// Followed by the backlog item key.
     public static let autoReadyChatPrefix = "auto-ready:"
+    /// Web/mobile focus or typing heartbeat every 30 s.
+    public static let presenceHeartbeat = "presence_heartbeat"
+    /// Synthetic chat column prefix for presence heartbeats (`presence:<chatID|app>`).
+    public static let presenceChatPrefix = "presence:"
+    /// Per-chat opt-out toggle ("Don't answer for me") for idle chat takeover.
+    public static let setIdleTakeoverOptOut = "set_idle_takeover_opt_out"
+    /// Synthetic chat column prefix for idle takeover opt-out commands (`takeover-opt-out:<chatID>`).
+    public static let takeoverOptOutChatPrefix = "takeover-opt-out:"
     public var action: String
     public var job: String?
     public var card: String?
@@ -2214,8 +2236,14 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var request: String?
     /// `AutonomyBacklogWorkItem.itemKey`.
     public var itemKey: String?
-    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil) {
-        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey
+    /// Target chat ID for `presence_heartbeat` or `set_idle_takeover_opt_out`.
+    public var chat: String?
+    /// True when the remote user is actively typing in `chat`.
+    public var typing: Bool?
+    /// Target opt-out flag for `set_idle_takeover_opt_out`.
+    public var disabled: Bool?
+    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil) {
+        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled
     }
 }
 public enum RemoteFailure: Error, LocalizedError {

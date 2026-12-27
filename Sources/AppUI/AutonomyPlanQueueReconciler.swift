@@ -69,6 +69,7 @@ import Foundation
     /// Safe to call at any event. A call during a pass starts another one after it.
     func reconcile() {
         guard isReady else { return }
+        model.wakeups.reconcileIdleTakeovers()
         if mayWork { wakeFailedSteps() }
         guard mayWork, hasWork else { return settleEvents() }
         needsAnotherPass = true

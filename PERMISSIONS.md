@@ -182,9 +182,7 @@ Do not reopen these without the user. Full specifications live in the topic guid
   requests). A mutating call needs the per-launch token and a turn the user started; app-started turns
   are refused, and a send at the user's request needs no second confirmation for any active chat.
   With autonomy on (default off), the app writes quiet digests (no tools), once stops and continues a
-  silent turn, and triages failed coordinator/plan chats with a 2-phase tool-less call (`CoordinatorWakeupTriage`,
-  `failureWakeup` 6/h 30/d, 3-min timeout, `allowedProviders` fallback, templated verdict only, archived strict-`Reader`
-  `.wakeupAudit` chat excluded from lists/slots/triggers, 30-day retention): never in an open tool call/card, `Operator` or outside `nono`.
+  silent turn, triages failed coordinator/plan chats (`CoordinatorWakeupTriage`, `failureWakeup` 6/h 30/d), and after 5-min Mac/UI/Web idle answers reversible text questions via tool-less `CoordinatorTakeoverTriage` (`idleTakeover` 4/h 20/d, offered option/template only, `CoordinatorDeliveryGuard` CAS, `takeover_triages`, `.takeoverAudit` strict-`Reader`, 30-day retention): never on `PendingAction`/`SettingsProposal`/`BrowserAssist`, fresh drafts (<30 min), opted-out chats, `Operator` or outside `nono`.
   Yellow approvals (invariant 5) follow the access mode: `off`, `trial` (default, only recommends) or
   `live` (`allowOnce` alone; any doubt, failure or 25 s goes to the user).
   `decide_access_request` passes on the user's decision only in a user turn, in `live`, never on red.

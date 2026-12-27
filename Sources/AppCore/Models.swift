@@ -213,7 +213,7 @@ public struct HandoffProvenance: Codable, Hashable, Sendable {
 }
 
 public enum ChatAutonomyRoleKind: String, Codable, Hashable, Sendable, UnknownTolerantEnum {
-    case wakeupAudit, unknown
+    case wakeupAudit, takeoverAudit, unknown
     /// A strict Reader too (`Chat.isStrictReader`).
     public static var unknownFallback: Self { .unknown }
 }
@@ -322,9 +322,10 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     public var isCoordinator: Bool { coordinator == true }
     /// What the app itself uses this chat for; nil for every chat with an agent.
     public var autonomyRoleKind: ChatAutonomyRoleKind?
-    /// The log of one wakeup (`CoordinatorWakeupRouter`): always archived, and never work, a slot or a reason for another wakeup,
+    /// The log of one wakeup or idle takeover (`CoordinatorWakeupRouter`): always archived, and never work, a slot or a reason for another wakeup,
     /// also when the user asks something in it.
-    public var isWakeupAudit: Bool { autonomyRoleKind == .wakeupAudit }
+    public var isWakeupAudit: Bool { autonomyRoleKind == .wakeupAudit || autonomyRoleKind == .takeoverAudit }
+    public var isTakeoverAudit: Bool { autonomyRoleKind == .takeoverAudit }
     /// The log names no real engine session until the user first writes in it (`WorkspaceModel.deliver`).
     public var hasSyntheticAuditSession: Bool { isWakeupAudit && userJoined != true }
     /// Nothing at the engine belongs to this chat, so the engine is never asked about it.
@@ -334,6 +335,10 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     /// The user does not want the coordinator to answer in this chat (`CoordinatorDeliveryGuard`).
     public var coordinatorTakeoverOptOut: Bool?
     public var isCoordinatorTakeoverOptedOut: Bool { coordinatorTakeoverOptOut == true }
+    public var disableIdleTakeover: Bool {
+        get { coordinatorTakeoverOptOut == true }
+        set { coordinatorTakeoverOptOut = newValue ? true : nil }
+    }
     /// The user wrote in this scheduled run's or handler chat, so the sidebar lists it like any other chat; in a wakeup log, so it
     /// has an engine session (`hasSyntheticAuditSession`).
     public var userJoined: Bool?
@@ -412,9 +417,10 @@ public struct CoordinatorSentMessageRecord: Codable, Hashable, Sendable {
     public var textSHA256: String
     public var sentAt: Date
     public var coordinatorActionID: String?
-    public init(localID: String, turnID: String? = nil, textSHA256: String, sentAt: Date = Date(), coordinatorActionID: String? = nil) {
+    public var origin: MessageOrigin?
+    public init(localID: String, turnID: String? = nil, textSHA256: String, sentAt: Date = Date(), coordinatorActionID: String? = nil, origin: MessageOrigin? = nil) {
         self.localID = localID; self.turnID = turnID; self.textSHA256 = textSHA256
-        self.sentAt = sentAt; self.coordinatorActionID = coordinatorActionID
+        self.sentAt = sentAt; self.coordinatorActionID = coordinatorActionID; self.origin = origin
     }
 }
 /// An event the app reports to the coordinator.
@@ -621,6 +627,14 @@ public struct SavedState: Codable, Sendable {
     public var isBacklogAutoReadyLightEnabled: Bool { backlogAutoReadyLightEnabled ?? true }
     /// Rollout cutoff: only items groomed at or after this timestamp may auto-promote or auto-launch via `.groomerReadyLight`.
     public var autoReadyLightEnabledAt: Date?
+    /// Whether the coordinator may auto-answer reversible/isolated text questions after 5 minutes of user inactivity; absent means on.
+    public var idleChatTakeoverEnabled: Bool?
+    public var isIdleChatTakeoverEnabled: Bool { idleChatTakeoverEnabled ?? true }
+    /// Rollout cutoff: only waiting turns updated at or after this timestamp (and younger than 24 h) are evaluated for idle takeover.
+    public var idleTakeoverEnabledAt: Date?
+    /// Which chats idle takeover may answer; absent means `.coordinatorAndPlans`.
+    public var idleChatTakeoverScope: CoordinatorDeliveryGuard.Scope?
+    public var resolvedIdleChatTakeoverScope: CoordinatorDeliveryGuard.Scope { idleChatTakeoverScope ?? .coordinatorAndPlans }
     public init() {}
 
     /// Move onto a project's position: before it when moving up, after it when moving down.

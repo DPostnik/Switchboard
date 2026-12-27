@@ -478,7 +478,7 @@ struct ChatView: View {
             if model.selectedChatIsArchived, let chat = model.selectedChat {
                 HStack {
                     if chat.isWakeupAudit {
-                        Label(CoordinatorWakeupRouter.auditNotice, systemImage: "archivebox").font(.ui(.callout)).foregroundStyle(.secondary)
+                        Label(chat.isTakeoverAudit ? CoordinatorWakeupRouter.takeoverAuditNotice : CoordinatorWakeupRouter.auditNotice, systemImage: "archivebox").font(.ui(.callout)).foregroundStyle(.secondary)
                         Spacer()
                     } else {
                         Label(L10n.text("Чат в архиве. Полный вывод инструментов сокращён до кратких строк и после восстановления не возвращается.", "This chat is archived. Full tool output was reduced to one-line summaries and does not come back when the chat is restored."), systemImage: "archivebox")
@@ -525,6 +525,9 @@ struct ChatView: View {
                     if model.currentProjectSupportsVerifyBuild && model.currentChatSkipsVerifyBuild {
                         skipVerifyBuildChip
                     }
+                    if let chat = model.selectedChat, chat.disableIdleTakeover, !chat.isCoordinator, !chat.isWakeupAudit, !chat.isScheduledRecord {
+                        idleTakeoverOptOutChip(chat)
+                    }
                     Spacer(minLength: .ui(8))
                     ModelChip(model: model)
                     if dictationEnabled {
@@ -568,6 +571,30 @@ struct ChatView: View {
         .pointingHandCursor()
         .help(L10n.text("Verify build отключён для этого чата. Нажми, чтобы снова включить.",
                         "Verify build is disabled for this chat. Click to re-enable."))
+    }
+
+    private func idleTakeoverOptOutChip(_ chat: Chat) -> some View {
+        Button {
+            model.setChatIdleTakeoverOptOut(chat.id, disabled: false)
+        } label: {
+            HStack(spacing: .ui(4)) {
+                Image(systemName: "hand.raised")
+                    .font(.system(size: .ui(10), weight: .semibold))
+                Text(L10n.text("Не отвечать за меня", "Don't answer for me"))
+                    .font(.ui(.caption).weight(.medium))
+                Image(systemName: "xmark")
+                    .font(.system(size: .ui(8), weight: .bold))
+                    .opacity(0.75)
+            }
+            .foregroundStyle(AppPalette.attentionInk)
+            .padding(.horizontal, .ui(8)).padding(.vertical, .ui(4))
+            .background(Capsule().fill(AppPalette.attentionWash))
+            .overlay(Capsule().strokeBorder(AppPalette.attention.opacity(0.45), lineWidth: 0.75))
+        }
+        .buttonStyle(.plain)
+        .pointingHandCursor()
+        .help(L10n.text("Авто-ответы координатора отключены для этого чата. Нажми, чтобы снова разрешить.",
+                        "Coordinator auto-replies are disabled for this chat. Click to allow again."))
     }
 
     /// Quiet context bar under the composer card: workspace (new chats), default role, route note, context usage, branch and PR.

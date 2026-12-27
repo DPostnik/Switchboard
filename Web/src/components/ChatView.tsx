@@ -457,6 +457,27 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     if (!visible || covered || away || waitingForLatestMessage || state.connection !== 'connected') return
     void engine.markRead(device.id, chat.project, chat.id, unreadCompletionID)
   }, [engine, device.id, chat.project, chat.id, unreadCompletionID, acknowledgedCompletionID, visible, covered, away, waitingForLatestMessage, state.connection])
+  const macOnline = state.macs.has(device.id.toLowerCase())
+  const supportsControl = project?.overview != null || typeof chat.disableIdleTakeover === 'boolean'
+  // Focus heartbeat every 30s while this chat tab is visible and focused so 5-min idle takeover stays paused.
+  useEffect(() => {
+    if (!visible || covered || !macOnline || !supportsControl || state.connection !== 'connected') return
+    const sendHeartbeat = () => {
+      if (typeof document !== 'undefined' && (document.visibilityState !== 'visible' || (typeof document.hasFocus === 'function' && !document.hasFocus()))) return
+      void engine.perform((owner) => commands.presenceHeartbeat({ owner, device: device.id, project: chat.project }, chat.id, false))
+    }
+    const timer = window.setInterval(sendHeartbeat, 30_000)
+    window.addEventListener('focus', sendHeartbeat)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', sendHeartbeat)
+    }
+  }, [engine, device.id, chat.project, chat.id, visible, covered, macOnline, supportsControl, state.connection])
+  const toggleIdleTakeoverOptOut = () => {
+    if (typeof chat.disableIdleTakeover !== 'boolean') return
+    const next = !chat.disableIdleTakeover
+    void engine.perform((owner) => commands.setIdleTakeoverOptOut({ owner, device: device.id, project: chat.project }, chat.id, next))
+  }
   const [copiedLink, setCopiedLink] = useState(false)
   const copyTimer = useRef<number | null>(null)
   useEffect(() => {
@@ -489,6 +510,17 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     <section className="chat">
       <Toolbar title={chat.title || s('newChat')} subtitle={project?.name}>
         {chat.launchedByCoordinator && <span className="handoff-plan-pill" title={s('launchedByCoordinator')}>{s('coordinator')}</span>}
+        {typeof chat.disableIdleTakeover === 'boolean' && (
+          <button
+            type="button"
+            className={'chip' + (chat.disableIdleTakeover ? ' is-elevated' : '')}
+            aria-pressed={chat.disableIdleTakeover}
+            title={chat.disableIdleTakeover ? s('idleTakeoverOptOutOnHint') : s('idleTakeoverOptOutOffHint')}
+            onClick={toggleIdleTakeoverOptOut}
+          >
+            <span className="ellipsis">{s('dontAnswerForMe')}</span>
+          </button>
+        )}
         {detail && <span className="toolbar-detail">{detail}</span>}
         <button
           type="button"
@@ -988,7 +1020,10 @@ function userText(text: string, links: ChatLinkRender | null): ReactNode {
 
 const Message = memo(function Message({ message, links: allLinks = null, author = null, authorProvider = 'openai', onImageLoad, original, lang: langProp, delivery }: MessageProps) {
   const user = message.role === 'user'
-  const fromCoordinator = user && message.origin === 'coordinator'
+  const isAutoReply = user && message.origin === 'coordinatorAutoReply'
+  const fromCoordinator = user && (message.origin === 'coordinator' || isAutoReply)
+  const coordinatorLabel = isAutoReply ? s('coordinatorAutoReply') : s('coordinator')
+  const coordinatorTitle = isAutoReply ? s('coordinatorAutoReply') : s('fromCoordinator')
   // Messages without chat links keep the cached block render.
   const links = allLinks && /switchboard-chat:/i.test(message.text) ? allLinks : null
   // Link and copy labels change with the restore state and the language; the HTML is rebuilt when they do.
@@ -997,21 +1032,21 @@ const Message = memo(function Message({ message, links: allLinks = null, author 
   const html = useMemo(() => (user ? '' : renderMarkdown(message.text, links)), [user, message.text, labels, links === null, lang])
   const [copied, setCopied] = useState(false)
   const copy = () => {
-    void navigator.clipboard?.writeText(fromCoordinator ? `${s('coordinator')}: ${message.text}` : message.text).then(() => {
+    void navigator.clipboard?.writeText(fromCoordinator ? `${coordinatorLabel}: ${message.text}` : message.text).then(() => {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     }, () => {})
   }
   return (
     <article className={'message ' + (user ? 'user' : 'assistant')} data-message-id={message.id}>
-      <h3 className="sr-only">{fromCoordinator ? s('coordinator') : user ? s('you') : author ?? s('agent')}</h3>
+      <h3 className="sr-only">{fromCoordinator ? coordinatorLabel : user ? s('you') : author ?? s('agent')}</h3>
       {author && (
         <div className="author" aria-hidden="true">
           <span className="author-badge"><ProviderIcon provider={authorProvider} size={12} tinted /></span>
           <span className="author-name">{author}</span>
         </div>
       )}
-      {fromCoordinator && <span className="tag message-origin" title={s('fromCoordinator')} aria-hidden="true">{s('coordinator')}</span>}
+      {fromCoordinator && <span className="tag message-origin" title={coordinatorTitle} aria-hidden="true">{coordinatorLabel}</span>}
       {user ? <div className="bubble">{userText(message.text, links)}</div> : <div className="markdown" dangerouslySetInnerHTML={{ __html: html }} />}
       <MessageImages original={original} images={message.images} imageError={message.imageError} onLoad={onImageLoad} />
       {message.truncated && <div className="message-note">{s('messageTruncated')}</div>}

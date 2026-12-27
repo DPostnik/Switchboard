@@ -610,7 +610,12 @@ struct ChatRunState: Equatable {
     private func setChatDraft(_ draft: String, for id: String) {
         guard chatDrafts[id] ?? "" != draft else { return }
         chatDrafts[id] = draft.isEmpty ? nil : draft
-        chatDraftUpdatedAt[id] = draft.isEmpty ? nil : Date()
+        chatDraftUpdatedAt[id] = draft.isEmpty ? nil : coordinatorAutomation.clock()
+        if !draft.isEmpty { userActivityClock.recordLocalActivity() }
+    }
+    /// Records a remote typing heartbeat as a fresh draft timestamp for `CoordinatorDeliveryGuard`.
+    func noteRemoteTypingDraft(chatID: String, at date: Date) {
+        chatDraftUpdatedAt[chatID] = date
     }
     /// Registered agent connections in the factory's order (`AgentIntegrationFactory.profiles`).
     let agentIDs: [AgentConnectionID]
@@ -2514,7 +2519,11 @@ struct ChatRunState: Equatable {
                 outgoing = CoordinatorStateNote.applying(note, to: outgoing)
             }
             if chat(id)?.isCoordinator == true, let note = coordinator.note(for: localID) { outgoing = CoordinatorNote.applying(note, to: outgoing) }
-            if origin == .coordinator { outgoing = CoordinatorMessageNote.applying(CoordinatorMessageNote.text, to: outgoing) }
+            if origin == .coordinatorAutoReply {
+                outgoing = CoordinatorMessageNote.applying(CoordinatorMessageNote.autoReplyText, to: outgoing)
+            } else if origin == .coordinator {
+                outgoing = CoordinatorMessageNote.applying(CoordinatorMessageNote.text, to: outgoing)
+            }
             if mobileRemote.attachmentsEnabled, let chat = chat(id), state.remoteProjectIDs.contains(chat.projectID.uuidString) {
                 await RemoteSlideArchive.shared.begin(chat: id, path: workingDirectory)
             }
@@ -2523,10 +2532,10 @@ struct ChatRunState: Equatable {
             timing.mark("checkpoint")
             // Both records are on disk before the message can leave: after a crash the turn reads as unknown, and the
             // chat's history still shows who wrote the message.
-            if origin == .coordinator {
+            if origin.isCoordinator {
                 let shown = TranscriptItem(id: localID, kind: "user", text: outgoing).text
                 try await store.recordCoordinatorSent(.init(localID: localID, textSHA256: CoordinatorSentMessageRecord.sha256(shown),
-                                                            coordinatorActionID: coordinatorActionID), threadID: id)
+                                                            coordinatorActionID: coordinatorActionID, origin: origin), threadID: id)
             }
             if let i = chatIndex(id) {
                 inFlight = (id, state.chats[i].turnInFlightID)
@@ -2632,7 +2641,7 @@ struct ChatRunState: Equatable {
                     await interruptThread(id, pauseOwner: queuePauseOwner(threadID: id) ?? .user)
                 }
             }
-            if origin == .coordinator, let turn = submittedTurn {
+            if origin.isCoordinator, let turn = submittedTurn {
                 // Without its turn the record still matches by text.
                 do { try await store.patchCoordinatorSentTurnID(threadID: id, localID: localID, turnID: turn) }
                 catch { AppLog.delivery.error("Coordinator message record of chat \(id, privacy: .public) has no turn: \(error.localizedDescription, privacy: .public)") }
@@ -2656,7 +2665,7 @@ struct ChatRunState: Equatable {
             }
             // Only a definite "not sent" takes the marks back; an unclear outcome stays marked until a later turn ends.
             if outcome == .rejected, let inFlight {
-                if origin == .coordinator { try? await store.removeCoordinatorSent(threadID: inFlight.chat, localID: localID) }
+                if origin.isCoordinator { try? await store.removeCoordinatorSent(threadID: inFlight.chat, localID: localID) }
                 if chat(inFlight.chat)?.turnInFlightID == localID { setTurnInFlight(inFlight.previous, chatID: inFlight.chat) }
             }
             // The web and a project card tell the user what happened and never repeat a message by themselves.

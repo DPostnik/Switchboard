@@ -204,6 +204,9 @@ struct RemoteChatCacheKey: Equatable {
             remote.pinned = chat.isPinned
             remote.keepActive = chat.isProtectedFromAutoArchive
             if chat.skipVerifyBuild == true { remote.skipVerifyBuild = true }
+            if !chat.isCoordinator && !chat.isWakeupAudit && !chat.isScheduledRecord {
+                remote.disableIdleTakeover = chat.disableIdleTakeover
+            }
             remote.updated = Self.remoteTimestampFormatter.string(from: chat.updated)
             remote.sidebarOrder = chat.sidebarOrder
             if let unreadCompletionID = chat.unreadCompletionID {

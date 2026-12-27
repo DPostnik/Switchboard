@@ -146,15 +146,15 @@ public enum LocalHistory {
             }
             if let record = [byID[item.id], item.turnID.flatMap { byTurn[$0] }].compactMap({ $0 }).first(where: open.contains) {
                 open.remove(record)
-                items[index].origin = items[index].origin ?? .coordinator
-            } else if items[index].origin == .coordinator, let record = sameText(item) {
+                items[index].origin = items[index].origin ?? records[record].origin ?? .coordinator
+            } else if items[index].origin?.isCoordinator == true, let record = sameText(item) {
                 open.remove(record)
             }
         }
         for index in items.indices where items[index].kind == "user" && items[index].origin == nil {
             guard let record = sameText(items[index]) else { continue }
             open.remove(record)
-            items[index].origin = .coordinator
+            items[index].origin = records[record].origin ?? .coordinator
         }
     }
 
@@ -191,7 +191,11 @@ public enum LocalHistory {
 extension MessageOrigin {
     /// Shown on a message that the user did not write; nil for the user's own.
     public func label(language: AppLanguage = L10n.language) -> String? {
-        self == .coordinator ? L10n.text("Координатор", "Coordinator", language: language) : nil
+        switch self {
+        case .coordinator: L10n.text("Координатор", "Coordinator", language: language)
+        case .coordinatorAutoReply: L10n.text("Авто-ответ координатора", "Coordinator auto-reply", language: language)
+        case .user, .system: nil
+        }
     }
 }
 

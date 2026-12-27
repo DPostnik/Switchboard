@@ -18,7 +18,7 @@ struct ACPGenerationRejection: Error, Sendable {
 actor ACPGenerationRunner {
     /// What the worker generates: limits, output contract and user-facing wording.
     enum Purpose: Sendable {
-        case turnProgress, planReview, autonomyIncidentTriage, autonomyFixEvaluate, autonomyBacklogGroom, coordinatorWakeupTriage
+        case turnProgress, planReview, autonomyIncidentTriage, autonomyFixEvaluate, autonomyBacklogGroom, coordinatorWakeupTriage, coordinatorTakeoverTriage
 
         /// One worker, one session and exactly the requested model for one request.
         var isOneShot: Bool { self != .turnProgress }
@@ -26,7 +26,7 @@ actor ACPGenerationRunner {
             switch self {
             case .turnProgress: .seconds(45)
             case .planReview: .seconds(600)
-            case .autonomyIncidentTriage, .autonomyFixEvaluate, .autonomyBacklogGroom, .coordinatorWakeupTriage: .seconds(90)
+            case .autonomyIncidentTriage, .autonomyFixEvaluate, .autonomyBacklogGroom, .coordinatorWakeupTriage, .coordinatorTakeoverTriage: .seconds(90)
             }
         }
         var maxOutputBytes: Int {
@@ -37,6 +37,7 @@ actor ACPGenerationRunner {
             case .autonomyFixEvaluate: AutonomyFixEvaluator.maximumOutputBytes
             case .autonomyBacklogGroom: AutonomyBacklogGroomer.maximumOutputBytes
             case .coordinatorWakeupTriage: CoordinatorWakeupTriage.maximumOutputBytes
+            case .coordinatorTakeoverTriage: CoordinatorTakeoverTriage.maximumOutputBytes
             }
         }
         /// The input's heading in the prompt, with and without the instructions in the system prompt.
@@ -48,6 +49,7 @@ actor ACPGenerationRunner {
             case .autonomyFixEvaluate: ("Evaluate the candidate fix in the following evidence blocks and answer with the required JSON object only:", "Candidate fix evidence:")
             case .autonomyBacklogGroom: ("Prepare the backlog item in the following block and answer with the required JSON object only:", "Backlog item block:")
             case .coordinatorWakeupTriage: ("Choose the next step for the failure in the following evidence block and answer with the required JSON object only:", "Failure evidence:")
+            case .coordinatorTakeoverTriage: ("Evaluate the open question in the following evidence block and answer with the required JSON object only:", "Question evidence:")
             }
         }
         var ru: (name: String, genitive: String) {
@@ -58,6 +60,7 @@ actor ACPGenerationRunner {
             case .autonomyFixEvaluate: ("Проверка исправления", "проверки исправления")
             case .autonomyBacklogGroom: ("Подготовка задачи", "подготовки задачи")
             case .coordinatorWakeupTriage: ("Разбор остановки", "разбора остановки")
+            case .coordinatorTakeoverTriage: ("Перехват вопроса", "перехвата вопроса")
             }
         }
         var en: (name: String, inline: String) {
@@ -68,6 +71,7 @@ actor ACPGenerationRunner {
             case .autonomyFixEvaluate: ("Fix evaluation", "fix evaluation")
             case .autonomyBacklogGroom: ("Backlog grooming", "backlog grooming")
             case .coordinatorWakeupTriage: ("Wakeup triage", "wakeup triage")
+            case .coordinatorTakeoverTriage: ("Idle takeover triage", "idle takeover triage")
             }
         }
         func validate(_ text: String) throws {
@@ -78,6 +82,7 @@ actor ACPGenerationRunner {
             case .autonomyFixEvaluate: _ = try ACPGenerationRunner.evaluation(text)
             case .autonomyBacklogGroom: _ = try ACPGenerationRunner.grooming(text)
             case .coordinatorWakeupTriage: _ = try ACPGenerationRunner.wakeupVerdict(text)
+            case .coordinatorTakeoverTriage: _ = try ACPGenerationRunner.takeoverVerdict(text)
             }
         }
     }
@@ -94,6 +99,9 @@ actor ACPGenerationRunner {
     }
     static func wakeupVerdict(_ text: String) throws -> CoordinatorWakeupVerdict {
         try CoordinatorWakeupTriage.validate(TurnProgress.extractJSONObject(from: text))
+    }
+    static func takeoverVerdict(_ text: String) throws -> CoordinatorTakeoverVerdict {
+        try CoordinatorTakeoverTriage.validate(TurnProgress.extractJSONObject(from: text))
     }
 
     static let defaultIdleTimeout: Duration = .seconds(180)

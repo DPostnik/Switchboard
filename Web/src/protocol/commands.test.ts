@@ -461,4 +461,18 @@ describe('handoff plan commands', () => {
     invalid(commands.handoffPlanStageNext(base, 'chat-1', { planID: 'bad', stepID }))
     invalid(commands.handoffPlanStageNext(base, 'chat-1', { planID, stepID, summary: 'x'.repeat(2049) }))
   })
+
+  it('validates presence_heartbeat and set_idle_takeover_opt_out control commands', () => {
+    const hb = commands.presenceHeartbeat(base, 'chat-1', true)
+    expect(hb.kind).toBe('control')
+    expect(hb.chat).toBe('presence:chat-1')
+    expect(JSON.parse(hb.text)).toEqual({ action: 'presence_heartbeat', chat: 'chat-1', typing: true })
+    validateCommand(hb)
+
+    const optOut = commands.setIdleTakeoverOptOut(base, 'chat-1', true)
+    expect(optOut.kind).toBe('control')
+    expect(optOut.chat).toBe('takeover-opt-out:chat-1')
+    expect(JSON.parse(optOut.text)).toEqual({ action: 'set_idle_takeover_opt_out', chat: 'chat-1', disabled: true })
+    validateCommand(optOut)
+  })
 })
