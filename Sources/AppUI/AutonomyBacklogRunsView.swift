@@ -1,0 +1,424 @@
+import AppCore
+import AppTranscript
+import SwiftUI
+
+/// The runs of `AutonomyBacklogExecutor` on the Overview page, of all projects or of one: why nothing starts, what works now, which
+/// branches wait for the user and what stopped. Titles come from the backlog, so they are shown as plain text.
+struct AutonomyBacklogRunsView: View {
+    let model: WorkspaceModel
+    @ObservedObject var executor: AutonomyBacklogExecutor
+    var projectID: UUID?
+    @State private var errors: [UUID: String] = [:]
+    /// Unverified branches whose merge the user has asked for once.
+    @State private var confirmingUnverified: Set<UUID> = []
+    static var maxHeight: CGFloat { .ui(320) }
+
+    private struct BlockedProject: Identifiable { let id: UUID, name: String, blockers: [AutonomyBacklogExecutor.ProjectBlocker] }
+    /// A run, or an item that waits without one.
+    private struct ActiveEntry: Identifiable { let id: String, projectID: UUID, title: String, run: AutonomyBacklogRun?, reason: AutonomyBacklogExecutor.WaitReason? }
+    private struct StoppedEntry: Identifiable {
+        let run: AutonomyBacklogRun
+        var id: UUID { run.runID }
+    }
+
+    var body: some View {
+        let blocked = blockedProjects, active = activeEntries
+        let ready = executor.readyBranches.filter { shows($0.run.projectID) }
+        let unpushed = executor.unpushedMerges.filter { shows($0.projectID) }
+        let stopped = executor.runs.filter { shows($0.projectID) && Self.needsAttention($0) }.map(StoppedEntry.init)
+        if !blocked.isEmpty || !active.isEmpty || !ready.isEmpty || !unpushed.isEmpty || !stopped.isEmpty {
+            BoundedVerticalScroll(maxHeight: Self.maxHeight) {
+                VStack(alignment: .leading, spacing: .ui(12)) {
+                    ForEach(blocked) { AutonomyBlockerBanner(projectName: projectID == nil ? $0.name : nil, blockers: $0.blockers) }
+                    if !active.isEmpty { section(L10n.text("Бэклог в работе и в очереди", "Backlog in progress and queued"), active.count) { rows(active, content: activeRow) } }
+                    if !ready.isEmpty || !unpushed.isEmpty {
+                        section(L10n.text("Готово к слиянию", "Ready to merge"), ready.count + unpushed.count) {
+                            rows(ready, content: readyRow)
+                            if !ready.isEmpty, !unpushed.isEmpty { Divider() }
+                            rows(unpushed, content: unpushedRow)
+                        }
+                    }
+                    if !stopped.isEmpty { section(L10n.text("Остановлено — нужно решение", "Stopped — needs a decision"), stopped.count) { rows(stopped, content: stoppedRow) } }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    // MARK: What to show
+
+    private func shows(_ id: UUID) -> Bool { projectID == nil || projectID == id }
+
+    private var blockedProjects: [BlockedProject] {
+        executor.blockers.compactMap { id, blockers in
+            guard shows(id), !blockers.isEmpty, let project = model.project(id) else { return nil }
+            return BlockedProject(id: id, name: project.name, blockers: blockers)
+        }.sorted { ($0.name, $0.id.uuidString) < ($1.name, $1.id.uuidString) }
+    }
+
+    private var activeEntries: [ActiveEntry] {
+        let reasons = Dictionary(executor.waiting.map { ($0.itemKey, $0.reason) }) { first, _ in first }
+        let runs = executor.runs.filter { shows($0.projectID) && Self.isActive($0.state) }.map { run in
+            // The list of reasons is older than the state of a run that has just started.
+            ActiveEntry(id: run.runID.uuidString, projectID: run.projectID, title: executor.title(of: run), run: run, reason: Self.isQueued(run.state) ? reasons[run.itemKey] : nil)
+        }
+        let known = Set(executor.runs.map(\.itemKey))
+        return runs + executor.waiting.filter { shows($0.projectID) && !known.contains($0.itemKey) }.map {
+            ActiveEntry(id: $0.itemKey, projectID: $0.projectID, title: $0.title, run: nil, reason: $0.reason)
+        }
+    }
+
+    static func isQueued(_ state: AutonomyBacklogExecutionState) -> Bool {
+        switch state {
+        case .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .queuedForVerify, .queuedForEvaluation: true
+        default: false
+        }
+    }
+    static func isActive(_ state: AutonomyBacklogExecutionState) -> Bool {
+        switch state {
+        case .preparing, .running, .verifying, .evaluating, .awaitingWindow, .installing, .restartIssued, .postRestartSoak, .publishing: true
+        default: isQueued(state)
+        }
+    }
+    static func needsAttention(_ run: AutonomyBacklogRun) -> Bool {
+        switch run.state {
+        // Without its checkout a cancelled run still blocks its item until Retry or Dismiss.
+        case .quarantined, .publishedClosePending, .cancelled: true
+        default: false
+        }
+    }
+
+    // MARK: Rows
+
+    private func section(_ title: String, _ count: Int, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: title + " · \(count)").font(.ui(.callout).weight(.semibold)).monospacedDigit().foregroundStyle(AppPalette.muted)
+                .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+            content()
+        }
+    }
+    private func rows<Item: Identifiable>(_ items: [Item], @ViewBuilder content: @escaping (Item) -> some View) -> some View {
+        ForEach(items) { item in
+            content(item)
+            if item.id != items.last?.id { Divider() }
+        }
+    }
+
+    private func activeRow(_ entry: ActiveEntry) -> some View {
+        OverviewActionRow {
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                header(entry.run.map { Self.stateTitle($0.state) } ?? Self.stateTitle(.queued), .neutral, entry.projectID, entry.run)
+                titleText(entry.title)
+                if let reason = entry.reason { note(reason.localizedDescription()) }
+                if let id = entry.run?.runID { errorText(id) }
+            }
+        } buttons: {
+            if let run = entry.run {
+                chatButton(run)
+                if !run.state.isPastPointOfNoReturn {
+                    Button(L10n.text("Остановить", "Stop")) { perform(run.runID) { await executor.stopRun(run.runID) } }
+                        .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).disabled(isActing(run.runID)).fixedSize()
+                        .help(L10n.text("Задача не начнётся снова сама.", "The task does not start again by itself."))
+                }
+            }
+        }
+        .accessibilityLabel(Text(verbatim: entry.title))
+    }
+
+    private func readyRow(_ branch: AutonomyBacklogExecutor.ReadyBranch) -> some View {
+        let id = branch.id, isConfirming = confirmingUnverified.contains(id) && !branch.isVerified && branch.canDeliver
+        return OverviewActionRow {
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                header(Self.verificationTitle(branch.isVerified), branch.isVerified ? .neutral : .attention, branch.run.projectID, branch.run)
+                titleText(branch.title)
+                if !branch.canDeliver { warning(Self.supersededTitle()) }
+                if branch.isStaleBase || branch.skippedReview {
+                    WrapLayout(spacing: .ui(6)) {
+                        if branch.isStaleBase { OverviewChip(text: Self.staleBaseTitle()) }
+                        if branch.skippedReview { chip(Self.skippedReviewTitle()) }
+                    }
+                }
+                errorText(id)
+            }
+        } buttons: {
+            if isConfirming {
+                Button(L10n.text("Подтвердить слияние без проверки", "Confirm unverified merge")) {
+                    confirmingUnverified.remove(id)
+                    deliver(branch, confirmed: true)
+                }
+                .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id)).fixedSize()
+                Button(L10n.text("Отмена", "Cancel")) { confirmingUnverified.remove(id) }
+                    .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).fixedSize()
+            } else {
+                Button(Self.deliverTitle(isSwitchboard: branch.isSwitchboard)) {
+                    if branch.isVerified { deliver(branch, confirmed: false) } else { confirmingUnverified.insert(id) }
+                }
+                .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id) || !branch.canDeliver).fixedSize()
+                .help(Self.deliverHelp(isSwitchboard: branch.isSwitchboard))
+            }
+            chatButton(branch.run)
+            discardButton(id, L10n.text("Удалить ветку", "Discard Branch"))
+        }
+        .accessibilityLabel(Text(verbatim: branch.title))
+    }
+
+    private func unpushedRow(_ merge: AutonomyBacklogExecutor.UnpushedMerge) -> some View {
+        OverviewActionRow {
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                OverviewRowHeader(tag: OverviewTag(title: L10n.text("Слито локально", "Merged locally"), tone: .neutral),
+                                  caption: caption(merge.projectID, [merge.branch, String(merge.commit.prefix(8))]), chat: nil)
+                titleText(merge.title)
+                errorText(merge.id)
+            }
+        } buttons: {
+            if model.project(merge.projectID)?.accessPresets?.contains("github") == true {
+                Button(L10n.text("Отправить", "Push")) { perform(merge.id) { try await executor.pushBranch(merge.id) } }
+                    .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(merge.id)).fixedSize()
+                    .help(L10n.text("Отправит ветку \(merge.branch) в origin.", "Pushes the branch \(merge.branch) to origin."))
+            }
+        }
+        .accessibilityLabel(Text(verbatim: merge.title))
+    }
+
+    private func stoppedRow(_ entry: StoppedEntry) -> some View {
+        let run = entry.run, id = run.runID, title = executor.title(of: run)
+        return OverviewActionRow {
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                header(Self.stateTitle(run.state), run.state == .quarantined ? .problem : .attention, run.projectID, run)
+                titleText(title)
+                note(Self.stopReason(run))
+                if run.isSupersededContent { warning(Self.supersededTitle()) }
+                if let path = run.clonePath {
+                    Text(verbatim: L10n.text("Рабочая копия: ", "Checkout: ") + path).font(.ui(.caption)).foregroundStyle(AppPalette.muted).textSelection(.enabled)
+                        .lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
+                }
+                errorText(id)
+            }
+        } buttons: {
+            if run.state == .publishedClosePending {
+                Button(L10n.text("Закрыть задачу в бэклоге", "Close Backlog Item")) { perform(id) { try await executor.closeBacklogItemPending(id) } }
+                    .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id)).fixedSize()
+            }
+            if run.state.isRetryable {
+                Button(L10n.text("Повторить", "Retry")) { perform(id) { try await executor.retryRun(id) } }
+                    .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id)).fixedSize()
+                    .help(L10n.text("Начнёт заново в новой копии от текущей основной ветки.", "Starts again in a new checkout from the current base branch."))
+            }
+            chatButton(run)
+            if run.state.isRetryable {
+                Button(L10n.text("Запустить вручную (полный доступ)", "Launch Manually (Full Access)")) { perform(id) { try await executor.launchManuallyFullAccess(id) } }
+                    .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).disabled(isActing(id) || !executor.canLaunchManually(run)).fixedSize()
+                    .help(Self.manualHelp(isAllowed: executor.canLaunchManually(run)))
+                discardButton(id, L10n.text("Удалить", "Dismiss / Discard"))
+            }
+        }
+        .accessibilityLabel(Text(verbatim: title))
+    }
+
+    // MARK: Pieces
+
+    private func caption(_ project: UUID, _ parts: [String?]) -> String {
+        ([projectID == nil ? model.project(project)?.name : nil] + parts).compactMap(\.self).filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+    private func header(_ title: String, _ tone: OverviewTag.Tone, _ project: UUID, _ run: AutonomyBacklogRun?) -> some View {
+        let chat = run?.chatID.flatMap { model.chat($0) }
+        return HStack(spacing: .ui(6)) {
+            OverviewRowHeader(tag: OverviewTag(title: title, tone: tone), caption: caption(project, [run?.connection.map { model.agentName($0) }, modelName(chat, run?.connection), run?.branch]), chat: chat)
+            if let run, isActing(run.runID) { ProgressView().controlSize(.mini).accessibilityLabel(L10n.text("Выполняется", "In progress")) }
+        }
+    }
+    private func modelName(_ chat: Chat?, _ connection: AgentConnectionID?) -> String? {
+        guard let id = chat?.model else { return nil }
+        guard let connection, let catalog = model.modelCatalog(connection) else { return id }
+        return catalog.title(id)
+    }
+    private func titleText(_ title: String) -> some View {
+        Text(verbatim: title).font(.ui(.body).weight(.semibold)).foregroundStyle(AppPalette.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+    }
+    private func note(_ text: String) -> some View {
+        Text(verbatim: text).font(.ui(.callout)).foregroundStyle(AppPalette.inkSoft).fixedSize(horizontal: false, vertical: true)
+    }
+    private func warning(_ text: String) -> some View {
+        Text(verbatim: text).font(.ui(.callout).weight(.medium)).foregroundStyle(AppPalette.attentionInk).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, .ui(8)).padding(.vertical, .ui(4)).background(AppPalette.attentionWash, in: RoundedRectangle(cornerRadius: 8))
+    }
+    private func chip(_ text: String) -> some View {
+        Text(verbatim: text).font(.ui(.caption).weight(.medium)).foregroundStyle(AppPalette.attentionInk).lineLimit(1).truncationMode(.middle)
+            .padding(.horizontal, .ui(8)).padding(.vertical, .ui(1)).background(AppPalette.attentionWash, in: Capsule()).help(Text(verbatim: text))
+    }
+    @ViewBuilder private func errorText(_ id: UUID) -> some View {
+        if let error = errors[id] {
+            Text(verbatim: error).font(.ui(.caption)).foregroundStyle(AppPalette.problemInk).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+    @ViewBuilder private func chatButton(_ run: AutonomyBacklogRun) -> some View {
+        if run.chatID != nil {
+            Button(L10n.text("Открыть чат", "Open Chat")) { Task { await executor.openRunChat(run.runID) } }
+                .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).fixedSize()
+        }
+    }
+    private func discardButton(_ id: UUID, _ title: String) -> some View {
+        Button(title) { perform(id) { try await executor.discardRun(id) } }
+            .buttonStyle(AppButtonStyle(kind: .text, compact: true)).disabled(isActing(id)).fixedSize()
+            .help(L10n.text("Удалит рабочую копию с изменениями. Приложение больше не возьмёт задачу в этой редакции.", "Deletes the checkout with its changes. The app does not take this version of the task again."))
+    }
+
+    // MARK: Actions
+
+    private func isActing(_ id: UUID) -> Bool { executor.acting.contains(id) }
+
+    private func deliver(_ branch: AutonomyBacklogExecutor.ReadyBranch, confirmed: Bool) {
+        perform(branch.id) {
+            if branch.isSwitchboard { try await executor.verifyAndPublishSwitchboard(branch.id, confirmedUnverified: confirmed) }
+            else { try await executor.mergeAndClose(branch.id, confirmedUnverified: confirmed) }
+        }
+    }
+    private func perform(_ id: UUID, _ action: @escaping @MainActor () async throws -> Void) {
+        guard !isActing(id) else { return }
+        errors[id] = nil
+        Task { do { try await action() } catch { errors[id] = error.localizedDescription } }
+    }
+
+    // MARK: Texts
+
+    static func stateTitle(_ state: AutonomyBacklogExecutionState, language: AppLanguage = L10n.language) -> String {
+        switch state {
+        case .queued, .queuedCapacityWait: L10n.text("В очереди", "Queued", language: language)
+        case .queuedConflict: L10n.text("Ждёт другую задачу", "Waits for another task", language: language)
+        case .queuedQuotaWait: L10n.text("Ждёт лимит", "Waits for the limit", language: language)
+        case .preparing: L10n.text("Готовится", "Preparing", language: language)
+        case .running: L10n.text("Работает", "Working", language: language)
+        case .queuedForVerify: L10n.text("Ждёт проверки", "Waits for checks", language: language)
+        case .verifying: L10n.text("Проверяется", "Checking", language: language)
+        case .queuedForEvaluation: L10n.text("Ждёт оценки", "Waits for review", language: language)
+        case .evaluating: L10n.text("Оценивается", "In review", language: language)
+        case .branchReady: verificationTitle(true, language: language)
+        case .branchReadyUnverified: verificationTitle(false, language: language)
+        case .awaitingWindow: L10n.text("Ждёт окна для перезапуска", "Waits for a restart window", language: language)
+        case .installing: L10n.text("Устанавливается", "Installing", language: language)
+        case .restartIssued: L10n.text("Перезапуск", "Restarting", language: language)
+        case .postRestartSoak: L10n.text("Наблюдение после перезапуска", "Watched after the restart", language: language)
+        case .publishing: L10n.text("Публикуется", "Publishing", language: language)
+        case .published: L10n.text("Опубликовано", "Published", language: language)
+        case .publishedClosePending: L10n.text("Задача не закрыта", "Item not closed", language: language)
+        case .mergedByUser: L10n.text("Слито", "Merged", language: language)
+        case .installedUnpublished: L10n.text("Установлено, не опубликовано", "Installed, not published", language: language)
+        case .quarantined: L10n.text("Остановлено", "Stopped", language: language)
+        case .cancelled: L10n.text("Отменено", "Cancelled", language: language)
+        case .dismissed: L10n.text("Удалено", "Dismissed", language: language)
+        case .superseded: L10n.text("Заменено", "Replaced", language: language)
+        }
+    }
+    static func verificationTitle(_ isVerified: Bool, language: AppLanguage = L10n.language) -> String {
+        isVerified ? L10n.text("Проверено", "Verified", language: language) : L10n.text("Не проверено", "Unverified", language: language)
+    }
+    static func staleBaseTitle(language: AppLanguage = L10n.language) -> String {
+        L10n.text("Основная ветка ушла вперёд", "Base branch has moved", language: language)
+    }
+    static func skippedReviewTitle(language: AppLanguage = L10n.language) -> String {
+        L10n.text("Большой diff (>64 КБ) — тесты прошли, оценка моделью пропущена", "Large diff (>64 KB) — tests passed, skipped LLM review", language: language)
+    }
+    static func supersededTitle(language: AppLanguage = L10n.language) -> String {
+        L10n.text("Бэклог изменён — устаревшая ветка", "Backlog edited — outdated branch", language: language)
+    }
+    static func deliverTitle(isSwitchboard: Bool, language: AppLanguage = L10n.language) -> String {
+        isSwitchboard ? L10n.text("Проверить и опубликовать", "Verify & Publish", language: language) : L10n.text("Слить и закрыть", "Merge & Close", language: language)
+    }
+    static func deliverHelp(isSwitchboard: Bool, language: AppLanguage = L10n.language) -> String {
+        isSwitchboard
+            ? L10n.text("Соберёт и проверит ветку в очереди, затем опубликует её в main и закроет задачу.", "Builds and checks the branch in the queue, then publishes it to main and closes the item.", language: language)
+            : L10n.text("Сольёт ветку в проект на этом Mac и закроет задачу. Ничего не отправит.", "Merges the branch into the project on this Mac and closes the item. Pushes nothing.", language: language)
+    }
+    static func manualHelp(isAllowed: Bool, language: AppLanguage = L10n.language) -> String {
+        isAllowed
+            ? L10n.text("Откроет новый чат с полными правами проекта в этой рабочей копии.", "Opens a new chat with the project's full rights in this checkout.", language: language)
+            : L10n.text("Недоступно: рабочей копии нет, или изменены защищённые файлы либо служебные файлы Git.", "Not available: the checkout is gone, or protected files or Git's own files were changed.", language: language)
+    }
+    static func stopReason(_ run: AutonomyBacklogRun, language: AppLanguage = L10n.language) -> String {
+        switch run.state {
+        case .cancelled:
+            run.clonePath == nil
+                ? L10n.text("Работа остановлена до внесения изменений.", "The work was stopped before any changes were made.", language: language)
+                : L10n.text("Работа остановлена до конца. Изменения сохранены в рабочей копии.", "The work was stopped before its end. The changes are kept in the checkout.", language: language)
+        case .publishedClosePending: L10n.text("Изменения приняты, но задачу в бэклоге закрыть не удалось.", "The changes are in, but the backlog item could not be closed.", language: language)
+        default: (run.quarantineReason ?? .unknown).localizedDescription(language: language)
+        }
+    }
+}
+
+/// Why no backlog item of a project starts: one banner for the whole project (user decision D2).
+struct AutonomyBlockerBanner: View {
+    var projectName: String?
+    let blockers: [AutonomyBacklogExecutor.ProjectBlocker]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: .ui(4)) {
+            Text(verbatim: [projectName, Self.title()].compactMap(\.self).joined(separator: " · ")).font(.ui(.callout).weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(blockers, id: \.self) { blocker in
+                Text(verbatim: (blockers.count > 1 ? "• " : "") + blocker.localizedDescription()).font(.ui(.callout)).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .foregroundStyle(AppPalette.attentionInk).textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading).padding(.ui(10))
+        .background(AppPalette.attentionWash, in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .combine)
+    }
+
+    static func title(language: AppLanguage = L10n.language) -> String {
+        L10n.text("Новые задачи бэклога не запускаются", "New backlog tasks do not start", language: language)
+    }
+}
+
+/// The banner in the project settings: what the executor found, with the role, the sandbox and the switches as they are now in the window.
+struct ProjectAutonomyBlockers: View {
+    let model: WorkspaceModel
+    @ObservedObject var executor: AutonomyBacklogExecutor
+    /// The project with the choices that are not saved yet.
+    let edited: Project
+
+    var body: some View {
+        let blockers = Self.blockers(edited, model: model, found: executor.blockers[edited.id] ?? [])
+        if !blockers.isEmpty { AutonomyBlockerBanner(blockers: blockers) }
+    }
+
+    static func blockers(_ project: Project, model: WorkspaceModel, found: [AutonomyBacklogExecutor.ProjectBlocker]) -> [AutonomyBacklogExecutor.ProjectBlocker] {
+        var result: [AutonomyBacklogExecutor.ProjectBlocker] = []
+        if !model.state.isCoordinatorAutonomyEnabled { result.append(.autonomyOff) }
+        if !model.state.isCoordinatorLaunchMandateEnabled { result.append(.launchMandateOff) }
+        if let breaker = model.state.autonomyCircuitBreaker, breaker.isOpen { result.append(breaker.isCorrupt ? .breakerCorrupt : .breakerOpen) }
+        if !project.usesCommandSandbox { result.append(.sandboxOff) }
+        else if AgentRoleCatalog.internalRole(AgentRoleID.autonomyBacklogWorker)?.profile(for: project, catalog: model.roleCatalog) ?? AgentRole.unreadableProfile == AgentRole.unreadableProfile {
+            result.append(.roleNotAllowed)
+        }
+        // The rest needs git or the disk, so only the executor knows it.
+        let current: Set<AutonomyBacklogExecutor.ProjectBlocker> = [.autonomyOff, .launchMandateOff, .breakerOpen, .breakerCorrupt, .sandboxOff, .roleNotAllowed]
+        return result + found.filter { !current.contains($0) }
+    }
+}
+
+/// One text setting of autonomous work in the project settings.
+struct AutonomySettingField: View {
+    let title: String
+    @Binding var text: String
+    let prompt: String
+    let explanation: String
+    /// The text is a list of file patterns, not a command.
+    var isPatternList = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: .ui(4)) {
+            Text(title).font(.ui(.callout)).foregroundStyle(AppPalette.ink)
+            TextField(title, text: $text, prompt: Text(verbatim: prompt), axis: isPatternList ? .vertical : .horizontal)
+                .lineLimit(isPatternList ? 1...4 : 1...1).textFieldStyle(.roundedBorder).font(.ui(.callout).monospaced()).labelsHidden()
+            if isPatternList, (try? AutonomyProtectedPaths.universal(extraPatterns: Self.patterns(text))) == nil {
+                Text(L10n.text("Шаблон не может совпасть ни с одним файлом. Пока он здесь, задачи не запускаются.", "A pattern can match no file. No task starts while it is here."))
+                    .font(.ui(.caption)).foregroundStyle(AppPalette.problemInk).fixedSize(horizontal: false, vertical: true)
+            }
+            Text(explanation).font(.ui(.caption)).foregroundStyle(AppPalette.muted).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    static func patterns(_ text: String) -> [String] {
+        text.split { $0 == "," || $0.isNewline }.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+}

@@ -83,6 +83,10 @@ struct ProjectSettingsView: View {
     @State private var codingWorkerOverride: CodingWorkerOverride
     @State private var overview: OverviewModule
     @State private var autonomyMode: ProjectAutonomyMode
+    @State private var autonomyVerifyCommand: String
+    @State private var autonomyPrepareCommand: String
+    @State private var autonomyHotspots: String
+    @State private var autonomyProtectedPaths: String
 
     init(model: WorkspaceModel, project: Project, section: Pane = .roles) {
         self.model = model; self.project = project
@@ -106,6 +110,10 @@ struct ProjectSettingsView: View {
         _codingWorkerOverride = State(initialValue: project.codingWorker ?? CodingWorkerOverride())
         _overview = State(initialValue: project.overview ?? OverviewModule())
         _autonomyMode = State(initialValue: project.resolvedAutonomyMode)
+        _autonomyVerifyCommand = State(initialValue: project.autonomyVerifyCommand ?? "")
+        _autonomyPrepareCommand = State(initialValue: project.autonomyVerifyPrepareCommand ?? "")
+        _autonomyHotspots = State(initialValue: (project.autonomyHotspots ?? []).joined(separator: "\n"))
+        _autonomyProtectedPaths = State(initialValue: (project.autonomyProtectedPaths ?? []).joined(separator: "\n"))
         projectServers = ProjectMCPServers.servers(projectPath: project.path)
     }
 
@@ -448,6 +456,7 @@ struct ProjectSettingsView: View {
                 }
                 hint(Self.hint(autonomyMode) + " " + L10n.text("Работает, только если включена автономность координатора.", "Works only while the coordinator's autonomy is on."))
             }
+            if autonomyMode >= .branchOnly { autonomyExecution }
             Divider()
             VStack(alignment: .leading, spacing: .ui(6)) {
                 Toggle(L10n.text("Модуль обзора", "Overview module"), isOn: $overview.enabled).toggleStyle(.switch).pointingHandCursor()
@@ -467,11 +476,36 @@ struct ProjectSettingsView: View {
         .settingsAnchor("overview.module", highlighted: highlightedAnchor, cornerRadius: 10)
     }
 
+    @ViewBuilder private var autonomyExecution: some View {
+        ProjectAutonomyBlockers(model: model, executor: model.autonomyBacklogExecutor, edited: editedProject)
+        AutonomySettingField(title: L10n.text("Команда проверки", "Check command"), text: $autonomyVerifyCommand, prompt: "make test",
+                             explanation: L10n.text("Проверяет готовую ветку. Без команды ветка остаётся непроверенной. Switchboard проверяет себя сам.",
+                                                    "Checks a finished branch. Without a command the branch stays unverified. Switchboard checks itself."))
+        AutonomySettingField(title: L10n.text("Команда подготовки (необязательно)", "Prepare command (optional)"), text: $autonomyPrepareCommand, prompt: "npm ci",
+                             explanation: L10n.text("Ставит зависимости для проверки на неизменённой основной ветке.", "Installs the dependencies of the check on the unchanged base branch."))
+        AutonomySettingField(title: L10n.text("Общие файлы", "Shared files"), text: $autonomyHotspots, prompt: "src/routes/**, db/schema.sql",
+                             explanation: L10n.text("Такие файлы одновременно меняет только одна задача. Шаблоны через запятую или с новой строки.", "Only one task at a time changes these files. Patterns separated by commas or new lines."),
+                             isPatternList: true)
+        AutonomySettingField(title: L10n.text("Защищённые файлы", "Protected files"), text: $autonomyProtectedPaths, prompt: "infra/**, *.tf",
+                             explanation: L10n.text("Автономный агент не может менять эти файлы. Они дополняют встроенный список; Switchboard использует свой.", "An autonomous agent must not change these files. They add to the built-in list; Switchboard uses its own."),
+                             isPatternList: true)
+    }
+
+    /// The project with the rights as they are now in this window.
+    private var editedProject: Project {
+        var edited = project
+        edited.chatRoleID = chatRole
+        edited.commandSandbox = sandboxEnabled ? nil : false
+        edited.keychainItems = keychainItems.isEmpty ? nil : keychainItems
+        edited.proxyCredentials = proxyCredentials.isEmpty ? nil : proxyCredentials
+        return edited
+    }
+
     static func title(_ mode: ProjectAutonomyMode, language: AppLanguage = L10n.language) -> String {
         switch mode {
         case .off: L10n.text("Выключена", "Off", language: language)
         case .groomingOnly: L10n.text("Только разбор бэклога", "Backlog grooming only", language: language)
-        case .branchOnly: L10n.text("Исправления в ветке", "Fixes on a branch", language: language)
+        case .branchOnly: L10n.text("Работа в ветках", "Work on branches", language: language)
         case .fullCycle: L10n.text("Полный цикл", "Full cycle", language: language)
         }
     }
@@ -480,10 +514,10 @@ struct ProjectSettingsView: View {
         case .off: L10n.text("Приложение не читает бэклог проекта и ничего не делает само.", "The app does not read the project's backlog and does nothing by itself.", language: language)
         case .groomingOnly: L10n.text("Модель без инструментов готовит задачи `raw` из бэклога и не меняет файлы. Решения ждут тебя в «Обзоре». Текст задач и до трёх файлов проекта получает только агент, который уже работает в проекте.",
                                       "A model without tools prepares `raw` backlog items and changes no file. Decisions wait for you in Overview. Only an agent the project already uses gets the item text and up to three project files.", language: language)
-        case .branchOnly: L10n.text("Разбор бэклога, а самовосстановление готовит исправление в отдельной ветке и останавливается.",
-                                    "Backlog grooming, and self-healing prepares a fix on a separate branch and stops there.", language: language)
-        case .fullCycle: L10n.text("Разбор бэклога, а самовосстановление само проверяет, устанавливает и публикует исправление.",
-                                   "Backlog grooming, and self-healing verifies, installs and publishes a fix by itself.", language: language)
+        case .branchOnly: L10n.text("Разбор бэклога. Подтверждённые тобой задачи `ready` агент выполняет сам в отдельной копии проекта, а готовая ветка ждёт тебя в «Обзоре». Самовосстановление тоже останавливается на ветке.",
+                                    "Backlog grooming. An agent does the `ready` items you confirmed by itself in a separate copy of the project, and the finished branch waits for you in Overview. Self-healing also stops at a branch.", language: language)
+        case .fullCycle: L10n.text("Разбор бэклога и выполнение подтверждённых тобой задач `ready`; их готовые ветки пока ждут тебя в «Обзоре». Самовосстановление само проверяет, устанавливает и публикует исправление.",
+                                   "Backlog grooming and work on the `ready` items you confirmed; their finished branches still wait for you in Overview. Self-healing verifies, installs and publishes a fix by itself.", language: language)
         }
     }
 
@@ -919,7 +953,11 @@ struct ProjectSettingsView: View {
         model.updateProjectChatModels(project.id, chatModels)
         model.updateProjectCodingWorker(project.id, codingWorkerOverride.isEmpty ? nil : codingWorkerOverride)
         model.updateProjectOverview(project.id, overview)
+        model.updateProjectAutonomyExecution(project.id, verifyCommand: autonomyVerifyCommand, prepareCommand: autonomyPrepareCommand,
+                                             hotspots: AutonomySettingField.patterns(autonomyHotspots), protectedPaths: AutonomySettingField.patterns(autonomyProtectedPaths))
         model.updateProjectAutonomyMode(project.id, autonomyMode)
+        // A new role, sandbox choice or pattern may let waiting items start.
+        model.autonomyBacklogExecutor.reconcile()
         dismiss()
     }
 

@@ -209,6 +209,8 @@ struct AutonomyBacklogDuplicateWarning: Identifiable, Equatable, Sendable {
         if runtime.decisions != decisions { runtime.decisions = decisions }
         if runtime.groomerReady != ready { runtime.groomerReady = ready }
         if runtime.duplicateWarnings != warnings { runtime.duplicateWarnings = warnings }
+        // The ledger now knows what the files say.
+        autonomyBacklogExecutor.reconcile()
     }
 
     /// Forgets the backlog of a project whose autonomy was switched off, and stops what runs. The other projects go on.

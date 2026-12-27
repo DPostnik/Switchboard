@@ -472,6 +472,7 @@ struct ChatRunState: Equatable {
     let userActivityClock = UserActivityClock()
     lazy var autonomyEngine = AutonomySelfHealingEngine(model: self)
     lazy var planQueue = AutonomyPlanQueueReconciler(model: self)
+    lazy var autonomyBacklogExecutor = AutonomyBacklogExecutor(model: self)
     /// Starts a restart into a self-made build; false when another one waits. Set by the app delegate.
     var requestAutonomousWatchdogRestart: ((AutonomousRestart) -> Bool)?
     /// Why the last installation of the watchdog failed; shown in Settings.
@@ -542,7 +543,7 @@ struct ChatRunState: Equatable {
         syncedHistoryRevisions.removeValue(forKey: id)
     }
     @Published var pending: [PendingAction] = [] {
-        didSet { pendingRevision &+= 1; coordinatorAccess.prune(keeping: pending); autonomyEngine.pendingChanged(pending) }
+        didSet { pendingRevision &+= 1; coordinatorAccess.prune(keeping: pending); autonomyEngine.pendingChanged(pending); autonomyBacklogExecutor.pendingChanged(pending) }
     }
     var appApprovalContinuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
     /// Chats that asked for the pending restart; mirrored from AppRestartController for the sidebar.
@@ -1033,6 +1034,7 @@ struct ChatRunState: Equatable {
             overviewActions.recoverAfterRestart()
             projectOverviews.start(model: self)
             autonomyBacklogGrooming.start(model: self)
+            autonomyBacklogExecutor.start()
         }
         startWatchdogFollowUp()
         photoCleanupTask = Task { [weak self] in
@@ -2125,7 +2127,7 @@ struct ChatRunState: Equatable {
             let session = try sessionForChat(thread)
             if !loadedThreads.contains(thread) {
                 let workingDirectory = workingDirectory(forChat: thread) ?? project.path
-                let baseAccess = chat(thread)?.permissions(in: project, catalog: roleCatalog, sharedRoots: sharedRoots)
+                let baseAccess = chat(thread)?.permissions(in: accessProject(project, for: chat(thread)), catalog: roleCatalog, sharedRoots: sharedRoots)
                     ?? project.chatRole(roleCatalog).profile(for: project, addOns: [], sharedRoots: sharedRoots, catalog: roleCatalog)
                 let access = RemoteAttachmentInbox.access(baseAccess, project: project.id, projectPath: workingDirectory, chat: thread)
                 let userChromeGrant = try await UserChromeControl.shared.grant(chat: thread, projectRoot: workingDirectory,
@@ -2199,7 +2201,7 @@ struct ChatRunState: Equatable {
         let addOns: Set<RoleAddOn> = scheduledRun != nil ? [] : threadID.flatMap { id in chat(id)?.resolvedAddOns(in: project) }
             ?? newChatAddOns[project.id] ?? Set((project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:)))
         let explicitNewChatAddOns = scheduledRun == nil && threadID == nil ? newChatAddOns[project.id] : nil
-        let roleAccess = role.profile(for: project, addOns: addOns, sharedRoots: sharedRoots,
+        let roleAccess = role.profile(for: accessProject(project, for: threadID.flatMap { chat($0) }), addOns: addOns, sharedRoots: sharedRoots,
                                       coordinator: scheduledRun == nil && threadID.flatMap { chat($0) }?.isCoordinator == true, catalog: roleCatalog)
         let baseAccess = ManagedJob.applyingRemoteConnectors(scheduledRun != nil && scheduledAllowRemoteConnectors, to: roleAccess)
         let access = RemoteAttachmentInbox.access(baseAccess, project: project.id, projectPath: threadID.flatMap { workingDirectory(forChat: $0) } ?? project.path, chat: scheduledRun == nil ? threadID : nil)

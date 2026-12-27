@@ -741,9 +741,11 @@ extension WorkspaceModel {
     func noteUserJoined(_ id: String) {
         guard let index = chatIndex(id) else { return }
         if state.chats[index].resolvedQuestion != nil { state.chats[index].resolvedQuestion = nil; persist() }
-        guard state.chats[index].scheduledJobID != nil || state.chats[index].isOverviewHandler, state.chats[index].userJoined != true else { return }
+        let isBacklogWorker = state.chats[index].autonomyBacklogItemKey != nil
+        guard state.chats[index].scheduledJobID != nil || state.chats[index].isOverviewHandler || isBacklogWorker, state.chats[index].userJoined != true else { return }
         state.chats[index].userJoined = true
         persist()
+        if isBacklogWorker { autonomyBacklogExecutor.userJoined(chatID: id) }
     }
 
     /// The user's choice in the project's settings.
@@ -753,6 +755,24 @@ extension WorkspaceModel {
         persist()
         AppLog.lifecycle.notice("Project autonomy mode \(mode.rawValue, privacy: .public)")
         if mode == .off { dropBacklogGrooming(of: id) } else { reconcileAutonomyBacklogGrooming(); reconcileAutonomyTriage(); autonomyEngine.reconcile() }
+        autonomyBacklogExecutor.projectModeChanged(id)
+    }
+
+    /// How the app checks and separates the autonomous branches of the project; an empty value clears its field.
+    func updateProjectAutonomyExecution(_ id: UUID, verifyCommand: String, prepareCommand: String, hotspots: [String], protectedPaths: [String]) {
+        guard let index = state.projects.firstIndex(where: { $0.id == id }) else { return }
+        func command(_ text: String) -> String? {
+            let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        }
+        var project = state.projects[index]
+        project.autonomyVerifyCommand = command(verifyCommand)
+        project.autonomyVerifyPrepareCommand = command(prepareCommand)
+        project.autonomyHotspots = hotspots.isEmpty ? nil : hotspots
+        project.autonomyProtectedPaths = protectedPaths.isEmpty ? nil : protectedPaths
+        guard project != state.projects[index] else { return }
+        state.projects[index] = project
+        persist()
     }
 
     func updateProjectOverview(_ id: UUID, _ module: OverviewModule) {

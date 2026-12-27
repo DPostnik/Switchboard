@@ -157,6 +157,78 @@ private func checked(_ diff: String = source + test) throws -> Evaluator.Checked
         #expect(Evaluator.select([candidate(secondCodex)], worker: codex, diffBytes: 1).sameProviderFallback)
     }
 
+    // MARK: Backlog features
+
+    /// A new feature as a backlog worker writes it: a new type, its place in an existing screen, product texts and tests; exactly `bytes` long.
+    private func feature(_ bytes: Int) throws -> String {
+        func diff(_ lines: Int, _ filler: Int) -> String {
+            let values = (0..<lines).map { "+    static let option\($0 % 10) = Option(rank: \($0 % 10), isVisible: true)" }
+            return file("Sources/AppCore/SortOrder.swift", ["+/// How the sidebar sorts its chats.", "+public enum SortOrder {"] + values + ["+    // " + String(repeating: "x", count: filler), "+}"])
+                + file("Sources/AppUI/Sidebar.swift", [" var body: some View {", "-    list", "+    list.sorted(by: order)", "+    Text(L10n.text(\"Порядок\", \"Order\"))", " }"])
+                + file("Tests/AppCoreTests/SortOrderTests.swift", ["+@Test func theOrderIsStable() {", "+    #expect(SortOrder.sorted([2, 1]) == [1, 2])", "+}"])
+        }
+        let line = diff(200, 0).utf8.count - diff(199, 0).utf8.count, lines = (bytes - diff(1, 0).utf8.count - 100) / line
+        let result = diff(lines, bytes - diff(lines, 0).utf8.count)
+        try #require(result.utf8.count == bytes)
+        return result
+    }
+
+    @Test func aFeatureMayBeLargerThanARepair() throws {
+        #expect(Evaluator.backlogMaxDiffBytes == 128_000 && Evaluator.backlogMaxEvaluatorDiffBytes == 64_000 && Evaluator.backlogMaxSameProviderDiffBytes == 32_768)
+        for limit in [Evaluator.backlogMaxDiffBytes, Evaluator.backlogMaxEvaluatorDiffBytes, Evaluator.backlogMaxSameProviderDiffBytes] {
+            let full = try feature(limit), over = try feature(limit + 1)
+            guard case .passed(let diff) = Evaluator.check(diff: Data(full.utf8), maxDiffBytes: limit) else { Issue.record("Refused at \(limit)"); continue }
+            #expect(diff.bytes == limit && diff.text == full)
+            #expect(Evaluator.check(diff: Data(over.utf8), maxDiffBytes: limit) == .quarantined([.diffTooLarge(bytes: limit + 1)]))
+        }
+        // A repair keeps its own limit.
+        #expect(refusals(try feature(Evaluator.backlogMaxEvaluatorDiffBytes)) == [.diffTooLarge(bytes: Evaluator.backlogMaxEvaluatorDiffBytes)])
+    }
+
+    @Test func aLargeFeatureKeepsEveryOtherCheck() throws {
+        func check(_ extra: String) throws -> Evaluator.Check { Evaluator.check(diff: Data((try feature(100_000) + extra).utf8), maxDiffBytes: Evaluator.backlogMaxDiffBytes) }
+        #expect(try check(file("docs/a.md", ["+key sk-" + String(repeating: "a", count: 24)])) == .quarantined([.secretInDiff]))
+        #expect(try check(file("Tests/AppUITests/OtherTests.swift", ["-@Test func a() {}", "-@Test func b() {}"])) == .quarantined([.testsWeakened]))
+        #expect(try check(file("Sources/AppUI/Row.swift", ["+let a = L10n.text(\"Да\", \"\")"]))
+            == .quarantined([.localizationMissing(path: "Sources/AppUI/Row.swift", line: "let a = L10n.text(\"Да\", \"\")")]))
+    }
+
+    @Test func theLimitReachesTheCheckOfCommits() async throws {
+        let list = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../" + AutonomyProtectedPaths.repositoryPath).standardizedFileURL
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), paths = try AutonomyProtectedPaths(url: list)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func write(_ name: String, _ text: String) throws {
+            let target = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: target)
+        }
+        func git(_ arguments: String...) async throws -> String {
+            let result = try await GitRunner().run(["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] + arguments, in: root.path)
+            #expect(result.succeeded, "\(arguments): \(result.errors)")
+            return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        try write(AutonomyProtectedPaths.repositoryPath, String(contentsOf: list, encoding: .utf8)); try write("Sources/App/Value.swift", "let value = 1\n")
+        _ = try await git("init", "-q"); _ = try await git("add", "-A"); _ = try await git("commit", "-qm", "base")
+        let base = try await git("rev-parse", "HEAD")
+        try write("Sources/App/Feature.swift", (0..<1500).map { "let option\($0 % 10) = \($0 % 10) // one more option\n" }.joined())
+        try write("Tests/AppTests/FeatureTests.swift", "@Test func feature() { #expect(option1 == 1) }\n")
+        _ = try await git("add", "-A"); _ = try await git("commit", "-qm", "feature")
+        let feature = try await git("rev-parse", "HEAD")
+        guard case .passed(let diff) = try await Evaluator.check(from: base, to: feature, in: root.path, protectedPaths: paths, maxDiffBytes: Evaluator.backlogMaxDiffBytes) else { Issue.record("Refused"); return }
+        #expect(diff.bytes > Evaluator.maximumDiffBytes && diff.bytes < Evaluator.backlogMaxEvaluatorDiffBytes)
+        #expect(try await Evaluator.check(from: base, to: feature, in: root.path, protectedPaths: paths) == .quarantined([.diffTooLarge(bytes: diff.bytes)]))
+        #expect(try await Evaluator.check(from: base, to: feature, in: root.path, protectedPaths: paths, maxDiffBytes: diff.bytes - 1) == .quarantined([.diffTooLarge(bytes: diff.bytes)]))
+    }
+
+    @Test func theWorkersProviderMayJudgeALargerFeatureThanARepair() {
+        let codex = AgentConnectionID.originalCodex, claude = AgentConnectionID.appClaude, limit = Evaluator.backlogMaxSameProviderDiffBytes
+        let own = AutonomyQuotaRouter.Candidate(connection: codex, model: "m", quota: .allowed), other = AutonomyQuotaRouter.Candidate(connection: claude, model: "m", quota: .allowed)
+        #expect(Evaluator.select([own], worker: codex, diffBytes: limit, maxSameProviderDiffBytes: limit) == .init(candidates: [own], sameProviderFallback: true))
+        #expect(Evaluator.select([own], worker: codex, diffBytes: limit + 1, maxSameProviderDiffBytes: limit) == .init(candidates: [], sameProviderFallback: false))
+        #expect(Evaluator.select([own], worker: codex, diffBytes: limit) == .init(candidates: [], sameProviderFallback: false))
+        #expect(Evaluator.select([own, other], worker: codex, diffBytes: Evaluator.backlogMaxEvaluatorDiffBytes, maxSameProviderDiffBytes: limit) == .init(candidates: [other], sameProviderFallback: false))
+    }
+
     // MARK: Request and answer
 
     @Test func evidenceIsWrappedRedactedAndBounded() throws {

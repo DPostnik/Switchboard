@@ -49,8 +49,9 @@ import Foundation
         cancelCoordinatorAccessTriage()
         persist()
         AppLog.lifecycle.notice("Coordinator autonomy \(enabled ? "on" : "off", privacy: .public)")
-        if enabled { reconcileCoordinatorDigests(); reconcileAutonomyTriage(); autonomyEngine.reconcile(); planQueue.reconcile(); reconcileAutonomyBacklogGrooming(); return }
+        if enabled { reconcileCoordinatorDigests(); reconcileAutonomyTriage(); autonomyEngine.reconcile(); planQueue.reconcile(); reconcileAutonomyBacklogGrooming(); autonomyBacklogExecutor.reconcile(); return }
         autonomyEngine.cancel()
+        autonomyBacklogExecutor.cancel()
         cancelAutonomyTriage()
         cancelAutonomyBacklogGrooming()
         planQueue.cancelEnrichment()
@@ -72,6 +73,7 @@ import Foundation
         AppLog.lifecycle.notice("Coordinator launch mandate \(enabled ? "on" : "off", privacy: .public)")
         // A plan paused by the switch goes back to the queue only when it is resumed.
         if enabled { planQueue.reconcile() } else { pauseCoordinatorManagedPlans() }
+        autonomyBacklogExecutor.reconcile()
     }
 
     private func cancelCoordinatorDigestWork() {
@@ -89,6 +91,7 @@ import Foundation
         await runner?.stop()
         await stopCoordinatorAccessTriage()
         await autonomyEngine.stop()
+        await autonomyBacklogExecutor.stop()
         planQueue.stop()
         await stopAutonomyTriage()
         await stopAutonomyBacklogGrooming()
@@ -400,7 +403,7 @@ import Foundation
     func runsUnderExternalBoundary(_ chat: Chat) -> Bool {
         if let decide = coordinatorAutomation.boundaryOverride { return decide(chat) }
         guard var project = project(chat.projectID), let registration = chat.nativeSession.flatMap({ self.registration($0.connection) }) else { return false }
-        let access = chat.permissions(in: project, catalog: roleCatalog, sharedRoots: sharedRoots)
+        let access = chat.permissions(in: accessProject(project, for: chat), catalog: roleCatalog, sharedRoots: sharedRoots)
         project.path = workingDirectory(forChat: chat.id) ?? project.path
         guard let kind = AgentIntegrationFactory.proposalBoundaryKind(registration.profile, home: registration.home, executable: registration.generationExecutable,
                                                                       resources: proposalBoundaryResources, permissions: { _ in access }) else { return false }

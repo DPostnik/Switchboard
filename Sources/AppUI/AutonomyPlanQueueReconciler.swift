@@ -202,7 +202,7 @@ import Foundation
     }
 
     /// Another plan works in the project or is between two of its steps. A plan that nobody touched for a week does not count.
-    private func isProjectTaken(_ projectID: UUID, by planKey: String) -> Bool {
+    func isProjectTaken(_ projectID: UUID, by planKey: String) -> Bool {
         var stale: Set<String>?
         return model.handoffPlans.contains { plan in
             let key = plan.id.lowercased()

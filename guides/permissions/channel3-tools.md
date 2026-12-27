@@ -380,8 +380,25 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     items return to `pending` without an attempt. An open circuit breaker starts nothing.
   - Capability ledger: `source: autonomy`, tool `autonomy_backlog_groom`, capability `read`, reason
     `autonomyBacklogGroomed`, one row per item asked about.
-- **Backlog execution rules (E4.2, 2026-12-27, `AutonomyConflictGraph`, `AutonomyLedger`, `AutonomyLaunchGate`):** building blocks
-  only. Nothing starts such a run yet.
+- **Backlog execution (E4.2-E4.3, 2026-12-27, `AutonomyBacklogExecutor`, `AutonomyConflictGraph`, `AutonomyLedger`, `AutonomyLaunchGate`):**
+  in a project with `autonomyMode` of `branchOnly` or higher, one worker per item that the user made `ready`. The result is a branch
+  that waits in Overview; `fullCycle` delivers backlog items the same way for now.
+  - **Standalone clone (`AutonomyBacklogClone`):** a repository of its own with the last 50 commits and no remote, under the worktrees
+    folder. `accessProject` makes it the project folder of the chat, so the worker reaches neither the user's repository nor its `.git`.
+  - **`ChatDirectory` guard:** `chatDirectoryArguments` and `initialChatDirectoryArguments` both derive `autonomousBacklog` (the role or
+    `Chat.autonomyBacklogItemKey`): `--no-restart`, no chat control and no backlog writes.
+  - **Approvals:** `CoordinatorAccessHandling.swift` gives no yellow triage to a chat with `autonomyBacklogItemKey` or
+    `autonomyIncidentID`. Any `PendingAction` of the worker is refused, stops it and quarantines the run; the clone stays.
+    The file is in `protected-paths.json`.
+  - **Security gate after every turn:** the app reads git's own files in the clone first (hooks, config, alternates, replaced refs) and
+    runs git there only when they are untouched. Then it checks the real diff: protected paths, links, submodules, mode changes and
+    secret files quarantine the run. Checks and an independent review follow; without `Project.autonomyVerifyCommand` a branch of
+    another project stays unverified.
+  - **Delivery is the user's click:** Switchboard goes through `verify-project.py`; another project gets a local merge, and a push is a
+    separate click that needs the `github` set (D3). An unverified branch needs a second confirmation, and an edited item blocks the merge.
+  - **Blockers (D2):** switches, breaker, role, sandbox, failing base checks, 5 branches that wait and less than 2 GiB of free disk give one
+    banner per project in Overview (`AutonomyBacklogRunsView`) and in the project settings; no item is quarantined for them.
+  - **Manual launch:** a new chat with the project's full role in the kept clone, never after `protectedPathViolation` or `cloneTampered`.
   - **Role `autonomy-backlog-worker` (user decision D1):** internal, compiled only in `AgentRole.profile(for:)` from the project's
     chat role. It drops the `github` and `apple-signing` sets and trusted commands that match theirs, denies `git push`, `gh` and
     `codesign`, and has no connectors, add-ons, user's Chrome or shared roots. The project's own folders stay. A project with Keychain

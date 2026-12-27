@@ -82,7 +82,7 @@ struct AutonomyDecisionsView: View {
         } buttons: {
             Button(isReady ? L10n.text("Подтвердить", "Confirm Ready") : L10n.text("В работу", "Ready")) { decide(entry, .ready) }
                 .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isBusy).fixedSize()
-                .help(L10n.text("Задача получит статус `ready`. Запуска не будет.", "The item gets the status `ready`. Nothing starts."))
+                .help(Self.readyHelp(model.project(entry.projectID)?.resolvedAutonomyMode ?? .off))
             Button(L10n.text("Отложить", "Defer")) { decide(entry, .deferred) }
                 .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).disabled(isBusy).fixedSize()
             Button(L10n.text("Ждёт других", "Waiting external")) { decide(entry, .waitingExternal) }
@@ -92,6 +92,13 @@ struct AutonomyDecisionsView: View {
                 .buttonStyle(AppButtonStyle(kind: .text, compact: true)).fixedSize()
         }
         .accessibilityLabel(Text(verbatim: entry.item.title))
+    }
+
+    static func readyHelp(_ mode: ProjectAutonomyMode, language: AppLanguage = L10n.language) -> String {
+        mode >= .branchOnly
+            ? L10n.text("Задача получит статус `ready` и встанет в очередь: агент сам выполнит её в отдельной ветке.",
+                        "The item gets the status `ready` and joins the queue: an agent does it by itself on an isolated branch.", language: language)
+            : L10n.text("Задача получит статус `ready`. Запуска не будет.", "The item gets the status `ready`. Nothing starts.", language: language)
     }
 
     private func duplicateRow(_ warning: AutonomyBacklogDuplicateWarning) -> some View {

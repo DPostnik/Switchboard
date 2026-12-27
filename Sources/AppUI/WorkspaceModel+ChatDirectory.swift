@@ -10,7 +10,7 @@ import AgentContract
         let root = Locations.root.path
         let project = state.projects.first { $0.id == chat.projectID }
         let resolvedRole = project.map { chat.resolvedRole(in: $0, catalog: roleCatalog) }
-        let permissions = project.map { chat.permissions(in: $0, catalog: roleCatalog, sharedRoots: sharedRoots) }
+        let permissions = project.map { chat.permissions(in: accessProject($0, for: chat), catalog: roleCatalog, sharedRoots: sharedRoots) }
         let diagnostics = permissions?.shell != nil && permissions?.shell != .off ? workingDirectory(forChat: id) : nil
         // A scheduled run gets only diagnostics and the app's log: no other chats, no app data folder, no restart.
         if scheduled, diagnostics == nil { return nil }
@@ -20,7 +20,9 @@ import AgentContract
         let review = crossReviews[id]?.arguments ?? revokedReviewArguments[id] ?? []
         let isInteractive = !scheduled && chat.chatSearch != true
         // An autonomous worker controls neither the app nor other chats, whatever else the chat is.
-        let mayControl = isInteractive && resolvedRole?.id != AgentRoleID.autonomyFixWorker
+        let autonomousBacklog = resolvedRole?.id == AgentRoleID.autonomyBacklogWorker || chat.autonomyBacklogItemKey != nil
+        let isAutonomousWorker = autonomousBacklog || resolvedRole?.id == AgentRoleID.autonomyFixWorker
+        let mayControl = isInteractive && !isAutonomousWorker
         let supportsCrossReview = mayControl && chat.nativeSession.map { AgentIntegrationFactory.planReview.defaultReviewer(for: $0.connection) != nil } == true
         let isCoordinator = isInteractive && chat.isCoordinator
         let backlog: ChatDirectory.BacklogConfiguration? = {
@@ -29,7 +31,7 @@ import AgentContract
                 projectPath: dir,
                 projectName: project.name,
                 hub: backlogHub,
-                allowWrites: permissions.map { BacklogHub.allowsWrites($0, coordinator: isCoordinator) } ?? false
+                allowWrites: !autonomousBacklog && permissions.map { BacklogHub.allowsWrites($0, coordinator: isCoordinator) } ?? false
             )
         }()
         let appState = mayControl && ChatDirectory.appStateAllowed(roleID: resolvedRole?.id, coordinator: isCoordinator)
@@ -45,7 +47,7 @@ import AgentContract
         return ChatDirectory.serverArguments(script: script.path, snapshot: scheduled ? nil : chatDirectoryFile.path, chat: id,
                                              index: scheduled ? nil : chatSearchIndexFile.path,
                                              recipe: chat.chatSearch == true ? chatSearchRecipe.path : nil, root: scheduled ? nil : root,
-                                             diagnosticsProject: diagnostics, host: host, noRestart: scheduled || resolvedRole?.id == AgentRoleID.autonomyFixWorker,
+                                             diagnosticsProject: diagnostics, host: host, noRestart: scheduled || isAutonomousWorker,
                                              handoffInbox: mayControl ? handoffProposalDirectory.path : nil,
                                              handoffPlans: mayControl ? handoffPlansDirectory.path : nil,
                                              crossReviewInbox: supportsCrossReview ? crossReviewRequestDirectory.path : nil,
@@ -65,7 +67,7 @@ import AgentContract
                                        projectName: String? = nil,
                                        permissions: AgentPermissionProfile,
                                        roleID: String? = nil,
-                                       scheduled: Bool = false, coordinator: Bool = false,
+                                       scheduled: Bool = false, coordinator: Bool = false, autonomousBacklog: Bool = false,
                                        script: URL? = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/server.py")) -> [String]? {
         guard traits(agent).contains(.chatDirectory), let script,
               FileManager.default.fileExists(atPath: script.path) else { return nil }
@@ -73,14 +75,16 @@ import AgentContract
         // The same scheduled scope as `chatDirectoryArguments`.
         if scheduled, diagnostics == nil { return nil }
         let host = diagnostics.flatMap { ChatDirectory.hostApplication(bundle: hostBundle.bundle, executable: hostBundle.executable, project: $0) }
+        let autonomousBacklog = autonomousBacklog || roleID == AgentRoleID.autonomyBacklogWorker
+        let isAutonomousWorker = autonomousBacklog || roleID == AgentRoleID.autonomyFixWorker
         let resolvedName = projectName ?? URL(fileURLWithPath: projectPath).lastPathComponent
         let backlog = scheduled ? nil : ChatDirectory.BacklogConfiguration(
             projectPath: projectPath,
             projectName: resolvedName,
             hub: backlogHub,
-            allowWrites: BacklogHub.allowsWrites(permissions, coordinator: coordinator && !scheduled)
+            allowWrites: !autonomousBacklog && BacklogHub.allowsWrites(permissions, coordinator: coordinator && !scheduled)
         )
-        let mayControl = !scheduled && roleID != AgentRoleID.autonomyFixWorker
+        let mayControl = !scheduled && !isAutonomousWorker
         let appState = mayControl && ChatDirectory.appStateAllowed(roleID: roleID, coordinator: coordinator && !scheduled)
         let scheduleControl = appState && ChatDirectory.scheduleWriteAllowed(roleID: roleID) ? scheduleControlDirectory.path : nil
         let supportsCrossReview = mayControl && AgentIntegrationFactory.planReview.defaultReviewer(for: agent) != nil
@@ -95,7 +99,7 @@ import AgentContract
         )
         return ChatDirectory.serverArguments(script: script.path, snapshot: scheduled ? nil : chatDirectoryFile.path, chat: id,
                                              index: scheduled ? nil : chatSearchIndexFile.path, root: scheduled ? nil : Locations.root.path,
-                                             diagnosticsProject: diagnostics, host: host, noRestart: scheduled || roleID == AgentRoleID.autonomyFixWorker,
+                                             diagnosticsProject: diagnostics, host: host, noRestart: scheduled || isAutonomousWorker,
                                              handoffInbox: mayControl ? handoffProposalDirectory.path : nil,
                                              handoffPlans: mayControl ? handoffPlansDirectory.path : nil,
                                              crossReviewInbox: supportsCrossReview ? crossReviewRequestDirectory.path : nil,

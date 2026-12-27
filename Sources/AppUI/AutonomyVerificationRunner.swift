@@ -61,6 +61,31 @@ enum AutonomyVerificationFailure: Error, Equatable, Sendable {
     func stop()
 }
 
+/// One run of the user's own check command on a copy of a commit.
+struct AutonomyProjectCheck: Equatable, Sendable {
+    let projectID: UUID
+    /// The top folder of the repository, and the project's folder inside it.
+    let repository: String
+    let subfolder: String?
+    let baseSHA: String
+    /// Nil checks the unchanged commit.
+    var tree: String?
+    let command: String
+    let prepareCommand: String?
+}
+
+/// What the backlog executor needs from the verification; tests replace it.
+@MainActor protocol AutonomyBacklogVerifying: AnyObject {
+    func runTests(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String
+    /// `testsFailed` and `timedOut` speak about the command; `commandFailed` about the preparation of the base commit.
+    func runProjectCheck(_ check: AutonomyProjectCheck) async throws(AutonomyVerificationFailure) -> String
+    /// Builds through the project's own queue and returns the batch, which waits for its publication.
+    func buildBranch(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String
+    func publishBranch(_ candidate: AutonomyCandidate, batchID: String, gitIntegrity: String) async throws(AutonomyVerificationFailure) -> String
+    func pushCommit(_ commit: String, to branch: String, repository: String) async throws(AutonomyVerificationFailure)
+    func stop()
+}
+
 /// Host-side git for autonomous work. Settings of the repository can neither run a program nor change an answer.
 enum AutonomyGit {
     static func run(_ arguments: [String], in directory: String, input: Data? = nil, environment: [String: String] = [:],
@@ -71,6 +96,13 @@ enum AutonomyGit {
         catch { throw .git("\(arguments.first ?? ""): \(error)") }
         guard result.succeeded else { throw .git("\(arguments.first ?? ""): \(result.errors.prefix(300))") }
         return result.output
+    }
+    static func text(_ arguments: [String], in directory: String, input: Data? = nil, environment: [String: String] = [:]) async throws(AutonomyVerificationFailure) -> String {
+        line(try await run(arguments, in: directory, input: input, environment: environment))
+    }
+    static func changedFiles(from base: String, to tree: String, in repository: String) async throws(AutonomyVerificationFailure) -> [String] {
+        String(decoding: try await run(["diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-relative", "--ignore-submodules=none", "-z", base, tree, "--"], in: repository), as: UTF8.self)
+            .split(separator: "\0").map(String.init)
     }
     private static func line(_ data: Data) -> String { String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -89,9 +121,9 @@ enum AutonomyGit {
             return line(try await run(["write-tree"], in: worktree, environment: index))
         }
     }
-    /// The same change on a newer base; fails on a conflict.
-    static func rebase(_ tree: String, from base: String, onto newBase: String, in repository: String) async throws(AutonomyVerificationFailure) -> String {
-        let change = try await patch(from: base, to: tree, in: repository)
+    /// The same change on a newer base; fails on a conflict. `source` is another repository that holds the change.
+    static func rebase(_ tree: String, from base: String, onto newBase: String, in repository: String, source: String? = nil) async throws(AutonomyVerificationFailure) -> String {
+        let change = try await patch(from: base, to: tree, in: source ?? repository)
         return try await withIndex { index async throws(AutonomyVerificationFailure) in
             _ = try await run(["read-tree", newBase], in: repository, environment: index)
             _ = try await run(["apply", "--cached", "--3way", "--whitespace=nowarn", "-"], in: repository, input: change, environment: index)
@@ -132,7 +164,7 @@ enum AutonomyGit {
 
 /// Verifies, builds and publishes a candidate in three separate sandboxes, without any model. Each one is planned from the
 /// project's settings at that moment, and a stage whose rights change while it runs is ended at once.
-@MainActor final class AutonomyVerificationRunner: AutonomyVerifying {
+@MainActor final class AutonomyVerificationRunner: AutonomyVerifying, AutonomyBacklogVerifying {
     enum Stage: String, CaseIterable, Sendable {
         /// The candidate's own tests: untrusted code without network, signing, GitHub or the repository.
         case tests
@@ -168,7 +200,7 @@ enum AutonomyGit {
         let log: String
     }
 
-    static let testTimeout: TimeInterval = 2700, buildTimeout: TimeInterval = 3600, publishTimeout: TimeInterval = 300
+    static let testTimeout: TimeInterval = 2700, buildTimeout: TimeInterval = 3600, publishTimeout: TimeInterval = 300, projectCheckTimeout: TimeInterval = 900
     private weak var model: WorkspaceModel?
     private let project: () -> Project?
     /// Tests answer themselves instead of starting a process.
@@ -177,6 +209,10 @@ enum AutonomyGit {
     private var session = UUID()
     private(set) var isPushing = false
     private var stoppedWhilePushing = false
+    /// Prepared copies of base commits, and the hash of each. Every sandbox may write to the app's cache folder, so a copy counts
+    /// only while its files are the ones this start of the app prepared.
+    var checkCache = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/Switchboard/autonomy-verify-cache", isDirectory: true)
+    private var preparedCopies: [String: String] = [:]
 
     init(model: WorkspaceModel, project: @escaping () -> Project?) { self.model = model; self.project = project }
 
@@ -215,7 +251,7 @@ enum AutonomyGit {
     }
 
     static func sandbox(_ stage: Stage, project: Project, workspace: String, reads: [String], closed: [String], workerID: String,
-                        helper: Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>, resources: URL?) throws(AutonomyVerificationFailure) -> Sandbox {
+                        opensNetwork: Bool = false, helper: Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>, resources: URL?) throws(AutonomyVerificationFailure) -> Sandbox {
         var project = project
         // A role may write to its project's folder; for the tests that is the copy, never the repository.
         if stage == .tests { project.path = workspace }
@@ -246,10 +282,13 @@ enum AutonomyGit {
         guard mediated.isDisjoint(with: forbidden) else { throw .notAllowed("command") }
         if stage == .build, !mediated.contains("codesign") { throw .notAllowed("apple-signing") }
         if stage == .publish, !mediated.contains("git") { throw .notAllowed("github") }
-        return Sandbox(launch: .init(plan: plan, helper: verified), blocksNetwork: stage == .tests)
+        return Sandbox(launch: .init(plan: plan, helper: verified), blocksNetwork: stage == .tests && !opensNetwork)
     }
 
-    private struct Workspace { let stage: Stage; let path: String; let reads: [String]; let workerID: String }
+    private struct Workspace { let stage: Stage; let path: String; let reads: [String]; let workerID: String
+        /// Only for the user's own preparation of an unchanged commit.
+        var opensNetwork = false
+    }
     private func currentProject() throws(AutonomyVerificationFailure) -> Project {
         guard let project = project() else { throw .notAllowed("project") }
         return project
@@ -259,7 +298,7 @@ enum AutonomyGit {
         let project = try currentProject(), watchdog = model.autonomyWatchdog.watchdog.folder.path
         let closed = workspace.stage == .tests ? [project.path, model.autonomyWatchdog.dataFolder.path, model.hostBundle.bundle.path] : [watchdog]
         return try Self.sandbox(workspace.stage, project: project, workspace: workspace.path, reads: workspace.reads, closed: closed,
-                                workerID: workspace.workerID, helper: model.proposalBoundaryHelper(), resources: model.proposalBoundaryResources)
+                                workerID: workspace.workerID, opensNetwork: workspace.opensNetwork, helper: model.proposalBoundaryHelper(), resources: model.proposalBoundaryResources)
     }
 
     // MARK: - Processes
@@ -404,6 +443,51 @@ enum AutonomyGit {
         guard result.log.firstMatch(of: #/Test run with [1-9]\d* tests?\b/#) != nil else { throw .noTests }
         return result.log
     }
+
+    // MARK: - V1: the project's own command
+
+    func runProjectCheck(_ check: AutonomyProjectCheck) async throws(AutonomyVerificationFailure) -> String {
+        let session = session
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("autonomy-check-" + UUID().uuidString.lowercased(), isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        if let prepare = check.prepareCommand {
+            let source = try await preparedCopy(check, prepare, session: session)
+            // Clones on APFS, so even large dependencies take no space.
+            let copy = GitRunner(executable: "/bin/cp", timeout: 300, passesDirectoryFlag: false)
+            guard let result = try? await copy.run(["-cR", source.path, folder.path], in: folder.deletingLastPathComponent().path), result.succeeded else { throw .files("copy") }
+        } else {
+            try await Self.extract([], of: check.baseSHA, from: check.repository, to: folder)
+        }
+        if let tree = check.tree {
+            let patch = try await AutonomyGit.patch(from: check.baseSHA, to: tree, in: check.repository)
+            _ = try await AutonomyGit.run(["apply", "--whitespace=nowarn", "-"], in: folder.path, input: patch,
+                                          environment: ["GIT_CEILING_DIRECTORIES": folder.deletingLastPathComponent().path])
+        }
+        let result = try await runShell(check.command, in: folder, subfolder: check.subfolder, opensNetwork: false, session: session)
+        guard result.status == 0 else { throw .testsFailed(log: result.log) }
+        return result.log
+    }
+    /// The base commit with its dependencies, made once. The user's command runs there with network, before any change of an agent exists in it.
+    private func preparedCopy(_ check: AutonomyProjectCheck, _ command: String, session: UUID) async throws(AutonomyVerificationFailure) -> URL {
+        let project = checkCache.appendingPathComponent(check.projectID.uuidString.lowercased(), isDirectory: true)
+        let folder = project.appendingPathComponent(check.baseSHA, isDirectory: true), key = folder.path + "\0" + command
+        func digest() async -> String? { try? await Task.detached(operation: { try AutonomyWatchdog.bundleSHA256(at: folder) }).value }
+        if let known = preparedCopies[key], await digest() == known { return folder }
+        preparedCopies = preparedCopies.filter { !$0.key.hasPrefix(project.path + "/") }
+        // Copies of older commits have no use.
+        try? FileManager.default.removeItem(at: project)
+        try await Self.extract([], of: check.baseSHA, from: check.repository, to: folder)
+        let result = try await runShell(command, in: folder, subfolder: check.subfolder, opensNetwork: true, session: session)
+        guard result.status == 0 else { throw .commandFailed(status: result.status, log: result.log) }
+        guard let hash = await digest() else { throw .files("prepared copy") }
+        preparedCopies[key] = hash
+        return folder
+    }
+    private func runShell(_ command: String, in folder: URL, subfolder: String?, opensNetwork: Bool, session: UUID) async throws(AutonomyVerificationFailure) -> Completion {
+        let workspace = Workspace(stage: .tests, path: folder.path, reads: [], workerID: Self.workerID(), opensNetwork: opensNetwork)
+        return try await run(workspace, "/bin/sh", ["-c", "cd \"$1\" && exec /bin/sh -c \"$2\"", "sh", subfolder ?? ".", command], timeout: Self.projectCheckTimeout, session: session)
+    }
+
     private static func workerID() -> String { "verify-" + UUID().uuidString.lowercased().prefix(8) }
 
     // MARK: - V2: build
@@ -425,8 +509,15 @@ enum AutonomyGit {
     }
 
     func build(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> AutonomyStagedBuild {
-        let session = session, repository = try currentProject().path
+        let repository = try currentProject().path
         guard let model else { throw .revoked }
+        return try await stage(submit(candidate, needsLive: true), repository: repository, model: model)
+    }
+    /// The user decided about this branch, so the batch waits for no live check.
+    func buildBranch(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String { try await submit(candidate, needsLive: false) }
+
+    private func submit(_ candidate: AutonomyCandidate, needsLive: Bool) async throws(AutonomyVerificationFailure) -> String {
+        let session = session, repository = try currentProject().path
         guard try await AutonomyGit.main(in: repository) == candidate.baseSHA else { throw .staleBase }
         // The queue runs its oldest task first; another chat's tests must never run with these rights. A batch that awaits its live
         // check runs nothing; the slot tells whether somebody still works on it.
@@ -442,7 +533,7 @@ enum AutonomyGit {
             do {
                 try bytes.write(to: patch)
                 try JSONEncoder().encode(Manifest(id: task, title: candidate.title, base: candidate.baseSHA, patch: patch.path, checks: [.init(kind: "build", filters: [])],
-                                                  needs_live: true, restrictions: ["allow_tests": false])).write(to: manifest)
+                                                  needs_live: needsLive, restrictions: ["allow_tests": false])).write(to: manifest)
             } catch { throw .files(error.localizedDescription) }
             let workspace = Workspace(stage: .build, path: repository, reads: [scripts.path, folder.path], workerID: Self.workerID())
             let queue = Self.queueArguments(scripts, repository)
@@ -451,8 +542,8 @@ enum AutonomyGit {
                 guard result.status == 0 else { throw .commandFailed(status: result.status, log: result.log) }
             }
             guard let entry = VerificationQueueIO.readStatus(projectPath: repository).status?.tasks.first(where: { $0.id == task }),
-                  entry.status == "awaiting_live", let batch = entry.batch_id, Self.isPlainName(batch) else { throw .bundle("not_built") }
-            return try await stage(batch, repository: repository, model: model)
+                  entry.status == (needsLive ? "awaiting_live" : "verified"), let batch = entry.batch_id, Self.isPlainName(batch) else { throw .bundle("not_built") }
+            return batch
         }
     }
     private static func isPlainName(_ name: String) -> Bool { !name.isEmpty && !name.hasPrefix(".") && name.utf8.allSatisfy { $0 != 0 && $0 != UInt8(ascii: "/") } }
@@ -533,26 +624,52 @@ enum AutonomyGit {
                 let confirmed = try await run(workspace, "/usr/bin/env", queue + ["confirm-live", batchID, file.path], timeout: Self.publishTimeout, session: session)
                 guard confirmed.status == 0 else { throw .commandFailed(status: confirmed.status, log: confirmed.log) }
             }
-            // The step before may have taken a while.
-            guard try AutonomyGit.integrity(of: repository) == gitIntegrity else { throw .tampered }
-            guard session == self.session, !Task.isCancelled else { throw .revoked }
-            isPushing = true; stoppedWhilePushing = false
-            defer { isPushing = false }
-            do {
-                let pushed = try await run(workspace, "/usr/bin/env", queue + ["publish", batchID, "--message", candidate.title, "--expected-remote-base", candidate.baseSHA],
-                                           timeout: Self.publishTimeout, session: session, interruptible: false)
-                let attempt = Self.attemptedCommit(batchID, repository: repository)
-                guard !stoppedWhilePushing else { throw AutonomyVerificationFailure.uncertain("stopped") }
-                if pushed.status == 0, let attempt, attempt.confirmed { return attempt.commit }
-                // Without a record the script refused before it pushed.
-                throw attempt == nil ? AutonomyVerificationFailure.commandFailed(status: pushed.status, log: pushed.log) : .uncertain("unconfirmed")
-            } catch {
-                let failure = error as? AutonomyVerificationFailure ?? .uncertain("unknown")
-                switch failure {
-                case .revoked, .timedOut, .processesAlive: throw .uncertain(failure.code)
-                default: throw failure
-                }
+            return try await push(candidate, batchID: batchID, gitIntegrity: gitIntegrity, workspace: workspace, queue: queue, session: session)
+        }
+    }
+    private func push(_ candidate: AutonomyCandidate, batchID: String, gitIntegrity: String, workspace: Workspace, queue: [String],
+                      session: UUID) async throws(AutonomyVerificationFailure) -> String {
+        let repository = workspace.path
+        // The step before may have taken a while.
+        guard try AutonomyGit.integrity(of: repository) == gitIntegrity else { throw .tampered }
+        guard session == self.session, !Task.isCancelled else { throw .revoked }
+        isPushing = true; stoppedWhilePushing = false
+        defer { isPushing = false }
+        do {
+            let pushed = try await run(workspace, "/usr/bin/env", queue + ["publish", batchID, "--message", candidate.title, "--expected-remote-base", candidate.baseSHA],
+                                       timeout: Self.publishTimeout, session: session, interruptible: false)
+            let attempt = Self.attemptedCommit(batchID, repository: repository)
+            guard !stoppedWhilePushing else { throw AutonomyVerificationFailure.uncertain("stopped") }
+            if pushed.status == 0, let attempt, attempt.confirmed { return attempt.commit }
+            // Without a record the script refused before it pushed.
+            throw attempt == nil ? AutonomyVerificationFailure.commandFailed(status: pushed.status, log: pushed.log) : .uncertain("unconfirmed")
+        } catch {
+            let failure = error as? AutonomyVerificationFailure ?? .uncertain("unknown")
+            switch failure {
+            case .revoked, .timedOut, .processesAlive: throw .uncertain(failure.code)
+            default: throw failure
             }
         }
+    }
+
+    // MARK: - Branches that the user publishes
+
+    func publishBranch(_ candidate: AutonomyCandidate, batchID: String, gitIntegrity: String) async throws(AutonomyVerificationFailure) -> String {
+        let session = session, repository = try currentProject().path
+        guard Self.isPlainName(batchID) else { throw .bundle("batch") }
+        guard try await AutonomyGit.main(in: repository) == candidate.baseSHA else { throw .staleBase }
+        let scripts = try await materializeScripts(candidate.baseSHA, repository: repository)
+        let workspace = Workspace(stage: .publish, path: repository, reads: [scripts.path], workerID: Self.workerID())
+        return try await push(candidate, batchID: batchID, gitIntegrity: gitIntegrity, workspace: workspace, queue: Self.queueArguments(scripts, repository), session: session)
+    }
+    /// Never forced: the remote refuses a branch that went on without this commit.
+    func pushCommit(_ commit: String, to branch: String, repository: String) async throws(AutonomyVerificationFailure) {
+        guard !isPushing else { throw .queueBusy }
+        let workspace = Workspace(stage: .publish, path: repository, reads: [], workerID: Self.workerID())
+        isPushing = true; stoppedWhilePushing = false
+        defer { isPushing = false }
+        let result = try await run(workspace, "/usr/bin/env", ["git", "push", "--no-verify", "origin", commit + ":refs/heads/" + branch], timeout: Self.publishTimeout,
+                                   session: session, interruptible: false)
+        guard result.status == 0 else { throw .commandFailed(status: result.status, log: result.log) }
     }
 }

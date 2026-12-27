@@ -435,6 +435,7 @@ struct PermissionsDocSyncTests {
             "Sources/AppCore/AutonomyConflictGraph.swift", "Sources/AppCore/AgentRoles.swift",
             "Sources/AppUI/AutonomyPlanQueueReconciler.swift", "ChatDirectoryRuntime/backlog.py",
             "Sources/AppCore/AutonomyBacklogGroomer.swift", "Sources/AppUI/AutonomyBacklogGroomingHandling.swift",
+            "Sources/AppUI/CoordinatorAccessHandling.swift", "Sources/AppUI/AutonomyBacklogExecutor.swift",
             "WatchdogRuntime/switchboard-watchdog.sh", "Tests/AppCoreTests/PermissionsDocSyncTests.swift",
             "Tests/AppCoreTests/AutonomyWatchdogTests.swift", "Tests/AppUITests/AutonomyWatchdogTests.swift",
         ]

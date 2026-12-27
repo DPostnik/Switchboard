@@ -155,9 +155,11 @@ import Observation
         let profile: AgentPermissionProfile
         let scope: CoordinatorApprovalClassifier.Scope
     }
-    /// The rights and folders of the chat, from the app's own state; nil for a chat the coordinator does not control.
+    /// The rights and folders of the chat, from the app's own state; nil for a chat the coordinator does not control. A request of an
+    /// autonomous worker ends its work, so no model may answer it.
     private func accessBasis(_ action: PendingAction) -> AccessBasis? {
         guard let chat = chat(action.threadID), !chat.isCoordinator, !chat.isArchived, !chat.isScheduledRecord,
+              chat.autonomyBacklogItemKey == nil, chat.autonomyIncidentID == nil,
               let project = project(chat.projectID), let folder = workingDirectory(forChat: chat.id) else { return nil }
         let connection = action.interaction.session.connection
         return AccessBasis(profile: runningProfile(chat.permissions(in: project, catalog: roleCatalog, sharedRoots: sharedRoots), agent: connection),

@@ -197,9 +197,9 @@ Do not reopen these without the user. Full specifications live in the topic guid
   without tools; `live` (Switchboard only) runs `autonomy-fix-worker`, 3 `nono` stages, independent evaluation, idle
   restart and 10-min soak before publish; protected paths or `PendingAction` quarantine (`channel3-tools.md`).
 - **Backlog grooming (2026-12-26):** `autonomyBacklogGroomV1` has no tools and writes no file (10/hour, 40/day; `off` projects are never read); only the user (a click in Overview or a coordinator turn) makes an item `ready`.
-- **Backlog execution (2026-12-27; rules only, nothing starts one yet):** only items the user made `ready`, as `autonomy-backlog-worker`:
-  the chat role without `github`/`apple-signing`/connectors/add-ons, without secrets if the project has any; closed for Operator,
-  Reader or no sandbox. `AutonomyLaunchGate`, one run per item, conflict locks, no rerun of finished content (`channel3-tools.md`).
+- **Backlog execution (2026-12-27, project mode `branchOnly` or higher):** `AutonomyBacklogExecutor` does only items the user made `ready`, as `autonomy-backlog-worker`
+  (chat role without `github`/`apple-signing`/connectors/add-ons/secrets; closed for Operator, Reader or no sandbox), in a standalone clone; the user merges. `AutonomyLaunchGate`, conflict locks,
+  `ChatDirectory` guard (no restart, control or backlog writes); `CoordinatorAccessHandling` never answers its cards, a `PendingAction` quarantines (`channel3-tools.md`).
 - **Other standing decisions:** sub-agents inherit parent rights; newer stored rights fail closed on
   downgrade; other surfaces (dictation, Web, plans, cross-review, backlog, cards) live in section 5 guides.
 

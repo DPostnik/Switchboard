@@ -9,6 +9,11 @@ public enum AutonomyFixEvaluator {
     public static let maximumDiffBytes = 32_768
     /// The largest change that the worker's own provider may judge when no other provider can.
     public static let maximumSameProviderDiffBytes = 16_384
+    /// A backlog task is a feature and not a repair, so its change may be larger: the most that may go on at all, that a model may
+    /// judge, and that the worker's own provider may judge.
+    public static let backlogMaxDiffBytes = 128_000
+    public static let backlogMaxEvaluatorDiffBytes = 64_000
+    public static let backlogMaxSameProviderDiffBytes = 32_768
     public static let maximumLogBytes = 8_192
     public static let maximumOutputBytes = 16_384
     public static let maximumFindings = 8
@@ -33,19 +38,19 @@ public enum AutonomyFixEvaluator {
 
     /// Checks the change from `baseSHA` to `candidate` (a commit or tree). An error also means that the fix must not go on.
     public static func check(from baseSHA: String, to candidate: String, in repository: String,
-                             protectedPaths: AutonomyProtectedPaths) async throws(AutonomyProtectedPaths.Failure) -> Check {
+                             protectedPaths: AutonomyProtectedPaths, maxDiffBytes: Int = maximumDiffBytes) async throws(AutonomyProtectedPaths.Failure) -> Check {
         let violations = try await protectedPaths.violations(from: baseSHA, to: candidate, in: repository)
         // Repository settings and attributes must not change the format or hide a file.
         let diff = try await AutonomyProtectedPaths.git(
             ["-c", "core.quotePath=false", "diff", "--no-color", "--no-renames", "--text", "--unified=3", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/",
              "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none", "--submodule=short", baseSHA, candidate, "--"], in: repository)
-        return check(diff: diff, violations: violations)
+        return check(diff: diff, violations: violations, maxDiffBytes: maxDiffBytes)
     }
 
-    static func check(diff: Data, violations: [AutonomyProtectedPaths.Violation] = []) -> Check {
+    static func check(diff: Data, violations: [AutonomyProtectedPaths.Violation] = [], maxDiffBytes: Int = maximumDiffBytes) -> Check {
         let protected = violations.map(Refusal.protectedPath)
         guard !diff.isEmpty else { return .quarantined(protected + [.emptyDiff]) }
-        guard diff.count <= maximumDiffBytes else { return .quarantined(protected + [.diffTooLarge(bytes: diff.count)]) }
+        guard diff.count <= maxDiffBytes else { return .quarantined(protected + [.diffTooLarge(bytes: diff.count)]) }
         guard !diff.contains(0), let text = String(data: diff, encoding: .utf8), let files = parse(text) else { return .quarantined(protected + [.unreadableDiff]) }
         // The prefix of a diff line would hide a secret from the patterns that start at the beginning of a line.
         let contents = files.flatMap(\.hunks).flatMap { $0 }.map(\.text).joined(separator: "\n")
@@ -227,10 +232,10 @@ public enum AutonomyFixEvaluator {
     }
     /// Another provider than the worker's; the worker's own one only for a small change when no other has quota.
     public static func select(_ candidates: [AutonomyQuotaRouter.Candidate], order: [AgentID] = AutonomyQuotaRouter.defaultOrder,
-                              worker: AgentConnectionID, diffBytes: Int) -> Selection {
+                              worker: AgentConnectionID, diffBytes: Int, maxSameProviderDiffBytes: Int = maximumSameProviderDiffBytes) -> Selection {
         // A second account of the same provider is no independent check.
         let independent = AutonomyQuotaRouter.select(candidates, order: order, excluding: worker).filter { $0.connection.agent != worker.agent }
-        guard independent.isEmpty, diffBytes <= maximumSameProviderDiffBytes else { return Selection(candidates: independent, sameProviderFallback: false) }
+        guard independent.isEmpty, diffBytes <= maxSameProviderDiffBytes else { return Selection(candidates: independent, sameProviderFallback: false) }
         let own = AutonomyQuotaRouter.select(candidates.filter { $0.connection.agent == worker.agent }, order: order)
         return Selection(candidates: own, sameProviderFallback: !own.isEmpty)
     }

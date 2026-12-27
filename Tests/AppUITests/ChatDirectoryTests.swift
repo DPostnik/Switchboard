@@ -333,6 +333,45 @@ func theFixWorkerControlsNeitherTheAppNorOtherChats(connection: AgentConnectionI
     #expect(sent.contains(ChatDirectory.Flag.diagnosticsProject))
 }
 
+/// Either the worker's role or the item of the chat is enough, also when the chat has a wider role.
+@Test(arguments: [AgentConnectionID.appClaude, .originalCodex, AgentIntegrationFactory.antigravityProfile.connection], [true, false]) @MainActor
+func theBacklogWorkerControlsNothingAndOnlyReadsTheBacklog(connection: AgentConnectionID, byRole: Bool) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = WorkspaceModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
+    let host = try fakeHostApp(in: root)
+    model.hostBundle = (host.bundle, host.executable)
+    var project = Project(path: root.path)
+    project.chatRoleID = AgentRoleID.developer
+    var chat = Chat(session: .init(connection: connection, nativeID: UUID().uuidString), projectID: project.id, title: "Item", model: "")
+    chat.roleID = byRole ? AgentRoleID.autonomyBacklogWorker : AgentRoleID.fullOperator
+    chat.autonomyBacklogItemKey = byRole ? nil : "item"
+    var plain = Chat(session: .init(connection: connection, nativeID: UUID().uuidString), projectID: project.id, title: "Plain", model: "")
+    plain.roleID = AgentRoleID.fullOperator
+    model.state.projects = [project]; model.state.chats = [chat, plain]
+    defer { ChatReferences.remove(chat: chat.id); ChatReferences.remove(chat: plain.id) }
+
+    typealias Flag = ChatDirectory.Flag
+    let forbidden = [Flag.handoffInbox, Flag.handoffPlans, Flag.crossReviewInbox, Flag.planReview, Flag.chatArchive, Flag.chatControl, Flag.chatControlToken, Flag.codingWorker,
+                     Flag.appState, Flag.scheduleControl, Flag.backlogAllowWrites]
+    let role = chat.resolvedRole(in: project, catalog: model.roleCatalog), permissions = role.profile(for: project, catalog: model.roleCatalog)
+    func reserved(coordinator: Bool) throws -> [String] {
+        try #require(model.initialChatDirectoryArguments(id: chat.id, agent: connection, projectPath: root.path, projectID: project.id, projectName: project.name, permissions: permissions,
+                                                         roleID: role.id, coordinator: coordinator, autonomousBacklog: !byRole, script: directoryServer))
+    }
+    let sent = try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer))
+    #expect(try reserved(coordinator: false) == sent)
+    for arguments in [sent, try reserved(coordinator: false), try reserved(coordinator: true)] {
+        for flag in forbidden { #expect(!arguments.contains(flag), "\(flag)") }
+        #expect(arguments.contains(Flag.noRestart) && arguments.contains(Flag.backlogProject) && arguments.contains(Flag.diagnosticsProject))
+    }
+    // The same rights without the mark have all of it, so the checks above prove something.
+    let usual = try #require(model.chatDirectoryArguments(for: plain.id, script: directoryServer))
+    for flag in [Flag.handoffInbox, Flag.handoffPlans, Flag.appState, Flag.scheduleControl, Flag.backlogAllowWrites] { #expect(usual.contains(flag), "\(flag)") }
+    #expect(!usual.contains(Flag.noRestart))
+}
+
 @Test(arguments: [AgentConnectionID.appClaude, .originalCodex]) @MainActor
 func reservedChatToolScopeMatchesItsFirstSend(connection: AgentConnectionID) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
