@@ -61,23 +61,24 @@ import Testing
         let short = try #require(rows(host).first { $0.chatID == "short" })
         let long = try #require(rows(host).first { $0.chatID == "long" })
         let worktree = try #require(rows(host).first { $0.chatID == "worktree" })
-        let height = long.frame.height
+        let longHeight = long.frame.height
+        let shortHeight = short.frame.height
         // On 1x displays (e.g. headless CI) SwiftUI pixel-rounds fractional row frames to whole points (up to 1 pt);
         // keep the strict `< 1` check on Retina (backingScaleFactor > 1).
-        func matchesHeight(_ actual: CGFloat) -> Bool {
-            window.backingScaleFactor <= 1 ? abs(actual - height) <= 1 : abs(actual - height) < 1
+        func matchesHeight(_ actual: CGFloat, _ expected: CGFloat) -> Bool {
+            window.backingScaleFactor <= 1 ? abs(actual - expected) <= 1 : abs(actual - expected) < 1
         }
-        #expect(height >= 40 && height <= 44)
-        #expect(matchesHeight(short.frame.height))
-        #expect(matchesHeight(worktree.frame.height))
+        #expect(longHeight >= 40 && longHeight <= 44)
+        #expect(shortHeight >= 24 && shortHeight < longHeight)
+        #expect(matchesHeight(worktree.frame.height, shortHeight))
         #expect(worktree.toolTip?.contains("/tmp/wt/sidebar/chat-abcdef") == true)
         for index in 0..<6 {
             model.state.chats[1].unreadCompletionID = index.isMultiple(of: 2) ? "response" : nil
             model.showingJobs = index.isMultiple(of: 2)
             window.setContentSize(NSSize(width: index.isMultiple(of: 2) ? 900 : 1100, height: 700))
             #expect(await settle())
-            #expect(matchesHeight(long.frame.height))
-            #expect(matchesHeight(short.frame.height))
+            #expect(matchesHeight(long.frame.height, longHeight))
+            #expect(matchesHeight(short.frame.height, shortHeight))
             #expect(long.accessibilityLabel() == title)
             #expect(long.hitTest(NSPoint(x: long.frame.midX, y: long.frame.midY)) === long)
         }
