@@ -333,7 +333,8 @@ import AppTranscript
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 700), styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
-    let host = NSHostingView(rootView: WorkspaceView(model: model)); host.sceneBridgingOptions = .all
+    let host = NSHostingView(rootView: WorkspaceView(model: model).transaction { $0.disablesAnimations = true })
+    host.sceneBridgingOptions = .all
     window.contentView = host
     window.orderBack(nil); defer { window.orderOut(nil) }
     func find<T: NSView>(_ type: T.Type, in view: NSView?) -> T? { view.flatMap { root in (root as? T) ?? root.subviews.lazy.compactMap { find(type, in: $0) }.first } }
@@ -543,10 +544,12 @@ private func noCardPushesTheChatOutOfTheWindow(card: ChatCard) async throws {
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1300, height: 850),
                           styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
-    let host = NSHostingView(rootView: WorkspaceView(model: model)); host.sceneBridgingOptions = .all
+    let host = NSHostingView(rootView: WorkspaceView(model: model).transaction { $0.disablesAnimations = true })
+    host.sceneBridgingOptions = .all
     window.contentView = host
-    // Keep the layout window offscreen and pump the run loop / CA transactions explicitly so SwiftUI's
-    // `.inspector` does not wait on a WindowServer display link that pauses when the display is asleep or locked.
+    // Disable SwiftUI animations and keep the layout window offscreen with explicit run-loop / CA flushes:
+    // animated `.inspector` expansion runs a ~450 ms NSSplitViewController display-link animation that stalls
+    // once the display sleeps under a locked screen (CGSSessionScreenIsLocked=Yes).
     func flushLayout() {
         RunLoop.main.run(until: Date().addingTimeInterval(0.005))
         CATransaction.flush()
