@@ -285,7 +285,7 @@ struct RemoteChatCacheKey: Equatable {
             attentionByProject[projectID] = list
         }
         let appVersion = AppVersion.current.remote
-        let waitingByProject = remoteWaiting(), runIndex = RoutineRunIndex(runs: jobLedger.runs, selectedJobID: nil)
+        let waitingByProject = remoteWaiting(projects), eventsByProject = remoteAutonomyEvents(projects), runIndex = RoutineRunIndex(runs: jobLedger.runs, selectedJobID: nil)
         return RemoteSnapshot(projects: selected.map {
             let defaultModel = defaultModel($0.id)
             var project = RemoteProject(id: $0.id.uuidString, name: $0.name, canCreateChat: canCreateRemoteChat)
@@ -300,6 +300,7 @@ struct RemoteChatCacheKey: Equatable {
                 addOns: Self.remoteAddOnOptions(allowedAddOnsByProject[$0.id] ?? []), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns($0)))
             project.attention = attentionByProject[$0.id]
             project.waiting = waitingByProject[$0.id]
+            project.autonomyEvents = eventsByProject[$0.id]
             if $0.hasOverviewModule, !$0.isHidden { project.overview = remoteOverview($0, runIndex) }
             if $0.isHidden { project.hidden = true }
             if ChatDirectory.supportsVerifyBuild(projectPath: $0.path) { project.supportsVerifyBuild = true }
@@ -337,10 +338,39 @@ struct RemoteChatCacheKey: Equatable {
     private func remoteCanRestore(_ chat: Chat, in project: UUID) -> Bool? {
         chat.projectID == project && !chat.isScheduledRecord && chat.chatSearch != true ? true : nil
     }
-    /// The page's entries that no other published field carries, by project. An entry without a known project stays on the Mac.
-    private func remoteWaiting() -> [UUID: [RemoteWaitingItem]] {
+    /// The shared project that carries an autonomy event of `owner`. An event of the whole app goes to the first visible one.
+    private func remoteEventProject(_ owner: UUID?, shared projects: Set<String>) -> UUID? {
+        if let owner { return projects.contains(owner.uuidString) ? owner : nil }
+        return state.visibleProjects.first { projects.contains($0.id.uuidString) }?.id
+    }
+    /// The entries of the page that the web client counts too.
+    func remoteWaitingCount(_ projects: Set<String>) -> Int {
+        overviewWaiting.count { entry in
+            if case .autonomyEvent(let event) = entry.item { return remoteEventProject(event.projectID, shared: projects) != nil }
+            return entry.project.map { projects.contains($0.uuidString) } == true
+        }
+    }
+    /// A chat of a project that is not shared stays on the Mac.
+    private func remoteChatID(_ id: String?, shared projects: Set<String>) -> String? {
+        id.flatMap(chat).flatMap { projects.contains($0.projectID.uuidString) ? $0.id : nil }
+    }
+    private func remoteAutonomyEvents(_ projects: Set<String>) -> [UUID: [RemoteAutonomyEvent]] {
+        let shared = autonomyIntake.overviewEvents.lazy.compactMap { event in self.remoteEventProject(event.projectID, shared: projects).map { (project: $0, event: event) } }
+        return shared.prefix(RemoteAutonomyEvent.snapshotLimit).reduce(into: [:]) { result, entry in
+            let event = entry.event, chatID = remoteChatID(event.chatID, shared: projects)
+            result[entry.project, default: []].append(RemoteAutonomyEvent(
+                id: event.id.uuidString.lowercased(), kind: event.kind.rawValue, tone: event.tone.rawValue, title: event.title, detail: event.detail,
+                chatID: chatID, canRestoreChat: chatID.flatMap(chat).flatMap { remoteCanRestore($0, in: entry.project) }, planID: event.planID,
+                needsAttention: event.needsAttention, resolved: event.resolvedAt == nil ? nil : true, occurrences: event.occurrences,
+                at: Self.remoteTimestampFormatter.string(from: event.updatedAt)))
+        }
+    }
+    /// The page's entries that no other published field carries, by project. An entry without a known project stays on the Mac,
+    /// except an autonomy event (`remoteEventProject`).
+    private func remoteWaiting(_ projects: Set<String>) -> [UUID: [RemoteWaitingItem]] {
         var result: [UUID: [RemoteWaitingItem]] = [:]
-        for (project, entry) in overviewWaiting {
+        for (owner, entry) in overviewWaiting {
+            let project = if case .autonomyEvent(let event) = entry { remoteEventProject(event.projectID, shared: projects) } else { owner }
             guard let project, result[project, default: []].count < RemoteWaitingItem.projectLimit else { continue }
             let item: RemoteWaitingItem
             switch entry {
@@ -351,6 +381,10 @@ struct RemoteChatCacheKey: Equatable {
             case .pullRequest(let alert):
                 item = RemoteWaitingItem(id: alert.id.uuidString.lowercased(), kind: "pullRequest", title: "#\(alert.number) \(alert.title)",
                                          state: alert.kind.rawValue, chat: alert.chatID, url: alert.url.isEmpty ? nil : alert.url)
+            case .autonomyEvent(let event):
+                let chatID = remoteChatID(event.chatID, shared: projects)
+                item = RemoteWaitingItem(id: event.id.uuidString.lowercased(), kind: "autonomyEvent", title: event.title, detail: event.detail, state: event.tone.rawValue,
+                                         chat: chatID, canRestoreChat: chatID.flatMap(chat).flatMap { remoteCanRestore($0, in: project) })
             case .notice(let notice):
                 item = RemoteWaitingItem(id: notice.id.uuidString.lowercased(), kind: "notice", title: notice.title, detail: notice.detail, chat: notice.threadID)
             }

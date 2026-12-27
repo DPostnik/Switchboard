@@ -242,6 +242,22 @@ def search_tools_for(options):
     return upgraded
 
 
+def coordinator_state_available(options):
+    """The app's plans and tasks (`coordinator-state.json`) are only for the Overview coordinator with app state."""
+    return app_state_available(options) and bool(getattr(options, "coordinator", False))
+
+
+def chat_tools_for(options):
+    if not coordinator_state_available(options):
+        return TOOLS
+    upgraded = copy.deepcopy(TOOLS)
+    upgraded[0]["inputSchema"]["properties"]["include_coordinator_state"] = {
+        "type": "boolean",
+        "description": "Add what the app works on now: decisions, plans, queue, tasks, events",
+    }
+    return upgraded
+
+
 LIST_SCHEDULED_JOBS_TOOL = {
     "name": "list_scheduled_jobs",
     "description": "Read-only list of Switchboard scheduled jobs with resolved roles, browser import policy, next_run, and recent runs. "
@@ -1077,13 +1093,14 @@ CHAT_CONTROL_TOOLS = [
         ["plan_id", "reason"], for_chat=False),
     _chat_control_tool(
         "queue_plan",
-        "Queue a plan that has not started; its first step launches after `after_plan_id` ends well, and later steps follow unless `auto_advance` is false.",
-        {"plan_id": {"type": "string"}, "after_plan_id": {"type": "string"}, "auto_advance": {"type": "boolean"},
+        "Start a new plan after one plan or chat ends well; `auto_advance` false: only its first step.",
+        {"plan_id": {"type": "string"}, "after_plan_id": {"type": "string"}, "after_chat_id": {"type": "string"},
+         "priority": {"type": "string", "enum": ["normal", "back_of_queue"]}, "auto_advance": {"type": "boolean"},
          "reopen_dismissed_step_id": {"type": "string"}},
-        ["plan_id", "after_plan_id", "reason"], for_chat=False),
+        ["plan_id", "reason"], for_chat=False),
     _chat_control_tool(
         "dequeue_plan",
-        "Take a plan out of the queue; it then starts only on request.",
+        "Take a plan out of the queue.",
         {"plan_id": {"type": "string"}},
         ["plan_id", "reason"], idempotent=True, for_chat=False),
 ]
@@ -1341,7 +1358,7 @@ def handle(request, options):
         return {}
     if method == "tools/list":
         host = getattr(options, "host", None)
-        return {"tools": (TOOLS if getattr(options, "snapshot", None) else [])
+        return {"tools": (chat_tools_for(options) if getattr(options, "snapshot", None) else [])
                 + (search_tools_for(options) if getattr(options, "index", None) else [])
                 + ([INSPECT_TOOL] if getattr(options, "root", None) else [])
                 + ([DIAGNOSTICS_TOOL] if getattr(options, "diagnostics_project", None) else []) + ([APP_LOG_TOOL] if host else [])

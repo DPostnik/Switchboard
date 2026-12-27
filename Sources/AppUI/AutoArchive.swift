@@ -29,7 +29,7 @@ extension WorkspaceModel {
     }
 
     /// Active chats eligible for auto-archiving: done (`ChatState`), inactive longer than `autoArchiveInactivityThreshold`,
-    /// not pinned, protected, unread, open or running an active job, and not needed by an unfinished handoff plan. Never the coordinator.
+    /// not pinned, protected, unread, open or running an active job, and not needed by an unfinished handoff plan or by an event in Overview. Never the coordinator.
     func autoArchiveCandidates(now: Date = Date()) -> [String] {
         guard state.isAutoArchiveEnabled, !shuttingDown else { return [] }
         let context = chatStateContext()
@@ -62,6 +62,7 @@ extension WorkspaceModel {
                   canArchiveChat(chat.id),
                   chatState(chat, context) == .done,
                   !isChatProtectedByActiveHandoffPlan(chat),
+                  !autonomyIntake.overviewEventChatIDs.contains(chat.id),
                   !(chat.id == chatID && !showingPage),
                   !(chat.id == chatID && composer.hasMessage) else { return nil }
             return chat.id
@@ -126,6 +127,8 @@ extension WorkspaceModel {
             || isSummarizingArchiveChat(stepChat.id) {
             return .deferForLater
         }
+        // Overview still asks the user to look at this chat; an event without a question links to an archived chat just as well.
+        if autonomyIntake.openOverviewEvents.contains(where: { $0.chatID == stepChat.id }) { return .deferForLater }
         // Keep step chats with unresolved errors or open questions unread and unarchived.
         if step.result == .notDone || stepChat.lastTurnFailed == true {
             return .keepAndMarkEvaluated

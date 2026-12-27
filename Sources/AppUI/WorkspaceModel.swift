@@ -157,6 +157,7 @@ struct ChatRunState: Equatable {
     var chatArchiveDirectory = ChatArchiveInbox.directory
     var chatArchiveWatcher: DispatchSourceFileSystemObject?
     let accountLimitsSharing = AccountLimitsSharing()
+    let coordinatorStateSharing = CoordinatorStateSharing()
     /// Owner-only inbox for the coordinator's chat-control requests; tests point it at a temp folder.
     var chatControlDirectory = CoordinatorChatControlInbox.directory
     var chatControlWatcher: DispatchSourceFileSystemObject?
@@ -587,6 +588,8 @@ struct ChatRunState: Equatable {
     }
     private var newChatDrafts: [UUID: String] = [:]
     private var chatDrafts: [String: String] = [:]
+    /// When the unsent text of each chat last changed (`CoordinatorDeliveryGuard`); a chat without such text has no entry.
+    private(set) var chatDraftUpdatedAt: [String: Date] = [:]
     /// The composer's live text. It is not part of the model's publication: the editor writes it on every
     /// keystroke, and only the views bound to it (editor, placeholder, send and restore buttons) follow it.
     let composer = ComposerState()
@@ -598,10 +601,16 @@ struct ChatRunState: Equatable {
     /// Every change, typed or set, is kept for the chat (or the project's new chat) it belongs to.
     private func storeDraft(_ draft: String) {
         if let chatID {
-            chatDrafts[chatID] = draft.isEmpty ? nil : draft
+            setChatDraft(draft, for: chatID)
         } else if let projectID {
             newChatDrafts[projectID] = draft.isEmpty ? nil : draft
         }
+    }
+    /// Opening a chat stores its text again, which is no change.
+    private func setChatDraft(_ draft: String, for id: String) {
+        guard chatDrafts[id] ?? "" != draft else { return }
+        chatDrafts[id] = draft.isEmpty ? nil : draft
+        chatDraftUpdatedAt[id] = draft.isEmpty ? nil : Date()
     }
     /// Registered agent connections in the factory's order (`AgentIntegrationFactory.profiles`).
     let agentIDs: [AgentConnectionID]
@@ -1489,8 +1498,7 @@ struct ChatRunState: Equatable {
         guard let id, id != chatID else {
             composer.text = change(composer.text); return
         }
-        let updated = change(chatDrafts[id] ?? "")
-        chatDrafts[id] = updated.isEmpty ? nil : updated
+        setChatDraft(change(chatDrafts[id] ?? ""), for: id)
     }
     func draft(chatID id: String?) -> String {
         guard let id, id != chatID else { return composer.text }
@@ -1910,7 +1918,7 @@ struct ChatRunState: Equatable {
         setQueuePauseOwner(nil, for: id)
         usage.removeValue(forKey: id)
         archiveSummaries.removeValue(forKey: id)
-        chatDrafts.removeValue(forKey: id)
+        setChatDraft("", for: id)
         loadedThreads.remove(id)
         invalidateCachedTranscript(id)
         remoteHistoryCache.removeValue(forKey: id)
@@ -2408,7 +2416,7 @@ struct ChatRunState: Equatable {
                 runKey = created
                 if visible && selectionGeneration == selection {
                     chatID = created
-                    chatDrafts[created] = composer.hasText ? composer.text : nil
+                    setChatDraft(composer.hasText ? composer.text : "", for: created)
                     newChatDrafts.removeValue(forKey: project.id)
                 }
                 loadedThreads.insert(created)
@@ -2471,6 +2479,9 @@ struct ChatRunState: Equatable {
                     outgoing = CoordinatorDigestContextNote.applying(note, to: outgoing)
                     digestIDs = Set(digests.map(\.digestID))
                 }
+            }
+            if chat(id)?.isCoordinator == true, coordinator.trigger(for: localID) == .user, let note = coordinator.stateNote(for: localID) {
+                outgoing = CoordinatorStateNote.applying(note, to: outgoing)
             }
             if chat(id)?.isCoordinator == true, let note = coordinator.note(for: localID) { outgoing = CoordinatorNote.applying(note, to: outgoing) }
             if origin == .coordinator { outgoing = CoordinatorMessageNote.applying(CoordinatorMessageNote.text, to: outgoing) }
@@ -2698,7 +2709,8 @@ struct ChatRunState: Equatable {
         browserAssist.checkDue = true
         if let run = jobLedger.runs.first(where: { $0.threadID == threadID && $0.status.active && $0.quotaWait?.suspendedTurnID != turnID && ($0.turnID == nil || $0.turnID == turnID) }) {
             let outcome: JobRunStatus = status == .uncertain ? .uncertain : status == .completed && !hasError ? .completed : status == .cancelled ? .interrupted : .failed
-            Task { await finishJob(run.id, status: outcome, turnReported: true) }
+            let failure = completion.flatMap { $0.usageLimit == nil ? $0.error : "usage limit" }
+            Task { await finishJob(run.id, status: outcome, turnReported: true, failure: failure) }
         }
         guard runs[threadID]?.turnID == turnID else { return }
         coordinator.finishTurn(chatID: threadID)
@@ -2994,6 +3006,7 @@ struct ChatRunState: Equatable {
     /// at write time, so an older snapshot never overwrites a newer one. `flushPersist()` writes now (quit path).
     func persist() {
         persistDirty = true
+        publishCoordinatorState()
         guard persistTask == nil else { return }
         persistTask = Task {
             // flushPersist cancels only this delay; the write itself never checks for cancellation.

@@ -137,7 +137,7 @@ extension WorkspaceModel {
 
         func localizedDescription(language: AppLanguage = L10n.language) -> String {
             switch self {
-            case .otherWork: L10n.text("В проекте уже идёт другая автономная работа.", "Other autonomous work is under way in the project.", language: language)
+            case .otherWork: L10n.text("В проекте уже идёт другая работа.", "Other work is under way in the project.", language: language)
             case .conflict(let title): L10n.text("Ждёт задачу, которая меняет те же файлы: \(title)", "Waits for a task that changes the same files: \(title)", language: language)
             case .slot: AutonomyLaunchGate.Refusal.noFreeSlot.localizedDescription(language: language)
             case .refused(let refusal): refusal.localizedDescription(language: language)
@@ -659,9 +659,12 @@ extension WorkspaceModel {
                 }
                 ready.append(.init(itemKey: row.itemKey, spec: row.spec, queuedAt: row.userDecision?.decidedAt ?? row.updatedAt))
             }
+            // A run has its own clone, so only the user's own work in the project folder holds it, and a self-repair.
+            let userHoldEnd = model.userHoldEnd(projectID: project.id, now: Date())
+            if let userHoldEnd, !ready.isEmpty { lookAgain(after: max(1, userHoldEnd.timeIntervalSinceNow)) }
             guard found.isEmpty, let policy = try? AutonomyHotspotPolicy(isSwitchboard: isSwitchboard(project), protectedPaths: protectedList(project), extraPatterns: project.autonomyHotspots ?? []) else { continue }
             queues.append(.init(projectID: project.id, policy: policy, candidates: ready, claims: slotRuns.filter { $0.projectID == project.id }.map { .init(run: $0, spec: byKey[$0.itemKey]?.spec) },
-                                hasOtherWork: model.planQueue.isProjectTaken(project.id, by: "") || model.autonomyEngine.isFixWorkerActive && model.autonomyEngine.project?.id == project.id))
+                                hasOtherWork: userHoldEnd != nil || model.autonomyEngine.isFixWorkerActive && model.autonomyEngine.project?.id == project.id))
         }
         watch(folders)
         if self.blockers != blockers { self.blockers = blockers }

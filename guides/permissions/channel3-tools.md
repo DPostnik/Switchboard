@@ -162,6 +162,10 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   request in `account-limits-refresh/` (`0700`, outside every sandbox): the app asks the connected agents at once, waits at
   most 5 s and asks each at most once a minute. It changes nothing else and starts no turn. Without an answer the tool returns
   the stored limits with `refresh_status: timeout`. The app also refreshes every 15 minutes.
+- **Coordinator state (`list_chats` with `include_coordinator_state`, 2026-12-27):** offered and accepted only with both `--app-state`
+  and `--coordinator`; any other call with the argument is refused. `chats.py` reads `coordinator-state.json` (`0600`, at most 4 KB,
+  no symlinks), a file of its own like `account-limits.json`: open decisions, active and queued plans, running tasks, recent events.
+  The app redacts the titles; the answer always has `untrusted_data: true` and `age_seconds`. It changes nothing.
 - **Overview coordinator & archive (`OverviewCoordinator.swift`, `ChatArchiveHandling.swift`,
   2026-12-24, 2026-12-26):** ordinary chat of the backlog hub (else first visible project) with a
   strict `Reader` role on Claude, Codex and Antigravity, whatever role the project or the stored chat
@@ -270,7 +274,8 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
       the checks. A switch turned off pauses it (`coordinatorMandatePaused`); a failed check pauses it until
       a new approval (`coordinatorGuardrailBlocked`, with the cause). The user's own approval clears the mark.
     - **Plan queue (2026-12-26, `AutonomyPlanQueueReconciler.swift`):** `queue_plan` puts a plan that has not started behind
-      `after_plan_id` in the same project (at most 10 a project, no cycles). It checks and approves every remaining step
+      one plan (`after_plan_id`) or one active chat (`after_chat_id`) of the same project (at most 10 a project, no cycles).
+      `priority: back_of_queue` marks background work, which gives way to the user's own tasks; the default is `normal`. It checks and approves every remaining step
       with its one resolved route (agent, model, effort); quota, slots and attempts count only at the launch. The app then
       starts step 1 without a turn when the predecessor ended well: one active plan a project, order by queue time, and
       `AutonomyLaunchGate` with `queueReconciler`.
@@ -284,7 +289,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
       - `resume_plan` never starts a queued plan. A switch turned off keeps its place (`coordinatorMandatePaused`); turned on,
         it launches nothing until the plan is resumed. `pause_plan`, `dequeue_plan`, cancel and close take it out. An older
         build reads `queuedWaiting` as `planModified` and does not start it.
-      - An alert is one fixed text in the coordinator's chat and the badge, without a model. A model without tools may add
+      - An alert is one event in Overview, on the web and in the badge, without a model or a message to the coordinator. A model without tools may add
         details within `planQueueAlert` (4 an hour) and with 10% quota.
     - Launched chats keep `launchedByCoordinator` (badge). Ledger: `source: coordinator`, `tool` is the
       action, reasons `coordinatorLaunchHandoff`, `coordinatorLaunchPlan`, `coordinatorAdvancePlan`,

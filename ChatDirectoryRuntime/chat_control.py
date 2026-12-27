@@ -15,6 +15,7 @@ import time
 CHAT_ID = re.compile(r"(?:web:)?[A-Za-z0-9-]{1,100}")
 REQUEST_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 DECISIONS = ("allow_once", "deny")
+PRIORITIES = ("normal", "back_of_queue")
 TOKEN = re.compile(r"[0-9a-f]{64}")
 REFERENCE = "switchboard-chat:"
 MAX_TEXT_BYTES = 16_000
@@ -46,11 +47,12 @@ ARGUMENTS = {
     "update_plan_step": {"plan_id": True, "step_id": True, "project": False, "title": False, "prompt": False, "worktree": False,
                          "acceptance_criteria": False, "model": False, "effort": False, "skipped": False, "reason": True},
     "advance_plan_step": {"plan_id": True, "summary": False, "reopen_dismissed_step_id": False, "reason": True},
-    "queue_plan": {"plan_id": True, "after_plan_id": True, "auto_advance": False, "reopen_dismissed_step_id": False, "reason": True},
+    "queue_plan": {"plan_id": True, "after_plan_id": False, "after_chat_id": False, "priority": False, "auto_advance": False,
+                   "reopen_dismissed_step_id": False, "reason": True},
     "dequeue_plan": {"plan_id": True, "reason": True},
 }
 REQUEST_KEYS = {"chat_id": "chatID", "interrupt_if_busy": "interruptIfBusy", "request_id": "requestID", "proposal_id": "proposalID",
-                "plan_id": "planID", "after_plan_id": "afterPlanID", "step_id": "stepID", "acceptance_criteria": "acceptanceCriteria", "auto_advance": "autoAdvance",
+                "plan_id": "planID", "after_plan_id": "afterPlanID", "after_chat_id": "afterChatID", "step_id": "stepID", "acceptance_criteria": "acceptanceCriteria", "auto_advance": "autoAdvance",
                 "stop_active_step": "stopActiveStep", "continue_active_step": "continueActiveStep",
                 "reopen_dismissed_step_id": "reopenDismissedStepID"}
 BOOLEANS = {"interrupt_if_busy", "auto_advance", "stop_active_step", "continue_active_step", "enabled", "worktree", "skipped"}
@@ -72,10 +74,10 @@ def _value(key, value, clearable=()):
         return value
     if not isinstance(value, str):
         raise ValueError(f"{key} must be a string")
-    if key == "chat_id":
+    if key in ("chat_id", "after_chat_id"):
         chat = value.strip().removeprefix(REFERENCE)
         if not CHAT_ID.fullmatch(chat):
-            raise ValueError("chat_id must be one chat ID, not a title")
+            raise ValueError(f"{key} must be one chat ID, not a title")
         return chat
     if key in IDENTIFIERS:
         if not CHAT_ID.fullmatch(value.strip()):
@@ -88,6 +90,10 @@ def _value(key, value, clearable=()):
     if key == "decision":
         if value not in DECISIONS:
             raise ValueError("decision must be allow_once or deny")
+        return value
+    if key == "priority":
+        if value not in PRIORITIES:
+            raise ValueError("priority must be normal or back_of_queue")
         return value
     try:
         size = len(value.encode("utf-8"))
@@ -111,6 +117,8 @@ def validated(name, arguments):
         raise ValueError("Pass model, effort or both")
     if name == "update_plan_step" and arguments.keys() <= {"plan_id", "step_id", "reason"}:
         raise ValueError("Pass at least one field to change")
+    if name == "queue_plan" and ("after_plan_id" in arguments) == ("after_chat_id" in arguments):
+        raise ValueError("Pass exactly one of after_plan_id and after_chat_id")
     return {key: _value(key, value, CLEARABLE.get(name, ())) for key, value in arguments.items()}
 
 

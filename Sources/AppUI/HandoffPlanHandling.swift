@@ -1730,6 +1730,7 @@ enum HandoffModelValidationOutcome: Equatable {
             control.leaveQueue()
             control.autoAdvanceEnabled = true
             control.coordinatorManagedAutoAdvance = coordinatorManaged ? true : nil
+            if !coordinatorManaged { control.userPriority = true }
             control.autoAdvanceOpenChat = openChat
             control.planImmutableDigest = planDigest
             control.approvedSteps = approved
@@ -1809,7 +1810,11 @@ enum HandoffModelValidationOutcome: Equatable {
         }
         mutateHandoffPlanControl(for: planKey) {
             $0.pausedReason = isQueued ? .queuedWaiting : nil
-            if !afterWait { $0.clearTransientWait() }
+            if !afterWait {
+                $0.clearTransientWait()
+                // The user wants this plan now, beside the work it gave way to.
+                if reason == .yieldedToUser { $0.userPriority = true }
+            }
             // The user has just confirmed the plan, so its time in the queue starts anew.
             if isQueued, !reason.isAutoResumableByQueue { $0.queuedEligibleSince = nil }
         }

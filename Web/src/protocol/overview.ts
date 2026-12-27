@@ -1,7 +1,7 @@
 // The Overview page's data. The Mac decides where a chat stands (`RemoteChat.state`) and publishes everything else that
 // waits for the user; this file only groups it, so both pages show the same list.
 import { findProject, openAttentionItems } from './snapshot'
-import type { RemoteAttentionItem, RemoteChat, RemoteChatState, RemoteDevice, RemoteOverview, RemoteOverviewAction, RemoteOverviewCard, RemoteProject, RemoteWaitingItem } from './types'
+import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteChat, RemoteChatState, RemoteDevice, RemoteOverview, RemoteOverviewAction, RemoteOverviewCard, RemoteProject, RemoteWaitingItem } from './types'
 
 /** Older than this, a project's data is out of date (`ProjectOverview.staleAfter`). */
 export const staleAfter = 24 * 3_600_000
@@ -67,6 +67,19 @@ export function waitingEntries(device: RemoteDevice | undefined, now: number): W
     ...chats.map((entry): WaitingEntry => ({ kind: 'chat', ...entry })),
     ...openAttentionItems(device).map((entry): WaitingEntry => ({ kind: 'important', ...entry })),
   ]
+}
+
+export const autonomyEventLimit = 30
+
+/** The latest autonomy events outside hidden projects, each once; `projectID` keeps those of one project. */
+export function autonomyEvents(device: RemoteDevice, projectID?: string): Array<{ event: RemoteAutonomyEvent; project: RemoteProject }> {
+  const seen = new Set<string>()
+  return device.snapshot.projects
+    .filter((project) => project.hidden !== true && (projectID === undefined || project.id === projectID))
+    .flatMap((project) => (project.autonomyEvents ?? []).map((event) => ({ event, project })))
+    .filter(({ event }) => !seen.has(event.id) && seen.add(event.id))
+    .sort((a, b) => time(b.event.at) - time(a.event.at))
+    .slice(0, autonomyEventLimit)
 }
 
 export function waitingCount(device: RemoteDevice | undefined, now = Date.now()): number {

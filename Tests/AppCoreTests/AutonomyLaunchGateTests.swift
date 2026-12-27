@@ -411,9 +411,9 @@ import Testing
             #expect(await decide(app, backlogProject, reserve: true).refusal == (expected ? nil : .noFreeSlot), "\(maximum) \(live)")
             #expect(await decide(app, backlogProject).isAllowed)
         }
-        // Only backlog work yields.
+        // Only backlog work yields; what the user asks the coordinator for may take one slot more.
         for entry in AutonomyLaunchEntryPoint.allCases where entry != .backlogExecutor {
-            #expect(AutonomyConcurrencyPolicy.limit(1, for: entry, reserveSlotForSeriousIncident: true) == 1)
+            #expect(AutonomyConcurrencyPolicy.limit(1, for: entry, reserveSlotForSeriousIncident: true) == (entry == .coordinator ? 2 : 1))
         }
     }
 

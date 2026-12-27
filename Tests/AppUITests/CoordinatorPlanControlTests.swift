@@ -540,13 +540,15 @@ private typealias PlanFixture = CoordinatorPlanFixture
         let fixture = try await PlanFixture(), model = fixture.model, card = try fixture.card(), plan = try fixture.newPlan()
         model.state.maxConcurrentAutonomousWorkers = 1
         try fixture.base.change("b") { $0.launchedByCoordinator = true }
-        model.runs["b"] = ChatRunState(running: true, turnID: "t", queuePaused: false)
+        model.state.chats.append(fixture.base.chat("c") { $0.launchedByCoordinator = true })
+        // The user's request may take one slot more than the limit.
+        for id in ["b", "c"] { model.runs[id] = ChatRunState(running: true, turnID: "t", queuePaused: false) }
         #expect(await fixture.ask(.launchHandoff) { $0.proposalID = card.id }.status == .refused)
-        model.runs["b"] = nil
+        model.runs["b"] = nil; model.runs["c"] = nil
         model.state.autonomyCircuitBreaker = try JSONDecoder().decode(AutonomyCircuitBreaker.self, from: Data(#"{"failures":"x"}"#.utf8))
         #expect(await fixture.ask(.launchPlan, plan: plan).status == .refused)
         #expect(model.coordinatorAutonomyPause != nil)
-        #expect(fixture.launched.map(\.id) == ["b"] && fixture.launchesLeft() == 10)
+        #expect(fixture.launched.map(\.id) == ["b", "c"] && fixture.launchesLeft() == 10)
         let refused = Set(try await fixture.ledger("autonomyLaunchGateRefused", count: 2).compactMap(\.target))
         #expect(refused == ["noFreeSlot \(card.id)", "breakerCorrupt \(plan.id):\(plan.steps[0].id)"], "\(refused)")
 

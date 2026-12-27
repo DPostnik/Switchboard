@@ -117,7 +117,7 @@ public struct HandoffPlanStepOverride: Codable, Equatable, Sendable {
     }
 }
 
-/// Place of a plan in the queue behind another plan, stored in `HandoffPlanControl.queueState`.
+/// Place of a plan in the queue behind another plan or chat, stored in `HandoffPlanControl.queueState`.
 public enum HandoffPlanQueueState: String, Codable, Equatable, CaseIterable, Sendable, UnknownTolerantEnum {
     case waiting, predecessorFailed, expired
     /// An unknown state never starts a plan.
@@ -161,8 +161,10 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     public var coordinatorManagedAutoAdvance: Bool?
     /// Place in the plan queue. All queue fields stay outside the plan and step digests.
     public var queueState: HandoffPlanQueueState?
-    /// The plan that must end first.
+    /// The plan that must end first; nil when the plan waits for `queuedAfterChatID`.
     public var queuedAfterPlanID: String?
+    /// The chat that must end first; nil when the plan waits for `queuedAfterPlanID`.
+    public var queuedAfterChatID: String?
     public var queuedForProjectID: UUID?
     public var queuedAt: Date?
     /// Since when the predecessor no longer holds the project; the queue's time limit counts from here.
@@ -171,6 +173,9 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     public var queuedByCoordinatorChatID: String?
     /// Set while the queue checks and launches the plan; one left by a crash marks an unfinished launch.
     public var queuedLaunchClaimID: String?
+    /// The user asked for this plan, so background plans of the same project give way to it. Nil on older plans means false.
+    public var userPriority: Bool?
+    public var isUserPriority: Bool { userPriority == true }
     /// The earliest time of the next try after `.queuedQuotaWait`.
     public var resumeAfter: Date?
     /// Start of the current quota or slot wait.
@@ -209,7 +214,9 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         queuedLaunchClaimID: String? = nil,
         resumeAfter: Date? = nil,
         transientWaitSince: Date? = nil,
-        quotaUnknownSince: Date? = nil
+        quotaUnknownSince: Date? = nil,
+        queuedAfterChatID: String? = nil,
+        userPriority: Bool? = nil
     ) {
         self.stepChatIDs = stepChatIDs
         self.stepLaunchStates = stepLaunchStates
@@ -242,6 +249,8 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         self.resumeAfter = resumeAfter
         self.transientWaitSince = transientWaitSince
         self.quotaUnknownSince = quotaUnknownSince
+        self.queuedAfterChatID = queuedAfterChatID
+        self.userPriority = userPriority
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -250,6 +259,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         case coordinatorDigestEligible, coordinatorManagedAutoAdvance
         case queueState, queuedAfterPlanID, queuedForProjectID, queuedAt, queuedEligibleSince, queuedAutoAdvance, queuedByCoordinatorChatID
         case queuedLaunchClaimID, resumeAfter, transientWaitSince, quotaUnknownSince
+        case queuedAfterChatID, userPriority
     }
 
     public init(from decoder: Decoder) throws {
@@ -286,6 +296,8 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         resumeAfter = try container.decodeIfPresent(Date.self, forKey: .resumeAfter)
         transientWaitSince = try container.decodeIfPresent(Date.self, forKey: .transientWaitSince)
         quotaUnknownSince = try container.decodeIfPresent(Date.self, forKey: .quotaUnknownSince)
+        queuedAfterChatID = try container.decodeIfPresent(String.self, forKey: .queuedAfterChatID)
+        userPriority = try container.decodeIfPresent(Bool.self, forKey: .userPriority)
     }
 }
 

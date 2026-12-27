@@ -22,10 +22,14 @@ public enum AutonomyConcurrencyPolicy {
     public static let defaultLimit = 2
     public static func clamp(_ value: Int) -> Int { min(max(value, limits.lowerBound), limits.upperBound) }
 
-    /// How many agents may work at once for this kind of launch. A serious incident that waits for its repair keeps one place free
-    /// of backlog work, also the only one.
+    /// How many agents may work at once for this kind of launch. The user's own request gets one place more, so it never waits for
+    /// background work. A serious incident that waits for its repair keeps one place free of backlog work, also the only one.
     public static func limit(_ maximum: Int, for entryPoint: AutonomyLaunchEntryPoint, reserveSlotForSeriousIncident: Bool = false) -> Int {
-        entryPoint == .backlogExecutor && reserveSlotForSeriousIncident ? max(0, maximum - 1) : maximum
+        switch entryPoint {
+        case .coordinator: maximum + 1
+        case .backlogExecutor where reserveSlotForSeriousIncident: max(0, maximum - 1)
+        case .manualUI, .coordinatorManagedAutoAdvance, .queueReconciler, .backlogExecutor: maximum
+        }
     }
 
     /// - Parameters:

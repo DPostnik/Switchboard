@@ -11,6 +11,12 @@ import Observation
 @MainActor @Observable final class AutonomyIncidentIntake {
     /// Incidents that are not closed, latest first.
     private(set) var incidents: [AutonomyIncident] = []
+    /// What Overview shows: the latest events, resolved ones too.
+    private(set) var overviewEvents: [OverviewAutonomyEvent] = []
+    /// Every event that waits for the user, however old it is.
+    private(set) var openOverviewEvents: [OverviewAutonomyEvent] = []
+    /// The chats that these events link to; the automatic archive leaves them alone.
+    private(set) var overviewEventChatIDs: Set<String> = []
     @ObservationIgnored let ledger: AutonomyLedger
     @ObservationIgnored private weak var model: WorkspaceModel?
     @ObservationIgnored private var warnings = AutonomyWarningRingBuffer()
@@ -50,6 +56,14 @@ import Observation
     /// A write in the order of all others, whose result the caller needs; nil when it failed.
     func commit<Result: Sendable>(_ change: @escaping @Sendable (AutonomyLedger) async throws -> Result) async -> Result? { await write(change).value }
 
+    // MARK: - Overview events
+
+    /// Only for texts that the app wrote itself or that the user already sees in the chat of the event; nil when the write failed.
+    @discardableResult
+    func recordOverviewEvent(_ event: OverviewAutonomyEvent) async -> OverviewAutonomyEvent? { await write { try await $0.recordOverviewEvent(event) }.value }
+    func resolveOverviewEvent(id: UUID) { write { try await $0.resolveOverviewEvent(id: id) } }
+    func resolveOverviewEvent(episodeKey: String) { write { try await $0.resolveOverviewEvent(episodeKey: episodeKey) } }
+
     // MARK: - Consent
 
     private enum Attribution { case project(UUID), system }
@@ -83,7 +97,14 @@ import Observation
             await previous?.value
             do {
                 let result = try await change(ledger), open = try await ledger.open()
+                let events = try await ledger.recentOverviewEvents(), waiting = try await ledger.unresolvedAttentionOverviewEvents(), linked = try await ledger.recentOverviewEventChatIDs()
                 if let self, self.incidents != open { self.incidents = open }
+                if let self, self.overviewEvents != events || self.openOverviewEvents != waiting {
+                    self.overviewEvents = events; self.openOverviewEvents = waiting; self.overviewEventChatIDs = linked
+                    self.model?.publishCoordinatorState()
+                    self.model?.refreshDockBadge()
+                    self.model?.mobileRemote.requestPublication(immediate: true)
+                }
                 self?.model?.reconcileAutonomyTriage()
                 self?.model?.autonomyEngine.reconcile()
                 return result

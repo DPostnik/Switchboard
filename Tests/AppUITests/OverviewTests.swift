@@ -372,6 +372,37 @@ private actor RunCounter {
     #expect(Set(model.overviewUnreadDone.map(\.id)) == ["answer", "noticed"] && model.needsYouCount == 6)
 }
 
+@Test @MainActor func anOpenAutonomyEventWaitsForTheUserUntilItIsResolved() async throws {
+    let fixture = try OverviewFixture(enabled: false), model = fixture.model, intake = model.autonomyIntake
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    model.state.chats = [fixture.chat("run")]
+    let job = UUID()
+    let stopped = try #require(await intake.recordOverviewEvent(.init(episodeKey: "queue:p", kind: .queueBlocked, tone: .warning, title: "Stopped", projectID: fixture.project.id,
+                                                                      chatID: "run", planID: "p", needsAttention: true)))
+    _ = await intake.recordOverviewEvent(.init(episodeKey: WorkspaceModel.breakerEpisodeKey, kind: .breakerOpened, tone: .critical, title: "Autonomy stopped", needsAttention: true))
+    _ = await intake.recordOverviewEvent(.init(episodeKey: "digest:c", kind: .digest, tone: .success, title: "Finished", projectID: fixture.other.id))
+    _ = await intake.recordOverviewEvent(.init(episodeKey: WorkspaceModel.routineEpisodeKey(job), kind: .routineFailed, tone: .warning, title: "Failed",
+                                               projectID: fixture.project.id, needsAttention: true))
+    #expect(intake.overviewEvents.count == 4 && model.needsYouCount == 3 && model.projectPageSnapshot(fixture.project).showsWaiting)
+    #expect(Set(model.overviewWaiting.map { $0.item.id(in: $0.project) }).count == 3 && model.overviewWaiting.contains { $0.item.chatID == "run" })
+
+    // The failed run already has a message of its own; settling that settles the event.
+    let message = AttentionItem(kind: .runProblem, text: "Failed", jobID: job, jobName: "Nightly", runID: nil, threadID: nil, now: Date())
+    model.attention = try await model.attentionStore.update { $0.items = [message] }.0
+    #expect(model.overviewAutonomyDecisions.count == 2 && model.needsYouCount == 3)
+    #expect(await model.resolveAttention(message.id))
+    #expect(await fixture.eventually { intake.openOverviewEvents.count == 2 } && model.needsYouCount == 2)
+
+    intake.resolveOverviewEvent(id: stopped.id)
+    #expect(await fixture.eventually { model.needsYouCount == 1 })
+    #expect(intake.overviewEvents.count == 4 && !model.projectPageSnapshot(fixture.project).showsWaiting)
+
+    model.state.autonomyCircuitBreaker = .init()
+    model.state.autonomyCircuitBreaker?.trip()
+    model.resetAutonomyCircuitBreaker()
+    #expect(await fixture.eventually { model.needsYouCount == 0 })
+}
+
 @Test @MainActor func aParkedTabStandsForItsChatsNotification() async throws {
     let fixture = try OverviewFixture(enabled: false), model = fixture.model
     defer { try? FileManager.default.removeItem(at: fixture.root) }

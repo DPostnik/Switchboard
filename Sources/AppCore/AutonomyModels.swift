@@ -70,10 +70,10 @@ public struct AutonomySignal: Hashable, Sendable {
         self.detail = projectID == nil ? nil : Self.sanitized(detail)
     }
 
-    static func sanitized(_ text: String?) -> String? {
+    static func sanitized(_ text: String?, limit: Int = detailLimit) -> String? {
         guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
         // Redacted before the cut, so no secret is split into a part that no longer looks like one.
-        return String(CodingWorkerRedaction.redact(String(text.prefix(detailLimit * 16))).prefix(detailLimit))
+        return String(CodingWorkerRedaction.redact(String(text.prefix(limit * 16))).prefix(limit))
     }
 }
 
@@ -94,6 +94,47 @@ public struct AutonomyIncident: Identifiable, Hashable, Sendable {
     public let firstSeen: Date
     public var lastSeen: Date
     public var diagnosis: AutonomyDiagnosis?
+}
+
+/// One line of what the app did or could not do without the user, for Overview. Repeats of one episode share a row.
+public struct OverviewAutonomyEvent: Identifiable, Codable, Hashable, Sendable {
+    public enum Kind: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
+        case digest, queueBlocked, queueWaiting, dailyLimit, routineFailed, breakerOpened, unknown
+        public static var unknownFallback: Self { .unknown }
+    }
+    public enum Tone: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
+        case info, success, warning, critical
+        public static var unknownFallback: Self { .info }
+    }
+    public static let titleLimit = 200, detailLimit = 2_000
+
+    public var id: UUID
+    /// Stable identity of the matter, never free text.
+    public var episodeKey: String
+    public var kind: Kind
+    public var tone: Tone
+    public var title: String
+    public var detail: String?
+    public var projectID: UUID?
+    /// The chat that the event links to.
+    public var chatID: String?
+    public var planID: String?
+    /// The user has to act; the row stays until it is resolved.
+    public var needsAttention: Bool
+    public var resolvedAt: Date?
+    public var occurrences: Int
+    public var createdAt: Date
+    public var updatedAt: Date
+    public var isOpen: Bool { needsAttention && resolvedAt == nil }
+
+    /// Redacts the texts.
+    public init(id: UUID = UUID(), episodeKey: String, kind: Kind, tone: Tone, title: String, detail: String? = nil, projectID: UUID? = nil, chatID: String? = nil,
+                planID: String? = nil, needsAttention: Bool = false, resolvedAt: Date? = nil, occurrences: Int = 1, createdAt: Date = Date(), updatedAt: Date? = nil) {
+        self.id = id; self.episodeKey = episodeKey; self.kind = kind; self.tone = tone
+        self.title = AutonomySignal.sanitized(title, limit: Self.titleLimit) ?? ""; self.detail = AutonomySignal.sanitized(detail, limit: Self.detailLimit)
+        self.projectID = projectID; self.chatID = chatID; self.planID = planID; self.needsAttention = needsAttention; self.resolvedAt = resolvedAt
+        self.occurrences = occurrences; self.createdAt = createdAt; self.updatedAt = updatedAt ?? createdAt
+    }
 }
 
 /// The answer of one diagnosis and the model that gave it.

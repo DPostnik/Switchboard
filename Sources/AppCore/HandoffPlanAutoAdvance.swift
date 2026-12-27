@@ -137,6 +137,10 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
     case queuedExpired
     case queuedQuotaWait
     case queuedCapacityWait
+    /// A background plan gave way to the user's own work in the project; the queue resumes it.
+    case yieldedToUser
+    /// The chat before the plan made more than one plan, so the app cannot tell which one to wait for.
+    case ambiguousPromotedPlans
 
     /// Must satisfy `requiresReapproval`: the unknown reason may be a security change.
     public static var unknownFallback: Self { .planModified }
@@ -145,7 +149,7 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
     public var requiresReapproval: Bool {
         switch self {
         // After the coordinator's guardrails stopped a plan, only a new approval starts it.
-        case .planModified, .proposalMismatch, .roleChanged, .coordinatorGuardrailBlocked, .queuedPredecessorFailed, .queuedExpired:
+        case .planModified, .proposalMismatch, .roleChanged, .coordinatorGuardrailBlocked, .queuedPredecessorFailed, .queuedExpired, .ambiguousPromotedPlans:
             return true
         default:
             return false
@@ -164,13 +168,14 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
 
     /// The plan queue itself may resume these; every other pause waits for the user or the coordinator.
     public var isAutoResumableByQueue: Bool {
-        self == .queuedQuotaWait || self == .queuedCapacityWait
+        self == .queuedQuotaWait || self == .queuedCapacityWait || self == .yieldedToUser
     }
 
     /// `HandoffPlanControl.pausedDetail` may explain the pause.
     public var keepsDetail: Bool {
         switch self {
-        case .targetUnavailable, .coordinatorGuardrailBlocked, .queuedPredecessorFailed, .queuedExpired, .queuedQuotaWait, .queuedCapacityWait: true
+        case .targetUnavailable, .coordinatorGuardrailBlocked, .queuedPredecessorFailed, .queuedExpired, .queuedQuotaWait, .queuedCapacityWait,
+             .yieldedToUser, .ambiguousPromotedPlans: true
         default: false
         }
     }
@@ -255,11 +260,11 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
             return L10n.text("Шагу нужен ключ, файл .env или внешняя папка, а он работал без секретов. Запусти его вручную с полными правами проекта.",
                              "The step needs a secret, an .env file or an outside folder, but it ran without them. Launch it manually with the project's full access.", language: language)
         case .queuedWaiting:
-            return L10n.text("План стоит в очереди и ждёт завершения предыдущего плана.",
-                             "The plan is queued and waits for the previous plan to end.", language: language)
+            return L10n.text("План стоит в очереди и ждёт завершения предыдущей работы.",
+                             "The plan is queued and waits for the previous work to end.", language: language)
         case .queuedPredecessorFailed:
-            return L10n.text("Предыдущий план не завершился успешно. Проверь его и подтверди запуск этого плана заново.",
-                             "The previous plan did not end well. Check it and approve this plan again.", language: language)
+            return L10n.text("Предыдущая работа не завершилась успешно. Проверь её и подтверди запуск этого плана заново.",
+                             "The previous work did not end well. Check it and approve this plan again.", language: language)
         case .queuedExpired:
             return L10n.text("План слишком долго ждал в очереди. Проверь шаги и подтверди запуск заново.",
                              "The plan waited in the queue too long. Review the steps and approve it again.", language: language)
@@ -269,6 +274,12 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
         case .queuedCapacityWait:
             return L10n.text("План ждёт свободного места среди автономных задач и продолжится сам.",
                              "The plan waits for a free autonomous task slot and continues by itself.", language: language)
+        case .yieldedToUser:
+            return L10n.text("План уступил место твоей задаче в этом проекте и продолжится сам после неё.",
+                             "The plan gave way to your task in this project and continues by itself after it.", language: language)
+        case .ambiguousPromotedPlans:
+            return L10n.text("Предыдущий чат создал несколько планов, и неясно, какой из них ждать. Выбери план и поставь этот в очередь заново.",
+                             "The previous chat made several plans, and it is unclear which one to wait for. Choose a plan and queue this one again.", language: language)
         }
     }
 }

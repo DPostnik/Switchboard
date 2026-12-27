@@ -46,14 +46,15 @@ import AgentContract
 @Test func queuePausesFollowTheResumeMatrixAndOnlyTheQueueWaitsResumeThemselves() {
     let matrix: [(HandoffPlanPauseReason, transient: Bool, reapproval: Bool, detail: Bool)] = [
         (.queuedWaiting, false, false, false), (.queuedPredecessorFailed, false, true, true), (.queuedExpired, false, true, true),
-        (.queuedQuotaWait, true, false, true), (.queuedCapacityWait, true, false, true)]
+        (.queuedQuotaWait, true, false, true), (.queuedCapacityWait, true, false, true),
+        (.yieldedToUser, true, false, true), (.ambiguousPromotedPlans, false, true, true)]
     for (reason, transient, reapproval, detail) in matrix {
         #expect(reason.isTransient == transient && reason.requiresReapproval == reapproval, "\(reason)")
         var control = HandoffPlanControl(pausedReason: .targetUnavailable, pausedDetail: "Why")
         control.pausedReason = reason
         #expect(control.pausedDetail == (detail ? "Why" : nil), "\(reason)")
     }
-    #expect(HandoffPlanPauseReason.allCases.filter(\.isAutoResumableByQueue) == [.queuedQuotaWait, .queuedCapacityWait])
+    #expect(HandoffPlanPauseReason.allCases.filter(\.isAutoResumableByQueue) == [.queuedQuotaWait, .queuedCapacityWait, .yieldedToUser])
 }
 
 @Test func queueFieldsRoundTripAndAnUnknownStateFailsClosed() throws {

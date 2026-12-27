@@ -45,6 +45,7 @@ import Foundation
         state.autonomyCircuitBreaker = breaker
         persist()
         AppLog.lifecycle.notice("Autonomy circuit breaker reset by user")
+        autonomyIntake.resolveOverviewEvent(episodeKey: Self.breakerEpisodeKey)
         autonomyEngine.reconcile()
     }
 
@@ -68,7 +69,7 @@ import Foundation
         let runtime = autonomyTriage
         guard mayTriageIncidents, runtime.task == nil else { return }
         let budget = state.autonomyTriageBudget ?? .init()
-        let waiting = autonomyIntake.incidents.filter { $0.state == .detected && $0.diagnosis == nil && incidentEvidence($0) != nil }
+        let waiting = autonomyIntake.incidents.filter { $0.state == .detected && $0.diagnosis == nil && !isRoutineFailure($0) && incidentEvidence($0) != nil }
             .map { (incident: $0, at: budget.nextAllowed($0.fingerprint, now: now)) }
         guard let next = waiting.min(by: { left, right in
             guard left.at == right.at else { return left.at < right.at }
@@ -84,6 +85,11 @@ import Foundation
             runtime.task = nil; runtime.runner = nil
             if let retryAt { self.wakeAutonomyTriage(at: retryAt) } else { self.reconcileAutonomyTriage() }
         }
+    }
+
+    /// A failed routine is told in Overview and costs no tokens (`tellRoutineFailure`).
+    private func isRoutineFailure(_ incident: AutonomyIncident) -> Bool {
+        incident.kind == .scheduledJobFailed || incident.kind == .turnFailed && incident.chatID.flatMap { chat($0) }.map { $0.scheduledJobID != nil && $0.userJoined != true } == true
     }
 
     private func wakeAutonomyTriage(at date: Date) {

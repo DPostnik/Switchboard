@@ -386,7 +386,7 @@ import UniformTypeIdentifiers
         push.badge = { [weak self] in
             guard let self, let model else { return 0 }
             // The number the web client shows on its icon for the same Mac.
-            return model.overviewWaiting.filter { $0.project.map { projects.contains($0.uuidString) } == true }.count
+            return model.remoteWaitingCount(projects)
         }
         push.detail = pushDetail; push.onlyAway = pushOnlyAway
         pushSetup = Task { guard !Task.isCancelled else { return }; await push.enable(api: api, mac: device) }

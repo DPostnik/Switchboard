@@ -64,10 +64,19 @@ import Testing
     }
     func control(_ plan: HandoffPlan) -> HandoffPlanControl { plans.control(plan) }
     func chat(of plan: HandoffPlan) -> Chat? { plans.launched.first { $0.handoffPlanRef?.planID == plan.id } }
-    func alerts() async -> [AnchoredCoordinatorDigest] {
-        guard let boss = model.coordinator.chat else { return [] }
-        return await model.coordinatorDigests(boss).filter { $0.groupID.hasPrefix("queue:") }
+    func events() async -> [OverviewAutonomyEvent] { (try? await model.autonomyIntake.ledger.recentOverviewEvents(limit: 100)) ?? [] }
+    func alerts() async -> [OverviewAutonomyEvent] { await events().filter { $0.episodeKey.hasPrefix("queue:") } }
+    /// Plan B in the queue behind chat "a", where nobody wrote for `quiet`.
+    func queuedBehindChat(quiet: TimeInterval = 660) async throws -> HandoffPlan {
+        try base.change("a") { $0.updated = Date().addingTimeInterval(-quiet) }
+        let b = try plan("Plan B"), reply = await enqueue(b, afterChat: "a")
+        #expect(reply.status == .done, "\(reply.message)")
+        return b
     }
+    @discardableResult func enqueue(_ plan: HandoffPlan, afterChat chatID: String, priority: String? = nil) async -> CoordinatorChatControlReply {
+        await plans.ask(.queuePlan, plan: plan) { $0.afterChatID = chatID; $0.priority = priority }
+    }
+    func work(in chatID: String, _ works: Bool = true) { model.runs[chatID] = works ? ChatRunState(running: true, turnID: "own", queuePaused: false) : nil }
     func attempts(_ plan: HandoffPlan) async throws -> Int { try await model.autonomyIntake.ledger.launchAttemptCount(planID: plan.id, stepID: plan.steps[0].id) }
     func giveWorktree(_ chatID: String = "a", path: String = "/tmp/none", branch: String = "work/a") throws {
         try base.change(chatID) { $0.worktree = .init(path: path, branch: branch) }
@@ -276,8 +285,10 @@ import Testing
         let control = fixture.control(b)
         #expect(control.queueState == .predecessorFailed && control.pausedReason == .queuedPredecessorFailed && control.pausedDetail != nil && fixture.isFree(b))
         let alerts = await fixture.alerts()
-        #expect(alerts.count == 1 && alerts.first?.needsAttention == true && alerts.first?.text.contains("Plan B") == true)
+        #expect(alerts.count == 1 && alerts.first?.needsAttention == true && alerts.first?.detail?.contains("Plan B") == true && alerts.first?.planID == b.id)
         #expect(model.queueBlockedHandoffPlans.map(\.id) == [b.id])
+        // The stopped plan and its event are one thing to decide.
+        #expect(model.overviewAutonomyDecisions.map(\.planID) == [b.id] && model.needsYouCount == model.overviewWaiting.count)
         let rows = try await fixture.plans.ledger("autonomyPlanQueueBlocked")
         #expect(rows.count == 1 && rows.first?.decision == .denied && rows.first?.tool == "autonomy_plan_queue" && rows.first?.source == "autonomy")
 
@@ -286,6 +297,7 @@ import Testing
         #expect(await fixture.plans.ask(.resumePlan, plan: b).status == .refused)
         #expect(await fixture.plans.ask(.dequeuePlan, plan: b).status == .done)
         #expect(model.queueBlockedHandoffPlans.isEmpty && fixture.control(b).queueState == nil && fixture.control(b).pausedReason == nil)
+        try await fixture.base.eventually { model.autonomyIntake.openOverviewEvents.isEmpty }
         await fixture.base.remove()
     }
 
@@ -498,15 +510,17 @@ import Testing
         try fixture.finish(a, result: .notDone)
         await fixture.reconcile()
         let alert = try #require(await fixture.alerts().first)
-        #expect(asked.count == 1 && alert.text.hasSuffix("\n\nThe tests still fail.") && alert.text.contains("Plan B"))
-        #expect(model.coordinator.transcript(of: "boss")?.items.contains { $0.id == alert.item.id } == true)
+        #expect(asked.count == 1 && alert.detail?.hasSuffix("\n\nThe tests still fail.") == true && alert.detail?.contains("Plan B") == true)
+        // Overview shows it; the coordinator's conversation stays clean.
+        #expect(model.coordinator.transcript(of: "boss")?.items.isEmpty != false)
+        #expect(try await model.store.coordinatorDigests(for: "boss").isEmpty)
 
         func block(_ title: String) async throws -> String {
-            let before = Set(await fixture.alerts().map(\.digestID)), a = try fixture.previous(done: false), b = try fixture.plan(title)
+            let before = Set(await fixture.alerts().map(\.id)), a = try fixture.previous(done: false), b = try fixture.plan(title)
             #expect(await fixture.enqueue(b, after: a).status == .done)
             try fixture.finish(a, result: .notDone)
             await fixture.reconcile()
-            return try #require(await fixture.alerts().first { !before.contains($0.digestID) }).text
+            return try #require(await fixture.alerts().first { !before.contains($0.id) }?.detail)
         }
         await fixture.base.setQuota(9)
         #expect(try await !block("Low quota").contains("tests still fail") && asked.count == 1)
@@ -549,6 +563,205 @@ import Testing
         #expect(fixture.model.handoffProposalsByChat["boss"]?.contains(where: { $0.planID == b.id }) != true)
         #expect(fixture.model.dequeueHandoffPlan(b.id))
         #expect(fixture.model.handoffProposalsByChat["boss"]?.contains(where: { $0.planID == b.id }) == true)
+        await fixture.base.remove()
+    }
+
+    // MARK: A chat before the plan
+
+    @Test func aPlanStartsWhenTheChatBeforeItIsQuiet() async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, b = try await fixture.queuedBehindChat(quiet: 60)
+        #expect(fixture.control(b).queuedAfterChatID == "a" && fixture.control(b).queuedAfterPlanID == nil && fixture.control(b).isUserPriority)
+        fixture.work(in: "a")
+        try await fixture.start()
+        #expect(fixture.isFree(b) && fixture.control(b).queuedEligibleSince == nil)
+        fixture.work(in: "a", false)
+        await fixture.reconcile()
+        #expect(fixture.isFree(b) && fixture.control(b).queuedEligibleSince != nil)
+        // The user goes on, so the wait begins anew.
+        fixture.work(in: "a")
+        await fixture.reconcile()
+        #expect(fixture.control(b).queuedEligibleSince == nil)
+        fixture.work(in: "a", false)
+        try fixture.base.change("a") { $0.updated = Date().addingTimeInterval(-660) }
+        model.updateDraft(chatID: "a") { _ in "One more thing" }
+        await fixture.reconcile()
+        #expect(fixture.isFree(b) && model.chatDraftUpdatedAt["a"] != nil)
+        model.updateDraft(chatID: "a") { _ in "" }
+        await fixture.reconcile()
+        #expect(fixture.chat(of: b) != nil && fixture.control(b).queuedAfterChatID == nil && model.chatDraftUpdatedAt["a"] == nil)
+        #expect(await fixture.alerts().isEmpty)
+        await fixture.base.remove()
+    }
+
+    @Test func aPlanMadeByTheChatStandsForItAndTwoAreAmbiguous() async throws {
+        let fixture = try await QueueFixture(), b = try await fixture.queuedBehindChat()
+        let promoted = try fixture.plan("Promoted") { $0.sourceChatID = "a" }
+        try await fixture.start()
+        #expect(fixture.isFree(b) && fixture.control(b).pausedReason == .queuedWaiting && fixture.control(b).queuedEligibleSince == nil)
+        // A plan made before the wait began does not count.
+        _ = try fixture.plan("Earlier") { $0.sourceChatID = "a"; $0.createdAt = Date().addingTimeInterval(-3600) }
+        await fixture.reconcile()
+        #expect(fixture.control(b).pausedReason == .queuedWaiting)
+        // The promoted plan cannot wait for the plan that waits for it.
+        #expect(await fixture.enqueue(promoted, after: b).status == .refused)
+        _ = try fixture.plan("Promoted too") { $0.sourceChatID = "a" }
+        await fixture.reconcile()
+        #expect(fixture.isFree(b) && fixture.control(b).pausedReason == .ambiguousPromotedPlans && fixture.control(b).queueState == .predecessorFailed)
+        #expect(await fixture.alerts().first?.detail?.contains("Promoted too") == true)
+        #expect(await fixture.plans.ask(.resumePlan, plan: b).status == .refused)
+        await fixture.base.remove()
+    }
+
+    @Test func aLongQuestionKeepsThePlaceAndIsToldOnce() async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, b = try await fixture.queuedBehindChat(quiet: 3 * 3600)
+        try fixture.base.change("a") { $0.turnCheck = TurnCheck(checkedUpdatedAt: $0.updated, waits: true, summary: "Which one?") }
+        try await fixture.start()
+        await fixture.reconcile()
+        #expect(fixture.isFree(b) && fixture.control(b).pausedReason == .queuedWaiting && fixture.control(b).queuedEligibleSince == nil)
+        let told = await fixture.events()
+        #expect(told.count == 1 && told.first?.kind == .queueWaiting && told.first?.occurrences == 1 && told.first?.needsAttention == false && told.first?.chatID == "a")
+        #expect(await fixture.alerts().isEmpty && model.queueBlockedHandoffPlans.isEmpty)
+        await fixture.base.remove()
+    }
+
+    enum ChatTrouble: CaseIterable { case turnFailed, deleted, unmerged, expired }
+
+    @Test(arguments: ChatTrouble.allCases) func aChatThatDidNotEndWellParksThePlan(_ trouble: ChatTrouble) async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, b = try await fixture.queuedBehindChat()
+        let expected: (HandoffPlanPauseReason, HandoffPlanQueueState)
+        switch trouble {
+        case .turnFailed:
+            try fixture.base.change("a") { $0.lastTurnOutcome = .failed; $0.lastTurnFailed = true }
+            expected = (.queuedPredecessorFailed, .predecessorFailed)
+        case .deleted:
+            model.state.chats.removeAll { $0.id == "a" }
+            expected = (.queuedPredecessorFailed, .predecessorFailed)
+        case .unmerged:
+            try fixture.giveWorktree()
+            fixture.queue.isMerged = { _, _ in false }
+            expected = (.unmergedWorktreeCommits, .waiting)
+        case .expired:
+            // A stopped turn says nothing about the work.
+            try fixture.base.change("a") { $0.lastTurnOutcome = nil }
+            model.mutateHandoffPlanControl(for: b.id) { $0.queuedEligibleSince = Date().addingTimeInterval(-72 * 3600) }
+            expected = (.queuedExpired, .expired)
+        }
+        try await fixture.start()
+        await fixture.reconcile()
+        #expect(fixture.isFree(b) && fixture.control(b).pausedReason == expected.0 && fixture.control(b).queueState == expected.1)
+        let alerts = await fixture.alerts()
+        #expect(alerts.count == 1 && alerts.first?.isOpen == true && alerts.first?.occurrences == 1)
+        await fixture.base.remove()
+    }
+
+    @Test func aPlaceBehindAChatIsChecked() async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, a = try fixture.previous(done: false), b = try fixture.plan("Plan B"), other = try fixture.addProject("Other")
+        model.state.chats.append(fixture.base.chat("old") { $0.archived = true })
+        var foreign = fixture.base.chat("foreign"); foreign.projectID = other.id
+        model.state.chats.append(foreign)
+        for id in ["boss", "old", "foreign", "gone"] { #expect(await fixture.enqueue(b, afterChat: id).status == .refused, "\(id)") }
+        #expect(await fixture.plans.ask(.queuePlan, plan: b).status == .refused)
+        #expect(await fixture.plans.ask(.queuePlan, plan: b) { $0.afterPlanID = a.id; $0.afterChatID = "a" }.status == .refused)
+        #expect(await fixture.enqueue(b, afterChat: "b", priority: "urgent").status == .refused)
+        #expect(fixture.control(b).queueState == nil)
+        #expect(await fixture.enqueue(b, afterChat: "b").status == .done)
+        #expect(await fixture.enqueue(b, afterChat: "b", priority: "normal").status == .unchanged)
+        #expect(await fixture.enqueue(b, afterChat: "b", priority: "back_of_queue").status == .done)
+        #expect(!fixture.control(b).isUserPriority)
+        await fixture.base.remove()
+    }
+
+    // MARK: The user's own work
+
+    @Test func aBackgroundPlanWaitsForTheUsersChatAndForTheUsersPlan() async throws {
+        let fixture = try await QueueFixture(), a = try fixture.previous(done: true), background = try fixture.plan("Background"), own = try fixture.plan("Own")
+        #expect(await fixture.plans.ask(.queuePlan, plan: background) { $0.afterPlanID = a.id; $0.priority = "back_of_queue" }.status == .done)
+        fixture.work(in: "b")
+        try await fixture.start()
+        #expect(fixture.isFree(background) && fixture.control(background).pausedReason == .queuedWaiting)
+        // Queued later, but the user's own.
+        #expect(await fixture.enqueue(own, after: a).status == .done)
+        fixture.work(in: "b", false)
+        await fixture.reconcile()
+        let chat = try #require(fixture.chat(of: own))
+        #expect(fixture.isFree(background))
+        try fixture.finish(own, chatID: chat.id)
+        await fixture.reconcile()
+        #expect(fixture.chat(of: background) != nil)
+        await fixture.base.remove()
+    }
+
+    @Test func aStartedBackgroundPlanGivesWayBetweenStepsAndGoesOn() async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, plan = try fixture.plans.startedPlan()
+        model.handoffPlanCountdownDuration = 0.05
+        #expect(await fixture.plans.ask(.setPlanAutoAdvance, plan: plan) { $0.enabled = true }.status == .done)
+        fixture.work(in: "b")
+        let next = plan.steps[1]
+        #expect(await model.coordinatorAutoAdvanceBlock(plan: plan, step: next)?.reason == .yieldedToUser)
+        model.mutateHandoffPlanControl(for: plan.id) { $0.userPriority = true }
+        #expect(await model.coordinatorAutoAdvanceBlock(plan: plan, step: next)?.reason != .yieldedToUser)
+        model.mutateHandoffPlanControl(for: plan.id) { $0.userPriority = nil }
+        model.pauseHandoffPlanAutoAdvance(planID: plan.id, reason: .yieldedToUser)
+        // A long wait for the user's own work is no trouble.
+        model.mutateHandoffPlanControl(for: plan.id) { $0.transientWaitSince = Date().addingTimeInterval(-2 * 3600) }
+        try await fixture.start()
+        #expect(fixture.control(plan).pausedReason == .yieldedToUser && fixture.plans.launched.isEmpty)
+        #expect(await fixture.alerts().isEmpty && model.queueBlockedHandoffPlans.isEmpty)
+        fixture.work(in: "b", false)
+        await fixture.reconcile()
+        try await fixture.base.eventually { fixture.plans.launched.first?.handoffPlanRef?.stepID == next.id }
+        #expect(fixture.control(plan).pausedReason == nil)
+        await fixture.base.remove()
+    }
+
+    // MARK: Routines and the coordinator's state
+
+    @Test func aFailingRoutineIsOneEventAndOpensTheBreaker() async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, job = UUID(), now = Date()
+        func run(_ status: JobRunStatus, _ output: String = "The disk is full.") async {
+            var run = JobRun(jobID: job, engine: .claude, name: "Nightly", started: now)
+            run.status = status; run.finished = now; run.threadID = "a"; run.output = output
+            model.jobLedger.runs.append(run)
+            await model.noteRoutineOutcome(run, status: status, reason: output, now: now)
+        }
+        await run(.failed, "usage limit")
+        #expect(await fixture.events().isEmpty)
+        model.jobLedger.runs = []
+        await run(.failed); await run(.blocked)
+        let event = try #require(await fixture.events().first)
+        #expect(event.kind == .routineFailed && event.isOpen && event.occurrences == 2 && event.chatID == "a" && model.autonomyIntake.overviewEventChatIDs == ["a"])
+        #expect(model.state.autonomyCircuitBreaker?.isOpen != true)
+        await run(.completed, "")
+        try await fixture.base.eventually { model.autonomyIntake.openOverviewEvents.isEmpty }
+        await run(.failed); await run(.failed)
+        #expect(model.state.autonomyCircuitBreaker?.isOpen != true)
+        model.jobLedger.runs.removeAll { $0.status == .completed }
+        await run(.failed)
+        #expect(model.state.autonomyCircuitBreaker?.isOpen == true)
+        #expect(await fixture.events().contains { $0.kind == .breakerOpened && $0.tone == .critical })
+        #expect(await fixture.base.agent.submitted.isEmpty)
+        await fixture.base.remove()
+    }
+
+    @Test func theStateFileFollowsTheQueueAndStartsANewConversation() async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, (a, b) = try await fixture.queued()
+        model.refreshHandoffPlans()
+        await model.writeCoordinatorState()
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        let data = try Data(contentsOf: model.coordinatorStateFile), text = String(decoding: data, as: UTF8.self)
+        #expect(data.count <= CoordinatorQueueSnapshot.maximumBytes && text.contains("plan:" + a.id.lowercased()) && text.contains("Plan B"))
+        #expect(try FileManager.default.attributesOfItem(atPath: model.coordinatorStateFile.path)[.posixPermissions] as? Int == 0o600)
+        #expect(model.coordinatorQueueSnapshot().queuedPlans.items.map(\.id) == [b.id.lowercased()])
+
+        #expect(model.coordinator.stateNote(for: "m0") == nil)
+        await model.coordinator.startOver()
+        #expect(model.coordinator.needsFreshStateContext)
+        let note = try #require(model.coordinator.stateNote(for: "m1"))
+        #expect(note.contains("Plan B") && SwitchboardNotes.stripped(CoordinatorStateNote.applying(note, to: "Hello")) == "Hello")
+        #expect(model.coordinator.stateNote(for: "m2") == nil)
+        // The message did not go out, so the next one carries the note.
+        _ = model.coordinator.abandonTurn(localID: "m1")
+        #expect(model.coordinator.stateNote(for: "m3") != nil)
         await fixture.base.remove()
     }
 

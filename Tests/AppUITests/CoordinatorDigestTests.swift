@@ -77,6 +77,8 @@ import Testing
             }
         }
     }
+    /// The digests in Overview, latest first.
+    func shownDigests() async throws -> [OverviewAutonomyEvent] { try await model.autonomyIntake.ledger.recentOverviewEvents().filter { $0.kind == .digest } }
     var outbox: [CoordinatorDigestRecord] { model.state.coordinatorDigestOutbox ?? [] }
     /// The digest work has stopped.
     func settle() async throws { try await eventually { self.model.coordinatorAutomation.digestTask == nil } }
@@ -103,8 +105,12 @@ import Testing
         #expect(fixture.written.count == 1 && fixture.outbox.count == 1)
         let input = try #require(fixture.written.first)
         #expect(input.contains("Result a") && input.contains("Result b"))
-        #expect(model.coordinator.transcript.items.map(\.kind) == [AnchoredCoordinatorDigest.itemKind])
-        #expect(try await model.store.coordinatorDigests(for: "boss").map(\.text) == ["Both chats are done."])
+        // It is a line in Overview; the conversation stays the user's own.
+        let shown = try await fixture.shownDigests()
+        #expect(shown.map(\.detail) == ["Both chats are done."] && shown.first?.occurrences == 1 && shown.first?.needsAttention == false && shown.first?.tone == .success)
+        #expect(model.autonomyIntake.overviewEvents == shown && shown.first?.chatID.map { ["a", "b"].contains($0) } == true)
+        #expect(model.coordinator.transcript.items.isEmpty)
+        #expect(try await model.store.coordinatorDigests(for: "boss").isEmpty)
 
         #expect(!model.coordinator.isExpanded && model.notices.isEmpty && model.chat("boss")?.unreadCompletionID == nil)
         #expect(await fixture.agent.submitted.isEmpty)
@@ -130,10 +136,20 @@ import Testing
         third.model.reconcileCoordinatorDigests()
         try await third.settle()
         #expect(first.written.isEmpty && second.written.count == 1 && third.written.isEmpty)
-        // The engine's history has no digests; loading puts them back.
+        #expect(try await third.shownDigests().map(\.occurrences) == [1])
         await third.model.coordinator.load()
-        #expect(third.model.coordinator.transcript.items.map(\.text) == ["Both chats are done."])
+        #expect(third.model.coordinator.transcript.items.isEmpty)
         await second.model.stopCoordinatorAutomation(); await third.model.stopCoordinatorAutomation(); await first.remove()
+    }
+
+    /// Digests that older builds put into the conversation stay there.
+    @Test func aDigestOfAnOlderBuildIsStillShown() async throws {
+        let fixture = try await Fixture(), model = fixture.model
+        let old = AnchoredCoordinatorDigest(groupID: "wave:old", text: "Done long ago.", deliveredAt: Date(), after: nil)
+        try await model.store.saveCoordinatorDigestDelivery(state: model.state, coordinatorChatID: "boss", digests: [old])
+        await model.coordinator.load()
+        #expect(model.coordinator.transcript.items.map(\.text) == ["Done long ago."])
+        await fixture.remove()
     }
 
     @Test func lowOrUnknownQuotaAndASpentBudgetDelayTheDigest() async throws {
@@ -173,8 +189,7 @@ import Testing
         try await fixture.eventually { fixture.outbox.first?.state == .delivered }
         try await fixture.settle()
         #expect(fixture.outbox.first?.coordinatorChatID == "next")
-        #expect(try await model.store.coordinatorDigests(for: "next").count == 1)
-        #expect(try await model.store.coordinatorDigests(for: "boss").isEmpty)
+        #expect(try await fixture.shownDigests().count == 1)
         await fixture.remove()
     }
 
@@ -260,7 +275,7 @@ import Testing
         release = true
         try await Task.sleep(for: .milliseconds(100))
         #expect(fixture.outbox.first?.state == .pending)
-        #expect(try await model.store.coordinatorDigests(for: "boss").isEmpty)
+        #expect(try await fixture.shownDigests().isEmpty)
         await fixture.remove()
     }
 

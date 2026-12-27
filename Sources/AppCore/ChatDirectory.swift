@@ -117,9 +117,13 @@ public enum ChatDirectory {
 
     public static func write(_ snapshot: Snapshot, to url: URL) throws { try writeOwnerOnly(snapshot, to: url) }
     /// Writes the value owner-only and atomically; never leaves a world-readable copy behind.
-    static func writeOwnerOnly(_ value: some Encodable, to url: URL) throws {
+    /// The bytes that `writeOwnerOnly` stores.
+    static func ownerOnlyData(_ value: some Encodable) throws -> Data {
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601; encoder.outputFormatting = [.sortedKeys]
-        let data = try encoder.encode(value)
+        return try encoder.encode(value)
+    }
+    static func writeOwnerOnly(_ value: some Encodable, to url: URL) throws {
+        let data = try ownerOnlyData(value)
         let temporary = url.deletingLastPathComponent().appendingPathComponent("." + url.lastPathComponent + "." + UUID().uuidString)
         guard FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
             throw CocoaError(.fileWriteUnknown)

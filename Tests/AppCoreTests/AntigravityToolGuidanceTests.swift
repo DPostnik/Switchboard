@@ -214,6 +214,20 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
                 + [ChatDirectory.Flag.planReview, planReviewDir.path],
             .all
         ),
+        (
+            "coordinator-state",
+            ChatDirectory.serverArguments(script: script.path, snapshot: root.appendingPathComponent("snap.json").path, chat: "c1", root: root.path,
+                                          appState: true,
+                                          chatControl: (root.appendingPathComponent("control").path, root.appendingPathComponent("control/.token").path),
+                                          coordinator: true),
+            ChatDirectory.Capabilities(coreChats: true, inspect: true, appState: true, chatControl: true, coordinator: true)
+        ),
+        (
+            "coordinator-without-app-state",
+            ChatDirectory.serverArguments(script: script.path, snapshot: root.appendingPathComponent("snap.json").path, chat: "c1", root: root.path,
+                                          coordinator: true),
+            ChatDirectory.Capabilities(coreChats: true, inspect: true, coordinator: true)
+        ),
     ]
 
     for testCase in cases {
@@ -225,6 +239,10 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
         let specs = AntigravityToolGuidance.chatDirectorySpecs(for: derived)
         let sheet = try #require(AntigravityToolGuidance.antigravityChatDirectory(derived))
         try assertBidirectionalMatch(liveTools: liveTools, specs: specs, rendered: sheet, allKnownTools: allKnown)
+
+        let listing = liveTools.first { $0["name"] as? String == "list_chats" }?["inputSchema"] as? [String: Any]
+        let offersState = (listing?["properties"] as? [String: Any])?["include_coordinator_state"] != nil
+        #expect(offersState == (testCase.name == "coordinator-state") && sheet.contains("include_coordinator_state") == offersState, "\(testCase.name)")
     }
 }
 

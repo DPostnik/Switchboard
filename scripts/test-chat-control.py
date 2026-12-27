@@ -95,7 +95,10 @@ class ChatControlTests(unittest.TestCase):
             ("set_plan_auto_advance", plan), ("set_plan_auto_advance", {**plan, "enabled": 1}),
             ("append_plan_step", {**plan, "title": "T"}), ("append_plan_step", {**step, "prompt": "x" * 16_385}), ("append_plan_step", {**step, "title": " "}),
             ("update_plan_step", {**plan, "step_id": "s1"}), ("advance_plan_step", {**plan, "reason": " "}),
-            ("queue_plan", plan), ("queue_plan", {**plan, "after_plan_id": "a title"}), ("dequeue_plan", {**plan, "after_plan_id": "p-1"}),
+            ("queue_plan", plan), ("queue_plan", {**plan, "after_plan_id": "a title"}),
+            ("queue_plan", {**plan, "after_plan_id": "p-1", "after_chat_id": "AB-1"}), ("queue_plan", {**plan, "after_chat_id": "a title"}),
+            ("queue_plan", {**plan, "after_chat_id": "AB-1", "priority": "high"}), ("queue_plan", {**plan, "after_chat_id": "AB-1", "priority": None}),
+            ("dequeue_plan", {**plan, "after_plan_id": "p-1"}),
         ]:
             with self.subTest(name=name, arguments=str(arguments)[:80]), self.assertRaises(ValueError):
                 self.module.validated(name, arguments)
@@ -106,6 +109,19 @@ class ChatControlTests(unittest.TestCase):
                          {"status": "done", "launched_chat_id": "NEW", "plan_id": plan["plan_id"], "step_id": "s1", "auto_advance_enabled": False,
                           "title": "Plan", "message": "Launched"})
         self.assertEqual((taken[0][0]["planID"], taken[0][0]["autoAdvance"]), (plan["plan_id"], False))
+
+    def test_a_plan_is_queued_after_one_plan_or_one_chat(self):
+        plan = {"plan_id": "p-2", "reason": "Asked"}
+        for arguments, expected in [
+            ({"after_chat_id": " switchboard-chat:AB-1 ", "priority": "back_of_queue"}, {"afterChatID": "AB-1", "priority": "back_of_queue"}),
+            ({"after_chat_id": "web:AB-1"}, {"afterChatID": "web:AB-1"}),
+            ({"after_plan_id": "p-1", "priority": "normal"}, {"afterPlanID": "p-1", "priority": "normal"}),
+        ]:
+            with self.subTest(arguments=arguments):
+                taken = self.app(status="done", message="Queued")
+                self.call("queue_plan", {**plan, **arguments})
+                keys = ("afterChatID", "afterPlanID", "priority")
+                self.assertEqual({key: taken[0][0][key] for key in keys if key in taken[0][0]}, expected)
 
     def test_only_launches_reopen_a_closed_step_and_the_app_reads_the_same_key(self):
         plan = {"plan_id": "0f0e0d0c-1111-4222-8333-444455556666", "reason": "Asked"}

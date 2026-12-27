@@ -28,6 +28,10 @@ import Foundation
     /// Who wrote each message that has not gone out yet, by message ID. Not stored: a message kept over a restart has no trigger.
     private var triggers: [String: CoordinatorTurnTrigger] = [:]
     private var turn: CoordinatorTurn?
+    /// The user started over: the first message of the new conversation tells the agent what the app works on.
+    private(set) var needsFreshStateContext = false
+    /// The message that carries it and has not gone out yet.
+    private var stateNoteMessage: String?
 
     private var draftTask: Task<Void, Never>?
     static let draftDelay: Duration = .milliseconds(400)
@@ -88,12 +92,14 @@ import Foundation
     }
     /// A send without a turn ID may or may not have started a turn, so it gives no authority.
     func confirmTurn(localID: String, turnID: String?) {
+        if stateNoteMessage == localID { stateNoteMessage = nil }
         guard turn?.localID == localID else { return }
         if let turnID { turn?.turnID = turnID } else { turn = nil }
     }
     /// The message did not go out. Returns its trigger for the queue, if it goes back there.
     func abandonTurn(localID: String) -> CoordinatorTurnTrigger? {
         let waiting = triggers.removeValue(forKey: localID)
+        if stateNoteMessage == localID { stateNoteMessage = nil; needsFreshStateContext = true }
         guard let turn, turn.localID == localID else { return waiting }
         self.turn = nil
         return turn.trigger
@@ -255,6 +261,13 @@ import Foundation
         CoordinatorNote.text(project: pages.removeValue(forKey: message))
     }
 
+    /// Taken once after `startOver`; a message that does not go out gives it back (`abandonTurn`).
+    func stateNote(for message: String) -> String? {
+        guard needsFreshStateContext else { return nil }
+        needsFreshStateContext = false; stateNoteMessage = message
+        return CoordinatorStateNote.text(json: String(decoding: model.coordinatorQueueSnapshot().encoded(), as: UTF8.self))
+    }
+
     /// The message will not go out under its own ID.
     func forgetPage(for message: String) { pages[message] = nil; triggers[message] = nil }
 
@@ -341,6 +354,7 @@ import Foundation
     func startOver() async {
         guard canStartOver, let chat else { return }
         await model.archiveChats([chat.id])
+        if model.isArchived(chat.id) { needsFreshStateContext = true }
         await load()
     }
 }

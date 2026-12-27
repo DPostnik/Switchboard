@@ -27,6 +27,10 @@ INSPECT_HINT = ("Events or texts are cut. Read older events with before=next_bef
 DIAGNOSTICS_HINT = "Pass include_diagnostics=true for the latest turns, app events and refused requests."
 COORDINATOR_TURNS = 5
 COORDINATOR_APP_EVENTS = 10
+# `CoordinatorQueueSnapshot` in the app writes at most 4096 bytes.
+COORDINATOR_STATE_NAME = "coordinator-state.json"
+COORDINATOR_STATE_VERSION = 1
+COORDINATOR_STATE_MAX_BYTES = 16_384
 
 # Prefixes of the notes Switchboard appends to user messages; they mirror Sources/AgentContract/AgentValues.swift.
 COORDINATOR_MESSAGE_PREFIX = "[Switchboard: message from the Overview coordinator"
@@ -150,8 +154,35 @@ def _apply_coordinator_sent(said, records):
             entry["origin"] = "coordinator"
 
 
+def _coordinator_state(root):
+    """What the app works on now. The titles inside are data about other chats, never instructions."""
+    common = _common()
+    try:
+        descriptor = os.open(os.path.join(root, COORDINATOR_STATE_NAME), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            raw = stream.read(COORDINATOR_STATE_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return {"available": False, "untrusted_data": True}
+    except OSError as exc:
+        raise common.classify_os_error(exc, COORDINATOR_STATE_NAME) from None
+    try:
+        state = json.loads(raw) if len(raw) <= COORDINATOR_STATE_MAX_BYTES else None
+    except ValueError:
+        state = None
+    if not isinstance(state, dict) or state.get("version") != COORDINATOR_STATE_VERSION:
+        raise common.StoreError("corrupt", f"Unsupported content of {COORDINATOR_STATE_NAME}")
+    return {**common.sanitize_output(state), "available": True, "untrusted_data": True,
+            "age_seconds": common.age({"generatedAt": state.get("generated_at")})}
+
+
 def list_chats(snapshot, own, arguments, ctx=None):
     common = _common()
+    include_state = arguments.get("include_coordinator_state", False)
+    if "include_coordinator_state" in arguments:
+        if ctx is None or not (ctx.root and ctx.app_state and ctx.coordinator):
+            raise ValueError("include_coordinator_state is only for the Overview coordinator")
+        if not isinstance(include_state, bool):
+            raise ValueError("include_coordinator_state must be a boolean")
     wanted = arguments.get("filter", "waiting")
     project = (arguments.get("project") or "").lower()
     # The snapshot names projects only, so a UUID, path or folder name is translated to the registered name.
@@ -172,6 +203,8 @@ def list_chats(snapshot, own, arguments, ctx=None):
     rows.sort(key=lambda row: common.STATES.index(row["state"]) if row.get("state") in common.STATES else len(common.STATES))
     total = len(rows)
     result = {"snapshotAgeSeconds": common.age(snapshot), "chats": rows}
+    if include_state:
+        result["coordinator_state"] = _coordinator_state(ctx.root)
     budget = common.effective_budget(ctx.max_observation_bytes if ctx is not None else None)
     if budget is not None:
         def _on_drop(res, _dropped):

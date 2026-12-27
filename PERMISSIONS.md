@@ -178,7 +178,7 @@ Do not reopen these without the user. Full specifications live in the topic guid
   role the project has: no shell, file writes (`research/` included), connectors, extra roots, Keychain
   items, proxy credentials or `RoleAddOn` (`Chat.resolvedRole`, `Chat.permissions(in:)`). Keeps
   chat, backlog (writes too), app-state (with `get_account_limits`) and handoff tools + coordinator-only
-  `archive_chat`/`unarchive_chat` and chat control (send, stop, continue, model, list of pending
+  `list_chats.include_coordinator_state`, `archive_chat`/`unarchive_chat` and chat control (send, stop, continue, model, list of pending
   requests). A mutating call needs the per-launch token and a turn the user started; app-started turns
   are refused, and a send at the user's request needs no second confirmation for any active chat.
   With autonomy on (default off), the app writes quiet digests (no tools) and once stops and continues a

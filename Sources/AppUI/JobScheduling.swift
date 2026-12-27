@@ -225,7 +225,8 @@ import AppCore
         jobLedger = try await jobStore.attach(id)
     }
     /// `turnReported`: the run's chat turn already reported how it ended (`AutonomyIncidentIntake.turnFinished`).
-    func finishJob(_ id: UUID, status: JobRunStatus, output: String = "", turnReported: Bool = false) async {
+    /// `failure`: why that turn failed.
+    func finishJob(_ id: UUID, status: JobRunStatus, output: String = "", turnReported: Bool = false, failure: String? = nil) async {
         let wasActive = jobLedger.runs.first { $0.id == id }?.status.blocksDuplicate == true
         do { jobLedger = try await jobStore.finish(id, status: status, output: output); jobExecutors.removeValue(forKey: id) }
         catch { schedulerReady = false; self.error = error.localizedDescription }
@@ -236,8 +237,53 @@ import AppCore
             if !turnReported, let run = jobLedger.runs.first(where: { $0.id == id }), let project = jobLedger.jobs.first(where: { $0.id == run.jobID })?.projectID {
                 autonomyIntake.jobFinished(projectID: project, status: status, output: output)
             }
+            if let run = jobLedger.runs.first(where: { $0.id == id }) { await noteRoutineOutcome(run, status: status, reason: failure ?? output) }
             closeIdleRunBrowser(id)
         }
+    }
+    static let breakerEpisodeKey = "breaker"
+    /// Names the Overview event of a routine's failures.
+    static func routineEpisodeKey(_ job: UUID) -> String { "routine:" + job.uuidString }
+    /// Tells a failure of a routine in Overview, one event for all failures until its next success. No model is asked and nothing
+    /// is run again.
+    func noteRoutineOutcome(_ run: JobRun, status: JobRunStatus, reason: String, now: Date = Date()) async {
+        let key = Self.routineEpisodeKey(run.jobID)
+        if status == .completed {
+            if autonomyIntake.openOverviewEvents.contains(where: { $0.episodeKey == key }) { autonomyIntake.resolveOverviewEvent(episodeKey: key) }
+            return
+        }
+        guard status == .failed || status == .blocked, !AutonomyIncidentIntake.isTransient(reason) else { return }
+        let project = jobLedger.jobs.first { $0.id == run.jobID }?.projectID
+        await autonomyIntake.recordOverviewEvent(.init(
+            episodeKey: key, kind: .routineFailed, tone: .warning,
+            title: status == .blocked ? L10n.text("Рутина «\(run.name)» заблокирована", "The routine \"\(run.name)\" is blocked")
+                : L10n.text("Рутина «\(run.name)» завершилась с ошибкой", "The routine \"\(run.name)\" failed"),
+            detail: reason.isEmpty ? L10n.text("Причина указана в чате запуска.", "The reason is in the run's chat.") : reason,
+            projectID: project, chatID: run.threadID ?? state.chats.first { $0.scheduledRecord == run.id }?.id, needsAttention: true, createdAt: now))
+        guard Self.isFailureLoop(jobLedger.runs.filter { $0.jobID == run.jobID }, now: now) else { return }
+        await openBreakerAfterRoutineFailures(run.name, project: project, now: now)
+    }
+    /// The latest runs of one routine failed one after another, as often and as fast as the breaker allows for the app's own failures.
+    static func isFailureLoop(_ runs: [JobRun], now: Date) -> Bool {
+        let ended = runs.compactMap { run in run.finished.map { (run: run, at: $0) } }.sorted { $0.at > $1.at }.prefix(AutonomyCircuitBreaker.threshold)
+        return ended.count == AutonomyCircuitBreaker.threshold && ended.allSatisfy {
+            ($0.run.status == .failed || $0.run.status == .blocked) && now.timeIntervalSince($0.at) < AutonomyCircuitBreaker.window && !AutonomyIncidentIntake.isTransient($0.run.output)
+        }
+    }
+    private func openBreakerAfterRoutineFailures(_ name: String, project: UUID?, now: Date) async {
+        var breaker = state.autonomyCircuitBreaker ?? .init()
+        guard !breaker.isOpen else { return }
+        breaker.trip(at: now)
+        state.autonomyCircuitBreaker = breaker
+        persist()
+        AppLog.lifecycle.error("Autonomy circuit breaker opened after repeated failures of a routine")
+        await recordAutonomyDecision(tool: "autonomy_breaker", target: "routine_failures", decision: .denied, outcome: nil, reason: "autonomyCircuitBreakerTripped",
+                                     requestID: nil, projectID: project, chatID: nil)
+        await autonomyIntake.recordOverviewEvent(.init(
+            episodeKey: Self.breakerEpisodeKey, kind: .breakerOpened, tone: .critical, title: L10n.text("Автономия остановлена", "Autonomy stopped"),
+            detail: L10n.text("Рутина «\(name)» несколько раз подряд завершилась с ошибкой. Проверь её и сбрось предохранитель в Настройках.",
+                              "The routine \"\(name)\" failed several times in a row. Check it and reset the breaker in Settings."),
+            projectID: project, needsAttention: true, createdAt: now))
     }
     /// A finished run leaves no browser task, but Chrome stayed open when the sign-in preflight launched it
     /// and the agent never opened a tab: no session could close it. Quit it only if every tab is blank.

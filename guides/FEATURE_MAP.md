@@ -25,6 +25,8 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | Project overview page & cards (страница проекта в обзоре, карточки) | `Sources/AppUI/ProjectOverviewView.swift`, `Sources/AppUI/ProjectOverviewCenter.swift`, `Sources/AppUI/ProjectOverviewCardActions.swift` |
 | Overview action center & pending questions (вопросы, действия в обзоре) | `Sources/AppUI/OverviewActionCenter.swift`, `Sources/AppUI/OverviewQuestionRow.swift`, `Sources/AppCore/OverviewAction.swift` |
 | Coordinator chat/plan/access control (управление чатами и планами) | `Sources/AppUI/CoordinatorChatControlHandling.swift`, `Sources/AppUI/CoordinatorPlanControlHandling.swift`, `Sources/AppUI/CoordinatorAccessHandling.swift` |
+| Coordinator state file, clean-start context & delivery hold (состояние для координатора, `coordinator_state`, отложенная доставка) | `Sources/AppCore/CoordinatorQueueSnapshot.swift`, `Sources/AppUI/CoordinatorStateHandling.swift`, `Sources/AppCore/CoordinatorDeliveryGuard.swift` |
+| Autonomy events in Overview & on the web (события автономии, «ждёт решения») | `Sources/AppUI/OverviewView.swift`, `Sources/AppUI/OverviewModel.swift`, `Sources/AppUI/WorkspaceModel+RemoteSnapshot.swift` |
 | Backlog & SuperWiki hub settings (бэклог, хаб задач) | `Sources/AppUI/BacklogSettings.swift`, `Sources/AppCore/BacklogConfig.swift`, `ChatDirectoryRuntime/backlog.py` |
 
 ## 3. Chat Screen, Transcript & Composer

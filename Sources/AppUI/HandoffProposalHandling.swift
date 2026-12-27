@@ -344,7 +344,11 @@ import AppCore
                 }
             }
             planSnapshot = (loadedPlan, step, stepIndex + 1)
-            mutateHandoffPlanControl(for: planKey) { $0.stepLaunchStates[stepKey] = .preparing }
+            mutateHandoffPlanControl(for: planKey) {
+                $0.stepLaunchStates[stepKey] = .preparing
+                // The user starts this step, also through the coordinator.
+                if !isAutoAdvance { $0.userPriority = true }
+            }
             do { try await store.save(state) } catch {
                 mutateHandoffPlanControl(for: planKey) { $0.stepLaunchStates.removeValue(forKey: stepKey) }
                 if reportUIError { self.error = error.localizedDescription }

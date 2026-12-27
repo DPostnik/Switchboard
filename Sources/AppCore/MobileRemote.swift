@@ -226,6 +226,8 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var appVersion: RemoteAppVersion?
     /// What waits for the user besides chats, `attention` and `overview.cards`; nil when nothing or on older hosts.
     public var waiting: [RemoteWaitingItem]?
+    /// The latest events of the Mac's autonomy, resolved ones too; nil when none or on older hosts.
+    public var autonomyEvents: [RemoteAutonomyEvent]?
     /// The Overview module of a visible project that has it on. The host publishes it only to a cloud schema with
     /// `remote_overview_version`, so its presence also means that the Mac accepts `RemoteCommand.controlKind`.
     public var overview: RemoteOverview?
@@ -242,21 +244,54 @@ public struct RemoteAppVersion: Codable, Sendable, Equatable {
     public var builtAt: String?
     public init(label: String, commit: String?, builtAt: String?) { self.label = label; self.commit = commit; self.builtAt = builtAt }
 }
-/// A parked browser tab, a pull request alert or an unread completion on the Mac's Overview page.
+/// Something the Mac did or could not do without the user (`OverviewAutonomyEvent`), published inside its shared `RemoteProject`.
+public struct RemoteAutonomyEvent: Codable, Identifiable, Sendable, Equatable {
+    /// Of one snapshot, for all its projects together.
+    public static let snapshotLimit = 30
+    public static let textLimit = 500
+    /// `OverviewAutonomyEvent.id` (lowercase UUID string).
+    public var id: String
+    /// `OverviewAutonomyEvent.Kind` and `Tone` raw values; kept strings so a future one never breaks decoding.
+    public var kind: String
+    public var tone: String
+    public var title: String
+    public var detail: String?
+    public var chatID: String?
+    /// True when the chat exists in this project and can be restored to the web client.
+    public var canRestoreChat: Bool?
+    public var planID: String?
+    public var needsAttention: Bool
+    /// True once the user or the Mac settled an event that needed attention.
+    public var resolved: Bool?
+    public var occurrences: Int
+    /// ISO 8601, the last time it happened.
+    public var at: String
+    public init(id: String, kind: String, tone: String, title: String, detail: String? = nil, chatID: String? = nil, canRestoreChat: Bool? = nil,
+                planID: String? = nil, needsAttention: Bool = false, resolved: Bool? = nil, occurrences: Int = 1, at: String) {
+        self.id = id; self.kind = kind; self.tone = tone; self.title = String(title.prefix(Self.textLimit))
+        self.detail = detail.map { String($0.prefix(Self.textLimit)) }; self.chatID = chatID; self.canRestoreChat = canRestoreChat
+        self.planID = planID; self.needsAttention = needsAttention; self.resolved = resolved; self.occurrences = max(1, occurrences); self.at = at
+    }
+}
+/// A parked browser tab, a pull request alert, an open autonomy event or an unread completion on the Mac's Overview page.
 public struct RemoteWaitingItem: Codable, Identifiable, Sendable, Equatable {
     public static let projectLimit = 20
     public static let textLimit = 500
     public var id: String
-    /// `browser`, `pullRequest` or `notice`.
+    /// `browser`, `pullRequest`, `autonomyEvent` or `notice`.
     public var kind: String
     public var title: String
     public var detail: String?
-    /// `PullRequestAlert.Kind` of a pull request; `done` or `uncertain` for a tab the user finished or that may not have closed.
+    /// `PullRequestAlert.Kind` of a pull request; `done` or `uncertain` for a tab the user finished or that may not have closed;
+    /// `OverviewAutonomyEvent.Tone` of an autonomy event.
     public var state: String?
     public var chat: String?
+    /// Autonomy event: the chat exists in this project and can be restored to the web client.
+    public var canRestoreChat: Bool?
     public var url: String?
-    public init(id: String, kind: String, title: String, detail: String? = nil, state: String? = nil, chat: String? = nil, url: String? = nil) {
-        self.id = id; self.kind = kind; self.title = String(title.prefix(Self.textLimit))
+    public init(id: String, kind: String, title: String, detail: String? = nil, state: String? = nil, chat: String? = nil, canRestoreChat: Bool? = nil,
+                url: String? = nil) {
+        self.id = id; self.kind = kind; self.title = String(title.prefix(Self.textLimit)); self.canRestoreChat = canRestoreChat
         self.detail = detail.map { String($0.prefix(Self.textLimit)) }; self.state = state; self.chat = chat; self.url = url
     }
 }

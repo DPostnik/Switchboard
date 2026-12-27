@@ -11,6 +11,7 @@ struct OverviewView: View {
     @ObservedObject var model: WorkspaceModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingDone = false
+    @State private var showingAutonomyEvents = false
     @State private var height: CGFloat = 0
     /// The plans the closing sheet lists, as they were when it opened.
     @State private var closingPlans: OverviewPlanClosing?
@@ -40,6 +41,7 @@ struct OverviewView: View {
                     else if let project { projectPage(project) }
                     else if tab == .needsYou { needsYouTab(everything) }
                     else { projectsTab(everything) }
+                    if !showsPlanArchive { OverviewAutonomyEventsSection(model: model, intake: model.autonomyIntake, projectID: project?.id, isExpanded: $showingAutonomyEvents) }
                 }.frame(maxWidth: Self.contentWidth, alignment: .leading).padding(.horizontal, .ui(24)).padding(.top, .ui(16)).padding(.bottom, model.coordinator.home != nil ? .ui(84) : .ui(24))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(OverlayScrollers())
@@ -158,6 +160,7 @@ struct OverviewView: View {
                 case .chat(let chat, let waiting): OverviewQuestionRow(model: model, chat: chat, waiting: waiting, showsProjectName: project == nil)
                 case .pullRequest(let alert): PullRequestAlertRow(model: model, alert: alert)
                 case .important(let item): importantRow(item)
+                case .autonomyEvent(let event): autonomyEventRow(event, showsProjectName: project == nil)
                 case .notice(let notice): noticeRow(notice)
                 }
                 if row.id != last { Divider() }
@@ -275,6 +278,31 @@ struct OverviewView: View {
             }
         }
         .accessibilityLabel(headline.title)
+        .overviewChatMenu(chat)
+    }
+
+    /// Something the app could not do without the user.
+    private func autonomyEventRow(_ event: OverviewAutonomyEvent, showsProjectName: Bool) -> some View {
+        let chat = event.chatID.flatMap(model.chat)
+        return OverviewActionRow {
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                OverviewRowHeader(tag: event.tag, caption: event.caption(project: showsProjectName ? event.projectID.flatMap(model.project)?.name : nil), chat: chat)
+                Text(verbatim: event.title).font(.ui(.body).weight(.semibold)).foregroundStyle(AppPalette.ink).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let detail = event.detail, !detail.isEmpty {
+                    Text(verbatim: detail).font(.ui(.callout)).foregroundStyle(AppPalette.inkSoft).textSelection(.enabled).lineLimit(4)
+                        .frame(maxWidth: .ui(680), alignment: .leading).fixedSize(horizontal: false, vertical: true).help(Text(verbatim: detail))
+                }
+            }
+        } buttons: {
+            Button(L10n.text("Решено", "Resolved")) { model.autonomyIntake.resolveOverviewEvent(id: event.id) }
+                .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).fixedSize()
+            if let chat {
+                Button(L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } }
+                    .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).fixedSize()
+            }
+        }
+        .accessibilityLabel(event.title)
         .overviewChatMenu(chat)
     }
 
@@ -396,6 +424,65 @@ private struct OverviewDoneSection: View {
             if let chat { Button(OverviewCopyLabel.action) { OverviewCopyFeedback.shared.copy(chat) } }
             if let id = entry.attentionID { Button(L10n.text("Вернуть", "Reopen")) { Task { await model.reopenAttention(id) } } }
         }
+    }
+}
+
+/// The latest things the app did or could not do without the user (`AutonomyIncidentIntake.overviewEvents`), those of one project on its page.
+private struct OverviewAutonomyEventsSection: View {
+    @ObservedObject var model: WorkspaceModel
+    let intake: AutonomyIncidentIntake
+    let projectID: UUID?
+    @Binding var isExpanded: Bool
+
+    var body: some View {
+        let events = intake.overviewEvents.filter { projectID == nil || $0.projectID == projectID }
+        if !events.isEmpty {
+            OverviewFold(isExpanded: isExpanded) { isExpanded.toggle() } label: {
+                Text(L10n.text("События автономии · \(events.count)", "Autonomy events · \(events.count)"))
+                    .font(.ui(.callout)).monospacedDigit().foregroundStyle(AppPalette.inkSoft).lineLimit(1)
+            } trailing: {} content: {
+                LazyVStack(alignment: .leading, spacing: 0) { ForEach(events) { row($0) } }.padding(.leading, .ui(18))
+            }
+        }
+    }
+
+    @ViewBuilder private func row(_ event: OverviewAutonomyEvent) -> some View {
+        let chat = event.chatID.flatMap(model.chat)
+        let content = VStack(alignment: .leading, spacing: .ui(2)) {
+            HStack(spacing: .ui(6)) {
+                event.tag
+                Text(verbatim: event.caption(project: projectID == nil ? event.projectID.flatMap(model.project)?.name : nil))
+                    .font(.ui(.caption)).monospacedDigit().foregroundStyle(AppPalette.muted).lineLimit(1)
+            }
+            Text(verbatim: event.title).font(.ui(.callout)).foregroundStyle(AppPalette.ink).lineLimit(2).multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        Group {
+            if let chat {
+                Button { Task { await model.openChat(chat) } } label: { content }
+                    .buttonStyle(OverviewCardStyle(wash: .clear, compact: true)).accessibilityHint(L10n.text("Открыть чат", "Open chat"))
+            } else {
+                content.padding(.horizontal, .ui(8)).padding(.vertical, .ui(5))
+            }
+        }
+        .help(Text(verbatim: event.detail ?? event.title))
+        .overviewChatMenu(chat)
+    }
+}
+
+extension OverviewAutonomyEvent {
+    var tag: OverviewTag {
+        if resolvedAt != nil { return OverviewTag(title: L10n.text("Решено", "Resolved"), tone: .neutral) }
+        return switch tone {
+        case .critical: OverviewTag(title: L10n.text("Критично", "Critical"), tone: .problem)
+        case .warning: OverviewTag(title: isOpen ? L10n.text("Ждёт решения", "Needs a decision") : L10n.text("Внимание", "Warning"), tone: .attention)
+        case .success: OverviewTag(title: L10n.text("Готово", "Done"), tone: .neutral)
+        case .info: OverviewTag(title: L10n.text("Событие", "Event"), tone: .neutral)
+        }
+    }
+    func caption(project: String?) -> String {
+        [project, updatedAt.formatted(date: .abbreviated, time: .shortened),
+         occurrences > 1 ? L10n.text("повторялось: \(occurrences)", "seen \(occurrences) times") : nil].compactMap(\.self).joined(separator: " · ")
     }
 }
 

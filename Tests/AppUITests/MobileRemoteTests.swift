@@ -1431,6 +1431,37 @@ private final class BlockingPublishProtocol: URLProtocol, @unchecked Sendable {
     #expect(prepared.turnByMessage["m1"] == "turn-1")
 }
 
+@Test @MainActor func theWebGetsAutonomyEventsOnlyOfSharedProjects() async throws {
+    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = WorkspaceModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")), summaryResources: nil,
+                               jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+    model.settingsProposalDirectory = root.appendingPathComponent("requests")
+    let projects = ["private", "first", "second"].map { Project(path: root.appendingPathComponent($0).path) }
+    model.state.projects = projects
+    model.state.chats = [("secret", 0), ("work", 2)].map { Chat(id: $0.0, projectID: projects[$0.1].id, title: $0.0, model: "") }
+    let events: [OverviewAutonomyEvent] = [
+        .init(episodeKey: "a", kind: .queueBlocked, tone: .warning, title: "Private", projectID: projects[0].id, needsAttention: true),
+        .init(episodeKey: "b", kind: .breakerOpened, tone: .critical, title: "Whole app", needsAttention: true),
+        .init(episodeKey: "c", kind: .queueBlocked, tone: .warning, title: "Stopped", detail: "Why", projectID: projects[2].id, chatID: "work", planID: "p", needsAttention: true),
+        .init(episodeKey: "d", kind: .digest, tone: .success, title: "Finished", projectID: projects[2].id, chatID: "secret"),
+        .init(episodeKey: "e", kind: .routineFailed, tone: .warning, title: "Settled", projectID: projects[2].id, needsAttention: true, resolvedAt: Date()),
+    ]
+    for event in events { try #require(await model.autonomyIntake.recordOverviewEvent(event) != nil) }
+
+    let shared = Set(projects.dropFirst().map(\.id.uuidString)), snapshot = await model.remoteSnapshot(projects: shared)
+    let first = try #require(snapshot.projects.first { $0.name == "first" }), second = try #require(snapshot.projects.first { $0.name == "second" })
+    #expect(snapshot.projects.count == 2 && first.autonomyEvents?.map(\.title) == ["Whole app"] && first.waiting?.map(\.kind) == ["autonomyEvent"])
+    #expect(Set(second.autonomyEvents?.map(\.title) ?? []) == ["Stopped", "Finished", "Settled"] && second.waiting?.map(\.title) == ["Stopped"])
+    let stopped = try #require(second.autonomyEvents?.first { $0.title == "Stopped" })
+    #expect(stopped.kind == "queueBlocked" && stopped.detail == "Why" && stopped.chatID == "work" && stopped.canRestoreChat == true && stopped.planID == "p" && stopped.resolved == nil)
+    #expect(second.waiting?.first?.chat == "work" && second.waiting?.first?.state == "warning" && second.waiting?.first?.id == stopped.id)
+    // A chat of a project that is not shared is not named.
+    #expect(second.autonomyEvents?.first { $0.title == "Finished" }?.chatID == nil && second.autonomyEvents?.first { $0.title == "Settled" }?.resolved == true)
+    #expect(model.remoteWaitingCount(shared) == 2 && model.remoteWaitingCount([]) == 0)
+}
+
 @Test @MainActor func theWebShowsWhatTheCoordinatorAsksToDecideButNotItsReplies() async throws {
     let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

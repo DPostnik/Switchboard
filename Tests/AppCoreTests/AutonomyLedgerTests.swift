@@ -111,6 +111,60 @@ struct AutonomyLedgerTests {
         }
     }
 
+    private func event(_ key: String, attention: Bool = false, at date: Date, chat: String? = nil) -> OverviewAutonomyEvent {
+        .init(episodeKey: key, kind: .routineFailed, tone: .warning, title: "Title " + key, detail: "Detail", projectID: project, chatID: chat, needsAttention: attention, createdAt: date)
+    }
+
+    @Test func anOverviewEventIsOneRowPerEpisode() async throws {
+        try await withLedger { ledger, file in
+            let first = try await ledger.recordOverviewEvent(event("a", attention: true, at: now, chat: "c1"))
+            #expect(try await ledger.resolveOverviewEvent(episodeKey: "a", now: now))
+            #expect(try await ledger.unresolvedAttentionOverviewEvents().isEmpty)
+            #expect(try await !ledger.resolveOverviewEvent(episodeKey: "a", now: now))
+            // The trouble came back: the same row is open again.
+            let again = try await ledger.recordOverviewEvent(event("a", attention: true, at: now.addingTimeInterval(60), chat: "c2"))
+            #expect(again.id == first.id && again.occurrences == 2 && again.isOpen && again.createdAt == now && again.updatedAt == now.addingTimeInterval(60))
+            try await ledger.appendOverviewEventDetail(episodeKey: "a", "More")
+            #expect(try await ledger.overviewEvent(episodeKey: "a")?.detail == "Detail\n\nMore")
+            for index in 0..<35 { try await ledger.recordOverviewEvent(event("n\(index)", at: now.addingTimeInterval(100 + Double(index)))) }
+            let recent = try await AutonomyLedger(file: file).recentOverviewEvents()
+            #expect(recent.count == 30 && recent.first?.episodeKey == "n34" && !recent.contains { $0.episodeKey == "a" })
+            // Open questions keep their chat however old they are.
+            #expect(try await ledger.recentOverviewEventChatIDs() == ["c2"])
+            #expect(try await ledger.resolveOverviewEvent(id: first.id, now: now))
+            #expect(try await ledger.recentOverviewEventChatIDs().isEmpty)
+        }
+    }
+
+    @Test func sweepKeepsOpenOverviewEvents() async throws {
+        try await withLedger { ledger, _ in
+            let old = now.addingTimeInterval(-31 * 86_400)
+            for (key, attention) in [("open", true), ("resolved", true), ("told", false)] { try await ledger.recordOverviewEvent(event(key, attention: attention, at: old)) }
+            try await ledger.resolveOverviewEvent(episodeKey: "resolved", now: old)
+            try await ledger.recordOverviewEvent(event("new", at: now))
+            try await ledger.sweep(now: now)
+            #expect(try await Set(ledger.recentOverviewEvents().map(\.episodeKey)) == ["open", "new"])
+        }
+    }
+
+    @Test func overviewEventsJoinALedgerOfAnOlderBuildAndUnknownWordsOfANewerOne() async throws {
+        try await withLedger { ledger, file in
+            try await ledger.record(signal("x", project: project), now: now)
+            func sql(_ text: String) {
+                var db: OpaquePointer?
+                #expect(sqlite3_open(file.path, &db) == SQLITE_OK && sqlite3_exec(db, text, nil, nil, nil) == SQLITE_OK, "\(text)")
+                sqlite3_close(db)
+            }
+            sql("DROP TABLE overview_autonomy_events")
+            let newer = AutonomyLedger(file: file)
+            try await newer.recordOverviewEvent(event("a", at: now))
+            #expect(try await newer.open().count == 1)
+            sql("UPDATE overview_autonomy_events SET kind = 'later', tone = 'loud'")
+            let read = try #require(try await newer.recentOverviewEvents().first)
+            #expect(read.kind == .unknown && read.tone == .info && read.title == "Title a")
+        }
+    }
+
     @Test func aSignalKeepsNoSecretAndNoTextWithoutAProject() {
         let secret = "sk-" + String(repeating: "a", count: 40)
         #expect(signal("key \(secret)", project: project).detail == "key [REDACTED]")

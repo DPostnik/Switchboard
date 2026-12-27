@@ -1,6 +1,5 @@
 import AgentContract
 import AppCore
-import AppTranscript
 import Foundation
 
 /// Starts queued plans after the plans before them, one plan at a time in a project, and resumes plans that wait for quota
@@ -12,6 +11,10 @@ import Foundation
     static let maximumQueuedPerProject = 10
     /// How long a plan may stand ready behind an ended predecessor.
     static let eligibleLimit: TimeInterval = 72 * 3600
+    /// A chat before a plan has ended when nobody wrote in it for this long.
+    static let chatQuiescence: TimeInterval = 10 * 60
+    /// A question that holds a queued plan is told to the user after this long.
+    static let questionNoticeDelay: TimeInterval = 2 * 3600
     /// A wait for quota or a slot is told to the user after this long.
     nonisolated static let waitAlertDelay: TimeInterval = 45 * 60
     static let tool = "autonomy_plan_queue"
@@ -64,7 +67,8 @@ import Foundation
 
     /// Safe to call at any event. A call during a pass starts another one after it.
     func reconcile() {
-        guard isReady, mayWork, hasWork else { return }
+        guard isReady else { return }
+        guard mayWork, hasWork else { return settleEvents() }
         needsAnotherPass = true
         guard !isReconciling else { return }
         isReconciling = true
@@ -75,6 +79,7 @@ import Foundation
                 queue.needsAnotherPass = false
                 await queue.pass()
             }
+            if queue.isReady { queue.settleEvents() }
             queue.isReconciling = false
         }
     }
@@ -116,15 +121,15 @@ import Foundation
         }
     }
 
-    /// Plans the queue may start by itself, in their order. A plan paused for any other reason keeps its place but waits for a person.
+    /// Plans the queue may start by itself: the user's own first, then in their order. A plan paused for any other reason keeps its place but waits for a person.
     private func queuedPlans() -> [String] {
         controls.filter { _, control in
             control.queueState == .waiting && control.queuedLaunchClaimID == nil && !control.isWithdrawn && control.finishedAt == nil
                 && (control.pausedReason == .queuedWaiting || control.pausedReason?.isAutoResumableByQueue == true)
         }
-        .sorted { ($0.value.queuedAt ?? .distantPast, $0.key) < ($1.value.queuedAt ?? .distantPast, $1.key) }.map(\.key)
+        .sorted { ($0.value.isUserPriority ? 0 : 1, $0.value.queuedAt ?? .distantPast, $0.key) < ($1.value.isUserPriority ? 0 : 1, $1.value.queuedAt ?? .distantPast, $1.key) }.map(\.key)
     }
-    /// Started plans whose next step waits for quota or a slot.
+    /// Started plans whose next step waits for quota, a slot or the user's own work.
     private func waitingActivePlans() -> [String] {
         controls.filter { _, control in
             control.queueState == nil && control.autoAdvanceEnabled && !control.isWithdrawn && control.finishedAt == nil
@@ -142,7 +147,15 @@ import Foundation
 
     // MARK: - Predecessor
 
-    enum Predecessor: Equatable { case working, ended, failed(String) }
+    enum Predecessor: Equatable {
+        case working, ended, failed(String)
+        /// The chat asks the user something since then; an answer goes on with the work.
+        case asking(since: Date)
+        /// The chat does nothing, but its work has not ended for sure.
+        case idle
+        /// The chat made several plans.
+        case ambiguous(String)
+    }
 
     /// Work, a question or an open request holds the chat; a chat that waits for its limit goes on by itself.
     private func isWorking(_ chat: Chat) -> Bool {
@@ -173,14 +186,61 @@ import Foundation
         }
         return .working
     }
-    private func predecessor(of control: HandoffPlanControl) -> Predecessor { predecessor(id: control.queuedAfterPlanID, projectID: control.queuedForProjectID) }
+    /// Work that goes on in a plan made by the chat is followed there: one such plan stands for the chat.
+    func predecessor(chatID: String, projectID: UUID?, queuedAt: Date, by planKey: String) -> Predecessor {
+        guard let chat = model.chat(chatID), let projectID, chat.projectID == projectID else {
+            return .failed(L10n.text("Предыдущий чат не найден: он удалён или перенесён в другой проект.", "The previous chat was not found: it was deleted or moved to another project."))
+        }
+        let promoted = promotedPlans(of: chat.id, projectID: projectID, since: queuedAt, excluding: planKey)
+        if promoted.count > 1 { return .ambiguous(promoted.map { "«\($0.title)»" }.joined(separator: ", ")) }
+        if let plan = promoted.first { return predecessor(id: plan.id, projectID: projectID) }
+        if model.chatHasBlockingCard(chat.id) || chat.currentTurnCheck?.waits == true { return .asking(since: chat.updated) }
+        if isWorking(chat) { return .working }
+        guard chat.lastTurnFailed != true else {
+            return .failed(L10n.text("Последний ход в предыдущем чате завершился с ошибкой.", "The last turn in the previous chat ended with an error."))
+        }
+        guard chat.lastTurnOutcome == .completed else { return .idle }
+        let touched = max(chat.updated, model.chatDraftUpdatedAt[chat.id] ?? .distantPast)
+        return chat.isArchived || model.coordinatorAutomation.clock().timeIntervalSince(touched) >= Self.chatQuiescence ? .ended : .idle
+    }
+    /// The plans that the chat made for the project since the wait began. Plan files keep whole seconds.
+    func promotedPlans(of chatID: String, projectID: UUID, since: Date, excluding planKey: String) -> [HandoffPlan] {
+        model.handoffPlans.filter { plan in
+            let control = model.handoffPlanControl(for: plan.id)
+            return plan.sourceChatID == chatID && plan.id.lowercased() != planKey && plan.createdAt.addingTimeInterval(1) > since
+                && plan.steps.contains { $0.targetProjectID == projectID } && !control.isWithdrawn && plan.unhandledReplacement(control: control) == nil
+        }
+    }
+    private func predecessor(of planKey: String) -> Predecessor {
+        let control = model.handoffPlanControl(for: planKey)
+        guard let chatID = control.queuedAfterChatID else { return predecessor(id: control.queuedAfterPlanID, projectID: control.queuedForProjectID) }
+        return predecessor(chatID: chatID, projectID: control.queuedForProjectID, queuedAt: control.queuedAt ?? .distantPast, by: planKey)
+    }
 
     private func checkPredecessor(_ planKey: String) async {
-        let control = model.handoffPlanControl(for: planKey), now = Date()
-        switch predecessor(of: control) {
-        case .working: return
+        let control = model.handoffPlanControl(for: planKey), state = predecessor(of: planKey)
+        switch state {
+        case .working, .asking:
+            // Only a plan behind a chat may have been ready before: the user went on in the chat.
+            if control.queuedAfterChatID != nil, control.queuedEligibleSince != nil {
+                model.mutateHandoffPlanControl(for: planKey) { $0.queuedEligibleSince = nil }
+                model.persist()
+            }
+            if case .asking(let since) = state, let chatID = control.queuedAfterChatID, model.coordinatorAutomation.clock().timeIntervalSince(since) > Self.questionNoticeDelay {
+                await tellLongQuestion(planKey, chatID: chatID, since: since)
+            }
         case .failed(let detail): await block(planKey, .queuedPredecessorFailed, queueState: .predecessorFailed, detail: detail)
-        case .ended:
+        case .ambiguous(let plans):
+            await block(planKey, .ambiguousPromotedPlans, queueState: .predecessorFailed,
+                        detail: HandoffPlanPauseReason.ambiguousPromotedPlans.localizedDescription() + " " + plans)
+        case .ended, .idle:
+            // Work left in the chat's worktree does not merge by itself, so waiting for days would not help.
+            if state == .ended, let chat = control.queuedAfterChatID.flatMap({ model.chat($0) }), chat.worktree != nil {
+                let merged = await isPredecessorMerged(planKey)
+                guard mayWork, queuedPlans().contains(planKey), predecessor(of: planKey) == .ended else { return }
+                guard merged else { return await block(planKey, .unmergedWorktreeCommits) }
+            }
+            let now = model.coordinatorAutomation.clock()
             guard let since = control.queuedEligibleSince else {
                 model.mutateHandoffPlanControl(for: planKey) { $0.queuedEligibleSince = now }
                 model.persist()
@@ -191,8 +251,19 @@ import Foundation
     }
 
     /// Every commit that the predecessor made in a worktree is in the project. An unknown answer counts as unmerged.
-    private func isPredecessorMerged(_ control: HandoffPlanControl) async -> Bool {
-        guard let plan = control.queuedAfterPlanID.flatMap(load), let project = control.queuedForProjectID.flatMap({ model.project($0) }) else { return false }
+    private func isPredecessorMerged(_ planKey: String) async -> Bool {
+        let control = model.handoffPlanControl(for: planKey)
+        guard let project = control.queuedForProjectID.flatMap({ model.project($0) }) else { return false }
+        var plan = control.queuedAfterPlanID.flatMap(load)
+        if let chatID = control.queuedAfterChatID {
+            plan = promotedPlans(of: chatID, projectID: project.id, since: control.queuedAt ?? .distantPast, excluding: planKey).first
+            if plan == nil {
+                guard let chat = model.chat(chatID) else { return false }
+                guard let branch = chat.worktree?.branch, !branch.isEmpty else { return true }
+                return await isMerged(branch, project.path) == true
+            }
+        }
+        guard let plan else { return false }
         let skipped = model.handoffPlanControl(for: plan.id).skippedStepIDs
         for step in plan.steps where step.targetProjectID == project.id && !skipped.contains(step.id.lowercased()) {
             guard let branch = model.stepChat(step, of: plan)?.worktree?.branch, !branch.isEmpty else { continue }
@@ -201,15 +272,39 @@ import Foundation
         return true
     }
 
+    // MARK: - The user's own work
+
+    /// A background plan gives way now: the user's own task works in the project or is ready to start there.
+    func mustYield(_ planID: String, in projectID: UUID) -> Bool {
+        let control = model.handoffPlanControl(for: planID)
+        return control.coordinatorManagedAutoAdvance == true && !control.isUserPriority && hasUserWork(in: projectID, besides: planID.lowercased())
+    }
+    private func hasUserWork(in projectID: UUID, besides planKey: String) -> Bool {
+        if model.state.chats.contains(where: { chat in
+            chat.projectID == projectID && model.isUserWork(chat)
+                && (!model.isChatIdleForAutoAdvance(chat.id) || model.isSending(threadID: chat.id) || model.isCrossReviewActive(chatID: chat.id))
+        }) { return true }
+        return controls.contains { key, control in
+            guard key != planKey, control.isUserPriority, !control.isWithdrawn, control.finishedAt == nil else { return false }
+            let isStarting = control.stepLaunchStates.values.contains { $0 == .preparing || $0 == .launching } || model.handoffPlanCountdowns[key] != nil
+            let isReady = control.queueState == .waiting && (control.pausedReason == .queuedWaiting || control.pausedReason == .queuedCapacityWait)
+            guard isStarting || isReady, load(key).flatMap({ model.remainingStepsForAutoAdvanceReview(plan: $0).first })?.targetProjectID == projectID else { return false }
+            return isStarting || predecessor(of: key) == .ended
+        }
+    }
+
     /// Another plan works in the project or is between two of its steps. A plan that nobody touched for a week does not count.
     func isProjectTaken(_ projectID: UUID, by planKey: String) -> Bool {
         var stale: Set<String>?
+        let isUsers = model.handoffPlanControl(for: planKey).isUserPriority
         return model.handoffPlans.contains { plan in
             let key = plan.id.lowercased()
             guard key != planKey, plan.steps.contains(where: { $0.targetProjectID == projectID }) else { return false }
             let control = model.handoffPlanControl(for: key)
             if control.stepLaunchStates.values.contains(where: { $0 == .preparing || $0 == .launching }) || model.handoffPlanCountdowns[key] != nil { return true }
             if plan.steps.contains(where: { step in model.stepChat(step, of: plan).map { $0.projectID == projectID && isWorking($0) } == true }) { return true }
+            // It gave way to the plan that asks.
+            if isUsers, control.pausedReason == .yieldedToUser { return false }
             guard !control.isWithdrawn, plan.unhandledReplacement(control: control) == nil, control.finishedAt == nil, !plan.isFinished(control: control),
                   plan.steps.contains(where: { model.isStartedStep($0, of: plan) }) else { return false }
             let old = stale ?? Set(model.overviewUnfinishedPlans(now: Date()).filter(\.isOld).map { $0.id.lowercased() })
@@ -226,7 +321,7 @@ import Foundation
             guard await isQuotaBack(planKey), mayWork, queuedPlans().contains(planKey) else { return }
         }
         let control = model.handoffPlanControl(for: planKey)
-        guard predecessor(of: control) == .ended else { return }
+        guard predecessor(of: planKey) == .ended else { return }
         guard let plan = load(planKey) else {
             return await block(planKey, .planModified)
         }
@@ -240,7 +335,7 @@ import Foundation
             return await block(planKey, drift.reason, detail: drift.detail)
         }
         guard step.targetProjectID == control.queuedForProjectID, let approved = approvedStep(step, control) else { return await block(planKey, .planModified) }
-        guard !isProjectTaken(step.targetProjectID, by: planKey) else { return }
+        guard !isProjectTaken(step.targetProjectID, by: planKey), !mustYield(planKey, in: step.targetProjectID) else { return }
         guard !remaining.contains(where: { model.isDismissed($0, of: plan) }) else { return await block(planKey, .stepDismissed) }
         guard model.autonomousSlotsInUse() < model.state.resolvedMaxConcurrentAutonomousWorkers else {
             if control.pausedReason != .queuedCapacityWait { model.pauseHandoffPlanAutoAdvance(planID: planKey, reason: .queuedCapacityWait) }
@@ -273,14 +368,14 @@ import Foundation
         func holds() -> Bool {
             mayWork && model.holdsQueueClaim(claim, planID: planKey) && load(planKey) == plan
                 && !remaining.contains { model.isDismissed($0, of: plan) }
-                && predecessor(of: model.handoffPlanControl(for: planKey)) == .ended && !isProjectTaken(step.targetProjectID, by: planKey)
+                && predecessor(of: planKey) == .ended && !isProjectTaken(step.targetProjectID, by: planKey) && !mustYield(planKey, in: step.targetProjectID)
         }
         do { try await model.store.save(model.state) } catch {
             AppLog.lifecycle.error("Plan \(planKey, privacy: .public) keeps its place in the queue, its claim was not saved: \(error.localizedDescription, privacy: .public)")
             return release()
         }
         guard holds() else { return drift() }
-        let merged = await isPredecessorMerged(control)
+        let merged = await isPredecessorMerged(planKey)
         guard holds() else { return drift() }
         guard merged else { release(); return await block(planKey, .unmergedWorktreeCommits) }
         let decision = await model.autonomyLaunchDecision(.queueReconciler, approved: approved, projectID: step.targetProjectID, cardID: cardID, plan: plan, step: step, reserved: true)
@@ -393,6 +488,7 @@ import Foundation
         if reason == .queuedQuotaWait {
             guard await isQuotaBack(planKey) else { return }
         } else if model.autonomousSlotsInUse() >= model.state.resolvedMaxConcurrentAutonomousWorkers { return }
+        if reason == .yieldedToUser, let step = load(planKey).flatMap({ model.remainingStepsForAutoAdvanceReview(plan: $0).first }), mustYield(planKey, in: step.targetProjectID) { return }
         // The user may have paused the plan during the wait.
         guard mayWork, model.handoffPlanControl(for: planKey).pausedReason == reason else { return }
         guard model.resumeHandoffPlanAutoAdvance(planID: planKey, afterWait: true) else { return }
@@ -433,28 +529,61 @@ import Foundation
         await alert(planKey, model.handoffPlanControl(for: planKey), reason: reason, detail: detail)
     }
 
-    /// First part: a fixed text in the coordinator's conversation, the badge and a ledger row, without a model and at any quota.
+    /// First part: an event in Overview, the badge and a ledger row, without a model and at any quota.
     /// `control` is the state the trouble was found in: a started plan has already left the queue.
     private func alert(_ planKey: String, _ control: HandoffPlanControl, reason: HandoffPlanPauseReason, detail: String? = nil) async {
-        let key = ["queue", planKey, control.queuedAfterPlanID?.lowercased() ?? "", reason.rawValue].joined(separator: ":")
+        // The reason stands last: `settleEvents` reads it.
+        let key = ["queue", planKey, (control.queuedAfterPlanID ?? control.queuedAfterChatID)?.lowercased() ?? "", reason.rawValue].joined(separator: ":")
         let since = (reason.isAutoResumableByQueue ? control.transientWaitSince : control.queuedAt) ?? .distantPast
         guard alerted[key] != since else { return }
         alerted[key] = since
         model.refreshDockBadge()
         model.mobileRemote.requestPublication(immediate: true)
 
-        let stored: [AnchoredCoordinatorDigest]
-        if let own = model.coordinator.chat { stored = await model.coordinatorDigests(own) } else { stored = [] }
-        // Told before a restart.
-        guard !stored.contains(where: { $0.groupID == key && $0.deliveredAt >= since }) else { return }
+        // Told before a restart. The same block after the user's answer to the first one is new.
+        if let told = try? await model.autonomyIntake.ledger.overviewEvent(episodeKey: key), told.updatedAt >= since, told.isOpen || reason.isAutoResumableByQueue { return }
         let plan = load(planKey), projectID = plan.flatMap { model.remainingStepsForAutoAdvanceReview(plan: $0).first?.targetProjectID } ?? control.queuedForProjectID
         model.recordPlanDecision(tool: Self.tool, reason: reason == .queuedExpired ? AgentCapabilityRecord.Reason.autonomyPlanQueueExpired : AgentCapabilityRecord.Reason.autonomyPlanQueueBlocked,
                                  target: "\(reason.rawValue) \(planKey)", allowed: false, projectID: projectID, requestID: UUID().uuidString, turnID: nil, source: "autonomy")
         AppLog.lifecycle.notice("Plan \(planKey, privacy: .public) needs the user: \(reason.rawValue, privacy: .public)")
-        let before = control.queuedAfterPlanID.flatMap(load)
-        let text = Self.alertText(plan: plan?.title ?? planKey, predecessor: before?.title, reason: reason, detail: detail)
-        guard let digest = await deliver(text, key: key) else { return }
-        enrich(digest, plan: before ?? plan)
+        let before = control.queuedAfterPlanID.flatMap(load), chat = control.queuedAfterChatID.flatMap { model.chat($0) }, title = plan?.title ?? planKey
+        let text = Self.alertText(plan: title, predecessor: before?.title, chat: chat?.title, reason: reason, detail: detail)
+        guard await model.autonomyIntake.recordOverviewEvent(.init(
+            episodeKey: key, kind: .queueBlocked, tone: .warning, title: Self.alertTitle(plan: title, reason: reason), detail: text, projectID: projectID,
+            chatID: chat?.id ?? before.flatMap { plan in plan.steps.last { model.stepChat($0, of: plan) != nil }.flatMap { model.stepChat($0, of: plan)?.id } },
+            planID: planKey, needsAttention: true)) != nil else { return }
+        enrich(key, title: (before ?? plan)?.title ?? title, chats: chat.map { [$0] } ?? (before ?? plan).map { plan in plan.steps.compactMap { model.stepChat($0, of: plan) } } ?? [])
+    }
+
+    /// The chat before the plan asks the user something for a long time. The plan keeps its place, and nothing failed.
+    private func tellLongQuestion(_ planKey: String, chatID: String, since: Date) async {
+        let key = "queue-question:\(planKey):\(chatID.lowercased())"
+        guard alerted[key] != since else { return }
+        alerted[key] = since
+        if let told = try? await model.autonomyIntake.ledger.overviewEvent(episodeKey: key), told.updatedAt >= since { return }
+        guard let chat = model.chat(chatID) else { return }
+        let plan = load(planKey)?.title ?? planKey
+        await model.autonomyIntake.recordOverviewEvent(.init(
+            episodeKey: key, kind: .queueWaiting, tone: .info, title: L10n.text("План «\(plan)» ждёт твоего ответа", "The plan \"\(plan)\" waits for your answer"),
+            detail: L10n.text("Чат «\(chat.title)» ждёт ответа больше 2 часов. План останется в очереди и запустится после этого чата.",
+                              "The chat \"\(chat.title)\" has waited for an answer for more than 2 hours. The plan stays in the queue and starts after this chat."),
+            projectID: chat.projectID, chatID: chat.id, planID: planKey))
+        model.mobileRemote.requestPublication(immediate: true)
+    }
+
+    /// Closes the alerts whose plan is no longer stopped for that reason.
+    private func settleEvents() {
+        let now = model.coordinatorAutomation.clock()
+        for event in model.autonomyIntake.openOverviewEvents where event.kind == .queueBlocked {
+            guard let planID = event.planID, let reason = event.episodeKey.split(separator: ":").last else { continue }
+            let control = model.handoffPlanControl(for: planID), isUncertain = reason == HandoffPlanPauseReason.uncertainLaunch.rawValue
+            let isOver = control.isWithdrawn || control.finishedAt != nil || model.handoffPlan(id: planID)?.isFinished(control: control) == true
+            let holds = isUncertain && control.stepLaunchStates.values.contains(.uncertain)
+                || control.pausedReason?.rawValue == String(reason) && (control.pausedReason?.isAutoResumableByQueue != true || control.isLongQueueWait(now: now))
+            guard isOver || !holds else { continue }
+            alerted[event.episodeKey] = nil
+            model.autonomyIntake.resolveOverviewEvent(id: event.id)
+        }
     }
 
     /// The daily limit of launches without the user is reached (`AutonomyQueueBudget.takeDailyLimitNotice` allows one notice a day).
@@ -463,13 +592,19 @@ import Foundation
                              "\(AutonomyQueueBudget.perDay) tasks started without you within a day, which is the limit. New launches wait. Check that the same work is not repeating.")
         AppLog.lifecycle.notice("The daily limit of launches without the user is reached")
         Task { [model] in
-            _ = await model.planQueue.deliver(text, key: "queue-daily-limit")
+            await model.autonomyIntake.recordOverviewEvent(.init(
+                episodeKey: "queue-daily-limit", kind: .dailyLimit, tone: .warning, title: L10n.text("Дневной предел запусков достигнут", "The daily launch limit is reached"), detail: text))
             model.refreshDockBadge()
             model.mobileRemote.requestPublication(immediate: true)
         }
     }
 
-    nonisolated static func alertText(plan: String, predecessor: String?, reason: HandoffPlanPauseReason, detail: String?, language: AppLanguage = L10n.language) -> String {
+    nonisolated static func alertTitle(plan: String, reason: HandoffPlanPauseReason, language: AppLanguage = L10n.language) -> String {
+        reason.isAutoResumableByQueue ? L10n.text("План «\(plan)» долго ждёт", "The plan \"\(plan)\" has waited for long", language: language)
+            : reason == .uncertainLaunch ? L10n.text("Запуск плана «\(plan)» не подтверждён", "The launch of the plan \"\(plan)\" is not confirmed", language: language)
+            : L10n.text("План «\(plan)» не запущен из очереди", "The plan \"\(plan)\" did not start from the queue", language: language)
+    }
+    nonisolated static func alertText(plan: String, predecessor: String?, chat: String? = nil, reason: HandoffPlanPauseReason, detail: String?, language: AppLanguage = L10n.language) -> String {
         let cause = detail ?? reason.localizedDescription(language: language)
         var lines = [reason.isAutoResumableByQueue
             ? L10n.text("План «\(plan)» ждёт уже больше 45 минут. \(cause)", "The plan \"\(plan)\" has waited for more than 45 minutes. \(cause)", language: language)
@@ -478,44 +613,25 @@ import Foundation
                         "The launch of the queued plan \"\(plan)\" is not confirmed. Check the chat list before another try.", language: language)
             : L10n.text("План «\(plan)» не запущен из очереди. \(cause)", "The plan \"\(plan)\" did not start from the queue. \(cause)", language: language)]
         if let predecessor { lines.append(L10n.text("Предыдущий план: «\(predecessor)».", "The previous plan: \"\(predecessor)\".", language: language)) }
+        if let chat { lines.append(L10n.text("Предыдущий чат: «\(chat)».", "The previous chat: \"\(chat)\".", language: language)) }
         return lines.joined(separator: "\n")
     }
 
-    private func deliver(_ text: String, key: String) async -> (digest: AnchoredCoordinatorDigest, chatID: String)? {
-        guard let target = model.coordinator.chat else { return nil }
-        do {
-            let items: [TranscriptItem] = if let shown = model.coordinator.transcript(of: target.id)?.items { shown }
-                else { try await model.store.loadTranscript(conversationID: target.id).map(LocalHistory.items) ?? [] }
-            let anchor = items.last { $0.kind != AnchoredCoordinatorDigest.itemKind && $0.kind != "loading" }
-            let digest = AnchoredCoordinatorDigest(groupID: key, text: text, deliveredAt: Date(), after: anchor, needsAttention: true)
-            // Read last: another digest may have been saved during the wait.
-            let stored = try await model.store.coordinatorDigests(for: target.id)
-            try await model.store.saveCoordinatorDigestDelivery(state: model.state, coordinatorChatID: target.id, digests: stored + [digest])
-            model.coordinator.transcript(of: target.id)?.merge(digest.item)
-            return (digest, target.id)
-        } catch {
-            AppLog.lifecycle.error("Queue alert \(key, privacy: .public) was not saved: \(error.localizedDescription, privacy: .public)")
-            return nil
-        }
-    }
-
-    /// Second part, when autonomy, budget and quota allow it: a model without tools adds what the chats of `plan` ended with.
-    private func enrich(_ delivered: (digest: AnchoredCoordinatorDigest, chatID: String), plan: HandoffPlan?) {
-        guard let plan, (model.state.coordinatorWakeupBudget ?? .init()).allows(.planQueueAlert, now: Date()) else { return }
-        let chats = plan.steps.compactMap { model.stepChat($0, of: plan) }
-        guard !chats.isEmpty else { return }
+    /// Second part, when autonomy, budget and quota allow it: a model without tools adds what `chats` ended with.
+    private func enrich(_ episodeKey: String, title: String, chats: [Chat]) {
+        guard !chats.isEmpty, (model.state.coordinatorWakeupBudget ?? .init()).allows(.planQueueAlert, now: Date()) else { return }
         let previous = enrichment
         enrichment = Task { [model] in
             await previous?.value
             let queue = model.planQueue
             do {
-                guard !Task.isCancelled, let own = model.coordinator.chat, own.id == delivered.chatID else { return }
+                guard !Task.isCancelled, let own = model.coordinator.chat else { return }
                 var targets: [WorkspaceModel.TurnTriageTarget] = []
                 for target in model.turnTriageTargets(for: own)
                 where await model.freshCoordinatorQuota(target.connection, model: target.model, now: Date()) == .allowed { targets.append(target) }
                 guard !Task.isCancelled, model.state.isCoordinatorAutonomyEnabled, !targets.isEmpty,
                       model.consumeCoordinatorBudget(.planQueueAlert, now: Date()) else { return }
-                let input = try CoordinatorDigest.encode(title: plan.title, chats: chats.map(model.coordinatorDigestResult))
+                let input = try CoordinatorDigest.encode(title: title, chats: chats.map(model.coordinatorDigestResult))
                 let text = try await model.runCoordinatorGeneration(targets) { target in
                     if let write = queue.enrichmentOverride { return try await write(target, input) }
                     guard let client = model.client(target.connection) else { return nil }
@@ -526,11 +642,7 @@ import Foundation
                 }
                 guard !Task.isCancelled else { return }
                 queue.runner = nil
-                var stored = try await model.store.coordinatorDigests(for: delivered.chatID)
-                guard !Task.isCancelled, let index = stored.firstIndex(where: { $0.digestID == delivered.digest.digestID }) else { return }
-                stored[index].text += "\n\n" + text
-                try await model.store.saveCoordinatorDigestDelivery(state: model.state, coordinatorChatID: delivered.chatID, digests: stored)
-                model.coordinator.transcript(of: delivered.chatID)?.merge(stored[index].item)
+                await model.autonomyIntake.commit { try await $0.appendOverviewEventDetail(episodeKey: episodeKey, text) }
             } catch {
                 AppLog.lifecycle.warning("Queue alert stays without details: \(error.localizedDescription, privacy: .public)")
             }
@@ -542,22 +654,25 @@ import Foundation
 
 /// What a queued plan waits for; kept over a new approval, which clears the queue fields.
 struct HandoffPlanQueuePlace: Equatable {
-    var afterPlanID: String
+    /// Exactly one of the two is set.
+    var afterPlanID: String?
+    var afterChatID: String?
     var projectID: UUID
     var queuedAt: Date
     var autoAdvance: Bool
     var coordinatorChatID: String?
+    var userPriority = false
 }
 
 extension HandoffPlanControl {
     var queuePlace: HandoffPlanQueuePlace? {
-        guard queueState != nil, let queuedAfterPlanID, let queuedForProjectID else { return nil }
-        return .init(afterPlanID: queuedAfterPlanID, projectID: queuedForProjectID, queuedAt: queuedAt ?? .distantPast, autoAdvance: queuedAutoAdvance == true,
-                     coordinatorChatID: queuedByCoordinatorChatID)
+        guard queueState != nil, queuedAfterPlanID != nil || queuedAfterChatID != nil, let queuedForProjectID else { return nil }
+        return .init(afterPlanID: queuedAfterPlanID, afterChatID: queuedAfterChatID, projectID: queuedForProjectID, queuedAt: queuedAt ?? .distantPast, autoAdvance: queuedAutoAdvance == true,
+                     coordinatorChatID: queuedByCoordinatorChatID, userPriority: isUserPriority)
     }
     mutating func joinQueue(_ place: HandoffPlanQueuePlace) {
         queueState = .waiting
-        queuedAfterPlanID = place.afterPlanID; queuedForProjectID = place.projectID; queuedAt = place.queuedAt
+        queuedAfterPlanID = place.afterPlanID; queuedAfterChatID = place.afterChatID; userPriority = place.userPriority; queuedForProjectID = place.projectID; queuedAt = place.queuedAt
         queuedAutoAdvance = place.autoAdvance; queuedByCoordinatorChatID = place.coordinatorChatID
         queuedEligibleSince = nil; queuedLaunchClaimID = nil
         clearTransientWait()
@@ -567,11 +682,11 @@ extension HandoffPlanControl {
     /// Auto-advance stays only when it was asked for with the queue.
     mutating func leaveQueue() {
         if queueState != nil, queuedAutoAdvance != true { autoAdvanceEnabled = false; coordinatorManagedAutoAdvance = nil }
-        queueState = nil; queuedAfterPlanID = nil; queuedForProjectID = nil; queuedAt = nil; queuedEligibleSince = nil
+        queueState = nil; queuedAfterPlanID = nil; queuedAfterChatID = nil; queuedForProjectID = nil; queuedAt = nil; queuedEligibleSince = nil
         queuedAutoAdvance = nil; queuedByCoordinatorChatID = nil; queuedLaunchClaimID = nil
         clearTransientWait()
         switch pausedReason {
-        case .queuedWaiting, .queuedPredecessorFailed, .queuedExpired, .queuedQuotaWait, .queuedCapacityWait: pausedReason = nil
+        case .queuedWaiting, .queuedPredecessorFailed, .queuedExpired, .queuedQuotaWait, .queuedCapacityWait, .yieldedToUser, .ambiguousPromotedPlans: pausedReason = nil
         default: break
         }
     }
@@ -579,8 +694,9 @@ extension HandoffPlanControl {
 
     /// In the queue or in a wait that ends by itself, with nothing for the user to do yet.
     var isQuietlyQueued: Bool { pausedReason == .queuedWaiting || pausedReason?.isAutoResumableByQueue == true }
+    /// A plan that gave way to the user's own work is no trouble, however long that work takes.
     func isLongQueueWait(now: Date) -> Bool {
-        guard pausedReason?.isAutoResumableByQueue == true, let transientWaitSince else { return false }
+        guard pausedReason?.isAutoResumableByQueue == true, pausedReason != .yieldedToUser, let transientWaitSince else { return false }
         return now.timeIntervalSince(transientWaitSince) >= AutonomyPlanQueueReconciler.waitAlertDelay
     }
     /// The queue cannot go on with the plan without the user.
@@ -598,6 +714,22 @@ extension HandoffPlanControl {
         return control.queuedLaunchClaimID == claim && control.queueState == .waiting && control.pausedReason == .queuedWaiting && !control.isWithdrawn
             && state.coordinatorMayLaunch && !shuttingDown && !restartRequested
     }
+
+    /// The user leads this chat: neither a routine, a repair, a backlog run nor a step of a background plan.
+    func isUserWork(_ chat: Chat) -> Bool {
+        guard !chat.isArchived, !chat.isCoordinator, chat.autonomyIncidentID == nil else { return false }
+        if chat.isScheduledRecord || chat.scheduledJobID != nil || chat.overviewHandler == true || chat.autonomyBacklogItemKey != nil { return chat.userJoined == true }
+        guard let planID = chat.handoffPlanRef?.planID else { return true }
+        let control = handoffPlanControl(for: planID)
+        return control.userPriority ?? (control.coordinatorManagedAutoAdvance != true)
+    }
+    /// When the user's own chats leave the project folder to a run without the user; nil when none works there or did so lately.
+    func userHoldEnd(projectID: UUID, now: Date) -> Date? {
+        state.chats.filter { $0.projectID == projectID && $0.worktree == nil && isUserWork($0) }
+            .map { (isChatIdleForAutoAdvance($0.id) && !isSending(threadID: $0.id) ? $0.updated : now).addingTimeInterval(Self.userChatHold) }
+            .filter { $0 > now }.max()
+    }
+    private static let userChatHold: TimeInterval = 5 * 60
 
     /// Plans that wait for the user because the queue cannot go on.
     var queueBlockedHandoffPlans: [HandoffPlan] {

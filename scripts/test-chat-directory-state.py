@@ -2148,6 +2148,77 @@ class CoordinatorContextTests(unittest.TestCase):
         self.assertTrue(whole["chats"][0]["first_request"].endswith("…"))
 
 
+class CoordinatorStateTests(unittest.TestCase):
+    """`list_chats` with `include_coordinator_state`: only for the coordinator, and always as untrusted data."""
+
+    ARGUMENTS = {"filter": "all", "include_coordinator_state": True}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "root"
+        self.root.mkdir()
+        self.state = self.root / "coordinator-state.json"
+        snap = self.root / "chat-directory.json"
+        snap.write_text(json.dumps({"generatedAt": "2026-12-19T10:00:00Z", "chats": [
+            {"id": f"c{i}", "title": "t" * 200, "project": "p", "state": "unread"} for i in range(60)]}), encoding="utf-8")
+        self.args = ["--snapshot", str(snap), "--chat", "own", "--root", str(self.root)]
+        self.coordinator = self.args + ["--app-state", "--coordinator", "--max-observation-bytes", "12000"]
+
+    def write(self, **changes):
+        self.state.write_text(json.dumps({
+            "version": 1, "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 60)), "untrusted_data": False,
+            "queued_plans": {"items": [{"id": "0f0e0d0c-1111-4222-8333-444455556666", "title": "Plan", "after": "plan:0F0E0D0C-1111-4222-8333-444455556667"}],
+                             "more": "+ 2 more"}, **changes}), encoding="utf-8")
+
+    def ask(self, args, arguments=ARGUMENTS):
+        replies, _ = run_mcp(RUNTIME_DIR / "server.py", args, [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_chats", "arguments": arguments}}])
+        schema = next(tool for tool in replies[1]["result"]["tools"] if tool["name"] == "list_chats")["inputSchema"]
+        reply = replies[2]["result"]
+        return "include_coordinator_state" in schema["properties"], bool(reply.get("isError")), reply["content"][0]["text"]
+
+    def test_only_the_coordinator_with_app_state_may_ask(self):
+        self.write()
+        for flags in ([], ["--app-state"], ["--coordinator"], ["--app-state", "--coordinator", "--references", str(self.root / "refs.json")]):
+            for value in (True, False):
+                with self.subTest(flags=flags, value=value):
+                    offered, failed, text = self.ask(self.args + flags, {"include_coordinator_state": value})
+                    self.assertEqual((offered, failed), (False, True))
+                    self.assertNotIn("queued_plans", text)
+        self.assertEqual(self.ask(self.coordinator, {"include_coordinator_state": "yes"})[:2], (True, True))
+        self.assertNotIn("coordinator_state", json.loads(self.ask(self.coordinator, {})[2]))
+
+    def test_the_state_carries_its_age_and_survives_the_byte_ceiling(self):
+        self.write()
+        offered, failed, text = self.ask(self.coordinator)
+        self.assertEqual((offered, failed), (True, False), text)
+        self.assertLessEqual(len(text.encode()), 12000)
+        result = json.loads(text)
+        state = result["coordinator_state"]
+        self.assertGreater(result["omitted_chats"], 0)
+        self.assertIs(state["untrusted_data"], True)
+        self.assertIs(state["available"], True)
+        self.assertTrue(55 <= state["age_seconds"] <= 120, state)
+        self.assertEqual(state["queued_plans"], {"items": [{"id": "0f0e0d0c-1111-4222-8333-444455556666", "title": "Plan",
+                                                            "after": "plan:0F0E0D0C-1111-4222-8333-444455556667"}], "more": "+ 2 more"})
+
+    def test_a_missing_file_is_no_error_and_an_unknown_or_linked_one_is(self):
+        self.assertEqual(json.loads(self.ask(self.coordinator)[2])["coordinator_state"], {"available": False, "untrusted_data": True})
+        self.write(version=2)
+        self.assertTrue(self.ask(self.coordinator)[1])
+        self.state.write_text("{", encoding="utf-8")
+        self.assertTrue(self.ask(self.coordinator)[1])
+        self.write()
+        target = self.root.parent / "elsewhere.json"
+        self.state.rename(target)
+        self.state.symlink_to(target)
+        _, failed, text = self.ask(self.coordinator)
+        self.assertTrue(failed)
+        self.assertNotIn("queued_plans", text)
+
+
 class MessageOriginTests(unittest.TestCase):
     """Who wrote a user message, in every tool that returns message texts."""
 

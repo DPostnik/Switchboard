@@ -6,8 +6,8 @@ import { describe, expect, it } from 'vitest'
 import { HandoffPlanCard } from '../components/HandoffPlanCard'
 import { setLanguage } from '../i18n'
 import type { EngineLike } from '../components/engineLike'
-import { actionBlocker, chatState, doneChats, isStale, progressChats, safeLink, waitingCount, waitingEntries } from './overview'
-import type { RemoteChat, RemoteDevice, RemoteHandoffPlan, RemoteOverview } from './types'
+import { actionBlocker, autonomyEvents, chatState, doneChats, isStale, progressChats, safeLink, waitingCount, waitingEntries } from './overview'
+import type { RemoteAutonomyEvent, RemoteChat, RemoteDevice, RemoteHandoffPlan, RemoteOverview } from './types'
 
 /** Also read by RemoteOverviewTests.swift: the Mac must publish exactly this. */
 const overview = JSON.parse(readFileSync(resolve(__dirname, '../../../Tests/Fixtures/overview/overview-v1-published.json'), 'utf8')) as RemoteOverview
@@ -56,6 +56,21 @@ describe('overview data', () => {
     expect(waitingCount(project(true), now)).toBe(waitingCount(device, now))
     // The cards, the pull request, the important message and the question of the same project once it is shown.
     expect(waitingCount(project(false), now)).toBe(waitingCount(device, now) + overview.cards!.length + 3)
+  })
+
+  it('lists the latest autonomy events once and counts only the open ones', () => {
+    const event = (id: string, minute: number): RemoteAutonomyEvent =>
+      ({ id, kind: 'digest', tone: 'success', title: id, needsAttention: false, occurrences: 1, at: new Date(now - minute * 60_000).toISOString() })
+    const many = Array.from({ length: 40 }, (_, index) => event(`e${index}`, index + 1))
+    const shown = { ...device, snapshot: { ...device.snapshot, projects: [
+      { id: 'a', name: 'A', autonomyEvents: many, waiting: [{ id: 'e0', kind: 'autonomyEvent', title: 'e0', state: 'warning' }] },
+      { id: 'b', name: 'B', autonomyEvents: [event('latest', 0), event('e0', 1)] },
+      { id: 'c', name: 'C', hidden: true, autonomyEvents: [event('hidden', 0)] },
+    ], chats: [] } } as RemoteDevice
+    const listed = autonomyEvents(shown).map(({ event }) => event.id)
+    expect(listed).toEqual(['latest', ...many.slice(0, 29).map(({ id }) => id)])
+    expect(autonomyEvents(shown, 'b').map(({ event }) => event.id)).toEqual(['latest', 'e0'])
+    expect(waitingCount(shown, now)).toBe(1)
   })
 
   it('drops an expired card and calls day-old data out of date', () => {

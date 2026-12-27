@@ -296,6 +296,79 @@ public actor AutonomyLedger {
         return .init(agent: AgentID(rawValue: String(key[..<colon])), id: id)
     }
 
+    // MARK: - Overview events
+
+    /// Stores an event. A repeat of its episode renews the known row, also one that was resolved. Returns the stored row.
+    @discardableResult public func recordOverviewEvent(_ event: OverviewAutonomyEvent) throws -> OverviewAutonomyEvent {
+        try transaction { db in
+            try Self.run(db, """
+                INSERT INTO overview_autonomy_events (id, episode_key, kind, tone, title, detail, project_id, chat_id, plan_id, needs_attention, resolved_at, occurrences, created_at, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(episode_key) DO UPDATE SET kind = excluded.kind, tone = excluded.tone, title = excluded.title, detail = excluded.detail,
+                    project_id = excluded.project_id, chat_id = excluded.chat_id, plan_id = excluded.plan_id, needs_attention = excluded.needs_attention,
+                    resolved_at = excluded.resolved_at, occurrences = occurrences + 1, updated_at = MAX(updated_at, excluded.updated_at)
+                """, [.text(event.id.uuidString), .text(event.episodeKey), .text(event.kind.rawValue), .text(event.tone.rawValue), .text(event.title), .text(event.detail),
+                      .text(event.projectID?.uuidString), .text(event.chatID), .text(event.planID), .int(event.needsAttention ? 1 : 0),
+                      event.resolvedAt.map(Value.real) ?? .text(nil), .int(event.occurrences), .real(event.createdAt), .real(event.updatedAt)])
+            guard let stored = try Self.overviewEvents(db, where: "episode_key = ?", [.text(event.episodeKey)]).first else { throw Self.failure }
+            return stored
+        }
+    }
+    /// Adds a paragraph to the detail; the episode does not count as repeated.
+    public func appendOverviewEventDetail(episodeKey: String, _ text: String) throws {
+        try transaction { db in
+            guard let event = try Self.overviewEvents(db, where: "episode_key = ?", [.text(episodeKey)]).first,
+                  let detail = AutonomySignal.sanitized([event.detail, text].compactMap(\.self).joined(separator: "\n\n"), limit: OverviewAutonomyEvent.detailLimit) else { return }
+            try Self.run(db, "UPDATE overview_autonomy_events SET detail = ? WHERE episode_key = ?", [.text(detail), .text(episodeKey)])
+        }
+    }
+    /// Latest first.
+    public func recentOverviewEvents(limit: Int = 30) throws -> [OverviewAutonomyEvent] {
+        try withDatabase { try Self.overviewEvents($0, where: "1 ORDER BY updated_at DESC, id LIMIT ?", [.int(limit)]) }
+    }
+    /// Everything that waits for the user, latest first, however old it is.
+    public func unresolvedAttentionOverviewEvents() throws -> [OverviewAutonomyEvent] {
+        try withDatabase { try Self.overviewEvents($0, where: "needs_attention = 1 AND resolved_at IS NULL ORDER BY updated_at DESC, id", []) }
+    }
+    public func overviewEvent(episodeKey: String) throws -> OverviewAutonomyEvent? {
+        try withDatabase { try Self.overviewEvents($0, where: "episode_key = ?", [.text(episodeKey)]).first }
+    }
+    /// False for an unknown event and one that is already resolved.
+    @discardableResult public func resolveOverviewEvent(id: UUID, now: Date = Date()) throws -> Bool { try resolveOverviewEvent("id", id.uuidString, now) }
+    @discardableResult public func resolveOverviewEvent(episodeKey: String, now: Date = Date()) throws -> Bool { try resolveOverviewEvent("episode_key", episodeKey, now) }
+    private func resolveOverviewEvent(_ column: String, _ value: String, _ now: Date) throws -> Bool {
+        try transaction { db in
+            try Self.run(db, "UPDATE overview_autonomy_events SET resolved_at = ? WHERE \(column) = ? AND resolved_at IS NULL", [.real(now), .text(value)])
+            return sqlite3_changes(db) > 0
+        }
+    }
+    /// The chats that Overview links to now: those of the latest events and of everything that waits for the user.
+    public func recentOverviewEventChatIDs() throws -> Set<String> {
+        Set(try (recentOverviewEvents() + unresolvedAttentionOverviewEvents()).compactMap(\.chatID))
+    }
+    private static func overviewEvents(_ db: OpaquePointer, where condition: String, _ values: [Value]) throws -> [OverviewAutonomyEvent] {
+        let statement = try prepare(db, """
+            SELECT id, episode_key, kind, tone, title, detail, project_id, chat_id, plan_id, needs_attention, resolved_at, occurrences, created_at, updated_at
+            FROM overview_autonomy_events WHERE \(condition)
+            """, values)
+        defer { sqlite3_finalize(statement) }
+        func text(_ index: Int32) -> String? { sqlite3_column_text(statement, index).map { String(cString: $0) } }
+        func date(_ index: Int32) -> Date { Date(timeIntervalSince1970: sqlite3_column_double(statement, index)) }
+        func known<Stored: UnknownTolerantEnum>(_ index: Int32) -> Stored { text(index).flatMap(Stored.init(rawValue:)) ?? .unknownFallback }
+        var result: [OverviewAutonomyEvent] = []
+        while true {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { return result }
+            guard step == SQLITE_ROW else { throw failure }
+            guard let id = text(0).flatMap(UUID.init) else { continue }
+            result.append(OverviewAutonomyEvent(
+                id: id, episodeKey: text(1) ?? "", kind: known(2), tone: known(3), title: text(4) ?? "", detail: text(5), projectID: text(6).flatMap(UUID.init),
+                chatID: text(7), planID: text(8), needsAttention: sqlite3_column_int64(statement, 9) != 0,
+                resolvedAt: sqlite3_column_type(statement, 10) == SQLITE_NULL ? nil : date(10), occurrences: Int(sqlite3_column_int64(statement, 11)),
+                createdAt: date(12), updatedAt: date(13)))
+        }
+    }
+
     // MARK: - Backlog
 
     /// Stores what is known about an item that is in its backlog file.
@@ -587,6 +660,8 @@ public actor AutonomyLedger {
             for table in ["incident_diagnoses", "fix_runs"] { try Self.run(db, "DELETE FROM \(table) WHERE incident NOT IN (SELECT id FROM incidents)", []) }
             try Self.run(db, "DELETE FROM fix_attempts WHERE date < ?", [cutoff])
             try Self.run(db, "DELETE FROM quota_sticky_lows WHERE resets_at <= ?", [.real(now)])
+            // What still waits for the user stays, however old it is.
+            try Self.run(db, "DELETE FROM overview_autonomy_events WHERE updated_at < ? AND (needs_attention = 0 OR resolved_at IS NOT NULL)", [cutoff])
             // `backlog_completed_tombstones` is never swept: a finished item must not run again.
             try Self.run(db, "DELETE FROM backlog_executions WHERE state IN (\(Self.releasedStates)) AND updated_at < ?", [cutoff])
             // A run that still waits keeps its attempts (`antiSpinKey(itemKey:contentHash:epoch:)`).
@@ -725,6 +800,11 @@ public actor AutonomyLedger {
                 WHERE state NOT IN ('published', 'mergedByUser', 'dismissed', 'superseded');
             CREATE TABLE IF NOT EXISTS backlog_completed_tombstones (item_key TEXT NOT NULL, content_hash TEXT NOT NULL, outcome TEXT NOT NULL,
                 completed_at REAL NOT NULL, PRIMARY KEY (item_key, content_hash));
+            CREATE TABLE IF NOT EXISTS overview_autonomy_events (id TEXT PRIMARY KEY, episode_key TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, tone TEXT NOT NULL,
+                title TEXT NOT NULL, detail TEXT, project_id TEXT, chat_id TEXT, plan_id TEXT, needs_attention INTEGER NOT NULL DEFAULT 0, resolved_at REAL,
+                occurrences INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+            CREATE INDEX IF NOT EXISTS overview_autonomy_events_updated ON overview_autonomy_events(updated_at DESC);
+            CREATE INDEX IF NOT EXISTS overview_autonomy_events_project ON overview_autonomy_events(project_id);
             """)
         try Self.addBacklogItemToDeployments(db)
         connection = opened

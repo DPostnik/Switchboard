@@ -215,7 +215,12 @@ export const previewDevice: RemoteDevice = {
       waiting: [
         { id: 'tab-1', kind: 'browser', title: 'Morning search', detail: 'Solve the CAPTCHA on example.com' },
         { id: 'pr-1', kind: 'pullRequest', title: '#42 Update the search page', state: 'checksFailed', url: 'https://github.com/example/site/pull/42' },
+        { id: 'e-1', kind: 'autonomyEvent', title: 'The plan "Publish the report" is stopped', detail: 'The step before it failed.', state: 'warning' },
         { id: 'n-1', kind: 'notice', title: 'Weekly report is ready', detail: 'Three sections changed.' },
+      ],
+      autonomyEvents: [
+        { id: 'e-1', kind: 'queueBlocked', tone: 'warning', title: 'The plan "Publish the report" is stopped', detail: 'The step before it failed.', needsAttention: true, occurrences: 2, at: ago(600) },
+        { id: 'e-2', kind: 'digest', tone: 'success', title: 'Finished: Update the search page', needsAttention: false, occurrences: 1, at: ago(7_200) },
       ],
       attention: [{ id: '77777777-7777-4777-8777-777777777777', kind: 'blocker', text: 'The sign-in for example.com has expired.', jobName: 'Check replies', created: ago(90_000), lastSeen: ago(3_600), occurrences: 3 }],
     }, { ...project(archiveSite, 'old-landing', false), hidden: true }], chats: chats.map(withState) },

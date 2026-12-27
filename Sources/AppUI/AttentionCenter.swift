@@ -102,8 +102,11 @@ import AppCore
     }
     @discardableResult
     func resolveAttention(_ id: UUID) async -> Bool {
+        let item = attention.open.first { $0.id == id }
         guard let resolved = await changeAttention({ $0.resolve(id) }) else { return false }
         if resolved {
+            // The same failure is an event too (`overviewAutonomyDecisions`).
+            if item?.kind == .runProblem, let job = item?.jobID { autonomyIntake.resolveOverviewEvent(episodeKey: Self.routineEpisodeKey(job)) }
             removeAttentionNotifications([id])
             _ = await runAutoArchivePass()
         }

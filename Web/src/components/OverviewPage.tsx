@@ -3,10 +3,10 @@ import { language, locale, t } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { APP_NAME } from '../identity'
 import { attentionChatPrefix, cardChatPrefix, commands, jobChatPrefix } from '../protocol/commands'
-import { actionBlocker, doneChats, isStale, progressChats, safeLink, waitingEntries, type WaitingEntry } from '../protocol/overview'
+import { actionBlocker, autonomyEvents, doneChats, isStale, progressChats, safeLink, waitingEntries, type WaitingEntry } from '../protocol/overview'
 import { chatKey } from '../protocol/receipts'
 import { isChatUnread } from '../protocol/snapshot'
-import type { RemoteAttentionItem, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewAction, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteWaitingItem } from '../protocol/types'
+import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewAction, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteWaitingItem } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { DeliveryNotice } from './Dock'
 import type { EngineLike } from './engineLike'
@@ -60,6 +60,7 @@ export function OverviewPage({ engine, state, device, onOpen }: Props) {
     const inScope = (entry: { project: RemoteProject | undefined }) => projectID === undefined || entry.project?.id === projectID
     return { progress: progressChats(device).filter(inScope), done: doneChats(device).filter(inScope) }
   }, [device, projectID])
+  const events = useMemo(() => autonomyEvents(device, projectID), [device, projectID])
   const lang = language()
   const notices = useMemo(
     () => projects.filter((value) => (projectID === undefined || value.id === projectID) && value.overview)
@@ -125,7 +126,7 @@ export function OverviewPage({ engine, state, device, onOpen }: Props) {
       <Group title={s(title)} count={listed.length}>
         {listed.map(({ item, project: owner }) => (
           <WaitingItem key={item.id} item={item} projectName={project ? null : owner.name}>
-            {openButton(item.chat, false, owner.id, 'openChat')}
+            {openButton(item.chat, item.canRestoreChat === true, owner.id, 'openChat')}
           </WaitingItem>
         ))}
       </Group>
@@ -190,6 +191,7 @@ export function OverviewPage({ engine, state, device, onOpen }: Props) {
                 ))}
               </Group>
             )}
+            {itemSection('autonomyEvent', 'autonomyDecisions')}
             {itemSection('pullRequest', 'pullRequests')}
             {important.length > 0 && (
               <Group title={s('importantSection')} count={important.length} lead={s('importantLead')}>
@@ -259,6 +261,18 @@ export function OverviewPage({ engine, state, device, onOpen }: Props) {
                 </div>
               </Section>
             </>
+          )}
+
+          {events.length > 0 && (
+            <Section title={s('autonomyEvents')} count={events.length}>
+              <ul className="overview-block overview-events">
+                {events.map(({ event, project: owner }) => (
+                  <AutonomyEventRow key={event.id} event={event} projectName={project ? null : owner.name}>
+                    {openButton(event.chatID, event.canRestoreChat === true, owner.id, 'openChat')}
+                  </AutonomyEventRow>
+                ))}
+              </ul>
+            </Section>
           )}
 
           {progress.length > 0 && (
@@ -490,14 +504,16 @@ function SiteLink({ url }: { url: string | null | undefined }) {
 
 function WaitingItem({ item, projectName, children }: { item: RemoteWaitingItem; projectName: string | null; children: ReactNode }) {
   const pullRequest = item.kind === 'pullRequest'
-  const problem = item.state === 'checksFailed' || item.state === 'conflict'
+  const autonomy = item.kind === 'autonomyEvent'
+  const problem = item.state === 'checksFailed' || item.state === 'conflict' || (autonomy && item.state === 'critical')
   return (
-    <article className={'attention-card ' + (item.kind === 'browser' ? 'blocker' : problem ? 'runProblem' : 'plain')}>
-      <Icon name={item.kind === 'browser' ? 'globe' : pullRequest ? (problem ? 'warning' : 'link') : 'bubbles'} size={18} className="attention-card-icon" />
+    <article className={'attention-card ' + (item.kind === 'browser' || (autonomy && !problem) ? 'blocker' : problem ? 'runProblem' : 'plain')}>
+      <Icon name={item.kind === 'browser' ? 'globe' : pullRequest ? (problem ? 'warning' : 'link') : autonomy ? 'warning' : 'bubbles'} size={18} className="attention-card-icon" />
       <div className="attention-card-body">
-        {item.kind !== 'notice' && <div className="attention-card-kind">{item.title}</div>}
+        {autonomy ? <div className="attention-card-kind">{toneText(item.state)}</div>
+          : item.kind !== 'notice' && <div className="attention-card-kind">{item.title}</div>}
         <div className="attention-card-text">{pullRequest ? pullRequestText(item.state) : item.kind === 'browser' ? item.detail : item.title}</div>
-        {item.kind === 'notice' && item.detail && <div className="attention-card-detail">{item.detail}</div>}
+        {(item.kind === 'notice' || autonomy) && item.detail && <div className="attention-card-detail">{item.detail}</div>}
         {item.kind === 'browser' && (
           <div className="attention-card-detail">
             {s(item.state === 'uncertain' ? 'browserCloseUncertain' : item.state === 'done' ? 'browserTabDone' : 'browserOnMac')}
@@ -537,6 +553,28 @@ function EventRow({ event }: { event: RemoteOverviewEvent }) {
       <div>
         <div>{event.text}</div>
         <div className="attention-card-meta">{dateText(event.at)}<SiteLink url={event.url} /></div>
+      </div>
+    </li>
+  )
+}
+
+const toneTexts: Record<string, StringKey> = { critical: 'autonomyToneCritical', warning: 'autonomyToneWarning', success: 'autonomyToneSuccess' }
+function toneText(tone: string | null | undefined): string {
+  return s(toneTexts[tone ?? ''] ?? 'autonomyToneInfo')
+}
+
+function AutonomyEventRow({ event, projectName, children }: { event: RemoteAutonomyEvent; projectName: string | null; children: ReactNode }) {
+  const tone = event.resolved === true || event.tone === 'success' ? 'good' : event.tone === 'critical' || event.tone === 'warning' ? 'problem' : ''
+  const meta = [event.resolved === true ? s('autonomyResolved') : toneText(event.tone), projectName, dateText(event.at),
+    event.occurrences > 1 ? t(`повторялось: ${event.occurrences}`, `seen ${event.occurrences} times`) : null]
+  return (
+    <li className={tone}>
+      {tone === 'good' ? <Icon name="check" size={13} /> : tone === 'problem' ? <Icon name="warning" size={13} /> : <span className="dot off" aria-hidden="true" />}
+      <div>
+        <div>{event.title}</div>
+        {event.detail && <div className="overview-event-detail">{event.detail}</div>}
+        <div className="attention-card-meta">{meta.filter(Boolean).join(' · ')}</div>
+        <div className="attention-card-actions">{children}</div>
       </div>
     </li>
   )

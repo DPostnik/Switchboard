@@ -82,19 +82,40 @@ export interface RemoteProject {
   appVersion?: RemoteAppVersion | null
   /** What waits for the user besides chats, `attention` and `overview.cards`. */
   waiting?: RemoteWaitingItem[] | null
+  /** The latest events of the Mac's autonomy, resolved ones too; absent on older hosts. */
+  autonomyEvents?: RemoteAutonomyEvent[] | null
   /** The Overview module. Its presence also means that the Mac and the cloud accept `control` commands. */
   overview?: RemoteOverview | null
 }
 
+/** Something the Mac did or could not do without the user. */
+export interface RemoteAutonomyEvent {
+  id: string
+  kind: string
+  /** `info`, `success`, `warning` or `critical`. */
+  tone: string
+  title: string
+  detail?: string | null
+  chatID?: string | null
+  canRestoreChat?: boolean | null
+  planID?: string | null
+  needsAttention: boolean
+  resolved?: boolean | null
+  occurrences: number
+  at: string
+}
+
 export interface RemoteWaitingItem {
   id: string
-  /** `browser`, `pullRequest` or `notice`. */
+  /** `browser`, `pullRequest`, `autonomyEvent` or `notice`. */
   kind: string
   title: string
   detail?: string | null
-  /** Pull request: what happened. Browser tab: `done` or `uncertain`. */
+  /** Pull request: what happened. Browser tab: `done` or `uncertain`. Autonomy event: its tone. */
   state?: string | null
   chat?: string | null
+  /** Autonomy event: its chat is in this project and can be restored. */
+  canRestoreChat?: boolean | null
   url?: string | null
 }
 

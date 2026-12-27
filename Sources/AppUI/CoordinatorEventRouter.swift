@@ -45,7 +45,7 @@ import Foundation
     static let limitsAskInterval: TimeInterval = 300
 }
 
-/// Work the app does for the coordinator without a message to it: quiet digests of finished chat groups and one continuation
+/// Work the app does for the coordinator without a message to it: digests of finished chat groups in Overview and one continuation
 /// of a silent turn. It starts no turn of the coordinator, and all of it needs the user's autonomy switch.
 @MainActor extension WorkspaceModel {
     /// Why a digest waits (`CoordinatorDigestRecord.deferReason`).
@@ -181,7 +181,7 @@ import Foundation
         guard !ids.isEmpty else { return }
         updateDigestOutbox { $0.markContextSent(ids, now: Date()) }
     }
-    /// Digests shown in the chat; none in an ordinary one. A failed read hides them until the next load.
+    /// Digests that older builds put into the chat; none in an ordinary one. New ones go to Overview. A failed read hides them until the next load.
     func coordinatorDigests(_ chat: Chat) async -> [AnchoredCoordinatorDigest] {
         guard chat.isCoordinator else { return [] }
         do { return try await store.coordinatorDigests(for: chat.id) }
@@ -400,31 +400,21 @@ import Foundation
         // The conversation may have been replaced while the text was written: the digest goes to the current one.
         guard !Task.isCancelled else { return nil }
         guard let target = coordinator.chat else { return delay(.noCoordinator) }
-        do {
-            let items: [TranscriptItem] = if let shown = coordinator.transcript(of: target.id)?.items { shown }
-                else { try await store.loadTranscript(conversationID: target.id).map(LocalHistory.items) ?? [] }
-            // Read last: an alert of the plan queue may have been saved during the wait.
-            let stored = try await store.coordinatorDigests(for: target.id)
-            guard !Task.isCancelled else { return nil }
-            guard coordinator.chat?.id == target.id else { return delay(.noCoordinator, until: Date()) }
-            let anchor = items.last { $0.kind != AnchoredCoordinatorDigest.itemKind && $0.kind != "loading" }
-            let digest = AnchoredCoordinatorDigest(groupID: groupID, text: text, deliveredAt: Date(), after: anchor)
-            var outbox = CoordinatorDigestOutbox(state.coordinatorDigestOutbox)
-            guard outbox.markDelivered(groupID, digest: digest, coordinatorChatID: target.id, now: digest.deliveredAt) else { return nil }
-            state.coordinatorDigestOutbox = outbox.records
-            do { try await store.saveCoordinatorDigestDelivery(state: state, coordinatorChatID: target.id, digests: stored + [digest]) }
-            catch {
-                if let index = state.coordinatorDigestOutbox?.firstIndex(where: { $0.groupID == groupID }) { state.coordinatorDigestOutbox?[index] = record }
-                throw error
-            }
-            // Quiet by the user's decision (2026-12-25): the panel stays closed, and nothing is announced or marked unread.
-            coordinator.transcript(of: target.id)?.merge(digest.item)
-            AppLog.lifecycle.notice("Digest \(groupID, privacy: .public) delivered to coordinator \(target.id, privacy: .public)")
-            return nil
-        } catch {
-            AppLog.lifecycle.error("Digest \(groupID, privacy: .public) was not saved: \(error.localizedDescription, privacy: .public)")
-            return delay(.failed)
-        }
+        // Quiet by the user's decision (2026-12-25), and outside the coordinator's conversation (2026-12-27): a line in Overview.
+        // It is stored first: a quit before the outbox is saved only renews the same line.
+        let chats = record.chatIDs.compactMap(chat), hasFailure = chats.contains { $0.lastTurnFailed == true }
+        guard await autonomyIntake.recordOverviewEvent(.init(
+            episodeKey: "digest:" + groupID, kind: .digest, tone: hasFailure ? .warning : .success,
+            title: L10n.text("Готово: \(record.title)", "Finished: \(record.title)"), detail: text, projectID: chats.first?.projectID, chatID: chats.last?.id,
+            planID: record.kind == .plan ? String(groupID.dropFirst("plan:".count)) : nil)) != nil else { return delay(.failed) }
+        guard !Task.isCancelled else { return nil }
+        // The coordinator's agent gets the text with the next message of the user (`CoordinatorDigestContext`).
+        let digest = AnchoredCoordinatorDigest(groupID: groupID, text: text, deliveredAt: Date(), after: nil)
+        updateDigestOutbox { _ = $0.markDelivered(groupID, digest: digest, coordinatorChatID: target.id, now: digest.deliveredAt) }
+        await flushPersist()
+        mobileRemote.requestPublication(immediate: true)
+        AppLog.lifecycle.notice("Digest \(groupID, privacy: .public) is in Overview")
+        return nil
     }
 
     private func synthesizeCoordinatorDigest(_ record: CoordinatorDigestRecord, targets: [TurnTriageTarget]) async throws -> String {

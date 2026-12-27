@@ -363,6 +363,7 @@ struct ProjectPageMemoKey: Equatable {
     let sidebarInputsRevision: UInt64
     let noticesRevision: UInt64
     let openAttentionCount: Int
+    let autonomyDecisionIDs: [UUID]
     let pullRequestAlertIDs: [UUID]
     let browserAssistIDs: [String]
     let overview: ProjectOverview?
@@ -409,7 +410,7 @@ struct ProjectPageSnapshot: Equatable {
 /// One entry of "Waiting for you", with the project it belongs to when that is known.
 enum OverviewWaitingItem {
     case card(ProjectOverview.Card), browser(BrowserAssistCenter.Item), chat(Chat, ChatState.Waiting)
-    case pullRequest(PullRequestAlert), important(AttentionItem), notice(AppNotice)
+    case pullRequest(PullRequestAlert), important(AttentionItem), autonomyEvent(OverviewAutonomyEvent), notice(AppNotice)
 
     /// The row's identity in the queue. Card IDs are unique only inside their project's file.
     func id(in project: UUID?) -> String {
@@ -419,6 +420,7 @@ enum OverviewWaitingItem {
         case .chat(let chat, _): "chat:\(chat.id)"
         case .pullRequest(let alert): "pull-request:\(alert.id)"
         case .important(let item): "important:\(item.id)"
+        case .autonomyEvent(let event): "autonomy-event:\(event.id)"
         case .notice(let notice): "notice:\(notice.id)"
         }
     }
@@ -430,6 +432,7 @@ enum OverviewWaitingItem {
         case .chat(let chat, _): chat.id
         case .pullRequest(let alert): alert.chatID
         case .important(let item): item.threadID
+        case .autonomyEvent(let event): event.chatID
         case .notice(let notice): notice.threadID
         }
     }
@@ -482,8 +485,15 @@ extension WorkspaceModel {
         result += attentionChats.map { ($0.chat.projectID, .chat($0.chat, $0.waiting)) }
         result += pullRequests.openAlerts.map { (chat($0.chatID)?.projectID, .pullRequest($0)) }
         result += overviewAttention.map { (projectID(of: $0), .important($0)) }
+        result += overviewAutonomyDecisions.map { ($0.projectID, .autonomyEvent($0)) }
         result += attentionNotices.map { (chat($0.threadID)?.projectID, .notice($0)) }
         return result
+    }
+
+    /// Autonomy events that wait for the user, without the failed routines that an open message already lists.
+    var overviewAutonomyDecisions: [OverviewAutonomyEvent] {
+        let listed = Set(attention.open.lazy.filter { $0.kind == .runProblem }.compactMap(\.jobID).map(Self.routineEpisodeKey))
+        return autonomyIntake.openOverviewEvents.filter { !listed.contains($0.episodeKey) }
     }
 
     /// The "Read" part of the "Needs you" tab: finished answers nobody opened. A chat with a notification is already in
@@ -632,6 +642,7 @@ extension WorkspaceModel {
             sidebarInputsRevision: sidebarInputsRevision,
             noticesRevision: attentionState.noticesRevision,
             openAttentionCount: attentionState.openAttentionCount,
+            autonomyDecisionIDs: overviewAutonomyDecisions.map(\.id),
             pullRequestAlertIDs: pullRequests.openAlerts.map(\.id),
             browserAssistIDs: browserAssist.items.map(\.id),
             overview: overview,

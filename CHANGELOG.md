@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Overview on the Mac and the web lists autonomy events (stopped queued plans, failed routines, finished work) with links to their chats and counts those that need your decision, and the coordinator can queue a plan after a chat, put it at the back of the queue and read what the app works on now.
+
 - The Overview coordinator and `Developer`/`Operator` chats can read the remaining limits of your connected agents with the new `get_account_limits` tool (no email or account data), and Switchboard now refreshes limits every 15 minutes in the background.
 
 - The Overview coordinator now runs a plan to its end when you ask it to launch or queue one (say "step by step" for one step at a time) and brings back step cards you closed; work without you leaves 10% of each limit instead of 20%, remembers a low limit until it resets, starts at most 3 tasks per agent while limits are unknown (new switch in Settings), and has higher launch budgets.

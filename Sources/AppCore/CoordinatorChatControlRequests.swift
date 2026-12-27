@@ -30,6 +30,12 @@ public struct CoordinatorChatControlRequest: Codable, Equatable, Sendable {
             }
         }
     }
+    /// The place of a queued plan among the work of its project.
+    public enum Priority: String, Sendable {
+        /// The user's own task: background plans give way to it.
+        case normal
+        case backOfQueue = "back_of_queue"
+    }
     public static let currentVersion = 1
     public static let maximumTextBytes = 16_000
     public static let maximumReasonBytes = 500
@@ -60,8 +66,11 @@ public struct CoordinatorChatControlRequest: Codable, Equatable, Sendable {
     public var worktree: Bool?
     public var acceptanceCriteria: String?
     public var skipped: Bool?
-    /// `queue_plan`: the plan that must end first.
+    /// `queue_plan`: the plan or the chat that must end first; exactly one of them.
     public var afterPlanID: String?
+    public var afterChatID: String?
+    /// `queue_plan`: `Priority`; nil means `normal`.
+    public var priority: String?
     /// `launch_plan`, `queue_plan`, `set_plan_auto_advance`, `pause_plan`, `resume_plan` and `advance_plan_step`.
     public var autoAdvance: Bool?
     public var enabled: Bool?

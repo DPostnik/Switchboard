@@ -301,6 +301,7 @@ import Foundation
     func coordinatorAutoAdvanceBlock(plan: HandoffPlan, step: HandoffPlanStep) async -> (reason: HandoffPlanPauseReason, detail: String?)? {
         guard state.coordinatorMayLaunch else { return (.coordinatorMandatePaused, nil) }
         let key = step.id.lowercased(), control = handoffPlanControl(for: plan.id)
+        if planQueue.mustYield(plan.id, in: step.targetProjectID) { return (.yieldedToUser, nil) }
         // Without an approval the plan pauses at the check of its digests.
         guard let approved = control.approvedSteps[key] ?? control.approvedSteps[step.id] else { return nil }
         do {
@@ -543,28 +544,27 @@ import Foundation
 
     // MARK: Queue
 
-    /// The plan that must end first, after every check that needs no wait.
-    private func checkQueuePlace(_ plan: HandoffPlan, _ request: Request) throws -> HandoffPlan {
+    /// What must end before a queued plan: a plan or a chat.
+    private struct QueuePredecessor: Equatable {
+        var planID: String?
+        var chatID: String?
+        var title: String
+    }
+
+    /// The work that must end first, after every check that needs no wait.
+    private func checkQueuePlace(_ plan: HandoffPlan, _ request: Request) throws -> QueuePredecessor {
         guard !plan.steps.contains(where: { isStartedStep($0, of: plan) }) else {
             throw PlanRefusal(L10n.text("План уже начат, поэтому в очередь его поставить нельзя.", "The plan has already started, so it cannot be queued."))
         }
-        guard let projectID = remainingStepsForAutoAdvanceReview(plan: plan).first?.targetProjectID,
-              let id = request.afterPlanID.flatMap(HandoffPlan.normalizedUUID),
-              let previous = HandoffPlanStore.load(id: id, projects: state.projects, directory: handoffPlansDirectory) else {
-            throw PlanRefusal(L10n.text("Плана с ID из `after_plan_id` нет.", "No plan has the ID in `after_plan_id`."))
+        guard (request.afterPlanID == nil) != (request.afterChatID == nil) else {
+            throw PlanRefusal(L10n.text("Укажи ровно одно: `after_plan_id` или `after_chat_id`.", "Give exactly one of `after_plan_id` and `after_chat_id`."))
         }
-        guard previous.id.caseInsensitiveCompare(plan.id) != .orderedSame else {
-            throw PlanRefusal(L10n.text("План не может ждать сам себя.", "A plan cannot wait for itself."))
+        guard let projectID = remainingStepsForAutoAdvanceReview(plan: plan).first?.targetProjectID else {
+            throw PlanRefusal(L10n.text("План уже завершён.", "The plan is already finished."))
         }
-        if case .failed(let cause) = planQueue.predecessor(id: id, projectID: projectID) {
-            throw PlanRefusal(L10n.text("За этим планом нельзя поставить другой: ", "Another plan cannot be queued behind this one: ") + cause)
-        }
-        var seen: Set<String> = [], next: String? = id
-        while let current = next?.lowercased(), seen.insert(current).inserted {
-            guard current != plan.id.lowercased() else {
-                throw PlanRefusal(L10n.text("Планы ждали бы друг друга по кругу.", "The plans would wait for each other in a circle."))
-            }
-            next = handoffPlanControl(for: current).queuedAfterPlanID
+        let previous = try request.afterChatID.map { try queueChat($0, before: plan, projectID: projectID) } ?? queuePlan(request, before: plan, projectID: projectID)
+        guard !waits(previous, for: plan.id.lowercased(), projectID: projectID) else {
+            throw PlanRefusal(L10n.text("Планы ждали бы друг друга по кругу.", "The plans would wait for each other in a circle."))
         }
         let queued = (state.handoffPlanControls ?? [:]).count { key, control in
             key.lowercased() != plan.id.lowercased() && control.queueState == .waiting && control.queuedForProjectID == projectID && !control.isWithdrawn
@@ -576,7 +576,61 @@ import Foundation
         return previous
     }
 
+    private func queuePlan(_ request: Request, before plan: HandoffPlan, projectID: UUID) throws -> QueuePredecessor {
+        guard let id = request.afterPlanID.flatMap(HandoffPlan.normalizedUUID),
+              let previous = HandoffPlanStore.load(id: id, projects: state.projects, directory: handoffPlansDirectory) else {
+            throw PlanRefusal(L10n.text("Плана с ID из `after_plan_id` нет.", "No plan has the ID in `after_plan_id`."))
+        }
+        guard previous.id.caseInsensitiveCompare(plan.id) != .orderedSame else {
+            throw PlanRefusal(L10n.text("План не может ждать сам себя.", "A plan cannot wait for itself."))
+        }
+        if case .failed(let cause) = planQueue.predecessor(id: id, projectID: projectID) {
+            throw PlanRefusal(L10n.text("За этим планом нельзя поставить другой: ", "Another plan cannot be queued behind this one: ") + cause)
+        }
+        return .init(planID: previous.id.lowercased(), title: previous.title)
+    }
+
+    private func queueChat(_ raw: String, before plan: HandoffPlan, projectID: UUID) throws -> QueuePredecessor {
+        guard let chat = state.chats.first(where: { $0.id.caseInsensitiveCompare(raw) == .orderedSame }) else {
+            throw PlanRefusal(L10n.text("Чата с ID из `after_chat_id` нет.", "No chat has the ID in `after_chat_id`."))
+        }
+        guard !chat.isCoordinator else {
+            throw PlanRefusal(L10n.text("План не может ждать разговор координатора.", "A plan cannot wait for the coordinator's conversation."))
+        }
+        guard !chat.isArchived else { throw PlanRefusal(L10n.text("Чат в архиве, ждать его нечего.", "The chat is archived, so there is nothing to wait for.")) }
+        guard chat.projectID == projectID else {
+            throw PlanRefusal(L10n.text("Чат относится к другому проекту, а не к проекту первого шага плана.", "The chat belongs to another project than the plan's first step."))
+        }
+        guard chat.handoffPlanRef?.planID.caseInsensitiveCompare(plan.id) != .orderedSame, !handoffPlanControl(for: plan.id).stepChatIDs.values.contains(chat.id) else {
+            throw PlanRefusal(L10n.text("План не может ждать собственный чат.", "A plan cannot wait for its own chat."))
+        }
+        if case .failed(let cause) = planQueue.predecessor(chatID: chat.id, projectID: projectID, queuedAt: Date(), by: plan.id.lowercased()) {
+            throw PlanRefusal(L10n.text("За этим чатом нельзя поставить план: ", "A plan cannot be queued behind this chat: ") + cause)
+        }
+        return .init(chatID: chat.id, title: chat.title)
+    }
+
+    /// The work in front of the new place waits, directly or through other plans, for this plan. A chat stands for its own plan
+    /// and for the plans that it made while something waited for it.
+    private func waits(_ previous: QueuePredecessor, for planKey: String, projectID: UUID) -> Bool {
+        func plans(behind chatID: String, since: Date, projectID: UUID) -> [String] {
+            [chat(chatID)?.handoffPlanRef?.planID].compactMap(\.self) + planQueue.promotedPlans(of: chatID, projectID: projectID, since: since, excluding: "").map(\.id)
+        }
+        var seen: Set<String> = [], open = previous.planID.map { [$0] } ?? previous.chatID.map { plans(behind: $0, since: Date(), projectID: projectID) } ?? []
+        while let current = open.popLast()?.lowercased() {
+            if current == planKey { return true }
+            guard seen.insert(current).inserted else { continue }
+            let control = handoffPlanControl(for: current)
+            if let next = control.queuedAfterPlanID { open.append(next) }
+            if let chatID = control.queuedAfterChatID { open += plans(behind: chatID, since: control.queuedAt ?? .distantPast, projectID: control.queuedForProjectID ?? projectID) }
+        }
+        return false
+    }
+
     private func queuePlanFromCoordinator(_ request: Request, turn: CoordinatorTurn) async throws -> PlanControlResult {
+        guard let priority = request.priority.map({ Request.Priority(rawValue: $0) }) ?? .normal else {
+            throw PlanRefusal(L10n.text("`priority` может быть `normal` или `back_of_queue`.", "`priority` can be `normal` or `back_of_queue`."))
+        }
         let plan = try controlledPlan(request), previous = try checkQueuePlace(plan, request), control = handoffPlanControl(for: plan.id)
         let steps = remainingStepsForAutoAdvanceReview(plan: plan)
         guard let first = steps.first else { throw PlanRefusal(L10n.text("План уже завершён.", "The plan is already finished.")) }
@@ -584,20 +638,24 @@ import Foundation
         var restored = ""
         var result = PlanControlResult(message: "", logged: .queuePlan, ledgerReason: AgentCapabilityRecord.Reason.coordinatorQueuePlan, title: plan.title,
                                        projectID: first.targetProjectID, planID: plan.id, summary: previous.title)
-        if control.isQuietlyQueued, control.queuePlace?.afterPlanID == previous.id.lowercased(), control.queuePlace?.autoAdvance == autoAdvance {
+        if control.isQuietlyQueued, let place = control.queuePlace, place.afterPlanID == previous.planID, place.afterChatID == previous.chatID,
+           place.autoAdvance == autoAdvance, place.userPriority == (priority == .normal) {
             result.status = .unchanged; result.logged = nil
             result.message = L10n.text("План уже стоит в очереди за «\(previous.title)».", "The plan is already queued behind \"\(previous.title)\".")
                 + (try restoreDismissed(steps, of: plan, request: request, turn: turn))
             return result
         }
-        let place = HandoffPlanQueuePlace(afterPlanID: previous.id.lowercased(), projectID: first.targetProjectID, queuedAt: Date(), autoAdvance: autoAdvance,
-                                          coordinatorChatID: coordinator.chat?.id)
+        let place = HandoffPlanQueuePlace(afterPlanID: previous.planID, afterChatID: previous.chatID, projectID: first.targetProjectID, queuedAt: Date(),
+                                          autoAdvance: autoAdvance, coordinatorChatID: coordinator.chat?.id, userPriority: priority == .normal)
         try await approveForQueue(plan, place: place, turn: turn) {
-            guard try controlledPlan(request) == plan, try checkQueuePlace(plan, request).id == previous.id else { throw PlanRefusal(Self.planChangedRefusal) }
+            guard try controlledPlan(request) == plan, try checkQueuePlace(plan, request) == previous else { throw PlanRefusal(Self.planChangedRefusal) }
             restored = try restoreDismissed(steps, of: plan, request: request, turn: turn)
         }
         planQueue.reconcile()
-        result.message = L10n.text("План поставлен в очередь. Его первый шаг запустится сам, когда план «\(previous.title)» успешно завершится.",
+        result.message = previous.chatID != nil
+            ? L10n.text("План поставлен в очередь. Его первый шаг запустится сам, когда чат «\(previous.title)» успешно закончит работу.",
+                        "The plan is queued. Its first step starts by itself when the chat \"\(previous.title)\" ends its work well.")
+            : L10n.text("План поставлен в очередь. Его первый шаг запустится сам, когда план «\(previous.title)» успешно завершится.",
                                    "The plan is queued. Its first step starts by itself when the plan \"\(previous.title)\" ends well.")
         if let step = steps.first(where: { handoffPlanControl(for: plan.id).approvedSteps[$0.id.lowercased()]?.roleID == AgentRoleID.autonomyNoSecrets }),
            let target = project(step.targetProjectID), let hidden = AgentRole.noSecretsStrippedSummary(for: target, catalog: roleCatalog) {
@@ -814,7 +872,7 @@ import Foundation
         if control.autoAdvanceEnabled, let paused = control.pausedReason {
             var hasUnknownQuota = false
             switch paused {
-            case .queuedWaiting, .queuedPredecessorFailed, .queuedExpired:
+            case .queuedWaiting, .queuedPredecessorFailed, .queuedExpired, .ambiguousPromotedPlans:
                 throw PlanRefusal(paused.localizedDescription() + " " + Self.planQueuedRefusal)
             case .planModified, .coordinatorGuardrailBlocked:
                 if let place = control.queuePlace { try await approveForQueue(plan, place: place, turn: turn) } else { hasUnknownQuota = try await enableManagedAutoAdvance(plan, turn: turn) }
@@ -831,7 +889,7 @@ import Foundation
             mobileRemote.requestPublication(immediate: true)
             result.status = .done
             planQueue.reconcile()
-            result.message = control.queueState != nil ? L10n.text("План снова в очереди. Он запустится после предыдущего плана.", "The plan is back in the queue. It starts after the previous plan.")
+            result.message = control.queueState != nil ? L10n.text("План снова в очереди. Он запустится после предыдущей работы.", "The plan is back in the queue. It starts after the previous work.")
                 : L10n.text("Автозапуск плана возобновлён. Если шаг уже завершён, следующий запускает `advance_plan_step`.",
                                        "The plan's auto-advance is resumed. If the step has already ended, `advance_plan_step` launches the next one.")
             if hasUnknownQuota { result.message += Self.unknownQuotaWarning }

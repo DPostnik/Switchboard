@@ -32,10 +32,11 @@ public enum AntigravityToolGuidance {
     public static func chatDirectorySpecs(for capabilities: ChatDirectory.Capabilities) -> [ToolSpec] {
         var specs: [ToolSpec] = []
         if capabilities.coreChats {
+            let stateField = capabilities.appState && capabilities.coordinator ? #","include_coordinator_state":false"# : ""
             specs.append(ToolSpec(
                 tool: "list_chats",
                 enums: ["filter": ["waiting", "working", "all"]],
-                shape: #"list_chats: {"filter":"waiting|working|all","project":""}"#
+                shape: #"list_chats: {"filter":"waiting|working|all","project":""\#(stateField)}"#
             ))
             specs.append(ToolSpec(
                 tool: "read_chat",
@@ -211,7 +212,7 @@ public enum AntigravityToolGuidance {
                 tool: "update_scheduled_job",
                 required: ["id"],
                 enums: scheduleEnums,
-                shape: #"update_scheduled_job: {"id*":"","name":"","prompt":"","rule":"","time_zone":"","engine":"","model":"","effort":"","enabled":true,"accept_external_policy":false,"allow_remote_connectors":false,"browser_session_import":{"profile":"Default","site":""},"clear_browser_session_import":false}"#
+                shape: #"update_scheduled_job: {"id*":"","name":"","prompt":"","rule":"","time_zone":"","engine":"","model":"","effort":"","enabled":true,"accept_external_policy":false,"allow_remote_connectors":false,"browser_session_import":{},"clear_browser_session_import":false}"#
             ))
         }
         if capabilities.codingWorker {
@@ -227,19 +228,19 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "archive_chat",
                 required: ["chat_id"],
-                shape: #"archive_chat: {"chat_id*":"...","allow_unfinished_plan_step":false}"#
+                shape: #"archive_chat: {"chat_id*":"","allow_unfinished_plan_step":false}"#
             ))
             specs.append(ToolSpec(
                 tool: "unarchive_chat",
                 required: ["chat_id"],
-                shape: #"unarchive_chat: {"chat_id*":"..."}"#
+                shape: #"unarchive_chat: {"chat_id*":""}"#
             ))
         }
         if capabilities.chatControl {
             specs.append(ToolSpec(
                 tool: "send_chat_message",
                 required: ["chat_id", "text", "reason"],
-                shape: #"send_chat_message: {"chat_id*":"...","text*":"...","interrupt_if_busy":false,"reason*":"..."}"#
+                shape: #"send_chat_message: {"chat_id*":"","text*":"","interrupt_if_busy":false,"reason*":""}"#
             ))
             specs.append(ToolSpec(
                 tool: "stop_chat",
@@ -279,8 +280,8 @@ public enum AntigravityToolGuidance {
                                   shape: #"update_plan_step: {"plan_id*":"","step_id*":"","project":"","title":"","prompt":"","worktree":false,"acceptance_criteria":"","model":"","effort":"","skipped":false,"reason*":""}"#))
             specs.append(ToolSpec(tool: "advance_plan_step", required: ["plan_id", "reason"],
                                   shape: #"advance_plan_step: {"plan_id*":"","summary":"","reason*":""}"#))
-            specs.append(ToolSpec(tool: "queue_plan", required: ["plan_id", "after_plan_id", "reason"],
-                                  shape: #"queue_plan: {"plan_id*":"","after_plan_id*":"","auto_advance":true,"reason*":""}"#))
+            specs.append(ToolSpec(tool: "queue_plan", required: ["plan_id", "reason"], enums: ["priority": ["normal", "back_of_queue"]],
+                                  shape: #"queue_plan: {"plan_id*":"","after_plan_id":"","after_chat_id":"","priority":"normal|back_of_queue","auto_advance":true,"reason*":""}"#))
             specs.append(ToolSpec(tool: "dequeue_plan", required: ["plan_id", "reason"],
                                   shape: #"dequeue_plan: {"plan_id*":"","reason*":""}"#))
         }

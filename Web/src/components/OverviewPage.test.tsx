@@ -99,3 +99,49 @@ describe('actions of a project card', () => {
     expect(field()).toBeNull()
   })
 })
+
+describe('autonomy events', () => {
+  let root: Root, container: HTMLElement
+  const other = '44444444-4444-4444-8444-444444444444'
+  const at = '2026-12-27T10:00:00Z'
+  const device: RemoteDevice = { id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project, other], snapshot: { version: 1, chats: [
+    { id: 'listed', project, title: 'Listed chat', running: false, messages: [], approvals: [] }], projects: [
+    { id: project, name: 'First', waiting: [{ id: 'e1', kind: 'autonomyEvent', title: 'Plan stopped', detail: 'The step failed.', state: 'critical', chat: 'listed' }],
+      autonomyEvents: [{ id: 'e1', kind: 'queueBlocked', tone: 'critical', title: 'Plan stopped', chatID: 'listed', needsAttention: true, occurrences: 3, at }] },
+    { id: other, name: 'Second', autonomyEvents: [{ id: 'e2', kind: 'digest', tone: 'success', title: 'Work finished', chatID: 'gone', needsAttention: false, occurrences: 1, at }] },
+  ] } }
+  const opened: string[] = []
+  const section = (title: string) => [...container.querySelectorAll('section.attention-section')].find((value) => value.querySelector('h2')?.textContent === title)
+
+  beforeEach(async () => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    localStorage.clear()
+    setLanguage('en')
+    opened.length = 0
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    const engine = new Engine({} as SupabaseClient, owner)
+    await act(async () => root.render(<OverviewPage engine={engine} state={engine.getState()} device={device} onOpen={(chat) => opened.push(chat)} />))
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove() })
+
+  it('lists an open event among what waits and opens its chat', async () => {
+    const waiting = section(s('waitingForYou'))!
+    expect(waiting.textContent).toContain('Plan stopped')
+    expect(waiting.textContent).toContain('The step failed.')
+    expect(waiting.querySelector('.attention-card-kind')?.textContent).toBe(s('autonomyToneCritical'))
+    expect(waiting.textContent).not.toContain('Work finished')
+    await act(async () => waiting.querySelector<HTMLButtonElement>('.attention-card button')!.click())
+    expect(opened).toEqual(['listed'])
+  })
+
+  it('shows the events of the selected project and no button for a chat that cannot open', async () => {
+    const rows = () => [...section(s('autonomyEvents'))!.querySelectorAll('li')]
+    expect(rows()).toHaveLength(2)
+    expect(rows()[0]!.textContent).toContain('seen 3 times')
+    expect(rows()[1]!.querySelector('button')).toBeNull()
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>('.overview-chip')].find((chip) => chip.textContent === 'Second')!.click())
+    expect(rows().map((row) => row.textContent?.includes('Work finished'))).toEqual([true])
+  })
+})
