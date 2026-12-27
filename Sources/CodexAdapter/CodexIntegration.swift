@@ -637,6 +637,14 @@ public actor CodexIntegration: AgentIntegration {
     public func history(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<[AgentHistoryTurn]> {
         await perform(context, session: session) { try await self.worker(for: session).history(session) }
     }
+    public func probeRunningTurn(_ turnID: String, session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentTurnWatchdogProbe> {
+        await perform(context, session: session, readOnly: true) {
+            if await (try self.worker(for: session)).transport.isRunning { return .init(processState: .alive) }
+            // The chat's own worker is gone; the shared process can still read the stored thread.
+            let turn = (try? await self.client.history(session))?.last { $0.id == turnID }
+            return .init(processState: .gone, finalAssistantReply: AgentTurnWatchdogProbe.finalReply(in: turn?.items ?? []))
+        }
+    }
     public func summarySource(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentSummarySource> {
         await perform(context, session: session) {
             let source = try await self.worker(for: session).summarySource(session)

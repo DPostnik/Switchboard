@@ -93,6 +93,68 @@ struct TurnStallWatchTests {
         #expect(first.latestStepOutputTokens == 70_000 && later.latestStepOutputTokens == 40)
     }
 
+    @Test func theWatchdogRunsAfterTwelveSilentMinutes() {
+        func runs(_ turn: TurnActivityTracker, after seconds: TimeInterval, awakeSince: Date? = nil, otherWork: Bool = false) -> Bool {
+            TurnStallWatch.shouldRunWatchdog(turn, now: start.addingTimeInterval(seconds), awakeSince: awakeSince, hasOtherWork: otherWork)
+        }
+        #expect(!runs(turn(), after: 719) && runs(turn(), after: 720))
+        #expect(!runs(turn(), after: 9_000, otherWork: true))
+        let awake = start.addingTimeInterval(8_900)
+        #expect(!runs(turn(), after: 9_619, awakeSince: awake) && runs(turn(), after: 9_620, awakeSince: awake))
+        var asks = turn(), shell = turn()
+        asks.observe(call("Write a", .edit, .awaitingApproval), at: start)
+        #expect(!runs(asks, after: 9_000))
+        // A long command is checked too: its process may be gone.
+        shell.observe(call("swift build", .execute), at: start)
+        #expect(runs(shell, after: 720))
+    }
+
+    @Test(.tags(.critical)) func theWatchdogEndsOnlyATurnWhoseProcessIsGone() {
+        func action(_ turn: TurnActivityTracker, _ state: AgentTurnWatchdogProbe.ProcessState, reply: String? = nil, fallback: String? = nil) -> TurnWatchdogAction {
+            TurnStallWatch.watchdogAction(turn: turn, probe: .init(processState: state, finalAssistantReply: reply), fallbackAssistantReply: fallback)
+        }
+        var shell = turn()
+        shell.observe(call("swift build", .execute), at: start)
+        #expect(action(turn(), .gone, reply: " Done\n", fallback: "Other") == .reconcileCompleted(reply: "Done"))
+        #expect(action(turn(), .gone, reply: " \n", fallback: "Stored") == .reconcileCompleted(reply: "Stored"))
+        #expect(action(turn(), .gone) == .failAndAlert && action(shell, .gone, fallback: " ") == .failAndAlert)
+        for state in [AgentTurnWatchdogProbe.ProcessState.alive, .unknown] {
+            #expect(action(shell, state) == .wait)
+            #expect(action(turn(), state, reply: "Done", fallback: "Done") == .alertStalled)
+        }
+    }
+
+    @Test func onlyTheTextThatEndsATurnIsItsFinalReply() {
+        let note = TranscriptItem(id: "a", kind: "assistant", text: "Reading the file"), reply = TranscriptItem(id: "b", kind: "assistant", text: "Done")
+        let read = call("Read a.swift", .read, .completed)
+        #expect(AgentTurnWatchdogProbe.finalReply(in: [note, read, reply]) == "Done")
+        #expect(AgentTurnWatchdogProbe.finalReply(in: [note, read]) == nil)
+        #expect(AgentTurnWatchdogProbe.finalReply(in: [reply, TranscriptItem(id: "u", kind: "user", text: "More")]) == nil)
+        #expect(AgentTurnWatchdogProbe.finalReply(in: [TranscriptItem(id: "c", kind: "assistant", text: "Checking", phase: "commentary")]) == nil)
+    }
+
+    @Test func theNativeTranscriptGivesOnlyTheCurrentFinalReply() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("watchdog-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let input = #"{"type":"USER_INPUT","created_at":"2026-12-10T11:00:00Z","content":"Go"}"#
+        let tool = #"{"type":"PLANNER_RESPONSE","created_at":"2026-12-10T11:00:01Z","content":"Reading","tool_calls":[{"name":"view_file","args":{}}]}"#
+        let final = #"{"type":"PLANNER_RESPONSE","created_at":"2026-12-10T11:00:05Z","content":"All done."}"#
+        func reply(_ lines: [String], since: Date? = nil, maxBytes: UInt64 = 262_144) throws -> String? {
+            try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: url)
+            return AntigravityTranscriptReader.finalAssistantReply(at: url, since: since, maxBytes: maxBytes)
+        }
+        #expect(try reply([input, tool, final]) == "All done.")
+        #expect(try reply([input, tool]) == nil)
+        #expect(try reply([input, final, tool]) == nil)
+        #expect(try reply([input, final, input]) == nil)
+        // The tail starts inside an earlier line.
+        #expect(try reply([input, tool, final], maxBytes: UInt64(final.utf8.count + 10)) == "All done.")
+        // An earlier turn's reply is not this turn's.
+        let written = try Date("2026-12-10T11:00:05Z", strategy: .iso8601)
+        #expect(try reply([input, final], since: written.addingTimeInterval(0.5)) == "All done.")
+        #expect(try reply([input, final], since: written.addingTimeInterval(60)) == nil)
+    }
+
     @Test func silenceNeverStopsATurnByItself() {
         for reason in [TurnStallReason.silentThinking, .silentAfterTool, .silentToolCall, .toolArgumentGeneration] {
             #expect(!TurnStallWatch.shouldAutoStop(.init(turnID: "t", reason: reason, since: start, toolName: nil, argumentBytes: nil, outputTokens: nil)))

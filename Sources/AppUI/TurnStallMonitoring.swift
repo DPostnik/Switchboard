@@ -16,12 +16,19 @@ import AppCore
     var autoStopped: [String: String] = [:]
     /// Chats whose Retry waits for the interruption to be accepted.
     var retrying: Set<String> = []
+    /// Chats whose silent turn is being checked by the watchdog now.
+    var watchdogInFlight: Set<String> = []
+    /// Chat ID -> turn the user was already alerted about.
+    var watchdogAlerted: [String: String] = [:]
+    /// Chat ID -> the watchdog's latest check.
+    var watchdogLastProbe: [String: (turnID: String, date: Date)] = [:]
 }
 
 /// Every `TurnStallWatch.checkInterval` while turns run: a turn without progress is marked in the chat with Stop and
 /// Retry. Only a runaway output is stopped automatically, and nothing is repeated without the user's click. With the
 /// coordinator's autonomy on, a silent turn may also be stopped and continued once (`CoordinatorEventRouter.swift`), and a
-/// chat of the coordinator whose runaway turn was stopped gets one look (`CoordinatorWakeupRouter`).
+/// chat of the coordinator whose runaway turn was stopped gets one look (`CoordinatorWakeupRouter`). After
+/// `TurnStallWatch.watchdogInactivityLimit` the watchdog ends a turn whose process is gone and alerts about one that still runs.
 @MainActor extension WorkspaceModel {
     func beginTurnStallWatch(chatID: String, turnID: String, now: Date = Date()) {
         // Engines may announce the same turn twice.
@@ -65,6 +72,7 @@ import AppCore
         guard var turn = turnStallClock.turns[chatID], turnID == nil || turnID == turn.turnID else { return }
         change(&turn)
         turnStallClock.turns[chatID] = turn
+        resolveWatchdogAlert(chatID)
         let argument = turn.activeToolArgument
         activity.setToolArgumentProgress((argument?.bytes ?? 0) >= TurnStallWatch.toolArgumentVisibleBytes ? argument : nil, for: chatID)
         // Progress ends a silence at once; a runaway output is judged by the next check.
@@ -74,6 +82,8 @@ import AppCore
     func endTurnStallWatch(chatID: String, keepingPromptOf turnID: String? = nil) {
         turnStallClock.turns[chatID] = nil
         turnStallClock.autoStopped[chatID] = nil
+        turnStallClock.watchdogLastProbe[chatID] = nil
+        resolveWatchdogAlert(chatID)
         if turnID == nil || turnStallClock.prompts[chatID]?.turnID != turnID { turnStallClock.prompts[chatID] = nil }
         activity.setTurnStall(nil, for: chatID)
         activity.setToolArgumentProgress(nil, for: chatID)
@@ -102,6 +112,9 @@ import AppCore
             }
             activity.setTurnStall(stall, for: chatID)
             if let stall { recoverStalledTurn(chatID, stall: stall, now: now) }
+            if TurnStallWatch.shouldRunWatchdog(turn, now: now, awakeSince: turnStallClock.awakeSince, hasOtherWork: otherWork) {
+                startTurnWatchdog(chatID: chatID, turn: turn, now: now)
+            }
             guard let stall, TurnStallWatch.shouldAutoStop(stall), turnStallClock.autoStopped[chatID] != turn.turnID,
                   runs[chatID]?.stopRequested != true else { continue }
             turnStallClock.autoStopped[chatID] = turn.turnID
@@ -114,6 +127,122 @@ import AppCore
             }
         }
         return !turnStallClock.turns.isEmpty
+    }
+
+    // MARK: Watchdog
+
+    private func startTurnWatchdog(chatID: String, turn: TurnActivityTracker, now: Date) {
+        if let last = turnStallClock.watchdogLastProbe[chatID], last.turnID == turn.turnID,
+           now.timeIntervalSince(last.date) < TurnStallWatch.watchdogProbeInterval { return }
+        guard !shuttingDown, turnStallClock.watchdogInFlight.insert(chatID).inserted else { return }
+        turnStallClock.watchdogLastProbe[chatID] = (turn.turnID, now)
+        Task {
+            await runTurnWatchdog(chatID: chatID, turn: turn, now: now)
+            turnStallClock.watchdogInFlight.remove(chatID)
+        }
+    }
+
+    private func runTurnWatchdog(chatID: String, turn: TurnActivityTracker, now: Date) async {
+        guard let session = try? sessionForChat(chatID) else { return }
+        let turnID = turn.turnID
+        let probe = await probeSilentTurn(chatID: chatID, turnID: turnID, session: session)
+        var recorded: [TranscriptItem] = []
+        if probe.processState == .gone, let snapshot = try? await store.loadTranscript(conversationID: chatID) {
+            // From the turn's first item on: a tool call stored without a turn ID still shows that the text before it is not final.
+            recorded = Array(LocalHistory.items(snapshot).drop { $0.turnID != turnID })
+        }
+        // The turn may have ended, moved on or got other work during the check.
+        guard !shuttingDown, runningTurnID(for: chatID) == turnID, let current = turnStallClock.turns[chatID], current == turn,
+              !hasWorkBesideTurn(chatID) else { return }
+        switch TurnStallWatch.watchdogAction(turn: current, probe: probe, fallbackAssistantReply: AgentTurnWatchdogProbe.finalReply(in: recorded)) {
+        case .wait: break
+        case .reconcileCompleted(let reply): await reconcileFinishedTurn(chatID: chatID, turnID: turnID, session: session, reply: reply, recorded: recorded)
+        case .failAndAlert: await failLostTurn(chatID: chatID, turnID: turnID, session: session, now: now)
+        case .alertStalled: await alertStalledTurn(chatID: chatID, turn: current, now: now)
+        }
+    }
+
+    private func probeSilentTurn(chatID: String, turnID: String, session: AgentSessionReference) async -> AgentTurnWatchdogProbe {
+        guard chatConnected(chatID), let client = client(session.connection) else { return .init(processState: .gone) }
+        do { return try await client.probeRunningTurn(turnID, session: session) } catch {
+            if case .unsupported? = (error as? AgentOperationFailure)?.rejection { return .init(processState: .unknown) }
+            return .init(processState: .gone)
+        }
+    }
+
+    private func reconcileFinishedTurn(chatID: String, turnID: String, session: AgentSessionReference, reply: String, recorded: [TranscriptItem]) async {
+        logWatchdog(chatID, turnID, "finished without a completion event; its process is gone and its final reply is stored, so it is marked completed")
+        if !recorded.contains(where: { $0.kind == "assistant" && $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == reply }) {
+            var item = TranscriptItem(id: Self.recoveredReplyID(turnID), kind: "assistant", text: reply)
+            item.turnID = turnID
+            await receive(AgentEvent(session: session, payload: .item(item)), from: session.connection)
+        }
+        // The real completion may have arrived while the reply was stored.
+        guard runningTurnID(for: chatID) == turnID else { return }
+        latestAnswers[chatID] = reply
+        await receive(AgentEvent(session: session, payload: .completed(AgentTurnCompletion(
+            id: turnID, status: .completed, hasError: false, error: nil, history: Self.emptyHistory(turnID)))), from: session.connection)
+    }
+
+    private func failLostTurn(chatID: String, turnID: String, session: AgentSessionReference, now: Date) async {
+        logWatchdog(chatID, turnID, "lost its process without a final reply; it is marked failed and not repeated")
+        let message = L10n.text("Процесс агента завершился без финального ответа. Запрос не повторён.",
+                                "The agent process ended without a final reply. The request was not repeated.")
+        autonomyIntake.collect(.turnStalled, .p1, code: "turn-watchdog.process-gone-no-reply", chatID: chatID, now: now) { message }
+        await autonomyIntake.recordOverviewEvent(OverviewAutonomyEvent(
+            episodeKey: "turn-watchdog:\(chatID):\(turnID)", kind: .routineFailed, tone: .critical,
+            title: L10n.text("Ход прерван: процесс агента завершился", "Turn interrupted: the agent process ended"), detail: message,
+            projectID: chat(chatID)?.projectID, chatID: chatID, needsAttention: true, createdAt: now))
+        guard runningTurnID(for: chatID) == turnID else { return }
+        await receive(AgentEvent(session: session, payload: .completed(AgentTurnCompletion(
+            id: turnID, status: .failed, hasError: true, error: message, history: Self.emptyHistory(turnID)))), from: session.connection)
+    }
+
+    private func alertStalledTurn(chatID: String, turn: TurnActivityTracker, now: Date) async {
+        guard turnStallClock.watchdogAlerted[chatID] != turn.turnID else { return }
+        turnStallClock.watchdogAlerted[chatID] = turn.turnID
+        logWatchdog(chatID, turn.turnID, "is silent past the watchdog limit but may still run; the user is alerted")
+        let title = L10n.text("Ход агента завис", "An agent turn is stuck")
+        let silence = ResponseTiming.duration(max(0, Int(now.timeIntervalSince(turn.lastActivityAt))), language: L10n.language)
+        let detail = L10n.text("Нет активности \(silence), финального ответа нет. Ход не остановлен: проверь чат, останови или повтори запрос.",
+                               "No activity for \(silence) and no final reply. The turn was not stopped: check the chat, then stop or retry it.")
+        let identifier = Self.stalledEpisodeKey(chatID, turn.turnID)
+        postNotice(threadID: chatID, title: title, identifier: identifier, body: detail)
+        mobileRemote.postPush(thread: chatID, id: identifier, subject: .turnFailed, text: detail)
+        autonomyIntake.collect(.turnStalled, .p1, code: "turn-watchdog.stalled-no-reply", chatID: chatID, now: now) { detail }
+        await autonomyIntake.recordOverviewEvent(OverviewAutonomyEvent(
+            episodeKey: identifier, kind: .routineFailed, tone: .warning, title: title, detail: detail,
+            projectID: chat(chatID)?.projectID, chatID: chatID, needsAttention: true, createdAt: now))
+    }
+
+    private func resolveWatchdogAlert(_ chatID: String) {
+        guard let turnID = turnStallClock.watchdogAlerted.removeValue(forKey: chatID) else { return }
+        autonomyIntake.resolveOverviewEvent(episodeKey: Self.stalledEpisodeKey(chatID, turnID))
+    }
+
+    private static func stalledEpisodeKey(_ chatID: String, _ turnID: String) -> String { "turn-watchdog-stalled:\(chatID):\(turnID)" }
+
+    private static func recoveredReplyID(_ turnID: String) -> String { "watchdog:\(turnID):assistant" }
+
+    /// A history reload replaces the stored transcript; a recovered reply that the adapter's history lacks stays in its turn.
+    static func keepingRecoveredReplies(from stored: [TranscriptItem], in turns: [AgentHistoryTurn]) -> [AgentHistoryTurn] {
+        let replies = stored.filter { $0.id.hasPrefix("watchdog:") }
+        guard !replies.isEmpty else { return turns }
+        return turns.map { turn in
+            guard let id = turn.id, let reply = replies.first(where: { $0.id == recoveredReplyID(id) }),
+                  AgentTurnWatchdogProbe.finalReply(in: turn.items) == nil else { return turn }
+            return turn.replacingItems(turn.items + [reply])
+        }
+    }
+
+    /// The app's own transcript keeps the items; without dates the timing falls back to what the app observed.
+    private static func emptyHistory(_ turnID: String) -> AgentHistoryTurn {
+        AgentHistoryTurn(id: turnID, items: [], startedAt: nil, completedAt: nil, duration: nil)
+    }
+
+    private func logWatchdog(_ chatID: String, _ turnID: String, _ text: String) {
+        AppLog.delivery.notice("Watchdog, chat \(chatID, privacy: .public): turn \(turnID, privacy: .public) \(text, privacy: .public)")
+        ChatEventLog.append(chat: chatID, kind: "turn", text: "Watchdog: turn \(turnID) \(text)")
     }
 
     private func hasWorkBesideTurn(_ chatID: String) -> Bool {

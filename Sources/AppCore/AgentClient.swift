@@ -130,6 +130,9 @@ public actor AgentClient {
         if let context { boundContext = context } else { boundContext = try await descriptor().context }
         return try await integration.history(session, context: boundContext).value()
     }
+    public func probeRunningTurn(_ turnID: String, session: AgentSessionReference) async throws -> AgentTurnWatchdogProbe {
+        try await integration.probeRunningTurn(turnID, session: session, context: descriptor().context).value()
+    }
     public func summarySource(_ session: AgentSessionReference) async throws -> SummarySource {
         let source = try await integration.summarySource(session, context: descriptor().context).value()
         return try SummarySource(digest: source.digest, fragments: source.fragments.map { .init(reference: $0.reference, kind: $0.kind, text: $0.text) }, turnDates: source.turnDates, omittedDetails: source.omittedDetails)

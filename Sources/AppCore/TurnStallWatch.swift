@@ -179,6 +179,16 @@ public struct TurnActivityTracker: Sendable, Equatable {
     private mutating func clearArgument() { activeToolArgument = nil; largestPendingArgBytes = 0 }
 }
 
+/// What the app does with a turn that stayed silent past `TurnStallWatch.watchdogInactivityLimit`.
+public enum TurnWatchdogAction: Sendable, Equatable {
+    case wait
+    /// The turn finished but its completion was lost.
+    case reconcileCompleted(reply: String)
+    case failAndAlert
+    /// The process may still work, so the turn stays and the user is told.
+    case alertStalled
+}
+
 /// Finds running turns that stopped making progress. Silence only marks the turn for the user; the app stops a turn
 /// by itself only at a runaway limit, and never repeats a request on its own.
 public enum TurnStallWatch {
@@ -190,6 +200,10 @@ public enum TurnStallWatch {
     public static let nonExemptToolSilentLimit: TimeInterval = 600
     /// Silence allowed between two chunks of a tool call's arguments.
     public static let toolArgumentStallLimit: TimeInterval = 120
+    /// Silence after which the app checks whether the turn's process still runs it.
+    public static let watchdogInactivityLimit: TimeInterval = 720
+    /// Pause between two checks of the same silent turn.
+    public static let watchdogProbeInterval: TimeInterval = 60
     /// Arguments are shown to the user from this size.
     public static let toolArgumentVisibleBytes = 4_096
     /// Auto-stop limit: output tokens of a single model step (64 Ki tokens), not of the whole turn.
@@ -234,6 +248,20 @@ public enum TurnStallWatch {
         guard now.timeIntervalSince(max(turn.lastActivityAt, awakeSince ?? .distantPast)) >= limit else { return nil }
         return TurnStallState(turnID: turn.turnID, reason: reason, since: turn.lastActivityAt, toolName: tool,
                               argumentBytes: argument?.bytes, outputTokens: nil)
+    }
+
+    /// An exempt long tool does not excuse the check itself: its process may be gone (`watchdogAction` waits if it is not).
+    public static func shouldRunWatchdog(_ turn: TurnActivityTracker, now: Date, awakeSince: Date? = nil, hasOtherWork: Bool = false) -> Bool {
+        guard !hasOtherWork, !turn.openCalls.contains(where: \.awaitingApproval) else { return false }
+        return now.timeIntervalSince(max(turn.lastActivityAt, awakeSince ?? .distantPast)) >= watchdogInactivityLimit
+    }
+
+    /// Only a turn whose process is gone is ended; `fallbackAssistantReply` is the final reply in the app's own transcript.
+    public static func watchdogAction(turn: TurnActivityTracker, probe: AgentTurnWatchdogProbe, fallbackAssistantReply: String?) -> TurnWatchdogAction {
+        guard probe.processState == .gone else { return turn.openCalls.contains(where: \.exempt) ? .wait : .alertStalled }
+        let reply = [probe.finalAssistantReply, fallbackAssistantReply].lazy
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+        return reply.map { .reconcileCompleted(reply: $0) } ?? .failAndAlert
     }
 
     /// Only a runaway output is stopped without the user.

@@ -493,7 +493,7 @@ struct ChatRunState: Equatable {
     /// Set by the app delegate once a quit or restart has started. Connections close in the next seconds, so a send
     /// in this window cannot be confirmed: `send` and a failing `deliver` keep the message in the persisted queue instead.
     var shuttingDown = false
-    private var historyRefreshTasks: [String: Task<Void, Never>] = [:]
+    private(set) var historyRefreshTasks: [String: Task<Void, Never>] = [:]
     private var historyEventRevisions: [String: Int] = [:]
     /// Chat ID -> `historyEventRevisions[id]` at the last complete engine history sync in this connection epoch.
     private var syncedHistoryRevisions: [String: Int] = [:]
@@ -1581,7 +1581,7 @@ struct ChatRunState: Equatable {
                 let timings = try await self.store.loadTimings(threadID: chat.id)
                 let sent = await self.coordinatorSent(chat.id)
                 guard !Task.isCancelled, self.selectionGeneration == generation else { return }
-                let turns = Self.keepingWakeupLog(of: chat, from: self.items, in: LocalHistory.applyOrigin(to: planned, records: sent, previous: self.items))
+                let turns = Self.keepingAppItems(of: chat, from: self.items, in: LocalHistory.applyOrigin(to: planned, records: sent, previous: self.items))
                 guard self.historyEventRevisions[chat.id, default: 0] == eventRevision else { return }
                 let speaker = self.agentName(session.connection)
                 var loaded = turns.flatMap { turn in
@@ -1628,8 +1628,9 @@ struct ChatRunState: Equatable {
             return []
         }
     }
-    /// The engine does not know the log that stands before the user's first message in it.
-    private static func keepingWakeupLog(of chat: Chat, from stored: [TranscriptItem], in turns: [AgentHistoryTurn]) -> [AgentHistoryTurn] {
+    /// The engine knows neither a reply the watchdog recovered nor the log that stands before the user's first message in it.
+    private static func keepingAppItems(of chat: Chat, from stored: [TranscriptItem], in turns: [AgentHistoryTurn]) -> [AgentHistoryTurn] {
+        let turns = keepingRecoveredReplies(from: stored, in: turns)
         guard chat.isWakeupAudit else { return turns }
         let log = CoordinatorWakeupRouter.log(of: chat.id, in: stored)
         return log.isEmpty ? turns : [AgentHistoryTurn(id: chat.id, items: log, startedAt: nil, completedAt: nil, duration: nil, isComplete: true)] + turns
@@ -1663,7 +1664,7 @@ struct ChatRunState: Equatable {
                 // Plans live only in the stored transcript; keep them when it is rewritten from the engine's history.
                 let stored = (try? await store.loadTranscript(conversationID: chat.id)).flatMap { $0 }.map(LocalHistory.items) ?? []
                 let kept = AnchoredCoordinatorDigest.carry(from: await coordinatorDigests(chat), into: AgentPlan.carry(from: stored, into: history))
-                let turns = Self.keepingWakeupLog(of: chat, from: stored, in: LocalHistory.applyOrigin(to: kept,
+                let turns = Self.keepingAppItems(of: chat, from: stored, in: LocalHistory.applyOrigin(to: kept,
                                                      records: await coordinatorSent(chat.id), previous: stored))
                 let timings = try await store.loadTimings(threadID: chat.id)
                 // Encoding a long transcript takes tens of milliseconds; on the main actor it made scrolling stutter.

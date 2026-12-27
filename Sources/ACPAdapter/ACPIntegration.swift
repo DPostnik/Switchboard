@@ -1927,6 +1927,25 @@ public actor ACPIntegration: AgentIntegration {
         } catch { return .failed(.init(delivery: .notSent, diagnostic: error.localizedDescription)) }
     }
 
+    public func probeRunningTurn(_ turnID: String, session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentTurnWatchdogProbe> {
+        guard checked(session, context: context), let home else { return .rejected(.wrongConnection) }
+        let id = session.nativeID
+        if let connection = workers[id]?.connection ?? transport, await connection.isRunning,
+           turns[id]?.id == turnID, prompts.values.contains(where: { $0.session == id && $0.turn == turnID }) {
+            return .success(.init(processState: .alive))
+        }
+        let active = turns[id].flatMap { $0.id == turnID ? $0 : nil }
+        let record = try? peek(id), stored = record?.turns.last { $0.id == turnID }
+        let items = active?.items ?? stored?.items ?? (record?.active == turnID ? record?.current : nil) ?? []
+        var reply = AgentTurnWatchdogProbe.finalReply(in: items)
+        // Without the turn's start the native reply could belong to an earlier turn.
+        if reply == nil, let started = active?.startedAt ?? stored?.timing(fallback: nil)?.startedAt,
+           let transcript = profile.nativeTranscript?(home, id) {
+            reply = AntigravityTranscriptReader.finalAssistantReply(at: transcript, since: started)
+        }
+        return .success(.init(processState: .gone, finalAssistantReply: reply))
+    }
+
     public func summarySource(_ session: AgentSessionReference, context: AgentContext) -> AgentResult<AgentSummarySource> {
         guard checked(session, context: context) else { return .rejected(.wrongConnection) }
         do {

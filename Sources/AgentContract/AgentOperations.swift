@@ -393,6 +393,28 @@ public enum AgentAuthenticationAction: Sendable { case beginSignIn, signOut }
 public enum AgentAuthenticationStep: Sendable { case complete, openURL(URL), openLocalSignIn(URL), externalCLIRequired }
 public enum AgentCancellation: Sendable { case confirmed, requested, uncertain, alreadyFinished }
 
+/// What an adapter knows about a turn that has been silent for too long.
+public struct AgentTurnWatchdogProbe: Sendable, Equatable {
+    /// `gone`: no process runs this turn any more, so its completion will never arrive.
+    public enum ProcessState: Sendable, Equatable { case alive, gone, unknown }
+    public let processState: ProcessState
+    /// The turn's final reply as stored by the engine or adapter; read only when the process is gone.
+    public let finalAssistantReply: String?
+    public init(processState: ProcessState, finalAssistantReply: String? = nil) {
+        self.processState = processState; self.finalAssistantReply = finalAssistantReply
+    }
+
+    /// The reply that ends one turn's items. Text followed by a tool call or a new message is only a progress note.
+    public static func finalReply(in items: [TranscriptItem]) -> String? {
+        for item in items.reversed() {
+            if item.kind == "activity" || item.kind == "user" { return nil }
+            guard item.kind == "assistant", !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            return item.phase == "commentary" ? nil : item.text
+        }
+        return nil
+    }
+}
+
 /// One adapter instance per connection. Implementations must validate immediately before dispatch.
 /// A successful submit acknowledges delivery, not completion. Completion arrives through events.
 /// No implementation may retry execution after uncertain delivery or change agent/account/route.
@@ -419,6 +441,8 @@ public protocol AgentIntegration: Sendable {
     func answer(_ id: UUID, session: AgentSessionReference, context: AgentContext, response: AgentInteractionResponse) async -> AgentResult<Void>
     func rejectInteraction(_ id: UUID) async
     func history(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<[AgentHistoryTurn]>
+    /// Read-only check of a silent turn: whether its process still runs it, and its final reply when it does not.
+    func probeRunningTurn(_ turnID: String, session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentTurnWatchdogProbe>
     func summarySource(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentSummarySource>
     /// Replaces the tool bodies in the adapter's own stored history of an idle, archived session with headlines and
     /// metadata. Returns nil when the history is already reduced. Adapters whose history lives with the engine do not support it.
@@ -448,6 +472,9 @@ extension AgentIntegration {
     }
     public func taskOutput(_ task: String, session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentTaskOutput> {
         .rejected(.unsupported(.streaming))
+    }
+    public func probeRunningTurn(_ turnID: String, session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentTurnWatchdogProbe> {
+        .rejected(.unsupported(.history))
     }
     public func reduceHistory(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentHistoryReduction?> {
         .rejected(.unsupported(.history))

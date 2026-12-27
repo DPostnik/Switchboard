@@ -23,6 +23,7 @@ actor ClaudeWire {
     /// Read-only requests that timed out; their late answers are dropped.
     private var abandoned: Set<String> = []
     private var ended = false
+    var isRunning: Bool { !ended && process?.isRunning == true }
     /// Chat label of the launched process; its leftovers are swept when the stream closes.
     private var chatLabel: String?
     /// Under the external boundary the launcher leads one process group (helper, CLI, its tools and sub-agents), and

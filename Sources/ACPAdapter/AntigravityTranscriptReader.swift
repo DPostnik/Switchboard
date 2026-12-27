@@ -671,6 +671,37 @@ struct AntigravityTranscriptReader: Sendable {
         return AgentTaskOutput(text: text, totalBytes: total, truncated: truncated)
     }
 
+    /// The final reply after the transcript's last user message, or nil while the last model step still calls tools.
+    /// Reads at most the last `maxBytes`. With `since`, a reply written before that date belongs to an earlier turn.
+    static func finalAssistantReply(at url: URL, since: Date? = nil, maxBytes: UInt64 = 262_144) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let size = try? handle.seekToEnd(), (try? handle.seek(toOffset: size - min(size, maxBytes))) != nil,
+              let data = try? handle.readToEnd() else { return nil }
+        let decoder = JSONDecoder()
+        // A line cut by the read limit does not decode and is skipped.
+        for line in data.split(separator: 0x0A).reversed() {
+            guard let entry = try? decoder.decode(JSONValue.self, from: line) else { continue }
+            switch entry["type"].string {
+            case "USER_INPUT": return nil
+            case "PLANNER_RESPONSE":
+                guard entry["tool_calls"].array.isEmpty else { return nil }
+                let text = (entry["content"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { continue }
+                if let since {
+                    // Transcript dates may have whole seconds only.
+                    guard let created = entry["created_at"].string.flatMap(date), created >= since.addingTimeInterval(-1) else { return nil }
+                }
+                return text
+            default: continue
+            }
+        }
+        return nil
+    }
+    private static func date(_ text: String) -> Date? {
+        (try? Date(text, strategy: .iso8601)) ?? (try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+    }
+
     /// Formats a task completion `SYSTEM_MESSAGE` body concisely (exit code, duration, and first meaningful output line).
     private static func formatTaskReport(_ body: String) -> String {
         let lines = body.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }

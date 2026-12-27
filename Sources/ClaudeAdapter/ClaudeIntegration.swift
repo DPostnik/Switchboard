@@ -1743,6 +1743,14 @@ public actor ClaudeIntegration: AgentIntegration {
             return .success(value.turns + (value.active.map { [.init(id: $0, items: value.current, startedAt: nil, completedAt: nil, duration: nil)] } ?? []))
         } catch { return failed(error) }
     }
+    public func probeRunningTurn(_ turnID: String, session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentTurnWatchdogProbe> {
+        guard checked(session, context: context) else { return .rejected(.wrongConnection) }
+        let id = session.nativeID
+        if let wire = wires[id], await wire.isRunning, sessions[id]?.active == turnID { return .success(.init(processState: .alive)) }
+        let record = try? peek(id)
+        let items = record?.active == turnID ? record?.current : record?.turns.last { $0.id == turnID }?.items
+        return .success(.init(processState: .gone, finalAssistantReply: AgentTurnWatchdogProbe.finalReply(in: items ?? [])))
+    }
     public func rename(_ session: AgentSessionReference, title: String, context: AgentContext) -> AgentResult<Void> { checked(session, context: context) ? .success(()) : .rejected(.wrongConnection) }
     public func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
         guard checked(session, context: context) else { return .rejected(.wrongConnection) }

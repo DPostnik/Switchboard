@@ -31,6 +31,8 @@ import TestSupport
         model.turnCheckDelay = .seconds(30)
         model.state.projects = [project]
         model.state.chats = [chat]
+        // The store records items only for a chat it knows.
+        try await model.store.save(model.state)
         await model.connect(profile.connection)
     }
     func remove() {
@@ -62,6 +64,19 @@ import TestSupport
         await receive(.completed(.init(id: turn, status: status, hasError: status == .failed, error: nil,
             history: AgentHistoryTurn(id: turn, items: [], startedAt: nil, completedAt: nil, duration: nil, isComplete: true))))
     }
+    func assistant(_ text: String, turn: String = "stuck") async {
+        var item = TranscriptItem(id: "a:" + turn, kind: "assistant", text: text)
+        item.turnID = turn
+        await receive(.item(item))
+    }
+    /// A check past the watchdog limit, waited to its end.
+    func watchdog(after seconds: TimeInterval = 730) async throws {
+        check(after: seconds)
+        for _ in 0..<600 where !model.turnStallClock.watchdogInFlight.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.turnStallClock.watchdogInFlight.isEmpty)
+        await model.autonomyIntake.settle()
+    }
+    var watchdogIncidents: [AutonomyIncident] { model.autonomyIntake.incidents.filter { $0.code.hasPrefix("turn-watchdog.") } }
     func submitted(reaching count: Int) async throws -> [AgentExecutionRequest] {
         for _ in 0..<300 where await agent.submitted.count < count { try await Task.sleep(for: .milliseconds(10)) }
         return await agent.submitted
@@ -197,6 +212,89 @@ import TestSupport
         #expect(model.error != nil && model.queuedMessages.isEmpty)
         #expect(await fixture.agent.cancelled == ["stuck"])
         #expect(await fixture.agent.submitted.isEmpty)
+    }
+
+    @Test(.tags(.critical), arguments: [true, false])
+    func aFinishedTurnWithoutItsProcessIsCompleted(replyInAppTranscript: Bool) async throws {
+        let fixture = try await StallFixture(), model = fixture.model, id = fixture.id
+        defer { fixture.remove() }
+        model.state.projects[0].autonomyMode = .groomingOnly
+        await fixture.agent.setProbe { _ in .success(.init(processState: .gone, finalAssistantReply: replyInAppTranscript ? nil : "All fixed")) }
+        // The history reload after the turn: the adapter knows the reply only when the app received it.
+        let known = [TranscriptItem(id: "user:stuck", kind: "user", text: "Fix the bug")]
+            + (replyInAppTranscript ? [TranscriptItem(id: "a:stuck", kind: "assistant", text: "All fixed")] : [])
+        await fixture.agent.setHistory([AgentHistoryTurn(id: "stuck", items: known, startedAt: nil, completedAt: nil, duration: nil)])
+        await fixture.startTurn()
+        if replyInAppTranscript { await fixture.assistant("All fixed") }
+        try await fixture.watchdog(after: 700)
+        #expect(await fixture.agent.probed.isEmpty)
+        try await fixture.watchdog()
+        #expect(await fixture.agent.probed == ["stuck"])
+        #expect(model.runningTurnID(for: id) == nil && !model.isBusy(threadID: id) && model.activity.turnStalls.isEmpty)
+        #expect(model.completedTurns[id + ":stuck"]?.status == .completed && model.completedTurns[id + ":stuck"]?.hasError == false)
+        #expect(model.chat(id)?.recap == "All fixed" && model.chat(id)?.lastTurnFailed == nil)
+        await model.historyRefreshTasks[id]?.value
+        #expect(await !fixture.agent.historyReads.isEmpty)
+        let replies = try await model.store.recentMessages(conversationID: id, limit: 10).filter { $0.kind == "assistant" }
+        #expect(replies.map(\.text) == ["All fixed"] && replies.first?.turnID == "stuck")
+        #expect(fixture.watchdogIncidents.isEmpty && model.autonomyIntake.overviewEvents.isEmpty && model.error == nil)
+        #expect(await fixture.agent.submitted.isEmpty)
+    }
+
+    @Test(.tags(.critical)) func aTurnThatLostItsProcessWithoutAReplyFailsWithAnAlert() async throws {
+        let fixture = try await StallFixture(), model = fixture.model, id = fixture.id
+        defer { fixture.remove() }
+        model.state.projects[0].autonomyMode = .groomingOnly
+        await fixture.agent.setProbe { _ in .success(.init(processState: .gone)) }
+        await fixture.startTurn()
+        // A progress note before a tool call is not the final reply.
+        await fixture.assistant("Reading the file")
+        await fixture.call("Read a.swift", .read, .completed)
+        try await fixture.watchdog()
+        #expect(model.runningTurnID(for: id) == nil && !model.isBusy(threadID: id))
+        #expect(model.completedTurns[id + ":stuck"]?.status == .failed && model.chat(id)?.lastTurnFailed == true)
+        #expect(fixture.watchdogIncidents.map(\.code) == ["turn-watchdog.process-gone-no-reply"] && fixture.watchdogIncidents.first?.severity == .p1)
+        let event = try #require(model.autonomyIntake.openOverviewEvents.first)
+        #expect(event.episodeKey == "turn-watchdog:\(id):stuck" && event.tone == .critical && event.chatID == id)
+        #expect(model.notices.filter { $0.threadID == id }.count == 1)
+        #expect(await fixture.agent.submitted.isEmpty)
+    }
+
+    @Test(.tags(.critical)) func aLiveSilentTurnIsKeptAndAlertsOnce() async throws {
+        let fixture = try await StallFixture(), model = fixture.model, id = fixture.id
+        defer { fixture.remove() }
+        model.state.projects[0].autonomyMode = .groomingOnly
+        await fixture.agent.setProbe { _ in .success(.init(processState: .alive)) }
+        await fixture.startTurn()
+        try await fixture.watchdog()
+        // The same turn is checked at most once a minute.
+        try await fixture.watchdog(after: 745)
+        #expect(await fixture.agent.probed.count == 1)
+        try await fixture.watchdog(after: 800)
+        #expect(await fixture.agent.probed.count == 2)
+        #expect(model.runningTurnID(for: id) == "stuck" && model.activity.turnStalls[id] != nil)
+        #expect(fixture.watchdogIncidents.map(\.code) == ["turn-watchdog.stalled-no-reply"] && fixture.watchdogIncidents.first?.severity == .p1)
+        #expect(fixture.watchdogIncidents.first?.occurrences == 1)
+        let event = try #require(model.autonomyIntake.openOverviewEvents.first)
+        #expect(event.episodeKey == "turn-watchdog-stalled:\(id):stuck" && event.tone == .warning && event.occurrences == 1)
+        #expect(model.notices.filter { $0.threadID == id }.count == 1)
+        #expect(await fixture.agent.cancelled.isEmpty)
+        await fixture.end(.completed)
+        await model.autonomyIntake.settle()
+        #expect(model.autonomyIntake.openOverviewEvents.isEmpty && model.autonomyIntake.overviewEvents.first?.resolvedAt != nil)
+    }
+
+    @Test(.tags(.critical)) func activityDuringTheCheckKeepsTheTurn() async throws {
+        let fixture = try await StallFixture(), model = fixture.model, id = fixture.id
+        defer { fixture.remove() }
+        await fixture.agent.setProbe { _ in
+            await fixture.receive(.status(turn: "stuck", text: "Thinking"))
+            return .success(.init(processState: .gone))
+        }
+        await fixture.startTurn()
+        try await fixture.watchdog()
+        #expect(await fixture.agent.probed == ["stuck"])
+        #expect(model.runningTurnID(for: id) == "stuck" && model.error == nil)
     }
 }
 

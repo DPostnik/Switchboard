@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- A chat turn that stays silent for 12 minutes no longer hangs unnoticed: Switchboard completes it when its process is gone but the final reply is stored (handoff plans continue), marks it failed when there is no reply, and alerts you once on the Mac, in Overview and by push when the agent still runs; nothing is retried automatically.
+
 - Fixed an `AutonomyBacklogExecutor` teardown crash where an active post-restart observation (`soakTask`) retained the executor across `Task.sleep`, allowing it to outlive `WorkspaceModel` and crash on `unowned let model` when the timer fired; the sleep now runs before capturing `self` strongly and `AutonomyBacklogExecutor.deinit` cancels pending background timers and watchers.
 
 - Coding worker OAuth pre-spawn check: before launching a Claude coding worker under the external boundary, Switchboard verifies that the `ClaudeHome` OAuth token covers `timeoutSeconds + 5 min`, proactively refreshes it on the host with an atomic Keychain update when expiring, and fails early with an auth error if refresh fails instead of running until mid-turn expiry.

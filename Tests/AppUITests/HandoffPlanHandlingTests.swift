@@ -569,6 +569,9 @@ actor PlanModelTestAgent: AgentIntegration {
     private var onDelete: (@Sendable () async -> AgentResult<Void>)?
     private var onStopTask: (@Sendable (String?) async -> AgentResult<Void>)?
     private var onArchive: (@Sendable (Bool) async -> AgentResult<Void>)?
+    private var onProbe: (@Sendable (String) async -> AgentResult<AgentTurnWatchdogProbe>)?
+    /// Turns the watchdog asked about.
+    private(set) var probed: [String] = []
 
     init(
         connection: AgentConnectionID,
@@ -589,6 +592,11 @@ actor PlanModelTestAgent: AgentIntegration {
     func setStopTask(_ body: @escaping @Sendable (String?) async -> AgentResult<Void>) { onStopTask = body }
     func setArchive(_ body: (@Sendable (Bool) async -> AgentResult<Void>)?) { onArchive = body }
     func setModels(_ models: [AgentModelInfo]) { advertisedModels = models }
+    func setProbe(_ body: @escaping @Sendable (String) async -> AgentResult<AgentTurnWatchdogProbe>) { onProbe = body }
+    func probeRunningTurn(_ turnID: String, session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentTurnWatchdogProbe> {
+        probed.append(turnID)
+        return await onProbe?(turnID) ?? .rejected(.unsupported(.history))
+    }
     func setPostPrepareModels(_ models: [AgentModelInfo]?) { postPrepareModels = models }
     func setCancelReply(_ value: AgentResult<AgentCancellation>) { cancelReply = value }
     func setAnswerReply(_ value: AgentResult<Void>) { answerReply = value }
@@ -648,7 +656,9 @@ actor PlanModelTestAgent: AgentIntegration {
     }
     func rejectInteraction(_ id: UUID) async {}
     private(set) var historyReads: [AgentSessionReference] = []
-    func history(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<[AgentHistoryTurn]> { historyReads.append(session); return .success([]) }
+    private var historyTurns: [AgentHistoryTurn] = []
+    func setHistory(_ turns: [AgentHistoryTurn]) { historyTurns = turns }
+    func history(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<[AgentHistoryTurn]> { historyReads.append(session); return .success(historyTurns) }
     func summarySource(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentSummarySource> { .unavailable }
     func rename(_ session: AgentSessionReference, title: String, context: AgentContext) async -> AgentResult<Void> { .unavailable }
     func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { await onArchive?(archived) ?? .success(()) }
