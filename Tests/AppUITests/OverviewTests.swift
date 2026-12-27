@@ -1385,3 +1385,22 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
     let idle = try #require(try queue(#"{"schemaVersion":1,"tasks":[]}"#))
     #expect(idle.chip == L10n.text("свободна", "free") && idle.lines.isEmpty && BuildQueueOverview(ProjectVerificationSnapshot()) == nil)
 }
+
+@Test @MainActor func overviewDisclosuresCollapseToZeroAndRespectReduceMotion() {
+    #expect(AppMotion.standard(false) != nil)
+    #expect(AppMotion.standard(true) == nil)
+
+    func fittingHeight<V: View>(_ view: V) -> CGFloat {
+        let host = NSHostingView(rootView: view.frame(width: 400))
+        host.layoutSubtreeIfNeeded()
+        return host.fittingSize.height
+    }
+
+    let collapsed = fittingHeight(OverviewDisclosureBody(isExpanded: false) { Text("Row 1\nRow 2") })
+    let expanded = fittingHeight(OverviewDisclosureBody(isExpanded: true) { Text("Row 1\nRow 2") })
+    #expect(collapsed == 0 && expanded > 0)
+
+    let foldCollapsed = fittingHeight(OverviewFold(isExpanded: false, toggle: {}) { Text("Header") } trailing: {} content: { Text("Row 1\nRow 2") })
+    let foldExpanded = fittingHeight(OverviewFold(isExpanded: true, toggle: {}) { Text("Header") } trailing: {} content: { Text("Row 1\nRow 2") })
+    #expect(foldCollapsed > 0 && foldExpanded > foldCollapsed)
+}

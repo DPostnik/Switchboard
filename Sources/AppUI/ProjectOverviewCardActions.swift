@@ -17,6 +17,7 @@ struct ProjectOverviewCardActions: View {
     @State private var seen = ""
     @State private var refusal: String?
     @State private var sending = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var record: OverviewActionRecord? { model.overviewActions.record(of: card.id, in: project) }
 
@@ -31,6 +32,7 @@ struct ProjectOverviewCardActions: View {
             }
         }
         .padding(.top, 4)
+        .animation(AppMotion.standard(reduceMotion), value: editing?.id)
         .confirmationDialog(Text(verbatim: confirming?.label ?? ""), isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
                             presenting: confirming) { action in
             Button(role: action.style == .destructive ? .destructive : nil) { submit(action) } label: { Text(verbatim: action.label) }
@@ -69,7 +71,9 @@ struct ProjectOverviewCardActions: View {
         HStack(spacing: 8) {
             Button { if action.confirm { confirming = action } else { submit(action) } } label: { Text(verbatim: action.label) }
                 .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(sending || !isFilled(action))
-            Button(L10n.text("Отмена", "Cancel")) { editing = nil; refusal = nil }.buttonStyle(AppButtonStyle(kind: .text, compact: true)).disabled(sending)
+            Button(L10n.text("Отмена", "Cancel")) {
+                withAnimation(AppMotion.standard(reduceMotion)) { editing = nil; refusal = nil }
+            }.buttonStyle(AppButtonStyle(kind: .text, compact: true)).disabled(sending)
         }
     }
 
@@ -115,8 +119,8 @@ struct ProjectOverviewCardActions: View {
     private func start(_ action: ProjectOverview.Action) {
         refusal = nil; seen = card.digest
         switch action.input {
-        case .text(let prefillsBody, _): input = prefillsBody ? card.body ?? "" : ""; editing = action
-        case .choice: input = ""; editing = action
+        case .text(let prefillsBody, _): input = prefillsBody ? card.body ?? "" : ""; withAnimation(AppMotion.standard(reduceMotion)) { editing = action }
+        case .choice: input = ""; withAnimation(AppMotion.standard(reduceMotion)) { editing = action }
         case nil: if action.confirm { confirming = action } else { submit(action) }
         }
     }
@@ -138,7 +142,7 @@ struct ProjectOverviewCardActions: View {
             defer { sending = false }
             do throws(OverviewActionRequest.Refusal) {
                 try await model.overviewActions.submit(request, remote: false, bodyVisible: bodyVisible || action.showsBody)
-                editing = nil; refusal = nil
+                withAnimation(AppMotion.standard(reduceMotion)) { editing = nil; refusal = nil }
             } catch {
                 refusal = error.message
                 // The user reads the new card now; the text in the form stays. `card` is still the one of the click.

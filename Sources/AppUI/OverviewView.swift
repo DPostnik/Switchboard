@@ -9,6 +9,7 @@ import AppCore
 /// The layout is `docs/mockups/window-final.html`.
 struct OverviewView: View {
     @ObservedObject var model: WorkspaceModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingDone = false
     @State private var height: CGFloat = 0
     /// The plans the closing sheet lists, as they were when it opened.
@@ -72,6 +73,7 @@ struct OverviewView: View {
                             OverviewTileView(tile: $0, isExpanded: model.attentionState.expandedOverviewTileIDs.contains($0.id), model: model).equatable()
                         }
                     }
+                    .animation(AppMotion.standard(reduceMotion), value: model.attentionState.expandedOverviewTileIDs)
                 }
             }
         }
@@ -119,6 +121,7 @@ struct OverviewView: View {
             }
             OverviewDoneSection(model: model, isExpanded: $showingDone)
         }
+        .animation(AppMotion.standard(reduceMotion), value: showingDone)
     }
 
     @ViewBuilder private func groupHeader(_ group: OverviewWaitingGroup) -> some View {
@@ -304,6 +307,25 @@ struct OverviewChip: View {
     }
 }
 
+/// Reveals or collapses a section below its header, clipped to its own animated bounds so content never paints over a transparent header.
+struct OverviewDisclosureBody<Content: View>: View {
+    let isExpanded: Bool
+    @ViewBuilder let content: () -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if isExpanded {
+                content()
+                    .transition(AppMotion.slide(from: .top, reduceMotion))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipped()
+        .animation(AppMotion.standard(reduceMotion), value: isExpanded)
+    }
+}
+
 /// A line that shows its content below it on a click. `trailing` lies beside the button, so it can hold another one.
 struct OverviewFold<Label: View, Trailing: View, Content: View>: View {
     let isExpanded: Bool
@@ -329,9 +351,10 @@ struct OverviewFold<Label: View, Trailing: View, Content: View>: View {
                 .accessibilityValue(isExpanded ? L10n.text("Развёрнуто", "Expanded") : L10n.text("Свёрнуто", "Collapsed"))
                 trailing
             }
-            if isExpanded { content().transition(.opacity) }
+            OverviewDisclosureBody(isExpanded: isExpanded, content: content)
         }
-        .frame(maxWidth: .infinity, alignment: .leading).clipped()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .animation(AppMotion.standard(reduceMotion), value: isExpanded)
     }
 }
 
@@ -407,6 +430,7 @@ private struct OverviewProjectPageContent<Waiting: View>: View, Equatable {
     let model: WorkspaceModel
     @ViewBuilder let waiting: () -> Waiting
     // `OverviewView` gives each project's page its own identity, so both start anew on another page.
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingAllDone = false
     @State private var showingQueue = false
     private static var doneLimit: Int { 10 }
@@ -428,6 +452,8 @@ private struct OverviewProjectPageContent<Waiting: View>: View, Equatable {
                 VStack(alignment: .leading, spacing: .ui(24)) { ProjectOverviewBlocks(model: model, project: project, overview: snapshot.overview) }.padding(.top, .ui(24))
             }
         }
+        .animation(AppMotion.standard(reduceMotion), value: showingAllDone)
+        .animation(AppMotion.standard(reduceMotion), value: showingQueue)
     }
 
     private func header(_ project: Project) -> some View {
@@ -460,10 +486,13 @@ private struct OverviewProjectPageContent<Waiting: View>: View, Equatable {
         if rows.isEmpty {
             Text(L10n.text("В этом проекте нет активных чатов.", "This project has no active chats.")).font(.ui(.callout)).foregroundStyle(AppPalette.muted)
         }
-        ForEach(shown) { chatRow($0, isFirst: $0.id == first, isLast: $0.id == last) }
+        ForEach(shown) {
+            chatRow($0, isFirst: $0.id == first, isLast: $0.id == last)
+                .transition(AppMotion.slide(from: .top, reduceMotion))
+        }
         if done > Self.doneLimit {
             Button(showingAllDone ? L10n.text("Показать меньше", "Show less") : L10n.text("Показать все готовые (\(done))", "Show all done (\(done))")) {
-                showingAllDone.toggle()
+                withAnimation(AppMotion.standard(reduceMotion)) { showingAllDone.toggle() }
             }.buttonStyle(AppButtonStyle(kind: .text, compact: true)).padding(.top, .ui(6))
         }
     }
@@ -484,6 +513,7 @@ private struct OverviewPlansAndBuilds: View {
     let project: Project
     let plans: [OverviewPlanProgress]
     @Binding var showingQueue: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let queue = observer.snapshots[project.path].flatMap(BuildQueueOverview.init)
@@ -496,6 +526,9 @@ private struct OverviewPlansAndBuilds: View {
                     if let queue { BuildQueueFoldRow(model: model, project: project, queue: queue, isExpanded: $showingQueue) }
                 }
                 .padding(.ui(6)).background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: 12))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .animation(AppMotion.standard(reduceMotion), value: expandedPlanIDs)
+                .animation(AppMotion.standard(reduceMotion), value: showingQueue)
             }.padding(.top, .ui(20))
         }
     }
@@ -509,6 +542,7 @@ private struct OverviewPlanArchivePage: View, Equatable {
     let day: Date
     let model: WorkspaceModel
     let close: ([OverviewPlanProgress]) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var search = ""
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -528,6 +562,7 @@ private struct OverviewPlanArchivePage: View, Equatable {
             }
             ForEach(shown) { line($0, isExpanded: expanded.contains($0.id)).equatable().padding(.top, .ui(8)) }
         }
+        .animation(AppMotion.standard(reduceMotion), value: expanded)
     }
 
     private var header: some View {
@@ -664,7 +699,14 @@ struct OverviewTileView: View, Equatable {
             }
             .buttonStyle(OverviewCardStyle(wash: .clear, compact: true)).help(tile.project.path)
             .accessibilityHint(L10n.text("Открыть страницу проекта", "Open the project page"))
-            ForEach(isExpanded ? tile.allRows : tile.rows) { row($0) }
+            ForEach(tile.rows) { row($0) }
+            if tile.allRows.count > tile.rows.count {
+                OverviewDisclosureBody(isExpanded: isExpanded) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(tile.allRows.dropFirst(tile.rows.count)) { row($0) }
+                    }
+                }
+            }
             if tile.rows.isEmpty, tile.waiting > 0 {
                 Text(L10n.text("Вопросы и сообщения — на вкладке «Нужно от тебя».", "Questions and messages are on the Needs you tab."))
                     .font(.ui(.caption)).foregroundStyle(AppPalette.muted).padding(.horizontal, .ui(8)).padding(.bottom, .ui(5))
@@ -680,6 +722,8 @@ struct OverviewTileView: View, Equatable {
         }
         .padding(.ui(6)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .animation(AppMotion.standard(reduceMotion), value: isExpanded)
         .accessibilityElement(children: .contain)
     }
 
@@ -852,7 +896,7 @@ private struct OverviewPlanLine: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: .ui(2)) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: .ui(8)) {
                 Button { withAnimation(AppMotion.standard(reduceMotion)) { model.attentionState.expandedOverviewPlanIDs.formSymmetricDifference([id]) } } label: {
                     HStack(alignment: .firstTextBaseline, spacing: .ui(6)) {
@@ -871,10 +915,12 @@ private struct OverviewPlanLine: View, Equatable {
                 case .close: OverviewClosePlanButton(id: id, model: model)
                 }
             }
-            if isExpanded {
-                VStack(alignment: .leading, spacing: 0) { ForEach(steps) { OverviewPlanStepRow(step: $0, projectName: projectName, model: model) } }.padding(.leading, .ui(16))
+            OverviewDisclosureBody(isExpanded: isExpanded) {
+                VStack(alignment: .leading, spacing: 0) { ForEach(steps) { OverviewPlanStepRow(step: $0, projectName: projectName, model: model) } }
+                    .padding(.top, .ui(2)).padding(.leading, .ui(16))
             }
         }
+        .animation(AppMotion.standard(reduceMotion), value: isExpanded)
     }
 
     private var titleText: some View {

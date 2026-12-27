@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Overview: added consistent smooth expand and collapse animations across all collapsible lists and disclosures (project tiles, "Done in the last hour", project page "Show all done" chats, active and archived plans, build queue, and project card text/action forms), respecting Reduce Motion.
+
 - Overview and handoff plans: cleanly completed plan step chats are now automatically marked read and archived when their handoff plan finishes, while step chats with unresolved errors or open questions stay unread and unarchived.
 
 - Fixed a release verification queue race where a queued chat woken just before a pending app restart could remain stranded idle after `restart_pending` cleared: pre-restart wake tokens are now invalidated across pending restarts and process restarts, reserved slot TTL pauses during pending restarts, and an idle reserved holder gets a grace-window re-wake and emits an `AutonomyIncidentIntake` incident if it still fails to claim.

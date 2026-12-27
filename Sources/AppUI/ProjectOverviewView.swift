@@ -51,6 +51,7 @@ struct ProjectOverviewCardRow: View {
     let projectName: String?
     /// Nil until the user shows or hides the text.
     @State private var showsBody: Bool?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         // A button that uses the text without showing it in its own form needs the text on screen.
@@ -66,14 +67,19 @@ struct ProjectOverviewCardRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let body = card.body, !body.isEmpty {
-                if showingBody {
-                    Text(verbatim: body).font(.ui(.callout)).foregroundStyle(AppPalette.ink).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(.ui(12))
-                        .background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: 10))
-                }
-                Button(showingBody ? L10n.text("Скрыть текст", "Hide text") : L10n.text("Показать текст", "Show text")) { showsBody = !showingBody }
+                VStack(alignment: .leading, spacing: 0) {
+                    OverviewDisclosureBody(isExpanded: showingBody) {
+                        Text(verbatim: body).font(.ui(.callout)).foregroundStyle(AppPalette.ink).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.ui(12))
+                            .background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: 10))
+                            .padding(.bottom, .ui(4))
+                    }
+                    Button(showingBody ? L10n.text("Скрыть текст", "Hide text") : L10n.text("Показать текст", "Show text")) {
+                        withAnimation(AppMotion.standard(reduceMotion)) { showsBody = !showingBody }
+                    }
                     .buttonStyle(AppButtonStyle(kind: .text, compact: true)).padding(.leading, .ui(-6))
+                }
             }
             if let url = card.url { OverviewLink(url: url) }
             if let project, !card.actions.isEmpty {
