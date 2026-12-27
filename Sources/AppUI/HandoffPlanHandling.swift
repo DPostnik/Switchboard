@@ -158,16 +158,33 @@ enum HandoffModelValidationOutcome: Equatable {
         state.handoffPlanControls = controls
     }
 
-    /// Consumes the single-use `RestartContinuation` file strictly before handoff-plan launch recovery so
-    /// planned app restarts preserve `autoAdvance` only for the plan whose current step requested the restart.
+    /// Plans whose auto-advance is on and not paused; `PlannedRestartIntent` carries them over a restart.
+    func activeAutoAdvancePlanIDsForPlannedRestart() -> [String] {
+        (state.handoffPlanControls ?? [:]).filter { Self.isAutoAdvanceActive($0.value) }.map { $0.key.lowercased() }.sorted()
+    }
+    private static func isAutoAdvanceActive(_ control: HandoffPlanControl) -> Bool {
+        control.autoAdvanceEnabled && control.pausedReason == nil && !control.isWithdrawn && control.finishedAt == nil
+    }
+
+    private static let unexpectedRestartCodePrefix = "plan.unexpected_restart."
+    static func unexpectedRestartIncidentCode(planID: String) -> String { unexpectedRestartCodePrefix + planID.lowercased() }
+    static func unexpectedRestartPlanID(from code: String) -> String? {
+        guard code.hasPrefix(unexpectedRestartCodePrefix) else { return nil }
+        return HandoffPlan.normalizedUUID(String(code.dropFirst(unexpectedRestartCodePrefix.count)))
+    }
+
+    /// Consumes the single-use `RestartContinuation` and `PlannedRestartIntent` files strictly before handoff-plan launch
+    /// recovery, so a planned restart keeps `autoAdvance` of the plans that were active when it began.
     @discardableResult
     func recoverHandoffPlansForBoot(
         continuationURL: URL = RestartContinuation.file,
+        intentURL: URL = PlannedRestartIntent.file,
         now: Date = Date()
     ) -> [String] {
         let continuations = RestartContinuation.take(from: continuationURL, now: now)
         pendingPlannedRestartAutoAdvancePlans = recoverHandoffPlanLaunchStatesOnLaunch(
-            plannedRestartChatIDs: Set(continuations)
+            plannedRestartChatIDs: Set(continuations),
+            restartIntent: PlannedRestartIntent.take(from: intentURL, now: now)
         )
         return continuations
     }
@@ -195,14 +212,19 @@ enum HandoffModelValidationOutcome: Equatable {
 
     /// Startup recovery: `.preparing` never created a session and resets safely to nil;
     /// `.launching` may have created a session before a crash and becomes `.uncertain` with `interruptedLaunch`;
-    /// active `autoAdvance` plans without an existing pause survive a planned restart only when the plan's first
-    /// remaining uncompleted step chat is present in `plannedRestartChatIDs`, and otherwise pause with `appRestarted`.
+    /// active `autoAdvance` plans without an existing pause survive a planned restart when `restartIntent` lists them and
+    /// their approval still matches, or when the plan's first remaining uncompleted step chat is in `plannedRestartChatIDs`;
+    /// otherwise they pause with `appRestarted`. Without any sign of a planned end, each plan paused here gets an incident.
+    /// Returns the surviving plans whose own chat asked for the restart: they still need its continuation message.
     /// A queued plan and a wait for quota or a slot keep their pause; `AutonomyPlanQueueReconciler.start` settles a claim left here.
     @discardableResult
-    func recoverHandoffPlanLaunchStatesOnLaunch(plannedRestartChatIDs: Set<String>) -> [String: String] {
+    func recoverHandoffPlanLaunchStatesOnLaunch(plannedRestartChatIDs: Set<String>, restartIntent: PlannedRestartIntent? = nil) -> [String: String] {
         guard var controls = state.handoffPlanControls, !controls.isEmpty else { return [:] }
         let normalizedRestartChatIDs = Set(plannedRestartChatIDs.map { $0.lowercased() })
         var survivingPlanRequesters: [String: String] = [:]
+        let intendedPlanIDs = restartIntent?.kind == .plannedRestart ? Set((restartIntent?.activeAutoAdvancePlanIDs ?? []).map { $0.lowercased() }) : []
+        let endedUnexpectedly = restartIntent == nil && normalizedRestartChatIDs.isEmpty
+        var interruptedPlans: [(planKey: String, reason: HandoffPlanPauseReason)] = []
 
         if !normalizedRestartChatIDs.isEmpty {
             let activeChats = activeChats.filter { !$0.isScheduledRecord }
@@ -268,6 +290,7 @@ enum HandoffModelValidationOutcome: Equatable {
         var changed = false
         for (planID, var control) in controls {
             let planKey = planID.lowercased()
+            let wasActive = Self.isAutoAdvanceActive(control)
             var hadInterruptedLaunch = false
             for (stepID, launchState) in control.stepLaunchStates {
                 switch launchState {
@@ -292,7 +315,22 @@ enum HandoffModelValidationOutcome: Equatable {
                       control.pausedReason == nil,
                       control.cancelledAt == nil,
                       control.finishedAt == nil {
-                if let requesterChatID = survivingPlanRequesters[planKey] {
+                if intendedPlanIDs.contains(planKey) {
+                    if let drift = plannedRestartDrift(planKey: planKey, control: control) {
+                        control.pausedReason = drift.reason
+                        control.pausedDetail = drift.reason.keepsDetail ? drift.detail : nil
+                        survivingPlanRequesters.removeValue(forKey: planKey)
+                        changed = true
+                        AppLog.lifecycle.notice("Handoff plan \(planKey, privacy: .public) auto-advance paused (\(drift.reason.rawValue, privacy: .public)): it changed during the planned restart")
+                    } else {
+                        if survivingPlanRequesters[planKey] == nil {
+                            survivingPlanRequesters[planKey] = activeChats.first {
+                                !$0.isScheduledRecord && $0.handoffPlanRef?.planID.lowercased() == planKey && normalizedRestartChatIDs.contains($0.id.lowercased())
+                            }?.id
+                        }
+                        AppLog.lifecycle.notice("Handoff plan \(planKey, privacy: .public) auto-advance survived planned restart")
+                    }
+                } else if let requesterChatID = survivingPlanRequesters[planKey] {
                     AppLog.lifecycle.notice("Handoff plan \(planKey, privacy: .public) auto-advance survived planned restart via chat \(requesterChatID, privacy: .public)")
                 } else {
                     control.pausedReason = .appRestarted
@@ -302,12 +340,48 @@ enum HandoffModelValidationOutcome: Equatable {
                 survivingPlanRequesters.removeValue(forKey: planKey)
             }
             controls[planID] = control
+            if endedUnexpectedly, wasActive, let reason = control.pausedReason { interruptedPlans.append((planKey, reason)) }
         }
         if changed {
             state.handoffPlanControls = controls
             persist()
         }
+        for plan in interruptedPlans { reportUnexpectedRestart(planKey: plan.planKey, reason: plan.reason) }
         return survivingPlanRequesters
+    }
+
+    private func plannedRestartDrift(planKey: String, control: HandoffPlanControl) -> (reason: HandoffPlanPauseReason, detail: String?)? {
+        guard let plan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory) else { return (.planModified, nil) }
+        return approvedHandoffPlanDrift(plan: plan, control: control)
+    }
+
+    /// Without autonomy in the project, only the plan's ID is recorded.
+    private func reportUnexpectedRestart(planKey: String, reason: HandoffPlanPauseReason) {
+        let plan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory)
+        let code = Self.unexpectedRestartIncidentCode(planID: planKey)
+        let next = plan.flatMap { remainingStepsForAutoAdvanceReview(plan: $0).first }
+        // The step that ran, or the last one before it that did.
+        let activeChatID = plan.flatMap { plan -> String? in
+            let end = next.flatMap { plan.stepIndex(id: $0.id) } ?? plan.steps.count - 1
+            return plan.steps[...end].reversed().lazy.compactMap { self.stepChat($0, of: plan)?.id }.first
+        }
+        AppLog.lifecycle.warning("Handoff plan \(planKey, privacy: .public) auto-advance paused (\(reason.rawValue, privacy: .public)): the app ended unexpectedly")
+        let recorded = autonomyIntake.collect(.unexpectedRestart, .p1, code: code, chatID: activeChatID, projectID: next?.targetProjectID) {
+            L10n.text("Switchboard неожиданно завершился, автозапуск плана «\(plan?.title ?? planKey)» на паузе. ",
+                      "Switchboard ended unexpectedly, and auto-advance of the plan \"\(plan?.title ?? planKey)\" is paused. ") + reason.localizedDescription()
+        }
+        if !recorded { autonomyIntake.collect(.unexpectedRestart, .p1, code: code) }
+    }
+
+    private func resolveUnexpectedRestartIncidents(planKey: String) {
+        let code = Self.unexpectedRestartIncidentCode(planID: planKey)
+        Task { [autonomyIntake] in
+            _ = await autonomyIntake.commit { ledger in
+                for incident in try await ledger.open() where incident.kind == .unexpectedRestart && incident.code == code {
+                    try await ledger.transition(incident.id, to: .resolved, reason: "plan resumed")
+                }
+            }
+        }
     }
 
     // MARK: - Model & Reasoning Effort Options and Validation
@@ -1738,6 +1812,7 @@ enum HandoffModelValidationOutcome: Equatable {
             if isQueued, !reason.isAutoResumableByQueue { $0.queuedEligibleSince = nil }
         }
         persist()
+        resolveUnexpectedRestartIncidents(planKey: planKey)
         if isQueued { planQueue.reconcile() } else if reason.isAutoResumableByQueue, !afterWait { Task { await continueHandoffPlanAfterWait(planKey) } }
         return true
     }

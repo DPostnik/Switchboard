@@ -2227,3 +2227,136 @@ func coordinatorHandoffsStartWithTheTargetProjectsDefault(coordinatorAgent: Agen
     await model.refreshHandoffPlansAsync()
     #expect(model.chat(cancelledChat.id)?.isArchived == false && model.chat(cancelledChat.id)?.hasUnreadResponse == true)
 }
+
+@Test func plannedRestartIntentIsPrivateSingleUseAndExpires() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("intent-\(UUID().uuidString).json"), now = Date()
+    defer { try? FileManager.default.removeItem(at: url) }
+    func taken(_ kind: PlannedRestartIntent.Kind, age: TimeInterval) throws -> PlannedRestartIntent? {
+        try PlannedRestartIntent(kind: kind, recordedAt: now.addingTimeInterval(-age), activeAutoAdvancePlanIDs: ["p"]).save(to: url)
+        #expect(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == 0o600)
+        let value = PlannedRestartIntent.take(from: url, now: now)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        return value
+    }
+    #expect(try taken(.plannedRestart, age: 599)?.activeAutoAdvancePlanIDs == ["p"])
+    #expect(PlannedRestartIntent.take(from: url, now: now) == nil)
+    #expect(try taken(.plannedRestart, age: 601) == nil)
+    #expect(try taken(.cleanQuit, age: 86_400)?.kind == .cleanQuit)
+    for kind in [PlannedRestartIntent.Kind.plannedRestart, .cleanQuit] { #expect(try taken(kind, age: -61) == nil) }
+    try Data("{}".utf8).write(to: url)
+    #expect(PlannedRestartIntent.take(from: url, now: now) == nil && !FileManager.default.fileExists(atPath: url.path))
+}
+
+/// A plan with auto-advance whose first step runs in chat "a", and the files of one restart.
+@MainActor private struct RestartFixture {
+    let plans: CoordinatorPlanFixture
+    let plan: HandoffPlan
+    var model: WorkspaceModel { plans.model }
+    var continuationURL: URL { plans.base.root.appendingPathComponent("continuation.json") }
+    var intentURL: URL { plans.base.root.appendingPathComponent("intent.json") }
+    var reason: HandoffPlanPauseReason? { plans.control(plan).pausedReason }
+
+    init(completed: Bool = false) async throws {
+        plans = try await CoordinatorPlanFixture()
+        plan = try plans.startedPlan(completed: completed)
+        let reply = await plans.ask(.setPlanAutoAdvance, plan: plan) { $0.enabled = true }
+        #expect(reply.status == .done, "\(reply.message)")
+    }
+    func intent(_ kind: PlannedRestartIntent.Kind) throws {
+        try PlannedRestartIntent(kind: kind, recordedAt: Date(), activeAutoAdvancePlanIDs: model.activeAutoAdvancePlanIDsForPlannedRestart()).save(to: intentURL)
+    }
+    @discardableResult func boot() -> [String] { model.recoverHandoffPlansForBoot(continuationURL: continuationURL, intentURL: intentURL) }
+    func incidents() async -> [AutonomyIncident] {
+        await model.autonomyIntake.settle()
+        return model.autonomyIntake.incidents.filter { $0.kind == .unexpectedRestart }
+    }
+}
+
+@Suite @MainActor struct PlannedRestartPlanTests {
+    @Test func aPlannedRestartKeepsAPlanThatDidNotAskForIt() async throws {
+        let fixture = try await RestartFixture(), model = fixture.model
+        #expect(model.activeAutoAdvancePlanIDsForPlannedRestart() == [fixture.plan.id])
+        // An autonomous restart has no continuation; a manual one may continue only another chat.
+        for continued in [[], ["boss"]] {
+            try fixture.intent(.plannedRestart)
+            if !continued.isEmpty { try RestartContinuation(chatIDs: continued, requestedAt: Date()).save(to: fixture.continuationURL) }
+            #expect(fixture.boot() == continued)
+            #expect(fixture.reason == nil && model.pendingPlannedRestartAutoAdvancePlans.isEmpty)
+            model.pauseUnqueuedPlannedRestartAutoAdvancePlans()
+            #expect(fixture.reason == nil && !FileManager.default.fileExists(atPath: fixture.intentURL.path))
+        }
+        #expect(await fixture.incidents().isEmpty)
+
+        // The plan whose own chat asked still needs its continuation message.
+        try fixture.intent(.plannedRestart)
+        try RestartContinuation(chatIDs: ["a"], requestedAt: Date()).save(to: fixture.continuationURL)
+        fixture.boot()
+        #expect(fixture.reason == nil && model.pendingPlannedRestartAutoAdvancePlans == [fixture.plan.id: "a"])
+        model.pauseUnqueuedPlannedRestartAutoAdvancePlans()
+        #expect(fixture.reason == .appRestarted)
+        await fixture.plans.base.remove()
+    }
+
+    @Test func aPlannedRestartFailsClosedOnDriftAnUnlistedPlanAndAnInterruptedLaunch() async throws {
+        let fixture = try await RestartFixture(), model = fixture.model, plan = fixture.plan
+        try PlannedRestartIntent(kind: .plannedRestart, recordedAt: Date(), activeAutoAdvancePlanIDs: []).save(to: fixture.intentURL)
+        fixture.boot()
+        #expect(fixture.reason == .appRestarted)
+
+        model.mutateHandoffPlanControl(for: plan.id) { $0.pausedReason = nil }
+        try fixture.intent(.plannedRestart)
+        model.mutateHandoffPlanControl(for: plan.id) { $0.stepLaunchStates[plan.steps[1].id] = .launching }
+        fixture.boot()
+        #expect(fixture.reason == .interruptedLaunch && fixture.plans.control(plan).stepLaunchStates[plan.steps[1].id] == .uncertain)
+
+        model.mutateHandoffPlanControl(for: plan.id) { $0.pausedReason = nil; $0.stepLaunchStates[plan.steps[1].id] = nil }
+        try fixture.intent(.plannedRestart)
+        var changed = plan
+        changed.steps[1].prompt = "Something else"
+        try fixture.plans.write(changed)
+        fixture.boot()
+        #expect(fixture.reason == .planModified)
+        #expect(await fixture.incidents().isEmpty)
+        await fixture.plans.base.remove()
+    }
+
+    @Test func aCleanQuitPausesWithoutAnIncident() async throws {
+        let fixture = try await RestartFixture()
+        try fixture.intent(.cleanQuit)
+        fixture.boot()
+        #expect(fixture.reason == .appRestarted)
+        #expect(await fixture.incidents().isEmpty)
+        await fixture.plans.base.remove()
+    }
+
+    @Test(arguments: [true, false]) func aCrashRaisesAnIncidentThatAResumeCloses(_ autonomy: Bool) async throws {
+        let fixture = try await RestartFixture(completed: true), model = fixture.model, plan = fixture.plan
+        model.state.projects[0].autonomyMode = autonomy ? .groomingOnly : .off
+        model.handoffPlanCountdownDuration = 10
+        fixture.boot()
+        #expect(fixture.reason == .appRestarted)
+        let found = await fixture.incidents(), incident = try #require(found.first)
+        #expect(found.count == 1 && incident.severity == .p1 && incident.code == WorkspaceModel.unexpectedRestartIncidentCode(planID: plan.id))
+        #expect(WorkspaceModel.unexpectedRestartPlanID(from: incident.code) == plan.id && WorkspaceModel.unexpectedRestartPlanID(from: "turn.failed") == nil)
+        // Without the project's consent nothing about it is kept.
+        #expect(incident.projectID == (autonomy ? fixture.plans.base.project.id : nil) && incident.chatID == (autonomy ? "a" : nil))
+        #expect((incident.detail?.contains(plan.title) == true) == autonomy)
+
+        #expect(model.resumeHandoffPlanAutoAdvance(planID: plan.id) && fixture.reason == nil)
+        try await fixture.plans.base.eventually { model.autonomyIntake.incidents.isEmpty }
+        #expect(try await model.autonomyIntake.ledger.incident(incident.id)?.state == .resolved)
+        await model.continueHandoffPlanAfterWait(plan.id)
+        #expect(model.handoffPlanCountdowns[plan.id]?.nextStepID == plan.steps[1].id, "\(String(describing: fixture.reason))")
+        model.cancelHandoffPlanCountdown(planID: plan.id)
+        await fixture.plans.base.remove()
+    }
+
+    @Test func aCrashDuringALaunchRaisesAnIncidentToo() async throws {
+        let fixture = try await RestartFixture(completed: true)
+        fixture.model.mutateHandoffPlanControl(for: fixture.plan.id) { $0.stepLaunchStates[fixture.plan.steps[1].id] = .launching }
+        fixture.boot()
+        #expect(fixture.reason == .interruptedLaunch)
+        #expect(await fixture.incidents().count == 1)
+        await fixture.plans.base.remove()
+    }
+}

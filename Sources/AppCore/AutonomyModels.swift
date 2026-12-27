@@ -38,7 +38,7 @@ public enum AutonomySeverity: String, Codable, Hashable, Sendable, CaseIterable,
 
 public enum AutonomyIncidentKind: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
     case restartRecovery, backgroundTaskStalled, backgroundTaskLongRunning, turnStalled, turnFailed, scheduledJobFailed
-    case capabilityDenialLoop, verificationFailed, diagnosticError, diagnosticWarningBurst, unknown
+    case capabilityDenialLoop, verificationFailed, diagnosticError, diagnosticWarningBurst, unexpectedRestart, unknown
     public static var unknownFallback: Self { .unknown }
 }
 

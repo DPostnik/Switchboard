@@ -80,6 +80,32 @@ struct RestartContinuation: Codable, Equatable {
     }
 }
 
+/// Written when the app is about to end on purpose, so the next launch can tell a planned restart and a clean quit from a crash.
+struct PlannedRestartIntent: Codable, Equatable {
+    enum Kind: String, Codable, Equatable { case plannedRestart, cleanQuit }
+    static let maximumAge: TimeInterval = 600
+    static var file: URL { Locations.root.appendingPathComponent("planned-restart-intent.json") }
+    var kind: Kind
+    var recordedAt: Date
+    /// Plans whose auto-advance was active and not paused when the restart began.
+    var activeAutoAdvancePlanIDs: [String]
+
+    func save(to url: URL = file) throws {
+        let data = try JSONEncoder().encode(self)
+        try data.write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+    /// Consumed once: if the file cannot be removed nothing is returned. A clean quit stays valid however long the app was closed.
+    static func take(from url: URL = file, now: Date = Date()) -> PlannedRestartIntent? {
+        guard let data = try? Data(contentsOf: url),
+              (try? FileManager.default.removeItem(at: url)) != nil,
+              let value = try? JSONDecoder().decode(Self.self, from: data),
+              value.recordedAt <= now.addingTimeInterval(60),
+              value.kind == .cleanQuit || now.timeIntervalSince(value.recordedAt) <= maximumAge else { return nil }
+        return value
+    }
+}
+
 /// A same-login-session request channel. It accepts no commands, paths or approval overrides.
 @MainActor enum RestartCommand {
     static let notification = Notification.Name(AppIdentity.restartNotification)
@@ -282,6 +308,14 @@ struct RestartContinuation: Codable, Equatable {
         catch {
             AppLog.lifecycle.error("Restart continuation not saved: \(error.localizedDescription, privacy: .public)")
             AutonomyDiagnostics.shared.emit(category: "lifecycle", severity: .error, code: "restart-continuation-not-saved")
+        }
+    }
+
+    func savePlannedRestartIntent(kind: PlannedRestartIntent.Kind, activeAutoAdvancePlanIDs: [String] = [], to url: URL = PlannedRestartIntent.file) {
+        do { try PlannedRestartIntent(kind: kind, recordedAt: Date(), activeAutoAdvancePlanIDs: activeAutoAdvancePlanIDs).save(to: url) }
+        catch {
+            AppLog.lifecycle.error("Restart intent not saved: \(error.localizedDescription, privacy: .public)")
+            AutonomyDiagnostics.shared.emit(category: "lifecycle", severity: .error, code: "restart-intent-not-saved")
         }
     }
 

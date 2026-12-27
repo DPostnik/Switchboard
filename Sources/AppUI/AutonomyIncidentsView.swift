@@ -58,6 +58,10 @@ struct AutonomyIncidentsView: View {
                 }
                 .buttonStyle(AppButtonStyle(compact: true)).disabled(busyIncidents.contains(incident.id)).fixedSize()
             }
+            if let planID = resumablePlanID(incident) {
+                Button(L10n.text("Продолжить план", "Resume plan")) { resumePlan(planID, incident: incident.id) }
+                    .buttonStyle(AppButtonStyle(compact: true)).fixedSize()
+            }
             if let chat {
                 Button(L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } }
                     .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).fixedSize()
@@ -67,6 +71,21 @@ struct AutonomyIncidentsView: View {
                 .help(L10n.text("Закрыть запись. Если сбой повторится, появится новая.", "Close this entry. If the problem happens again, a new one appears."))
         }
         .accessibilityLabel(title)
+    }
+
+    private func resumablePlanID(_ incident: AutonomyIncident) -> String? {
+        guard incident.kind == .unexpectedRestart, let planID = WorkspaceModel.unexpectedRestartPlanID(from: incident.code) else { return nil }
+        let control = model.handoffPlanControl(for: planID)
+        return control.autoAdvanceEnabled && !control.isWithdrawn && control.finishedAt == nil && control.pausedReason?.isTransient == true ? planID : nil
+    }
+
+    private func resumePlan(_ planID: String, incident id: UUID) {
+        guard model.resumeHandoffPlanAutoAdvance(planID: planID) else {
+            actionError[id] = model.handoffPlanControl(for: planID).pausedReason?.localizedDescription()
+            return
+        }
+        actionError[id] = nil
+        Task { await model.continueHandoffPlanAfterWait(planID) }
     }
 
     private func runIncidentAction(_ id: UUID, _ action: @escaping () async throws -> Void) {
@@ -150,6 +169,7 @@ struct AutonomyIncidentsView: View {
         case .verificationFailed: ("Проверка сборки не прошла", "Build verification failed")
         case .diagnosticError: ("Внутренняя ошибка Switchboard", "Internal Switchboard error")
         case .diagnosticWarningBurst: ("Повторяющееся предупреждение Switchboard", "Repeated Switchboard warning")
+        case .unexpectedRestart: ("План на паузе после неожиданного перезапуска", "A plan is paused after an unexpected restart")
         case .unknown: ("Неизвестный сбой", "Unknown problem")
         }
         return L10n.text(russian, english, language: language)

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Handoff plans keep auto-advance through a planned Switchboard restart; after an unexpected crash, Overview shows an incident for each paused plan with a "Resume plan" button, and `queue_plan` now reports the requested auto-advance correctly.
+
 - Overview: added consistent smooth expand and collapse animations across all collapsible lists and disclosures (project tiles, "Done in the last hour", project page "Show all done" chats, active and archived plans, build queue, and project card text/action forms), respecting Reduce Motion.
 
 - Overview and handoff plans: cleanly completed plan step chats are now automatically marked read and archived when their handoff plan finishes, while step chats with unresolved errors or open questions stay unread and unarchived.

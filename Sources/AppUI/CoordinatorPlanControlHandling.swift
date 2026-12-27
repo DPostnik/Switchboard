@@ -93,7 +93,12 @@ import Foundation
         reply.launchedChatID = result.launchedChatID
         reply.planID = result.planID
         reply.stepID = result.stepID
-        reply.autoAdvanceEnabled = result.planID.map { let control = handoffPlanControl(for: $0); return control.autoAdvanceEnabled && control.pausedReason == nil }
+        reply.autoAdvanceEnabled = result.planID.map {
+            let control = handoffPlanControl(for: $0)
+            // A queued plan always has a pause of the queue; what counts is whether auto-advance was asked for.
+            guard control.queueState != nil else { return control.autoAdvanceEnabled && control.pausedReason == nil }
+            return control.autoAdvanceEnabled && control.queuedAutoAdvance == true && control.isQuietlyQueued
+        }
         return reply
     }
 

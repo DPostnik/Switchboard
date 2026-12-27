@@ -231,6 +231,29 @@ import Testing
         await fixture.base.remove()
     }
 
+    @Test(arguments: [true, false]) func theReplyNamesTheRequestedAutoAdvanceAndAPlannedRestartKeepsIt(_ autoAdvance: Bool) async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, a = try fixture.previous(done: false), b = try fixture.plan("Plan B", steps: 2)
+        let reply = await fixture.enqueue(b, after: a, autoAdvance: autoAdvance)
+        #expect(reply.status == .done && reply.autoAdvanceEnabled == autoAdvance, "\(reply.message)")
+        let again = await fixture.enqueue(b, after: a, autoAdvance: autoAdvance)
+        #expect(again.status == .unchanged && again.autoAdvanceEnabled == autoAdvance)
+
+        let before = fixture.control(b), intentURL = fixture.base.root.appendingPathComponent("intent.json")
+        try PlannedRestartIntent(kind: .plannedRestart, recordedAt: Date(), activeAutoAdvancePlanIDs: model.activeAutoAdvancePlanIDsForPlannedRestart()).save(to: intentURL)
+        model.recoverHandoffPlansForBoot(continuationURL: fixture.base.root.appendingPathComponent("none.json"), intentURL: intentURL)
+        #expect(fixture.control(b) == before && before.queuedAutoAdvance == autoAdvance)
+
+        try fixture.finish(a)
+        try await fixture.start()
+        #expect(fixture.chat(of: b) != nil && fixture.control(b).autoAdvanceEnabled == autoAdvance && fixture.control(b).pausedReason == nil)
+        // The started plan is an active one now, and the next planned restart keeps it too.
+        #expect(model.activeAutoAdvancePlanIDsForPlannedRestart() == (autoAdvance ? [b.id] : []))
+        try PlannedRestartIntent(kind: .plannedRestart, recordedAt: Date(), activeAutoAdvancePlanIDs: model.activeAutoAdvancePlanIDsForPlannedRestart()).save(to: intentURL)
+        model.recoverHandoffPlansForBoot(continuationURL: fixture.base.root.appendingPathComponent("none.json"), intentURL: intentURL)
+        #expect(fixture.control(b).autoAdvanceEnabled == autoAdvance && fixture.control(b).pausedReason == nil)
+        await fixture.base.remove()
+    }
+
     // MARK: Predecessor
 
     enum Trouble: CaseIterable { case missing, foreign, cancelled, notDone, turnFailed, paused }

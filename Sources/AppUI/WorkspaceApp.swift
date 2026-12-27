@@ -59,8 +59,10 @@ import UserNotifications
                     guard let model else { throw RestartFailure.unavailable }
                     let prepared = try await model.prepareAutonomousRestart(autonomous)
                     handOver = prepared
+                    restart.savePlannedRestartIntent(kind: .plannedRestart, activeAutoAdvancePlanIDs: model.activeAutoAdvancePlanIDsForPlannedRestart())
                     armShutdownDeadline { try? prepared.launch() }
                 } catch {
+                    try? FileManager.default.removeItem(at: PlannedRestartIntent.file)
                     await model?.abandonAutonomousRestart(autonomous)
                     stayOpen(after: error)
                     sender.reply(toApplicationShouldTerminate: false)
@@ -83,15 +85,18 @@ import UserNotifications
                         return
                     }
                     restart.saveContinuation()
+                    restart.savePlannedRestartIntent(kind: .plannedRestart, activeAutoAdvancePlanIDs: model.activeAutoAdvancePlanIDsForPlannedRestart())
                     try restart.launchHelper()
                     model.markWatchdogCleanQuit()
                 } catch {
                     try? FileManager.default.removeItem(at: RestartContinuation.file)
+                    try? FileManager.default.removeItem(at: PlannedRestartIntent.file)
                     stayOpen(after: error)
                     sender.reply(toApplicationShouldTerminate: false)
                     return
                 }
             } else {
+                restart.savePlannedRestartIntent(kind: .cleanQuit)
                 model?.markWatchdogCleanQuit()
                 restart.launchPendingSwapOnQuit()
             }
