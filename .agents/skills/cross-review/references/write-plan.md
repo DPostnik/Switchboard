@@ -4,6 +4,11 @@ Use the task, acceptance criteria and project instructions as the source of scop
 
 Produce a self-contained Markdown plan in the user's language. Describe the outcome, the ordered implementation steps and the checks that prove the acceptance criteria. Include failure, compatibility or rollout handling where it changes the work. Label decisions that require the user before implementation.
 
+Size the work on two separate levels:
+
+- *Handoff step* (one chat): about 15–35 cohesive files that ship together, with one verification batch and one app restart.
+- *Coding-worker slice* (one `run_coding_worker` call inside a step): about 8–15 files for architectural work, up to 20 for mechanical edits. The tree compiles after each slice. A step may need several slices; do not split a step only to fit one worker run.
+
 ## Mandatory planning checklist
 
 Include a concise check of these five gates in every plan (omit conditional sections 3 and 4 only with a one-line "N/A" when the task does not touch them):

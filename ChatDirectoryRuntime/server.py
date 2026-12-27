@@ -960,7 +960,7 @@ def _coding_worker_list_schema(max_item_chars, **extra):
 
 CODING_WORKER_TOOL = {
     "name": "run_coding_worker",
-    "description": "Delegate a coding task to a sandboxed Claude CLI worker in this workspace. "
+    "description": "Delegate a coding task to a sandboxed Claude CLI worker. "
                    "Returns at once (`wakeup: true`): end your turn without edits and wait for its report.",
     "inputSchema": {"type": "object", "properties": {
         "goal": {"type": "string", "maxLength": MAX_CODING_WORKER_GOAL_CHARS, "description": "Task and acceptance criteria"},
@@ -968,13 +968,13 @@ CODING_WORKER_TOOL = {
         "decisions": _coding_worker_list_schema(MAX_CODING_WORKER_SPEC_ITEM_CHARS),
         "constraints": _coding_worker_list_schema(MAX_CODING_WORKER_SPEC_ITEM_CHARS),
         "spec": {"type": "string", "maxLength": MAX_CODING_WORKER_SPEC_CHARS,
-                 "description": "Full spec text; refines spec_path"},
+                 "description": "Spec text; refines spec_path"},
         "spec_path": {"type": "string", "maxLength": MAX_CODING_WORKER_SPEC_PATH_CHARS,
                       "description": "Existing plan file, workspace-relative"},
         "verification_command": {"type": "string", "maxLength": MAX_CODING_WORKER_COMMAND_CHARS},
         "effort": {"type": "string", "enum": CODING_WORKER_EFFORTS},
         "max_turns": {"type": "integer", "minimum": 5, "maximum": MAX_CODING_WORKER_TURNS},
-        "timeout_seconds": {"type": "integer", "minimum": 60, "maximum": 1800}},
+        "timeout_seconds": {"type": "integer", "minimum": 60, "maximum": 1800, "description": "Omit: auto"}},
         "required": ["goal"], "additionalProperties": False},
     "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
 }

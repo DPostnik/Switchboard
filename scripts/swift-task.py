@@ -10,9 +10,11 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / '.build/local-build'
@@ -32,6 +34,66 @@ RETRY_LIMIT = 8
 # Shared by every checkout, worktree and project (see the shared AGENTS.md): heavy builds
 # and test runs execute one at a time, which limits peak memory, swap and SSD writes.
 BUILD_LOCK = Path.home() / 'Library/Caches/Switchboard/build.lock'
+# Shorter than the 3 s after which Switchboard kills a stopped worker's processes, this script included.
+STOP_GRACE = 2.0
+
+
+class Child:
+    """The build or test command that runs now, in its own process group so that a stop reaches everything it started."""
+    process = None
+    starting = False
+    stop_signal = None
+
+    @classmethod
+    def start(cls, args, **kwargs):
+        # A stop during the start waits until the process is known; otherwise nothing would end it.
+        cls.starting = True
+        try:
+            cls.process = subprocess.Popen([str(x) for x in args], start_new_session=True, **kwargs)
+        finally:
+            cls.starting = False
+        if cls.stop_signal:
+            cls.stop()
+        return cls.process
+
+    @classmethod
+    def on_signal(cls, number, frame):
+        if cls.stop_signal:
+            return
+        cls.stop_signal = number
+        if not cls.starting:
+            cls.stop()
+
+    @classmethod
+    def stop(cls):
+        """End the group (SIGTERM, then SIGKILL) and leave; the exit releases the build lock."""
+        process = cls.process
+        if process and process.returncode is None:
+            deadline = time.monotonic() + STOP_GRACE
+            alive = signal_group(process.pid, signal.SIGTERM)
+            while alive and time.monotonic() < deadline:
+                time.sleep(0.05)
+                process.poll()
+                alive = signal_group(process.pid, 0)
+            if alive:
+                signal_group(process.pid, signal.SIGKILL)
+        sys.exit(128 + cls.stop_signal)
+
+    @classmethod
+    def handle_signals(cls):
+        # The child's own session keeps Ctrl-C and a closed terminal from reaching it, so those are passed on as well.
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            if signal.getsignal(number) != signal.SIG_IGN:
+                signal.signal(number, cls.on_signal)
+
+
+def signal_group(group, number):
+    """False when no live process is left; macOS answers EPERM for a group that holds only zombies."""
+    try:
+        os.killpg(group, number)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
 
 
 def take_build_lock():
@@ -46,8 +108,10 @@ def take_build_lock():
     return handle
 
 
-def run(args, **kwargs):
-    return subprocess.run([str(x) for x in args], check=True, **kwargs)
+def run(args):
+    process = Child.start(args)
+    if process.wait() != 0:
+        raise subprocess.CalledProcessError(process.returncode, process.args)
 
 
 def run_logged(args, verbose, log):
@@ -55,7 +119,7 @@ def run_logged(args, verbose, log):
     args = [str(x) for x in args]
     log.write('$ ' + ' '.join(args) + '\n')
     log.flush()
-    process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+    process = Child.start(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
     shown = 0
     failed = set()
     ran_tests = False
@@ -122,7 +186,7 @@ def clone(source, destination):
 
 
 def capture(args):
-    return run(args, capture_output=True, text=True).stdout.strip()
+    return subprocess.run([str(x) for x in args], check=True, capture_output=True, text=True).stdout.strip()
 
 
 def sources(folder):
@@ -192,11 +256,35 @@ def targets_for_filters(filters):
     return tuple(target for target in TEST_TARGETS if target in needed) or TEST_TARGETS
 
 
+def build_only_targets(targets, filters, changed):
+    """Test targets that `--build-only` compiles; an explicit --target wins. `changed` holds the files of --changed."""
+    if targets:
+        return tuple(target for target in TEST_TARGETS if target in targets)
+    # No test target depends on AppMain; only the build of everything compiles it.
+    if any(path.startswith('Sources/AppMain/') for path in changed):
+        return TEST_TARGETS
+    needed = set(targets_for_filters(filters))
+    # AppCoreTests alone would pass without compiling a changed AppUI file.
+    if any(path.startswith('Sources/AppUI/') for path in changed):
+        needed.add('AppUITests')
+    return tuple(target for target in TEST_TARGETS if target in needed)
+
+
+def test_build_command(swift, sdk, targets, flags):
+    """Compile one test target, or everything when more than one is needed."""
+    selection = ['--target', targets[0]] if len(targets) == 1 else ['--build-tests']
+    return [swift, 'build', '--sdk', sdk] + selection + ['--force-resolved-versions'] + flags
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('task', choices=['build', 'test'])
     parser.add_argument('--direct', action='store_true', help='Explicitly exercise the direct compiler fallback')
     parser.add_argument('--filter', action='append', default=[], help='Swift Testing filter regex (repeatable); a test file name such as QueueTests selects that file')
+    parser.add_argument('--target', action='append', default=[], choices=TEST_TARGETS,
+                        help='Only this test target (repeatable); together with --filter or --changed it needs --build-only')
+    parser.add_argument('--build-only', action='store_true',
+                        help='With test: compile the test targets that --target, --filter or --changed select (default: all) and run nothing')
     parser.add_argument('--changed', action='store_true', help='Run only test files affected by changes relative to --base (heuristic)')
     parser.add_argument('--base', default='HEAD', help='Git revision for --changed (default: HEAD, i.e. uncommitted changes)')
     parser.add_argument('--paths', nargs='+', default=None, metavar='PATH',
@@ -211,9 +299,16 @@ def main():
                              'incremental per file and sharing its build products with the debug test build')
     args = parser.parse_args()
     tag = 'critical' if args.critical else 'quarantine' if args.quarantine else None
-    if tag and (args.task != 'test' or args.filter or args.changed):
-        parser.error(f'--{tag} selects tests by itself; do not combine it with build, --filter or --changed')
+    if args.task != 'test' and (args.build_only or args.target):
+        parser.error('--build-only and --target need the test task')
+    if tag and (args.task != 'test' or args.filter or args.changed or args.target):
+        parser.error(f'--{tag} selects tests by itself; do not combine it with build, --filter, --target or --changed')
+    if args.target and not args.build_only and (args.filter or args.changed):
+        parser.error('--target with --filter or --changed needs --build-only')
+    Child.handle_signals()
     filters = tagged_test_patterns(tag) if tag else list(args.filter)
+    if not args.build_only:
+        filters += [rf'^{target}\.' for target in args.target]
     if tag and not filters:
         if args.critical:
             raise RuntimeError('No tests tagged .critical.')
@@ -223,13 +318,19 @@ def main():
     os.chdir(ROOT)
     lock = take_build_lock()  # noqa: F841 - kept open for the whole task
     OUT.mkdir(parents=True, exist_ok=True)
+    changed = []
     if args.changed:
-        from affected_tests import select
+        from affected_tests import changed_files, select
         stems, reason = select(args.base, args.paths)
-        if stems == []:
+        if args.build_only:
+            changed = changed_files(args.base, args.paths)
+        if stems == [] and args.build_only:
+            # A change that no test names still has to compile.
+            print(f'Selection: no affected test files ({reason}).', flush=True)
+        elif stems == []:
             print(f'NO TESTS RUN: {reason}. Use --base REV for committed changes or omit --changed for the full suite.')
             return
-        if stems is None:
+        elif stems is None:
             print(f'Selection: full suite ({reason}).', flush=True)
         else:
             print(f'Selection: {reason}: {", ".join(stems)}', flush=True)
@@ -332,14 +433,17 @@ def main():
             run(command)
             bin_path = capture([swift, 'build', '--sdk', sdk, '-c', configuration, '--show-bin-path'] + index_flags + shared)
             clone(Path(bin_path) / 'WorkspaceApp', OUT / 'WorkspaceApp')
+        elif args.build_only:
+            required_targets = build_only_targets(args.target, filters, changed)
+            execute(test_build_command(swift, sdk, required_targets, index_flags + test_swiftpm_flags))
+            print(f'BUILD ONLY: {", ".join(required_targets)} compiled; no tests ran.', flush=True)
         else:
             required_targets = targets_for_filters(filters)
             testing_helper = Path(swift).parent.parent / 'libexec/swift/pm/swiftpm-testing-helper'
             ran_single_target = False
             if len(required_targets) == 1 and testing_helper.is_file():
                 target_name = required_targets[0]
-                build_target = [swift, 'build', '--sdk', sdk, '--target', target_name, '--force-resolved-versions'] + index_flags + test_swiftpm_flags
-                execute(build_target)
+                execute(test_build_command(swift, sdk, required_targets, index_flags + test_swiftpm_flags))
                 bin_path = Path(capture([swift, 'build', '--sdk', sdk, '--show-bin-path'] + index_flags + test_swiftpm_flags))
                 bundle = bin_path / f'{target_name}.xctest' / 'Contents/MacOS' / target_name
                 if bundle.is_file():
@@ -349,8 +453,7 @@ def main():
             if not ran_single_target:
                 # Build all test bundles (with the same compiler/linker flags as the debug app build) so
                 # swift test links every .xctest bundle and shares objects with build-app.sh.
-                build_tests = [swift, 'build', '--sdk', sdk, '--build-tests', '--force-resolved-versions'] + index_flags + test_swiftpm_flags
-                execute(build_tests)
+                execute(test_build_command(swift, sdk, TEST_TARGETS, index_flags + test_swiftpm_flags))
                 command = [swift, 'test', '--sdk', sdk, '--skip-build', '--disable-xctest', '--force-resolved-versions'] + index_flags + test_swiftpm_flags
                 # Full-suite checks cover process fixtures with fixed deadlines; execute those serially.
                 run_tests(execute, command, filters, serial=not filters, skips=skips)
@@ -386,6 +489,9 @@ def main():
                 execute(base + test_flags + ['-emit-library', '-static', '-emit-module', '-module-name', 'TestSupport', '-emit-module-path', work / 'TestSupport.swiftmodule', '-o', work / 'libTestSupport.a'] + sources('Tests/TestSupport'))
                 execute(base + test_flags + ['-emit-library', '-static', '-emit-module', '-module-name', 'AppCoreTests', '-emit-module-path', work / 'AppCoreTests.swiftmodule', '-o', work / 'libAppCoreTests.a'] + sources('Tests/AppCoreTests'))
                 execute(base + test_flags + ['-emit-library', '-static', '-emit-module', '-module-name', 'AppUITests', '-emit-module-path', work / 'AppUITests.swiftmodule', '-o', work / 'libAppUITests.a'] + sources('Tests/AppUITests'))
+                if args.build_only:
+                    print('BUILD ONLY: all test targets compiled; no tests ran.', flush=True)
+                    return
                 runner = work / 'Runner.swift'
                 # New Testing releases also expose a CInt-returning overload. Keep
                 # the process-exiting entry point, including its failing exit status.

@@ -13,6 +13,8 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
     private var wire: ClaudeWire?
     private var cancelled = false
     private var timedOut = false
+    /// The CLI asked for a new OAuth token and got a refusal, so an error exit after it is an expired sign-in.
+    private var sawOAuthRefreshRefusal = false
     private var seenRequests: Set<String> = []
     private var subagents = ClaudeSubagentTracker()
     private var boundaryTemporary: String?
@@ -139,6 +141,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
     ) async -> CodingWorkerResult {
         let startedAt = Date()
         timedOut = false
+        sawOAuthRefreshRefusal = false
         seenRequests.removeAll()
         subagents = ClaudeSubagentTracker()
         boundaryTemporary = nil
@@ -188,7 +191,8 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 verificationStatus: captureGit ? verification.status : nil,
                 lastCommandTail: captureGit && [.timedOut, .failed, .maxTurns].contains(status) ? verification.lastCommandTail : nil,
                 rawTurnsUsed: rawTurnsUsed,
-                hitTurnCap: hitTurnCap
+                hitTurnCap: hitTurnCap,
+                requestedFiles: input.request.files
             )
         }
 
@@ -568,7 +572,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 captureGit: true
             )
         }
-        if (resultIsError || !sawResult) && Self.looksLikeAuthError(combinedDiagnostics) {
+        if (resultIsError || !sawResult) && (sawOAuthRefreshRefusal || Self.looksLikeAuthError(combinedDiagnostics)) {
             return await makeFailure(
                 status: .authError,
                 error: errorText.isEmpty
@@ -619,7 +623,8 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             attribution: attribution,
             verificationStatus: verification.status,
             rawTurnsUsed: rawTurnsUsed,
-            hitTurnCap: hitTurnCap
+            hitTurnCap: hitTurnCap,
+            requestedFiles: input.request.files
         )
     }
 
@@ -654,6 +659,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         }
 
         if subtype == "oauth_token_refresh" {
+            sawOAuthRefreshRefusal = true
             try? await wire.send(.object([
                 "type": .string("control_response"),
                 "response": .object([

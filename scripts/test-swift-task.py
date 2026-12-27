@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """Unit tests for test selection in scripts/swift-task.py."""
 import contextlib
+import fcntl
 import importlib.util
 import io
+import os
 from pathlib import Path
 import re
+import signal
 import subprocess
+import sys
 import tempfile
+import time
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('swift_task', ROOT / 'scripts/swift-task.py')
@@ -105,8 +111,167 @@ def test_run_tests_passes_skips_to_the_run_and_its_retry():
     assert commands[1][-2:] == ['--skip', 'Q'] and '--no-parallel' in commands[1]
 
 
+def test_build_only_targets():
+    both = ('AppCoreTests', 'AppUITests')
+    select = swift_task.build_only_targets
+    assert select([], [], []) == both
+    assert select(['AppUITests', 'AppUITests'], ['AgentCommandPolicyTests'], ['Sources/AppMain/main.swift']) == ('AppUITests',)
+    assert select(['AppUITests', 'AppCoreTests'], [], []) == both
+    assert select([], ['QueueTests'], []) == ('AppUITests',)
+    assert select([], ['AgentCommandPolicyTests'], ['Sources/AppCore/A.swift']) == ('AppCoreTests',)
+    # The selected core tests do not compile these files.
+    assert select([], ['AgentCommandPolicyTests'], ['Sources/AppUI/A.swift']) == both
+    assert select([], ['QueueTests'], ['Sources/AppMain/main.swift']) == both
+
+
+def run_main(*arguments, selection=(None, 'x'), changed=()):
+    """Run main() with a fake toolchain; return the commands that would build or test, and the printed text."""
+    commands, printed = [], io.StringIO()
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    import affected_tests
+    with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(printed), \
+            mock.patch.object(sys, 'argv', ['swift-task.py', *arguments]), \
+            mock.patch.object(swift_task, 'OUT', Path(root)), mock.patch.object(swift_task, 'LOG', Path(root) / 'log'), \
+            mock.patch.object(swift_task, 'take_build_lock') as lock, \
+            mock.patch.object(swift_task.Child, 'handle_signals'), \
+            mock.patch.object(swift_task, 'capture', side_effect=lambda args: f'{root}/{args[-1]}'), \
+            mock.patch.object(swift_task.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')), \
+            mock.patch.object(swift_task, 'run_logged', side_effect=lambda command, *_: commands.append([str(x) for x in command])), \
+            mock.patch.object(affected_tests, 'select', return_value=selection), \
+            mock.patch.object(affected_tests, 'changed_files', return_value=list(changed)), \
+            mock.patch.dict(os.environ, {'SWITCHBOARD_EXTERNAL_SANDBOX': '1', 'SWITCHBOARD_DATA_ROOT': root}):
+        os.environ.pop('SWITCHBOARD_INDEX_STORE', None)
+        swift_task.main()
+        assert lock.called or not commands
+    return commands, printed.getvalue()
+
+
+def test_build_only_compiles_and_runs_nothing():
+    cases = [
+        (['--target', 'AppUITests'], {}, ['--target', 'AppUITests']),
+        (['--target', 'AppUITests', '--target', 'AppCoreTests'], {}, ['--build-tests']),
+        ([], {}, ['--build-tests']),
+        (['--filter', 'AgentCommandPolicyTests'], {}, ['--target', 'AppCoreTests']),
+        (['--changed', '--paths', 'x'], {'selection': (['QueueTests'], '1/2')}, ['--target', 'AppUITests']),
+        (['--changed', '--paths', 'x'], {'selection': (['AgentCommandPolicyTests'], '1/2'), 'changed': ['Sources/AppUI/A.swift']}, ['--build-tests']),
+        # A change without affected tests still has to compile.
+        (['--changed'], {'selection': ([], '0/2')}, ['--build-tests']),
+    ]
+    for arguments, fakes, expected in cases:
+        commands, printed = run_main('test', '--build-only', *arguments, **fakes)
+        assert len(commands) == 1 and commands[0][1] == 'build', (arguments, commands)
+        assert all(flag in commands[0] for flag in ['--sdk', '--force-resolved-versions', '--disable-index-store', '--disable-sandbox'])
+        start = commands[0].index(expected[0])
+        assert commands[0][start:start + len(expected)] == expected, (arguments, commands[0])
+        assert ('--build-tests' in commands[0]) != ('--target' in commands[0])
+        assert 'no tests ran' in printed
+    commands, printed = run_main('test', '--changed', selection=([], '0/2'))
+    assert commands == [] and 'NO TESTS RUN' in printed
+    commands, _ = run_main('test', '--target', 'AppUITests')
+    assert commands[-1][1] == 'test' and commands[-1][commands[-1].index('--filter') + 1] == r'^AppUITests\.'
+
+
+def test_invalid_option_combinations_are_refused():
+    for arguments in (['build', '--build-only'], ['build', '--target', 'AppUITests'], ['test', '--build-only', '--target', 'Other'],
+                      ['test', '--critical', '--target', 'AppUITests'], ['test', '--target', 'AppUITests', '--filter', 'A']):
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                run_main(*arguments)
+            except SystemExit as error:
+                assert error.code == 2, arguments
+            else:
+                raise AssertionError(f'{arguments} was accepted')
+
+
+STOPPED_TASK = """
+import importlib.util, io, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('swift_task', sys.argv[1])
+task = importlib.util.module_from_spec(spec); spec.loader.exec_module(task)
+task.STOP_GRACE = 0.3
+task.BUILD_LOCK = Path(sys.argv[2]) / 'build.lock'
+task.Child.handle_signals()
+lock = task.take_build_lock()
+command = [sys.executable, '-c', sys.argv[4], sys.argv[2]]
+task.run(command) if sys.argv[3] == 'run' else task.run_logged(command, False, io.StringIO())
+"""
+# A compiler that ignores SIGTERM, with a child that does the same.
+STUBBORN_BUILD = """
+import os, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child = os.fork()
+if child:
+    with open(sys.argv[1] + '/new', 'w') as handle: handle.write(f'{os.getpid()} {child}')
+    os.rename(sys.argv[1] + '/new', sys.argv[1] + '/pids')
+time.sleep(60)
+"""
+
+
+def test_a_stop_ends_the_build_and_frees_the_lock():
+    for runner, number in [('run', signal.SIGTERM), ('run_logged', signal.SIGTERM), ('run_logged', signal.SIGINT)]:
+        with tempfile.TemporaryDirectory() as root:
+            task = subprocess.Popen([sys.executable, '-c', STOPPED_TASK, str(ROOT / 'scripts/swift-task.py'), root, runner, STUBBORN_BUILD])
+            pids = []
+            try:
+                deadline = time.monotonic() + 20
+                while not (Path(root) / 'pids').exists():
+                    assert task.poll() is None and time.monotonic() < deadline, 'the build did not start'
+                    time.sleep(0.02)
+                pids = [int(pid) for pid in (Path(root) / 'pids').read_text().split()]
+                task.send_signal(number)
+                assert task.wait(timeout=15) == 128 + number
+                deadline = time.monotonic() + 5
+                while any(alive(pid) for pid in pids):
+                    assert time.monotonic() < deadline, 'a build process outlived the stop'
+                    time.sleep(0.02)
+                with (Path(root) / 'build.lock').open('a') as handle:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                task.kill()
+                task.wait()
+                for pid in pids:
+                    if alive(pid):
+                        os.kill(pid, signal.SIGKILL)
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def test_a_stop_during_the_start_still_ends_the_child():
+    child = swift_task.Child
+    real = subprocess.Popen
+    started = []
+
+    def popen(*args, **kwargs):
+        started.append(real(*args, **kwargs))
+        child.on_signal(signal.SIGTERM, None)  # The caller does not know the process yet.
+        return started[0]
+
+    try:
+        with mock.patch.object(swift_task.subprocess, 'Popen', side_effect=popen):
+            child.start(['/bin/sleep', '60'])
+    except SystemExit as error:
+        assert error.code == 128 + signal.SIGTERM
+        assert started[0].wait(timeout=5) == -signal.SIGTERM
+    else:
+        raise AssertionError('the stop was lost')
+    finally:
+        started[0].kill()
+        child.process = child.stop_signal = None
+
+
 if __name__ == '__main__':
     test_targets_for_filters()
     test_tagged_test_patterns()
     test_run_tests_passes_skips_to_the_run_and_its_retry()
+    test_build_only_targets()
+    test_build_only_compiles_and_runs_nothing()
+    test_invalid_option_combinations_are_refused()
+    test_a_stop_ends_the_build_and_frees_the_lock()
+    test_a_stop_during_the_start_still_ends_the_child()
     print('swift-task selection tests passed.')

@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import AgentContract
-import AppCore
+@testable import AppCore
 @testable import ClaudeAdapter
 import TestSupport
 
@@ -66,6 +66,25 @@ import TestSupport
         let resolved = CodingWorkerSettings.resolveEffort(requested: item.requested, base: item.base)
         #expect(resolved.effort == item.effort && resolved.clampedFrom == item.clampedFrom, "\(item) gave \(resolved)")
     }
+}
+
+@Test func codingWorkerTimeoutGrowsWithEffortAndTurns() {
+    func timeout(_ base: Int, requested: Int? = nil, effort: String = "medium", turns: Int = 45, configuredTurns: Int = 45) -> Int {
+        CodingWorkerRequest(id: "cw", chatID: "c", goal: "G", timeoutSeconds: requested)
+            .resolvedTimeoutSeconds(default: base, effectiveEffort: effort, effectiveMaxTurns: turns, configuredDefaultMaxTurns: configuredTurns)
+    }
+    #expect(timeout(1200) == 1200 && timeout(1200, effort: "low") == 1200 && timeout(1200, effort: "turbo") == 1200)
+    // Also when `high` is the project's own level: the resolved effort counts, not the request.
+    let own = CodingWorkerSettings.resolveEffort(requested: nil, base: "high").effort
+    #expect(timeout(1200, effort: own) == 1800 && timeout(600, effort: "high") == 900 && timeout(600, effort: "max") == 900)
+    #expect(timeout(1500, effort: "high") == 1800 && timeout(601, effort: "xhigh") == 902)
+    // More turns than both the built-in and the configured default; both reasons together count once.
+    #expect(timeout(600, turns: 46) == 900 && timeout(600, turns: 60, configuredTurns: 60) == 600)
+    #expect(timeout(600, turns: 45, configuredTurns: 20) == 600 && timeout(600, effort: "high", turns: 60) == 900)
+    // An explicit value wins and is only clamped.
+    #expect(timeout(600, requested: 700, effort: "max", turns: 60) == 700)
+    #expect(timeout(600, requested: 5, effort: "high") == 60 && timeout(600, requested: 9999) == 1800)
+    #expect(CodingWorkerRequest(id: "cw", chatID: "c", goal: "G").resolvedTimeoutSeconds(default: 1200) == 1200)
 }
 
 @Test func codingWorkerContextInjectedForAntigravityAndUpdatesCacheDigest() {
@@ -375,7 +394,7 @@ import TestSupport
 
 /// A Claude CLI that answers the handshake and then plays `frames` for the coding prompt.
 private func runFixtureWorker(frames: String, maxTurns: Int, stopFirst: Bool = false, verification: String? = nil,
-                              effortClampedFrom: String? = nil, prepare: (URL) throws -> Void = { _ in }) async throws
+                              effortClampedFrom: String? = nil, files: [String] = [], timeoutSeconds: Int = 60, prepare: (URL) throws -> Void = { _ in }) async throws
     -> (result: CodingWorkerResult, turns: [Int], progress: [CodingWorkerProgress]) {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-run-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -403,8 +422,8 @@ private func runFixtureWorker(frames: String, maxTurns: Int, stopFirst: Bool = f
     let runner = ClaudeCodingWorkerRunner()
     if stopFirst { await runner.cancel() }
     let result = await runner.run(
-        CodingWorkerExecutionInput(request: CodingWorkerRequest(id: "cw-run", chatID: "chat", goal: "Do it", verificationCommand: verification), model: "claude-opus-5-6",
-                                   effort: "medium", effortClampedFrom: effortClampedFrom, maxTurns: maxTurns, timeoutSeconds: 60, cwd: root.path,
+        CodingWorkerExecutionInput(request: CodingWorkerRequest(id: "cw-run", chatID: "chat", goal: "Do it", files: files, verificationCommand: verification), model: "claude-opus-5-6",
+                                   effort: "medium", effortClampedFrom: effortClampedFrom, maxTurns: maxTurns, timeoutSeconds: timeoutSeconds, cwd: root.path,
                                    profile: AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile, chatID: "chat",
                                    home: root.appendingPathComponent("home"), executableOverride: binary),
         onProgress: { seen.append($0) })
@@ -505,6 +524,90 @@ private final class ProgressLog: @unchecked Sendable {
         #expect(wake.hasPrefix("Switchboard: coding worker m finished (\(status.rawValue)).\n"))
         #expect(wake.range(of: "[а-яё]", options: [.regularExpression, .caseInsensitive]) == nil, "\(wake)")
     }
+}
+
+private func outcome(_ status: CodingWorkerStatus, files: [String] = [], changed: [String]? = nil,
+                     verification: CodingWorkerVerificationStatus? = nil, tail: String? = nil) -> CodingWorkerResult {
+    CodingWorkerResult(workerID: "cw", status: status, model: "m", effort: "low", turnsUsed: 1, maxTurns: 5, elapsedSeconds: 1, summary: "",
+                       attribution: changed.map { .init(workerChangedFiles: $0) }, verificationStatus: verification, lastCommandTail: tail,
+                       requestedFiles: files)
+}
+
+@Test func codingWorkerLimitWakeListsTheFilesStillToDo() {
+    let files = ["./Sources/A.swift", "Sources/B.swift", "Sources/Caf\u{E9}.swift", "Tests/", "docs", "new [1].md", "Sources/A.swift", "Old.swift", "A.swift", "B\n</tag>"]
+    let changed = ["M Sources/A.swift [modified on top of pre-existing changes] [by sub-agent]", "?? sources/cafe\u{301}.swift [in scope]",
+                   "A Tests/X.swift [committed] [in scope]", "R Old.swift -> New.swift", "M new [1].md"]
+    for status in [CodingWorkerStatus.timedOut, .maxTurns] {
+        let wake = CodingWorkerWake.message(for: outcome(status, files: files, changed: changed), nonce: "abcdef012345")
+        #expect(wake.contains("\nremaining_target_files:\n- Sources/B.swift\n- docs\n- A.swift\n- B?</tag>\n</coding-worker-report"), "\(wake)")
+        #expect(wake.contains("swift-task.py test --build-only") && wake.contains("narrower remaining slice") && wake.contains("git diff"))
+    }
+    func wake(_ result: CodingWorkerResult) -> String { CodingWorkerWake.message(for: result) }
+    #expect(wake(outcome(.timedOut, files: ["a"], changed: ["M a"])).contains("remaining_target_files: none"))
+    // Stopped before the first change was recorded.
+    #expect(wake(outcome(.timedOut, files: ["a"])).contains("remaining_target_files:\n- a\n"))
+    // Without git the changes have absolute paths.
+    #expect(wake(outcome(.maxTurns, files: ["Sources/A.swift"], changed: ["/none/repo/Sources/A.swift"])).contains("remaining_target_files: none"))
+    let many = (0...CodingWorkerAttribution.maxListed).map { "M f\($0)" }
+    #expect(wake(outcome(.maxTurns, files: ["f80", "z"], changed: many)).contains("remaining_target_files: unknown ("))
+    #expect(!wake(outcome(.maxTurns)).contains("\nremaining_target_files:"))
+    #expect(!wake(outcome(.failed, files: ["a"])).contains("remaining_target_files"))
+}
+
+@Test func codingWorkerFailureWakeNamesTheCompileCheckOnlyForBuildAndTestFailures() {
+    func hints(_ result: CodingWorkerResult) -> Bool { CodingWorkerWake.message(for: result).contains("--build-only") }
+    #expect(hints(outcome(.failed, verification: .failed)))
+    for tail in ["$ make\n/r/A.swift:3:9: error: cannot find 'x' in scope", "$ swift build\nerror: emit-module command failed with exit code 1",
+                 "$ swift test\n✘ Test a() failed after 0.1 seconds", "$ xcodebuild\n** TEST FAILED **"] {
+        #expect(hints(outcome(.failed, tail: tail)), "\(tail)")
+        #expect(!hints(outcome(.authError, verification: .failed, tail: tail)) && !hints(outcome(.rateLimited, verification: .failed, tail: tail)))
+    }
+    #expect(!hints(outcome(.failed)) && !hints(outcome(.failed, verification: .passed, tail: "$ rg x\nExit code 1")))
+    #expect(!hints(outcome(.failed, tail: "$ git checkout x\nerror: pathspec 'x' did not match any file(s) known to git")))
+    #expect(CodingWorkerWake.message(for: outcome(.authError)).contains("git diff"))
+    let refused = CodingWorkerWake.restartPendingRefusedMessage()
+    #expect(refused.hasPrefix("Switchboard: the Claude coding worker did not start.") && refused.contains("restart is pending"))
+}
+
+private let refreshRequest = "out({'type':'control_request','request_id':'oauth','request':{'subtype':'oauth_token_refresh'}})\n"
+
+@Test func codingWorkerRefusedTokenRefreshIsAnAuthErrorBelowTheOtherStops() async throws {
+    let failed = "out({'type':'result','subtype':'error_during_execution','is_error':True,'num_turns':1,'errors':['Request failed']})"
+    let auth = try await runFixtureWorker(frames: refreshRequest + failed, maxTurns: 5, files: ["a.swift"])
+    #expect(auth.result.status == .authError && auth.result.requestedFiles == ["a.swift"], "\(auth.result.error ?? "")")
+    #expect(try await runFixtureWorker(frames: refreshRequest + "sys.exit(1)", maxTurns: 5).result.status == .authError)
+    #expect(try await runFixtureWorker(frames: failed, maxTurns: 5).result.status == .failed)
+
+    let limited = "out({'type':'rate_limit_event','rate_limit_info':{'status':'rejected'}})\n"
+    #expect(try await runFixtureWorker(frames: refreshRequest + limited + failed, maxTurns: 5).result.status == .rateLimited)
+    let capped = "out({'type':'result','subtype':'error_max_turns','is_error':True,'num_turns':6})"
+    #expect(try await runFixtureWorker(frames: refreshRequest + limited + capped, maxTurns: 5).result.status == .maxTurns)
+    let recovered = "out({'type':'result','subtype':'success','is_error':False,'num_turns':1,'result':'COMPLETED'})"
+    let completed = try await runFixtureWorker(frames: refreshRequest + recovered, maxTurns: 5, files: ["a.swift"])
+    #expect(completed.result.status == .completed && completed.result.requestedFiles == ["a.swift"])
+}
+
+@Test func codingWorkerTimeoutKillsTheWholeProcessTreeAndOutranksTheAuthError() async throws {
+    let pidFile = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-tree-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: pidFile) }
+    // The CLI and a command in its own session both ignore SIGTERM, so only SIGKILL ends them.
+    let run = try await runFixtureWorker(frames: refreshRequest + """
+    import os,signal,subprocess,time
+    signal.signal(signal.SIGTERM,signal.SIG_IGN)
+    child=subprocess.Popen([sys.executable,'-c','import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); time.sleep(120)'],start_new_session=True)
+    open(\(pidFile.path.debugDescription),'w').write(str(os.getpid())+' '+str(child.pid))
+    time.sleep(120)
+    """, maxTurns: 5, timeoutSeconds: 6)
+    #expect(run.result.status == .timedOut, "\(run.result.error ?? "")")
+    let pids = try String(contentsOf: pidFile, encoding: .utf8).split(separator: " ").compactMap { Int32($0) }
+    try #require(pids.count == 2)
+    var alive = pids
+    for _ in 0..<100 where !alive.isEmpty {
+        alive = alive.filter { kill($0, 0) == 0 }
+        if !alive.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+    }
+    for pid in alive { kill(pid, SIGKILL) }
+    #expect(alive.isEmpty)
 }
 
 @Test func codingWorkerReportsTheTokensOfTheRun() async throws {
@@ -1004,8 +1107,8 @@ func codingWorkerRedactionKeepsCode(_ text: String) {
     let target = "claude-opus-5-6 (effort: medium)"
     let guidance = block(target).utf8.count - block(nil).utf8.count
     #expect(guidance <= 1450, "coding worker guidance \(guidance) bytes")
-    for rule in ["more than 20 files", "2 slices", "`spec_path`", "`verification_status: passed`", "`other_changed_during_run: none`",
-                 "`head_moved: false`", "you made no edits", "--changed --paths", "Leave `effort` blank", "`low` for scripts", "`high` for complex architecture"] {
+    for rule in ["~8–15 files per slice", "up to 20", "leaves the tree compiling", "swift-task.py test --build-only", "new/edited `AppUITests` only", "`spec_path`", "`verification_status: passed`", "`other_changed_during_run: none`",
+                 "`head_moved: false`", "you made no edits", "--changed --paths", "Leave `effort` blank", "`low` for scripts", "`high` only for architectural core slices"] {
         #expect(block(target).contains(rule), "\(rule)")
     }
 }

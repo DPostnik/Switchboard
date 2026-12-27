@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Coding worker & verification workflow: added `scripts/swift-task.py test --build-only` (with `--target` and clean process-group `SIGTERM` teardown), proportional ×1.5 timeout scaling (up to 1800s) for `high` effort or expanded `max_turns`, `remaining_target_files` in timeout/max-turn wakeups, a pending-restart launch guard, `.authError` classification for refused `oauth_token_refresh` with full process-tree `SIGKILL` timeout escalation, and streamlined coding-worker guidance while trimming `AGENTS.md`.
+
 - Added race-safe 5-minute idle chat takeover for open reversible text questions: combines macOS system idle, Switchboard UI activity, and 30-second Web/mobile focus and typing heartbeats; respects fresh drafts (< 30 min), never touches `PendingAction`/`SettingsProposal`/`BrowserAssist`, verifies state via compare-and-send before delivery, persists verdicts in `takeover_triages`, shows a "Coordinator auto-reply" badge and per-chat "Don't answer for me" opt-out toggle on Mac and Web, logs to an archived `Reader` `.takeoverAudit` chat linked from Overview, and escalates irreversible questions or anti-loop limits to Decisions.
 
 - Failed coordinator and plan chats now get a 2-phase tool-less wakeup triage (default `claude-sonnet-5-6` with allowed-provider fallbacks, 3-minute timeout, templated verdicts only) logged to an excluded auto-archived `Reader` audit chat linked from Overview on Mac and Web, and clear `light` backlog items groomed after enablement auto-promote to `ready` (5/project/day cap, real `git diff` <= 5 files and protected-path re-check before merge/deploy) with an Overview "Auto-ready" section and 1-click Cancel on Mac and Web.

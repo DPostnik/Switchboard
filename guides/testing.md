@@ -6,6 +6,7 @@ Avoid running full Swift test suites repeatedly during a task. Follow a three-st
 
 1. **Fast lint first (<1 s, no Swift compile):** run `python3 scripts/lint-swift.py --paths FILE...` (runs `check-agent-boundary.py`, `check-app-identity.py`, and `.swiftlint.yml` warning-only checks on changed `Sources/**/*.swift` files; uses `swiftlint` when installed or a zero-dependency Python fallback otherwise).
 2. **Targeted Swift tests during edits:** run `zsh scripts/test.sh --filter <TestFileOrSuite>` (single-target fast path via `swiftpm-testing-helper` when unambiguous) or `zsh scripts/test.sh --changed --paths FILE...`. Read `.build/local-build/test-last.log` on failure instead of rerunning, then rerun only failing filters.
+   To find compile errors only, run `python3 scripts/swift-task.py test --build-only`: it compiles the test targets that `--target AppUITests`, `--filter` or `--changed --paths FILE...` select (default: all) and runs no Swift tests or Python checks. It uses the same flags, build lock and `.build/` cache as a test run.
 3. **One final verification pass at the end:** run `--changed --paths FILE...` (or submit to `scripts/verify-project.py`). Run full `zsh scripts/test.sh` only for build/toolchain or broad cross-module changes.
 
 ## What to Test
@@ -32,6 +33,10 @@ Triage failures by 3 signals:
 1. `infra/runner`: never treat as app breakage.
 2. `critical/contract`: blocks publication; fix immediately.
 3. `extended/quarantine`: non-blocking nightly report.
+
+When one test fails and the change does not explain it, rerun only that test: `zsh scripts/test.sh --filter <FailingTest>`. If it passes alone, treat it as a flake (see below) and do not rerun the suite.
+
+Stop after 2 failed verification batches in a row for the same change. Find the cause with targeted filters and `.build/local-build/test-last.log` before a third submit, or report the blocker.
 
 ## Quarantine Policy
 

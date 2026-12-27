@@ -180,6 +180,14 @@ import AppTranscript
         let settings = resolvedCodingWorker(for: project)
         guard settings.enabled else { return }
 
+        // The restart waits for every worker, so a new one could hold it back without end.
+        guard !restartRequested else {
+            AppLog.lifecycle.notice("Coding worker request \(request.id, privacy: .public) of chat \(chatID, privacy: .public) refused: a restart is pending")
+            ChatEventLog.append(chat: chatID, kind: "coding-worker", text: "Refused \(request.id): a restart is pending")
+            queueContinuation(chatID, text: CodingWorkerWake.restartPendingRefusedMessage(), localID: "coding-worker-restart:\(request.id)")
+            return
+        }
+
         if let issue = request.specIssue(cwd: cwd) {
             AppLog.lifecycle.error("Coding worker request \(request.id, privacy: .public) of chat \(chatID, privacy: .public) refused: spec or spec_path")
             ChatEventLog.append(chat: chatID, kind: "coding-worker", text: "Refused \(request.id): spec or spec_path")
@@ -189,8 +197,9 @@ import AppTranscript
 
         let profile = role.profile(for: project, addOns: state.chats[chatIndex].resolvedAddOns(in: project), sharedRoots: sharedRoots, catalog: roleCatalog)
         let maxTurns = request.resolvedMaxTurns(default: settings.maxTurns)
-        let timeoutSeconds = request.resolvedTimeoutSeconds(default: settings.timeoutSeconds)
         let (effort, effortClampedFrom) = CodingWorkerSettings.resolveEffort(requested: request.effort, base: settings.effort)
+        let timeoutSeconds = request.resolvedTimeoutSeconds(default: settings.timeoutSeconds, effectiveEffort: effort,
+                                                            effectiveMaxTurns: maxTurns, configuredDefaultMaxTurns: settings.maxTurns)
 
         // Minimal diagnostics-only `switchboard_chats` so the worker shares heavy-work `project_diagnostics`
         // without exposing `run_coding_worker` (prevents recursion) or cross-chat tools.

@@ -53,14 +53,16 @@ public struct CodingWorkerSettings: Codable, Hashable, Sendable {
         )
     }
 
+    /// Position in `effortLevels`; nil for an unknown level.
+    static func effortRank(_ level: String?) -> Int? {
+        level.flatMap { effortLevels.firstIndex(of: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
     /// The effort of one run. A request may go at most one level above `base`, the project's setting; `clampedFrom` is the
     /// requested level when it was lowered. A request or a base that names no known level counts as absent.
     public static func resolveEffort(requested: String?, base: String) -> (effort: String, clampedFrom: String?) {
-        func rank(_ level: String?) -> Int? {
-            level.flatMap { effortLevels.firstIndex(of: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        }
-        guard let baseRank = rank(base) ?? rank(defaultEffort) else { return (defaultEffort, nil) }
-        guard let wanted = rank(requested) else { return (effortLevels[baseRank], nil) }
+        guard let baseRank = effortRank(base) ?? effortRank(defaultEffort) else { return (defaultEffort, nil) }
+        guard let wanted = effortRank(requested) else { return (effortLevels[baseRank], nil) }
         let ceiling = Swift.min(effortLevels.count - 1, baseRank + 1)
         return wanted > ceiling ? (effortLevels[ceiling], effortLevels[wanted]) : (effortLevels[wanted], nil)
     }
@@ -508,8 +510,13 @@ public struct CodingWorkerRequest: Codable, Hashable, Sendable {
         return Swift.min(Swift.max(raw, CodingWorkerSettings.minMaxTurns), CodingWorkerSettings.maxMaxTurns)
     }
 
-    public func resolvedTimeoutSeconds(default defaultValue: Int) -> Int {
-        let raw = timeoutSeconds ?? defaultValue
+    /// An explicit `timeoutSeconds` wins. Otherwise a run at `high` or above, or with more turns than the default, gets half
+    /// as much time again: it needs longer for the same slice.
+    public func resolvedTimeoutSeconds(default defaultValue: Int, effectiveEffort: String? = nil, effectiveMaxTurns: Int? = nil,
+                                       configuredDefaultMaxTurns: Int = CodingWorkerSettings.defaultMaxTurns) -> Int {
+        let isDeep = (CodingWorkerSettings.effortRank(effectiveEffort) ?? -1) >= (CodingWorkerSettings.effortRank("high") ?? .max)
+        let isLong = (effectiveMaxTurns ?? 0) > Swift.max(CodingWorkerSettings.defaultMaxTurns, configuredDefaultMaxTurns)
+        let raw = timeoutSeconds ?? (isDeep || isLong ? Int((Double(defaultValue) * 1.5).rounded()) : defaultValue)
         return Swift.min(Swift.max(raw, CodingWorkerSettings.minTimeoutSeconds), CodingWorkerSettings.maxTimeoutSeconds)
     }
 }
@@ -625,13 +632,16 @@ public struct CodingWorkerResult: Equatable, Sendable {
     /// See `CodingWorkerState`; both are nil when the worker's process never started.
     public let rawTurnsUsed: Int?
     public let hitTurnCap: Bool?
+    /// The `files` of the request.
+    public let requestedFiles: [String]
 
     public init(workerID: String, status: CodingWorkerStatus, model: String, effort: String, effortClampedFrom: String? = nil,
                 turnsUsed: Int, maxTurns: Int, elapsedSeconds: Int, summary: String,
                 changedFiles: [String] = [], diffStat: String = "", lastActivity: String? = nil,
                 error: String? = nil, rateLimitResetsAt: Date? = nil, tokens: TokenCounters? = nil,
                 attribution: CodingWorkerAttribution? = nil, verificationStatus: CodingWorkerVerificationStatus? = nil,
-                lastCommandTail: String? = nil, rawTurnsUsed: Int? = nil, hitTurnCap: Bool? = nil) {
+                lastCommandTail: String? = nil, rawTurnsUsed: Int? = nil, hitTurnCap: Bool? = nil,
+                requestedFiles: [String] = []) {
         self.workerID = workerID
         self.status = status
         self.model = model
@@ -659,6 +669,45 @@ public struct CodingWorkerResult: Equatable, Sendable {
         }
         self.rawTurnsUsed = rawTurnsUsed
         self.hitTurnCap = hitTurnCap
+        self.requestedFiles = requestedFiles
+    }
+
+    /// Requested files without a worker change, as the request names them. Nil when the list of changes was cut, so an absent
+    /// file proves nothing.
+    var remainingTargetFiles: [String]? {
+        guard attribution.map({ $0.workerChangedCount == $0.workerChangedFiles.count }) ?? true else { return nil }
+        // Same cleaning as in `workerChangedFiles`.
+        func clean(_ path: String) -> String {
+            var path = CodingWorkerRedaction.redact(path.trimmingCharacters(in: .whitespacesAndNewlines)
+                .components(separatedBy: .newlines).joined(separator: "?"))
+            while path.hasPrefix("./") { path.removeFirst(2) }
+            while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+            return path
+        }
+        // APFS ignores case and Unicode normalization in names.
+        func key(_ path: String) -> String { path.precomposedStringWithCanonicalMapping.lowercased() }
+        // `M old -> new [note]`: status code, path or paths, notes.
+        let changed = (attribution?.workerChangedFiles ?? []).flatMap { line in
+            line.replacingOccurrences(of: #"( \[[^\[\]]+\])+$"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: "^[MTADRCU?!]{1,2} ", with: "", options: .regularExpression)
+                .components(separatedBy: " -> ").map(key)
+        }
+        var seen: Set<String> = []
+        return requestedFiles.map(clean).filter { file in
+            let wanted = key(file)
+            guard !file.isEmpty, seen.insert(wanted).inserted else { return false }
+            return !changed.contains { path in
+                // A folder counts as changed with any file in it; without git the changes have absolute paths.
+                path == wanted || path.hasPrefix(wanted + "/")
+                    || (path.hasPrefix("/") != wanted.hasPrefix("/") && (path.hasSuffix("/" + wanted) || wanted.hasSuffix("/" + path)))
+            }
+        }
+    }
+
+    /// A failed verification, or the output of a failed compiler or test run at the end of the last command.
+    var showsBuildOrTestFailure: Bool {
+        verificationStatus == .failed || lastCommandTail?.range(
+            of: #"(?m):\d+:\d+: (?:fatal )?error: |^error: .*(?:failed|fatalError)|✘|\bFAILED\b"#, options: .regularExpression) != nil
     }
 
     /// Detects whether Claude's final text explicitly escalated a plan/API mismatch (`BLOCKED:` prefix).
@@ -892,6 +941,13 @@ public enum CodingWorkerWake {
         "Switchboard: the Claude coding worker did not start. \(issue) Correct the request, then call `run_coding_worker` again."
     }
 
+    /// Tells the chat that no worker starts while an app restart waits for the running ones to end.
+    public static func restartPendingRefusedMessage() -> String {
+        "Switchboard: the Claude coding worker did not start. An app restart is pending, and a new worker would delay it. End this turn without a new `run_coding_worker` call; call it again after the restart. If this chat has `request_app_restart` and has not called it for this restart, call it once first: the chat then continues after the restart."
+    }
+
+    private static let buildOnlyHint = "For compile errors, run `python3 scripts/swift-task.py test --build-only` first (in a project that has it): it compiles without running tests."
+
     /// The report lines about who changed which files.
     private static func attributionLines(_ attribution: CodingWorkerAttribution) -> [String] {
         func list(_ title: String, _ files: [String], count: Int) -> String {
@@ -926,13 +982,14 @@ public enum CodingWorkerWake {
         case .blocked:
             guidance = "The coding worker stopped on a plan/API mismatch or blocker. Review the blocker, adjust the design or ask the user, then finish directly or delegate an updated spec."
         case .timedOut, .maxTurns:
-            guidance = "The coding worker stopped at its limit (\(result.status.rawValue)). Do NOT blindly repeat the same `run_coding_worker` call. Inspect partial workspace changes (`git diff`) first, then finish the remaining work directly or delegate only a narrower remaining slice."
+            guidance = "The coding worker stopped at its limit (\(result.status.rawValue)). Do NOT blindly repeat the same `run_coding_worker` call. Inspect partial workspace changes (`git diff`) first, then finish a small tail directly or delegate only a narrower remaining slice; `remaining_target_files` lists the requested files without a worker change. \(buildOnlyHint)"
         case .rateLimited, .authError:
-            guidance = "Claude CLI hit a usage limit or authentication error (\(result.status.rawValue)). Do NOT respawn the Claude worker: fall back to implementing directly or report the blocker."
+            guidance = "Claude CLI hit a usage limit or authentication error (\(result.status.rawValue)). Do NOT respawn the Claude worker. Inspect the workspace for partial edits (`git diff`) first, then fall back to implementing directly or report the blocker."
         case .cancelled:
             guidance = "The user stopped the coding worker manually. Do NOT respawn the worker or continue editing silently: summarize the current workspace state and ask how to proceed."
         case .failed, .running:
             guidance = "The coding worker failed. Inspect any partial workspace changes, then fall back to implementing directly or report the blocker."
+                + (result.showsBuildOrTestFailure ? " " + buildOnlyHint : "")
         }
 
         var reportLines: [String] = [
@@ -964,6 +1021,10 @@ public enum CodingWorkerWake {
             reportLines += attributionLines(attribution)
         } else if !result.changedFiles.isEmpty {
             reportLines.append("changed_files:\n" + result.changedFiles.map { "- \($0)" }.joined(separator: "\n"))
+        }
+        if [.timedOut, .maxTurns].contains(result.status), !result.requestedFiles.isEmpty {
+            let remaining = result.remainingTargetFiles.map { $0.isEmpty ? " none" : "\n" + $0.map { "- \($0)" }.joined(separator: "\n") }
+            reportLines.append("remaining_target_files:" + (remaining ?? " unknown (the list of worker changes is cut)"))
         }
         if !result.diffStat.isEmpty {
             reportLines.append("git_diff_stat:\n\(result.diffStat)")

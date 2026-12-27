@@ -136,10 +136,10 @@ actor ClaudeWire {
     }
     func close() {
         if let process, process.isRunning {
-            if processGroup {
-                // Revocation ends the helper, the CLI and every tool and sub-agent it started, not only the launcher.
-                ProcessGroupTerminator.terminate(group: process.processIdentifier)
-            } else {
+            // Ends the helper, the CLI and every tool and sub-agent it started, not only the launcher: SIGTERM, then SIGKILL.
+            ProcessGroupTerminator.terminate(group: process.processIdentifier)
+            if !processGroup {
+                // This launcher does not have to lead a group, so it is also signalled by itself.
                 process.terminate()
                 Task { try? await Task.sleep(for: .seconds(1)); if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
             }
