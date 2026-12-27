@@ -60,7 +60,7 @@ import UniformTypeIdentifiers
         if chatID.hasPrefix("create:") {
             return Self.allowsNewChatVoice(chatID, enabledProjects: projects, publishedProjects: lastPublished?.projects ?? [])
         }
-        guard let chat = model?.chat(chatID), !chat.isArchived,
+        guard let chat = model?.chat(chatID), chat.takesMessages,
               projects.contains(chat.projectID.uuidString),
               let published = lastPublished?.chats.first(where: { $0.id == chatID }), published.readOnly != true else { return false }
         return true
@@ -827,7 +827,7 @@ import UniformTypeIdentifiers
     private func receiveLive(_ packet: [String: String]) {
         guard enabled, !sleeping, packet["kind"] == "watch", let phone = packet["phone"], UUID(uuidString: phone) != nil else { return }
         guard packet["device"]?.lowercased() == device.lowercased(), let chat = packet["chat"],
-              let record = model?.chat(chat), !record.isArchived, projects.contains(record.projectID.uuidString) else { phoneChats[phone] = nil; return }
+              let record = model?.chat(chat), record.takesMessages, projects.contains(record.projectID.uuidString) else { phoneChats[phone] = nil; return }
         if phoneChats.count >= 50, let present = realtime?.presence.phones { phoneChats = phoneChats.filter { present.contains($0.key) } }
         phoneChats[phone] = chat
         AppLog.remote.info("Phone shows chat \(chat, privacy: .public), live text \(self.keepsLiveTextLocal ? "only" : "and cloud", privacy: .public)")
@@ -908,7 +908,7 @@ import UniformTypeIdentifiers
                         if command.attachment_ids != nil {
                             guard attachmentsEnabled, attachmentsReady,
                                   command.createsChat || model.state.chats.contains(where: {
-                                      $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived
+                                      $0.id == command.chat && $0.projectID.uuidString == command.project && $0.takesMessages
                                   }) else { throw RemoteFailure.invalidCommand }
                             let local: RemoteCommand
                             do { local = try await RemoteAttachmentInbox.receive(message, api: api) }

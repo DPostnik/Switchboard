@@ -942,5 +942,119 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         for mode in [ProjectAutonomyMode.branchOnly, .fullCycle] {
             #expect(ProjectSettingsView.hint(mode, language: .russian).contains("`ready`") && ProjectSettingsView.hint(mode, language: .english).contains("`ready`"))
         }
+        check("autoReadyTitle") { AutonomyDecisionsView.autoReadyTitle(language: $0) }
+        for phase in [AutonomyAutoReadyEntry.Phase.queued, .running, .finished] {
+            check("autoReadyPhase \(phase)") { AutonomyDecisionsView.autoReadyPhaseTitle(phase, language: $0) }
+            check("autoReadyCancelHelp \(phase)") { AutonomyDecisionsView.autoReadyCancelHelp(phase, language: $0) }
+        }
+    }
+
+    @Test func autoReadyLightRealGitDiffExceedingFiveFilesQuarantinesToDecisions() async throws {
+        let fixture = try await Fixture(["Small tweak"], tag: "raw")
+        let enabledAt = Date().addingTimeInterval(-120), groomedAt = Date().addingTimeInterval(-60)
+        fixture.model.state.backlogAutoReadyLightEnabled = true
+        fixture.model.state.autoReadyLightEnabledAt = enabledAt
+
+        let snapshot = try await fixture.list()
+        let entry = try #require(snapshot.items.first)
+        try await fixture.ledger.upsertBacklogWorkItem(.init(
+            itemKey: entry.itemKey, projectID: fixture.project.id, source: entry.source, section: entry.section,
+            title: entry.title, contentHash: entry.contentHash, backlogStatus: .ready, statusProvenance: .groomerReadyLight,
+            phase: .groomed, spec: .init(summary: "Small", predictedFiles: ["A.swift"], effort: "light"),
+            groomedAt: groomedAt, updatedAt: groomedAt
+        ))
+
+        // Worker edits 6 files (> 5 cap) -> must quarantine with `.autoReadyScopeExceeded` and raise a Decisions event.
+        fixture.work = { run in
+            for i in 1...6 { try fixture.edit(run, "Extra\(i).swift", "let x = \(i)\n") }
+            return .finished
+        }
+        try await fixture.start()
+        let run = try await fixture.reach(.quarantined)
+        #expect(run.isAutoReadyLight == true && run.quarantineReason == .autoReadyScopeExceeded)
+        try await fixture.eventually { fixture.model.autonomyIntake.openOverviewEvents.contains { $0.episodeKey == "auto-ready-violation:\(run.runID.uuidString)" && $0.needsAttention } }
+        await fixture.finish()
+    }
+
+    @Test func autoReadyLightRespectsEnabledAtAndCancelWorksInAllThreeStates() async throws {
+        // 1) Rollout guard: groomed BEFORE enabledAt is never launched; cancel on queued demotes to needs_decision without tombstone.
+        let queuedFixture = try await Fixture(["Pre rollout", "Queued light"], tag: "raw")
+        let enabledAt = Date().addingTimeInterval(-60)
+        queuedFixture.model.state.backlogAutoReadyLightEnabled = true
+        queuedFixture.model.state.autoReadyLightEnabledAt = enabledAt
+        let snap = try await queuedFixture.list()
+        let pre = try #require(snap.items.first { $0.title == "Pre rollout" })
+        let queued = try #require(snap.items.first { $0.title == "Queued light" })
+        try await queuedFixture.ledger.reconcileBacklogSnapshot(projectID: queuedFixture.project.id, source: pre.source,
+                                                                items: snap.items.map { .init(itemKey: $0.itemKey, section: $0.section, title: $0.title, contentHash: $0.contentHash, fileTag: $0.fileTag) }, now: enabledAt.addingTimeInterval(-120))
+        // Force a pre-rollout row with `.groomerReadyLight` groomed before `enabledAt` to prove executor refuses it.
+        try await queuedFixture.ledger.upsertBacklogWorkItem(.init(itemKey: pre.itemKey, projectID: queuedFixture.project.id, source: pre.source, section: pre.section,
+                                                                 title: pre.title, contentHash: pre.contentHash, backlogStatus: .ready, statusProvenance: .groomerReadyLight,
+                                                                 phase: .groomed, groomedAt: enabledAt.addingTimeInterval(-120), updatedAt: enabledAt.addingTimeInterval(-120)))
+        // Proper post-rollout queued item (pause launch mandate so it stays queued).
+        queuedFixture.model.state.coordinatorLaunchMandateEnabled = false
+        let spec = AutonomyTaskSpec(summary: "Quick", predictedFiles: ["A.swift"], effort: "light")
+        try await queuedFixture.ledger.upsertBacklogWorkItem(.init(
+            itemKey: queued.itemKey, projectID: queuedFixture.project.id, source: queued.source, section: queued.section,
+            title: queued.title, contentHash: queued.contentHash, backlogStatus: .ready, statusProvenance: .groomerReadyLight,
+            phase: .groomed, spec: spec, groomedAt: enabledAt.addingTimeInterval(10), updatedAt: enabledAt.addingTimeInterval(10)
+        ))
+        try await queuedFixture.start()
+        try await queuedFixture.model.refreshBacklog(queuedFixture.project.id, script: Fixture.script)
+        #expect(queuedFixture.worked.isEmpty)
+        try await queuedFixture.executor.cancelAutoReady(itemKey: queued.itemKey)
+        let demotedQueued = try #require(try await queuedFixture.ledger.backlogWorkItems(projectID: queuedFixture.project.id).first { $0.itemKey == queued.itemKey })
+        #expect(demotedQueued.backlogStatus == .needsDecision && demotedQueued.statusProvenance == .userUI)
+        #expect(try await queuedFixture.ledger.completedBacklogOutcome(itemKey: queued.itemKey, contentHash: queued.contentHash) == nil)
+        await queuedFixture.finish()
+
+        // 2) Cancel on running: stops run, supersedes without tombstone, demotes to needs_decision.
+        let runningFixture = try await Fixture(["Running light"], tag: "raw")
+        let gate = Gate()
+        runningFixture.model.state.backlogAutoReadyLightEnabled = true
+        runningFixture.model.state.autoReadyLightEnabledAt = enabledAt
+        let runSnap = try await runningFixture.list()
+        let runItem = try #require(runSnap.items.first)
+        try await runningFixture.ledger.upsertBacklogWorkItem(.init(
+            itemKey: runItem.itemKey, projectID: runningFixture.project.id, source: runItem.source, section: runItem.section,
+            title: runItem.title, contentHash: runItem.contentHash, backlogStatus: .ready, statusProvenance: .groomerReadyLight,
+            phase: .groomed, spec: spec, groomedAt: enabledAt.addingTimeInterval(5), updatedAt: enabledAt.addingTimeInterval(5)
+        ))
+        runningFixture.work = { _ in await gate.pass(); return .finished }
+        try await runningFixture.start()
+        try await runningFixture.eventually { runningFixture.executor.runs.first?.state == .running }
+        let running = try #require(runningFixture.executor.runs.first)
+        #expect(running.isAutoReadyLight == true)
+        #expect(runningFixture.model.autoReadyOverviewItems().first?.phase == .running)
+        try await runningFixture.executor.cancelAutoReady(itemKey: runItem.itemKey)
+        gate.isOpen = true
+        try await runningFixture.eventually {
+            let stored = try? await runningFixture.ledger.backlogRun(running.runID)
+            let work = try? await runningFixture.ledger.backlogWorkItems(projectID: runningFixture.project.id).first { $0.itemKey == runItem.itemKey }
+            return stored?.state == .superseded && work?.backlogStatus == .needsDecision && work?.statusProvenance == .userUI
+        }
+        #expect(try await runningFixture.ledger.completedBacklogOutcome(itemKey: runItem.itemKey, contentHash: runItem.contentHash) == nil)
+        await runningFixture.finish()
+
+        // 3) Cancel on finished: moves branch to manual review (`branchOnly`, `autoReadyManualReview = true`) and leaves Auto-ready section.
+        let finishedFixture = try await Fixture(["Finished light"], tag: "raw")
+        finishedFixture.model.state.backlogAutoReadyLightEnabled = true
+        finishedFixture.model.state.autoReadyLightEnabledAt = enabledAt
+        let finSnap = try await finishedFixture.list()
+        let finItem = try #require(finSnap.items.first)
+        try await finishedFixture.ledger.upsertBacklogWorkItem(.init(
+            itemKey: finItem.itemKey, projectID: finishedFixture.project.id, source: finItem.source, section: finItem.section,
+            title: finItem.title, contentHash: finItem.contentHash, backlogStatus: .ready, statusProvenance: .groomerReadyLight,
+            phase: .groomed, spec: spec, groomedAt: enabledAt.addingTimeInterval(5), updatedAt: enabledAt.addingTimeInterval(5)
+        ))
+        try await finishedFixture.start()
+        let finished = try await finishedFixture.reach(.branchReadyUnverified)
+        #expect(finished.isAutoReadyLight == true)
+        #expect(finishedFixture.model.autoReadyOverviewItems().first?.phase == .finished)
+        try await finishedFixture.executor.cancelAutoReady(itemKey: finItem.itemKey)
+        let afterCancel = try #require(finishedFixture.executor.run(finished.runID))
+        #expect(afterCancel.deliveryMode == .branchOnly && afterCancel.autoReadyManualReview == true && afterCancel.state == .branchReadyUnverified)
+        #expect(finishedFixture.model.autoReadyOverviewItems().isEmpty)
+        await finishedFixture.finish()
     }
 }

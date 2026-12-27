@@ -181,8 +181,10 @@ Do not reopen these without the user. Full specifications live in the topic guid
   `list_chats.include_coordinator_state`, `archive_chat`/`unarchive_chat` and chat control (send, stop, continue, model, list of pending
   requests). A mutating call needs the per-launch token and a turn the user started; app-started turns
   are refused, and a send at the user's request needs no second confirmation for any active chat.
-  With autonomy on (default off), the app writes quiet digests (no tools) and once stops and continues a
-  silent turn (budgets, 10% quota): never in an open tool call or card, for `Operator` or outside `nono`.
+  With autonomy on (default off), the app writes quiet digests (no tools), once stops and continues a
+  silent turn, and triages failed coordinator/plan chats with a 2-phase tool-less call (`CoordinatorWakeupTriage`,
+  `failureWakeup` 6/h 30/d, 3-min timeout, `allowedProviders` fallback, templated verdict only, archived strict-`Reader`
+  `.wakeupAudit` chat excluded from lists/slots/triggers, 30-day retention): never in an open tool call/card, `Operator` or outside `nono`.
   Yellow approvals (invariant 5) follow the access mode: `off`, `trial` (default, only recommends) or
   `live` (`allowOnce` alone; any doubt, failure or 25 s goes to the user).
   `decide_access_request` passes on the user's decision only in a user turn, in `live`, never on red.
@@ -196,8 +198,8 @@ Do not reopen these without the user. Full specifications live in the topic guid
 - **Autonomous self-healing (2026-12-26):** opt-in (`off`/`shadow`/`live`, needs autonomy). `shadow` diagnoses
   without tools; `live` (Switchboard only) runs `autonomy-fix-worker`, 3 `nono` stages, independent evaluation, idle
   restart and 10-min soak before publish; protected paths or `PendingAction` quarantine (`channel3-tools.md`).
-- **Backlog grooming (2026-12-26):** `autonomyBacklogGroomV1` has no tools and writes no file (10/hour, 40/day; `off` projects are never read); only the user (a click in Overview or a coordinator turn) makes an item `ready`.
-- **Backlog execution (2026-12-27, project mode `branchOnly` or higher):** `AutonomyBacklogExecutor` does only items the user made `ready`, as `autonomy-backlog-worker`
+- **Backlog grooming (2026-12-26):** `autonomyBacklogGroomV1` has no tools and writes no file (10/hour, 40/day; `off` projects are never read); only the user makes an item `ready`, except rollout-safe `.groomerReadyLight` (kill switch + `autoReadyLightEnabledAt`, deterministic `light` 1–5 verified non-protected files, 0 questions/secrets, 5/project/day cap, 1-click Cancel in Overview).
+- **Backlog execution (2026-12-27, project mode `branchOnly` or higher):** `AutonomyBacklogExecutor` runs user-confirmed `ready` and eligible `.groomerReadyLight` items (re-checking real `git diff` for `protectedPaths` and <=5 files before merge/deploy -> Decisions), as `autonomy-backlog-worker`
   (chat role without `github`/`apple-signing`/connectors/add-ons/secrets; closed for Operator, Reader or no sandbox), in a standalone clone; the user merges. `AutonomyLaunchGate`, conflict locks,
   `ChatDirectory` guard (no restart, control or backlog writes); `CoordinatorAccessHandling` never answers its cards, a `PendingAction` quarantines (`channel3-tools.md`).
   `fullCycle` (Switchboard only, current watchdog): the app builds, restarts when idle, watches 10 min and publishes; new autonomous work waits at most 45 min for it.

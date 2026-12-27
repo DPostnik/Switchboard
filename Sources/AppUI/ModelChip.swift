@@ -52,7 +52,7 @@ struct ModelChip: View {
     private var showsModels: Bool { claude || !models.isEmpty }
     private var hasReasoning: Bool { claude || (showsModels && !supportedEfforts.isEmpty) }
     private var showsSubagentChoice: Bool {
-        !forCoordinator && model.supportsSubagentChoice && model.selectedProject != nil && model.selectedChat?.isScheduledRecord != true
+        !forCoordinator && model.supportsSubagentChoice && model.selectedProject != nil && model.selectedChat?.isScheduledRecord != true && model.selectedChat?.isWakeupAudit != true
     }
 
     /// Chip label: "<model> · <effort>", or the model alone when the model has no effort levels.

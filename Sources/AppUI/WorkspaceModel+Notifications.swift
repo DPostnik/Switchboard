@@ -38,7 +38,7 @@ import AgentContract
         let context = chatStateContext()
         let computed = activeChats.compactMap { chat -> (chat: Chat, waiting: ChatState.Waiting)? in
             // The coordinator asks at the bottom of the same page.
-            guard !hidden.contains(chat.projectID), !chat.isCoordinator,
+            guard !hidden.contains(chat.projectID), !chat.isCoordinator, !chat.isWakeupAudit,
                   case .waiting(let waiting) = chatState(chat, context), !waiting.hasOwnCard else { return nil }
             return (chat: chat, waiting: waiting)
         }.sorted { $0.waiting != $1.waiting ? $0.waiting < $1.waiting : $0.chat.updated > $1.chat.updated }
@@ -73,7 +73,7 @@ import AgentContract
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil), withCompletionHandler: nil)
     }
     func recordUnreadCompletion(threadID: String, completionID: String) {
-        guard let index = chatIndex(threadID) else { return }
+        guard let index = chatIndex(threadID), !state.chats[index].isWakeupAudit else { return }
         state.chats[index].unreadCompletionID = completionID
         unreadResponseItems[threadID] = chatID == threadID ? items.last(where: { $0.kind == "assistant" })?.id : nil
         persist()

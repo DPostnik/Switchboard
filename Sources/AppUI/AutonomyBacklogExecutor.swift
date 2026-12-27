@@ -220,7 +220,7 @@ extension WorkspaceModel {
     /// How the turn of a worker ended.
     enum TurnResult: Equatable, Sendable { case finished, failed(String), uncertain }
     /// Why the app ends a run that is under way.
-    private enum StopReason { case pendingAction, userTookOver, itemChanged, byUser, autonomyOff }
+    private enum StopReason { case pendingAction, userTookOver, itemChanged, byUser, autonomyOff, autoReadyCancelled }
     private enum Halt: Error {
         /// The item may not run any more.
         case dropped
@@ -538,10 +538,15 @@ extension WorkspaceModel {
         guard let script = model.autonomyBacklogGrooming.script else { throw ActionFailure.backlogUnreadable }
         return try await BacklogHostReader(script: script).list(project: project, hub: model.backlogHub)
     }
-    /// The item in its file, when the user confirmed exactly this content; nil in every other case. A proposal of the groomer and a
-    /// `[ready]` that somebody wrote into the file are not enough.
-    private static func eligible(_ row: AutonomyBacklogWorkItem?, in snapshot: BacklogHostSnapshot) -> BacklogHostItem? {
-        guard let row, row.backlogStatus == .ready, row.statusProvenance.isUserConfirmed else { return nil }
+    /// The item in its file, when the user confirmed it or rollout-safe auto-ready `light` promoted it after `enabledAt`; nil in every other case.
+    private static func eligible(_ row: AutonomyBacklogWorkItem?, in snapshot: BacklogHostSnapshot,
+                                 allowAutoReadyLight: Bool = true, enabledAt: Date? = nil) -> BacklogHostItem? {
+        guard let row, row.backlogStatus == .ready else { return nil }
+        let authorized = row.statusProvenance.isUserConfirmed || (
+            allowAutoReadyLight && row.statusProvenance == .groomerReadyLight
+                && row.groomedAt.map { groomedAt in enabledAt.map { groomedAt >= $0 } ?? true } == true
+        )
+        guard authorized else { return nil }
         let items = snapshot.items.filter { $0.itemKey == row.itemKey }
         guard items.count == 1, let item = items.first, !item.duplicateTitle, !item.pendingClose, item.contentHash == row.contentHash,
               AutonomyBacklogWorkItem.effectiveStatus(fileTag: item.fileTag, fileChecked: false, currentContentHash: item.contentHash, ledgerItem: row) == .ready else { return nil }
@@ -560,7 +565,9 @@ extension WorkspaceModel {
     private func requireEligible(_ run: Run, _ project: Project) async throws -> EligibleItem {
         let snapshot: BacklogHostSnapshot
         do { snapshot = try await list(project) } catch { throw Halt.wait(.backlogUnreadable, .queued, until: Date().addingTimeInterval(retryInterval)) }
-        guard let row = await workItem(run), row.contentHash == run.contentHash, let item = Self.eligible(row, in: snapshot) else { throw Halt.dropped }
+        let allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
+        guard let row = await workItem(run), row.contentHash == run.contentHash,
+              let item = Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) else { throw Halt.dropped }
         return EligibleItem(row: row, item: item)
     }
 
@@ -627,7 +634,13 @@ extension WorkspaceModel {
         for project in model.state.projects where !project.isRemoved {
             let isActive = project.resolvedAutonomyMode >= .branchOnly, hasRuns = runs.contains { $0.projectID == project.id }
             guard isActive || hasRuns, let rows = try? await intake.ledger.backlogWorkItems(projectID: project.id) else { continue }
-            let confirmed = rows.filter { $0.backlogStatus == .ready && $0.statusProvenance.isUserConfirmed }
+            let allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
+            let confirmed = rows.filter { row in
+                guard row.backlogStatus == .ready else { return false }
+                if row.statusProvenance.isUserConfirmed { return true }
+                return allowAutoReady && row.statusProvenance == .groomerReadyLight
+                    && row.groomedAt.map { groomedAt in enabledAt.map { groomedAt >= $0 } ?? true } == true
+            }
             guard hasRuns || !confirmed.isEmpty else { continue }
             let byKey = Dictionary(rows.map { ($0.itemKey, $0) }) { first, _ in first }
             for row in rows where titles[row.itemKey] != row.title { titles[row.itemKey] = row.title }
@@ -647,7 +660,7 @@ extension WorkspaceModel {
             guard !Task.isCancelled, isActive, let snapshot else { continue }
 
             var ready: [AutonomyConflictGraph.Candidate] = []
-            for row in confirmed where Self.eligible(row, in: snapshot) != nil {
+            for row in confirmed where Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) != nil {
                 let own = runs.first { $0.itemKey == row.itemKey }
                 guard own.map({ [.queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait].contains($0.state) && tasks[$0.runID] == nil }) ?? true,
                       (try? await intake.ledger.completedBacklogOutcome(itemKey: row.itemKey, contentHash: row.contentHash)) == .some(nil) else { continue }
@@ -657,7 +670,7 @@ extension WorkspaceModel {
                     lookAgain(after: date.timeIntervalSinceNow)
                     continue
                 }
-                ready.append(.init(itemKey: row.itemKey, spec: row.spec, queuedAt: row.userDecision?.decidedAt ?? row.updatedAt))
+                ready.append(.init(itemKey: row.itemKey, spec: row.spec, queuedAt: row.userDecision?.decidedAt ?? row.groomedAt ?? row.updatedAt))
             }
             // A run has its own clone, so only the user's own work in the project folder holds it, and a self-repair.
             let userHoldEnd = model.userHoldEnd(projectID: project.id, now: Date())
@@ -720,7 +733,8 @@ extension WorkspaceModel {
     // MARK: - Launch
 
     private func launch(_ row: AutonomyBacklogWorkItem, _ known: Run?) {
-        let run = known ?? Run(itemKey: row.itemKey, projectID: row.projectID, contentHash: row.contentHash, baseBranch: "", baseSHA: "", createdAt: Date())
+        var run = known ?? Run(itemKey: row.itemKey, projectID: row.projectID, contentHash: row.contentHash, baseBranch: "", baseSHA: "", createdAt: Date())
+        if known == nil && row.statusProvenance == .groomerReadyLight { run.isAutoReadyLight = true }
         // Both before the first wait, so no other launch can take the slot or the item.
         launching.insert(run.runID)
         if known == nil { provisional.insert(run.runID); runs.append(run) }
@@ -852,13 +866,15 @@ extension WorkspaceModel {
         run.changelogFragmentPath = isSwitchboard(project) ? AutonomyConflictGraph.changelogFragment(itemKey: run.itemKey) : nil
         if provisional.contains(id) {
             let new = run
-            switch await intake.commit({ try await $0.claimBacklogRun(new) }) {
+            let allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
+            switch await intake.commit({ try await $0.claimBacklogRun(new, allowAutoReadyLight: allowAutoReady, autoReadyLightEnabledAt: enabledAt) }) {
             case .claimed?: break
             case nil: throw Halt.wait(.retry, .queued, until: Date().addingTimeInterval(retryInterval))
             default: throw Halt.dropped
             }
             provisional.remove(id)
             if let index = runs.firstIndex(where: { $0.runID == id }) { runs[index] = new } else { runs.append(new) }
+            model.overviewChanges.send()
         } else {
             let new = run
             guard await move(id, { $0 = new }) else { throw Halt.dropped }
@@ -868,7 +884,7 @@ extension WorkspaceModel {
 
     /// `AutonomyLaunchGate` with what the app knows now. A new refusal leaves one row in the ledger.
     private func decide(_ run: Run, _ project: Project, effort: String?) async -> AutonomyLaunchGate.Decision {
-        let used = Set(model.state.chats.filter { $0.projectID == project.id && !$0.isCoordinator }.compactMap { $0.nativeSession?.connection.agent })
+        let used = Set(model.state.chats.filter { $0.projectID == project.id && !$0.isCoordinator && !$0.isWakeupAudit }.compactMap { $0.nativeSession?.connection.agent })
         let routes = model.agentIDs.compactMap { agent -> AutonomyLaunchGate.BacklogRoute? in
             let status = model.agentState(agent)
             guard status.connected, status.authenticated, model.client(agent) != nil else { return nil }
@@ -1046,6 +1062,9 @@ extension WorkspaceModel {
             try await refuse(protected.violations(from: base, to: tree, in: repository), run)
             let files = try await AutonomyGit.changedFiles(from: base, to: tree, in: repository)
             guard !files.contains(where: { ProjectSecretFiles.isSecret(($0 as NSString).lastPathComponent) }) else { throw Halt.quarantine(.unsafeFiles) }
+            if run.isAutoReadyLight == true, files.count > AutonomyBacklogGroomer.autoReadyLightMaxFiles {
+                throw Halt.quarantine(.autoReadyScopeExceeded)
+            }
             let stray = isSwitchboard(project) ? files.filter { file in
                 let key = file.lowercased()
                 return (key == "changelog.md" || key.hasPrefix("changelog.d/")) && file != run.changelogFragmentPath
@@ -1177,6 +1196,14 @@ extension WorkspaceModel {
         case .pendingAction: await quarantine(id, .pendingAction)
         case .userTookOver: await quarantine(id, .userTookOver)
         case .autonomyOff where run.state == .preparing || run.state == .queued: await wait(run, .refused(.mandateOff), .queued, until: nil)
+        case .autoReadyCancelled:
+            let itemKey = run.itemKey, contentHash = run.contentHash
+            await removeClone(id)
+            await move(id, to: .superseded)
+            _ = await intake.commit { try await $0.demoteAutoReadyBacklogItem(itemKey: itemKey, expectedContentHash: contentHash, now: Date()) }
+            await model.refreshBacklogDecisions()
+            model.overviewChanges.send()
+            model.mobileRemote.requestPublication(immediate: true)
         case .itemChanged, .byUser, .autonomyOff:
             if self.run(id)?.actualChangedFiles?.isEmpty != false { await removeClone(id) }
             await move(id, to: .cancelled)
@@ -1189,13 +1216,28 @@ extension WorkspaceModel {
             // Stored as well, or the item would be tried at every look.
             run.state = .quarantined; run.quarantineReason = reason
             let stored = run
-            guard await intake.commit({ try await $0.claimBacklogRun(stored) }) == .claimed else { return }
+            let allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
+            guard await intake.commit({ try await $0.claimBacklogRun(stored, allowAutoReadyLight: allowAutoReady, autoReadyLightEnabledAt: enabledAt) }) == .claimed else { return }
             provisional.remove(id); launching.remove(id)
             if let index = runs.firstIndex(where: { $0.runID == id }) { runs[index] = stored }
         } else {
             await move(id, to: .quarantined) { $0.quarantineReason = reason }
         }
         await record(run, reason.rawValue, .denied, AgentCapabilityRecord.Reason.autonomyBacklogExecQuarantined)
+        if run.isAutoReadyLight == true {
+            let itemTitle = CodingWorkerRedaction.redact(title(of: run))
+            let event = OverviewAutonomyEvent(
+                episodeKey: "auto-ready-violation:\(run.runID.uuidString)",
+                kind: .queueBlocked, tone: .warning,
+                title: L10n.text("Авто-ready задача «\(itemTitle)» требует решения", "Auto-ready task \"\(itemTitle)\" needs your decision"),
+                detail: reason.localizedDescription(),
+                projectID: run.projectID, chatID: run.chatID, needsAttention: true, createdAt: Date()
+            )
+            _ = await intake.recordOverviewEvent(event)
+            model.refreshDockBadge()
+        }
+        model.overviewChanges.send()
+        model.mobileRemote.requestPublication(immediate: true)
     }
 
     // MARK: - Checkouts
@@ -1266,6 +1308,7 @@ extension WorkspaceModel {
             let place = try await AutonomyBacklogClone.locate(project)
             try await moveToCurrentBase(id, project, place.repository)
             guard let run = self.run(id), let tree = run.candidateTree else { throw Halt.quarantine(.uncertainOutcome) }
+            try await enforceAutoReadyDiffGate(run, base: run.baseSHA, tree: tree, repository: place.repository, project: project)
             let isHost = isSwitchboard(project)
             let result: AutonomyFixEvaluator.Check
             do {
@@ -1383,10 +1426,21 @@ extension WorkspaceModel {
         if let reason = stops.removeValue(forKey: id) { return await finishStopped(id, reason) }
         // Only a change that another model judged goes on without the user.
         guard let run = run(id) else { return }
-        let mode: AutonomyBacklogDeliveryMode = verified && !skippedReview && deliversFullCycle(run.projectID) ? .fullCycle : .branchOnly
+        let mode: AutonomyBacklogDeliveryMode = verified && !skippedReview && run.autoReadyManualReview != true && deliversFullCycle(run.projectID) ? .fullCycle : .branchOnly
         guard await move(id, to: verified ? .branchReady : .branchReadyUnverified, { $0.deliveryMode = mode }) else { return }
         if skippedReview { unreviewed.insert(id) }
         await record(run, verified ? "verified" : "unverified", .allowed, AgentCapabilityRecord.Reason.autonomyBacklogExecBranchReady)
+        model.overviewChanges.send()
+    }
+
+    /// Re-verifies real git diff (`protectedPaths` + `<= 5` changed files) for `.groomerReadyLight` runs before verify/merge/deploy.
+    private func enforceAutoReadyDiffGate(_ run: Run, base: String, tree: String, repository: String, project: Project) async throws {
+        guard run.isAutoReadyLight == true else { return }
+        try await refuse(protectedList(project).violations(from: base, to: tree, in: repository), run)
+        let files = try await AutonomyGit.changedFiles(from: base, to: tree, in: repository)
+        if files.count > AutonomyBacklogGroomer.autoReadyLightMaxFiles {
+            throw Halt.quarantine(.autoReadyScopeExceeded)
+        }
     }
 
     // MARK: - Independent review
@@ -1408,7 +1462,7 @@ extension WorkspaceModel {
             let repository = try await AutonomyBacklogClone.locate(project).repository
             guard case .passed(let diff) = try await AutonomyFixEvaluator.check(from: run.baseSHA, to: tree, in: repository, protectedPaths: protectedList(project),
                                                                                maxDiffBytes: AutonomyFixEvaluator.backlogMaxEvaluatorDiffBytes) else { return await finish(id, verified: true, skippedReview: true) }
-            let used = Set(model.state.chats.filter { $0.projectID == project.id && !$0.isCoordinator }.compactMap { $0.nativeSession?.connection.agent })
+            let used = Set(model.state.chats.filter { $0.projectID == project.id && !$0.isCoordinator && !$0.isWakeupAudit }.compactMap { $0.nativeSession?.connection.agent })
             let allowed = AutonomyBacklogGroomer.allowedProviders(for: project, chatAgents: used)
             let connected = Set(model.agentIDs.filter { model.agentState($0).connected && model.agentState($0).authenticated && allowed.contains($0.agent) }.map(\.agent))
             let fitsOwn = diff.bytes <= AutonomyFixEvaluator.backlogMaxSameProviderDiffBytes
@@ -1554,7 +1608,7 @@ extension WorkspaceModel {
     private func startDeployment() async {
         func next() -> Run? {
             runs.first { run in
-                run.state == .branchReady && run.deliveryMode == .fullCycle && !run.isSupersededContent && !acting.contains(run.runID)
+                run.state == .branchReady && run.deliveryMode == .fullCycle && run.autoReadyManualReview != true && !run.isSupersededContent && !acting.contains(run.runID)
                     && notBefore[run.runID.uuidString].map { $0 <= Date() } != false && deliversFullCycle(run.projectID)
             }
         }
@@ -1578,6 +1632,7 @@ extension WorkspaceModel {
         guard await move(id, to: .verifying, from: .branchReady) else { return }
         do {
             guard let run = run(id), let tree = run.candidateTree, let project = activeProject(run.projectID) else { throw AutonomyVerificationFailure.revoked }
+            try await enforceAutoReadyDiffGate(run, base: run.baseSHA, tree: tree, repository: project.path, project: project)
             guard try await tip(run.baseBranch, project) == run.baseSHA else { throw AutonomyVerificationFailure.staleBase }
             // A build on commits that the remote does not have, or without some that it has, could never be published.
             let remote = await remoteMain(project.path)
@@ -1668,7 +1723,8 @@ extension WorkspaceModel {
         // An older build could not tell the rights of these chats, so none of them stays open.
         await archiveFinishedChats()
         guard let snapshot = try? await list(project) else { return again() }
-        guard Self.eligible(await workItem(run), in: snapshot)?.contentHash == run.contentHash else { return await end(id, .itemChanged) }
+        guard Self.eligible(await workItem(run), in: snapshot, allowAutoReadyLight: model.state.isBacklogAutoReadyLightEnabled,
+                            enabledAt: model.state.autoReadyLightEnabledAt)?.contentHash == run.contentHash else { return await end(id, .itemChanged) }
         guard await isBaseCurrent(), isOpen(), !isStopping, !Task.isCancelled, wantsFullCycle(project.id) else { return again() }
         // Stored first: the restart may follow at once.
         guard await move(id, to: .installing, from: .awaitingWindow, { $0.cleanQuitRequested = false }) else { return }
@@ -1937,6 +1993,7 @@ extension WorkspaceModel {
         if run.baseSHA != run.workerBaseSHA {
             do { tree = try await AutonomyGit.rebase(tree, from: run.workerBaseSHA, onto: run.baseSHA, in: repository) } catch { throw Halt.quarantine(.mergeConflict) }
         }
+        try await enforceAutoReadyDiffGate(run, base: run.baseSHA, tree: tree, repository: repository, project: project)
         guard tree == run.candidateTree else {
             // Somebody went on in the checkout, so the old result proves nothing about these files.
             await move(id, to: .branchReadyUnverified) { $0.candidateTree = tree; $0.actualChangedFiles = found.files; $0.actualTouchedModules = Self.modules(found.files) }
@@ -2092,9 +2149,12 @@ extension WorkspaceModel {
             guard let old = run(id), old.state.isRetryable, tasks[id] == nil, let project = activeProject(old.projectID) else { throw ActionFailure.unavailable }
             guard let snapshot = try? await list(project) else { throw ActionFailure.backlogUnreadable }
             // Edited content counts only after the user confirmed it again.
-            guard let row = await workItem(old), Self.eligible(row, in: snapshot) != nil else { throw ActionFailure.notConfirmed }
-            let new = Run(itemKey: old.itemKey, projectID: old.projectID, contentHash: row.contentHash, baseBranch: old.baseBranch, baseSHA: old.workerBaseSHA, createdAt: Date())
-            switch await intake.commit({ try await $0.replaceBacklogRun(id, with: new) }) {
+            let allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
+            guard let row = await workItem(old), Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) != nil else { throw ActionFailure.notConfirmed }
+            var next = Run(itemKey: old.itemKey, projectID: old.projectID, contentHash: row.contentHash, baseBranch: old.baseBranch, baseSHA: old.workerBaseSHA, createdAt: Date())
+            next.isAutoReadyLight = row.statusProvenance == .groomerReadyLight ? true : nil
+            let new = next
+            switch await intake.commit({ try await $0.replaceBacklogRun(id, with: new, allowAutoReadyLight: allowAutoReady, autoReadyLightEnabledAt: enabledAt) }) {
             case .claimed?: break
             case .notConfirmed?: throw ActionFailure.notConfirmed
             default: throw ActionFailure.unavailable
@@ -2102,6 +2162,52 @@ extension WorkspaceModel {
             notBefore[old.itemKey] = nil; refusals[old.itemKey] = nil
             await reload()
         }
+    }
+
+    /// 1-click Cancel for an auto-ready `light` item (Mac or Web Overview):
+    /// - queued (no run or queued run): supersedes run (no tombstone) and demotes item to `needs_decision`.
+    /// - running (preparing/running/verifying/evaluating): stops run, supersedes it, and demotes item to `needs_decision`.
+    /// - finished (`branchReady`/`branchReadyUnverified`/`awaitingWindow`): moves branch to manual review (`branchOnly`, `autoReadyManualReview = true`).
+    func cancelAutoReady(itemKey: String) async throws {
+        if !isReady { await reload() }
+        if let run = runs.first(where: { $0.itemKey == itemKey && $0.isAutoReadyLight == true }) {
+            guard !run.state.isPastPointOfNoReturn else { throw ActionFailure.unavailable }
+            await record(run, itemKey, .allowed, AgentCapabilityRecord.Reason.autonomyBacklogAutoReadyCancelled)
+            switch run.state {
+            case .branchReady, .branchReadyUnverified:
+                _ = await move(run.runID) { $0.deliveryMode = .branchOnly; $0.autoReadyManualReview = true }
+                _ = await intake.commit { try await $0.markAutoReadyItemManualReview(itemKey: itemKey, now: Date()) }
+            case .awaitingWindow:
+                _ = await returnFromWindow(run, "cancelled_by_user")
+                _ = await move(run.runID, to: .branchReady) { $0.deliveryMode = .branchOnly; $0.autoReadyManualReview = true }
+                _ = await intake.commit { try await $0.markAutoReadyItemManualReview(itemKey: itemKey, now: Date()) }
+            case .preparing, .running, .queuedForVerify, .verifying, .queuedForEvaluation, .evaluating:
+                await end(run.runID, .autoReadyCancelled)
+                return
+            case .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait:
+                await removeClone(run.runID)
+                _ = await move(run.runID, to: .superseded)
+                _ = await intake.commit { try await $0.demoteAutoReadyBacklogItem(itemKey: itemKey, expectedContentHash: run.contentHash, now: Date()) }
+            default:
+                throw ActionFailure.unavailable
+            }
+            await model.refreshBacklogDecisions()
+            model.overviewChanges.send()
+            model.mobileRemote.requestPublication(immediate: true)
+            reconcile()
+            return
+        }
+        guard let demoted = await intake.commit({ try await $0.demoteAutoReadyBacklogItem(itemKey: itemKey, now: Date()) }), demoted else {
+            throw ActionFailure.unavailable
+        }
+        let projectID = model.autonomyBacklogGrooming.autoReadyLight.first(where: { $0.item.itemKey == itemKey })?.projectID
+        await model.recordAutonomyDecision(tool: Self.tool, target: itemKey, decision: .allowed, outcome: .succeeded,
+                                           reason: AgentCapabilityRecord.Reason.autonomyBacklogAutoReadyCancelled,
+                                           requestID: UUID().uuidString, projectID: projectID, chatID: nil)
+        await model.refreshBacklogDecisions()
+        model.overviewChanges.send()
+        model.mobileRemote.requestPublication(immediate: true)
+        reconcile()
     }
 
     /// The user's own chat with the project's full rights in the checkout of a stopped run.

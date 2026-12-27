@@ -295,9 +295,11 @@ public enum AutonomyBacklogStatus: String, Codable, Hashable, Sendable, CaseIter
 
 /// Who gave an item its status. Only the app sets it, from what it saw itself; it is never an argument of a tool.
 public enum AutonomyBacklogProvenance: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
-    case userUI, userCoordinatorTurn, groomerReady, fileTag
+    case userUI, userCoordinatorTurn, groomerReady, groomerReadyLight, fileTag
     public static var unknownFallback: Self { .fileTag }
     public var isUserConfirmed: Bool { self == .userUI || self == .userCoordinatorTurn }
+    /// May start autonomous execution: either confirmed by the user, or a rollout-safe light item auto-promoted by the app.
+    public var authorizesExecution: Bool { isUserConfirmed || self == .groomerReadyLight }
 }
 
 public enum AutonomyBacklogPhase: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
@@ -382,6 +384,7 @@ public struct AutonomyBacklogWorkItem: Codable, Hashable, Sendable {
         // What the ledger knows about older content no longer counts.
         let known = ledgerItem.flatMap { currentContentHash == nil || $0.contentHash == currentContentHash ? $0 : nil }
         let confirmed = known.flatMap { $0.statusProvenance.isUserConfirmed ? $0.backlogStatus : nil }
+        let authorized = known.flatMap { $0.statusProvenance.authorizesExecution ? $0.backlogStatus : nil }
         switch fileTag {
         case .deferred, .waitingExternal: return fileTag
         case .ready: return confirmed == .ready ? .ready : .needsDecision
@@ -389,7 +392,7 @@ public struct AutonomyBacklogWorkItem: Codable, Hashable, Sendable {
         case .needsDecision: return confirmed ?? .needsDecision
         case .raw:
             guard let known else { return .raw }
-            return known.backlogStatus == .ready && confirmed == nil ? .needsDecision : known.backlogStatus
+            return known.backlogStatus == .ready && authorized == nil ? .needsDecision : known.backlogStatus
         case nil: return confirmed
         }
     }
@@ -467,7 +470,7 @@ public enum AutonomyBacklogExecutionState: String, Codable, Hashable, Sendable, 
 public enum AutonomyBacklogQuarantineReason: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
     case protectedPathsPredicted, protectedPathViolation, narrowAccessRequired, pendingAction, userTookOver
     case cloneTampered, unsafeFiles, directChangelogEdit, realDiffConflict, mergeConflict
-    case diffTooLarge, diffTooLargeForAutoPublish, testsFailed, verifyTimedOut, evaluationRejected
+    case diffTooLarge, diffTooLargeForAutoPublish, autoReadyScopeExceeded, testsFailed, verifyTimedOut, evaluationRejected
     case attemptsSpent, preparingFailed, uncertainOutcome, interruptedByRestart, mainKeepsMoving, watchdogRolledBack, revertedByUser, quotaUnknown
     /// Also a run that this build cannot read.
     case unknown
@@ -487,6 +490,7 @@ public enum AutonomyBacklogQuarantineReason: String, Codable, Hashable, Sendable
         case .mergeConflict: L10n.text("Изменения конфликтуют с основной веткой.", "The changes conflict with the base branch.", language: language)
         case .diffTooLarge: L10n.text("Изменений слишком много для автоматической проверки.", "The changes are too large for an automatic check.", language: language)
         case .diffTooLargeForAutoPublish: L10n.text("Изменений слишком много для автоматической публикации.", "The changes are too large to publish automatically.", language: language)
+        case .autoReadyScopeExceeded: L10n.text("Авто-ready задача изменила больше 5 файлов и переведена на решение пользователя.", "The auto-ready task changed more than 5 files and waits for your decision.", language: language)
         case .testsFailed: L10n.text("Проверки не прошли.", "The checks failed.", language: language)
         case .verifyTimedOut: L10n.text("Проверки не закончились вовремя.", "The checks did not finish in time.", language: language)
         case .evaluationRejected: L10n.text("Независимая проверка отклонила изменения.", "The independent review rejected the changes.", language: language)
@@ -557,6 +561,10 @@ public struct AutonomyBacklogRun: Codable, Hashable, Sendable {
     public var publishedCommit: String?
     /// A serious incident was already counted against this deployment.
     public var failureAttributed: Bool?
+    /// True when the run started from a rollout-safe `.groomerReadyLight` item.
+    public var isAutoReadyLight: Bool?
+    /// True when the user cancelled a finished auto-ready branch into manual review (blocks `fullCycle` auto-deploy).
+    public var autoReadyManualReview: Bool?
     /// `.git/config` and hooks of the user's repository before the build.
     public var gitIntegrity: String?
     /// Since when the staged build waits for its restart, and new autonomous work with it.

@@ -68,7 +68,7 @@ public struct AgentExecutionRequest: Sendable {
 /// Deliberately closed recipes; JSON schemas and native tool-disabling flags live in adapters.
 public struct AgentGenerationRequest: Sendable {
     public static let maximumInputBytes = 128 * 1024
-    public enum Recipe: String, Sendable { case chatTitleV1, archiveSummaryV1, planReviewV1, turnProgressV1, turnTriageV1, coordinatorDigestV1, coordinatorAccessTriageV1, autonomyIncidentTriageV1, autonomyFixEvaluateV1, autonomyBacklogGroomV1 }
+    public enum Recipe: String, Sendable { case chatTitleV1, archiveSummaryV1, planReviewV1, turnProgressV1, turnTriageV1, coordinatorDigestV1, coordinatorAccessTriageV1, autonomyIncidentTriageV1, autonomyFixEvaluateV1, autonomyBacklogGroomV1, coordinatorWakeupTriageV1 }
     public let id: UUID
     /// A Codex archive summary can receive bounded excerpts from another adapter without a Codex session.
     public let source: AgentSessionReference?
@@ -104,6 +104,42 @@ public enum AgentGenerationOutput: Sendable {
     case autonomyFixEvaluate(AgentFixEvaluation, usage: AgentUsage?)
     /// A proposal for one raw backlog item. The app's own checks decide what becomes of it.
     case autonomyBacklogGroom(AgentBacklogGroomingOutcome, usage: AgentUsage?)
+    /// What to do about one failure in a chat the app started. A choice from a closed list: the app picks the chat and writes every message.
+    case coordinatorWakeupTriage(AgentWakeupVerdict, usage: AgentUsage?)
+}
+
+/// What a model without tools chose for one failed chat. It names no chat, plan or command; `explanation` is only for the user to read.
+public struct AgentWakeupVerdict: Codable, Hashable, Sendable {
+    public enum Action: String, Codable, CaseIterable, Sendable {
+        case continueWithStandardTemplate = "continue_with_standard_template", resumePlan = "resume_plan", advancePlanStep = "advance_plan_step"
+        case parkToDecisions = "park_to_decisions", noAction = "no_action"
+        /// A stored action of a newer build leaves the decision to the user.
+        public init(from decoder: Decoder) throws {
+            self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .parkToDecisions
+        }
+    }
+    public enum StepStatus: String, Codable, CaseIterable, Sendable {
+        case finished, unfinished, unknown
+        public init(from decoder: Decoder) throws {
+            self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+        }
+    }
+    public enum ParkReason: String, Codable, CaseIterable, Sendable {
+        case needsUserDecision = "needs_user_decision", restrictedAction = "restricted_action", missingAccess = "missing_access"
+        case repeatedFailure = "repeated_failure", unclearCause = "unclear_cause"
+        public init(from decoder: Decoder) throws {
+            self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unclearCause
+        }
+    }
+    public let action: Action
+    public let stepStatus: StepStatus
+    /// Set only for `parkToDecisions`.
+    public let parkReason: ParkReason?
+    /// Never sent to an agent.
+    public let explanation: String
+    public init(action: Action, stepStatus: StepStatus = .unknown, parkReason: ParkReason? = nil, explanation: String) {
+        self.action = action; self.stepStatus = stepStatus; self.parkReason = parkReason; self.explanation = explanation
+    }
 }
 
 /// What a model concluded about one incident. Plain text written by a model about untrusted evidence.

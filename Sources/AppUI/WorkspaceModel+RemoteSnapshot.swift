@@ -71,8 +71,9 @@ struct RemoteChatCacheKey: Equatable {
             let lhsBusy = isChatWorking($0.id), rhsBusy = isChatWorking($1.id)
             if lhsBusy != rhsBusy { return lhsBusy }
             return $0.updated == $1.updated ? $0.id < $1.id : $0.updated > $1.updated
-        }).prefix(WebChats.snapshotLimit)
-        let listedChats = Array(phoneChats) + additionalChats
+        })
+        let audits = remoteWakeupAudits(projects)
+        let listedChats = Array(phoneChats) + additionalChats.prefix(WebChats.snapshotLimit - audits.count) + audits
         chats.reserveCapacity(listedChats.count)
         var activeSnapshotIDs = Set<String>(minimumCapacity: listedChats.count)
         for chat in listedChats {
@@ -199,6 +200,7 @@ struct RemoteChatCacheKey: Equatable {
             if chat.chatSearch == true { remote.chatSearch = true }
             if chat.isCoordinator { remote.coordinator = true }
             if chat.isLaunchedByCoordinator { remote.launchedByCoordinator = true }
+            if chat.isWakeupAudit { remote.wakeupAudit = true }
             remote.pinned = chat.isPinned
             remote.keepActive = chat.isProtectedFromAutoArchive
             if chat.skipVerifyBuild == true { remote.skipVerifyBuild = true }
@@ -285,7 +287,7 @@ struct RemoteChatCacheKey: Equatable {
             attentionByProject[projectID] = list
         }
         let appVersion = AppVersion.current.remote
-        let waitingByProject = remoteWaiting(projects), eventsByProject = remoteAutonomyEvents(projects), runIndex = RoutineRunIndex(runs: jobLedger.runs, selectedJobID: nil)
+        let waitingByProject = remoteWaiting(projects), eventsByProject = remoteAutonomyEvents(projects), autoReadyByProject = remoteAutoReadyItems(projects), runIndex = RoutineRunIndex(runs: jobLedger.runs, selectedJobID: nil)
         return RemoteSnapshot(projects: selected.map {
             let defaultModel = defaultModel($0.id)
             var project = RemoteProject(id: $0.id.uuidString, name: $0.name, canCreateChat: canCreateRemoteChat)
@@ -301,6 +303,7 @@ struct RemoteChatCacheKey: Equatable {
             project.attention = attentionByProject[$0.id]
             project.waiting = waitingByProject[$0.id]
             project.autonomyEvents = eventsByProject[$0.id]
+            project.autoReadyItems = autoReadyByProject[$0.id]
             if $0.hasOverviewModule, !$0.isHidden { project.overview = remoteOverview($0, runIndex) }
             if $0.isHidden { project.hidden = true }
             if ChatDirectory.supportsVerifyBuild(projectPath: $0.path) { project.supportsVerifyBuild = true }
@@ -337,6 +340,32 @@ struct RemoteChatCacheKey: Equatable {
     }
     private func remoteCanRestore(_ chat: Chat, in project: UUID) -> Bool? {
         chat.projectID == project && !chat.isScheduledRecord && chat.chatSearch != true ? true : nil
+    }
+    /// Rollout-safe auto-ready `light` items grouped by shared project for Web Overview.
+    private func remoteAutoReadyItems(_ projects: Set<String>) -> [UUID: [RemoteAutoReadyItem]] {
+        var byProject: [UUID: [RemoteAutoReadyItem]] = [:]
+        for item in autoReadyOverviewItems() {
+            guard projects.contains(item.projectID.uuidString) else { continue }
+            var list = byProject[item.projectID] ?? []
+            guard list.count < RemoteAutoReadyItem.snapshotLimit else { continue }
+            let chatID = remoteChatID(item.chatID, shared: projects)
+            list.append(RemoteAutoReadyItem(
+                id: item.id, title: item.title, summary: item.summary, state: item.phase.rawValue,
+                branch: item.branch, chatID: chatID,
+                canRestoreChat: chatID.flatMap(chat).flatMap { remoteCanRestore($0, in: item.projectID) },
+                canCancel: item.canCancel, at: Self.remoteTimestampFormatter.string(from: item.updatedAt)
+            ))
+            byProject[item.projectID] = list
+        }
+        return byProject
+    }
+    private static let wakeupAuditLimit = 12
+    /// The wakeup logs the web can open now: those it was asked to open and those its events name. They stay in the archive on the Mac.
+    private func remoteWakeupAudits(_ projects: Set<String>) -> [Chat] {
+        let named = Set(remoteAutonomyEvents(projects).values.joined().compactMap(\.chatID))
+        return Array(state.chats.filter { $0.isWakeupAudit && projects.contains($0.projectID.uuidString) && ($0.isWebVisible || named.contains($0.id)) }
+            .sorted { $0.isWebVisible != $1.isWebVisible ? $0.isWebVisible : $0.updated == $1.updated ? $0.id < $1.id : $0.updated > $1.updated }
+            .prefix(Self.wakeupAuditLimit))
     }
     /// The shared project that carries an autonomy event of `owner`. An event of the whole app goes to the first visible one.
     private func remoteEventProject(_ owner: UUID?, shared projects: Set<String>) -> UUID? {
@@ -453,7 +482,7 @@ struct RemoteChatCacheKey: Equatable {
             // A priority message pauses the queue only until its interruption completes.
             if run.queuePaused && run.priorityMessageID == nil && !run.sending { queuePaused = true }
         }
-        let open = !chat.isScheduledRecord && !chat.isArchived && chatIsAvailable(chat.id) && !isChangingChat(chat.id)
+        let open = !chat.isScheduledRecord && chat.takesMessages && chatIsAvailable(chat.id) && !isChangingChat(chat.id)
             && chatConnected(chat.id) && chatAuthenticated(chat.id)
         let canInterrupt = open && !run.sending && run.priorityMessageID == nil
             && (run.running ? run.turnID != nil : isCodingWorkerActive(chatID: chat.id))
@@ -522,10 +551,10 @@ struct RemoteChatCacheKey: Equatable {
             canEdit: agentState(conn).connected && agentState(conn).authenticated
                 && hasModels && !isChangingChat(chat.id) && !isBusy(threadID: chat.id)
                 && !anyPending && !anyQueued,
-            // One role leaves the phone nothing to choose: the coordinator's role is fixed.
-            projectRole: projectRole.id, roles: chat.isCoordinator ? [RemoteRoleOption(id: role.id, name: role.title)] : roles ?? remoteRoles(),
+            // One role leaves the phone nothing to choose: the role of a strict Reader is fixed.
+            projectRole: projectRole.id, roles: chat.isStrictReader ? [RemoteRoleOption(id: role.id, name: role.title)] : roles ?? remoteRoles(),
             // Turning off is always allowed; turning on only within the project default.
-            addOns: Self.remoteAddOnOptions((allowedAddOns ?? remoteAllowedAddOns(project: project)).union(addOns)), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns(project)))
+            addOns: Self.remoteAddOnOptions(chat.isWakeupAudit ? [] : (allowedAddOns ?? remoteAllowedAddOns(project: project)).union(addOns)), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns(project)))
     }
     func remoteModel(_ options: RemoteChatOptions, agent: AgentConnectionID?) throws -> AgentModelInfo {
         guard let model = agentState(agent).models.first(where: { $0.id == options.model }) else { throw RemoteFailure.invalidCommand }

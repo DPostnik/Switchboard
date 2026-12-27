@@ -40,7 +40,7 @@ public enum AutonomyConcurrencyPolicy {
     public static func liveSlotCount(state: SavedState, busyChatIDs: Set<String>, fixWorkerActive: Bool, excluding own: HandoffPlanRef? = nil,
                                      activeBacklogRuns: [AutonomyBacklogRun] = []) -> Int {
         let chats = state.chats.filter {
-            busyChatIDs.contains($0.id) && ($0.isLaunchedByCoordinator || $0.roleID?.hasPrefix(AgentRoleID.internalPrefix) == true)
+            busyChatIDs.contains($0.id) && !$0.isWakeupAudit && ($0.isLaunchedByCoordinator || $0.roleID?.hasPrefix(AgentRoleID.internalPrefix) == true)
         }
         let chatIDs = Set(chats.map(\.id)), chatSteps = Set(chats.compactMap(\.handoffPlanRef))
         var steps: Set<HandoffPlanRef> = []
@@ -276,6 +276,25 @@ public enum AutonomyLaunchGate {
                 }
             }
             return usable.isEmpty ? .failure(.init(refusal: first ?? .routeUnavailable)) : .success(usable)
+        }
+    }
+
+    /// Whether the app may write once, without the user, into an idle chat to continue its work. It counts as a launch of the plan
+    /// queue, but the chat keeps its own agent, model and role, which `access` gives as they are now.
+    public static func evaluateContinuation(
+        agent: AgentConnectionID, model: String, effort: String?, now: Date,
+        conditions: () -> Conditions,
+        access: () -> RouteAccess?,
+        quota: (AgentConnectionID, _ model: String?) -> CoordinatorQuotaFloor.Decision,
+        refreshQuota: ((AgentConnectionID, _ model: String?) async -> CoordinatorQuotaFloor.Decision)? = nil,
+        isolation: isolated (any Actor)? = #isolation
+    ) async -> Decision {
+        await decide(routing: nil, order: [], now: now, quota: quota, refreshQuota: refreshQuota,
+                     allowsUnknown: { allowsUnknownQuota(.queueReconciler, $0, conditions()) }, isolation: isolation) {
+            if let refusal = refusal(.queueReconciler, conditions(), now: now) { return .failure(.init(refusal: refusal)) }
+            guard let access = access() else { return .failure(.init(refusal: .routeUnavailable)) }
+            if let refusal = refusal(access) { return .failure(.init(refusal: refusal)) }
+            return .success([.init(agent: agent, model: model, effort: effort, roleProfileDigest: access.digest)])
         }
     }
 

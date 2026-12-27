@@ -199,9 +199,21 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     app code and starts no coordinator turn. Digests use `AgentGenerationRunner.coordinatorDigest`
     without tools. Stall recovery needs an unchanged silent turn without an open tool call or card, a
     role other than `Operator`, an eligible external boundary, `CoordinatorAntiLoopState`,
-    `CoordinatorWakeupBudget` (`failureWakeup` 6 an hour, 30 a day and `idleTakeover` 4 an hour, 20 a day are reserved and
-    unused) and `CoordinatorQuotaFloor`; it sends only `coordinatorContinueText`.
+    `CoordinatorWakeupBudget` (`failureWakeup` 6 an hour, 30 a day for `CoordinatorWakeupRouter`, and `idleTakeover` 4 an hour, 20 a day reserved) and `CoordinatorQuotaFloor`; it sends only `coordinatorContinueText`.
     A stop without a continuation stays paused as `.coordinator` and waits for the user in Overview.
+  - **2-phase tool-less failure wakeup (`CoordinatorWakeupTriage.swift`, `CoordinatorWakeupRouter.swift`, 2026-12-27):**
+    gated by `coordinatorAutonomyEnabled`, `coordinatorLaunchMandateEnabled` and `coordinatorWakeupEnabled` (default true) on
+    autonomous projects (never `Operator`, unrestricted, outside `nono`, coordinator, scheduled, archived, incident/backlog workers or `.wakeupAudit`).
+    Phase A (Swift) collects redacted evidence (`CodingWorkerRedaction.redact`), persists phase-stamped `wakeup_claims` in `autonomy-ledger.sqlite`
+    deduplicated by `(sourceID, failureFingerprint)`, and reserves `failureWakeup`. Phase B runs one isolated tool-less call
+    (`AgentGenerationRunner.coordinatorWakeupTriage`, recipe `coordinatorWakeupTriageV1`, 3-min total timeout, default `claude-sonnet-5-6` with
+    fallback `gemini-4-neon (low)` -> `gpt-6.2-astra (low)` strictly within `Project.autonomyAllowedProviders`) returning a strictly typed
+    `CoordinatorWakeupVerdict` (no free text reaches tool-equipped chats; Swift binds target ID to the trigger source). Phase C executes via
+    `AutonomyLaunchGate` + `CoordinatorDeliveryGuard` + `CoordinatorAntiLoopState` and saves an auto-archived strict-`Reader` audit chat
+    (`Chat.autonomyRoleKind = .wakeupAudit`, 30-day retention, excluded from `list_chats`, `chat-directory.json`, search, archive listing, sidebar,
+    unread/notifications, slots, `isProjectTaken`, triggers, cross-review and coding workers; if the user opens and writes in it, it counts as
+    user activity, runs strictly as `Reader` and wraps the recorded log in `untrusted_data` framing). `recoverClaims()` allows 1 re-triage after
+    planned restart without duplicating delivery (invariant 13). Ledger (`source: autonomy`, tool `coordinator_wakeup`): `autonomyWakeupTriaged`, `autonomyWakeupParked`.
   - `send_chat_message` (`.user`; 1..16000 B) goes directly to any active chat, also with mail, My
     Chrome, Keychain items or `Operator` (user decision 2026-12-24), with the coordinator badge and
     `CoordinatorMessageNote`; a busy chat queues it. `interrupt_if_busy` refuses while a tool call is
@@ -326,7 +338,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   - Web Overview (`RemoteOverview.swift`, `runRemoteControl`): publishes visible enabled projects
     (`<= 48 KB` each) as data; owner `control` commands: `run_job` (stored job only, no custom
     prompt/role/options), `card_action` (same checks, refuses Mac-only or truncated-text actions),
-    `unlock_card`; all others rejected.
+    `unlock_card`, `cancel_auto_ready` (cancels one active auto-ready `light` item in a shared project); all others rejected.
 - **Parked browser tabs (`browser_assist`, 2026-12-23, 2026-12-24):** available with
   `switchboard_browser` to every role and unattended run; grants nothing. "Done" is app-written
   state (idle ordinary chat gets one fixed continuation). App may close abandoned agent tabs: parked
@@ -398,13 +410,19 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     is local; service names are never added to the request. Without `protected-paths.json` nothing is asked.
   - The result is only in `backlog_work_items` (`spec_json`): no repository file changes. `groomerReady` is not `ready`:
     the user confirms it in `AutonomyDecisionsView`, whose clicks go through `backlog.py --host-update` as `userUI`.
+    **Rollout-safe auto-ready `light` (2026-12-27):** with `SavedState.backlogAutoReadyLightEnabled` (default true, storing
+    `autoReadyLightEnabledAt`), items groomed at or after `autoReadyLightEnabledAt` that pass the deterministic Swift check
+    (`effort == "light"`, 1–5 verified non-symlink non-secret project files, no protected paths, 0 questions/Keychain/devEnv) atomically
+    promote to `.groomerReadyLight` (cap 5/project/day in `backlog_auto_ready_daily`; older builds decode as `.fileTag`).
+    Overview (Mac + Web) lists them in "Auto-ready" (hidden when empty) with 1-click Cancel (queued -> `needs_decision`, running -> stop + `needs_decision`,
+    finished -> manual review / `branchOnly`).
     The coordinator gets the waiting items as untrusted data with a user turn (`CoordinatorDigestContext`).
   - It never holds a restart. A requested restart, shutdown, the autonomy switch or `autonomyMode` `off` cancels it, and the
     items return to `pending` without an attempt. An open circuit breaker starts nothing.
-  - Capability ledger: `source: autonomy`, tool `autonomy_backlog_groom`, capability `read`, reason
-    `autonomyBacklogGroomed`, one row per item asked about.
+  - Capability ledger: `source: autonomy`, tool `autonomy_backlog_groom`, capability `read`, reasons
+    `autonomyBacklogGroomed` and `autonomyBacklogAutoReadyPromoted`, one row per item asked about.
 - **Backlog execution (E4.2-E4.4, 2026-12-27, `AutonomyBacklogExecutor`, `AutonomyDeploymentCoordinator`, `AutonomyConflictGraph`, `AutonomyLedger`, `AutonomyLaunchGate`):**
-  in a project with `autonomyMode` of `branchOnly` or higher, one worker per item that the user made `ready`. The result is a branch
+  in a project with `autonomyMode` of `branchOnly` or higher, one worker per item that the user made `ready` or that passed rollout-safe `.groomerReadyLight` (gated by `backlogAutoReadyLightEnabled` + `groomedAt >= autoReadyLightEnabledAt`). For `.groomerReadyLight` runs, the real `git diff` is re-checked for `protectedPaths` and `<= 5` changed files before verify, merge and deploy (violations quarantine and open a Decisions event). The result is a branch
   that waits in Overview; only `fullCycle` of Switchboard itself also installs and publishes it (below).
   - **Standalone clone (`AutonomyBacklogClone`):** a repository of its own with the last 50 commits and no remote, under the worktrees
     folder. `accessProject` makes it the project folder of the chat, so the worker reaches neither the user's repository nor its `.git`.
@@ -443,8 +461,8 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     items or proxy credentials starts from `autonomy-no-secrets` instead. `Operator`, unrestricted, audit, unknown, unreadable,
     read-only and shell-off roles and a project without the command sandbox give `AgentRole.unreadableProfile`; a build that does
     not know the role does the same.
-  - **Claim (`AutonomyLedger.claimBacklogRun`, one transaction):** the row in `backlog_work_items` is `ready` by `userUI` or
-    `userCoordinatorTurn` for this very content and still in its file; the item has no other run
+  - **Claim (`AutonomyLedger.claimBacklogRun`, one transaction):** the row in `backlog_work_items` is `ready` by `userUI`,
+    `userCoordinatorTurn`, or eligible `.groomerReadyLight` (`backlogAutoReadyLightEnabled` and `groomedAt >= autoReadyLightEnabledAt`) for this very content and still in its file; the item has no other run
     (`backlog_executions_item_active_unique`, whatever the content); `backlog_completed_tombstones` does not hold the content.
     A cancelled or quarantined run keeps its item until the user retries (next `epoch`) or dismisses it. Tombstones are never swept.
   - **`AutonomyLaunchGate.evaluateBacklog`:** switches, circuit breaker, project `autonomyMode` of `branchOnly` or higher, at most 2
@@ -459,7 +477,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   - **Protected files:** Switchboard uses `protected-paths.json`; other projects use `AutonomyProtectedPaths.universal` with
     `Project.autonomyProtectedPaths`. An empty or impossible pattern stops the check.
   - Capability ledger, `source: autonomy`, tool `autonomy_backlog_exec`: `autonomyBacklogExecLaunched`,
-    `autonomyBacklogExecBranchReady`, `autonomyBacklogExecPublished`, and `denied` `autonomyBacklogExecQuarantined` and
+    `autonomyBacklogExecBranchReady`, `autonomyBacklogExecPublished`, `autonomyBacklogAutoReadyCancelled`, and `denied` `autonomyBacklogExecQuarantined` and
     `autonomyCircuitBreakerTripped`. Tool `autonomy_publish`: `autonomyAutoPublishAllowed` before each push of `fullCycle`.
 - **Watchdog, snapshot and protected paths (E2.1, 2026-12-26, `AutonomyWatchdog`, `AutonomyWatchdogHandling`,
   `WatchdogRuntime/switchboard-watchdog.sh`):** the way back from a self-made build. Nothing starts such a restart yet.

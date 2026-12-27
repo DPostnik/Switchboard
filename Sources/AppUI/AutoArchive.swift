@@ -11,7 +11,7 @@ extension Chat {
 extension WorkspaceModel {
     func toggleChatKeepActive(_ id: String) {
         // The coordinator always keeps its protection.
-        guard chat(id)?.isCoordinator != true else { return }
+        guard chat(id)?.isCoordinator != true, chat(id)?.isWakeupAudit != true else { return }
         if state.toggleChatKeepActive(id) { persist() }
     }
 
@@ -54,6 +54,7 @@ extension WorkspaceModel {
             let canArchiveUnread = isScheduledChat && !waitUntilRead
             guard !chat.isArchived,
                   !chat.isCoordinator,
+                  !chat.isWakeupAudit,
                   !chat.isProtectedFromAutoArchive,
                   !chat.isPinned,
                   (!chat.hasUnreadResponse || canArchiveUnread),
@@ -114,7 +115,7 @@ extension WorkspaceModel {
             || control.manualStepCompletions[step.id] != nil
         guard !isSkipped, isCompleted else { return .keepAndMarkEvaluated }
         guard let stepChat = stepChat(step, of: plan) else { return .keepAndMarkEvaluated }
-        guard stepChat.id != plan.sourceChatID, !stepChat.isCoordinator else { return .keepAndMarkEvaluated }
+        guard stepChat.id != plan.sourceChatID, !stepChat.isCoordinator, !stepChat.isWakeupAudit else { return .keepAndMarkEvaluated }
         if stepChat.isArchived || stepChat.isPinned || stepChat.isProtectedFromAutoArchive || stepChat.restoredAt != nil {
             return .keepAndMarkEvaluated
         }

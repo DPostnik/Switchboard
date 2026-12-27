@@ -7,16 +7,22 @@ import SwiftUI
 struct AutonomyDecisionsView: View {
     let model: WorkspaceModel
     @ObservedObject var grooming: AutonomyBacklogGroomingRuntime
+    @ObservedObject var executor: AutonomyBacklogExecutor
     var projectID: UUID?
     @State private var errors: [String: String] = [:]
     @State private var busy: Set<String> = []
     static var maxHeight: CGFloat { .ui(320) }
 
+    init(model: WorkspaceModel, grooming: AutonomyBacklogGroomingRuntime, executor: AutonomyBacklogExecutor? = nil, projectID: UUID? = nil) {
+        self.model = model; self.grooming = grooming; self.executor = executor ?? model.autonomyBacklogExecutor; self.projectID = projectID
+    }
+
     var body: some View {
         let decisions = grooming.decisions.filter { projectID == nil || $0.projectID == projectID }
         let ready = grooming.groomerReady.filter { projectID == nil || $0.projectID == projectID }
+        let autoReady = model.autoReadyOverviewItems(projectID: projectID)
         let duplicates = grooming.duplicateWarnings.filter { projectID == nil || $0.projectID == projectID }
-        if !decisions.isEmpty || !ready.isEmpty || !duplicates.isEmpty {
+        if !decisions.isEmpty || !ready.isEmpty || !autoReady.isEmpty || !duplicates.isEmpty {
             BoundedVerticalScroll(maxHeight: Self.maxHeight) {
                 VStack(alignment: .leading, spacing: .ui(12)) {
                     if !decisions.isEmpty {
@@ -25,9 +31,32 @@ struct AutonomyDecisionsView: View {
                     if !ready.isEmpty {
                         section(L10n.text("Готово к запуску — подтверди", "Ready to launch — confirm"), ready) { row($0, isReady: true) }
                     }
+                    if !autoReady.isEmpty {
+                        section(Self.autoReadyTitle(), autoReady, content: autoReadyRow)
+                    }
                     if !duplicates.isEmpty { section(Self.duplicateTitle(), duplicates, content: duplicateRow) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
+    }
+
+    static func autoReadyTitle(language: AppLanguage = L10n.language) -> String {
+        L10n.text("Авто-ready", "Auto-ready", language: language)
+    }
+
+    static func autoReadyPhaseTitle(_ phase: AutonomyAutoReadyEntry.Phase, language: AppLanguage = L10n.language) -> String {
+        switch phase {
+        case .queued: L10n.text("В очереди", "Queued", language: language)
+        case .running: L10n.text("Выполняется", "Running", language: language)
+        case .finished: L10n.text("Готово", "Finished", language: language)
+        }
+    }
+
+    static func autoReadyCancelHelp(_ phase: AutonomyAutoReadyEntry.Phase, language: AppLanguage = L10n.language) -> String {
+        switch phase {
+        case .queued: L10n.text("Вернёт задачу в «Нужно решение».", "Returns the item to Needs a decision.", language: language)
+        case .running: L10n.text("Остановит выполнение и вернёт задачу в «Нужно решение».", "Stops the run and returns the item to Needs a decision.", language: language)
+        case .finished: L10n.text("Переведёт готовую ветку в ручной ревью без автопубликации.", "Moves the finished branch to manual review without auto-deploy.", language: language)
         }
     }
 
@@ -99,6 +128,49 @@ struct AutonomyDecisionsView: View {
             ? L10n.text("Задача получит статус `ready` и встанет в очередь: агент сам выполнит её в отдельной ветке.",
                         "The item gets the status `ready` and joins the queue: an agent does it by itself on an isolated branch.", language: language)
             : L10n.text("Задача получит статус `ready`. Запуска не будет.", "The item gets the status `ready`. Nothing starts.", language: language)
+    }
+
+    private func autoReadyRow(_ entry: AutonomyAutoReadyEntry) -> some View {
+        let isBusy = busy.contains(entry.id)
+        return OverviewActionRow {
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                OverviewRowHeader(
+                    tag: OverviewTag(title: Self.autoReadyPhaseTitle(entry.phase), tone: entry.phase == .running ? .attention : .neutral),
+                    caption: [entry.projectName, entry.branch].compactMap(\.self).joined(separator: " · "),
+                    chat: nil
+                )
+                Text(verbatim: entry.title).font(.ui(.body).weight(.semibold)).foregroundStyle(AppPalette.ink).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let summary = entry.summary, !summary.isEmpty {
+                    Text(verbatim: summary).font(.ui(.callout)).foregroundStyle(AppPalette.inkSoft).textSelection(.enabled).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                }
+                if let error = errors[entry.id] {
+                    Text(verbatim: error).font(.ui(.caption)).foregroundStyle(AppPalette.problemInk).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } buttons: {
+            if let chatID = entry.chatID, let chat = model.chat(chatID) {
+                Button(L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } }
+                    .buttonStyle(AppButtonStyle(compact: true)).fixedSize()
+            }
+            if entry.canCancel {
+                Button(L10n.text("Отменить", "Cancel")) { cancelAutoReady(entry) }
+                    .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).disabled(isBusy).fixedSize()
+                    .help(Self.autoReadyCancelHelp(entry.phase))
+            }
+        }
+        .accessibilityLabel(Text(verbatim: entry.title))
+    }
+
+    private func cancelAutoReady(_ entry: AutonomyAutoReadyEntry) {
+        guard busy.insert(entry.id).inserted else { return }
+        errors[entry.id] = nil
+        Task {
+            defer { busy.remove(entry.id) }
+            do { try await executor.cancelAutoReady(itemKey: entry.id) } catch {
+                errors[entry.id] = error.localizedDescription
+            }
+        }
     }
 
     private func duplicateRow(_ warning: AutonomyBacklogDuplicateWarning) -> some View {

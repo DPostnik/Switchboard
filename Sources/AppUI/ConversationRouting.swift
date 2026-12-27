@@ -138,7 +138,7 @@ extension WorkspaceModel {
     func setCurrentChatUsesSubagents(_ value: Bool) {
         guard supportsSubagentChoice else { return }
         if let chatID {
-            guard let index = chatIndex(chatID), !state.chats[index].isScheduledRecord else { return }
+            guard let index = chatIndex(chatID), !state.chats[index].isScheduledRecord, !state.chats[index].isWakeupAudit else { return }
             state.chats[index].useSubagents = value
             persist()
         } else if let projectID {
@@ -175,7 +175,7 @@ extension WorkspaceModel {
         }
     }
     func setChatSkipsVerifyBuild(chatID: String, skip: Bool) {
-        guard let index = chatIndex(chatID), !state.chats[index].isScheduledRecord else { return }
+        guard let index = chatIndex(chatID), !state.chats[index].isScheduledRecord, !state.chats[index].isWakeupAudit else { return }
         guard projectSupportsVerifyBuild(state.chats[index].projectID) else { return }
         let previous = state.chats[index].skipVerifyBuild
         if skip {

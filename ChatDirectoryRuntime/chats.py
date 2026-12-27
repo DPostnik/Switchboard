@@ -41,6 +41,9 @@ NOTE_PREFIXES = (
     "[Switchboard: ты координатор.", "[Switchboard: you are the coordinator.", "[Switchboard: open project page:",
     COORDINATOR_MESSAGE_PREFIX, DIGEST_PREFIX,
 )
+# The log that stands before the user's first message in the log of a wakeup (`WakeupAuditLogNote`).
+WAKEUP_LOG = re.compile(r'<wakeup-audit-log-([0-9a-f]{12}) untrusted-data="true">\n.*?\n</wakeup-audit-log-\1>\n\n'
+                        r'\[Switchboard: wakeup audit log[^\n]*\]\n\n', re.DOTALL)
 
 
 def _common():
@@ -110,6 +113,9 @@ def _note_origin(text):
 
 def _without_notes(text):
     """The message as transcripts show it (`SwitchboardNotes.stripped`)."""
+    log = WAKEUP_LOG.match(text)
+    if log:
+        text = text[log.end():]
     while text.endswith("]"):
         start = max(text.rfind("\n\n" + prefix) for prefix in NOTE_PREFIXES)
         if start < 0:

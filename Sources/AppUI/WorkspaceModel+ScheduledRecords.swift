@@ -18,6 +18,7 @@ import AgentContract
                   "A Claude scheduled run record. Replying opens a new chat with this run's result as context; the record itself stays unchanged.")
     }
     func isScheduledRecord(_ id: String) -> Bool { chat(id)?.isScheduledRecord == true }
+    func hasNoEngineSession(_ id: String) -> Bool { chat(id)?.hasNoEngineSession == true }
 
     /// Creates the run's chat, then durably marks the run as running with the link. A record that cannot be saved
     /// is reported but does not block the run; the ledger write still gates dispatch.

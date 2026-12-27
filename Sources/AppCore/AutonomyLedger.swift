@@ -431,6 +431,10 @@ public actor AutonomyLedger {
                         // The file keeps `[raw]` after grooming, so that tag says nothing new. Any other one ends the grooming, also a running one.
                         try Self.run(db, "UPDATE backlog_work_items SET backlog_status = ?, phase = ?, updated_at = ? WHERE item_key = ?",
                                      [.text(tag.rawValue), .text(AutonomyBacklogPhase.pending.rawValue), .real(now), .text(key)])
+                    } else if row.statusProvenance == .groomerReadyLight, tag != .raw {
+                        // A non-raw tag edited into the file (`[deferred]`, `[waiting_external]`, `[needs_decision]`) supersedes auto-ready.
+                        try Self.run(db, "UPDATE backlog_work_items SET backlog_status = ?, status_provenance = ?, updated_at = ? WHERE item_key = ?",
+                                     [.text(tag.rawValue), .text(AutonomyBacklogProvenance.fileTag.rawValue), .real(now), .text(key)])
                     }
                 } else {
                     try Self.upsert(db, AutonomyBacklogWorkItem(itemKey: key, projectID: projectID, source: source, section: entry.section, title: entry.title,
@@ -461,6 +465,93 @@ public actor AutonomyLedger {
         return try finishGrooming(itemKey, expectedContentHash, "backlog_status = ?, status_provenance = ?, phase = ?, spec_json = ?, groomed_at = ?, updated_at = ?",
                                   [.text(evaluation.status.rawValue), .text(evaluation.provenance.rawValue), .text(AutonomyBacklogPhase.groomed.rawValue),
                                    .text(spec), .real(now), .real(now)])
+    }
+    /// Stores the result of a pass and, when rollout-safe auto-ready `light` applies (`allowAutoReadyLight`, `now >= enabledAt`,
+    /// deterministic light eligibility, and daily per-project cap not exhausted), atomically promotes to `.groomerReadyLight`.
+    /// Returns the stored provenance, or `nil` if the item changed or was decided meanwhile.
+    public func finishBacklogGrooming(itemKey: String, expectedContentHash: String, projectID: UUID, evaluation: AutonomyBacklogGroomer.Evaluation,
+                                      allowAutoReadyLight: Bool, enabledAt: Date?, dailyCap: Int = AutonomyBacklogGroomer.autoReadyLightDailyCapPerProject,
+                                      now: Date = Date()) throws -> AutonomyBacklogProvenance? {
+        let spec = String(decoding: try JSONEncoder().encode(evaluation.spec), as: UTF8.self)
+        let dayKey = Self.utcDayKey(now)
+        return try transaction { db in
+            var provenance = evaluation.provenance
+            let wantsAutoReady = allowAutoReadyLight && evaluation.isAutoReadyLightEligible
+                && evaluation.status == .ready && evaluation.provenance == .groomerReady
+                && enabledAt.map { now >= $0 } == true && dailyCap > 0
+            if wantsAutoReady {
+                let current = try Self.autoReadyCount(db, projectID: projectID, dayKey: dayKey)
+                if current < dailyCap {
+                    provenance = .groomerReadyLight
+                }
+            }
+            try Self.run(db, """
+                UPDATE backlog_work_items SET backlog_status = ?, status_provenance = ?, phase = ?, spec_json = ?, groomed_at = ?, updated_at = ?
+                WHERE item_key = ? AND content_hash = ? AND phase = ? AND status_provenance = ?
+                """, [.text(evaluation.status.rawValue), .text(provenance.rawValue), .text(AutonomyBacklogPhase.groomed.rawValue),
+                      .text(spec), .real(now), .real(now), .text(itemKey), .text(expectedContentHash),
+                      .text(AutonomyBacklogPhase.grooming.rawValue), .text(AutonomyBacklogProvenance.fileTag.rawValue)])
+            guard sqlite3_changes(db) > 0 else { return nil }
+            if provenance == .groomerReadyLight {
+                try Self.run(db, """
+                    INSERT INTO backlog_auto_ready_daily (project_id, day_key, count, updated_at) VALUES (?,?,1,?)
+                    ON CONFLICT(project_id, day_key) DO UPDATE SET count = count + 1, updated_at = excluded.updated_at
+                    """, [.text(projectID.uuidString), .text(dayKey), .real(now)])
+            }
+            return provenance
+        }
+    }
+    /// How many items of `projectID` were auto-promoted to `.groomerReadyLight` on `now`'s UTC day.
+    public func autoReadyLightDailyCount(projectID: UUID, now: Date = Date()) throws -> Int {
+        try withDatabase { try Self.autoReadyCount($0, projectID: projectID, dayKey: Self.utcDayKey(now)) }
+    }
+    /// Demotes a `.groomerReadyLight` item to `needs_decision` with `.userUI` provenance (`phase = .groomed`) so it moves to Decisions
+    /// and is never re-groomed into `.groomerReadyLight` until the user decides or edits it.
+    @discardableResult
+    public func demoteAutoReadyBacklogItem(itemKey: String, expectedContentHash: String? = nil, now: Date = Date()) throws -> Bool {
+        let decision = AutonomyBacklogUserDecision(status: .needsDecision, note: nil, decidedAt: now, provenance: .userUI)
+        let decisionJSON = String(decoding: try JSONEncoder().encode(decision), as: UTF8.self)
+        return try transaction { db in
+            var sql = """
+                UPDATE backlog_work_items SET backlog_status = ?, status_provenance = ?, phase = ?, user_decision_json = ?, updated_at = ?
+                WHERE item_key = ? AND status_provenance = ? AND orphaned_at IS NULL
+                """
+            var values: [Value] = [
+                .text(AutonomyBacklogStatus.needsDecision.rawValue), .text(AutonomyBacklogProvenance.userUI.rawValue),
+                .text(AutonomyBacklogPhase.groomed.rawValue), .text(decisionJSON), .real(now),
+                .text(itemKey), .text(AutonomyBacklogProvenance.groomerReadyLight.rawValue)
+            ]
+            if let expectedContentHash { sql += " AND content_hash = ?"; values.append(.text(expectedContentHash)) }
+            try Self.run(db, sql, values)
+            return sqlite3_changes(db) > 0
+        }
+    }
+    /// Moves a `.groomerReadyLight` item out of auto-ready into manual `.groomerReady` (used when a finished branch is cancelled into manual review).
+    @discardableResult
+    public func markAutoReadyItemManualReview(itemKey: String, now: Date = Date()) throws -> Bool {
+        try transaction { db in
+            try Self.run(db, """
+                UPDATE backlog_work_items SET status_provenance = ?, updated_at = ?
+                WHERE item_key = ? AND status_provenance = ? AND orphaned_at IS NULL
+                """, [.text(AutonomyBacklogProvenance.groomerReady.rawValue), .real(now),
+                      .text(itemKey), .text(AutonomyBacklogProvenance.groomerReadyLight.rawValue)])
+            return sqlite3_changes(db) > 0
+        }
+    }
+    private static func utcDayKey(_ date: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+    private static func autoReadyCount(_ db: OpaquePointer, projectID: UUID, dayKey: String) throws -> Int {
+        let statement = try prepare(db, "SELECT count FROM backlog_auto_ready_daily WHERE project_id = ? AND day_key = ?", [.text(projectID.uuidString), .text(dayKey)])
+        defer { sqlite3_finalize(statement) }
+        switch sqlite3_step(statement) {
+        case SQLITE_ROW: return Int(sqlite3_column_int64(statement, 0))
+        case SQLITE_DONE: return 0
+        default: throw failure
+        }
     }
     /// Counts a failed pass; the last one leaves the item `failed` until its content changes.
     public func failBacklogGrooming(itemKey: String, expectedContentHash: String, now: Date = Date()) throws -> Bool {
@@ -497,21 +588,21 @@ public actor AutonomyLedger {
     }
 
     /// Stores a new run if the item may have one. The caller compared the item with its file right before.
-    public func claimBacklogRun(_ run: AutonomyBacklogRun) throws -> BacklogClaim {
-        try transaction { try Self.claim($0, run) }
+    public func claimBacklogRun(_ run: AutonomyBacklogRun, allowAutoReadyLight: Bool = true, autoReadyLightEnabledAt: Date? = nil) throws -> BacklogClaim {
+        try transaction { try Self.claim($0, run, allowAutoReadyLight: allowAutoReadyLight, autoReadyLightEnabledAt: autoReadyLightEnabledAt) }
     }
     /// The user's Retry: replaces a run that waits for the user with a new one in the next epoch, which has its own attempts. Nothing
     /// changes unless the new run is claimed.
-    public func replaceBacklogRun(_ oldID: UUID, with run: AutonomyBacklogRun) throws -> BacklogClaim {
+    public func replaceBacklogRun(_ oldID: UUID, with run: AutonomyBacklogRun, allowAutoReadyLight: Bool = true, autoReadyLightEnabledAt: Date? = nil) throws -> BacklogClaim {
         try transaction { db in
             guard var old = try Self.backlogRuns(db, where: "run_id = ?", [.text(oldID.uuidString)]).first, old.itemKey == run.itemKey, old.projectID == run.projectID,
                   old.state.isRetryable else { return .notReplaceable }
             var run = run
             run.epoch = old.epoch + 1
-            if let refusal = try Self.refusal(db, run, replacing: oldID) { return refusal }
+            if let refusal = try Self.refusal(db, run, replacing: oldID, allowAutoReadyLight: allowAutoReadyLight, autoReadyLightEnabledAt: autoReadyLightEnabledAt) { return refusal }
             old.state = .superseded; old.updatedAt = run.createdAt
             try Self.store(db, old)
-            return try Self.claim(db, run)
+            return try Self.claim(db, run, allowAutoReadyLight: allowAutoReadyLight, autoReadyLightEnabledAt: autoReadyLightEnabledAt)
         }
     }
     /// Stores a run with its new state, together with the mark that its content is done. False and unchanged when the run is over or
@@ -554,20 +645,26 @@ public actor AutonomyLedger {
         try countLaunchAttempt(Self.antiSpinKey(itemKey: run.itemKey, contentHash: run.contentHash, epoch: run.epoch), at: now)
     }
 
-    private static func claim(_ db: OpaquePointer, _ run: AutonomyBacklogRun) throws -> BacklogClaim {
-        if let refusal = try refusal(db, run, replacing: nil) { return refusal }
+    private static func claim(_ db: OpaquePointer, _ run: AutonomyBacklogRun, allowAutoReadyLight: Bool, autoReadyLightEnabledAt: Date?) throws -> BacklogClaim {
+        if let refusal = try refusal(db, run, replacing: nil, allowAutoReadyLight: allowAutoReadyLight, autoReadyLightEnabledAt: autoReadyLightEnabledAt) { return refusal }
         try Self.run(db, "INSERT INTO backlog_executions (run_id, item_key, project_id, content_hash, epoch, state, updated_at, run_json) VALUES (?,?,?,?,?,?,?,?)",
                      [.text(run.runID.uuidString), .text(run.itemKey), .text(run.projectID.uuidString), .text(run.contentHash), .int(run.epoch),
                       .text(run.state.rawValue), .real(run.updatedAt), .text(try json(run))])
         return .claimed
     }
-    private static func refusal(_ db: OpaquePointer, _ run: AutonomyBacklogRun, replacing oldID: UUID?) throws -> BacklogClaim? {
+    private static func refusal(_ db: OpaquePointer, _ run: AutonomyBacklogRun, replacing oldID: UUID?, allowAutoReadyLight: Bool, autoReadyLightEnabledAt: Date?) throws -> BacklogClaim? {
         let active = try backlogRuns(db, where: "item_key = ? AND state NOT IN (\(releasedStates))", [.text(run.itemKey)])
         guard active.allSatisfy({ $0.runID == oldID }) else { return .alreadyActive }
         guard try completedOutcome(db, itemKey: run.itemKey, contentHash: run.contentHash) == nil else { return .alreadyCompleted }
         let item = try backlogItems(db, where: "item_key = ? AND project_id = ? AND content_hash = ? AND orphaned_at IS NULL",
                                     [.text(run.itemKey), .text(run.projectID.uuidString), .text(run.contentHash)]).first
-        return item?.backlogStatus == .ready && item?.statusProvenance.isUserConfirmed == true ? nil : .notConfirmed
+        guard let item, item.backlogStatus == .ready else { return .notConfirmed }
+        if item.statusProvenance.isUserConfirmed { return nil }
+        if item.statusProvenance == .groomerReadyLight, allowAutoReadyLight,
+           let groomedAt = item.groomedAt, autoReadyLightEnabledAt.map({ groomedAt >= $0 }) ?? true {
+            return nil
+        }
+        return .notConfirmed
     }
     private static func store(_ db: OpaquePointer, _ run: AutonomyBacklogRun) throws {
         try Self.run(db, "UPDATE backlog_executions SET state = ?, updated_at = ?, run_json = ? WHERE run_id = ?",
@@ -649,6 +746,79 @@ public actor AutonomyLedger {
         }
     }
 
+    // MARK: - Wakeups
+
+    /// Takes a failure for its triage; false when the same failure of the same source was already taken.
+    public func claimWakeup(_ claim: CoordinatorWakeupClaim) throws -> Bool {
+        try transaction { db in
+            try Self.run(db, """
+                INSERT INTO wakeup_claims (id, idempotency_key, source_id, failure_fingerprint, project_id, trigger_kind, phase, attempt_count, created_at, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(idempotency_key) DO NOTHING
+                """, [.text(claim.id.uuidString), .text(claim.idempotencyKey), .text(claim.sourceID), .text(claim.failureFingerprint), .text(claim.projectID?.uuidString),
+                      .text(claim.trigger.rawValue), .text(claim.phase.rawValue), .int(claim.attemptCount), .real(claim.createdAt), .real(claim.updatedAt)])
+            return sqlite3_changes(db) > 0
+        }
+    }
+    /// Moves a claim on; false when it is not in `old` any more. A verdict or chat that is not given stays as stored.
+    @discardableResult
+    public func moveWakeupClaim(_ id: UUID, from old: CoordinatorWakeupClaim.Phase, to new: CoordinatorWakeupClaim.Phase, verdict: CoordinatorWakeupVerdict? = nil,
+                                auditChatID: String? = nil, now: Date = Date()) throws -> Bool {
+        let json = try verdict.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
+        return try transaction { db in
+            try Self.run(db, """
+                UPDATE wakeup_claims SET phase = ?, verdict_json = COALESCE(?, verdict_json), audit_chat_id = COALESCE(?, audit_chat_id), updated_at = ?
+                WHERE id = ? AND phase = ?
+                """, [.text(new.rawValue), .text(json), .text(auditChatID), .real(now), .text(id.uuidString), .text(old.rawValue)])
+            return sqlite3_changes(db) > 0
+        }
+    }
+    /// The action of an `executing` claim went out. After a restart nothing else proves it.
+    @discardableResult public func markWakeupDelivered(_ id: UUID, now: Date = Date()) throws -> Bool {
+        try transaction { db in
+            try Self.run(db, "UPDATE wakeup_claims SET delivered_at = ?, updated_at = ? WHERE id = ? AND phase = 'executing' AND delivered_at IS NULL",
+                         [.real(now), .real(now), .text(id.uuidString)])
+            return sqlite3_changes(db) > 0
+        }
+    }
+    public func wakeupClaim(key: String) throws -> CoordinatorWakeupClaim? {
+        try withDatabase { try Self.wakeupClaims($0, where: "idempotency_key = ?", [.text(key)]).first }
+    }
+    /// The claims that a stopped run left behind, oldest first, apart from `running`. A claim to triage again is `claimed` afterwards and
+    /// has used one more attempt; the others change only when the caller has told the user, so a crash meanwhile repeats just that.
+    public func recoverPendingWakeupClaims(excluding running: Set<UUID> = [], now: Date = Date()) throws -> [(claim: CoordinatorWakeupClaim, recovery: CoordinatorWakeupRecovery)] {
+        try transaction { db in
+            try Self.wakeupClaims(db, where: "phase IN ('claimed', 'triaging', 'executing') ORDER BY created_at, id", []).filter { !running.contains($0.id) }.map { claim in
+                if claim.phase == .executing { return (claim, claim.deliveredAt == nil ? .park : .alreadyDelivered) }
+                guard claim.attemptCount < CoordinatorWakeupClaim.maximumAttempts else { return (claim, .park) }
+                var claim = claim
+                claim.phase = .claimed; claim.attemptCount += 1; claim.updatedAt = now
+                try Self.run(db, "UPDATE wakeup_claims SET phase = ?, attempt_count = ?, updated_at = ? WHERE id = ?",
+                             [.text(claim.phase.rawValue), .int(claim.attemptCount), .real(now), .text(claim.id.uuidString)])
+                return (claim, .triageAgain)
+            }
+        }
+    }
+    private static func wakeupClaims(_ db: OpaquePointer, where condition: String, _ values: [Value]) throws -> [CoordinatorWakeupClaim] {
+        let statement = try prepare(db, """
+            SELECT id, source_id, failure_fingerprint, project_id, trigger_kind, phase, attempt_count, verdict_json, audit_chat_id, delivered_at, created_at, updated_at
+            FROM wakeup_claims WHERE \(condition)
+            """, values)
+        defer { sqlite3_finalize(statement) }
+        func text(_ index: Int32) -> String? { sqlite3_column_text(statement, index).map { String(cString: $0) } }
+        func date(_ index: Int32) -> Date { Date(timeIntervalSince1970: sqlite3_column_double(statement, index)) }
+        func known<Stored: UnknownTolerantEnum>(_ index: Int32) -> Stored { text(index).flatMap(Stored.init(rawValue:)) ?? .unknownFallback }
+        var result: [CoordinatorWakeupClaim] = []
+        while true {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { return result }
+            guard step == SQLITE_ROW, let id = text(0).flatMap(UUID.init(uuidString:)), let source = text(1), let fingerprint = text(2) else { throw failure }
+            result.append(CoordinatorWakeupClaim(
+                id: id, sourceID: source, failureFingerprint: fingerprint, projectID: text(3).flatMap(UUID.init(uuidString:)), trigger: known(4), phase: known(5),
+                attemptCount: Int(sqlite3_column_int64(statement, 6)), verdict: text(7).flatMap { try? JSONDecoder().decode(CoordinatorWakeupVerdict.self, from: Data($0.utf8)) },
+                auditChatID: text(8), deliveredAt: sqlite3_column_type(statement, 9) == SQLITE_NULL ? nil : date(9), createdAt: date(10), updatedAt: date(11)))
+        }
+    }
+
     /// Start-up maintenance. Deletes by the closed states, so open incidents stay, also those in a state of a newer build.
     public func sweep(now: Date = Date()) throws {
         try transaction { db in
@@ -662,6 +832,8 @@ public actor AutonomyLedger {
             try Self.run(db, "DELETE FROM quota_sticky_lows WHERE resets_at <= ?", [.real(now)])
             // What still waits for the user stays, however old it is.
             try Self.run(db, "DELETE FROM overview_autonomy_events WHERE updated_at < ? AND (needs_attention = 0 OR resolved_at IS NOT NULL)", [cutoff])
+            // An unfinished claim stays for `recoverPendingWakeupClaims`.
+            try Self.run(db, "DELETE FROM wakeup_claims WHERE phase IN ('done', 'parked') AND updated_at < ?", [cutoff])
             // `backlog_completed_tombstones` is never swept: a finished item must not run again.
             try Self.run(db, "DELETE FROM backlog_executions WHERE state IN (\(Self.releasedStates)) AND updated_at < ?", [cutoff])
             // A run that still waits keeps its attempts (`antiSpinKey(itemKey:contentHash:epoch:)`).
@@ -671,6 +843,7 @@ public actor AutonomyLedger {
                 """, [cutoff])
             try Self.run(db, "DELETE FROM backlog_work_items WHERE orphaned_at IS NOT NULL AND orphaned_at < ?",
                          [.real(now.addingTimeInterval(-Self.backlogOrphanRetention))])
+            try Self.run(db, "DELETE FROM backlog_auto_ready_daily WHERE updated_at < ?", [cutoff])
         }
         try flush()
     }
@@ -805,6 +978,11 @@ public actor AutonomyLedger {
                 occurrences INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL, updated_at REAL NOT NULL);
             CREATE INDEX IF NOT EXISTS overview_autonomy_events_updated ON overview_autonomy_events(updated_at DESC);
             CREATE INDEX IF NOT EXISTS overview_autonomy_events_project ON overview_autonomy_events(project_id);
+            CREATE TABLE IF NOT EXISTS wakeup_claims (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, source_id TEXT NOT NULL, failure_fingerprint TEXT NOT NULL,
+                project_id TEXT, trigger_kind TEXT NOT NULL, phase TEXT NOT NULL, attempt_count INTEGER NOT NULL DEFAULT 1, verdict_json TEXT, audit_chat_id TEXT,
+                delivered_at REAL, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS backlog_auto_ready_daily (project_id TEXT NOT NULL, day_key TEXT NOT NULL, count INTEGER NOT NULL,
+                updated_at REAL NOT NULL, PRIMARY KEY (project_id, day_key));
             """)
         try Self.addBacklogItemToDeployments(db)
         connection = opened

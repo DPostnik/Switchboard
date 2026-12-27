@@ -228,6 +228,8 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var waiting: [RemoteWaitingItem]?
     /// The latest events of the Mac's autonomy, resolved ones too; nil when none or on older hosts.
     public var autonomyEvents: [RemoteAutonomyEvent]?
+    /// Rollout-safe auto-ready `light` items (queued, running or finished) with 1-click Cancel; nil when empty or on older hosts.
+    public var autoReadyItems: [RemoteAutoReadyItem]?
     /// The Overview module of a visible project that has it on. The host publishes it only to a cloud schema with
     /// `remote_overview_version`, so its presence also means that the Mac accepts `RemoteCommand.controlKind`.
     public var overview: RemoteOverview?
@@ -271,6 +273,30 @@ public struct RemoteAutonomyEvent: Codable, Identifiable, Sendable, Equatable {
         self.id = id; self.kind = kind; self.tone = tone; self.title = String(title.prefix(Self.textLimit))
         self.detail = detail.map { String($0.prefix(Self.textLimit)) }; self.chatID = chatID; self.canRestoreChat = canRestoreChat
         self.planID = planID; self.needsAttention = needsAttention; self.resolved = resolved; self.occurrences = max(1, occurrences); self.at = at
+    }
+}
+/// One rollout-safe auto-ready `light` backlog item shown in the Overview "Auto-ready" section on Mac and Web.
+public struct RemoteAutoReadyItem: Codable, Identifiable, Sendable, Equatable {
+    public static let snapshotLimit = 20
+    public static let textLimit = 500
+    /// `AutonomyBacklogWorkItem.itemKey`.
+    public var id: String
+    public var title: String
+    public var summary: String?
+    /// `queued`, `running`, or `finished`.
+    public var state: String
+    public var branch: String?
+    public var chatID: String?
+    public var canRestoreChat: Bool?
+    public var canCancel: Bool
+    /// ISO 8601.
+    public var at: String
+    public init(id: String, title: String, summary: String? = nil, state: String, branch: String? = nil,
+                chatID: String? = nil, canRestoreChat: Bool? = nil, canCancel: Bool, at: String) {
+        self.id = id; self.title = String(title.prefix(Self.textLimit))
+        self.summary = summary.map { String($0.prefix(Self.textLimit)) }
+        self.state = state; self.branch = branch; self.chatID = chatID
+        self.canRestoreChat = canRestoreChat; self.canCancel = canCancel; self.at = at
     }
 }
 /// A parked browser tab, a pull request alert, an open autonomy event or an unread completion on the Mac's Overview page.
@@ -472,6 +498,8 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var coordinator: Bool?
     /// True for a chat the Overview coordinator started; nil otherwise and on older hosts.
     public var launchedByCoordinator: Bool?
+    /// True for the log of a wakeup. It is archived on the Mac but takes messages, and its role is fixed; nil otherwise and on older hosts.
+    public var wakeupAudit: Bool?
     /// True when pinned to favorites on the Mac; nil on older hosts.
     public var pinned: Bool?
     /// True when protected from hourly auto-archiving on the Mac; nil on older hosts.
@@ -2012,6 +2040,12 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.cardChatPrefix + digest, kind: controlKind,
                     text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
     }
+    /// Cancels one auto-ready `light` backlog item (queued -> needs_decision, running -> stop + needs_decision, finished -> manual review).
+    public static func cancelAutoReady(owner: String, device: String, project: String, itemKey: String) throws -> Self {
+        let control = RemoteControl(action: RemoteControl.cancelAutoReady, itemKey: itemKey)
+        return Self(owner: owner, device: device, project: project, chat: RemoteControl.autoReadyChatPrefix + itemKey, kind: controlKind,
+                    text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
+    }
     public func control() throws -> RemoteControl {
         guard kind == Self.controlKind, text.utf8.count <= RemoteControl.textBytes,
               let control = try? JSONDecoder().decode(RemoteControl.self, from: Data(text.utf8)) else { throw RemoteFailure.invalidCommand }
@@ -2166,6 +2200,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let unlockCard = "unlock_card"
     /// Followed by the card's digest.
     public static let cardChatPrefix = "card:"
+    /// Cancels one auto-ready `light` item from Web Overview.
+    public static let cancelAutoReady = "cancel_auto_ready"
+    /// Followed by the backlog item key.
+    public static let autoReadyChatPrefix = "auto-ready:"
     public var action: String
     public var job: String?
     public var card: String?
@@ -2174,8 +2212,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var input: String?
     /// `OverviewActionRecord.id`.
     public var request: String?
-    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil) {
-        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request
+    /// `AutonomyBacklogWorkItem.itemKey`.
+    public var itemKey: String?
+    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil) {
+        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey
     }
 }
 public enum RemoteFailure: Error, LocalizedError {

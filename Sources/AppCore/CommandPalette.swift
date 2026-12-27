@@ -138,9 +138,9 @@ extension SavedState {
 
     /// A scheduled run's or handler chat in a project with the Overview module: the project's routines block lists it instead.
     /// Pinning it or writing in it brings it to the sidebar. Runs from builds that did not mark their chat stay listed.
-    /// The coordinator has its own place in Overview, even when it is pinned.
+    /// The coordinator has its own place in Overview, even when it is pinned. A wakeup log opens only from its entry there.
     public func sidebarHides(_ chat: Chat) -> Bool {
-        if chat.isCoordinator { return true }
+        if chat.isCoordinator || chat.isWakeupAudit { return true }
         guard chat.scheduledJobID != nil || chat.isScheduledRecord || chat.isOverviewHandler, !chat.isPinned, chat.userJoined != true else { return false }
         return projects.contains { $0.id == chat.projectID && $0.hasOverviewModule }
     }
@@ -203,7 +203,7 @@ extension SavedState {
     /// for an empty query, so its ⌘1…⌘9 hints match. Without the coordinator, which never opens as a chat.
     public func recentChats(limit: Int = 9) -> [String] {
         let hidden = Set(projects.filter(\.isHidden).map(\.id))
-        let active = chats.filter { !$0.isArchived && !$0.isCoordinator && !hidden.contains($0.projectID) }
+        let active = chats.filter { !$0.isArchived && !$0.isCoordinator && !$0.isWakeupAudit && !hidden.contains($0.projectID) }
         return PaletteSearch.rank(active.map { PaletteSearch.Candidate(id: $0.id, title: $0.title, recency: $0.updated) },
                                   query: "", limit: limit)
     }

@@ -69,7 +69,7 @@ struct WorkspaceToolbarButtons: View {
                 }
                 if let chat = model.selectedChat {
                     if let browser { ChatBrowserMenu(state: browser, busy: model.isBusy(threadID: chat.id) || model.isChangingChat(chat.id)) }
-                    if !chat.isScheduledRecord { job(chat) }
+                    if !chat.isScheduledRecord, !chat.isWakeupAudit { job(chat) }
                     relatedChats(chat)
                 } else if newChatScope != nil, let project = model.selectedProject { // A worktree chat starts with its own browser profile.
                     NewChatBrowserProfileMenu(store: newChatProfiles, ownerName: model.browserProfileOwnerName, selection: Binding(

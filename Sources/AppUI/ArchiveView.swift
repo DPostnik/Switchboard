@@ -43,7 +43,7 @@ struct ArchiveView: View {
         // One pass over the chats instead of one per project; positions, so no chat is copied before it matches.
         var archivedByProject: [UUID: [Int]] = [:], activeByProject: [UUID: [Int]] = [:]
         var archivedPositions: [Int] = [], activePositions: [Int] = []
-        for (position, chat) in state.chats.enumerated() {
+        for (position, chat) in state.chats.enumerated() where !chat.isWakeupAudit {
             if chat.isArchived {
                 archivedByProject[chat.projectID, default: []].append(position)
                 if chat.isAutoArchived { result.autoArchivedCount += 1 }
@@ -586,7 +586,7 @@ extension SavedState {
         hasher.combine(chats.count)
         for chat in chats {
             hasher.combine(chat.id); hasher.combine(chat.projectID); hasher.combine(chat.title); hasher.combine(chat.isArchived)
-            hasher.combine(chat.sidebarOrder); hasher.combine(chat.updated); hasher.combine(chat.isScheduledRecord); hasher.combine(chat.chatSearch); hasher.combine(chat.autoArchivedAt)
+            hasher.combine(chat.sidebarOrder); hasher.combine(chat.updated); hasher.combine(chat.isScheduledRecord); hasher.combine(chat.isWakeupAudit); hasher.combine(chat.chatSearch); hasher.combine(chat.autoArchivedAt)
         }
         return hasher.finalize()
     }

@@ -2043,6 +2043,7 @@ public actor ACPIntegration: AgentIntegration {
         case .autonomyIncidentTriageV1: purpose = .autonomyIncidentTriage
         case .autonomyFixEvaluateV1: purpose = .autonomyFixEvaluate
         case .autonomyBacklogGroomV1: purpose = .autonomyBacklogGroom
+        case .coordinatorWakeupTriageV1: purpose = .coordinatorWakeupTriage
         default: return .rejected(.unsupported(.isolatedGeneration))
         }
         guard case .success(let desc) = descriptor() else { return .unavailable }
@@ -2064,6 +2065,7 @@ public actor ACPIntegration: AgentIntegration {
         case .autonomyIncidentTriage: (instructions, defaultEffort) = (AutonomyIncidentTriage.instructions(language: language), AntigravityProfile.defaultEffort)
         case .autonomyFixEvaluate: (instructions, defaultEffort) = (AutonomyFixEvaluator.instructions(language: language), AntigravityProfile.defaultEffort)
         case .autonomyBacklogGroom: (instructions, defaultEffort) = (AutonomyBacklogGroomer.instructions(language: language), AntigravityProfile.defaultEffort)
+        case .coordinatorWakeupTriage: (instructions, defaultEffort) = (CoordinatorWakeupTriage.instructions(language: language), "low")
         }
         let id = request.id
         let check: @Sendable () async throws -> Void = { [weak self] in
@@ -2099,6 +2101,7 @@ public actor ACPIntegration: AgentIntegration {
             case .autonomyIncidentTriage: return .success(.autonomyIncidentTriage(try ACPGenerationRunner.diagnosis(text), usage: nil))
             case .autonomyFixEvaluate: return .success(.autonomyFixEvaluate(try ACPGenerationRunner.evaluation(text), usage: nil))
             case .autonomyBacklogGroom: return .success(.autonomyBacklogGroom(try ACPGenerationRunner.grooming(text), usage: nil))
+            case .coordinatorWakeupTriage: return .success(.coordinatorWakeupTriage(try ACPGenerationRunner.wakeupVerdict(text), usage: nil))
             }
         } catch is CancellationError {
             return .failed(.init(delivery: .uncertain, diagnostic:

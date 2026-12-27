@@ -10,7 +10,7 @@ extension WorkspaceModel {
 
     /// Takes the chat itself so list views avoid a linear lookup per row.
     func supportsSummaries(_ chat: Chat) -> Bool {
-        !chat.isScheduledRecord && isRegistered(chat.nativeSession?.connection)
+        !chat.isScheduledRecord && !chat.isWakeupAudit && isRegistered(chat.nativeSession?.connection)
     }
 
     /// Generation for a chat runs on its own agent connection, never on another agent's account.

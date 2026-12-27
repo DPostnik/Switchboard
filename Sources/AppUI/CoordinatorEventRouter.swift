@@ -28,6 +28,8 @@ import Foundation
     var connectedOnce: Set<AgentConnectionID> = []
     /// Cards outside a plan that the coordinator launches now. A plan step holds its slot as `.preparing` instead.
     var launchingCards: Set<String> = []
+    /// `WorkspaceModel.wakeups`.
+    fileprivate var wakeups: CoordinatorWakeupRouter?
 
     var groupCheckDelay: Duration = .seconds(5)
     /// Tests write the text themselves.
@@ -51,6 +53,14 @@ import Foundation
     /// Why a digest waits (`CoordinatorDigestRecord.deferReason`).
     private enum DigestDelay: String { case lowQuota, unknownLimits, budget, autonomyOff, noCoordinator, failed }
 
+    /// Looks at failed chats of the coordinator.
+    var wakeups: CoordinatorWakeupRouter {
+        if let router = coordinatorAutomation.wakeups { return router }
+        let router = CoordinatorWakeupRouter(model: self)
+        coordinatorAutomation.wakeups = router
+        return router
+    }
+
     // MARK: Switch
 
     func setCoordinatorAutonomyEnabled(_ enabled: Bool) {
@@ -61,7 +71,8 @@ import Foundation
         cancelCoordinatorAccessTriage()
         persist()
         AppLog.lifecycle.notice("Coordinator autonomy \(enabled ? "on" : "off", privacy: .public)")
-        if enabled { reconcileCoordinatorDigests(); reconcileAutonomyTriage(); autonomyEngine.reconcile(); planQueue.reconcile(); reconcileAutonomyBacklogGrooming(); autonomyBacklogExecutor.reconcile(); return }
+        if enabled { wakeups.resume(); reconcileCoordinatorDigests(); reconcileAutonomyTriage(); autonomyEngine.reconcile(); planQueue.reconcile(); reconcileAutonomyBacklogGrooming(); autonomyBacklogExecutor.reconcile(); return }
+        wakeups.cancel()
         autonomyEngine.cancel()
         autonomyBacklogExecutor.cancel()
         cancelAutonomyTriage()
@@ -76,6 +87,32 @@ import Foundation
         }
         // A continuation that has not reached the agent is stopped as soon as the agent names its turn.
         for id in runtime.continuing { Task { await interruptThread(id, pauseOwner: .coordinator) } }
+    }
+
+    /// The rollback switch of `CoordinatorWakeupRouter`. Off: no wakeup starts, a triage under way stops, and an action under way ends by itself.
+    func setCoordinatorWakeupEnabled(_ enabled: Bool) {
+        guard enabled != state.isCoordinatorWakeupEnabled else { return }
+        state.coordinatorWakeupEnabled = enabled
+        persist()
+        AppLog.lifecycle.notice("Coordinator wakeups \(enabled ? "on" : "off", privacy: .public)")
+        if enabled { wakeups.resume(); planQueue.reconcile() } else { wakeups.cancel() }
+    }
+    /// Holds from the next wakeup.
+    func setCoordinatorWakeupModel(_ model: String) {
+        guard model != state.resolvedCoordinatorWakeupModel else { return }
+        state.coordinatorWakeupModel = model == CoordinatorWakeupTriage.defaultModel ? nil : model
+        persist()
+    }
+
+    /// Rollback switch for auto-ready `light` backlog items. Turning on sets `autoReadyLightEnabledAt` so older groomed items never stampede.
+    func setBacklogAutoReadyLightEnabled(_ enabled: Bool) {
+        guard enabled != state.isBacklogAutoReadyLightEnabled else { return }
+        state.backlogAutoReadyLightEnabled = enabled
+        if enabled { state.autoReadyLightEnabledAt = coordinatorAutomation.clock() }
+        persist()
+        AppLog.lifecycle.notice("Backlog auto-ready light \(enabled ? "on" : "off", privacy: .public)")
+        reconcileAutonomyBacklogGrooming()
+        autonomyBacklogExecutor.reconcile()
     }
 
     func setCoordinatorLaunchMandateEnabled(_ enabled: Bool) {
@@ -100,6 +137,7 @@ import Foundation
         let runner = coordinatorAutomation.digestRunner
         coordinatorAutomation.session = UUID()
         cancelCoordinatorDigestWork()
+        wakeups.cancel()
         await runner?.stop()
         await stopCoordinatorAccessTriage()
         await autonomyEngine.stop()
@@ -151,7 +189,7 @@ import Foundation
         state.coordinatorDigestOutbox = outbox.records
         persist()
     }
-    private func updateAntiLoop(_ change: (inout CoordinatorAntiLoopState) -> Void) {
+    func updateAntiLoop(_ change: (inout CoordinatorAntiLoopState) -> Void) {
         var loop = state.coordinatorAntiLoop ?? .init()
         change(&loop)
         guard loop != state.coordinatorAntiLoop ?? .init() else { return }
@@ -176,7 +214,10 @@ import Foundation
         if tellsLimit { planQueue.tellDailyLimit() }
         return true
     }
-    func noteCoordinatorUserTurn(_ chatID: String) { updateAntiLoop { $0.recordUserTurn(chatID: chatID) } }
+    func noteCoordinatorUserTurn(_ chatID: String) {
+        updateAntiLoop { $0.recordUserTurn(chatID: chatID) }
+        wakeups.resolveEvents(ofChat: chatID)
+    }
     func markCoordinatorDigestsSent(_ ids: Set<String>) {
         guard !ids.isEmpty else { return }
         updateDigestOutbox { $0.markContextSent(ids, now: Date()) }
@@ -480,7 +521,7 @@ import Foundation
               let activity = turnStallClock.turns[chatID], activity.lastActivityAt == seen, !activity.hasOpenCalls,
               isTurnStalled(chatID: chatID, turnID: stall.turnID), !turnStallClock.retrying.contains(chatID),
               runs[chatID]?.stopRequested != true, runs[chatID]?.priorityMessageID == nil,
-              let chat = chat(chatID), !chat.isArchived, !chat.isCoordinator, !chat.isScheduledRecord, !isChangingChat(chatID), !chatHasBlockingCard(chatID),
+              let chat = chat(chatID), !chat.isArchived, !chat.isCoordinator, !chat.isWakeupAudit, !chat.isScheduledRecord, !isChangingChat(chatID), !chatHasBlockingCard(chatID),
               // The user's own pause must not end with the continuation.
               queuePauseOwner(threadID: chatID) != .user || !queuedMessages.contains(where: { $0.threadID == chatID }),
               !coordinatorAutomation.unboundedTurns.contains(key),
@@ -519,6 +560,8 @@ import Foundation
             logCoordinatorAction(id: action, kind: kind, mode: .autonomous, outcome: outcome, chat: chat,
                                  summary: kind == .continueChat ? Self.coordinatorContinueText : "",
                                  reason: L10n.text("Ход завис: ", "The turn was stuck: ") + stall.headline(now: now))
+            // An uncertain outcome stays with the user: another message could repeat the first one.
+            if outcome == .failed { Task { await wakeups.wake(.stallRecoveryFailed, chatID: chatID) } }
         }
         let end = await interruptThread(chatID, pauseOwner: .coordinator) ? await endOfTurn(stall.turnID, in: chatID) : nil
         guard let end else { return finish(.stop, .uncertain) }

@@ -16,7 +16,7 @@ import AppCore
 
     /// Records (or clears) the offer when a turn completes. Any other completion makes an earlier offer obsolete.
     func noteLimitStop(threadID: String, completion: AgentTurnCompletion) {
-        guard let index = chatIndex(threadID), !state.chats[index].isScheduledRecord else { return }
+        guard let index = chatIndex(threadID), !state.chats[index].isScheduledRecord, !state.chats[index].isWakeupAudit else { return }
         guard let stop = completion.usageLimit else {
             if state.chats[index].limitResume != nil { state.chats[index].limitResume = nil; persist() }
             return
@@ -58,7 +58,7 @@ import AppCore
 
     func limitResumeSituation(_ id: String) -> LimitResume.Situation {
         guard let chat = chat(id) else { return .init(exists: false, archived: false, ready: false, busy: false) }
-        let ready = !shuttingDown && !chat.isScheduledRecord && chatConnected(id) && chatAuthenticated(id)
+        let ready = !shuttingDown && !chat.isScheduledRecord && !chat.isWakeupAudit && chatConnected(id) && chatAuthenticated(id)
         let busy = isBusy(threadID: id) || isSending(threadID: id) || isChangingChat(id) || pending.contains { $0.threadID == id }
             || queuedMessages.contains { $0.threadID == id } || backgroundWaits[id] != nil
         return .init(exists: true, archived: chat.isArchived, ready: ready, busy: busy)

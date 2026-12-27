@@ -2,11 +2,11 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { language, locale, t } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { APP_NAME } from '../identity'
-import { attentionChatPrefix, cardChatPrefix, commands, jobChatPrefix } from '../protocol/commands'
-import { actionBlocker, autonomyEvents, doneChats, isStale, progressChats, safeLink, waitingEntries, type WaitingEntry } from '../protocol/overview'
+import { attentionChatPrefix, autoReadyChatPrefix, cardChatPrefix, commands, jobChatPrefix } from '../protocol/commands'
+import { actionBlocker, autonomyEvents, autoReadyItems, doneChats, isStale, progressChats, safeLink, waitingEntries, type WaitingEntry } from '../protocol/overview'
 import { chatKey } from '../protocol/receipts'
 import { isChatUnread } from '../protocol/snapshot'
-import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewAction, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteWaitingItem } from '../protocol/types'
+import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewAction, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteWaitingItem } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { DeliveryNotice } from './Dock'
 import type { EngineLike } from './engineLike'
@@ -61,6 +61,8 @@ export function OverviewPage({ engine, state, device, onOpen }: Props) {
     return { progress: progressChats(device).filter(inScope), done: doneChats(device).filter(inScope) }
   }, [device, projectID])
   const events = useMemo(() => autonomyEvents(device, projectID), [device, projectID])
+  const autoReady = useMemo(() => autoReadyItems(device, projectID), [device, projectID])
+  const online = state.macs.has(device.id.toLowerCase())
   const lang = language()
   const notices = useMemo(
     () => projects.filter((value) => (projectID === undefined || value.id === projectID) && value.overview)
@@ -261,6 +263,24 @@ export function OverviewPage({ engine, state, device, onOpen }: Props) {
                 </div>
               </Section>
             </>
+          )}
+
+          {autoReady.length > 0 && (
+            <Section title={s('autoReadySection')} count={autoReady.length}>
+              <ul className="overview-block overview-events">
+                {autoReady.map(({ item, project: owner }) => {
+                  const chat = autoReadyChatPrefix + item.id
+                  const cancelState = progressOf(chat)
+                  return (
+                    <AutoReadyRow key={item.id} item={item} projectName={project ? null : owner.name}
+                      online={online} cancelState={cancelState}
+                      onCancel={() => void perform((base) => commands.cancelAutoReady(base, item.id), owner.id)}>
+                      {openButton(item.chatID, item.canRestoreChat === true, owner.id, 'openChat')}
+                    </AutoReadyRow>
+                  )
+                })}
+              </ul>
+            </Section>
           )}
 
           {events.length > 0 && (
@@ -561,6 +581,41 @@ function EventRow({ event }: { event: RemoteOverviewEvent }) {
 const toneTexts: Record<string, StringKey> = { critical: 'autonomyToneCritical', warning: 'autonomyToneWarning', success: 'autonomyToneSuccess' }
 function toneText(tone: string | null | undefined): string {
   return s(toneTexts[tone ?? ''] ?? 'autonomyToneInfo')
+}
+
+const autoReadyStateTexts: Record<string, StringKey> = {
+  queued: 'autoReadyQueued', running: 'autoReadyRunning', finished: 'autoReadyFinished',
+}
+function AutoReadyRow({ item, projectName, online, cancelState, onCancel, children }: {
+  item: RemoteAutoReadyItem
+  projectName: string | null
+  online: boolean
+  cancelState: Progress
+  onCancel: () => void
+  children: ReactNode
+}) {
+  const tone = item.state === 'finished' ? 'good' : ''
+  const stateLabel = s(autoReadyStateTexts[item.state] ?? 'autoReadyQueued')
+  const meta = [stateLabel, projectName, item.branch, dateText(item.at)]
+  return (
+    <li className={tone}>
+      {item.state === 'finished' ? <Icon name="check" size={13} /> : <span className={'dot ' + (item.state === 'running' ? 'ok' : 'off')} aria-hidden="true" />}
+      <div>
+        <div>{item.title}</div>
+        {item.summary && <div className="overview-event-detail">{item.summary}</div>}
+        <div className="attention-card-meta">{meta.filter(Boolean).join(' · ')}</div>
+        <div className="attention-card-actions">
+          {children}
+          {item.canCancel && (
+            <button type="button" className="button small" disabled={!online || cancelState === 'busy'} onClick={onCancel}>
+              <span>{cancelState === 'busy' ? s('autoReadyCancelling') : s('autoReadyCancel')}</span>
+            </button>
+          )}
+          {cancelState === 'failed' && <span className="attention-error">{s('autoReadyCancelFailed')}</span>}
+        </div>
+      </div>
+    </li>
+  )
 }
 
 function AutonomyEventRow({ event, projectName, children }: { event: RemoteAutonomyEvent; projectName: string | null; children: ReactNode }) {

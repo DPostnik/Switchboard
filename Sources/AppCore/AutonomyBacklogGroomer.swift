@@ -9,6 +9,7 @@ public enum AutonomyBacklogGroomer {
 
     public static let maximumOutputBytes = 16_384
     public static let maximumPredictedFiles = 12, maximumModules = 8, maximumQuestions = 5, maximumOptions = 6
+    public static let autoReadyLightMaxFiles = 5, autoReadyLightDailyCapPerProject = 5
     static let maximumDetailsLength = 8_000
     static let efforts = ["light", "medium", "heavy"]
 
@@ -213,6 +214,12 @@ public enum AutonomyBacklogGroomer {
         public let spec: AutonomyTaskSpec
         public let status: AutonomyBacklogStatus
         public let provenance: AutonomyBacklogProvenance
+        /// Deterministic Swift predicate for rollout-safe auto-ready `light`: groomed, `effort == "light"`, 1...5 verified non-symlink non-secret
+        /// predicted files inside project, no rejected paths, no protected paths, 0 decision questions, 0 keychain/proxy hints, and no dev `.env*` files.
+        public let isAutoReadyLightEligible: Bool
+        public init(spec: AutonomyTaskSpec, status: AutonomyBacklogStatus, provenance: AutonomyBacklogProvenance, isAutoReadyLightEligible: Bool = false) {
+            self.spec = spec; self.status = status; self.provenance = provenance; self.isAutoReadyLightEligible = isAutoReadyLightEligible
+        }
     }
 
     /// Any doubt leaves the item to the user. Blocking; call it off the main thread.
@@ -228,7 +235,9 @@ public enum AutonomyBacklogGroomer {
                                     keychainHints: hints, requiresDevEnvFiles: outcome.requiresDevEnvFiles, touchesProtectedPaths: isProtected, effort: outcome.effort)
         let isReady = outcome.action == .groomed && !check.valid.isEmpty && check.rejected.isEmpty && !isProtected && hints.isEmpty
             && !outcome.requiresDevEnvFiles && outcome.decisionQuestions.isEmpty
-        return Evaluation(spec: spec, status: isReady ? .ready : .needsDecision, provenance: isReady ? .groomerReady : .fileTag)
+        let isAutoReadyLightEligible = isReady && outcome.effort == "light" && (1...Self.autoReadyLightMaxFiles).contains(check.valid.count)
+        return Evaluation(spec: spec, status: isReady ? .ready : .needsDecision, provenance: isReady ? .groomerReady : .fileTag,
+                          isAutoReadyLightEligible: isAutoReadyLightEligible)
     }
 }
 

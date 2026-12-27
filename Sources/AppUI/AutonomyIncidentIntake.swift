@@ -71,6 +71,8 @@ import Observation
     /// Nil refuses the signal. A chat decides over a passed project, and an unknown chat may belong to a project without autonomy.
     private func attribution(chatID: String?, projectID: UUID?) -> Attribution? {
         guard chatID != nil || projectID != nil else { return .system }
+        // A question about a failure is not another one.
+        guard chatID.flatMap({ model?.chat($0) })?.isWakeupAudit != true else { return nil }
         guard let model, let id = chatID.map({ model.chat($0)?.projectID }) ?? projectID,
               let project = model.project(id), !project.isRemoved, project.resolvedAutonomyMode != .off else { return nil }
         return .project(project.id)

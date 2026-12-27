@@ -1,7 +1,7 @@
 // The Overview page's data. The Mac decides where a chat stands (`RemoteChat.state`) and publishes everything else that
 // waits for the user; this file only groups it, so both pages show the same list.
 import { findProject, openAttentionItems } from './snapshot'
-import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteChat, RemoteChatState, RemoteDevice, RemoteOverview, RemoteOverviewAction, RemoteOverviewCard, RemoteProject, RemoteWaitingItem } from './types'
+import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteChat, RemoteChatState, RemoteDevice, RemoteOverview, RemoteOverviewAction, RemoteOverviewCard, RemoteProject, RemoteWaitingItem } from './types'
 
 /** Older than this, a project's data is out of date (`ProjectOverview.staleAfter`). */
 export const staleAfter = 24 * 3_600_000
@@ -28,9 +28,10 @@ const time = (value: string | null | undefined): number => {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-/** Chats of one section, without those of hidden projects. */
+/** Chats of one section, without those of hidden projects or wakeup audit logs. */
 function chatsIn(device: RemoteDevice, section: string): Array<{ chat: RemoteChat; state: RemoteChatState; project: RemoteProject | undefined }> {
   return device.snapshot.chats
+    .filter((chat) => chat.wakeupAudit !== true)
     .map((chat) => ({ chat, state: chatState(chat), project: findProject(device, chat.project) }))
     .filter((entry) => entry.state.section === section && entry.project?.hidden !== true)
     .sort((a, b) => time(b.chat.updated) - time(a.chat.updated))
@@ -80,6 +81,16 @@ export function autonomyEvents(device: RemoteDevice, projectID?: string): Array<
     .filter(({ event }) => !seen.has(event.id) && seen.add(event.id))
     .sort((a, b) => time(b.event.at) - time(a.event.at))
     .slice(0, autonomyEventLimit)
+}
+
+/** Rollout-safe auto-ready light items outside hidden projects; `projectID` filters to one project. */
+export function autoReadyItems(device: RemoteDevice, projectID?: string): Array<{ item: RemoteAutoReadyItem; project: RemoteProject }> {
+  const seen = new Set<string>()
+  return device.snapshot.projects
+    .filter((project) => project.hidden !== true && (projectID === undefined || project.id === projectID))
+    .flatMap((project) => (project.autoReadyItems ?? []).map((item) => ({ item, project })))
+    .filter(({ item }) => !seen.has(item.id) && seen.add(item.id))
+    .sort((a, b) => time(b.item.at) - time(a.item.at))
 }
 
 export function waitingCount(device: RemoteDevice | undefined, now = Date.now()): number {

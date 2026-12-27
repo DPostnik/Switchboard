@@ -72,7 +72,7 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
         return result
     }
     /// The project profile widened by the chat's add-ons; the rest of the role stays as it is.
-    /// The Overview coordinator (`coordinator`, user decision 2026-12-26) is a strict Reader whatever this role, the project
+    /// The Overview coordinator (`coordinator`, user decision 2026-12-26; also `Chat.isWakeupAudit`) is a strict Reader whatever this role, the project
     /// and the app settings grant: also no research folder and no connectors. It acts through the app's own chat tools.
     public func profile(for project: Project, addOns: Set<RoleAddOn>, sharedRoots: [AgentPermissionProfile.Root] = [],
                         coordinator: Bool = false, catalog: AgentRoleCatalog = AgentRoleCatalog()) -> AgentPermissionProfile {
@@ -366,22 +366,25 @@ extension Project {
 }
 
 extension Chat {
-    /// Reader for the Overview coordinator, whatever is stored; otherwise the explicit role, else the project default when the
+    /// The Overview coordinator and the app's own record chats, also those of a newer build, are strict Readers whatever is stored
+    /// or inherited (`AgentRole.profile(for:addOns:sharedRoots:coordinator:)`).
+    public var isStrictReader: Bool { isCoordinator || autonomyRoleKind != nil }
+    /// Reader for a strict Reader, whatever is stored; otherwise the explicit role, else the project default when the
     /// chat inherits, else the legacy stored mode.
     public func resolvedRole(in project: Project, catalog: AgentRoleCatalog) -> AgentRole {
-        if isCoordinator { return AgentRoleCatalog.preset(AgentRoleID.reader) }
+        if isStrictReader { return AgentRoleCatalog.preset(AgentRoleID.reader) }
         if let role = catalog.role(roleID) { return role }
         if inheritsProjectAccess == true { return project.chatRole(catalog) }
         return AgentRoleCatalog.preset((accessMode ?? .standard).legacyRoleID)
     }
-    /// The rights of this chat in its project: its role, its add-ons and the limits of the Overview coordinator.
+    /// The rights of this chat in its project: its role, its add-ons and the limits of a strict Reader.
     public func permissions(in project: Project, catalog: AgentRoleCatalog, sharedRoots: [AgentPermissionProfile.Root]) -> AgentPermissionProfile {
         resolvedRole(in: project, catalog: catalog)
-            .profile(for: project, addOns: resolvedAddOns(in: project), sharedRoots: sharedRoots, coordinator: isCoordinator, catalog: catalog)
+            .profile(for: project, addOns: resolvedAddOns(in: project), sharedRoots: sharedRoots, coordinator: isStrictReader, catalog: catalog)
     }
-    public var inheritsProjectRole: Bool { !isCoordinator && roleID == nil && inheritsProjectAccess == true }
-    /// The Overview coordinator has no add-ons (`AgentRole.profile(for:addOns:sharedRoots:coordinator:)`).
-    public func resolvedAddOns(in project: Project) -> Set<RoleAddOn> { isCoordinator ? [] : Set((roleAddOns ?? project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:))) }
+    public var inheritsProjectRole: Bool { !isStrictReader && roleID == nil && inheritsProjectAccess == true }
+    /// A strict Reader has no add-ons (`AgentRole.profile(for:addOns:sharedRoots:coordinator:)`).
+    public func resolvedAddOns(in project: Project) -> Set<RoleAddOn> { isStrictReader ? [] : Set((roleAddOns ?? project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:))) }
 }
 
 /// One-time mapping of stored access modes to explicit roles; reversible while the access fields stay populated.

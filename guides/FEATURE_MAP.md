@@ -26,7 +26,8 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | Overview action center & pending questions (вопросы, действия в обзоре) | `Sources/AppUI/OverviewActionCenter.swift`, `Sources/AppUI/OverviewQuestionRow.swift`, `Sources/AppCore/OverviewAction.swift` |
 | Coordinator chat/plan/access control (управление чатами и планами) | `Sources/AppUI/CoordinatorChatControlHandling.swift`, `Sources/AppUI/CoordinatorPlanControlHandling.swift`, `Sources/AppUI/CoordinatorAccessHandling.swift` |
 | Coordinator state file, clean-start context & delivery hold (состояние для координатора, `coordinator_state`, отложенная доставка) | `Sources/AppCore/CoordinatorQueueSnapshot.swift`, `Sources/AppUI/CoordinatorStateHandling.swift`, `Sources/AppCore/CoordinatorDeliveryGuard.swift` |
-| Autonomy events in Overview & on the web (события автономии, «ждёт решения») | `Sources/AppUI/OverviewView.swift`, `Sources/AppUI/OverviewModel.swift`, `Sources/AppUI/WorkspaceModel+RemoteSnapshot.swift` |
+| 2-phase failure wakeup triage & audit chat (фоновый разбор сбоев, audit-чат) | `Sources/AppCore/CoordinatorWakeupTriage.swift`, `Sources/AppUI/CoordinatorWakeupRouter.swift` |
+| Autonomy events & Auto-ready light in Overview and Web (события автономии, «Авто-ready», «ждёт решения») | `Sources/AppUI/OverviewView.swift`, `Sources/AppUI/AutonomyDecisionsView.swift`, `Sources/AppUI/WorkspaceModel+RemoteSnapshot.swift` |
 | Backlog & SuperWiki hub settings (бэклог, хаб задач) | `Sources/AppUI/BacklogSettings.swift`, `Sources/AppCore/BacklogConfig.swift`, `ChatDirectoryRuntime/backlog.py` |
 
 ## 3. Chat Screen, Transcript & Composer

@@ -106,6 +106,13 @@ import AgentContract
                   overviewActions.records.contains(where: { $0.id == request && $0.projectID.uuidString == command.project && $0.digest == digest }),
                   overviewActions.unlock(request) else { throw RemoteFailure.invalidCommand }
             return "submitted"
+        case RemoteControl.cancelAutoReady:
+            guard let itemKey = control.itemKey, !itemKey.isEmpty, command.chat == RemoteControl.autoReadyChatPrefix + itemKey,
+                  let project = state.projects.first(where: { $0.id.uuidString == command.project && !$0.isRemoved }),
+                  state.remoteProjectIDs.contains(project.id.uuidString),
+                  autoReadyOverviewItems(projectID: project.id).contains(where: { $0.id == itemKey && $0.canCancel }) else { throw RemoteFailure.invalidCommand }
+            do { try await autonomyBacklogExecutor.cancelAutoReady(itemKey: itemKey) } catch { throw RemoteFailure.invalidCommand }
+            return "submitted"
         default: throw RemoteFailure.invalidCommand
         }
     }
@@ -536,7 +543,7 @@ import AgentContract
                 return "submitted"
             }
         }
-        guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
+        guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && $0.takesMessages }),
               let project = state.projects.first(where: { $0.id == chat.projectID }),
               !isChangingChat(chat.id), chatIsAvailable(chat.id), chatConnected(chat.id), chatAuthenticated(chat.id) else { throw RemoteFailure.invalidCommand }
         switch command.kind {
@@ -570,8 +577,8 @@ import AgentContract
             let role = try remoteRole(change.options)
             let currentAddOns = chat.resolvedAddOns(in: project)
             let addOns = try remoteAddOns(change.options, allowed: remoteAllowedAddOns(project: project).union(currentAddOns))
-            // Only the coordinator's model may change.
-            if chat.isCoordinator {
+            // Only the model of a strict Reader may change.
+            if chat.isStrictReader {
                 let resolved = chat.resolvedRole(in: project, catalog: roleCatalog)
                 guard (role ?? resolved).id == resolved.id,
                       addOns.map({ $0 == currentAddOns }) != false else { throw RemoteFailure.invalidCommand }
@@ -584,7 +591,7 @@ import AgentContract
             if let requestedEffort { state.chats[index].effort = requestedEffort }
             else if chat.model != selectedModelID { state.chats[index].effort = defaultEffortForModel }
             rememberCoordinatorModel(state.chats[index])
-            if !chat.isCoordinator {
+            if !chat.isStrictReader {
                 state.chats[index].roleID = role?.id
                 state.chats[index].accessMode = role?.legacyAccessMode
                 state.chats[index].inheritsProjectAccess = role == nil

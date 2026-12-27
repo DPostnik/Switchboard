@@ -737,4 +737,58 @@ struct AutonomyLedgerTests {
             }
         }
     }
+
+    @Test func autoReadyLightEnforcesEnabledAtDailyCapAndDemotion() async throws {
+        try await withLedger { ledger, _ in
+            let enabledAt = Date(timeIntervalSince1970: 1_750_000_000)
+            let before = enabledAt.addingTimeInterval(-60)
+            let after = enabledAt.addingTimeInterval(60)
+            let otherProject = UUID()
+            let eval = AutonomyBacklogGroomer.Evaluation(
+                spec: .init(summary: "Light fix", predictedFiles: ["A.swift"], effort: "light"),
+                status: .ready, provenance: .groomerReady, isAutoReadyLightEligible: true
+            )
+
+            // Item groomed BEFORE enabledAt must stay `.groomerReady` (never auto-promote) and be refused by claimBacklogRun.
+            let pre = entry("Pre-rollout", .raw)
+            try await ledger.reconcileBacklogSnapshot(projectID: project, source: "local", items: [pre], now: before)
+            #expect(try await ledger.beginBacklogGrooming(itemKey: pre.itemKey, expectedContentHash: pre.contentHash, now: before))
+            let preProv = try await ledger.finishBacklogGrooming(itemKey: pre.itemKey, expectedContentHash: pre.contentHash, projectID: project,
+                                                                 evaluation: eval, allowAutoReadyLight: true, enabledAt: enabledAt, now: before)
+            #expect(preProv == .groomerReady)
+            #expect(try await ledger.autoReadyLightDailyCount(projectID: project, now: before) == 0)
+            #expect(try await ledger.claimBacklogRun(run(pre), allowAutoReadyLight: true, autoReadyLightEnabledAt: enabledAt) == .notConfirmed)
+
+            // Items 1...5 groomed AFTER enabledAt auto-promote to `.groomerReadyLight`; item 6 hits daily cap and stays `.groomerReady`.
+            let batch = (1...6).map { entry("Light \($0)", .raw) }
+            try await ledger.reconcileBacklogSnapshot(projectID: project, source: "local", items: [pre] + batch, now: after)
+            for (index, itemEntry) in batch.enumerated() {
+                #expect(try await ledger.beginBacklogGrooming(itemKey: itemEntry.itemKey, expectedContentHash: itemEntry.contentHash, now: after))
+                let prov = try await ledger.finishBacklogGrooming(itemKey: itemEntry.itemKey, expectedContentHash: itemEntry.contentHash, projectID: project,
+                                                                  evaluation: eval, allowAutoReadyLight: true, enabledAt: enabledAt, now: after)
+                #expect(prov == (index < 5 ? .groomerReadyLight : .groomerReady))
+            }
+            #expect(try await ledger.autoReadyLightDailyCount(projectID: project, now: after) == 5)
+
+            // Another project has its own 5/day quota.
+            let otherEntry = AutonomyBacklogSnapshotEntry(itemKey: AutonomyBacklogKey.itemKey(projectID: otherProject, source: "local", section: nil, title: "Other"),
+                                                          section: nil, title: "Other", contentHash: "oh", fileTag: .raw)
+            try await ledger.reconcileBacklogSnapshot(projectID: otherProject, source: "local", items: [otherEntry], now: after)
+            #expect(try await ledger.beginBacklogGrooming(itemKey: otherEntry.itemKey, expectedContentHash: otherEntry.contentHash, now: after))
+            #expect(try await ledger.finishBacklogGrooming(itemKey: otherEntry.itemKey, expectedContentHash: otherEntry.contentHash, projectID: otherProject,
+                                                           evaluation: eval, allowAutoReadyLight: true, enabledAt: enabledAt, now: after) == .groomerReadyLight)
+
+            // Rollout gate on claimBacklogRun: kill switch off or newer enabledAt refuses; valid window claims.
+            #expect(try await ledger.claimBacklogRun(run(batch[0]), allowAutoReadyLight: false, autoReadyLightEnabledAt: enabledAt) == .notConfirmed)
+            #expect(try await ledger.claimBacklogRun(run(batch[0]), allowAutoReadyLight: true, autoReadyLightEnabledAt: after.addingTimeInterval(10)) == .notConfirmed)
+            #expect(try await ledger.claimBacklogRun(run(batch[0]), allowAutoReadyLight: true, autoReadyLightEnabledAt: enabledAt) == .claimed)
+
+            // Demoting queued auto-ready item moves it to needs_decision with userUI provenance & groomed phase so it never re-grooms.
+            #expect(try await ledger.demoteAutoReadyBacklogItem(itemKey: batch[1].itemKey, expectedContentHash: batch[1].contentHash, now: after))
+            let demoted = try #require(try await ledger.backlogWorkItems(projectID: project).first { $0.itemKey == batch[1].itemKey })
+            #expect(demoted.backlogStatus == .needsDecision && demoted.statusProvenance == .userUI && demoted.phase == .groomed)
+            #expect(try await ledger.beginBacklogGrooming(itemKey: batch[1].itemKey, expectedContentHash: batch[1].contentHash, now: after) == false)
+            #expect(try await ledger.claimBacklogRun(run(batch[1]), allowAutoReadyLight: true, autoReadyLightEnabledAt: enabledAt) == .notConfirmed)
+        }
+    }
 }

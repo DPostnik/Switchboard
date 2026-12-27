@@ -477,10 +477,15 @@ struct ChatView: View {
             if let chat = model.selectedChat { HighContextNudgeBar(model: model, chat: chat, columnWidth: columnWidth) }
             if model.selectedChatIsArchived, let chat = model.selectedChat {
                 HStack {
-                    Label(L10n.text("Чат в архиве. Полный вывод инструментов сокращён до кратких строк и после восстановления не возвращается.", "This chat is archived. Full tool output was reduced to one-line summaries and does not come back when the chat is restored."), systemImage: "archivebox")
-                    Spacer()
-                    Button(L10n.text("Восстановить", "Restore")) { Task { await model.setChatArchived(chat.id, archived: false) } }
-                        .buttonStyle(AppButtonStyle(kind: .text)).disabled(!model.canExplicitlyDeleteChat(chat.id))
+                    if chat.isWakeupAudit {
+                        Label(CoordinatorWakeupRouter.auditNotice, systemImage: "archivebox").font(.ui(.callout)).foregroundStyle(.secondary)
+                        Spacer()
+                    } else {
+                        Label(L10n.text("Чат в архиве. Полный вывод инструментов сокращён до кратких строк и после восстановления не возвращается.", "This chat is archived. Full tool output was reduced to one-line summaries and does not come back when the chat is restored."), systemImage: "archivebox")
+                        Spacer()
+                        Button(L10n.text("Восстановить", "Restore")) { Task { await model.setChatArchived(chat.id, archived: false) } }
+                            .buttonStyle(AppButtonStyle(kind: .text)).disabled(!model.canExplicitlyDeleteChat(chat.id))
+                    }
                 }.frame(maxWidth: columnWidth).padding(.horizontal, .ui(24)).padding(.vertical, .ui(12))
             }
             BranchChangeBanner(model: model, width: columnWidth)
@@ -514,7 +519,7 @@ struct ChatView: View {
                         .padding(.horizontal, 16).padding(.bottom, 6)
                 }
                 HStack(spacing: .ui(6)) {
-                    if !model.selectedChatIsCoordinator, model.roleSelection != nil || !model.currentAddOns.isEmpty {
+                    if !model.selectedChatIsStrictReader, model.roleSelection != nil || !model.currentAddOns.isEmpty {
                         OverriddenRoleChip(model: model)
                     }
                     if model.currentProjectSupportsVerifyBuild && model.currentChatSkipsVerifyBuild {
@@ -572,7 +577,7 @@ struct ChatView: View {
                 if model.chatID == nil, let project = model.selectedProject, model.gitStatus.status(for: project.path) != nil {
                     NewChatWorkspaceChip(model: model, project: project)
                 }
-                if !model.selectedChatIsCoordinator, model.roleSelection == nil && model.currentAddOns.isEmpty {
+                if !model.selectedChatIsStrictReader, model.roleSelection == nil && model.currentAddOns.isEmpty {
                     QuietFooterMenu(title: model.projectRoleTitle,
                                     systemImage: model.accessMode == .fullAccess ? "lock.open" : "lock") {
                         ChatRoleMenuContent(model: model)

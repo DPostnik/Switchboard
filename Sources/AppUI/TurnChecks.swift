@@ -14,7 +14,7 @@ extension WorkspaceModel {
     /// Checks the chat after `turnCheckDelay`, unless a new turn starts first (`cancelTurnCheck`).
     func scheduleTurnCheck(_ id: String) {
         cancelTurnCheck(id)
-        guard !shuttingDown, !isRoutineChat(id), chat(id)?.isCoordinator != true else { return }
+        guard !shuttingDown, !isRoutineChat(id), chat(id)?.isCoordinator != true, chat(id)?.isWakeupAudit != true else { return }
         // A finished group waits only for this check before its digest.
         let delay = isLastOfCoordinatorGroup(id) ? min(turnCheckDelay, coordinatorAutomation.groupCheckDelay) : turnCheckDelay
         turnCheckTimers[id] = Task { [weak self] in
@@ -36,7 +36,7 @@ extension WorkspaceModel {
     /// Chats that wait by a check of an older build are checked once more. The coordinator never waits for the user by a check.
     func resumeTurnChecks(now: Date = Date()) {
         let hidden = Set(state.projects.filter(\.isHidden).map(\.id))
-        for chat in activeChats where !chat.isCoordinator && !hidden.contains(chat.projectID) && !isBusy(threadID: chat.id) {
+        for chat in activeChats where !chat.isCoordinator && !chat.isWakeupAudit && !hidden.contains(chat.projectID) && !isBusy(threadID: chat.id) {
             let recent = chat.hasUnreadResponse || now.timeIntervalSince(chat.updated) < 24 * 3600
             if chat.currentTurnCheck.map(\.isOutdated) ?? recent { scheduleTurnCheck(chat.id) }
         }
@@ -44,7 +44,7 @@ extension WorkspaceModel {
 
     /// False when an exact rule already decides the chat's state; `ChatState` lets a question win only over the rest.
     func needsTurnCheck(_ id: String) -> Bool {
-        guard let chat = chat(id), !chat.isArchived, !chat.isCoordinator, chat.currentTurnCheck?.isOutdated != false, !isRoutineChat(id),
+        guard let chat = chat(id), !chat.isArchived, !chat.isCoordinator, !chat.isWakeupAudit, chat.currentTurnCheck?.isOutdated != false, !isRoutineChat(id),
               !isCrossReviewActive(chatID: id) else { return false }
         return switch chatState(chat, chatStateContext()) {
         // Only an outdated check gets here with `reply`.
@@ -66,7 +66,7 @@ extension WorkspaceModel {
     }
 
     private func performTurnCheck(_ id: String) async -> TurnCheck? {
-        guard !Task.isCancelled, !shuttingDown, let chat = chat(id), !chat.isCoordinator, !isCrossReviewActive(chatID: id) else { return nil }
+        guard !Task.isCancelled, !shuttingDown, let chat = chat(id), !chat.isCoordinator, !chat.isWakeupAudit, !isCrossReviewActive(chatID: id) else { return nil }
         if let check = chat.currentTurnCheck, !check.isOutdated { return check }
         let outcome = await triageTurn(chat)
         guard !Task.isCancelled, !isBusy(threadID: id), !isCodingWorkerActive(chatID: id), !isCrossReviewActive(chatID: id),

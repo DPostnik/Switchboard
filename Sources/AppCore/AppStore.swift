@@ -433,7 +433,8 @@ public actor AppStore {
         if !previous.isEmpty {
             for chat in state.chats {
                 if let existing = previous[chat.id] {
-                    guard existing.session == chat.nativeSession else { throw ConversationIdentity.invalidStorage }
+                    // Only a wakeup log gets its engine session later (`save(_:movingTranscriptOf:to:)`).
+                    guard existing.session == chat.nativeSession || chat.isWakeupAudit else { throw ConversationIdentity.invalidStorage }
                 }
             }
         }
@@ -461,6 +462,31 @@ public actor AppStore {
         }
         timing.mark("write")
         timing.log("state.save bytes=\(bytes.count)")
+    }
+    /// Saves a state in which the chat has another engine session, together with the chat's transcript under that session: a
+    /// transcript of any other one is refused.
+    public func save(_ state: SavedState, movingTranscriptOf id: String, to source: AgentSessionReference) throws {
+        let migrated = try ConversationIdentity.migrated(state)
+        let bytes = try Self.stableEncoder.encode(migrated)
+        try withDatabase { conn in
+            let moved = try transcriptEntry(conn, id).map { _ in
+                let old = try materialized(id).snapshot
+                return AgentTranscriptSnapshot(conversation: old.conversation, source: source, revision: old.revision, capturedAt: old.capturedAt,
+                                               completeness: old.completeness, items: old.items)
+            }
+            try transaction(conn, failure: ClientFailure(L10n.text("Не удалось сохранить историю чата", "Could not save the chat history"))) {
+                try putApp(conn, bytes: bytes, state: migrated)
+                guard let moved else { return }
+                try putRaw(conn, key: "transcript:" + id, bytes: JSONEncoder().encode(moved))
+                try putRaw(conn, key: "transcript-revision:" + id, bytes: JSONEncoder().encode(TranscriptStamp(moved)))
+            }
+            app = CachedApp(bytes: bytes, state: migrated)
+            guard let moved else { return }
+            cancelFlush(id)
+            stamps[id] = TranscriptStamp(moved)
+            try insertEntry(conn, id, TranscriptEntry(snapshot: moved, capturedAt: moved.capturedAt))
+            transcriptRevisions[id, default: 0] += 1
+        }
     }
     public func saveDeletingChat(_ state: SavedState, threadID: String, handoffID: UUID? = nil) throws {
         let migrated = try ConversationIdentity.migrated(state)

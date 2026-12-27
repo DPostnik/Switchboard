@@ -5,7 +5,8 @@ import AgentContract
 
 @MainActor extension WorkspaceModel {
     func chatDirectoryArguments(for id: String, scheduled: Bool = false, script: URL? = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/server.py")) -> [String]? {
-        guard let chat = chat(id), traits(chat.nativeSession?.connection).contains(.chatDirectory),
+        // A wakeup log holds untrusted output, so its reader gets no tools of the app.
+        guard let chat = chat(id), !chat.isWakeupAudit, traits(chat.nativeSession?.connection).contains(.chatDirectory),
               let script, FileManager.default.fileExists(atPath: script.path) else { return nil }
         let root = Locations.root.path
         let project = state.projects.first { $0.id == chat.projectID }
@@ -129,6 +130,7 @@ import AgentContract
     /// Remembers the chats the user names in a message to this chat (`switchboard-chat:<ID>`, a chat ID or its agent
     /// session ID), so this chat may inspect them. IDs of unknown chats are ignored.
     func noteChatReferences(chatID: String, text: String) {
+        guard chat(chatID)?.isWakeupAudit != true else { return }
         let found = ChatReferences.identifiers(in: text)
         var named = found.compactMap { id in
             let chatIDs = [id] + ChatLink.knownIDPrefixes.map { $0 + id }
@@ -151,16 +153,17 @@ import AgentContract
     /// Rewrites the snapshot the chat directory server reads; removes it when no active chat exists.
     func refreshChatDirectory(now: Date = Date(), file customFile: URL? = nil) async {
         let file = customFile ?? chatDirectoryFile
-        guard activeChats.contains(where: { !$0.isScheduledRecord }) else {
+        let listed = activeChats.filter { !$0.isScheduledRecord && !$0.isWakeupAudit }
+        guard !listed.isEmpty else {
             directoryHistoryCache.removeAll()
             lastChatDirectoryContent = nil
             await ChatDirectory.removeAsync(at: file); return
         }
-        let activeIDs = Set(activeChats.lazy.filter { !$0.isScheduledRecord }.map(\.id))
+        let activeIDs = Set(listed.lazy.map(\.id))
         directoryHistoryCache = directoryHistoryCache.filter { activeIDs.contains($0.key) }
         let context = chatStateContext()
         var entries: [ChatDirectory.Entry] = []
-        for chat in activeChats where !chat.isScheduledRecord {
+        for chat in listed {
             let messages: [TranscriptItem]
             if let cached = directoryHistoryCache[chat.id], cached.updated == chat.updated { messages = cached.messages }
             else {

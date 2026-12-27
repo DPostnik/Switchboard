@@ -310,7 +310,7 @@ import AgentContract
     private func drainQueue(threadID: String) async {
         let run = runs[threadID] ?? ChatRunState()
         guard !codingWorkerHoldsChat(threadID),
-              chatIsAvailable(threadID), !isChangingChat(threadID), !isArchived(threadID), !run.queuePaused, !run.running, !run.sending, chatConnected(threadID), chatAuthenticated(threadID),
+              chatIsAvailable(threadID), !isChangingChat(threadID), chat(threadID)?.takesMessages == true, !run.queuePaused, !run.running, !run.sending, chatConnected(threadID), chatAuthenticated(threadID),
               let next = queuedMessages.first(where: { $0.threadID == threadID }),
               let project = state.projects.first(where: { $0.id == next.projectID }) else { return }
         let nextProject = project

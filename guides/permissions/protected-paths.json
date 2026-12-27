@@ -36,6 +36,7 @@
     "**/Models.swift",
     "**/CoordinatorAccessHandling.swift",
     "**/CoordinatorEventRouter.swift",
+    "**/CoordinatorWakeup*.swift",
     "**/CoordinatorAutomation.swift",
     "**/CoordinatorPlanControlHandling.swift",
     "**/CoordinatorChatControl*.swift",

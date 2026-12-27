@@ -84,8 +84,24 @@ export interface RemoteProject {
   waiting?: RemoteWaitingItem[] | null
   /** The latest events of the Mac's autonomy, resolved ones too; absent on older hosts. */
   autonomyEvents?: RemoteAutonomyEvent[] | null
+  /** Rollout-safe auto-ready light items (queued, running, finished) with 1-click Cancel; absent when empty or on older hosts. */
+  autoReadyItems?: RemoteAutoReadyItem[] | null
   /** The Overview module. Its presence also means that the Mac and the cloud accept `control` commands. */
   overview?: RemoteOverview | null
+}
+
+/** One rollout-safe auto-ready light backlog item shown in the Overview Auto-ready section. */
+export interface RemoteAutoReadyItem {
+  id: string
+  title: string
+  summary?: string | null
+  /** `queued`, `running`, or `finished`. */
+  state: 'queued' | 'running' | 'finished' | string
+  branch?: string | null
+  chatID?: string | null
+  canRestoreChat?: boolean | null
+  canCancel: boolean
+  at: string
 }
 
 /** Something the Mac did or could not do without the user. */
@@ -551,6 +567,8 @@ export interface RemoteChat {
   chatSearch?: boolean | null
   /** The Overview coordinator: its handoffs never keep its own model. */
   coordinator?: boolean | null
+  /** Archived wakeup audit log: hidden from sidebar/chat lists, openable by link. */
+  wakeupAudit?: boolean | null
   pinned?: boolean | null
   keepActive?: boolean | null
   updated?: string | null

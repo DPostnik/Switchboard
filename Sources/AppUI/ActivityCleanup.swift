@@ -30,7 +30,7 @@ extension WorkspaceModel {
             && [.queued, .reading, .generating].contains(archiveSummaries[id]?.status ?? .stale)
         let connection = chat.nativeSession?.connection
         let hasClient = connection.flatMap { client($0) } != nil
-        let session = hasClient && traits(connection).contains(.adapterHistory) && !summaryInProgress && agentState(connection).connected && chat.historyReduced != true
+        let session = hasClient && traits(connection).contains(.adapterHistory) && !summaryInProgress && agentState(connection).connected && chat.historyReduced != true && !chat.isWakeupAudit
             ? chat.nativeSession : nil
         return (true, session)
     }

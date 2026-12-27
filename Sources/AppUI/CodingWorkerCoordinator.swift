@@ -170,6 +170,7 @@ import AppTranscript
               state.chats[chatIndex].nativeSession?.connection.agent == .antigravity,
               state.chats[chatIndex].useSubagents != false,
               !state.chats[chatIndex].isCoordinator,
+              !state.chats[chatIndex].isWakeupAudit,
               let project = state.projects.first(where: { $0.id == state.chats[chatIndex].projectID }),
               let cwd = workingDirectory(forChat: chatID) else { return }
 

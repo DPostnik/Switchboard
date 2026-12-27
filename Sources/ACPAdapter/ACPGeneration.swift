@@ -12,13 +12,13 @@ struct ACPGenerationRejection: Error, Sendable {
     let reason: AgentRejection
 }
 
-/// Dedicated, read-only, tool-free ACP generation worker for Antigravity live progress digests, isolated plan reviews, incident diagnoses, fix evaluations and backlog grooming.
+/// Dedicated, read-only, tool-free ACP generation worker for Antigravity live progress digests, isolated plan reviews, incident diagnoses, fix evaluations, backlog grooming and wakeup triage.
 /// Runs inside a minimal `nono` external boundary when available (empty `0o700` workspace, no project access,
 /// no shell, no MCP servers, no Keychain) and fails closed on any tool call or permission prompt.
 actor ACPGenerationRunner {
     /// What the worker generates: limits, output contract and user-facing wording.
     enum Purpose: Sendable {
-        case turnProgress, planReview, autonomyIncidentTriage, autonomyFixEvaluate, autonomyBacklogGroom
+        case turnProgress, planReview, autonomyIncidentTriage, autonomyFixEvaluate, autonomyBacklogGroom, coordinatorWakeupTriage
 
         /// One worker, one session and exactly the requested model for one request.
         var isOneShot: Bool { self != .turnProgress }
@@ -26,7 +26,7 @@ actor ACPGenerationRunner {
             switch self {
             case .turnProgress: .seconds(45)
             case .planReview: .seconds(600)
-            case .autonomyIncidentTriage, .autonomyFixEvaluate, .autonomyBacklogGroom: .seconds(90)
+            case .autonomyIncidentTriage, .autonomyFixEvaluate, .autonomyBacklogGroom, .coordinatorWakeupTriage: .seconds(90)
             }
         }
         var maxOutputBytes: Int {
@@ -36,6 +36,7 @@ actor ACPGenerationRunner {
             case .autonomyIncidentTriage: AutonomyIncidentTriage.maximumOutputBytes
             case .autonomyFixEvaluate: AutonomyFixEvaluator.maximumOutputBytes
             case .autonomyBacklogGroom: AutonomyBacklogGroomer.maximumOutputBytes
+            case .coordinatorWakeupTriage: CoordinatorWakeupTriage.maximumOutputBytes
             }
         }
         /// The input's heading in the prompt, with and without the instructions in the system prompt.
@@ -46,6 +47,7 @@ actor ACPGenerationRunner {
             case .autonomyIncidentTriage: ("Diagnose the incident in the following evidence block and answer with the required JSON object only:", "Incident evidence:")
             case .autonomyFixEvaluate: ("Evaluate the candidate fix in the following evidence blocks and answer with the required JSON object only:", "Candidate fix evidence:")
             case .autonomyBacklogGroom: ("Prepare the backlog item in the following block and answer with the required JSON object only:", "Backlog item block:")
+            case .coordinatorWakeupTriage: ("Choose the next step for the failure in the following evidence block and answer with the required JSON object only:", "Failure evidence:")
             }
         }
         var ru: (name: String, genitive: String) {
@@ -55,6 +57,7 @@ actor ACPGenerationRunner {
             case .autonomyIncidentTriage: ("Диагностика сбоя", "диагностики сбоя")
             case .autonomyFixEvaluate: ("Проверка исправления", "проверки исправления")
             case .autonomyBacklogGroom: ("Подготовка задачи", "подготовки задачи")
+            case .coordinatorWakeupTriage: ("Разбор остановки", "разбора остановки")
             }
         }
         var en: (name: String, inline: String) {
@@ -64,6 +67,7 @@ actor ACPGenerationRunner {
             case .autonomyIncidentTriage: ("Incident diagnosis", "incident diagnosis")
             case .autonomyFixEvaluate: ("Fix evaluation", "fix evaluation")
             case .autonomyBacklogGroom: ("Backlog grooming", "backlog grooming")
+            case .coordinatorWakeupTriage: ("Wakeup triage", "wakeup triage")
             }
         }
         func validate(_ text: String) throws {
@@ -73,6 +77,7 @@ actor ACPGenerationRunner {
             case .autonomyIncidentTriage: _ = try ACPGenerationRunner.diagnosis(text)
             case .autonomyFixEvaluate: _ = try ACPGenerationRunner.evaluation(text)
             case .autonomyBacklogGroom: _ = try ACPGenerationRunner.grooming(text)
+            case .coordinatorWakeupTriage: _ = try ACPGenerationRunner.wakeupVerdict(text)
             }
         }
     }
@@ -86,6 +91,9 @@ actor ACPGenerationRunner {
     }
     static func grooming(_ text: String) throws -> AgentBacklogGroomingOutcome {
         try AutonomyBacklogGroomer.validate(TurnProgress.extractJSONObject(from: text))
+    }
+    static func wakeupVerdict(_ text: String) throws -> CoordinatorWakeupVerdict {
+        try CoordinatorWakeupTriage.validate(TurnProgress.extractJSONObject(from: text))
     }
 
     static let defaultIdleTimeout: Duration = .seconds(180)

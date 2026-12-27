@@ -67,9 +67,10 @@ export function compareSidebarChats(a: RemoteChat, b: RemoteChat): number {
   return 0
 }
 
-/** All listed chats of the device (macOS and web), optionally filtered by project and sorted in macOS sidebar order. */
+/** All listed chats of the device (macOS and web), optionally filtered by project and sorted in macOS sidebar order.
+ *  Wakeup audit logs stay excluded from the sidebar while remaining openable by direct link. */
 export function listedChats(device: RemoteDevice | undefined, project?: string | null): RemoteChat[] {
-  const chats = (device?.snapshot.chats ?? []).filter((chat) => !project || chat.project.toLowerCase() === project.toLowerCase())
+  const chats = (device?.snapshot.chats ?? []).filter((chat) => chat.wakeupAudit !== true && (!project || chat.project.toLowerCase() === project.toLowerCase()))
   return project ? [...chats].sort(compareSidebarChats) : chats
 }
 

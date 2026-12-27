@@ -473,7 +473,7 @@ struct ChatRunState: Equatable {
     let autonomyTriage = AutonomyTriageRuntime()
     let autonomyBacklogGrooming = AutonomyBacklogGroomingRuntime()
     let autonomyWatchdog: AutonomyWatchdogRuntime
-    let userActivityClock = UserActivityClock()
+    var userActivityClock = UserActivityClock()
     lazy var autonomyEngine = AutonomySelfHealingEngine(model: self)
     lazy var planQueue = AutonomyPlanQueueReconciler(model: self)
     lazy var autonomyBacklogExecutor = AutonomyBacklogExecutor(model: self)
@@ -910,14 +910,15 @@ struct ChatRunState: Equatable {
     var currentUsage: UsageSnapshot? { chatID.flatMap { usage[$0] } }
     var canSend: Bool { selectedChat?.isScheduledRecord != true && (chatID.map { chatIsAvailable($0) } ?? isRegistered(currentAgent)) && canSendToSelectedArchive && !isChangingChat(currentRunKey) && currentAgentConnected && currentAgentAuthenticated && roleRefusal.isEmpty && selectedProject != nil && !sending && !creatingWorktree && !loadingChat && composer.hasMessage }
     /// Sending to an archived chat restores it first, so it needs what Restore needs. An archived coordinator is never restored by a message.
+    /// A wakeup log takes the message in the archive.
     private var canSendToSelectedArchive: Bool {
-        guard let chat = selectedChat, chat.isArchived else { return true }
+        guard let chat = selectedChat, !chat.takesMessages else { return true }
         return !chat.isCoordinator && canExplicitlyDeleteChat(chat.id)
     }
     /// True when the open chat has a started session and is idle enough to compact its context.
     var canCompactCurrentChat: Bool {
         guard let thread = chatID, let chat = chat(thread), chat.nativeSession != nil else { return false }
-        return !chat.isScheduledRecord && chatIsAvailable(thread) && !selectedChatIsArchived
+        return !chat.hasNoEngineSession && chatIsAvailable(thread) && chat.takesMessages
             && !isChangingChat(thread) && currentAgentConnected && currentAgentAuthenticated
             && roleRefusal.isEmpty && selectedProject != nil && !busy && !sending && !loadingChat
             && !shuttingDown && visibleQueue.isEmpty && currentAction == nil
@@ -1555,8 +1556,8 @@ struct ChatRunState: Equatable {
             }
         }
         guard selectionGeneration == generation else { return }
-        // A scheduled-run record has no engine session; local history is its complete source.
-        if chat.isScheduledRecord { localHistoryNotice = nil; return }
+        // Without an engine session local history is the complete source.
+        if chat.hasNoEngineSession { localHistoryNotice = nil; return }
         let eventRevision = historyEventRevisions[chat.id, default: 0]
         if !isBusy(threadID: chat.id), runs[chat.id]?.sending != true, chatConnected(chat.id),
            savedCompleteness == .complete, syncedHistoryRevisions[chat.id] == eventRevision {
@@ -1575,7 +1576,7 @@ struct ChatRunState: Equatable {
                 let timings = try await self.store.loadTimings(threadID: chat.id)
                 let sent = await self.coordinatorSent(chat.id)
                 guard !Task.isCancelled, self.selectionGeneration == generation else { return }
-                let turns = LocalHistory.applyOrigin(to: planned, records: sent, previous: self.items)
+                let turns = Self.keepingWakeupLog(of: chat, from: self.items, in: LocalHistory.applyOrigin(to: planned, records: sent, previous: self.items))
                 guard self.historyEventRevisions[chat.id, default: 0] == eventRevision else { return }
                 let speaker = self.agentName(session.connection)
                 var loaded = turns.flatMap { turn in
@@ -1622,6 +1623,12 @@ struct ChatRunState: Equatable {
             return []
         }
     }
+    /// The engine does not know the log that stands before the user's first message in it.
+    private static func keepingWakeupLog(of chat: Chat, from stored: [TranscriptItem], in turns: [AgentHistoryTurn]) -> [AgentHistoryTurn] {
+        guard chat.isWakeupAudit else { return turns }
+        let log = CoordinatorWakeupRouter.log(of: chat.id, in: stored)
+        return log.isEmpty ? turns : [AgentHistoryTurn(id: chat.id, items: log, startedAt: nil, completedAt: nil, duration: nil, isComplete: true)] + turns
+    }
     private func setTurnInFlight(_ turn: String?, chatID: String) {
         guard let index = chatIndex(chatID), state.chats[index].turnInFlightID != turn else { return }
         state.chats[index].turnInFlightID = turn
@@ -1635,7 +1642,7 @@ struct ChatRunState: Equatable {
     func backfillHistory(_ chats: [Chat]) async {
         for chat in chats {
             guard !Task.isCancelled else { return }
-            guard !chat.isScheduledRecord, !chat.isArchived, chatConnected(chat.id) else { continue }
+            guard !chat.hasNoEngineSession, chat.takesMessages, chatConnected(chat.id) else { continue }
             guard chatIsAvailable(chat.id), !isBusy(threadID: chat.id),
                   hasChat(chat.id), !isChangingChat(chat.id) else { continue }
             let eventRevision = historyEventRevisions[chat.id, default: 0]
@@ -1651,8 +1658,8 @@ struct ChatRunState: Equatable {
                 // Plans live only in the stored transcript; keep them when it is rewritten from the engine's history.
                 let stored = (try? await store.loadTranscript(conversationID: chat.id)).flatMap { $0 }.map(LocalHistory.items) ?? []
                 let kept = AnchoredCoordinatorDigest.carry(from: await coordinatorDigests(chat), into: AgentPlan.carry(from: stored, into: history))
-                let turns = LocalHistory.applyOrigin(to: kept,
-                                                     records: await coordinatorSent(chat.id), previous: stored)
+                let turns = Self.keepingWakeupLog(of: chat, from: stored, in: LocalHistory.applyOrigin(to: kept,
+                                                     records: await coordinatorSent(chat.id), previous: stored))
                 let timings = try await store.loadTimings(threadID: chat.id)
                 // Encoding a long transcript takes tens of milliseconds; on the main actor it made scrolling stutter.
                 let conversation = ConversationID(chat.id)
@@ -1690,7 +1697,7 @@ struct ChatRunState: Equatable {
         manuallyNamedChatIDs.insert(id)
         await cancelChatTitle(id)
         do {
-            if !isScheduledRecord(id) { try await clientForChat(id).rename(sessionForChat(id), title: title) }
+            if !hasNoEngineSession(id) { try await clientForChat(id).rename(sessionForChat(id), title: title) }
             if let i = chatIndex(id) { state.chats[i].title = title; persist() }
             // A name given before the generated title arrived (which it cancels) names the worktree branch instead.
             settleWorktreeBranch(id)
@@ -1717,7 +1724,7 @@ struct ChatRunState: Equatable {
     }
     /// The user confirmed the deletion, and `deleteChat` stops the chat's background work itself, so that work does not block it.
     func canExplicitlyDeleteChat(_ id: String) -> Bool {
-        (chatConnected(id) || isScheduledRecord(id)) && hasChat(id) &&
+        (chatConnected(id) || hasNoEngineSession(id)) && hasChat(id) &&
         !isChangingChat(id) && !isSummarizingArchiveChat(id) && !isBusy(threadID: id) &&
         runs[id]?.sending != true && !pending.contains(where: { $0.threadID == id })
     }
@@ -1729,7 +1736,7 @@ struct ChatRunState: Equatable {
         var targets: [(id: String, client: AgentClient, session: AgentSessionReference, record: Bool)] = []
         for id in ids {
             guard canArchiveChat(id), let client = try? clientForChat(id), let session = try? sessionForChat(id) else { failures.append(archiveBlockReason(id)); continue }
-            targets.append((id, client, session, isScheduledRecord(id)))
+            targets.append((id, client, session, hasNoEngineSession(id)))
         }
         let targetIDs = Set(targets.map(\.id))
         archivingChatIDs.formUnion(targetIDs)
@@ -1775,13 +1782,15 @@ struct ChatRunState: Equatable {
     }
     private func confirmChatArchived(_ id: String, archived: Bool, revealArchive: Bool, source: ArchiveActionSource, openRestored: Bool) async -> Bool {
         guard canExplicitlyDeleteChat(id), isArchived(id) != archived else { return false }
+        // A wakeup log never leaves the archive.
+        if !archived, chat(id)?.isWakeupAudit == true { return false }
         if archived, let reason = archiveBlockReason(id) { error = reason; return false }
         if !archived, let refusal = coordinatorRestoreRefusal(id) { error = refusal; return false }
         archivingChatIDs.insert(id)
         pauseQueue(id, owner: .user)
         defer { archivingChatIDs.remove(id) }
         do {
-            if !isScheduledRecord(id) { try await clientForChat(id).setArchived(archived, session: sessionForChat(id)) }
+            if !hasNoEngineSession(id) { try await clientForChat(id).setArchived(archived, session: sessionForChat(id)) }
         } catch {
             self.error = (archived ? L10n.text("Не удалось подтвердить архивирование: ", "Could not confirm archiving: ") : L10n.text("Не удалось подтвердить восстановление: ", "Could not confirm restoring: ")) + error.localizedDescription
             return false
@@ -1888,7 +1897,7 @@ struct ChatRunState: Equatable {
         pauseQueue(id, owner: .user)
         defer { deletingChatIDs.remove(id) }
         do {
-            if !isScheduledRecord(id) { try await clientForChat(id).delete(sessionForChat(id)) }
+            if !hasNoEngineSession(id) { try await clientForChat(id).delete(sessionForChat(id)) }
         } catch {
             // Keep the chat and queue on any unconfirmed server result. Never retry deletion.
             pauseQueue(id, owner: .user)
@@ -1955,6 +1964,8 @@ struct ChatRunState: Equatable {
     }
     /// The coordinator's role and add-ons are fixed: a strict Reader (user decision 2026-12-26).
     var selectedChatIsCoordinator: Bool { selectedChat?.isCoordinator == true }
+    /// Its role and add-ons are fixed.
+    var selectedChatIsStrictReader: Bool { selectedChat?.isStrictReader == true }
     /// The explicit role picked for the project's next new chat, if it still exists in the catalog.
     func newChatRole(for project: Project) -> AgentRole? { roleCatalog.role(newChatRoles[project.id]) }
     var accessMode: AccessMode { currentRole.legacyAccessMode }
@@ -1972,13 +1983,13 @@ struct ChatRunState: Equatable {
     /// Dimensions the current agent can only approximate for the current role; shown, never silently downgraded.
     var roleApproximations: [AgentPermissionDimension] {
         guard roleRefusal.isEmpty, let project = state.projects.first(where: { $0.id == projectID }) else { return [] }
-        return agentState(currentAgent).descriptor?.permissions.approximations(currentRole.profile(for: project, addOns: currentAddOns, sharedRoots: sharedRoots, coordinator: selectedChatIsCoordinator, catalog: roleCatalog)) ?? []
+        return agentState(currentAgent).descriptor?.permissions.approximations(currentRole.profile(for: project, addOns: currentAddOns, sharedRoots: sharedRoots, coordinator: selectedChatIsStrictReader, catalog: roleCatalog)) ?? []
     }
     /// Role properties the current agent needs and the current role lacks; the agent would refuse the turn, so the
     /// composer says so and does not send.
     var roleRefusal: [AgentRoleRequirement] {
         guard let project = state.projects.first(where: { $0.id == projectID }) else { return [] }
-        return agentState(currentAgent).descriptor?.permissions.unmet(currentRole.profile(for: project, addOns: currentAddOns, sharedRoots: sharedRoots, coordinator: selectedChatIsCoordinator, catalog: roleCatalog)) ?? []
+        return agentState(currentAgent).descriptor?.permissions.unmet(currentRole.profile(for: project, addOns: currentAddOns, sharedRoots: sharedRoots, coordinator: selectedChatIsStrictReader, catalog: roleCatalog)) ?? []
     }
     var roleRefusalNotice: String {
         let names = roleRefusal.map(Self.requirementTitle).joined(separator: ", ")
@@ -2002,7 +2013,7 @@ struct ChatRunState: Equatable {
     }
     /// Turns one add-on on or off for the selected chat (from the next message) or for the new chat.
     func toggleAddOn(_ addOn: RoleAddOn) {
-        guard !busy, !sending, !isChangingChat(currentRunKey), !selectedChatIsCoordinator else { return }
+        guard !busy, !sending, !isChangingChat(currentRunKey), !selectedChatIsStrictReader else { return }
         var addOns = currentAddOns
         if addOns.contains(addOn) { addOns.remove(addOn) } else { addOns.insert(addOn) }
         if let index = chatID.flatMap(chatIndex) {
@@ -2039,7 +2050,7 @@ struct ChatRunState: Equatable {
     /// A chat's role (nil follows the project). For a new chat it is the role of the chat being created only;
     /// the project default changes in the project settings (`updateProjectRoles`). The legacy mode stays in step for the phone.
     func selectRole(_ id: String?) {
-        guard !busy, !sending, !isChangingChat(currentRunKey), !selectedChatIsCoordinator else { return }
+        guard !busy, !sending, !isChangingChat(currentRunKey), !selectedChatIsStrictReader else { return }
         guard id == nil || roleCatalog.role(id) != nil else { return }
         if let index = chatID.flatMap(chatIndex) {
             state.chats[index].roleID = id
@@ -2066,8 +2077,9 @@ struct ChatRunState: Equatable {
     var deferredChatReferences: [String: [String]] = [:]
     func send() async {
         guard canSend, let project = selectedProject else { return }
+        userActivityClock.recordLocalActivity()
         // The text stays in the composer until the agent confirms that the chat left the archive.
-        if let thread = chatID, isArchived(thread) {
+        if let thread = chatID, chat(thread)?.takesMessages == false {
             let selection = selectionGeneration
             guard await setChatArchived(thread, archived: false, revealArchive: false, source: .send, openRestored: true),
                   selectionGeneration == selection, chatID == thread, !isArchived(thread), canSend else { return }
@@ -2089,7 +2101,7 @@ struct ChatRunState: Equatable {
         }
         let text = composer.text; composer.text = ""
         if text.trimmingCharacters(in: .whitespacesAndNewlines) == "/compact",
-           let thread = chatID, !busy, visibleQueue.isEmpty, !shuttingDown, supportsRPCCompaction(thread) {
+           let thread = chatID, !busy, visibleQueue.isEmpty, !shuttingDown, !hasNoEngineSession(thread), supportsRPCCompaction(thread) {
             await compactCurrentChat()
             return
         }
@@ -2178,6 +2190,10 @@ struct ChatRunState: Equatable {
         var checkpointTask: Task<Void, Never>?
         var checkpointChatID: String?
         var inFlight: (chat: String, previous: String?)?
+        /// The first message in a wakeup log: what stood for its session before.
+        var auditPlaceholder: AgentSessionReference?
+        var auditLog = ""
+        let isWakeupAudit = threadID.flatMap { chat($0) }?.isWakeupAudit == true
         // The user's own messages are stored without an origin, as they were before it existed.
         let storedOrigin = origin == .user ? nil : origin
         defer {
@@ -2221,7 +2237,7 @@ struct ChatRunState: Equatable {
             ?? newChatAddOns[project.id] ?? Set((project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:)))
         let explicitNewChatAddOns = scheduledRun == nil && threadID == nil ? newChatAddOns[project.id] : nil
         let roleAccess = role.profile(for: accessProject(project, for: threadID.flatMap { chat($0) }), addOns: addOns, sharedRoots: sharedRoots,
-                                      coordinator: scheduledRun == nil && threadID.flatMap { chat($0) }?.isCoordinator == true, catalog: roleCatalog)
+                                      coordinator: scheduledRun == nil && threadID.flatMap { chat($0) }?.isStrictReader == true, catalog: roleCatalog)
         let baseAccess = ManagedJob.applyingRemoteConnectors(scheduledRun != nil && scheduledAllowRemoteConnectors, to: roleAccess)
         let access = RemoteAttachmentInbox.access(baseAccess, project: project.id, projectPath: threadID.flatMap { workingDirectory(forChat: $0) } ?? project.path, chat: scheduledRun == nil ? threadID : nil)
         let useSubagents: Bool?
@@ -2250,6 +2266,10 @@ struct ChatRunState: Equatable {
             let reservedChatID = threadID ?? UUID().uuidString
             var author = threadID.flatMap(connectionOfChat) ?? newConnection
             if scheduledRun == nil, handoffContext == nil, let invocation = PlanReview.Invocation(text) {
+                guard !isWakeupAudit else {
+                    throw ClientFailure(L10n.text("В журнале разбора сбоя кросс-ревью не запускается. Начни его в обычном чате.",
+                                                  "Cross-review does not run in the log of a failure. Start it in an ordinary chat."))
+                }
                 if let invalid = invocation.invalidOption {
                     throw ClientFailure(L10n.text("Недопустимый параметр команды кросс-ревью: \(invalid).",
                                                   "Invalid cross-review option: \(invalid)."))
@@ -2431,6 +2451,15 @@ struct ChatRunState: Equatable {
                 try await store.save(state)
             }
             guard let id else { throw ClientFailure(L10n.text("Не выбран разговор", "No conversation selected")) }
+            if let log = chat(id), log.hasSyntheticAuditSession {
+                auditPlaceholder = log.nativeSession
+                auditLog = CoordinatorWakeupRouter.log(of: id, in: try await store.loadTranscript(conversationID: id).map(LocalHistory.items) ?? []).map(\.text).joined(separator: "\n\n")
+                let session = try await client.createSession(projectPath: workingDirectory, permissions: access, model: effectiveModel, route: route,
+                                                             userChromeGrant: userChromeGrant, mailGrant: mailGrant)
+                guard ConversationIdentity.appID(for: session.nativeID, in: state, connection: session.connection) == nil else { throw ConversationIdentity.invalidStorage }
+                try await setWakeupAuditSession(id, session, userJoined: true)
+                loadedThreads.insert(id)
+            }
             if !loadedThreads.contains(id), handoffContext == nil {
                 try await client.resume(sessionForChat(id), projectPath: workingDirectory, permissions: access, route: route,
                                         kind: scheduledRun == nil ? .interactive : .scheduled, userChromeGrant: userChromeGrant,
@@ -2445,14 +2474,15 @@ struct ChatRunState: Equatable {
                 guard !schedulerStopping else { throw CancellationError() }
             }
             let planPrompt: String? = {
-                guard scheduledRun == nil, handoffContext == nil, reviewChat == nil,
+                guard scheduledRun == nil, handoffContext == nil, reviewChat == nil, !isWakeupAudit,
                       let planInvocation = HandoffPlanInvocation(text) else { return nil }
                 let skillURL = Bundle.main.resourceURL?.appendingPathComponent("Skills/handoff-plan/SKILL.md")
                 let markdown = skillURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
                 return planInvocation.prompt(skillMarkdown: markdown)
             }()
             let authorPrompt = reviewChat.flatMap { crossReviews[$0]?.prompt } ?? planPrompt ?? text
-            var outgoing = afterInterrupt ? InterruptedTurnNote.applying(InterruptedTurnNote.text, to: authorPrompt) : authorPrompt
+            let auditedPrompt = auditLog.isEmpty ? authorPrompt : WakeupAuditLogNote.applying(log: auditLog, nonce: HandoffPlan.randomNonceHex12(), to: authorPrompt)
+            var outgoing = afterInterrupt ? InterruptedTurnNote.applying(InterruptedTurnNote.text, to: auditedPrompt) : auditedPrompt
             // Before the launch arguments are built: a newly named chat attaches `inspect_chat` to this turn.
             if scheduledRun == nil && handoffContext == nil { noteChatReferences(chatID: id, text: text) }
             if let scheduledBrowserImport, scheduledRun != nil, state.browserEnabled == true {
@@ -2549,7 +2579,7 @@ struct ChatRunState: Equatable {
                 project: project,
                 roleID: targetRoleID,
                 useSubagents: useSubagents,
-                isInteractive: scheduledRun == nil && chat(id)?.chatSearch != true && chat(id)?.isCoordinator != true
+                isInteractive: scheduledRun == nil && chat(id)?.chatSearch != true && chat(id)?.isStrictReader != true
             )
             // Before the message leaves: the agent may call a tool before the send returns.
             coordinator.beginTurn(chatID: id, localID: localID)
@@ -2569,6 +2599,7 @@ struct ChatRunState: Equatable {
             outcome = submittedTurn == nil ? .unknown : .accepted
             coordinator.confirmTurn(localID: localID, turnID: submittedTurn)
             if outcome == .accepted { markCoordinatorDigestsSent(digestIDs) }
+            if isWakeupAudit, origin == .user { wakeups.resolveEvents(ofAudit: id) }
             if threadID == nil && scheduledRun == nil {
                 generateChatTitle(id, firstMessage: text, model: effectiveModel, route: route)
             }
@@ -2614,6 +2645,11 @@ struct ChatRunState: Equatable {
         } catch {
             // The engine took the message, but a step after it failed: nobody may read this as a clean send.
             if outcome == .accepted { outcome = .unknown }
+            // Nothing reached the new session, so the next message brings the log again.
+            if outcome == .rejected, let threadID, let auditPlaceholder {
+                loadedThreads.remove(threadID)
+                try? await setWakeupAuditSession(threadID, auditPlaceholder, userJoined: nil)
+            }
             let coordinatorTrigger = coordinator.abandonTurn(localID: localID)
             func keepCoordinatorTrigger() {
                 if let coordinatorTrigger, let threadID { coordinator.registerTrigger(coordinatorTrigger, for: localID, chatID: threadID) }
@@ -2683,6 +2719,12 @@ struct ChatRunState: Equatable {
             } else if visible && origin == .user && selectionGeneration == selection && !composer.hasText { composer.text = text }
         }
         return outcome
+    }
+    private func setWakeupAuditSession(_ id: String, _ session: AgentSessionReference, userJoined: Bool?) async throws {
+        guard let index = chatIndex(id), state.chats[index].nativeSession != session else { return }
+        state.chats[index].nativeSession = session; state.chats[index].userJoined = userJoined
+        state.chats[index].route = .direct
+        try await store.save(state, movingTranscriptOf: id, to: session)
     }
     func scheduledAgentReady(_ agent: AgentConnectionID) -> Bool {
         agentState(agent).connected && agentState(agent).authenticated
@@ -2772,7 +2814,7 @@ struct ChatRunState: Equatable {
     @discardableResult
     func setChatJob(_ chatID: String, doneWhen: String) -> Bool {
         guard let criterion = ChatJob.criterion(doneWhen),
-              let i = chatIndex(chatID), !state.chats[i].isScheduledRecord else { return false }
+              let i = chatIndex(chatID), !state.chats[i].isScheduledRecord, !state.chats[i].isWakeupAudit else { return false }
         if state.chats[i].job?.isActive == true { state.chats[i].job?.doneWhen = criterion }
         else { state.chats[i].job = ChatJob(doneWhen: criterion, announced: state.chats[i].job?.announced) }
         persist()
@@ -3214,13 +3256,16 @@ struct ChatRunState: Equatable {
                 if !(await suspendScheduledQuota(threadID: threadID, completion: completion)) {
                     noteLimitStop(threadID: threadID, completion: completion)
                 }
-                announce = { [self] in
-                    recordUnreadCompletion(threadID: threadID, completionID: completionID)
-                    postNotice(threadID: threadID, title: title, identifier: completionID, completionID: completionID,
-                               body: chat(threadID)?.recap)
-                    mobileRemote.postPush(thread: threadID, id: completionID,
-                        subject: completion.hasError || (status != .completed && status != .cancelled) ? .turnFailed : status == .cancelled ? .turnStopped : .turnReady,
-                        text: chat(threadID)?.recap)
+                // The answer in a wakeup log is read where it was asked.
+                if chat(threadID)?.isWakeupAudit != true {
+                    announce = { [self] in
+                        recordUnreadCompletion(threadID: threadID, completionID: completionID)
+                        postNotice(threadID: threadID, title: title, identifier: completionID, completionID: completionID,
+                                   body: chat(threadID)?.recap)
+                        mobileRemote.postPush(thread: threadID, id: completionID,
+                            subject: completion.hasError || (status != .completed && status != .cancelled) ? .turnFailed : status == .cancelled ? .turnStopped : .turnReady,
+                            text: chat(threadID)?.recap)
+                    }
                 }
                 // The turn handed its work to a coding worker: the chat is not finished yet.
                 let delegated = status == .completed && !completion.hasError

@@ -395,7 +395,7 @@ extension WorkspaceModel {
             // Consume every valid/duplicate request once before queueing so an uncertain delivery never replays (Invariant 13).
             guard CrossReviewRequestInbox.remove(request.id, directory: crossReviewRequestDirectory) else { continue }
             guard handledChats.insert(chatID).inserted else { continue }
-            guard let chat = state.chats.first(where: { $0.id == chatID && !$0.isArchived && !$0.isScheduledRecord && $0.chatSearch != true }),
+            guard let chat = state.chats.first(where: { $0.id == chatID && !$0.isArchived && !$0.isScheduledRecord && !$0.isWakeupAudit && $0.chatSearch != true }),
                   let connection = chat.nativeSession?.connection,
                   AgentIntegrationFactory.planReview.defaultReviewer(for: connection) != nil,
                   runs[chatID]?.stopRequested != true,
@@ -554,7 +554,7 @@ extension WorkspaceModel {
 
     func resumeCrossReview(chatID: String) async {
         guard !shuttingDown, !isBusy(threadID: chatID),
-              let chat = chat(chatID), !chat.isArchived, !chat.isScheduledRecord,
+              let chat = chat(chatID), !chat.isArchived, !chat.isScheduledRecord, !chat.isWakeupAudit,
               chat.crossReview?.isResumable == true,
               let project = project(chat.projectID) else { return }
         let localID = "local-user:" + UUID().uuidString

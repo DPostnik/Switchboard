@@ -20,11 +20,12 @@ import AppCore
 
 /// Every `TurnStallWatch.checkInterval` while turns run: a turn without progress is marked in the chat with Stop and
 /// Retry. Only a runaway output is stopped automatically, and nothing is repeated without the user's click. With the
-/// coordinator's autonomy on, a silent turn may also be stopped and continued once (`CoordinatorEventRouter.swift`).
+/// coordinator's autonomy on, a silent turn may also be stopped and continued once (`CoordinatorEventRouter.swift`), and a
+/// chat of the coordinator whose runaway turn was stopped gets one look (`CoordinatorWakeupRouter`).
 @MainActor extension WorkspaceModel {
     func beginTurnStallWatch(chatID: String, turnID: String, now: Date = Date()) {
         // Engines may announce the same turn twice.
-        guard turnStallClock.turns[chatID]?.turnID != turnID else { return }
+        guard turnStallClock.turns[chatID]?.turnID != turnID, chat(chatID)?.isWakeupAudit != true else { return }
         endTurnStallWatch(chatID: chatID, keepingPromptOf: turnID)
         turnStallClock.turns[chatID] = TurnActivityTracker(turnID: turnID, startedAt: now)
         guard turnStallClock.task == nil else { return }
@@ -106,7 +107,11 @@ import AppCore
             turnStallClock.autoStopped[chatID] = turn.turnID
             warning = stall.autoStopNotice()
             ChatEventLog.append(chat: chatID, kind: "turn", text: "Turn \(turn.turnID) stopped by the app: " + stall.autoStopNotice(language: .english))
-            Task { await interruptThread(chatID, pauseOwner: .appError) }
+            Task {
+                guard await interruptThread(chatID, pauseOwner: .appError), wakeups.mayWatch(chatID),
+                      await endOfTurn(turn.turnID, in: chatID) != nil else { return }
+                await wakeups.wake(.runawayStopped, chatID: chatID)
+            }
         }
         return !turnStallClock.turns.isEmpty
     }

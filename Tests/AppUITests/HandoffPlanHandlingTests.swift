@@ -647,7 +647,8 @@ actor PlanModelTestAgent: AgentIntegration {
         return answerReply
     }
     func rejectInteraction(_ id: UUID) async {}
-    func history(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<[AgentHistoryTurn]> { .success([]) }
+    private(set) var historyReads: [AgentSessionReference] = []
+    func history(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<[AgentHistoryTurn]> { historyReads.append(session); return .success([]) }
     func summarySource(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentSummarySource> { .unavailable }
     func rename(_ session: AgentSessionReference, title: String, context: AgentContext) async -> AgentResult<Void> { .unavailable }
     func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { await onArchive?(archived) ?? .success(()) }

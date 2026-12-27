@@ -212,6 +212,12 @@ public struct HandoffProvenance: Codable, Hashable, Sendable {
     }
 }
 
+public enum ChatAutonomyRoleKind: String, Codable, Hashable, Sendable, UnknownTolerantEnum {
+    case wakeupAudit, unknown
+    /// A strict Reader too (`Chat.isStrictReader`).
+    public static var unknownFallback: Self { .unknown }
+}
+
 public struct Chat: Identifiable, Codable, Hashable, Sendable {
     /// App identity; never pass this value directly to an engine.
     public var conversationID: ConversationID { ConversationID(id) }
@@ -244,7 +250,7 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     public var webSince: Date?
     public var isWebVisible: Bool {
         let sharedSince = webSince ?? (id.hasPrefix("mobile:") ? updated : nil)
-        return WebChats.isVisible(updated: updated, webSince: sharedSince, archived: isArchived)
+        return WebChats.isVisible(updated: updated, webSince: sharedSince, archived: !takesMessages)
     }
     /// The git branch checked out in the project when the chat's latest turn started; nil outside a repository
     /// or on a detached HEAD.
@@ -314,10 +320,22 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     /// The chat at the bottom of Overview (`OverviewCoordinator`). Lists of chats on the Mac leave it out.
     public var coordinator: Bool?
     public var isCoordinator: Bool { coordinator == true }
+    /// What the app itself uses this chat for; nil for every chat with an agent.
+    public var autonomyRoleKind: ChatAutonomyRoleKind?
+    /// The log of one wakeup (`CoordinatorWakeupRouter`): always archived, and never work, a slot or a reason for another wakeup,
+    /// also when the user asks something in it.
+    public var isWakeupAudit: Bool { autonomyRoleKind == .wakeupAudit }
+    /// The log names no real engine session until the user first writes in it (`WorkspaceModel.deliver`).
+    public var hasSyntheticAuditSession: Bool { isWakeupAudit && userJoined != true }
+    /// Nothing at the engine belongs to this chat, so the engine is never asked about it.
+    public var hasNoEngineSession: Bool { isScheduledRecord || hasSyntheticAuditSession }
+    /// Any other archived chat leaves the archive before it takes a message.
+    public var takesMessages: Bool { !isArchived || isWakeupAudit }
     /// The user does not want the coordinator to answer in this chat (`CoordinatorDeliveryGuard`).
     public var coordinatorTakeoverOptOut: Bool?
     public var isCoordinatorTakeoverOptedOut: Bool { coordinatorTakeoverOptOut == true }
-    /// The user wrote in this scheduled run's or handler chat, so the sidebar lists it like any other chat.
+    /// The user wrote in this scheduled run's or handler chat, so the sidebar lists it like any other chat; in a wakeup log, so it
+    /// has an engine session (`hasSyntheticAuditSession`).
     public var userJoined: Bool?
     public var id: String
     public var projectID: UUID
@@ -560,6 +578,12 @@ public struct SavedState: Codable, Sendable {
     public var coordinatorDigestOutbox: [CoordinatorDigestRecord]?
     public var coordinatorAntiLoop: CoordinatorAntiLoopState?
     public var coordinatorWakeupBudget: CoordinatorWakeupBudget?
+    /// A failed chat of the coordinator gets one look by a model without tools (`CoordinatorWakeupRouter`); absent means on. It needs autonomy too.
+    public var coordinatorWakeupEnabled: Bool?
+    public var isCoordinatorWakeupEnabled: Bool { coordinatorWakeupEnabled ?? true }
+    /// The model asked first; absent means `CoordinatorWakeupTriage.defaultModel`.
+    public var coordinatorWakeupModel: String?
+    public var resolvedCoordinatorWakeupModel: String { coordinatorWakeupModel.flatMap { $0.isEmpty ? nil : $0 } ?? CoordinatorWakeupTriage.defaultModel }
     /// What the coordinator does with harmless approval requests; absent means `.trial`. It needs autonomy too.
     public var coordinatorAccessMode: CoordinatorAccessMode?
     public var resolvedCoordinatorAccessMode: CoordinatorAccessMode { coordinatorAccessMode ?? .trial }
@@ -592,6 +616,11 @@ public struct SavedState: Codable, Sendable {
     /// Work without the user may start a few times while the limits of its agent are unknown (`AutonomyUnknownQuotaPolicy`); absent means yes.
     public var unknownQuotaAllowUnattended: Bool?
     public var isUnattendedUnknownQuotaAllowed: Bool { unknownQuotaAllowUnattended ?? true }
+    /// Clear `light` backlog items groomed after `autoReadyLightEnabledAt` may auto-promote to `ready` (cap 5/project/day); absent means on.
+    public var backlogAutoReadyLightEnabled: Bool?
+    public var isBacklogAutoReadyLightEnabled: Bool { backlogAutoReadyLightEnabled ?? true }
+    /// Rollout cutoff: only items groomed at or after this timestamp may auto-promote or auto-launch via `.groomerReadyLight`.
+    public var autoReadyLightEnabledAt: Date?
     public init() {}
 
     /// Move onto a project's position: before it when moving up, after it when moving down.

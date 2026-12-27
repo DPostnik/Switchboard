@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Failed coordinator and plan chats now get a 2-phase tool-less wakeup triage (default `claude-sonnet-5-6` with allowed-provider fallbacks, 3-minute timeout, templated verdicts only) logged to an excluded auto-archived `Reader` audit chat linked from Overview on Mac and Web, and clear `light` backlog items groomed after enablement auto-promote to `ready` (5/project/day cap, real `git diff` <= 5 files and protected-path re-check before merge/deploy) with an Overview "Auto-ready" section and 1-click Cancel on Mac and Web.
+
 - Overview on the Mac and the web lists autonomy events (stopped queued plans, failed routines, finished work) with links to their chats and counts those that need your decision, and the coordinator can queue a plan after a chat, put it at the back of the queue and read what the app works on now.
 
 - The Overview coordinator and `Developer`/`Operator` chats can read the remaining limits of your connected agents with the new `get_account_limits` tool (no email or account data), and Switchboard now refreshes limits every 15 minutes in the background.

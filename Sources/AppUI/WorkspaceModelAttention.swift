@@ -36,7 +36,7 @@ extension WorkspaceModel {
         let computed = notices.filter { notice in
             guard !listed.contains(notice.threadID) else { return false }
             guard let chat = chat(notice.threadID) else { return true }
-            return !chat.isArchived && !chat.isCoordinator && !hidden.contains(chat.projectID) && notice.completionID == nil
+            return !chat.isArchived && !chat.isCoordinator && !chat.isWakeupAudit && !hidden.contains(chat.projectID) && notice.completionID == nil
         }
         attentionNoticesCache = (key, computed)
         return computed

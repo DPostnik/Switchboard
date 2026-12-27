@@ -54,6 +54,7 @@ import Foundation
             guard let delay = self?.settleDelay else { return }
             do { try await Task.sleep(for: delay) } catch { return }
             await self?.recoverClaims()
+            await self?.model.wakeups.recoverClaims()
             guard !Task.isCancelled else { return }
             self?.isReady = true
             self?.reconcile()
@@ -68,6 +69,7 @@ import Foundation
     /// Safe to call at any event. A call during a pass starts another one after it.
     func reconcile() {
         guard isReady else { return }
+        if mayWork { wakeFailedSteps() }
         guard mayWork, hasWork else { return settleEvents() }
         needsAnotherPass = true
         guard !isReconciling else { return }
@@ -104,6 +106,23 @@ import Foundation
     private var mayWork: Bool {
         !model.shuttingDown && model.state.coordinatorMayLaunch && !model.restartRequested && model.restartWaitingChatIDs.isEmpty
             && model.state.autonomyCircuitBreaker?.isOpen != true && !model.autonomyDeployment.isDrainingForAutonomousRestart
+    }
+
+    /// A plan that the coordinator runs stopped because the last turn of a step failed.
+    private func wakeFailedSteps() {
+        for (planKey, control) in controls where control.pausedReason == .turnFailed && control.autoAdvanceEnabled && control.coordinatorManagedAutoAdvance == true
+            && !control.isWithdrawn && control.finishedAt == nil {
+            guard let chat = load(planKey).flatMap(failedChat) else { continue }
+            Task { [model] in await model.wakeups.wake(.planStepFailed, chatID: chat.id) }
+        }
+    }
+    private func failedChat(of plan: HandoffPlan) -> Chat? {
+        plan.steps.lazy.compactMap { self.model.stepChat($0, of: plan) }.first { $0.lastTurnFailed == true && !$0.isWakeupAudit }
+    }
+    /// The chat whose failed turn holds the queued plan; nil when it fails for another reason.
+    private func failedPredecessorChat(_ control: HandoffPlanControl) -> Chat? {
+        if let id = control.queuedAfterChatID { return model.chat(id).flatMap { $0.lastTurnFailed == true && !$0.isWakeupAudit ? $0 : nil } }
+        return control.queuedAfterPlanID.flatMap(load).flatMap(failedChat)
     }
 
     // MARK: - Pass
@@ -229,7 +248,13 @@ import Foundation
             if case .asking(let since) = state, let chatID = control.queuedAfterChatID, model.coordinatorAutomation.clock().timeIntervalSince(since) > Self.questionNoticeDelay {
                 await tellLongQuestion(planKey, chatID: chatID, since: since)
             }
-        case .failed(let detail): await block(planKey, .queuedPredecessorFailed, queueState: .predecessorFailed, detail: detail)
+        case .failed(let detail):
+            // One look at the failed chat may set its work going again; until it ends, the plan keeps its place.
+            if let chat = failedPredecessorChat(control) {
+                if await model.wakeups.wake(.predecessorFailed, chatID: chat.id) { return }
+                guard mayWork, queuedPlans().contains(planKey), case .failed = predecessor(of: planKey) else { return }
+            }
+            await block(planKey, .queuedPredecessorFailed, queueState: .predecessorFailed, detail: detail)
         case .ambiguous(let plans):
             await block(planKey, .ambiguousPromotedPlans, queueState: .predecessorFailed,
                         detail: HandoffPlanPauseReason.ambiguousPromotedPlans.localizedDescription() + " " + plans)
@@ -717,7 +742,7 @@ extension HandoffPlanControl {
 
     /// The user leads this chat: neither a routine, a repair, a backlog run nor a step of a background plan.
     func isUserWork(_ chat: Chat) -> Bool {
-        guard !chat.isArchived, !chat.isCoordinator, chat.autonomyIncidentID == nil else { return false }
+        guard !chat.isArchived, !chat.isCoordinator, !chat.isWakeupAudit, chat.autonomyIncidentID == nil else { return false }
         if chat.isScheduledRecord || chat.scheduledJobID != nil || chat.overviewHandler == true || chat.autonomyBacklogItemKey != nil { return chat.userJoined == true }
         guard let planID = chat.handoffPlanRef?.planID else { return true }
         let control = handoffPlanControl(for: planID)

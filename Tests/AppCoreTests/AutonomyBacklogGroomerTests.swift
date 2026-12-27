@@ -166,7 +166,7 @@ private typealias Groomer = AutonomyBacklogGroomer
                 .init(action: action, summary: "S", predictedFiles: files, decisionQuestions: questions, requiresDevEnvFiles: env)
             }
             let ready = evaluate(outcome())
-            #expect(ready == .init(spec: .init(summary: "S", predictedFiles: ["Sources/A.swift"]), status: .ready, provenance: .groomerReady))
+            #expect(ready == .init(spec: .init(summary: "S", predictedFiles: ["Sources/A.swift"]), status: .ready, provenance: .groomerReady, isAutoReadyLightEligible: false))
             // Ready is a proposal: the item still waits for the user.
             let item = AutonomyBacklogWorkItem(itemKey: "k", projectID: project.id, source: "local", section: nil, title: "Fix", contentHash: "h", backlogStatus: ready.status,
                                                statusProvenance: ready.provenance, phase: .groomed, updatedAt: now)
@@ -181,7 +181,48 @@ private typealias Groomer = AutonomyBacklogGroomer
             #expect(secret.spec.keychainHints == [.init(service: "shop-admin")])
             let doubtful = [protected, asked, secret, evaluate(outcome(.needsDecision)), evaluate(outcome(.needsCodeContext)), evaluate(outcome(files: [])),
                             evaluate(outcome(files: ["Sources/A.swift", "../x"])), evaluate(outcome(env: true))]
-            for (index, evaluation) in doubtful.enumerated() { #expect(evaluation.status == .needsDecision && evaluation.provenance == .fileTag, "\(index)") }
+            for (index, evaluation) in doubtful.enumerated() { #expect(evaluation.status == .needsDecision && evaluation.provenance == .fileTag && !evaluation.isAutoReadyLightEligible, "\(index)") }
+        }
+    }
+
+    @Test func autoReadyLightCheckEnforcesDeterministicRulesAndBackwardDecoding() throws {
+        let paths = try protectedPaths()
+        try withRoot { root in
+            for i in 1...6 { try Data("x".utf8).write(to: root.appendingPathComponent("Sources/F\(i).swift")) }
+            var project = project(path: root.path)
+            project.keychainItems = [.init(service: "shop-admin")]
+            func evaluate(files: [String] = ["Sources/F1.swift"], effort: String? = "light",
+                          questions: [AgentBacklogGroomingOutcome.Question] = [], env: Bool = false, title: String = "Fix") -> Groomer.Evaluation {
+                let outcome = AgentBacklogGroomingOutcome(action: .groomed, summary: "S", predictedFiles: files, decisionQuestions: questions, requiresDevEnvFiles: env, effort: effort)
+                return Groomer.evaluate(outcome: outcome, project: project, title: title, details: nil, files: [], protectedPaths: paths)
+            }
+            // 1...5 verified light files pass deterministic auto-ready eligibility.
+            #expect(evaluate(files: ["Sources/F1.swift"]).isAutoReadyLightEligible)
+            #expect(evaluate(files: (1...5).map { "Sources/F\($0).swift" }).isAutoReadyLightEligible)
+            // 6 files, 0 files, medium/heavy/nil effort, symlink, protected path, question, keychain, devEnv all fail.
+            #expect(!evaluate(files: (1...6).map { "Sources/F\($0).swift" }).isAutoReadyLightEligible)
+            #expect(!evaluate(files: []).isAutoReadyLightEligible)
+            #expect(!evaluate(effort: "medium").isAutoReadyLightEligible)
+            #expect(!evaluate(effort: "heavy").isAutoReadyLightEligible)
+            #expect(!evaluate(effort: nil).isAutoReadyLightEligible)
+            #expect(!evaluate(files: ["Sources/L.swift"]).isAutoReadyLightEligible)
+            #expect(!evaluate(files: ["Sources/AutonomyNew.swift"]).isAutoReadyLightEligible)
+            #expect(!evaluate(questions: [.init(question: "Q", options: ["A"], recommendation: "A")]).isAutoReadyLightEligible)
+            #expect(!evaluate(title: "Use shop-admin").isAutoReadyLightEligible)
+            #expect(!evaluate(env: true).isAutoReadyLightEligible)
+
+            // Backward-compatible decoding & effectiveStatus for `.groomerReadyLight`.
+            let decoded = try JSONDecoder().decode(AutonomyBacklogProvenance.self, from: Data(#""groomerReadyLight""#.utf8))
+            #expect(decoded == .groomerReadyLight && !decoded.isUserConfirmed && decoded.authorizesExecution)
+            let unknown = try JSONDecoder().decode(AutonomyBacklogProvenance.self, from: Data(#""futureProvenance""#.utf8))
+            #expect(unknown == .fileTag && !unknown.authorizesExecution)
+
+            let autoItem = AutonomyBacklogWorkItem(itemKey: "k", projectID: project.id, source: "local", section: nil, title: "Fix", contentHash: "h",
+                                                   backlogStatus: .ready, statusProvenance: .groomerReadyLight, phase: .groomed, groomedAt: now, updatedAt: now)
+            #expect(AutonomyBacklogWorkItem.effectiveStatus(fileTag: .raw, fileChecked: false, currentContentHash: "h", ledgerItem: autoItem) == .ready)
+            #expect(AutonomyBacklogWorkItem.effectiveStatus(fileTag: .deferred, fileChecked: false, currentContentHash: "h", ledgerItem: autoItem) == .deferred)
+            #expect(AutonomyBacklogWorkItem.effectiveStatus(fileTag: .waitingExternal, fileChecked: false, currentContentHash: "h", ledgerItem: autoItem) == .waitingExternal)
+            #expect(AutonomyBacklogWorkItem.effectiveStatus(fileTag: .raw, fileChecked: false, currentContentHash: "edited", ledgerItem: autoItem) == .raw)
         }
     }
 }

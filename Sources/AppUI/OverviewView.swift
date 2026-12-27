@@ -35,7 +35,7 @@ struct OverviewView: View {
             if !showsPlanArchive { AutonomyIncidentsView(model: model, intake: model.autonomyIntake, projectID: project?.id) }
             ScrollView {
                 VStack(alignment: .leading, spacing: .ui(16)) {
-                    if !showsPlanArchive { AutonomyDecisionsView(model: model, grooming: model.autonomyBacklogGrooming, projectID: project?.id) }
+                    if !showsPlanArchive { AutonomyDecisionsView(model: model, grooming: model.autonomyBacklogGrooming, executor: model.autonomyBacklogExecutor, projectID: project?.id) }
                     if !showsPlanArchive { AutonomyBacklogRunsView(model: model, executor: model.autonomyBacklogExecutor, projectID: project?.id) }
                     if let project, showsPlanArchive { planArchivePage(project) }
                     else if let project { projectPage(project) }

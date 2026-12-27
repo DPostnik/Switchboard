@@ -385,6 +385,25 @@ struct CoordinatorAutonomySettings: View {
         L10n.text("Считаются задачи, которые запустил координатор, и самопочинка. Твои запуски не ограничены.",
                   "Counts the tasks the coordinator launched and the self-repair. Your own launches are not limited.")
     }
+    static var wakeupTitle: String { L10n.text("Разбирать сбои без тебя", "Look at failures without you") }
+    static var wakeupSummary: String {
+        L10n.text("Когда чат координатора останавливается из-за сбоя, модель без инструментов один раз смотрит на него. Приложение продолжает чат или план либо оставляет решение тебе: до \(CoordinatorWakeupBudget.Bucket.failureWakeup.perHour ?? 0) разборов в час и \(CoordinatorWakeupBudget.Bucket.failureWakeup.perDay) в сутки. После выключения новые разборы не начинаются, а уже начатое действие завершается само.",
+                  "When a chat of the coordinator stops with a failure, a model without tools looks at it once. The app continues the chat or the plan, or leaves the decision to you: up to \(CoordinatorWakeupBudget.Bucket.failureWakeup.perHour ?? 0) looks an hour and \(CoordinatorWakeupBudget.Bucket.failureWakeup.perDay) a day. After you turn it off, no new look starts, and an action under way ends by itself.")
+    }
+    static var wakeupModelTitle: String { L10n.text("Модель для разбора сбоев", "Model for failures") }
+    static var wakeupModelSummary: String {
+        L10n.text("Если эта модель недоступна, разбирает другая из списка. Агенты, которым проект не разрешён, данных не получают.",
+                  "When this model is unavailable, another one of the list looks. Agents that may not see the project get no data.")
+    }
+    static var autoReadyLightTitle: String { L10n.text("Авто-ready для простых задач (light)", "Auto-ready for light tasks") }
+    static var autoReadyLightSummary: String {
+        L10n.text("Понятные light-задачи (1–\(AutonomyBacklogGroomer.autoReadyLightMaxFiles) файлов, без вопросов, секретов и защищённых путей), разобранные после включения, сами получают статус ready (до \(AutonomyBacklogGroomer.autoReadyLightDailyCapPerProject) в проект в сутки). Перед слиянием и публикацией приложение снова проверяет реальный git diff. После выключения новые задачи не продвигаются и не стартуют; уже запущенные доходят до границы шага и ждут решения.",
+                  "Clear light items (1–\(AutonomyBacklogGroomer.autoReadyLightMaxFiles) files, no questions, secrets or protected paths) groomed after enabling auto-promote to ready (up to \(AutonomyBacklogGroomer.autoReadyLightDailyCapPerProject) per project per day). The app re-checks the real git diff before merge and deploy. After turning off, no new items auto-promote or launch; in-flight runs finish to their step boundary and wait for you.")
+    }
+    /// A model set elsewhere stays selectable.
+    static func wakeupModels(_ current: String) -> [String] {
+        CoordinatorWakeupTriage.choices.contains(current) ? CoordinatorWakeupTriage.choices : CoordinatorWakeupTriage.choices + [current]
+    }
     static func breakerSummary(corrupt: Bool) -> String {
         corrupt ? L10n.text("Состояние предохранителя повреждено: самопочинка и запуски координатора остановлены, пока ты его не сбросишь.",
                             "The circuit breaker state is damaged: self-healing and the coordinator's launches are stopped until you reset it.")
@@ -414,6 +433,19 @@ struct CoordinatorAutonomySettings: View {
                 options: AutonomyConcurrencyPolicy.limits.map { AppSelectOption(value: $0, title: String($0)) }
             )
             Text(Self.workersSummary).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Toggle(Self.wakeupTitle, isOn: Binding(get: { model.state.isCoordinatorWakeupEnabled }, set: { model.setCoordinatorWakeupEnabled($0) }))
+                .pointingHandCursor().disabled(!model.state.coordinatorMayLaunch)
+            Text(Self.wakeupSummary).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            AppLabeledSelect(
+                title: Self.wakeupModelTitle,
+                selection: Binding(get: { model.state.resolvedCoordinatorWakeupModel }, set: { model.setCoordinatorWakeupModel($0) }),
+                options: Self.wakeupModels(model.state.resolvedCoordinatorWakeupModel).map { AppSelectOption(value: $0, title: model.crossReviewModelTitle($0)) }
+            )
+            .disabled(!model.state.coordinatorMayLaunch || !model.state.isCoordinatorWakeupEnabled)
+            Text(Self.wakeupModelSummary).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Toggle(Self.autoReadyLightTitle, isOn: Binding(get: { model.state.isBacklogAutoReadyLightEnabled }, set: { model.setBacklogAutoReadyLightEnabled($0) }))
+                .pointingHandCursor().disabled(!model.state.isCoordinatorAutonomyEnabled)
+            Text(Self.autoReadyLightSummary).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: .ui(10)) {
                 Text(CoordinatorAccessModeSelect.title)
                 CoordinatorAccessModeSelect(model: model)

@@ -32,7 +32,7 @@ import AppCore
         // A chat with an access request card waits too; the request is decided in the chat, not from Fringe.
         let waitingChats = Set(model.pending.map(\.threadID)).union(model.settingsProposalsByChat.keys).union(model.handoffProposalsByChat.keys)
         var chats: [NotchChat] = [], working: Set<String> = []
-        for chat in model.state.chats where !chat.isArchived && !chat.isScheduledRecord {
+        for chat in model.state.chats where !chat.isArchived && !chat.isScheduledRecord && !chat.isWakeupAudit {
             // The gap between a worker's end and the turn it wakes is not a finished chat.
             let busy = model.isChatWorking(chat.id) || model.isCodingWorkerWakeInFlight(chatID: chat.id)
             let hasRunningSubagents = !busy && model.activity.hasRunningSubagents(for: chat.id)

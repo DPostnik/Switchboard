@@ -145,3 +145,81 @@ describe('autonomy events', () => {
     expect(rows().map((row) => row.textContent?.includes('Work finished'))).toEqual([true])
   })
 })
+
+describe('auto-ready section and wakeupAudit chat links', () => {
+  let root: Root, container: HTMLElement, stored: Map<string, RemoteCommand>, opened: string[]
+  const at = '2026-12-27T11:00:00Z'
+  const section = (title: string) => [...container.querySelectorAll('section.attention-section')].find((value) => value.querySelector('h2')?.textContent === title)
+
+  const mountWith = async (device: RemoteDevice) => {
+    const engine = new Engine({} as SupabaseClient, owner)
+    Object.assign(engine, { stopped: false, requestUpdates() {}, loadWeb() {}, watch() {} })
+    Object.assign(engine.api, {
+      checkRealtimeSchema: async () => {},
+      devices: async () => [device],
+      webChats: async () => ({}),
+      commands: async () => [...stored.values()],
+      command: async (id: string) => stored.get(id) ?? null,
+      submit: async (command: RemoteCommand) => { stored.set(command.id, command) },
+    })
+    await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+    const state = { ...engine.getState(), macs: new Map([[deviceID, null]]) }
+    await act(async () => root.render(<OverviewPage engine={engine} state={state} device={device} onOpen={(chat) => opened.push(chat)} />))
+  }
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    localStorage.clear()
+    setLanguage('en')
+    stored = new Map()
+    opened = []
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove() })
+
+  it('hides Auto-ready when empty, cancels an item in 1 click, and opens a linked wakeupAudit chat without listing it in chat sections', async () => {
+    const emptyDevice: RemoteDevice = {
+      id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project],
+      snapshot: { version: 1, chats: [], projects: [{ id: project, name: 'Shop' }] },
+    }
+    await mountWith(emptyDevice)
+    expect(section(s('autoReadySection'))).toBeUndefined()
+
+    const populatedDevice: RemoteDevice = {
+      id: deviceID, owner, name: 'Mac', seen: '', revision: 2, projects: [project],
+      snapshot: {
+        version: 1,
+        chats: [
+          { id: 'audit-1', project, title: 'Wakeup audit', running: false, wakeupAudit: true, messages: [], approvals: [] },
+        ],
+        projects: [{
+          id: project, name: 'Shop',
+          autoReadyItems: [{ id: 'item-key-1', title: 'Tidy button padding', summary: 'Adjust 2 files', state: 'running', canCancel: true, at }],
+          autonomyEvents: [{ id: 'ev-1', kind: 'digest', tone: 'info', title: 'Wakeup checked', chatID: 'audit-1', canRestoreChat: true, needsAttention: false, occurrences: 1, at }],
+        }],
+      },
+    }
+    await mountWith(populatedDevice)
+
+    // Audit chat is excluded from Overview chat lists ("Done" / "In progress") yet opens cleanly from Autonomy events.
+    expect(section(s('doneSection'))).toBeUndefined()
+    expect(section(s('inProgress'))).toBeUndefined()
+    const eventsSection = section(s('autonomyEvents'))!
+    await act(async () => eventsSection.querySelector<HTMLButtonElement>('button')!.click())
+    expect(opened).toEqual(['audit-1'])
+
+    // Auto-ready section shows the item and submits cancel_auto_ready on 1-click Cancel.
+    const autoSection = section(s('autoReadySection'))!
+    expect(autoSection.textContent).toContain('Tidy button padding')
+    expect(autoSection.textContent).toContain(s('autoReadyRunning'))
+    const cancelBtn = [...autoSection.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === s('autoReadyCancel'))!
+    await act(async () => cancelBtn.click())
+    const sent = [...stored.values()]
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.kind).toBe('control')
+    expect(sent[0]!.chat).toBe('auto-ready:item-key-1')
+    expect(JSON.parse(sent[0]!.text)).toEqual({ action: 'cancel_auto_ready', itemKey: 'item-key-1' })
+  })
+})

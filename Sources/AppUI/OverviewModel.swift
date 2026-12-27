@@ -699,7 +699,7 @@ extension WorkspaceModel {
         if let cached = overviewChatsCache, cached.key == key { return cached.value }
         let context = chatStateContext()
         let computed = activeChats.compactMap { chat -> OverviewChat? in
-            guard !chat.isCoordinator else { return nil }
+            guard !chat.isCoordinator, !chat.isWakeupAudit else { return nil }
             let current = chatState(chat, context)
             return current == .done && state.sidebarHides(chat) ? nil : OverviewChat(chat: chat, state: current)
         }.sorted { $0.chat.updated > $1.chat.updated }
