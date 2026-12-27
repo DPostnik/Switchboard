@@ -9,6 +9,8 @@ struct OverviewCoordinatorView: View {
     @ObservedObject var model: WorkspaceModel
     @ObservedObject var coordinator: OverviewCoordinator
     let pageHeight: CGFloat
+    /// Height left below Overview's top chrome (tabs and incidents); defaults to `pageHeight` when standalone.
+    var availableHeight: CGFloat? = nil
     let contentWidth: CGFloat
     @AppStorage(DictationController.enabledKey) private var dictationEnabled = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -16,6 +18,8 @@ struct OverviewCoordinatorView: View {
     @State private var fileDropTargeted = false
     @StateObject private var dropWatchdog = DropTargetWatchdog()
     @State private var fieldHeight: CGFloat = 0
+    @State private var composerHeight: CGFloat = 0
+    @State private var headerHeight: CGFloat = 0
     @State private var cardHeight: CGFloat = 0
     @State private var dictation = DictationController()
     /// Without an engine it never opens its list.
@@ -31,20 +35,31 @@ struct OverviewCoordinatorView: View {
         let blocked = model.narrowBlockedHandoffPlans.first
         let stopped = model.queueBlockedHandoffPlans.first
         let decides = action != nil || access != nil || !cards.isEmpty || blocked != nil || stopped != nil
-        // The open panel takes 80% of the page (Daniil, 2026-12-24); a longer message takes its lines from the conversation.
-        // A card needs about 480 points with the field, more with a warning; in a low window it takes the conversation's place.
-        let cardRoom = max(.ui(520), .ui(126) + shownFieldHeight + cardHeight)
+        let room = availableHeight ?? pageHeight
+        let targetHeight = min(pageHeight * 0.8, room)
+        let showsHeader = chat != nil || coordinator.starting
+        let measuredHeader = showsHeader ? (headerHeight > 0 ? headerHeight : .ui(24)) : 0
+        let measuredComposer = composerHeight > 0 ? composerHeight : (shownFieldHeight + .ui(40))
+        // Outer padding (.ui(8) top + .ui(14) bottom) + header + its stack gap + composer.
+        let baseChrome = .ui(22) + (showsHeader ? measuredHeader + .ui(8) : 0) + measuredComposer
         let queueHeight = QueuePanel.estimatedHeight(count: chat.map { model.queue(for: $0.id).count } ?? 0)
-        let conversation = max(0, (decides ? max(min(pageHeight * 0.3, pageHeight - cardRoom - .ui(80)), pageHeight * 0.8 - cardRoom)
-            : pageHeight * 0.8 - .ui(118) - shownFieldHeight) - queueHeight)
-        // The stack would shrink the queue's list to nothing before anything else; a low window still shows one row.
-        let queueRoom = max(QueuePanel.estimatedHeight(count: 1), pageHeight - (decides ? cardRoom : .ui(118) + shownFieldHeight))
+        // Reserve room for a decision card when both a card and queued messages are shown.
+        let queueBudget = max(0, room - baseChrome - (decides ? .ui(120) + .ui(8) : 0) - .ui(8))
+        let cappedQueue = queueHeight > 0 ? min(queueHeight, queueBudget) : 0
+        let queueSlot = cappedQueue > 0 ? cappedQueue + .ui(8) : 0
         // What the header, the field and the queue leave; a taller card scrolls, so the field stays in a low window.
-        let maxCardHeight = pageHeight > 0 ? max(120, pageHeight - shownFieldHeight - min(queueHeight, queueRoom) - .ui(150)) : 520
+        let maxCardHeight = pageHeight > 0 ? max(0, room - baseChrome - queueSlot - .ui(8)) : 520
+        let effectiveCardHeight = decides ? min(cardHeight > 0 ? cardHeight : .ui(200), maxCardHeight) : 0
+        let cardSlot = decides ? effectiveCardHeight + .ui(8) : 0
+        // The open panel takes up to 80% of the page (Daniil, 2026-12-24), bounded by the room below Overview's top chrome.
+        // A longer message or a decision card takes its lines from the conversation before touching the composer.
+        let conversationBudget = targetHeight - baseChrome - cardSlot - queueSlot - .ui(8)
+        let conversation = max(0, decides ? min(pageHeight * 0.3, conversationBudget) : conversationBudget)
         let expanded = coordinator.isExpanded
         VStack(spacing: .ui(8)) {
-            if chat != nil || coordinator.starting {
+            if showsHeader {
                 header(chat, decides: decides)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
                 if conversation >= 120 {
                     CoordinatorConversation(model: model, transcript: coordinator.transcript, activity: model.activity, chat: chat, starting: coordinator.starting,
                                             expanded: expanded)
@@ -75,12 +90,13 @@ struct OverviewCoordinatorView: View {
                 }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
             }
             // Outside the conversation, so a waiting message stays visible in a closed panel and under a card.
-            if let chat, queueHeight > 0 {
+            if let chat, cappedQueue > 0 {
                 QueuePanel(model: model, columnWidth: contentWidth, fileDrop: fileDrop, threadID: chat.id, horizontalPadding: 0,
                            onFocusComposer: coordinator.focusComposer)
-                    .frame(minHeight: min(queueHeight, queueRoom), alignment: .top)
+                    .frame(minHeight: min(QueuePanel.estimatedHeight(count: 1), cappedQueue), maxHeight: cappedQueue, alignment: .top)
             }
             field(chat)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
         }
         .frame(maxWidth: contentWidth)
         .padding(.horizontal, .ui(24)).padding(.top, .ui(8)).padding(.bottom, .ui(14)).frame(maxWidth: .infinity, alignment: .leading)

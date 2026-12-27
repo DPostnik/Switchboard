@@ -1,6 +1,7 @@
 import AgentContract
 import AppKit
 import Foundation
+import QuartzCore
 import SwiftUI
 import Testing
 import TestSupport
@@ -1433,6 +1434,77 @@ private extension CoordinatorFixture {
         let promptFrame = prompt.convert(prompt.visibleRect, to: host)
         #expect(promptFrame.height >= 40, "height \(height) expanded \(expanded): card prompt was crushed: \(promptFrame)")
         #expect(host.bounds.contains(promptFrame), "height \(height) expanded \(expanded): card prompt \(promptFrame) outside \(host.bounds)")
+    }
+}
+
+/// Opening the coordinator chat panel in Overview while top chrome (tab bar + autonomy incidents banner) is visible
+/// must never shift the panel downward or clip the bottom half of the message composer off-screen (Daniil, 2026-12-27).
+@Test(.serialized, arguments: [900, 720, 620] as [CGFloat]) @MainActor
+func openingCoordinatorWithIncidentsKeepsComposerInsideWindow(height: CGFloat) async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    await fixture.say("Check status")
+    try fixture.endTurn()
+    fixture.beginUserTurn()
+
+    // Populate open incidents so `AutonomyIncidentsView` claims its full bounded height above the Overview scroll view.
+    for index in 1...3 {
+        let accepted = model.autonomyIntake.collect(.diagnosticError, .p1, code: "overview-clip-\(index)")
+        #expect(accepted)
+    }
+    await model.autonomyIntake.settle()
+    #expect(model.autonomyIntake.incidents.count == 3)
+
+    _ = NSApplication.shared
+    var pageHeight: CGFloat = 0
+    let rootView = NavigationSplitView { SplitColumn { Color.clear } } detail: {
+        SplitColumn(minimumHeight: 320) {
+            OverviewView(model: model)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pageHeight = $0 }
+        }
+    }.transaction { $0.disablesAnimations = true }
+    let host = NSHostingView(rootView: rootView)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1300, height: height),
+                          styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+
+    func flushLayout() {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+        CATransaction.flush()
+        window.layoutIfNeeded()
+        host.layoutSubtreeIfNeeded()
+    }
+    func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+        if let hit = view as? T { return hit }
+        for child in view.subviews {
+            if let hit = find(type, in: child) { return hit }
+        }
+        return nil
+    }
+
+    #expect(await fixture.eventually { flushLayout(); return pageHeight > 0 && find(ComposerTextView.self, in: host) != nil })
+    for expanded in [false, true, false, true] {
+        coordinator.isExpanded = expanded
+        for _ in 0..<25 { flushLayout(); try await Task.sleep(for: .milliseconds(10)) }
+        let composer = try #require(find(ComposerTextView.self, in: host))
+        let composerFrame = composer.convert(composer.bounds, to: host)
+        let visible = host.bounds
+        #expect(host.frame.height < height + 50 && pageHeight <= host.frame.height,
+                "height \(height) expanded \(expanded): host \(host.frame.height), page \(pageHeight)")
+        #expect(visible.contains(composerFrame),
+                "height \(height) expanded \(expanded): composer \(composerFrame) clipped outside \(visible)")
+        // Leave room below the text view for the composer's bottom controls (model chip, dictation, send button) and padding.
+        let bottomClearance = host.isFlipped ? (visible.maxY - composerFrame.maxY) : (composerFrame.minY - visible.minY)
+        #expect(bottomClearance >= 30,
+                "height \(height) expanded \(expanded): bottom composer bar clipped (clearance \(bottomClearance) pt, frame \(composerFrame), bounds \(visible))")
+        if expanded {
+            let transcript = try #require(find(TranscriptScrollView.self, in: host))
+            let transcriptFrame = transcript.convert(transcript.bounds, to: host)
+            #expect(transcriptFrame.height >= 120,
+                    "height \(height): expanded coordinator conversation too small: \(transcriptFrame)")
+            #expect(visible.insetBy(dx: -1, dy: -1).contains(transcriptFrame),
+                    "height \(height): conversation \(transcriptFrame) outside \(visible)")
+        }
     }
 }
 

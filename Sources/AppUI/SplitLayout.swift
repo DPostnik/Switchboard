@@ -87,3 +87,28 @@ struct ChatPaneLayout: Layout {
         subviews[4].place(at: CGPoint(x: bounds.midX, y: bounds.maxY), anchor: .bottom, proposal: ProposedViewSize(width: bounds.width, height: bottom))
     }
 }
+
+/// The Overview column: top chrome (tabs and incidents), the scrolling page, and the coordinator panel at the bottom.
+/// Whatever stands above or inside the coordinator, the panel stays inside the window and never clips its composer.
+/// Takes exactly three views; an `EmptyView` or a bare `if` would drop out and shift the others.
+struct OverviewPaneLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? 0, height: proposal.height ?? 0)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3, bounds.width > 0 else { return }
+        let width = bounds.width, height = bounds.height
+        let topNatural = subviews[0].sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+        let coordinatorNatural = subviews[2].sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+        let coordinatorHeight = min(coordinatorNatural, height)
+        let topHeight = min(topNatural, max(0, height - coordinatorHeight))
+        let pageHeight = max(0, height - topHeight - coordinatorHeight)
+        subviews[0].place(at: CGPoint(x: bounds.midX, y: bounds.minY), anchor: .top,
+                          proposal: ProposedViewSize(width: width, height: topHeight))
+        subviews[1].place(at: CGPoint(x: bounds.midX, y: bounds.minY + topHeight), anchor: .top,
+                          proposal: ProposedViewSize(width: width, height: pageHeight))
+        // From the lower edge: the coordinator panel and its composer never extend past the window's bottom edge.
+        subviews[2].place(at: CGPoint(x: bounds.midX, y: bounds.maxY), anchor: .bottom,
+                          proposal: ProposedViewSize(width: width, height: coordinatorHeight))
+    }
+}

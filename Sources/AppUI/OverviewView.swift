@@ -13,6 +13,7 @@ struct OverviewView: View {
     @State private var showingDone = false
     @State private var showingAutonomyEvents = false
     @State private var height: CGFloat = 0
+    @State private var topChromeHeight: CGFloat = 0
     /// The plans the closing sheet lists, as they were when it opened.
     @State private var closingPlans: OverviewPlanClosing?
     /// Both tabs, a project's page and the coordinator share their edges.
@@ -26,13 +27,22 @@ struct OverviewView: View {
         let showsPlanArchive = project != nil && model.attentionState.overviewShowingPlanArchive
         let tab = project == nil ? model.attentionState.overviewTab : nil
         let everything = project == nil ? model.overviewWaiting : []
-        VStack(spacing: 0) {
-            if let tab {
-                OverviewTabBar(selected: tab, working: model.overviewChats.count { $0.state == .inProgress(.running) }, waiting: everything.count, unread: model.overviewUnreadDone.count) {
-                    model.attentionState.overviewTab = $0
+        OverviewPaneLayout {
+            VStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    if let tab {
+                        OverviewTabBar(selected: tab, working: model.overviewChats.count { $0.state == .inProgress(.running) }, waiting: everything.count, unread: model.overviewUnreadDone.count) {
+                            model.attentionState.overviewTab = $0
+                        }
+                    }
+                    if !showsPlanArchive { AutonomyIncidentsView(model: model, intake: model.autonomyIntake, projectID: project?.id) }
                 }
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topChromeHeight = $0 }
             }
-            if !showsPlanArchive { AutonomyIncidentsView(model: model, intake: model.autonomyIntake, projectID: project?.id) }
+            .frame(maxHeight: .infinity, alignment: .top)
+            .clipped()
+
             ScrollView {
                 VStack(alignment: .leading, spacing: .ui(16)) {
                     if !showsPlanArchive { AutonomyDecisionsView(model: model, grooming: model.autonomyBacklogGrooming, executor: model.autonomyBacklogExecutor, projectID: project?.id) }
@@ -47,13 +57,15 @@ struct OverviewView: View {
                 .background(OverlayScrollers())
             }
             .id(PageID(project: project?.id, planArchive: showsPlanArchive, tab: tab))
+
             // Outside the scroll view, so the panel keeps its state between the pages.
-            if model.coordinator.home != nil {
-                OverviewCoordinatorView(model: model, coordinator: model.coordinator, pageHeight: height, contentWidth: Self.contentWidth)
+            VStack(spacing: 0) {
+                if model.coordinator.home != nil {
+                    OverviewCoordinatorView(model: model, coordinator: model.coordinator, pageHeight: height,
+                                            availableHeight: max(0, height - topChromeHeight), contentWidth: Self.contentWidth)
+                }
             }
         }
-        // The room the window gives, not the content's own height: the panel is a share of it and would grow with itself.
-        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .background(AppPalette.canvas)
         .sheet(item: $closingPlans) { OverviewClosePlansSheet(model: model, plans: $0.plans) }

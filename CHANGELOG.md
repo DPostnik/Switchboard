@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed Overview coordinator chat panel shifting downward and clipping the bottom half of the message composer off-screen when opened while top chrome (tabs or autonomy incidents) is shown; Overview now bounds its top chrome, scrolling page, and coordinator panel inside the visible window height.
+
 - A chat turn that stays silent for 12 minutes no longer hangs unnoticed: Switchboard completes it when its process is gone but the final reply is stored (handoff plans continue), marks it failed when there is no reply, and alerts you once on the Mac, in Overview and by push when the agent still runs; nothing is retried automatically.
 
 - Fixed an `AutonomyBacklogExecutor` teardown crash where an active post-restart observation (`soakTask`) retained the executor across `Task.sleep`, allowing it to outlive `WorkspaceModel` and crash on `unowned let model` when the timer fired; the sleep now runs before capturing `self` strongly and `AutonomyBacklogExecutor.deinit` cancels pending background timers and watchers.
