@@ -631,6 +631,7 @@ class ReleaseSlotAndWaitlistTests(unittest.TestCase):
         schema = {table: ' '.join(row['name'] for row in self.queue.db.execute(f'PRAGMA table_info({table})')) for table in tables}
         self.assertEqual(schema, {
             'batches': 'id spec status created detail',
+            'failure_streaks': 'requester_key base consecutive_failures last_batch_id updated_at',
             'install_lease': 'singleton batch_id installed_at displaced',
             'lease': 'singleton owner pid started',
             'publications': 'task_id commit_id',
@@ -643,6 +644,80 @@ class ReleaseSlotAndWaitlistTests(unittest.TestCase):
             'tasks': 'id fingerprint spec status batch_id created detail',
             'waitlist': 'id kind requester requester_key title queued_at attempts status',
         })
+
+
+class FailureCapTests(unittest.TestCase):
+    CHAT = {'claudeSession': 'chat-a'}
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.queue = module.VerificationQueue(self.temp.name)
+        self.addCleanup(lambda: self.queue.close())
+
+    def submit(self, name, requester=None, **values):
+        task = dict(id=name, base='base', snapshot_id=name, checks=[dict(kind='build')])
+        task.update(values)
+        return self.queue.submit(task, requester=requester)
+
+    def run_task(self, name, code, requester=None, **values):
+        self.submit(name, requester, **values)
+        return self.queue.execute_next(lambda *args: code, caller_requester=requester)
+
+    def test_third_submit_is_refused_after_a_reopen_and_needs_a_reasoned_override(self):
+        self.run_task('a', 1, self.CHAT)
+        self.run_task('b', 1, self.CHAT)
+        self.queue.close()
+        self.queue = module.VerificationQueue(self.temp.name)
+        self.assertEqual(self.queue.consecutive_failures(self.CHAT, 'base'), 2)
+        for values in ({}, {'override_failure_cap': True}, {'scope_reason': 'fixed'}):
+            with self.subTest(values=values), self.assertRaisesRegex(ValueError, 'override-failure-cap'):
+                self.submit('c', self.CHAT, **values)
+        self.assertIsNone(self.queue.status('c'))
+        self.assertEqual(self.submit('a', self.CHAT)['status'], 'failed')  # an existing ID is not a new submission
+        self.run_task('c', 1, self.CHAT, override_failure_cap=True, scope_reason='fixed the fixture')
+        self.assertEqual(self.queue.consecutive_failures(self.CHAT, 'base'), 3)
+
+    def test_count_is_per_requester_and_base(self):
+        self.run_task('a', 1, self.CHAT)
+        self.run_task('b', 1, self.CHAT)
+        self.submit('other-base', self.CHAT, base='next')
+        self.submit('other-chat', {'claudeSession': 'chat-b'})
+        self.submit('manual')
+        self.assertEqual(self.queue.consecutive_failures(None, 'base'), 0)
+
+    def test_pass_resets_and_other_outcomes_do_not_count(self):
+        for name, needs_live, status in (('verified', False, 'verified'), ('live', True, 'awaiting_live')):
+            self.run_task(name + '-fail', 1)
+            self.assertEqual(self.queue.consecutive_failures(None, 'base'), 1)
+            self.assertEqual(self.run_task(name, 0, needs_live=needs_live)['status'], status)
+            self.assertEqual(self.queue.consecutive_failures(None, 'base'), 0)
+        def crash(*args):
+            raise RuntimeError('lost runner')
+        self.submit('interrupted')
+        with self.assertRaises(RuntimeError):
+            self.queue.execute_next(crash)
+        def busy(*args):
+            raise module.VerificationDeferred('busy')
+        self.submit('deferred')
+        self.assertEqual(self.queue.execute_next(busy)['status'], 'planned')
+        self.assertEqual(self.queue.consecutive_failures(None, 'base'), 0)
+
+    def test_one_failed_batch_counts_once_for_a_requester_with_two_tasks(self):
+        self.submit('a', self.CHAT)
+        self.submit('b', self.CHAT)
+        self.assertEqual(self.queue.execute_next(lambda *args: 1, caller_requester=self.CHAT)['spec']['task_ids'], ['a', 'b'])
+        self.assertEqual(self.queue.consecutive_failures(self.CHAT, 'base'), 1)
+
+    def test_metadata_is_validated_and_survives_patch_aliases_in_the_batch(self):
+        for values in ({'allow_full_native_tests': 1}, {'override_failure_cap': 'yes'}, {'web_source_root': 'relative'}):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                self.submit('bad', **values)
+        self.submit('a', patch_digest='same')
+        self.submit('alias', patch_digest='same', scope_reason='all suites', allow_full_native_tests=True, web_source_root='/wt')
+        batch = self.queue.plan_batch()['spec']
+        self.assertEqual([t['id'] for t in batch['tasks']], ['a'])
+        self.assertEqual((batch['scope_reason'], batch['allow_full_native_tests'], batch['web_source_roots']), ('all suites', True, ['/wt']))
 
 
 if __name__ == '__main__':

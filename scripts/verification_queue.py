@@ -46,6 +46,7 @@ STAGE_TTL_SECONDS = {
 BUSY_RESERVED_TTL_SECONDS = 5 * 60
 BUSY_HARD_CAP_SECONDS = 30 * 60
 MAX_WAITLIST_ATTEMPTS = 2
+MAX_CONSECUTIVE_FAILURES = 2
 HOST_DIRECTIVES_MAX_BYTES = 256 * 1024
 HOST_DIRECTIVES_FRESH_SECONDS = 120
 REQUESTER_KEYS = ('antigravityConversation', 'claudeSession', 'codexThread')
@@ -73,6 +74,10 @@ def normalize_requester(requester):
 def requester_key(requester):
     norm = normalize_requester(requester)
     return canonical(norm) if norm else None
+
+
+def streak_key(requester):
+    return requester_key(requester) or 'manual'
 
 
 def capture_requester(environ=None):
@@ -254,6 +259,11 @@ class VerificationQueue:
               attempts INTEGER NOT NULL DEFAULT 0,
               status TEXT NOT NULL DEFAULT 'waiting',
               UNIQUE(kind, requester_key));
+            CREATE TABLE IF NOT EXISTS failure_streaks (
+              requester_key TEXT NOT NULL, base TEXT NOT NULL,
+              consecutive_failures INTEGER NOT NULL DEFAULT 0,
+              last_batch_id TEXT, updated_at REAL NOT NULL,
+              PRIMARY KEY (requester_key, base));
         ''')
         self._migrate_if_needed()
 
@@ -995,15 +1005,37 @@ class VerificationQueue:
     def batch(self, batch_id):
         return self._record(self.db.execute('SELECT * FROM batches WHERE id=?', (batch_id,)).fetchone())
 
+    def consecutive_failures(self, requester, base):
+        """Failed batches in a row for this requester on this base commit."""
+        row = self.db.execute('SELECT consecutive_failures FROM failure_streaks WHERE requester_key=? AND base=?',
+                              (streak_key(requester), base)).fetchone()
+        return int(row['consecutive_failures']) if row else 0
+
+    def check_failure_cap(self, requester, base, override=False, scope_reason=None):
+        failures = self.consecutive_failures(requester, base)
+        if failures < MAX_CONSECUTIVE_FAILURES:
+            return
+        if override and isinstance(scope_reason, str) and scope_reason.strip():
+            return
+        raise ValueError(f'{failures} consecutive verification batches failed on base {base[:12]}; stop and find the cause '
+                         'with targeted local checks. To submit again on this base, pass --override-failure-cap '
+                         '--scope-reason "what changed since the last failure"')
+
     def submit(self, task, requester=None):
         spec = dict(task)
-        if set(spec) - {'id', 'base', 'snapshot_id', 'checks', 'restrictions', 'needs_live', 'dependencies', 'patch', 'patch_digest', 'title', 'toolchain', 'scope_reason'}:
+        if set(spec) - {'id', 'base', 'snapshot_id', 'checks', 'restrictions', 'needs_live', 'dependencies', 'patch', 'patch_digest', 'title', 'toolchain', 'scope_reason',
+                      'allow_full_native_tests', 'override_failure_cap', 'web_source_root'}:
             raise ValueError('Unknown task fields')
         for key in ('id', 'base', 'snapshot_id'):
             if not isinstance(spec.get(key), str) or not spec[key]:
                 raise ValueError('Required nonempty field: ' + key)
         if 'scope_reason' in spec and (not isinstance(spec['scope_reason'], str) or not spec['scope_reason'].strip()):
             raise ValueError('scope_reason must be a nonblank string')
+        for key in ('allow_full_native_tests', 'override_failure_cap'):
+            if type(spec.get(key, False)) is not bool:
+                raise ValueError(key + ' must be a boolean')
+        if 'web_source_root' in spec and (not isinstance(spec['web_source_root'], str) or not os.path.isabs(spec['web_source_root'])):
+            raise ValueError('web_source_root must be an absolute path')
         spec['checks'] = normalize_checks(spec.get('checks', []))
         spec.setdefault('restrictions', {})
         spec.setdefault('toolchain', {})
@@ -1023,6 +1055,7 @@ class VerificationQueue:
                 if old['fingerprint'] != fingerprint:
                     raise ValueError('Task ID already has different immutable input')
                 return old
+            self.check_failure_cap(norm_req, spec['base'], spec.get('override_failure_cap', False), spec.get('scope_reason'))
             for dependency in spec['dependencies']:
                 if self.status(dependency) is None:
                     raise ValueError('Unknown dependency: ' + dependency)
@@ -1128,6 +1161,15 @@ class VerificationQueue:
         spec = {k: first[k] for k in keys}
         spec['tasks'], spec['aliases'] = canonical_snapshot_tasks(list(snapshot_tasks.values()))
         spec.update(id=batch_id, task_ids=[t['id'] for t in compatible], checks=normalize_checks([c for t in compatible for c in t['spec']['checks']]))
+        # Taken from every task in the batch: `tasks` omits exact patch aliases, whose own metadata may differ.
+        reasons = dict.fromkeys(t['spec']['scope_reason'] for t in compatible if t['spec'].get('scope_reason'))
+        if reasons:
+            spec['scope_reason'] = '; '.join(reasons)
+        if any(t['spec'].get('allow_full_native_tests') for t in compatible):
+            spec['allow_full_native_tests'] = True
+        web_roots = list(dict.fromkeys(t['spec']['web_source_root'] for t in compatible if t['spec'].get('web_source_root')))
+        if web_roots:
+            spec['web_source_roots'] = web_roots
         self.db.execute('INSERT INTO batches VALUES (?,?,?,?,?)', (batch_id, canonical(spec), 'planned', time.time(), None))
         self.db.executemany("UPDATE tasks SET status='planned',batch_id=? WHERE id=?", [(batch_id, t['id']) for t in compatible])
         return self.batch(batch_id)
@@ -1239,6 +1281,20 @@ class VerificationQueue:
     def _finish(self, batch_id, outcome, detail):
         self.db.execute('UPDATE batches SET status=?,detail=? WHERE id=?', (outcome, detail, batch_id))
         self.db.execute("UPDATE tasks SET status=?,detail=? WHERE batch_id=? AND status='running'", (outcome, detail, batch_id))
+        if outcome in ('failed', 'verified', 'awaiting_live'):
+            self._record_streak_tx(batch_id, failed=outcome == 'failed')
+
+    def _record_streak_tx(self, batch_id, failed):
+        """Count one failed batch once per requester in it, or end their streaks after a pass."""
+        spec = self.batch(batch_id)['spec']
+        now = time.time()
+        for key in {streak_key(self.task_requester(task_id)) for task_id in spec['task_ids']}:
+            self.db.execute(
+                '''INSERT INTO failure_streaks VALUES (?,?,?,?,?)
+                   ON CONFLICT(requester_key, base) DO UPDATE SET
+                     consecutive_failures=CASE WHEN excluded.consecutive_failures=0 THEN 0 ELSE consecutive_failures+1 END,
+                     last_batch_id=excluded.last_batch_id, updated_at=excluded.updated_at''',
+                (key, spec['base'], int(failed), batch_id, now))
 
     def prune_batches(self, keep_recent=DEFAULT_PRUNE_KEEP_RECENT, max_age_days=DEFAULT_PRUNE_MAX_AGE_DAYS,
                       now=None, dry_run=False):

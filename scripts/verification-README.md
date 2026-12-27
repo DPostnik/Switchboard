@@ -52,11 +52,13 @@ tests always run inside the chat's boundary. Capacity loss after completed check
 replaying its build. A later explicit run can admit still-planned work.
 
 Supported checks are `build`, `native-tests`, `web-build`, `web-tests`, and `verification-tests`. Native tests
-require explicit test filters or a recorded `scope_reason` for build/toolchain/broad
-cross-module changes, and imply a preceding build. Web tests require explicit
+require explicit test filters and imply a preceding build. The full native suite (`--full-native-tests`, or a
+manifest with `native-tests` and empty `filters`) is refused at submission unless the task changes a
+build/toolchain input (`BUILD_TOOLCHAIN_PATHS` in `scripts/verify-project.py`; `scope_reason` is then filled in when
+omitted) or passes `--allow-full-native-tests --scope-reason "..."` (manifest: `"allow_full_native_tests": true` and a
+nonblank `scope_reason`). The task, the batch and the check's JSON sidecar record both values. Web tests require explicit
 `src/...test.ts(x)` or `src/...spec.ts(x)` paths. Shell commands in task data are not
-supported. No dependency installer runs automatically. Web checks require separately
-authorized dependency preparation in the verification checkout. Restrictions support boolean `allow_tests` and `allow_publish`; prohibited operations
+supported. No dependency installer runs automatically; see "Web dependencies" below. Restrictions support boolean `allow_tests` and `allow_publish`; prohibited operations
 are blocked, and unknown policies are rejected. Dependencies name submitted task IDs.
 The CLI preserves their ordered ancestor patches when constructing dependent snapshots.
 
@@ -72,6 +74,31 @@ Each successful native build archives its signed bundle under the batch director
 with its verified tree, executable SHA-256, and digest of all bundle resources and modes. Later batches cannot overwrite that
 archive. Exact machine-check cache reuse includes tree, toolchain, scripts and check
 scope. A flaky native result is flagged and does not become a cached pass.
+
+## Two-failure cap
+
+The queue counts consecutive `failed` batches per chat session (`manual` without one) and base commit. After 2
+failures the next submission on that base is refused: find the cause with targeted local checks first. A pass
+(`verified` or `awaiting_live`) resets the count, and another base commit has its own count. Conflicts, interruptions
+and capacity deferrals do not count. To submit anyway, pass `--override-failure-cap --scope-reason "what changed"`
+(manifest: `"override_failure_cap": true` and a nonblank `scope_reason`). Resubmitting an existing task ID is not a
+new submission.
+
+## Web dependencies
+
+`web-build` and `web-tests` use a copy of an existing `Web/node_modules`; the queue never runs `npm`. The source is
+the first real (not symlinked) directory whose `.package-lock.json` matches the submitted `Web/package-lock.json`:
+the `--worktree` checkout first, then the repository. Every installed package must have the same version, integrity
+and URL, and only optional packages for another `os`/`cpu` may be missing. `submit-files` checks this at once, and the
+batch checks it again before its first check, so a mismatch never costs a Swift build.
+
+On a mismatch run the printed `cd <checkout>/Web && npm ci`, then resubmit. If the sandbox has no network access,
+request it through the normal approval or ask the user to run the command. Never drop or bypass the web checks.
+
+The copy is an APFS clone (a plain copy across volumes) staged in `.build/verification/staging`. It replaces the
+checkout's `Web/node_modules` only after it validates and the source is unchanged, so a concurrent `npm ci` or a crash
+cannot leave a partial install in use. `web-node-modules-stamp.json` skips the copy while the source is the same.
+`.vite` and `.cache` are removed from the copy and again before each web check.
 
 ## Worktree chats and `docs/improvements.md`
 
@@ -156,7 +183,7 @@ restart and publication, `needs_live: true` cycles are serialized through a sing
 
 ```sh
 python3 scripts/verify-project.py wait --title "Short task title" [--worktree PATH] [--fetch]
-python3 scripts/verify-project.py submit-files --title "Short title" --files path/a path/b [--worktree PATH] [--build] [--native-tests Filter] [--verification-tests] [--needs-live | --no-live] [--run]
+python3 scripts/verify-project.py submit-files --title "Short title" --files path/a path/b [--worktree PATH] [--build] [--native-tests Filter | --full-native-tests [--allow-full-native-tests]] [--web-build] [--web-tests src/x.test.ts] [--verification-tests] [--scope-reason "..."] [--override-failure-cap] [--needs-live | --no-live] [--run]
 python3 scripts/verify-project.py status [--full | --batch ID | --task ID]
 python3 scripts/verify-project.py release-slot [--force] [--reason "..."]
 python3 scripts/verify-project.py dequeue [ENTRY_ID]

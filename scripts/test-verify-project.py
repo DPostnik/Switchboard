@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Cheap CLI command policy checks; never launches a build."""
+import contextlib
 import importlib.util
+import io
 import fcntl
 import json
 import os
@@ -867,6 +869,345 @@ class ChangelogFragmentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'symlink'):
             module.submit_task_object(self.queue, self.repo, self.state, dict(id='link', base=self.base, patch=str(link), checks=[dict(kind='verification-tests')]))
         self.assertEqual(self.queue.db.execute('SELECT count(*) FROM tasks').fetchone()[0], 0)
+
+
+def web_package(version='1.0.0', **extra):
+    return dict(version=version, integrity='sha512-' + version, resolved='https://registry.test/' + version, **extra)
+
+
+def web_lock(**packages):
+    return {'packages': {'node_modules/' + name.replace('_', '-'): value for name, value in packages.items()}}
+
+
+class WebLockfileTests(unittest.TestCase):
+    def matches(self, batch, installed):
+        return module.web_lockfile_matches_installed(batch, installed, 'darwin', 'arm64')
+
+    def test_installed_packages_must_be_identical_and_known(self):
+        batch = web_lock(a=web_package())
+        self.assertTrue(self.matches({'packages': {'': {'name': 'web'}, **batch['packages']}}, web_lock(a=web_package())))
+        self.assertFalse(self.matches(batch, web_lock(a=web_package(), extra=web_package())))
+        for field in ('version', 'integrity', 'resolved'):
+            with self.subTest(field=field):
+                self.assertFalse(self.matches(batch, web_lock(a=dict(web_package(), **{field: 'other'}))))
+
+    def test_only_optional_packages_of_another_platform_may_be_missing(self):
+        for expected, extra in (
+            (False, {}),
+            (False, {'optional': True}),
+            (False, {'os': ['linux']}),
+            (False, {'optional': True, 'os': ['darwin'], 'cpu': ['arm64']}),
+            (False, {'optional': True, 'os': ['!win32']}),
+            (True, {'optional': True, 'os': ['linux'], 'cpu': ['arm64']}),
+            (True, {'optional': True, 'os': ['darwin'], 'cpu': ['x64']}),
+            (True, {'optional': True, 'os': ['!darwin']}),
+            (True, {'optional': True, 'cpu': ['!arm64']}),
+        ):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.matches(web_lock(a=web_package(), native=web_package(**extra)), web_lock(a=web_package())), expected)
+
+    def test_host_platform_uses_npm_names(self):
+        for machine, cpu in (('arm64', 'arm64'), ('x86_64', 'x64'), ('aarch64', 'arm64')):
+            with patch.object(module.platform, 'machine', return_value=machine):
+                self.assertEqual(module._host_npm_platform(), (sys.platform, cpu))
+
+
+class WebNodeModulesTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.repo, self.worktree, self.state = self.root / 'repo', self.root / 'wt', self.root / 'state'
+        self.checkout = self.state / 'worktree'
+        self.lock = web_lock(a=web_package())
+        (self.checkout / 'Web').mkdir(parents=True)
+        (self.checkout / 'Web/package-lock.json').write_text(json.dumps(self.lock))
+        self.target = self.checkout / 'Web/node_modules'
+        self.staging = self.state / 'staging'
+        self.stamp = self.state / 'web-node-modules-stamp.json'
+
+    def install(self, root, lock=None, marker='source'):
+        node_modules = root / 'Web/node_modules'
+        (node_modules / 'a').mkdir(parents=True, exist_ok=True)
+        (node_modules / 'a/index.js').write_text(marker)
+        (node_modules / '.package-lock.json').write_text(json.dumps(lock or self.lock))
+        return node_modules
+
+    def sync(self):
+        return module.sync_web_node_modules(self.checkout, self.state, self.worktree, self.repo)
+
+    def old_target(self):
+        self.target.mkdir()
+        (self.target / 'old').write_text('old')
+
+    def assert_old_target_kept(self):
+        self.assertEqual((self.target / 'old').read_text(), 'old')
+        self.assertEqual(list(self.staging.iterdir()), [])
+        self.assertFalse(self.stamp.exists())
+
+    def test_source_prefers_the_worktree_and_skips_symlinks_and_mismatches(self):
+        in_repo = self.install(self.repo)
+        in_worktree = self.install(self.worktree)
+        resolve = lambda: module.resolve_web_source(self.worktree, self.repo, self.lock)
+        self.assertEqual(resolve(), in_worktree)
+        self.install(self.worktree, web_lock(a=web_package('2.0.0')))
+        self.assertEqual(resolve(), in_repo)
+        in_repo.rename(self.root / 'moved')
+        in_repo.symlink_to(self.root / 'moved')
+        with self.assertRaises(ValueError) as refused:
+            resolve()
+        self.assertIn(f"Run 'cd {self.worktree}/Web && npm ci', then resubmit", str(refused.exception))
+        self.assertIn('never drop or bypass', str(refused.exception))
+
+    def test_sync_replaces_the_install_purges_caches_and_uses_the_stamp(self):
+        source = self.install(self.worktree)
+        for cache in ('.vite', '.cache'):
+            (source / cache).mkdir()
+        self.old_target()
+        self.assertEqual(self.sync(), source)
+        self.assertEqual((self.target / 'a/index.js').read_text(), 'source')
+        self.assertFalse(any((self.target / name).exists() for name in ('old', '.vite', '.cache')))
+        self.assertTrue((source / '.vite').exists())
+        self.assertEqual(list(self.staging.iterdir()), [])
+        with patch.object(module.subprocess, 'run', side_effect=AssertionError('copied again')):
+            self.sync()
+        os.utime(source / '.package-lock.json', ns=(1, 1))
+        (source / 'a/index.js').write_text('reinstalled')
+        self.sync()
+        self.assertEqual((self.target / 'a/index.js').read_text(), 'reinstalled')
+
+    def test_a_stamp_without_a_valid_install_is_not_trusted(self):
+        self.install(self.worktree)
+        self.sync()
+        module.shutil.rmtree(self.target)
+        self.sync()
+        self.assertTrue((self.target / 'a/index.js').exists())
+
+    def test_failed_clone_falls_back_to_a_clean_plain_copy(self):
+        self.install(self.worktree)
+        real_run, calls = subprocess.run, []
+        def run(argv, **kwargs):
+            calls.append(argv[1])
+            if argv[1] == '-cR':
+                Path(argv[-1]).mkdir()
+                (Path(argv[-1]) / 'partial').write_text('partial')
+                return subprocess.CompletedProcess(argv, 1, b'', b'cross-device')
+            return real_run(argv, **kwargs)
+        with patch.object(module.subprocess, 'run', side_effect=run):
+            self.sync()
+        self.assertEqual(calls, ['-cR', '-R'])
+        self.assertTrue((self.target / 'a/index.js').exists())
+        self.assertFalse((self.target / 'partial').exists())
+
+    def test_failed_copy_keeps_the_previous_install(self):
+        self.install(self.worktree)
+        self.old_target()
+        with patch.object(module.subprocess, 'run', side_effect=lambda argv, **kw: subprocess.CompletedProcess(argv, 1, b'', b'disk full')):
+            with self.assertRaisesRegex(ValueError, 'disk full'):
+                self.sync()
+        self.assert_old_target_kept()
+
+    def test_source_changed_during_the_copy_keeps_the_previous_install(self):
+        source = self.install(self.worktree)
+        self.old_target()
+        real_run = subprocess.run
+        def touch():
+            os.utime(source / '.package-lock.json', ns=(1, 1))
+        def remove():
+            (source / '.package-lock.json').unlink()
+        for change in (touch, remove):
+            def run(argv, **kwargs):
+                result = real_run(argv, **kwargs)
+                change()
+                return result
+            with self.subTest(change=change.__name__), patch.object(module.subprocess, 'run', side_effect=run):
+                with self.assertRaisesRegex(ValueError, 'changed during the copy'):
+                    self.sync()
+                self.assert_old_target_kept()
+
+    def test_failed_swap_rolls_back(self):
+        self.install(self.worktree)
+        self.old_target()
+        real_rename = os.rename
+        def rename(source, destination):
+            if Path(source).name.startswith('web-nm-'):
+                raise OSError('rename failed')
+            real_rename(source, destination)
+        with patch.object(module.os, 'rename', side_effect=rename), self.assertRaisesRegex(OSError, 'rename failed'):
+            self.sync()
+        self.assert_old_target_kept()
+
+    def test_staging_cleanup_skips_live_processes(self):
+        self.staging.mkdir()
+        own = os.getpid()
+        for name in (f'web-nm-{own}', 'web-nm-1001', 'old-1001', 'web-nm-1002', 'old-1003', 'unrelated'):
+            (self.staging / name).mkdir()
+        def kill(pid, signal):
+            self.assertEqual(signal, 0)
+            if pid == 1001:
+                raise ProcessLookupError
+            if pid == 1002:
+                raise PermissionError
+        with patch.object(module.os, 'kill', side_effect=kill):
+            module._clean_web_staging(self.staging)
+        self.assertEqual(sorted(p.name for p in self.staging.iterdir()), ['old-1003', 'unrelated', 'web-nm-1002'])
+
+    def test_batch_preparation_tries_every_submitting_worktree(self):
+        self.install(self.worktree)
+        missing = str(self.root / 'removed')
+        module.prepare_web({'web_source_roots': [missing, str(self.worktree)]}, self.checkout, self.state, self.repo)
+        self.assertTrue(self.target.is_dir())
+        with self.assertRaisesRegex(ValueError, 'npm ci'):
+            module.prepare_web({'web_source_roots': [missing]}, self.checkout, self.state, self.repo)
+
+
+class SubmitGuardrailTests(unittest.TestCase):
+    """Real Git fixture; the toolchain fingerprint and the checks themselves are fakes."""
+
+    def setUp(self):
+        import verification_queue
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.repo = Path(self.temp.name).resolve() / 'repo'
+        self.repo.mkdir()
+        self.state = self.repo / '.build/verification'
+        self.lock = web_lock(a=web_package())
+        for name, text in {'a': 'base\n', 'Package.swift': '// base\n', '.gitignore': '.build/\nnode_modules\n',
+                           'Web/package-lock.json': json.dumps(self.lock)}.items():
+            (self.repo / name).parent.mkdir(exist_ok=True)
+            (self.repo / name).write_text(text)
+        self.git('init', '-q')
+        self.git('add', '.')
+        self.git('-c', 'user.name=T', '-c', 'user.email=t@example.test', 'commit', '-qm', 'base')
+        self.base = self.git('rev-parse', 'HEAD').strip()
+        (self.repo / 'a').write_text('changed\n')
+        self.queue = verification_queue.VerificationQueue(self.state)
+        self.addCleanup(self.queue.close)
+        identity = {'environment': {}, 'tools': {}, 'inputs': {}}
+        for name, value in (('fingerprint', identity), ('capture', None)):
+            target = (module, 'fingerprint') if name == 'fingerprint' else (verification_queue, 'capture_requester')
+            patcher = patch.object(*target, return_value=value)
+            setattr(self, name, patcher.start())
+            self.addCleanup(patcher.stop)
+
+    def git(self, *args):
+        return subprocess.check_output(['git', '-C', str(self.repo), *args], text=True)
+
+    def main(self, *args):
+        output = io.StringIO()
+        argv = ['verify-project.py', '--repo', str(self.repo), '--state-dir', str(self.state), *args]
+        with patch.object(sys, 'argv', argv), contextlib.redirect_stdout(output):
+            module.main()
+        return json.loads(output.getvalue())
+
+    def submit(self, *args, files=('a',)):
+        return self.main('submit-files', '--title', 'Guard', *args, '--files', *files)
+
+    def refused(self, pattern, *args, **kwargs):
+        with patch.object(module, 'generate_files_patch', side_effect=AssertionError('not fail-fast')):
+            with self.assertRaisesRegex(ValueError, pattern):
+                self.submit(*args, **kwargs)
+        self.fingerprint.assert_not_called()
+
+    def install_web(self, root, lock=None):
+        (root / 'Web/node_modules').mkdir(parents=True)
+        (root / 'Web/node_modules/.package-lock.json').write_text(json.dumps(lock or self.lock))
+
+    def test_full_native_is_refused_before_any_work(self):
+        for flags in ((), ('--allow-full-native-tests',), ('--allow-full-native-tests', '--scope-reason', ' '), ('--scope-reason', 'broad')):
+            with self.subTest(flags=flags):
+                self.refused('full native suite is refused', '--full-native-tests', *flags)
+
+    def test_full_native_opt_in_and_toolchain_reason_are_recorded(self):
+        spec = self.submit('--full-native-tests', '--allow-full-native-tests', '--scope-reason', 'cross-module')['spec']
+        self.assertEqual((spec['allow_full_native_tests'], spec['scope_reason']), (True, 'cross-module'))
+        (self.repo / 'Package.swift').write_text('// changed\n')
+        spec = self.submit('--full-native-tests', '--no-live', files=('Package.swift',))['spec']
+        self.assertEqual(spec['scope_reason'], 'build/toolchain change: Package.swift')
+        self.assertNotIn('allow_full_native_tests', spec)
+
+    def test_an_unchanged_toolchain_file_does_not_justify_the_full_suite(self):
+        with self.assertRaisesRegex(ValueError, 'full native suite is refused'):
+            self.submit('--full-native-tests', '--no-live', files=('a', 'Package.swift'))
+        self.fingerprint.assert_not_called()
+
+    def test_manifests_follow_the_same_full_native_policy(self):
+        patch_file = self.repo.parent / 'task.patch'
+        patch_file.write_text(self.git('diff', '--', 'a'))
+        manifest = self.repo.parent / 'task.json'
+        task = {'id': 'm', 'base': self.base, 'patch': 'task.patch', 'checks': [{'kind': 'native-tests', 'filters': []}]}
+        for extra in ({}, {'scope_reason': 'broad'}, {'allow_full_native_tests': True}):
+            manifest.write_text(json.dumps({**task, **extra}))
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, 'full native suite is refused'):
+                self.main('submit', str(manifest))
+        manifest.write_text(json.dumps({**task, 'allow_full_native_tests': 'yes', 'scope_reason': 'broad'}))
+        with self.assertRaisesRegex(ValueError, 'must be a boolean'):
+            self.main('submit', str(manifest))
+        self.fingerprint.assert_not_called()
+        manifest.write_text(json.dumps({**task, 'allow_full_native_tests': True, 'scope_reason': 'broad'}))
+        self.assertTrue(self.main('submit', str(manifest))['spec']['allow_full_native_tests'])
+
+    def test_failure_cap_refuses_before_the_fingerprint(self):
+        for number in range(2):
+            (self.repo / 'a').write_text(f'attempt {number}\n')
+            self.submit('--verification-tests')
+            self.assertEqual(self.queue.execute_next(lambda *args: 1)['status'], 'failed')
+        self.fingerprint.reset_mock()
+        for flags in ((), ('--override-failure-cap',), ('--scope-reason', 'fixed')):
+            with self.subTest(flags=flags), self.assertRaisesRegex(ValueError, '2 consecutive'):
+                self.submit('--verification-tests', *flags)
+        self.fingerprint.assert_not_called()
+        override = ('--verification-tests', '--override-failure-cap', '--scope-reason', 'fixed')
+        accepted = self.submit(*override)
+        self.assertTrue(accepted['spec']['override_failure_cap'])
+        self.assertTrue(self.submit(*override)['deduplicated'])
+
+    def test_web_mismatch_is_refused_before_any_work_and_only_for_web_checks(self):
+        self.refused('npm ci', '--web-build')
+        self.refused('npm ci', '--web-tests', 'src/a.test.ts')
+        self.submit('--verification-tests')
+
+    def test_web_uses_the_submitted_lockfile_only_when_it_is_in_files(self):
+        self.install_web(self.repo)
+        (self.repo / 'Web/package-lock.json').write_text(json.dumps(web_lock(a=web_package('2.0.0'))))
+        self.assertNotIn('web_source_root', self.submit('--web-build')['spec'])
+        self.fingerprint.reset_mock()
+        self.refused('npm ci', '--web-build', files=('Web/package-lock.json',))
+
+    def test_web_batch_copies_from_the_worktree_and_records_the_sidecar(self):
+        worktree = self.repo.parent / 'wt'
+        self.git('worktree', 'add', '-q', '--detach', str(worktree), self.base)
+        (worktree / 'a').write_text('from worktree\n')
+        self.install_web(worktree)
+        submitted = self.submit('--web-build', '--scope-reason', 'web only', '--worktree', str(worktree))
+        self.assertEqual(submitted['spec']['web_source_root'], str(worktree))
+        installed = self.state / 'worktree/Web/node_modules'
+        def check(argv, **kwargs):
+            self.assertEqual(argv, ['npm', 'run', 'build'])
+            self.assertFalse((installed / '.vite').exists())
+            return subprocess.CompletedProcess(argv, 0)
+        real_sync = module.sync_web_node_modules
+        def sync(*args, **kwargs):
+            real_sync(*args, **kwargs)
+            (installed / '.vite').mkdir()
+        runner = module.make_runner(self.repo, self.state, self.queue)
+        with patch.object(module, 'preflight'), patch.object(module, 'run_check', side_effect=check), \
+             patch.object(module, 'sync_web_node_modules', side_effect=sync):
+            batch = self.queue.execute_next(runner, resolve_identity=runner.resolve_identity)
+        self.assertEqual(batch['status'], 'verified')
+        self.assertTrue((installed / '.package-lock.json').is_file())
+        sidecar = json.loads(next((self.state / 'logs').glob(batch['id'] + '-*.json')).read_text())
+        self.assertEqual((sidecar['scope_reason'], sidecar['allow_full_native_tests']), ('web only', False))
+
+    def test_web_mismatch_at_batch_start_stops_before_the_build(self):
+        self.install_web(self.repo)
+        self.submit('--build', '--web-build')
+        module.shutil.rmtree(self.repo / 'Web/node_modules')
+        runner = module.make_runner(self.repo, self.state, self.queue)
+        with patch.object(module, 'preflight'), patch.object(module, 'run_check', side_effect=AssertionError('check launched')):
+            with self.assertRaisesRegex(ValueError, 'npm ci'):
+                self.queue.execute_next(runner, resolve_identity=runner.resolve_identity)
+        self.assertEqual(self.queue.consecutive_failures(None, self.base), 0)
 
 
 if __name__ == '__main__':

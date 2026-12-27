@@ -41,6 +41,11 @@ APP_CODE_FILES = frozenset(('Package.swift', 'Package.resolved', 'VERSION', 'app
                             'guides/permissions/protected-paths.json', 'scripts/app-version.py',
                             'scripts/app_identity.py', 'scripts/build-app.sh',
                             'scripts/build-icon.sh', 'scripts/prepare-nono.py', 'scripts/swift-task.py'))
+# Only a change to these files justifies the full native suite without an explicit --allow-full-native-tests.
+BUILD_TOOLCHAIN_PATHS = frozenset(('Package.swift', 'Package.resolved', 'scripts/build-app.sh', 'scripts/test.sh',
+                                   'scripts/swift-task.py', 'scripts/verify-project.py', 'scripts/verification_snapshot.py'))
+WEB_CHECKS = frozenset(('web-build', 'web-tests'))
+WEB_CACHES = ('.vite', '.cache')
 NOT_APP_CODE = re.compile(r'(?:^|/)(?:README\.md|test_[^/]+\.py|[^/]+\.test\.js)$')
 BUILD_FROM_MAIN_STEP = 'run `zsh scripts/build-app.sh` from main, then call request_app_restart once'
 
@@ -97,6 +102,23 @@ def command_for(check, scope_reason=None):
     if not filters or any(not re.fullmatch(r'src/[A-Za-z0-9_./-]+\.(test|spec)\.[jt]sx?', f) or '..' in Path(f).parts for f in filters):
         raise ValueError('web-tests requires explicit src/...test.ts(x) file filters')
     return ['npm', 'test', '--', *filters], 'Web'
+
+
+def is_full_native(check):
+    return check['kind'] == 'native-tests' and not check.get('filters')
+
+
+def full_native_scope_reason(checks, paths, allow=False, scope_reason=None):
+    """The scope_reason to record. Refuses the full native suite unless `paths` or an explicit opt-in justify it."""
+    if not any(is_full_native(c) for c in checks):
+        return scope_reason
+    touched = sorted(BUILD_TOOLCHAIN_PATHS.intersection(paths))
+    if touched:
+        return 'build/toolchain change: ' + ', '.join(touched) if scope_reason is None else scope_reason
+    if allow and isinstance(scope_reason, str) and scope_reason.strip():
+        return scope_reason
+    raise ValueError('the full native suite is refused: no submitted file is a build/toolchain input. Use --native-tests FILTER, '
+                     'or pass --allow-full-native-tests --scope-reason "why every test is needed"')
 
 
 HEAVY_JOB = re.compile(r'(?:python[0-9.]* (?:-I )?\S*(?:swift-task\.py|scripts/perf/)|(?:^|/)xcodebuild(?: |$))', re.I)
@@ -413,9 +435,15 @@ def _compact_batch_result(queue, batch_id, now, **extra):
 def submit_task_object(queue, repo, state_dir, task, requester=None):
     """Validate checks/restrictions, materialize snapshot, fingerprint toolchain and submit task."""
     for check in task.get('checks', []):
-        command_for(check, task.get('scope_reason'))
+        # The changed paths, and so a missing scope_reason of a full native run, are known only after the snapshot below.
+        pending_reason = is_full_native(check) and task.get('scope_reason') is None
+        command_for(check, 'pending' if pending_reason else task.get('scope_reason'))
     if not task.get('checks'):
         raise ValueError('task requires checks')
+    if type(task.get('allow_full_native_tests', False)) is not bool:
+        raise ValueError('allow_full_native_tests must be a boolean')
+    if 'web_source_root' in task:
+        task['web_source_root'] = str(validate_worktree(repo, task['web_source_root']))
     patch = Path(task['patch'])
     task['patch'] = str(patch.resolve(strict=True))
     task['patch_digest'] = digest(patch)
@@ -443,6 +471,10 @@ def submit_task_object(queue, repo, state_dir, task, requester=None):
         from verification_queue import canonical_snapshot_tasks
         snapshot_tasks, aliases = canonical_snapshot_tasks(ancestors + [task])
         manifest = create_snapshot(repo, task['base'], snapshot_tasks, destination)
+    scope_reason = full_native_scope_reason(task['checks'], manifest['tasks'][-1]['paths'],
+                                            task.get('allow_full_native_tests', False), task.get('scope_reason'))
+    if scope_reason is not None:
+        task['scope_reason'] = scope_reason
     task['snapshot_id'] = manifest['digest']
     task['base'] = manifest['base']
     task['patch'] = str(destination.resolve() / manifest['tasks'][-1]['patch'])
@@ -581,9 +613,6 @@ def handle_submit_files(queue, repo, state_dir, args, requester, directives, now
         ['git', '-C', str(src_root), 'rev-parse', '--verify', args.base + '^{commit}'],
         text=True, env=_git_env(),
     ).strip()
-    patch_bytes = generate_files_patch(src_root, base_sha, rel_files)
-    patch_digest = hashlib.sha256(patch_bytes).hexdigest()
-    omitted_dirty = list_omitted_dirty_files(src_root, rel_files)
 
     checks = []
     if args.build:
@@ -600,6 +629,14 @@ def handle_submit_files(queue, repo, state_dir, args, requester, directives, now
         checks.append({'kind': 'verification-tests', 'filters': []})
     if not checks:
         raise ValueError('submit-files requires at least one check flag (--build, --native-tests, --web-build, --web-tests, --verification-tests)')
+    full_native_scope_reason(checks, rel_files, args.allow_full_native_tests, args.scope_reason)
+    web_checks = any(c['kind'] in WEB_CHECKS for c in checks)
+    if web_checks:
+        resolve_web_source(src_root, repo, submitted_web_lock(src_root, base_sha, rel_files))
+
+    patch_bytes = generate_files_patch(src_root, base_sha, rel_files)
+    patch_digest = hashlib.sha256(patch_bytes).hexdigest()
+    omitted_dirty = list_omitted_dirty_files(src_root, rel_files)
 
     app_code = [f for f in rel_files if is_app_code(f)]
     if app_code and not any(c['kind'] in ('build', 'native-tests') for c in checks):
@@ -646,6 +683,8 @@ def handle_submit_files(queue, repo, state_dir, args, requester, directives, now
                 'batch_id': existing['batch_id'],
             }
             attempt += 1
+    if existing is None:
+        queue.check_failure_cap(requester, base_sha, args.override_failure_cap, args.scope_reason)
 
     with tempfile.TemporaryDirectory(prefix='submit-files-') as tmp_dir:
         patch_path = Path(tmp_dir) / 'task.patch'
@@ -662,6 +701,12 @@ def handle_submit_files(queue, repo, state_dir, args, requester, directives, now
         }
         if args.scope_reason is not None:
             task['scope_reason'] = args.scope_reason
+        if args.allow_full_native_tests:
+            task['allow_full_native_tests'] = True
+        if args.override_failure_cap:
+            task['override_failure_cap'] = True
+        if web_checks and args.worktree:
+            task['web_source_root'] = str(src_root)
         if deduplicated:
             # Verify existing non-terminal task matches or bump if checks/restrictions differ.
             try:
@@ -713,11 +758,16 @@ def main():
     sf.add_argument('--id', default=None)
     sf.add_argument('--build', action='store_true')
     sf.add_argument('--native-tests', nargs='+', action='extend', default=[])
-    sf.add_argument('--full-native-tests', action='store_true')
+    sf.add_argument('--full-native-tests', action='store_true',
+                    help='run every native test; refused unless --files include build/toolchain inputs')
+    sf.add_argument('--allow-full-native-tests', action='store_true',
+                    help='permit --full-native-tests for other files; requires --scope-reason')
     sf.add_argument('--web-build', action='store_true')
     sf.add_argument('--web-tests', nargs='+', action='extend', default=[])
     sf.add_argument('--verification-tests', action='store_true')
     sf.add_argument('--scope-reason', default=None)
+    sf.add_argument('--override-failure-cap', action='store_true',
+                    help='submit after 2 consecutive failed batches on the same base; requires --scope-reason')
     live_choice = sf.add_mutually_exclusive_group()
     live_choice.add_argument('--needs-live', action='store_true', help='require a live check; the default when --files include app code')
     live_choice.add_argument('--no-live', action='store_true',
@@ -1639,6 +1689,175 @@ def publish_batch(queue, repo, state_dir, batch_id, messages_path=None, expected
         return result
 
 
+def _host_npm_platform():
+    """This host's (os, cpu) in npm's naming (Node's process.platform and process.arch)."""
+    machine = platform.machine().lower()
+    return sys.platform, {'x86_64': 'x64', 'amd64': 'x64', 'aarch64': 'arm64'}.get(machine, machine)
+
+
+def _npm_platform_allows(entries, value):
+    """npm's `os`/`cpu` rule: a matching `!value` excludes; otherwise a positive entry must match, if there is any."""
+    entries = [entries] if isinstance(entries, str) else entries or []
+    if '!' + value in entries:
+        return False
+    positive = [e for e in entries if not e.startswith('!')]
+    return not positive or value in positive or 'any' in positive
+
+
+def web_lockfile_matches_installed(batch_lock, installed_lock, host_os=None, host_cpu=None):
+    """Whether node_modules/.package-lock.json is a complete install of package-lock.json on this host. Only optional
+    packages for another os/cpu may be missing."""
+    default_os, default_cpu = _host_npm_platform()
+    host_os, host_cpu = host_os or default_os, host_cpu or default_cpu
+    wanted, installed = ({k: v for k, v in (lock.get('packages') or {}).items() if k} for lock in (batch_lock, installed_lock))
+    for key, package in installed.items():
+        if key not in wanted or any(package.get(f) != wanted[key].get(f) for f in ('version', 'integrity', 'resolved')):
+            return False
+    return all(
+        package.get('optional') is True
+        and not (_npm_platform_allows(package.get('os'), host_os) and _npm_platform_allows(package.get('cpu'), host_cpu))
+        for key, package in wanted.items() if key not in installed)
+
+
+def _installed_web_lock(node_modules):
+    """((sha256, mtime_ns), parsed content) of the install record that npm writes last."""
+    path = node_modules / '.package-lock.json'
+    data = path.read_bytes()
+    return (hashlib.sha256(data).hexdigest(), path.stat().st_mtime_ns), json.loads(data)
+
+
+def resolve_web_source(src_root, repo, batch_lock, host_os=None, host_cpu=None):
+    """The first real Web/node_modules (submitting checkout, then repo) that is an install of `batch_lock`."""
+    for root in dict.fromkeys((Path(src_root).resolve(), Path(repo).resolve())):
+        candidate = root / 'Web/node_modules'
+        if candidate.is_symlink() or not candidate.is_dir():
+            continue
+        try:
+            installed = _installed_web_lock(candidate)[1]
+        except (OSError, ValueError):
+            continue
+        if web_lockfile_matches_installed(batch_lock, installed, host_os, host_cpu):
+            return candidate
+    raise ValueError(f"Web/node_modules does not match the submitted Web/package-lock.json. Run 'cd {src_root}/Web && npm ci', then "
+                     'resubmit. If the sandbox has no network access, request it through the normal approval or ask the user to run '
+                     'the command; never drop or bypass the web checks')
+
+
+def submitted_web_lock(src_root, base_sha, rel_files):
+    """Web/package-lock.json as submitted: the working copy when it is in --files, else the base version."""
+    relative = 'Web/package-lock.json'
+    if relative in rel_files:
+        path = src_root / relative
+        if not path.is_file():
+            raise ValueError(f'web checks require {relative}, but the submitted change deletes it')
+        return json.loads(path.read_bytes())
+    shown = subprocess.run(['git', '-C', str(src_root), 'show', f'{base_sha}:{relative}'], capture_output=True, env=_git_env())
+    if shown.returncode:
+        raise ValueError(f'web checks require {relative}, which is not in the base commit; add it to --files')
+    return json.loads(shown.stdout)
+
+
+def _remove_path(path, ignore_errors=False):
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path, ignore_errors=ignore_errors)
+
+
+def _purge_web_caches(node_modules):
+    for name in WEB_CACHES:
+        _remove_path(node_modules / name)
+
+
+def _staging_owner_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (ProcessLookupError, OverflowError):
+        return False
+    return True
+
+
+def _clean_web_staging(staging):
+    """Remove copies left by dead processes. The caller holds the executor lock, so its own PID's copies are stale too."""
+    for entry in staging.iterdir():
+        match = re.fullmatch(r'(?:web-nm|old)-([0-9]+)', entry.name)
+        if match and (int(match[1]) == os.getpid() or not _staging_owner_alive(int(match[1]))):
+            _remove_path(entry, ignore_errors=True)
+
+
+def sync_web_node_modules(checkout, state_dir, src_root, repo, host_os=None, host_cpu=None):
+    """Install a validated copy of the source Web/node_modules in the verification checkout, without network access.
+    The caller holds the executor lock. The previous install stays in place until the copy is complete and valid."""
+    checkout, state_dir = Path(checkout), Path(state_dir)
+    batch_lock = json.loads((checkout / 'Web/package-lock.json').read_bytes())
+    source = resolve_web_source(src_root, repo, batch_lock, host_os, host_cpu)
+    before, _ = _installed_web_lock(source)
+    target = checkout / 'Web/node_modules'
+    stamp = state_dir / 'web-node-modules-stamp.json'
+    expected = {'source': str(source), 'sha256': before[0], 'mtime_ns': before[1]}
+    try:
+        if not target.is_symlink() and json.loads(stamp.read_bytes()) == expected and _installed_web_lock(target)[0][0] == before[0]:
+            return source
+    except (OSError, ValueError):
+        pass
+
+    staging = state_dir / 'staging'
+    staging.mkdir(parents=True, exist_ok=True)
+    _clean_web_staging(staging)
+    staged, old = staging / f'web-nm-{os.getpid()}', staging / f'old-{os.getpid()}'
+    try:
+        copied = subprocess.run(['cp', '-cR', str(source), str(staged)], capture_output=True)
+        if copied.returncode:
+            _remove_path(staged)
+            copied = subprocess.run(['cp', '-R', str(source), str(staged)], capture_output=True)
+            if copied.returncode:
+                raise ValueError(f'cannot copy {source}: ' + copied.stderr.decode(errors='replace').strip()[-500:])
+        _purge_web_caches(staged)
+        try:
+            staged_record, staged_lock = _installed_web_lock(staged)
+            unchanged = staged_record[0] == before[0] and _installed_web_lock(source)[0] == before
+        except (OSError, ValueError):
+            unchanged = False
+        if not unchanged or not web_lockfile_matches_installed(batch_lock, staged_lock, host_os, host_cpu):
+            raise ValueError(f'{source} changed during the copy; wait until npm finishes, then resubmit')
+
+        stamp.unlink(missing_ok=True)
+        replaced = os.path.lexists(target)
+        if replaced:
+            os.rename(target, old)
+        try:
+            os.rename(staged, target)
+        except BaseException:
+            if replaced:
+                os.rename(old, target)
+            raise
+    finally:
+        _remove_path(staged, ignore_errors=True)
+    _remove_path(old, ignore_errors=True)
+    write_attempt_atomic(stamp, expected)
+    return source
+
+
+def prepare_web(batch, checkout, state_dir, repo):
+    """Validate and sync web dependencies before any check runs, so a mismatch never costs a Swift build."""
+    lock = checkout / 'Web/package-lock.json'
+    if not lock.is_file():
+        raise ValueError('web checks require Web/package-lock.json in the verified tree')
+    batch_lock = json.loads(lock.read_bytes())
+    roots = batch.get('web_source_roots') or [str(repo)]
+    for index, root in enumerate(roots):
+        try:
+            resolve_web_source(root, repo, batch_lock)
+        except ValueError:
+            if index == len(roots) - 1:
+                raise
+            continue
+        sync_web_node_modules(checkout, state_dir, root, repo)
+        return
+
+
 def make_runner(repo, state_dir, queue=None):
     prepared = {}
     last_check_ended = 0.0
@@ -1663,6 +1882,8 @@ def make_runner(repo, state_dir, queue=None):
                 prepare_checkout(repo, destination / 'snapshot/manifest.json', checkout=checkout)
             except SnapshotError as error:
                 raise VerificationConflict(str(error)) from error
+            if any(c['kind'] in WEB_CHECKS for c in batch['checks']):
+                prepare_web(batch, checkout, state_dir, repo)
             prepared[batch_id] = (checkout, manifest, fingerprint(checkout))
         return prepared[batch_id]
 
@@ -1690,16 +1911,17 @@ def make_runner(repo, state_dir, queue=None):
         verify_checkout(repo, manifest_path, checkout)
         if batch['restrictions'].get('allow_tests') is False and check['kind'].endswith('tests'):
             raise ValueError('tests prohibited by restrictions')
-        reason = next((t.get('scope_reason') for t in batch['tasks'] if t.get('scope_reason')), None)
+        reason = batch.get('scope_reason') or next((t.get('scope_reason') for t in batch['tasks'] if t.get('scope_reason')), None)
         argv, relative = command_for(check, reason)
         if check['kind'] != 'verification-tests':
             preflight(state_dir, since=last_check_ended)
-        if relative == 'Web' and not (checkout / 'Web/node_modules').is_dir():
-            raise ValueError('web dependency installation requires an explicit authorized preparation step in the verification checkout')
+        if check['kind'] in WEB_CHECKS:
+            _purge_web_caches(checkout / 'Web/node_modules')
         log = Path(log_path)
         log.parent.mkdir(parents=True, exist_ok=True)
         start = time.time()
-        record = {'batch_id': batch_id, 'snapshot': manifest, 'fingerprint': identity, 'argv': argv, 'cwd': str(checkout / relative), 'started_at': start, 'artifact': str(checkout / f'build/{BUNDLE}'), 'publication': 'not_requested', 'live_verification': 'requires_explicit_publication_and_running_app_check'}
+        record = {'batch_id': batch_id, 'snapshot': manifest, 'fingerprint': identity, 'argv': argv, 'cwd': str(checkout / relative), 'started_at': start, 'artifact': str(checkout / f'build/{BUNDLE}'), 'publication': 'not_requested', 'live_verification': 'requires_explicit_publication_and_running_app_check',
+                  'scope_reason': reason, 'allow_full_native_tests': bool(batch.get('allow_full_native_tests'))}
         metadata = log.with_suffix(log.suffix + '.json')
         metadata.write_text(json.dumps(record, indent=2, default=str))
         try:
