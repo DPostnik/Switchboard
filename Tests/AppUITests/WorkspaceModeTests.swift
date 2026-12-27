@@ -1,6 +1,7 @@
 import AgentContract
 import AppKit
 import Foundation
+import QuartzCore
 import SwiftUI
 import Testing
 import AppTranscript
@@ -544,7 +545,14 @@ private func noCardPushesTheChatOutOfTheWindow(card: ChatCard) async throws {
     window.isReleasedWhenClosed = false
     let host = NSHostingView(rootView: WorkspaceView(model: model)); host.sceneBridgingOptions = .all
     window.contentView = host
-    window.orderBack(nil); defer { window.orderOut(nil) }
+    // Keep the layout window offscreen and pump the run loop / CA transactions explicitly so SwiftUI's
+    // `.inspector` does not wait on a WindowServer display link that pauses when the display is asleep or locked.
+    func flushLayout() {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+        CATransaction.flush()
+        window.layoutIfNeeded()
+        host.layoutSubtreeIfNeeded()
+    }
     func find<T: NSView>(_ type: T.Type, in view: NSView, where matches: (T) -> Bool) -> T? {
         if let hit = view as? T, matches(hit) { return hit }
         for child in view.subviews {
@@ -554,15 +562,15 @@ private func noCardPushesTheChatOutOfTheWindow(card: ChatCard) async throws {
     }
     func transcript() -> TranscriptScrollView? { find(TranscriptScrollView.self, in: host) { !$0.isDocument && $0.onOpenFile != nil } }
     func field() -> ComposerTextView? { find(ComposerTextView.self, in: host) { $0.isEditable } }
-    #expect(await fixture.eventually { host.layoutSubtreeIfNeeded(); return transcript() != nil && field() != nil })
+    #expect(await fixture.eventually { flushLayout(); return transcript() != nil && field() != nil })
     try await card.show(in: fixture)
     for height: CGFloat in [850, 620] {
         window.setContentSize(NSSize(width: 1300, height: height))
-        for _ in 0..<25 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<25 { flushLayout(); try await Task.sleep(for: .milliseconds(10)) }
         let text = try #require(transcript()), composer = try #require(field())
         if card == .handoffWithWarningAndFiles {
             // About 1010 points without the panel, 490 beside it.
-            #expect(await fixture.eventually { host.layoutSubtreeIfNeeded(); return text.frame.width < 600 }, "the files panel is not open: \(text.frame.width)")
+            #expect(await fixture.eventually { flushLayout(); return text.frame.width < 600 }, "the files panel is not open: \(text.frame.width)")
         }
 
         let visible = host.bounds
@@ -573,7 +581,7 @@ private func noCardPushesTheChatOutOfTheWindow(card: ChatCard) async throws {
         #expect(textFrame.height >= 60, "\(card) \(height): conversation \(textFrame)")
         // The text is laid out as it comes into view, so its end moves while scrolling to it.
         #expect(await fixture.eventually {
-            text.transcript.scroll(NSPoint(x: 0, y: text.transcript.frame.maxY)); host.layoutSubtreeIfNeeded()
+            text.transcript.scroll(NSPoint(x: 0, y: text.transcript.frame.maxY)); flushLayout()
             return text.contentView.bounds.maxY >= text.transcript.frame.maxY - 1
         }, "\(card) \(height): \(text.contentView.bounds) of \(text.transcript.frame)")
     }
