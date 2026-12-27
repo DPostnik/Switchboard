@@ -403,6 +403,26 @@ class ReleaseSlotCLIContractTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(emitted.call_args[0][0]['state'], 'queued_for_restart')
 
+    def test_reserved_slot_pauses_ttl_and_blocks_reclaim_during_restart_pending(self):
+        self.queue.acquire_slot(self.req_a, 'Task A', now=100.0)
+        entry, pos = self.queue.enqueue_waitlist(self.req_b, 'Task B', kind='live', now=105.0, directives=self.active_directives)
+        self.assertEqual(pos, 1)
+        self.queue.release_slot_cmd(requester=self.req_a, now=110.0, directives=self.active_directives)
+        reserved = self.queue.release_slot(now=110.0)
+        self.assertEqual(reserved['stage'], 'reserved')
+        self.assertEqual(reserved['reserved_entry_id'], entry['id'])
+        # Even well past original reserved TTL, restart_pending blocks reclaim and pauses TTL.
+        self.assertIsNone(self.queue.reclaim_reason(reserved, now=1000.0, directives=self.restart_directives))
+        with patch.object(module, 'emit') as emitted:
+            code = module.handle_wait(self.queue, Path(self.temp.name), 'Task B', False, self.req_b, self.restart_directives, 500.0)
+        self.assertEqual(code, 0)
+        payload = emitted.call_args[0][0]
+        self.assertEqual(payload['state'], 'queued')
+        self.assertEqual(payload['position'], 1)
+        self.assertTrue(payload['restart_pending'])
+        paused = self.queue.release_slot(now=500.0)
+        self.assertGreater(paused['expires_at'], 500.0)
+
 
 class Wave2CLITests(unittest.TestCase):
     def setUp(self):

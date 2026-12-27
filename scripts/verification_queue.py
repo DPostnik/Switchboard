@@ -426,7 +426,7 @@ class VerificationQueue:
         """Why another chat may take `slot` over ('expired' or 'orphaned'), or None while its holder keeps it."""
         if slot['stage'] == 'building':
             return None
-        if slot['stage'] == 'awaiting_restart' and directives and directives.get('_restart_pending'):
+        if slot['stage'] in ('awaiting_restart', 'reserved') and directives and directives.get('_restart_pending'):
             return None
         if slot['expires_at'] is not None and now >= slot['expires_at']:
             return 'expired'
@@ -556,10 +556,10 @@ class VerificationQueue:
                 self._bump_generation_tx()
                 self._reserve_next_tx(now, preferred_entry_id=preferred)
 
-        # Pause awaiting_restart TTL while app reports a pending restart.
+        # Pause awaiting_restart and reserved TTL while app reports a pending restart.
         slot = self.release_slot(now)
-        if slot and slot['stage'] == 'awaiting_restart' and directives.get('_restart_pending'):
-            paused_exp = max(slot['expires_at'] or 0.0, now + STAGE_TTL_SECONDS['awaiting_restart'])
+        if slot and slot['stage'] in ('awaiting_restart', 'reserved') and directives.get('_restart_pending'):
+            paused_exp = max(slot['expires_at'] or 0.0, now + STAGE_TTL_SECONDS[slot['stage']])
             self.db.execute('UPDATE release_slot SET expires_at=? WHERE singleton=1', (paused_exp,))
 
         # Extend reserved/preparing/fixing TTL while host reports the holder chat is actively busy (capped).

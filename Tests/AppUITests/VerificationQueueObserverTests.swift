@@ -502,6 +502,151 @@ private func decodeStatus(_ json: String) throws -> VerificationStatus {
     let old = #"{"projects": {"p": {"forceReleasedSlots": [], "removedWaitlistIds": ["w"], "demotedWaitlistIds": [], "deliveredWakes": {"k": 1}, "lastWakeByChat": {}}}}"#
     let state = try JSONDecoder().decode(VerificationHostState.self, from: Data(old.utf8))
     #expect(state.projects["p"] == VerificationHostProjectState(removedWaitlistIds: ["w"], deliveredWakes: ["k": 1]))
-    let new = VerificationHostState(projects: ["p": .init(rolledBackBatches: [.init(batch_id: "b", reason: "r", at: 1)])])
+    let new = VerificationHostState(projects: ["p": .init(graceRewakes: ["g": 2], lastAppPid: 42, rolledBackBatches: [.init(batch_id: "b", reason: "r", at: 1)])])
     #expect(try JSONDecoder().decode(VerificationHostState.self, from: JSONEncoder().encode(new)) == new)
+}
+
+@Test func verificationPolicyRewakesAfterRestartPendingTransitionAndPidChange() throws {
+    let liveEntry = "11111111-1111-1111-1111-111111111111"
+    let nonLiveEntry = "22222222-2222-2222-2222-222222222222"
+    let status = try decodeStatus("""
+    {
+      "schemaVersion": 1,
+      "tasks": [],
+      "slot_generation": 4,
+      "release_slot": {
+        "slot_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "generation": 4,
+        "holder_requester": {"antigravityConversation": "live-1"},
+        "holder_title": "Live 1",
+        "batch_id": null,
+        "reserved_entry_id": "\(liveEntry)",
+        "stage": "reserved",
+        "acquired_at": 990,
+        "stage_updated_at": 990,
+        "expires_at": 1170,
+        "expired": false
+      },
+      "waitlist": [
+        {"id": "\(liveEntry)", "kind": "live", "requester": {"antigravityConversation": "live-1"}, "title": "Live 1", "queued_at": 10, "attempts": 0, "status": "waiting"},
+        {"id": "\(nonLiveEntry)", "kind": "non_live", "requester": {"antigravityConversation": "nonlive-1"}, "title": "NonLive 1", "queued_at": 20, "attempts": 0, "status": "waiting"}
+      ]
+    }
+    """)
+    let resolve: ([String: String]) -> (chatID: String, isBusy: Bool, isAvailable: Bool)? = { req in
+        if req["antigravityConversation"] == "live-1" { return ("chat-live", false, true) }
+        if req["antigravityConversation"] == "nonlive-1" { return ("chat-nonlive", false, true) }
+        return nil
+    }
+
+    // 1. Initial wake right before restart_pending flips on.
+    let d1 = VerificationQueuePolicy.evaluate(
+        projectID: "proj-1", status: status, hostState: VerificationHostProjectState(),
+        now: 1000, restartRequested: false, executorLocked: false, buildingFreeSince: nil,
+        appPid: 100, resolveChat: resolve, hasQueuedLocalID: { _ in false }
+    )
+    #expect(Set(d1.wakes.map(\.chatID)) == Set(["chat-live", "chat-nonlive"]))
+
+    // 2. Restart becomes pending: no wakes emitted and pre-restart wake tokens for active waiters are cleared.
+    let d2 = VerificationQueuePolicy.evaluate(
+        projectID: "proj-1", status: status, hostState: d1.updatedState,
+        now: 1005, restartRequested: true, executorLocked: false, buildingFreeSince: nil,
+        appPid: 100, resolveChat: resolve, hasQueuedLocalID: { _ in false }
+    )
+    #expect(d2.wakes.isEmpty)
+    #expect(d2.updatedState.deliveredWakes.isEmpty)
+    #expect(d2.updatedState.lastWakeByChat.isEmpty)
+
+    // 3. Restart clears 15 s later (within the 60 s rate-limit window): both waiters wake immediately.
+    let d3 = VerificationQueuePolicy.evaluate(
+        projectID: "proj-1", status: status, hostState: d2.updatedState,
+        now: 1020, restartRequested: false, executorLocked: false, buildingFreeSince: nil,
+        appPid: 200, resolveChat: resolve, hasQueuedLocalID: { _ in false }
+    )
+    #expect(Set(d3.wakes.map(\.chatID)) == Set(["chat-live", "chat-nonlive"]))
+
+    // 4. Even if the app restarts without persisting a restartRequested=true pass, a new PID still triggers re-wake.
+    let d4 = VerificationQueuePolicy.evaluate(
+        projectID: "proj-1", status: status, hostState: d3.updatedState,
+        now: 1035, restartRequested: false, executorLocked: false, buildingFreeSince: nil,
+        appPid: 300, resolveChat: resolve, hasQueuedLocalID: { _ in false }
+    )
+    #expect(Set(d4.wakes.map(\.chatID)) == Set(["chat-live", "chat-nonlive"]))
+}
+
+@Test func verificationPolicyGraceWindowRewakesIdleHolderAndEmitsIncidentOnTimeout() throws {
+    let entry1 = "11111111-1111-1111-1111-111111111111"
+    let status = try decodeStatus("""
+    {
+      "schemaVersion": 1,
+      "tasks": [],
+      "slot_generation": 7,
+      "release_slot": null,
+      "waitlist": [
+        {"id": "\(entry1)", "kind": "live", "requester": {"antigravityConversation": "c1"}, "title": "Stranded Task", "queued_at": 10, "attempts": 0, "status": "waiting"}
+      ]
+    }
+    """)
+    let resolve: ([String: String]) -> (chatID: String, isBusy: Bool, isAvailable: Bool)? = { req in
+        req["antigravityConversation"] == "c1" ? ("chat-1", false, true) : nil
+    }
+
+    let d1 = VerificationQueuePolicy.evaluate(
+        projectID: "proj-1", status: status, hostState: VerificationHostProjectState(),
+        now: 1000, restartRequested: false, executorLocked: false, buildingFreeSince: nil,
+        appPid: 100, resolveChat: resolve, hasQueuedLocalID: { _ in false }
+    )
+    #expect(d1.wakes.map(\.chatID) == ["chat-1"])
+    #expect(d1.incidents.isEmpty)
+
+    // Before the grace window elapses, no duplicate wake is sent.
+    let d2 = VerificationQueuePolicy.evaluate(
+        projectID: "proj-1", status: status, hostState: d1.updatedState,
+        now: 1050, restartRequested: false, executorLocked: false, buildingFreeSince: nil,
+        appPid: 100, resolveChat: resolve, hasQueuedLocalID: { _ in false }
+    )
+    #expect(d2.wakes.isEmpty)
+    #expect(d2.incidents.isEmpty)
+
+    // Past the grace window while still idle and not queued: one retry wake is emitted.
+    let d3 = VerificationQueuePolicy.evaluate(
+        projectID: "proj-1", status: status, hostState: d2.updatedState,
+        now: 1000 + VerificationQueuePolicy.idleRewakeGraceSeconds,
+        restartRequested: false, executorLocked: false, buildingFreeSince: nil,
+        appPid: 100, resolveChat: resolve, hasQueuedLocalID: { _ in false }
+    )
+    #expect(d3.wakes.count == 1)
+    #expect(d3.wakes.first?.chatID == "chat-1")
+    #expect(d3.wakes.first?.localID.hasSuffix(":retry") == true)
+    #expect(d3.incidents.isEmpty)
+
+    // No third wake before the claim timeout.
+    let d4 = VerificationQueuePolicy.evaluate(
+        projectID: "proj-1", status: status, hostState: d3.updatedState,
+        now: 1140, restartRequested: false, executorLocked: false, buildingFreeSince: nil,
+        appPid: 100, resolveChat: resolve, hasQueuedLocalID: { _ in false }
+    )
+    #expect(d4.wakes.isEmpty)
+    #expect(d4.incidents.isEmpty)
+
+    // Past the idle claim timeout: head is demoted and one incident is emitted.
+    let d5 = VerificationQueuePolicy.evaluate(
+        projectID: "proj-1", status: status, hostState: d4.updatedState,
+        now: 1000 + VerificationQueuePolicy.idleClaimTimeoutSeconds + 1,
+        restartRequested: false, executorLocked: false, buildingFreeSince: nil,
+        appPid: 100, resolveChat: resolve, hasQueuedLocalID: { _ in false }
+    )
+    #expect(d5.updatedState.demotedWaitlistIds.contains(where: { $0.id == entry1 && $0.generation == 7 }))
+    #expect(d5.incidents.count == 1)
+    #expect(d5.incidents.first?.chatID == "chat-1")
+    #expect(d5.incidents.first?.entryID == entry1)
+    #expect(d5.incidents.first?.title == "Stranded Task")
+
+    // Subsequent ticks do not re-emit the same incident for the demoted entry.
+    let d6 = VerificationQueuePolicy.evaluate(
+        projectID: "proj-1", status: status, hostState: d5.updatedState,
+        now: 1300, restartRequested: false, executorLocked: false, buildingFreeSince: nil,
+        appPid: 100, resolveChat: resolve, hasQueuedLocalID: { _ in false }
+    )
+    #expect(d6.incidents.isEmpty)
 }

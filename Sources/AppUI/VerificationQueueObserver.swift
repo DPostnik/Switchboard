@@ -63,8 +63,12 @@ struct VerificationHostProjectState: Codable, Equatable, Sendable {
     var reservedWaitlist: VerificationHostDirectives.ReservedWaitlist? = nil
     /// Key: "<projectID>:<generation>:<entryID>" -> woken timestamp
     var deliveredWakes: [String: Double] = [:]
+    /// Key: "<projectID>:<generation>:<entryID>" -> grace-window re-wake timestamp
+    var graceRewakes: [String: Double] = [:]
     /// Key: "<projectID>:<chatID>" -> last automatic wake timestamp (60s rate limit)
     var lastWakeByChat: [String: Double] = [:]
+    /// App PID that last evaluated this project; a change indicates an app restart.
+    var lastAppPid: Int32? = nil
     var runningBuild: RunningBuildMemory?
     var rolledBackBatches: [VerificationHostDirectives.RolledBackBatch] = []
 }
@@ -77,7 +81,9 @@ extension VerificationHostProjectState {
                   demotedWaitlistIds: try values.decodeIfPresent([VerificationHostDirectives.DemotedEntry].self, forKey: .demotedWaitlistIds) ?? [],
                   reservedWaitlist: try values.decodeIfPresent(VerificationHostDirectives.ReservedWaitlist.self, forKey: .reservedWaitlist),
                   deliveredWakes: try values.decodeIfPresent([String: Double].self, forKey: .deliveredWakes) ?? [:],
+                  graceRewakes: try values.decodeIfPresent([String: Double].self, forKey: .graceRewakes) ?? [:],
                   lastWakeByChat: try values.decodeIfPresent([String: Double].self, forKey: .lastWakeByChat) ?? [:],
+                  lastAppPid: try values.decodeIfPresent(Int32.self, forKey: .lastAppPid),
                   runningBuild: try values.decodeIfPresent(RunningBuildMemory.self, forKey: .runningBuild),
                   rolledBackBatches: try values.decodeIfPresent([VerificationHostDirectives.RolledBackBatch].self, forKey: .rolledBackBatches) ?? [])
     }
@@ -284,18 +290,42 @@ struct VerificationWakeDecision: Equatable, Sendable {
         let localID: String
         let message: String
     }
+    struct Incident: Equatable, Sendable {
+        let chatID: String
+        let entryID: String
+        let title: String
+        let generation: Int
+        let waitedSeconds: Int
+    }
     var updatedState: VerificationHostProjectState
     var wakes: [Action] = []
+    var incidents: [Incident] = []
     var directivesChanged: Bool = false
 }
 
 enum VerificationQueuePolicy {
     static let idleClaimTimeoutSeconds: TimeInterval = 3 * 60
+    static let idleRewakeGraceSeconds: TimeInterval = 75
     static let busyClaimTimeoutSeconds: TimeInterval = 5 * 60
     static let perChatRateLimitSeconds: TimeInterval = 60
     static let crashedBuildingGraceSeconds: TimeInterval = 10
     static let wakeRetentionSeconds: TimeInterval = 24 * 3600
     static let rolledBackRetentionSeconds: TimeInterval = 24 * 3600
+
+    private static func entryID(fromWakeKey key: String) -> String {
+        key.split(separator: ":").last.map(String.init) ?? ""
+    }
+
+    private static func invalidatePendingWakes(in state: inout VerificationHostProjectState, activeWaitlistIDs: Set<String>) {
+        guard !activeWaitlistIDs.isEmpty else { return }
+        let beforeDelivered = state.deliveredWakes.count
+        state.deliveredWakes = state.deliveredWakes.filter { !activeWaitlistIDs.contains(entryID(fromWakeKey: $0.key)) }
+        let beforeGrace = state.graceRewakes.count
+        state.graceRewakes = state.graceRewakes.filter { !activeWaitlistIDs.contains(entryID(fromWakeKey: $0.key)) }
+        if state.deliveredWakes.count != beforeDelivered || state.graceRewakes.count != beforeGrace {
+            state.lastWakeByChat.removeAll()
+        }
+    }
 
     static func evaluate(
         projectID: String,
@@ -305,6 +335,7 @@ enum VerificationQueuePolicy {
         restartRequested: Bool,
         executorLocked: Bool,
         buildingFreeSince: TimeInterval?,
+        appPid: Int32? = nil,
         resolveChat: ([String: String]) -> (chatID: String, isBusy: Bool, isAvailable: Bool)?,
         hasQueuedLocalID: (String) -> Bool
     ) -> VerificationWakeDecision {
@@ -331,11 +362,20 @@ enum VerificationQueuePolicy {
         state.rolledBackBatches.removeAll { !awaitingLive.contains($0.batch_id) || (now - $0.at) > rolledBackRetentionSeconds }
         if state.rolledBackBatches != beforeRolledBack { decision.directivesChanged = true }
         state.deliveredWakes = state.deliveredWakes.filter { key, wokenAt in
-            let parts = key.split(separator: ":")
-            let entryID = parts.last.map(String.init) ?? ""
-            return activeWaitlistIDs.contains(entryID) || (now - wokenAt) <= wakeRetentionSeconds
+            activeWaitlistIDs.contains(entryID(fromWakeKey: key)) || (now - wokenAt) <= wakeRetentionSeconds
+        }
+        state.graceRewakes = state.graceRewakes.filter { key, wokenAt in
+            activeWaitlistIDs.contains(entryID(fromWakeKey: key)) || (now - wokenAt) <= wakeRetentionSeconds
         }
         state.lastWakeByChat = state.lastWakeByChat.filter { (_, ts) in (now - ts) <= perChatRateLimitSeconds * 2 }
+
+        // A new app PID means the app restarted; any pre-restart wake for a still-waiting entry must re-fire.
+        if let appPid {
+            if let previousPid = state.lastAppPid, previousPid != appPid {
+                invalidatePendingWakes(in: &state, activeWaitlistIDs: activeWaitlistIDs)
+            }
+            state.lastAppPid = appPid
+        }
 
         // Detect dead `building` slot when executor.lock has been free for >= 10 s.
         if let slot = status.release_slot,
@@ -349,8 +389,10 @@ enum VerificationQueuePolicy {
             decision.directivesChanged = true
         }
 
-        // Never wake any chat while a restart is pending.
+        // Never wake any chat while a restart is pending, and clear pre-restart wake tokens for still-waiting
+        // entries so position 1 is always woken again once `restart_pending` clears.
         guard !restartRequested else {
+            invalidatePendingWakes(in: &state, activeWaitlistIDs: activeWaitlistIDs)
             decision.updatedState = state
             return decision
         }
@@ -438,12 +480,38 @@ enum VerificationQueuePolicy {
             if let wokenAt = state.deliveredWakes[wakeKey] {
                 let timeout = resolved.isBusy ? busyClaimTimeoutSeconds : idleClaimTimeoutSeconds
                 if (now - wokenAt) < timeout {
+                    // If the reserved holder stays idle past the short grace window without claiming, re-wake it once.
+                    let retryLocalID = "\(localID):retry"
+                    let rateKey = "\(projectID):\(resolved.chatID)"
+                    let rateAllowed = state.lastWakeByChat[rateKey].map { (now - $0) >= perChatRateLimitSeconds } ?? true
+                    if !resolved.isBusy,
+                       state.graceRewakes[wakeKey] == nil,
+                       (now - wokenAt) >= idleRewakeGraceSeconds,
+                       !hasQueuedLocalID(localID),
+                       !hasQueuedLocalID(retryLocalID),
+                       rateAllowed {
+                        state.graceRewakes[wakeKey] = now
+                        state.lastWakeByChat[rateKey] = now
+                        state.reservedWaitlist = .init(entry_id: entry.id, generation: effectiveGen, expires_at: now + idleClaimTimeoutSeconds)
+                        decision.directivesChanged = true
+                        decision.wakes.append(.init(
+                            chatID: resolved.chatID, entryID: entry.id, kind: "live",
+                            localID: retryLocalID, message: VerificationWake.liveMessage
+                        ))
+                    }
                     // Still within claim window; wait for this head chat and do not wake anyone behind it.
                     break
                 }
-                // Head chat did not claim the slot in time -> demote and advance to next candidate.
+                // Head chat did not claim the slot in time -> demote, report an incident, and advance to next candidate.
                 state.demotedWaitlistIds.append(.init(id: entry.id, generation: effectiveGen, at: now))
                 decision.directivesChanged = true
+                decision.incidents.append(.init(
+                    chatID: resolved.chatID,
+                    entryID: entry.id,
+                    title: entry.title,
+                    generation: effectiveGen,
+                    waitedSeconds: Int(now - wokenAt)
+                ))
                 continue
             }
             if hasQueuedLocalID(localID) {
@@ -765,6 +833,7 @@ enum VerificationQueuePolicy {
             var stateDirty = false
             var directivesChanged = forceWritePaths.contains(path) || (now - (lastHeartbeatAt[path] ?? 0)) >= 30
             var wakesToDeliver: [VerificationWakeDecision.Action] = []
+            var incidentsToReport: [VerificationWakeDecision.Incident] = []
 
             if let status {
                 let decision = VerificationQueuePolicy.evaluate(
@@ -775,6 +844,7 @@ enum VerificationQueuePolicy {
                     restartRequested: !canWake,
                     executorLocked: executorLocked,
                     buildingFreeSince: buildingFreeSince[path],
+                    appPid: ProcessInfo.processInfo.processIdentifier,
                     resolveChat: { requester in
                         guard let chatID = RestartContinuation.chatID(requestedBy: requester, in: model.state.chats),
                               let chat = model.chat(chatID),
@@ -792,6 +862,7 @@ enum VerificationQueuePolicy {
                 }
                 if decision.directivesChanged { directivesChanged = true }
                 wakesToDeliver = decision.wakes
+                incidentsToReport = decision.incidents
             }
 
             if stateDirty {
@@ -822,6 +893,15 @@ enum VerificationQueuePolicy {
 
             for wake in wakesToDeliver {
                 deliverWake(wake, in: model)
+            }
+            for incident in incidentsToReport {
+                model.autonomyIntake.verificationWakeUnclaimed(
+                    projectID: project.id,
+                    chatID: incident.chatID,
+                    entryID: incident.entryID,
+                    title: incident.title,
+                    waitedSeconds: incident.waitedSeconds
+                )
             }
 
             let nextSnapshot = ProjectVerificationSnapshot(
@@ -956,6 +1036,7 @@ enum VerificationQueuePolicy {
         let projectKey = project.id.uuidString
         var projectState = hostState.projects[projectKey] ?? VerificationHostProjectState()
         projectState.deliveredWakes = projectState.deliveredWakes.filter { !$0.key.hasSuffix(":\(entry.id)") }
+        projectState.graceRewakes = projectState.graceRewakes.filter { !$0.key.hasSuffix(":\(entry.id)") }
         projectState.demotedWaitlistIds.removeAll { $0.id == entry.id }
         if let chatID = RestartContinuation.chatID(requestedBy: entry.requester, in: model.state.chats) {
             projectState.lastWakeByChat.removeValue(forKey: "\(projectKey):\(chatID)")

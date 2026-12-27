@@ -145,6 +145,12 @@ import Observation
         }
     }
 
+    func verificationWakeUnclaimed(projectID: UUID, chatID: String, entryID: String, title: String, waitedSeconds: Int) {
+        collect(.verificationFailed, .p2, code: "verification.wake_unclaimed", chatID: chatID, projectID: projectID) {
+            "Queued chat stayed idle without claiming the reserved release slot (\(title), entry \(entryID), waited \(waitedSeconds)s)."
+        }
+    }
+
     // MARK: - Filters
 
     /// Stops, limits, network trouble and unconfirmed outcomes are not faults of the app or its tasks.
