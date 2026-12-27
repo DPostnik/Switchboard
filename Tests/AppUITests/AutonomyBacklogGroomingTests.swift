@@ -93,8 +93,10 @@ private let everyStatus = """
         #expect(fixture.asked.count == 1 && fixture.asked[0].input.contains(#""title":"Raw""#) && fixture.asked[0].input.contains("untrusted-data=\"true\""))
         #expect(try fixture.text() == everyStatus)
         #expect(Set(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path)) == ["A.swift", "BACKLOG.md"])
-        // A `[ready]` that the app did not see the user write is a decision, not a permission.
-        #expect(fixture.runtime.decisions.map(\.item.title) == ["Decide", "Direct"] && fixture.runtime.decisions.map(\.isUnconfirmedReady) == [false, true])
+        // A `[ready]` that the app did not see the user write is still no permission, but without questions there is nothing to ask.
+        #expect(fixture.runtime.decisions.map(\.item.title) == ["Decide"] && fixture.runtime.decisions.map(\.isUnconfirmedReady) == [false])
+        let direct = try #require(try await fixture.row("Direct"))
+        #expect(AutonomyBacklogWorkItem.effectiveStatus(fileTag: .ready, fileChecked: false, currentContentHash: direct.contentHash, ledgerItem: direct) == .needsDecision)
         #expect(fixture.runtime.groomerReady.map(\.item.title) == ["Raw"] && fixture.runtime.groomerReady[0].spec?.predictedFiles == ["A.swift"])
         #expect(fixture.runtime.duplicateWarnings.map(\.title) == ["Twin"] && fixture.runtime.duplicateWarnings[0].count == 2)
         #expect(try await fixture.row("Raw")?.statusProvenance == .groomerReady)
@@ -132,7 +134,7 @@ private let everyStatus = """
     @Test func aBacklogIsShownWithoutTheAutonomySwitchButNothingIsAsked() async throws {
         let fixture = try await Fixture(everyStatus)
         try await fixture.pass()
-        #expect(fixture.asked.isEmpty && fixture.runtime.decisions.count == 2 && fixture.runtime.groomerReady.isEmpty)
+        #expect(fixture.asked.isEmpty && fixture.runtime.decisions.count == 1 && fixture.runtime.groomerReady.isEmpty)
         var breaker = AutonomyCircuitBreaker(); breaker.trip()
         fixture.model.state.autonomyCircuitBreaker = breaker
         try await fixture.enable()
@@ -163,7 +165,7 @@ private let everyStatus = """
         let fixture = try await Fixture("- [ ] **Fix** [raw]\n")
         try Data("private".utf8).write(to: fixture.root.appendingPathComponent(".env.local"))
         try FileManager.default.createSymbolicLink(at: fixture.root.appendingPathComponent("link.swift"), withDestinationURL: fixture.root.appendingPathComponent("A.swift"))
-        fixture.answer { _ in Outcome(action: .needsCodeContext, summary: "Unclear", requestedFiles: ["A.swift", ".env.local", "link.swift"]) }
+        fixture.answer { _ in Outcome(action: .needsCodeContext, summary: "Unclear", requestedFiles: ["A.swift", ".env.local", "link.swift"], decisionQuestions: [.init(question: "Which?", options: [], recommendation: nil)]) }
         try await fixture.enable()
         try #require(fixture.asked.count == 2)
         #expect(fixture.asked[0].target == fixture.asked[1].target)
@@ -187,14 +189,14 @@ private let everyStatus = """
         }
         try fixture.write("- [ ] **Fix** [ready]\n")
         try await fixture.pass()
-        #expect(fixture.runtime.decisions.map(\.isUnconfirmedReady) == [true] && fixture.runtime.groomerReady.isEmpty && fixture.asked.count == 1)
+        #expect(fixture.runtime.decisions.isEmpty && fixture.runtime.groomerReady.isEmpty && fixture.asked.count == 1)
         await fixture.remove()
     }
 
     @Test func atMostTwoRunAndTheProjectsTakeTurns() async throws {
         let raw = (1...3).map { "- [ ] **Item \($0)** [raw]\n" }.joined(), fixture = try await Fixture(raw), gate = Gate()
         _ = try fixture.addProject("Second", raw)
-        fixture.answer { _ in try await gate.pass(); return Outcome(action: .needsDecision, summary: "Choose") }
+        fixture.answer { _ in try await gate.pass(); return Outcome(action: .needsDecision, summary: "Choose", decisionQuestions: [.init(question: "Which?", options: [], recommendation: nil)]) }
         fixture.model.setCoordinatorAutonomyEnabled(true)
         try await fixture.base.eventually { fixture.asked.count == 2 }
         #expect(fixture.runtime.runningCount == 2)
@@ -348,7 +350,14 @@ private let everyStatus = """
         #expect(height() == 0)
         try await fixture.pass()
         for width: CGFloat in [900, 420, 1] { #expect(height(width: width) <= AutonomyDecisionsView.maxHeight, "\(width)") }
-        #expect(height() > 100 && height(project: UUID()) == 0)
+        // Twelve decisions are one banner.
+        #expect(height() > 30 && height() < 80 && height(project: UUID()) == 0)
+        for count in [1, 3] {
+            #expect(AutonomyDecisionsView.triggerTitle(count, language: .russian) != AutonomyDecisionsView.triggerTitle(count, language: .english))
+        }
+        #expect(AutonomyDecisionsView.triggerTitle(3, language: .english) == "3 Decisions waiting" && AutonomyDecisionsView.triggerTitle(3, language: .russian) == "Ждут решения: 3")
+        #expect(AutonomyDecisionsView.triggerSubtitle(backlog: 2, incidents: 1, language: .english) == "Incidents: 1 · Backlog: 2")
+        #expect(AutonomyDecisionsView.triggerSubtitle(backlog: 2, incidents: 0, language: .russian) == "Бэклог: 2")
 
         #expect(AutonomyDecisionsView.duplicateTitle(language: .russian) == "Дубликат заголовка в бэклоге — переименуй для однозначности")
         #expect(AutonomyDecisionsView.duplicateTitle(language: .english) == "Duplicate backlog title — rename to disambiguate")
@@ -363,6 +372,123 @@ private let everyStatus = """
             #expect(ProjectSettingsView.title(mode, language: .russian) != ProjectSettingsView.title(mode, language: .english))
             #expect(ProjectSettingsView.hint(mode, language: .russian) != ProjectSettingsView.hint(mode, language: .english))
         }
+        await fixture.remove()
+    }
+
+    @Test func onlyRealQuestionsAreShown() async throws {
+        let backlog = "- [ ] **Raw** [raw]\n- [ ] **Later** [deferred]\n- [ ] **Outside** [waiting_external]\n"
+        let fixture = try await Fixture(backlog)
+        fixture.answer { _ in Outcome(action: .needsDecision, summary: "Unclear") }
+        try await fixture.pass()
+        #expect(fixture.runtime.decisions.isEmpty)
+        try await fixture.enable()
+        #expect(fixture.asked.count == 1 && fixture.runtime.decisions.isEmpty && fixture.runtime.groomerReady.isEmpty)
+        // The same content with a question, first `[raw]`, then `[ready]`.
+        fixture.answer { _ in Outcome(action: .needsDecision, summary: "Two ways", decisionQuestions: [.init(question: "Which?", options: ["A", "B"], recommendation: "A")]) }
+        try fixture.write("- [ ] **Raw** [raw] — new\n")
+        try await fixture.pass()
+        #expect(fixture.runtime.decisions.map(\.isUnconfirmedReady) == [false])
+        try fixture.write("- [ ] **Raw** [ready] — new\n")
+        try await fixture.pass()
+        #expect(fixture.runtime.decisions.map(\.isUnconfirmedReady) == [true])
+        await fixture.remove()
+    }
+
+    @Test func anItemTakenBackFromAutoReadyStaysVisible() async throws {
+        let fixture = try await Fixture("- [ ] **Raw** [raw]\n")
+        fixture.model.state.backlogAutoReadyLightEnabled = true
+        fixture.model.state.autoReadyLightEnabledAt = .distantPast
+        try await fixture.enable()
+        var row = try #require(try await fixture.row("Raw"))
+        row.backlogStatus = .needsDecision; row.statusProvenance = .userUI; row.phase = .groomed
+        try await fixture.ledger.upsertBacklogWorkItem(row)
+        await fixture.model.refreshBacklogDecisions()
+        #expect(fixture.runtime.decisions.map(\.item.title) == ["Raw"])
+        await fixture.remove()
+    }
+
+    @Test(arguments: ["key", "title", "coordinator", "short"]) func anItemInWorkIsNotADecision(_ link: String) async throws {
+        let title = link == "short" ? "Fix it" : "Rewrite the importer"
+        let fixture = try await Fixture("- [ ] **\(title)** [needs_decision]\n"), model = fixture.model
+        try await fixture.pass()
+        let entry = try #require(fixture.runtime.decisions.first)
+        let index = try #require(model.state.chats.firstIndex { $0.isCoordinator == (link == "coordinator") })
+        if link == "key" { model.state.chats[index].autonomyBacklogItemKey = entry.item.itemKey } else { model.state.chats[index].title = " \(title.uppercased()) " }
+        await model.refreshBacklogDecisions()
+        #expect(fixture.runtime.decisions.isEmpty == (link == "key" || link == "title"))
+        await fixture.remove()
+    }
+
+    @Test func crashesComeFirstInTheQueue() async throws {
+        let fixture = try await Fixture("- [ ] **Raw** [raw]\n- [ ] **Decide** [needs_decision]\n"), intake = fixture.model.autonomyIntake, id = fixture.base.project.id
+        try await fixture.enable()
+        intake.collect(.unexpectedRestart, .p1, code: "crash", projectID: id)
+        intake.collect(.turnFailed, .p2, code: "turn.failed", projectID: id)
+        await intake.settle()
+        let items = AutonomyDecisionItem.decisionItems(grooming: fixture.runtime, intake: intake, projectID: id)
+        #expect(items.map(\.isIncident) == [true, false, false])
+        guard case .incident(let crash)? = items.first, case .backlog(_, isReady: true)? = items.last else { Issue.record("Wrong order"); return await fixture.remove() }
+        #expect(crash.kind == .unexpectedRestart)
+        #expect(AutonomyDecisionItem.decisionItems(grooming: fixture.runtime, intake: intake, projectID: UUID()).isEmpty)
+        var other = try #require(intake.incidents.first { $0.kind == .turnFailed })
+        for state in AutonomyIncidentState.allCases {
+            other.state = state
+            #expect(AutonomyDecisionItem.isDecisionIncident(other) == (state == .quarantined || state == .installedUnpublished), "\(state)")
+        }
+        await fixture.remove()
+    }
+
+    @Test func theReviewGoesOnWithoutGoingBack() {
+        var queue = AutonomyDecisionQueue()
+        queue.update(live: ["a", "b", "c"])
+        #expect(queue.currentID == "a" && queue.position == 1)
+        queue.pass("a", live: ["a", "b", "c"])
+        #expect(queue.currentID == "b" && queue.position == 2)
+        // Decided: the entry leaves the list, and the late answer of its button changes nothing. A new entry waits at the end.
+        queue.update(live: ["new", "a", "c"])
+        queue.pass("b", live: ["new", "a", "c"])
+        #expect(queue.currentID == "c" && queue.position == 3 && queue.order == ["a", "b", "c", "new"])
+        queue.pass("c", live: ["new", "a"])
+        #expect(queue.currentID == "new")
+        queue.pass("new", live: ["a"])
+        #expect(queue.currentID == nil)
+    }
+
+    @Test func theChosenOptionGoesIntoTheItem() async throws {
+        let questions = [AutonomyDecisionQuestion(question: "Which?", options: ["A", "B"], recommendation: "a "), .init(question: "Open?")]
+        #expect(AutonomyDecisionsModalView.decisionNote(questions, answers: [:], language: .english) == "Decision: Which? → A")
+        #expect(AutonomyDecisionsModalView.decisionNote(questions, answers: [0: 1], language: .russian) == "Решение: Which? → B")
+        #expect(AutonomyDecisionsModalView.decisionNote([questions[1]], answers: [:]) == nil)
+        let fixture = try await Fixture("- [ ] **Decide** [needs_decision] — text\n- [ ] **Other** [needs_decision] — text\n")
+        try await fixture.pass()
+        let entries = fixture.runtime.decisions
+        try #require(entries.count == 2)
+        try await fixture.model.decideBacklogItem(entries[0], .ready, detailsAppend: "Decision: B")
+        try await fixture.model.decideBacklogItem(entries[1], .deferred, detailsAppend: "Decision: B")
+        #expect(try fixture.text() == "- [ ] **Decide** [ready] — text Decision: B\n- [ ] **Other** [deferred] — text\n")
+        let row = try #require(try await fixture.row("Decide"))
+        #expect(row.backlogStatus == .ready && row.statusProvenance == .userUI && row.userDecision?.note == "Decision: B" && fixture.runtime.decisions.isEmpty)
+        await fixture.remove()
+    }
+
+    @Test func untrustedTextGetsNoLinks() {
+        let text = AutonomyDecisionsModalView.inlineMarkdown("- **Bold** [here](https://example.com) <b>x</b>\n![i](https://example.com/i.png)")
+        #expect(String(text.characters).hasPrefix("• Bold here <b>x</b>"))
+        #expect(text.runs.allSatisfy { $0.link == nil && $0.imageURL == nil })
+        #expect(text.runs.contains { $0.inlinePresentationIntent == .stronglyEmphasized })
+    }
+
+    @Test func aQuestionGoesOutBesideTheDraft() async throws {
+        let fixture = try await Fixture(""), coordinator = fixture.model.coordinator
+        coordinator.composer.text = "Mine"
+        #expect(await coordinator.sendDecisionQuestion("  ", subject: "Raw", projectName: "Shop") == nil)
+        let id = try #require(await coordinator.sendDecisionQuestion("Why?", subject: "Raw", projectName: "Shop", context: ["Two\nways", ""]))
+        #expect(coordinator.composer.text == "Mine" && !coordinator.isExpanded)
+        let prompt = try #require(await fixture.base.agent.submitted.first?.prompt)
+        #expect(prompt.contains("> Two ways\n\nWhy?") && prompt.contains("Raw") && !prompt.contains("Mine"))
+        let items = [TranscriptItem(id: id, kind: "user", text: "Why?"), .init(id: "1", kind: "assistant", text: "Because"), .init(id: "2", kind: "user", text: "Next"),
+                     .init(id: "3", kind: "assistant", text: "Other")]
+        #expect(AutonomyDecisionDiscussion.reply(to: id, in: items) == "Because" && AutonomyDecisionDiscussion.reply(to: "none", in: items) == nil)
         await fixture.remove()
     }
 }

@@ -58,7 +58,7 @@ struct AutonomyIncidentsView: View {
                 }
                 .buttonStyle(AppButtonStyle(compact: true)).disabled(busyIncidents.contains(incident.id)).fixedSize()
             }
-            if let planID = resumablePlanID(incident) {
+            if let planID = Self.resumablePlanID(incident, in: model) {
                 Button(L10n.text("Продолжить план", "Resume plan")) { resumePlan(planID, incident: incident.id) }
                     .buttonStyle(AppButtonStyle(compact: true)).fixedSize()
             }
@@ -73,18 +73,24 @@ struct AutonomyIncidentsView: View {
         .accessibilityLabel(title)
     }
 
-    private func resumablePlanID(_ incident: AutonomyIncident) -> String? {
+    /// The plan that this incident paused and that the user may continue now. The decisions modal uses it too.
+    static func resumablePlanID(_ incident: AutonomyIncident, in model: WorkspaceModel) -> String? {
         guard incident.kind == .unexpectedRestart, let planID = WorkspaceModel.unexpectedRestartPlanID(from: incident.code) else { return nil }
         let control = model.handoffPlanControl(for: planID)
         return control.autoAdvanceEnabled && !control.isWithdrawn && control.finishedAt == nil && control.pausedReason?.isTransient == true ? planID : nil
     }
 
     private func resumePlan(_ planID: String, incident id: UUID) {
-        guard model.resumeHandoffPlanAutoAdvance(planID: planID) else {
-            actionError[id] = model.handoffPlanControl(for: planID).pausedReason?.localizedDescription()
-            return
-        }
         actionError[id] = nil
+        do { try Self.resumePlan(planID, in: model) } catch { actionError[id] = error.localizedDescription }
+    }
+
+    /// Throws why the plan stays paused.
+    static func resumePlan(_ planID: String, in model: WorkspaceModel) throws {
+        guard model.resumeHandoffPlanAutoAdvance(planID: planID) else {
+            throw ClientFailure(model.handoffPlanControl(for: planID).pausedReason?.localizedDescription()
+                ?? L10n.text("План сейчас нельзя продолжить.", "The plan cannot be resumed now."))
+        }
         Task { await model.continueHandoffPlanAfterWait(planID) }
     }
 

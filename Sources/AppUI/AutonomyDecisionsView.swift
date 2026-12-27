@@ -2,42 +2,106 @@ import AppCore
 import AppTranscript
 import SwiftUI
 
-/// Backlog items that wait for the user (`AutonomyBacklogGroomingRuntime`) at the top of the Overview page: all of them, or
-/// those of one project. Texts of the backlog and of the model are shown as plain text.
+/// One entry of the queue that the user goes through in `AutonomyDecisionsModalView`.
+enum AutonomyDecisionItem: Identifiable, Equatable {
+    case incident(AutonomyIncident)
+    /// `isReady`: the groomer left nothing to decide but the start itself.
+    case backlog(AutonomyBacklogDecisionEntry, isReady: Bool)
+
+    var id: String {
+        switch self {
+        case .incident(let incident): "incident:" + incident.id.uuidString
+        case .backlog(let entry, _): "backlog:" + entry.id
+        }
+    }
+    var isIncident: Bool { if case .incident = self { true } else { false } }
+
+    /// Incidents that wait for the user; the app works on the others by itself.
+    static func isDecisionIncident(_ incident: AutonomyIncident) -> Bool {
+        incident.kind == .unexpectedRestart || incident.state == .quarantined || incident.state == .installedUnpublished
+    }
+
+    /// Plans paused by a crash first, then the other incidents, then the backlog. Nil `projectID`: all projects.
+    @MainActor static func decisionItems(grooming: AutonomyBacklogGroomingRuntime, intake: AutonomyIncidentIntake, projectID: UUID?) -> [AutonomyDecisionItem] {
+        let incidents = intake.incidents.filter { (projectID == nil || $0.projectID == projectID) && isDecisionIncident($0) }
+        func backlog(_ entries: [AutonomyBacklogDecisionEntry], isReady: Bool) -> [AutonomyDecisionItem] {
+            entries.filter { projectID == nil || $0.projectID == projectID }.map { .backlog($0, isReady: isReady) }
+        }
+        return (incidents.filter { $0.kind == .unexpectedRestart } + incidents.filter { $0.kind != .unexpectedRestart }).map { .incident($0) }
+            + backlog(grooming.decisions, isReady: false) + backlog(grooming.groomerReady, isReady: true)
+    }
+}
+
+/// What waits for the user at the top of the Overview page, for all projects or one: a single banner that opens the review
+/// (`AutonomyDecisionsModalView`), and below it the auto-ready items and duplicate titles. Texts of the backlog are shown as plain text.
 struct AutonomyDecisionsView: View {
     let model: WorkspaceModel
     @ObservedObject var grooming: AutonomyBacklogGroomingRuntime
     @ObservedObject var executor: AutonomyBacklogExecutor
+    let intake: AutonomyIncidentIntake
     var projectID: UUID?
     @State private var errors: [String: String] = [:]
     @State private var busy: Set<String> = []
+    @State private var isReviewing = false
     static var maxHeight: CGFloat { .ui(320) }
 
-    init(model: WorkspaceModel, grooming: AutonomyBacklogGroomingRuntime, executor: AutonomyBacklogExecutor? = nil, projectID: UUID? = nil) {
-        self.model = model; self.grooming = grooming; self.executor = executor ?? model.autonomyBacklogExecutor; self.projectID = projectID
+    init(model: WorkspaceModel, grooming: AutonomyBacklogGroomingRuntime, executor: AutonomyBacklogExecutor? = nil, intake: AutonomyIncidentIntake? = nil, projectID: UUID? = nil) {
+        self.model = model; self.grooming = grooming; self.executor = executor ?? model.autonomyBacklogExecutor
+        self.intake = intake ?? model.autonomyIntake; self.projectID = projectID
     }
 
     var body: some View {
-        let decisions = grooming.decisions.filter { projectID == nil || $0.projectID == projectID }
-        let ready = grooming.groomerReady.filter { projectID == nil || $0.projectID == projectID }
+        let items = AutonomyDecisionItem.decisionItems(grooming: grooming, intake: intake, projectID: projectID)
         let autoReady = model.autoReadyOverviewItems(projectID: projectID)
         let duplicates = grooming.duplicateWarnings.filter { projectID == nil || $0.projectID == projectID }
-        if !decisions.isEmpty || !ready.isEmpty || !autoReady.isEmpty || !duplicates.isEmpty {
+        // The sheet belongs to this view, so the view stays while the last decision leaves the list.
+        if !items.isEmpty || !autoReady.isEmpty || !duplicates.isEmpty || isReviewing {
             BoundedVerticalScroll(maxHeight: Self.maxHeight) {
                 VStack(alignment: .leading, spacing: .ui(12)) {
-                    if !decisions.isEmpty {
-                        section(L10n.text("Бэклог ждёт решения", "Backlog needs decisions"), decisions) { row($0, isReady: false) }
-                    }
-                    if !ready.isEmpty {
-                        section(L10n.text("Готово к запуску — подтверди", "Ready to launch — confirm"), ready) { row($0, isReady: true) }
-                    }
+                    if !items.isEmpty { trigger(items) }
                     if !autoReady.isEmpty {
                         section(Self.autoReadyTitle(), autoReady, content: autoReadyRow)
                     }
                     if !duplicates.isEmpty { section(Self.duplicateTitle(), duplicates, content: duplicateRow) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
+            .sheet(isPresented: $isReviewing) {
+                AutonomyDecisionsModalView(model: model, grooming: grooming, intake: intake, projectID: projectID).appSheetSurface()
+            }
         }
+    }
+
+    private func trigger(_ items: [AutonomyDecisionItem]) -> some View {
+        let incidents = items.count(where: \.isIncident), title = Self.triggerTitle(items.count)
+        let subtitle = Self.triggerSubtitle(backlog: items.count - incidents, incidents: incidents)
+        return HStack(spacing: .ui(10)) {
+            Image(systemName: incidents > 0 ? "exclamationmark.triangle.fill" : "checklist").font(.ui(.body))
+                .foregroundStyle(incidents > 0 ? AppPalette.problemInk : AppPalette.attentionInk).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: .ui(1)) {
+                Text(verbatim: title).font(.ui(.body).weight(.semibold)).monospacedDigit().foregroundStyle(AppPalette.ink).lineLimit(1)
+                Text(verbatim: subtitle).font(.ui(.caption)).monospacedDigit().foregroundStyle(AppPalette.muted).lineLimit(1).truncationMode(.tail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            Button(L10n.text("Открыть разбор →", "Start Focus Review →")) { isReviewing = true }
+                .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).lineLimit(1).fixedSize()
+        }
+        .padding(.horizontal, .ui(14)).padding(.vertical, .ui(8))
+        .background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AppPalette.border))
+        .contentShape(RoundedRectangle(cornerRadius: 12))
+        .onTapGesture { isReviewing = true }
+    }
+
+    static func triggerTitle(_ count: Int, language: AppLanguage = L10n.language) -> String {
+        L10n.text("Ждут решения: \(count)", count == 1 ? "1 Decision waiting" : "\(count) Decisions waiting", language: language)
+    }
+
+    static func triggerSubtitle(backlog: Int, incidents: Int, language: AppLanguage = L10n.language) -> String {
+        var parts: [String] = []
+        if incidents > 0 { parts.append(L10n.text("Сбои: \(incidents)", "Incidents: \(incidents)", language: language)) }
+        if backlog > 0 { parts.append(L10n.text("Бэклог: \(backlog)", "Backlog: \(backlog)", language: language)) }
+        return parts.joined(separator: " · ")
     }
 
     static func autoReadyTitle(language: AppLanguage = L10n.language) -> String {
@@ -73,54 +137,6 @@ struct AutonomyDecisionsView: View {
                 if item.id != items.last?.id { Divider() }
             }
         }
-    }
-
-    private func row(_ entry: AutonomyBacklogDecisionEntry, isReady: Bool) -> some View {
-        let isBusy = busy.contains(entry.id)
-        return OverviewActionRow {
-            VStack(alignment: .leading, spacing: .ui(4)) {
-                OverviewRowHeader(tag: isReady ? OverviewTag(title: L10n.text("Готово", "Ready"), tone: .neutral) : OverviewTag(title: L10n.text("Нужно решение", "Needs a decision")),
-                                  caption: [entry.projectName, entry.item.section, entry.item.file].compactMap(\.self).joined(separator: " · "), chat: nil)
-                Text(verbatim: entry.item.title).font(.ui(.body).weight(.semibold)).foregroundStyle(AppPalette.ink).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let text = entry.spec?.summary ?? entry.item.details {
-                    Text(verbatim: text).font(.ui(.callout)).foregroundStyle(AppPalette.inkSoft).textSelection(.enabled).lineLimit(4).fixedSize(horizontal: false, vertical: true)
-                }
-                ForEach(Array((entry.spec?.decisionQuestions ?? []).enumerated()), id: \.offset) { _, question in
-                    Text(verbatim: Self.questionText(question)).font(.ui(.callout)).foregroundStyle(AppPalette.ink).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let files = entry.spec?.predictedFiles, !files.isEmpty {
-                    Text(verbatim: L10n.text("Файлы: ", "Files: ") + files.joined(separator: ", ")).font(.ui(.caption)).foregroundStyle(AppPalette.muted)
-                        .textSelection(.enabled).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                }
-                let badges = Self.badges(entry), effort = entry.spec?.effort ?? entry.item.effort
-                if !badges.isEmpty || effort != nil {
-                    WrapLayout(spacing: .ui(6)) {
-                        if let effort { OverviewChip(text: Self.effortTitle(effort)) }
-                        ForEach(badges, id: \.self) { badge in
-                            Text(verbatim: badge).font(.ui(.caption).weight(.medium)).foregroundStyle(AppPalette.attentionInk).lineLimit(1).truncationMode(.middle)
-                                .padding(.horizontal, .ui(8)).padding(.vertical, .ui(1)).background(AppPalette.attentionWash, in: Capsule()).help(Text(verbatim: badge))
-                        }
-                    }
-                }
-                if let error = errors[entry.id] {
-                    Text(verbatim: error).font(.ui(.caption)).foregroundStyle(AppPalette.problemInk).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        } buttons: {
-            Button(isReady ? L10n.text("Подтвердить", "Confirm Ready") : L10n.text("В работу", "Ready")) { decide(entry, .ready) }
-                .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isBusy).fixedSize()
-                .help(Self.readyHelp(model.project(entry.projectID)?.resolvedAutonomyMode ?? .off))
-            Button(L10n.text("Отложить", "Defer")) { decide(entry, .deferred) }
-                .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).disabled(isBusy).fixedSize()
-            Button(L10n.text("Ждёт других", "Waiting external")) { decide(entry, .waitingExternal) }
-                .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).disabled(isBusy).fixedSize()
-                .help(L10n.text("Задача ждёт не тебя. Здесь она больше не появится.", "The item waits for someone else and leaves this list."))
-            Button(L10n.text("Ответить в координаторе", "Reply in Coordinator")) { Self.reply(entry, in: model.coordinator) }
-                .buttonStyle(AppButtonStyle(kind: .text, compact: true)).fixedSize()
-        }
-        .accessibilityLabel(Text(verbatim: entry.item.title))
     }
 
     static func readyHelp(_ mode: ProjectAutonomyMode, language: AppLanguage = L10n.language) -> String {
@@ -179,19 +195,6 @@ struct AutonomyDecisionsView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text(verbatim: [warning.projectName, warning.place].filter { !$0.isEmpty }.joined(separator: " · ")).font(.ui(.caption)).foregroundStyle(AppPalette.muted).lineLimit(1)
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, .ui(8)).accessibilityElement(children: .combine)
-    }
-
-    private func decide(_ entry: AutonomyBacklogDecisionEntry, _ status: AutonomyBacklogStatus) {
-        guard busy.insert(entry.id).inserted else { return }
-        errors[entry.id] = nil
-        Task {
-            defer { busy.remove(entry.id) }
-            do { try await model.decideBacklogItem(entry, status) } catch {
-                errors[entry.id] = error.localizedDescription
-                // Most likely the file has changed, so the row shows an old state.
-                model.reconcileAutonomyBacklogGrooming()
-            }
-        }
     }
 
     static func reply(_ entry: AutonomyBacklogDecisionEntry, in coordinator: OverviewCoordinator) {

@@ -242,7 +242,10 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
         guard runtime.listing == listing else { return }
         var decisions: [AutonomyBacklogDecisionEntry] = [], ready: [AutonomyBacklogDecisionEntry] = [], autoReady: [AutonomyBacklogDecisionEntry] = [], warnings: [AutonomyBacklogDuplicateWarning] = []
         runtime.candidates = [:]
+        // A run that still holds its item, or a chat that works on it, already answers what to do with it.
+        let resolvingKeys = Set(autonomyBacklogExecutor.runs.filter { !$0.state.releasesItem }.map(\.itemKey) + activeChats.compactMap(\.autonomyBacklogItemKey))
         for project in state.projects where groomableProject(project.id) != nil {
+            let chatTitles = Set(activeChats.filter { $0.projectID == project.id && !$0.isCoordinator && !$0.isWakeupAudit }.map { Self.backlogTitleKey($0.title) })
             for (key, items) in runtime.snapshots[project.id]?.items.groupedByKey() ?? [] {
                 let item = items[0]
                 if items.count > 1 || item.duplicateTitle {
@@ -254,18 +257,30 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
                 // A note already asks to close it.
                 guard !item.pendingClose else { continue }
                 let row = rows[key].flatMap { $0.contentHash == item.contentHash ? $0 : nil }
+                let titleKey = Self.backlogTitleKey(item.title)
+                let isBeingResolved = resolvingKeys.contains(key) || (titleKey.count >= Self.minimumMatchedTitleLength && chatTitles.contains(titleKey))
+                let hasQuestions = !(row?.spec?.decisionQuestions.isEmpty ?? true)
                 switch AutonomyBacklogWorkItem.effectiveStatus(fileTag: item.fileTag, fileChecked: false, currentContentHash: item.contentHash, ledgerItem: row) {
                 case .raw:
                     // `effectiveStatus` of an item without a tag comes from the ledger alone.
-                    if item.fileTag == .raw, let row, row.phase == .pending, row.attemptCount < AutonomyLedger.maximumGroomingAttempts {
+                    if !isBeingResolved, item.fileTag == .raw, let row, row.phase == .pending, row.attemptCount < AutonomyLedger.maximumGroomingAttempts {
                         runtime.candidates[project.id, default: []].append(item)
                     }
                 case .ready where row?.statusProvenance == .groomerReadyLight:
                     autoReady.append(AutonomyBacklogDecisionEntry(projectID: project.id, projectName: project.name, item: item, spec: row?.spec, isUnconfirmedReady: false))
-                case .needsDecision where item.fileTag != nil:
+                case .needsDecision where item.fileTag != nil && !isBeingResolved:
                     let entry = AutonomyBacklogDecisionEntry(projectID: project.id, projectName: project.name, item: item, spec: row?.spec,
                                                              isUnconfirmedReady: item.fileTag == .ready)
-                    if item.fileTag == .raw, row?.statusProvenance == .groomerReady { ready.append(entry) } else { decisions.append(entry) }
+                    switch item.fileTag {
+                    case .needsDecision: decisions.append(entry)
+                    // Hidden here, but still not allowed to run: the executor asks `effectiveStatus` itself.
+                    case .ready where hasQuestions: decisions.append(entry)
+                    case .raw where row?.phase == .groomed:
+                        if row?.statusProvenance == .groomerReady { ready.append(entry) }
+                        // The user took it back from auto-ready to decide about it (`demoteAutoReadyBacklogItem`).
+                        else if hasQuestions || row?.statusProvenance == .userUI { decisions.append(entry) }
+                    default: break
+                    }
                 default: break
                 }
             }
@@ -279,6 +294,10 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
         // The ledger now knows what the files say.
         autonomyBacklogExecutor.reconcile()
     }
+
+    /// Shorter titles, such as "Fix tests", say too little to match a chat to an item.
+    private static let minimumMatchedTitleLength = 12
+    private static func backlogTitleKey(_ title: String) -> String { title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
 
     /// Forgets the backlog of a project whose autonomy was switched off, and stops what runs. The other projects go on.
     func dropBacklogGrooming(of projectID: UUID) {
@@ -448,9 +467,9 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
 
     // MARK: Decisions of the user
 
-    /// One click in Overview.
-    func decideBacklogItem(_ entry: AutonomyBacklogDecisionEntry, _ status: AutonomyBacklogStatus) async throws {
-        try await updateBacklogItem(.init(projectID: entry.projectID, item: entry.item.title, status: status, expectedContentHash: entry.item.contentHash, source: entry.item.source),
+    /// One click in Overview. `detailsAppend` is the answer that the user picked; it goes into the item only with `ready`.
+    func decideBacklogItem(_ entry: AutonomyBacklogDecisionEntry, _ status: AutonomyBacklogStatus, detailsAppend: String? = nil) async throws {
+        try await updateBacklogItem(.init(projectID: entry.projectID, item: entry.item.title, status: status, detailsAppend: status == .ready ? detailsAppend : nil, expectedContentHash: entry.item.contentHash, source: entry.item.source),
                                     origin: .userUI, script: autonomyBacklogGrooming.script)
     }
 }
