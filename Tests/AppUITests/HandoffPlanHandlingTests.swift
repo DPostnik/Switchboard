@@ -1990,3 +1990,240 @@ func coordinatorHandoffsStartWithTheTargetProjectsDefault(coordinatorAgent: Agen
     #expect(fixture.control.closedAt == nil && model.handoffProposals.map(\.id) == [card.id])
     #expect(model.handoffPlan(id: fixture.plan.id)?.isReplaced(control: fixture.control) == false)
 }
+
+@MainActor
+@Test func completedHandoffPlanAutoMarksReadAndArchivesCleanStepChats() async throws {
+    var profile = AgentIntegrationFactory.claudeProfile
+    profile.installation = nil
+    let connection = profile.connection, home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let agent = PlanModelTestAgent(connection: connection, models: [AgentModelInfo(id: "m", displayName: "M")])
+    let fixture = try PlanFixture(statuses: [.completed, .completed], agents: [
+        AgentRegistration(profile: profile, integration: agent, home: home, generationHome: home, generationExecutable: nil)])
+    defer { fixture.remove(); try? FileManager.default.removeItem(at: home) }
+    let model = fixture.model, plan = fixture.plan
+    await model.connect(connection)
+    model.state.autoArchiveInactiveChats = false
+    model.showingAttention = true
+    model.turnTriageOverride = { _ in TurnTriage.Outcome(decision: .done, summary: "Completed cleanly", question: nil) }
+
+    var step1Chat = Chat(session: .init(connection: connection, nativeID: "n1"), projectID: fixture.project.id, title: "Step 1", model: "m")
+    step1Chat.handoffPlanRef = HandoffPlanRef(planID: plan.id, stepID: plan.steps[0].id)
+    step1Chat.unreadCompletionID = "turn:s1:1"
+    step1Chat.lastTurnOutcome = .completed
+    var step2Chat = Chat(session: .init(connection: connection, nativeID: "n2"), projectID: fixture.project.id, title: "Step 2", model: "m")
+    step2Chat.handoffPlanRef = HandoffPlanRef(planID: plan.id, stepID: plan.steps[1].id)
+    step2Chat.unreadCompletionID = "turn:s2:1"
+    step2Chat.lastTurnOutcome = .completed
+    model.state.chats.append(contentsOf: [step1Chat, step2Chat])
+    model.notices.append(AppNotice(threadID: step1Chat.id, title: "Unread", detail: "Step 1", completionID: "turn:s1:1"))
+    model.mutateHandoffPlanControl(for: plan.id) {
+        $0.stepChatIDs[plan.steps[0].id] = step1Chat.id
+        $0.stepChatIDs[plan.steps[1].id] = step2Chat.id
+    }
+
+    await model.refreshHandoffPlansAsync()
+
+    let archived1 = try #require(model.chat(step1Chat.id))
+    let archived2 = try #require(model.chat(step2Chat.id))
+    #expect(archived1.isArchived && archived1.autoArchivedAt != nil && !archived1.hasUnreadResponse && archived1.readAt != nil)
+    #expect(archived2.isArchived && archived2.autoArchivedAt != nil && !archived2.hasUnreadResponse && archived2.readAt != nil)
+    #expect(model.notices.filter { $0.threadID == step1Chat.id }.isEmpty)
+    #expect(model.overviewUnreadDone.isEmpty)
+    #expect(model.chat(fixture.creator.id)?.isArchived == false)
+
+    // Restoring an auto-archived step chat keeps it out of the archive on subsequent refreshes.
+    #expect(await model.setChatArchived(step1Chat.id, archived: false, revealArchive: false, openRestored: false))
+    #expect(await model.autoArchiveCompletedPlanChats(planID: plan.id).isEmpty)
+    #expect(model.chat(step1Chat.id)?.isArchived == false)
+}
+
+@MainActor
+@Test func completedHandoffPlanKeepsStepChatsWithUnresolvedErrorsUnreadAndUnarchived() async throws {
+    var profile = AgentIntegrationFactory.claudeProfile
+    profile.installation = nil
+    let connection = profile.connection, home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let agent = PlanModelTestAgent(connection: connection, models: [AgentModelInfo(id: "m", displayName: "M")])
+    let fixture = try PlanFixture(statuses: [.completed, .completed, .completed, .completed], agents: [
+        AgentRegistration(profile: profile, integration: agent, home: home, generationHome: home, generationExecutable: nil)])
+    defer { fixture.remove(); try? FileManager.default.removeItem(at: home) }
+    let model = fixture.model
+    await model.connect(connection)
+    model.showingAttention = true
+    model.turnTriageOverride = { _ in TurnTriage.Outcome(decision: .done, summary: "Done", question: nil) }
+
+    var plan = fixture.plan
+    plan.steps[0].result = .done
+    plan.steps[2].result = .notDone
+    let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: model.handoffPlansDirectory))
+    model.refreshHandoffPlans()
+
+    func makeStepChat(_ index: Int, failed: Bool = false, outcome: AgentExecutionOutcome = .completed) -> Chat {
+        var chat = Chat(session: .init(connection: connection, nativeID: "err-\(index)"), projectID: fixture.project.id, title: "Step \(index + 1)", model: "m")
+        chat.handoffPlanRef = HandoffPlanRef(planID: plan.id, stepID: plan.steps[index].id)
+        chat.unreadCompletionID = "turn:err-\(index):1"
+        chat.lastTurnFailed = failed ? true : nil
+        chat.lastTurnOutcome = outcome
+        return chat
+    }
+    let clean = makeStepChat(0)
+    let turnFailed = makeStepChat(1, failed: true, outcome: .failed)
+    let notDone = makeStepChat(2)
+    let failedOutcome = makeStepChat(3, failed: false, outcome: .failed)
+    model.state.chats.append(contentsOf: [clean, turnFailed, notDone, failedOutcome])
+    model.mutateHandoffPlanControl(for: plan.id) {
+        for (i, chat) in [clean, turnFailed, notDone, failedOutcome].enumerated() {
+            $0.stepChatIDs[plan.steps[i].id] = chat.id
+        }
+    }
+
+    let archived = await model.autoArchiveCompletedPlanChats(planID: plan.id)
+    #expect(archived == [clean.id])
+    #expect(model.chat(clean.id)?.isArchived == true && model.chat(clean.id)?.hasUnreadResponse == false)
+    for kept in [turnFailed.id, notDone.id, failedOutcome.id] {
+        let chat = try #require(model.chat(kept))
+        #expect(!chat.isArchived && chat.hasUnreadResponse && chat.readAt == nil)
+    }
+
+    // Settling the failed chat later does not abruptly auto-archive it.
+    model.clearChatWaiting(turnFailed.id, resolved: true)
+    #expect(await model.autoArchiveCompletedPlanChats(planID: plan.id).isEmpty)
+    #expect(model.chat(turnFailed.id)?.isArchived == false)
+}
+
+@MainActor
+@Test func completedHandoffPlanKeepsStepChatsWithOpenQuestionsOrRequestsUnreadAndUnarchived() async throws {
+    var profile = AgentIntegrationFactory.claudeProfile
+    profile.installation = nil
+    let connection = profile.connection, home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let agent = PlanModelTestAgent(connection: connection, models: [AgentModelInfo(id: "m", displayName: "M")])
+    let fixture = try PlanFixture(statuses: [.completed, .completed, .completed, .completed], agents: [
+        AgentRegistration(profile: profile, integration: agent, home: home, generationHome: home, generationExecutable: nil)])
+    defer { fixture.remove(); try? FileManager.default.removeItem(at: home) }
+    let model = fixture.model, plan = fixture.plan
+    await model.connect(connection)
+    model.showingAttention = true
+
+    func makeStepChat(_ index: Int) -> Chat {
+        var chat = Chat(session: .init(connection: connection, nativeID: "q-\(index)"), projectID: fixture.project.id, title: "Step \(index + 1)", model: "m")
+        chat.handoffPlanRef = HandoffPlanRef(planID: plan.id, stepID: plan.steps[index].id)
+        chat.unreadCompletionID = "turn:q-\(index):1"
+        chat.lastTurnOutcome = .completed
+        return chat
+    }
+    let clean = makeStepChat(0)
+    let asking = makeStepChat(1)
+    let pendingQuestion = makeStepChat(2)
+    let openSettings = makeStepChat(3)
+    model.state.chats.append(contentsOf: [clean, asking, pendingQuestion, openSettings])
+    model.mutateHandoffPlanControl(for: plan.id) {
+        for (i, chat) in [clean, asking, pendingQuestion, openSettings].enumerated() {
+            $0.stepChatIDs[plan.steps[i].id] = chat.id
+        }
+    }
+
+    model.turnTriageOverride = { chat in
+        if chat.id == asking.id {
+            return TurnTriage.Outcome(decision: .waiting, summary: "Needs clarification",
+                                      question: AgentTurnQuestion(text: "Which branch should I deploy?", options: ["main", "staging"]))
+        }
+        return TurnTriage.Outcome(decision: .done, summary: "Done", question: nil)
+    }
+    model.pending.append(PendingAction(
+        interaction: AgentInteraction(
+            id: UUID(),
+            session: try #require(pendingQuestion.nativeSession),
+            turn: "t-q",
+            kind: .questions([AgentInteraction.Field(id: "q1", text: "Continue?", options: [], secret: false, required: true, header: "Choice")]),
+            reason: "Question",
+            details: "Pick one"
+        ),
+        threadID: pendingQuestion.id
+    ))
+    model.pending.append(PendingAction(
+        interaction: AgentInteraction(
+            id: UUID(),
+            session: try #require(openSettings.nativeSession),
+            turn: "t-a",
+            kind: .approval(canAllow: true),
+            reason: "Needs approval",
+            details: "Run command"
+        ),
+        threadID: openSettings.id
+    ))
+
+    let archived = await model.autoArchiveCompletedPlanChats(planID: plan.id)
+    #expect(archived == [clean.id])
+    #expect(model.chat(clean.id)?.isArchived == true && model.chat(clean.id)?.hasUnreadResponse == false)
+    for kept in [asking.id, pendingQuestion.id, openSettings.id] {
+        let chat = try #require(model.chat(kept))
+        #expect(!chat.isArchived && chat.hasUnreadResponse)
+    }
+    #expect(model.chat(asking.id)?.currentTurnCheck?.waits == true)
+}
+
+@MainActor
+@Test func completedHandoffPlanDefersBusyStepUntilTurnFinishesAndSkipsProtectedOrCancelledPlans() async throws {
+    var profile = AgentIntegrationFactory.claudeProfile
+    profile.installation = nil
+    let connection = profile.connection, home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let agent = PlanModelTestAgent(connection: connection, models: [AgentModelInfo(id: "m", displayName: "M")])
+    let fixture = try PlanFixture(statuses: [.completed, .completed, .completed], agents: [
+        AgentRegistration(profile: profile, integration: agent, home: home, generationHome: home, generationExecutable: nil)])
+    defer { fixture.remove(); try? FileManager.default.removeItem(at: home) }
+    let model = fixture.model, plan = fixture.plan
+    await model.connect(connection)
+    model.showingAttention = true
+    model.turnTriageOverride = { _ in TurnTriage.Outcome(decision: .done, summary: "Done", question: nil) }
+
+    var step1 = Chat(session: .init(connection: connection, nativeID: "b1"), projectID: fixture.project.id, title: "Step 1", model: "m")
+    step1.handoffPlanRef = HandoffPlanRef(planID: plan.id, stepID: plan.steps[0].id)
+    step1.unreadCompletionID = "turn:b1:1"
+    var step2 = Chat(session: .init(connection: connection, nativeID: "b2"), projectID: fixture.project.id, title: "Step 2", model: "m")
+    step2.handoffPlanRef = HandoffPlanRef(planID: plan.id, stepID: plan.steps[1].id)
+    step2.unreadCompletionID = "turn:b2:1"
+    var step3 = Chat(session: .init(connection: connection, nativeID: "b3"), projectID: fixture.project.id, title: "Step 3", model: "m")
+    step3.handoffPlanRef = HandoffPlanRef(planID: plan.id, stepID: plan.steps[2].id)
+    step3.unreadCompletionID = "turn:b3:1"
+    step3.pinned = true
+    model.state.chats.append(contentsOf: [step1, step2, step3])
+    model.mutateHandoffPlanControl(for: plan.id) {
+        $0.stepChatIDs[plan.steps[0].id] = step1.id
+        $0.stepChatIDs[plan.steps[1].id] = step2.id
+        $0.stepChatIDs[plan.steps[2].id] = step3.id
+    }
+    // Step 2 is still running its final turn when plan.json marks it completed.
+    model.runs[step2.id] = ChatRunState(running: true, turnID: "t2")
+
+    await model.refreshHandoffPlansAsync()
+    #expect(model.chat(step1.id)?.isArchived == true && model.chat(step1.id)?.hasUnreadResponse == false)
+    #expect(model.chat(step2.id)?.isArchived == false && model.chat(step2.id)?.hasUnreadResponse == true)
+    #expect(model.chat(step3.id)?.isArchived == false)
+
+    // Once Step 2 finishes its turn (even with autoAdvance off), evaluateHandoffPlanAutoAdvanceAfterTurn archives it.
+    model.runs[step2.id]?.running = false
+    model.runs[step2.id]?.turnID = nil
+    if let i = model.state.chats.firstIndex(where: { $0.id == step2.id }) {
+        model.state.chats[i].lastTurnOutcome = .completed
+    }
+    await model.evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: step2.id, status: .completed, hasError: false, wasStopped: false)
+    #expect(model.chat(step2.id)?.isArchived == true && model.chat(step2.id)?.hasUnreadResponse == false)
+    #expect(model.chat(step3.id)?.isArchived == false)
+
+    // Cancelled plans never auto-archive their step chats.
+    let cancelledPlan = HandoffPlan(sourceChatID: fixture.creator.id, title: "Cancelled", steps: [
+        HandoffPlanStep(title: "Done Step", targetProjectID: fixture.project.id, targetProjectName: fixture.project.name, prompt: "p", status: .completed)
+    ])
+    let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(cancelledPlan).write(to: HandoffPlanStore.planURL(id: cancelledPlan.id, directory: model.handoffPlansDirectory))
+    var cancelledChat = Chat(session: .init(connection: connection, nativeID: "c1"), projectID: fixture.project.id, title: "Cancelled Step", model: "m")
+    cancelledChat.handoffPlanRef = HandoffPlanRef(planID: cancelledPlan.id, stepID: cancelledPlan.steps[0].id)
+    cancelledChat.unreadCompletionID = "turn:c1:1"
+    model.state.chats.append(cancelledChat)
+    model.mutateHandoffPlanControl(for: cancelledPlan.id) {
+        $0.stepChatIDs[cancelledPlan.steps[0].id] = cancelledChat.id
+        $0.cancelledAt = Date()
+    }
+    await model.refreshHandoffPlansAsync()
+    #expect(model.chat(cancelledChat.id)?.isArchived == false && model.chat(cancelledChat.id)?.hasUnreadResponse == true)
+}

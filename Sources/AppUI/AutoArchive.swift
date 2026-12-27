@@ -75,6 +75,7 @@ extension WorkspaceModel {
         guard !autoArchivePassRunning else { return [] }
         autoArchivePassRunning = true
         defer { autoArchivePassRunning = false }
+        let planArchived = await autoArchiveCompletedPlanChats(now: now)
         var toArchive: [String] = []
         for id in autoArchiveCandidates(now: now) {
             guard !shuttingDown, let chat = chat(id) else { continue }
@@ -84,13 +85,161 @@ extension WorkspaceModel {
             // The check may have found a question, and the chat may have changed while it ran.
             if autoArchiveCandidates(now: now).contains(id) { toArchive.append(id) }
         }
-        guard !toArchive.isEmpty else { return [] }
+        guard !toArchive.isEmpty else { return planArchived }
         await archiveChats(toArchive, autoArchivedAt: now, source: .automatic)
         let archived = toArchive.filter { isArchived($0) }
         if !archived.isEmpty {
             AppLog.lifecycle.notice("Auto-archived \(archived.count, privacy: .public) inactive chat(s)")
         }
-        return archived
+        return planArchived + archived
+    }
+
+    private enum CompletedPlanStepArchiveDecision {
+        case candidate(chatID: String)
+        case keepAndMarkEvaluated
+        case deferForLater
+    }
+
+    private func completedPlanStepArchiveDecision(
+        plan: HandoffPlan,
+        control: HandoffPlanControl,
+        step: HandoffPlanStep,
+        context: ChatStateContext
+    ) -> CompletedPlanStepArchiveDecision {
+        let stepKey = step.id.lowercased()
+        let isSkipped = control.skippedStepIDs.contains(stepKey) || control.skippedStepIDs.contains(step.id)
+        let isCompleted = step.status == .completed
+            || control.manualStepCompletions[stepKey] != nil
+            || control.manualStepCompletions[step.id] != nil
+        guard !isSkipped, isCompleted else { return .keepAndMarkEvaluated }
+        guard let stepChat = stepChat(step, of: plan) else { return .keepAndMarkEvaluated }
+        guard stepChat.id != plan.sourceChatID, !stepChat.isCoordinator else { return .keepAndMarkEvaluated }
+        if stepChat.isArchived || stepChat.isPinned || stepChat.isProtectedFromAutoArchive || stepChat.restoredAt != nil {
+            return .keepAndMarkEvaluated
+        }
+        let currentState = chatState(stepChat, context)
+        if case .inProgress = currentState { return .deferForLater }
+        if stepChat.job?.isActive == true
+            || isBusy(threadID: stepChat.id)
+            || runs[stepChat.id]?.sending == true
+            || isChangingChat(stepChat.id)
+            || isSummarizingArchiveChat(stepChat.id) {
+            return .deferForLater
+        }
+        // Keep step chats with unresolved errors or open questions unread and unarchived.
+        if step.result == .notDone || stepChat.lastTurnFailed == true {
+            return .keepAndMarkEvaluated
+        }
+        if let outcome = stepChat.lastTurnOutcome, outcome != .completed {
+            return .keepAndMarkEvaluated
+        }
+        if case .waiting = currentState {
+            return .keepAndMarkEvaluated
+        }
+        if (stepChat.id == chatID && !showingPage) || (stepChat.id == chatID && composer.hasMessage) {
+            return .deferForLater
+        }
+        guard canArchiveChat(stepChat.id) else { return .deferForLater }
+        return .candidate(chatID: stepChat.id)
+    }
+
+    /// Automatically marks read and archives cleanly completed step chats when their handoff plan finishes.
+    /// Step chats with unresolved errors or open questions remain unread and unarchived.
+    @discardableResult
+    func autoArchiveCompletedPlanChats(planID: String? = nil, now: Date = Date()) async -> [String] {
+        guard !shuttingDown else { return [] }
+        if completedPlanAutoArchiveRunning {
+            completedPlanAutoArchiveNeedsRevisit = true
+            return []
+        }
+        completedPlanAutoArchiveRunning = true
+        defer { completedPlanAutoArchiveRunning = false }
+
+        var allArchived: [String] = []
+        var targetPlanID = planID?.lowercased()
+        while !shuttingDown {
+            completedPlanAutoArchiveNeedsRevisit = false
+            let plans = handoffPlans.filter { plan in
+                if let targetPlanID, plan.id.lowercased() != targetPlanID { return false }
+                let control = handoffPlanControl(for: plan.id)
+                return !control.isWithdrawn && (control.finishedAt != nil || plan.isFinished(control: control))
+            }
+            var evaluated: [(planKey: String, stepKey: String)] = []
+            var pendingChecks: [(plan: HandoffPlan, step: HandoffPlanStep, chatID: String)] = []
+            var seenChatIDs: Set<String> = []
+            let initialContext = chatStateContext()
+
+            for plan in plans {
+                let planKey = plan.id.lowercased()
+                let control = handoffPlanControl(for: planKey)
+                for step in plan.steps {
+                    let stepKey = step.id.lowercased()
+                    guard !control.completionArchiveEvaluatedStepIDs.contains(stepKey) else { continue }
+                    switch completedPlanStepArchiveDecision(plan: plan, control: control, step: step, context: initialContext) {
+                    case .candidate(let id):
+                        if seenChatIDs.insert(id).inserted {
+                            pendingChecks.append((plan, step, id))
+                        }
+                    case .keepAndMarkEvaluated:
+                        evaluated.append((planKey, stepKey))
+                    case .deferForLater:
+                        break
+                    }
+                }
+            }
+
+            var toArchive: [(planKey: String, stepKey: String, chatID: String)] = []
+            for item in pendingChecks {
+                guard !shuttingDown, let currentChat = chat(item.chatID) else { continue }
+                if !currentChat.isScheduledRecord {
+                    guard await checkTurn(item.chatID) != nil else { continue }
+                }
+                let planKey = item.plan.id.lowercased()
+                let stepKey = item.step.id.lowercased()
+                let latestPlan = handoffPlan(id: planKey) ?? item.plan
+                let latestControl = handoffPlanControl(for: planKey)
+                guard !latestControl.isWithdrawn,
+                      latestControl.finishedAt != nil || latestPlan.isFinished(control: latestControl),
+                      let latestStep = latestPlan.step(id: stepKey) else { continue }
+                switch completedPlanStepArchiveDecision(plan: latestPlan, control: latestControl, step: latestStep, context: chatStateContext()) {
+                case .candidate(let id):
+                    toArchive.append((planKey, stepKey, id))
+                case .keepAndMarkEvaluated:
+                    evaluated.append((planKey, stepKey))
+                case .deferForLater:
+                    break
+                }
+            }
+
+            if !toArchive.isEmpty {
+                await archiveChats(toArchive.map(\.chatID), autoArchivedAt: now, markReadAt: now, source: .automatic)
+                var newlyArchived: [String] = []
+                for entry in toArchive where isArchived(entry.chatID) {
+                    evaluated.append((entry.planKey, entry.stepKey))
+                    newlyArchived.append(entry.chatID)
+                }
+                if !newlyArchived.isEmpty {
+                    allArchived.append(contentsOf: newlyArchived)
+                    AppLog.lifecycle.notice("Auto-marked read and archived \(newlyArchived.count, privacy: .public) completed plan chat(s)")
+                }
+            }
+
+            if !evaluated.isEmpty {
+                var changed = false
+                for (planKey, stepKey) in evaluated {
+                    mutateHandoffPlanControl(for: planKey) { control in
+                        if control.completionArchiveEvaluatedStepIDs.insert(stepKey).inserted {
+                            changed = true
+                        }
+                    }
+                }
+                if changed { persist() }
+            }
+
+            guard completedPlanAutoArchiveNeedsRevisit else { break }
+            targetPlanID = nil
+        }
+        return allArchived
     }
 
     /// Periodic pass that archives inactive chats while the app runs, with a catch-up pass after Mac wake.

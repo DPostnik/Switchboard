@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Overview and handoff plans: cleanly completed plan step chats are now automatically marked read and archived when their handoff plan finishes, while step chats with unresolved errors or open questions stay unread and unarchived.
+
 - Fixed a release verification queue race where a queued chat woken just before a pending app restart could remain stranded idle after `restart_pending` cleared: pre-restart wake tokens are now invalidated across pending restarts and process restarts, reserved slot TTL pauses during pending restarts, and an idle reserved holder gets a grace-window re-wake and emits an `AutonomyIncidentIntake` incident if it still fails to claim.
 
 - Plan drafting and `/cross-review` now enforce a five-gate planning checklist (working end-to-end delivery without unjustified wait-for-data pauses, five user scenarios, waiting-state exits for stateful flows, UX/Web sanity checks, and lightweight blast-radius/live verification), and agents avoid proposing data-gathering pauses when a safe default works.

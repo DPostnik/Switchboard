@@ -151,6 +151,8 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     /// What exactly is unavailable, refused or awaited, in the app language of that moment. Only for reasons with `keepsDetail`.
     public var pausedDetail: String?
     public var evaluatedAutoAdvanceStepIDs: Set<String>
+    /// Step IDs (lowercased) whose chat was already evaluated for auto-mark-read and archive after plan completion.
+    public var completionArchiveEvaluatedStepIDs: Set<String>
     /// Set on plans of the coordinator made since digests exist; an earlier plan never gets one.
     public var coordinatorDigestEligible: Bool?
     /// The coordinator turned auto-advance on: each launch also needs its mandate, budget and quota. An approval by the user clears it.
@@ -189,6 +191,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         pausedReason: HandoffPlanPauseReason? = nil,
         pausedDetail: String? = nil,
         evaluatedAutoAdvanceStepIDs: Set<String> = [],
+        completionArchiveEvaluatedStepIDs: Set<String> = [],
         coordinatorDigestEligible: Bool? = nil,
         coordinatorManagedAutoAdvance: Bool? = nil,
         queueState: HandoffPlanQueueState? = nil,
@@ -218,6 +221,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         self.pausedReason = pausedReason
         self.pausedDetail = pausedDetail
         self.evaluatedAutoAdvanceStepIDs = evaluatedAutoAdvanceStepIDs
+        self.completionArchiveEvaluatedStepIDs = completionArchiveEvaluatedStepIDs
         self.coordinatorDigestEligible = coordinatorDigestEligible
         self.coordinatorManagedAutoAdvance = coordinatorManagedAutoAdvance
         self.queueState = queueState
@@ -234,7 +238,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case stepChatIDs, stepLaunchStates, dismissedStepIDs, skippedStepIDs, manualStepCompletions, cancelledAt, finishedAt, closedAt, replacedAt
-        case autoAdvanceEnabled, autoAdvanceOpenChat, planImmutableDigest, approvedSteps, stepOverrides, pausedReason, pausedDetail, evaluatedAutoAdvanceStepIDs
+        case autoAdvanceEnabled, autoAdvanceOpenChat, planImmutableDigest, approvedSteps, stepOverrides, pausedReason, pausedDetail, evaluatedAutoAdvanceStepIDs, completionArchiveEvaluatedStepIDs
         case coordinatorDigestEligible, coordinatorManagedAutoAdvance
         case queueState, queuedAfterPlanID, queuedForProjectID, queuedAt, queuedEligibleSince, queuedAutoAdvance, queuedByCoordinatorChatID
         case queuedLaunchClaimID, resumeAfter, transientWaitSince
@@ -259,6 +263,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         pausedReason = try container.decodeIfPresent(HandoffPlanPauseReason.self, forKey: .pausedReason)
         pausedDetail = try container.decodeIfPresent(String.self, forKey: .pausedDetail)
         evaluatedAutoAdvanceStepIDs = try container.decodeIfPresent(Set<String>.self, forKey: .evaluatedAutoAdvanceStepIDs) ?? []
+        completionArchiveEvaluatedStepIDs = try container.decodeIfPresent(Set<String>.self, forKey: .completionArchiveEvaluatedStepIDs) ?? []
         coordinatorDigestEligible = try container.decodeIfPresent(Bool.self, forKey: .coordinatorDigestEligible)
         coordinatorManagedAutoAdvance = try container.decodeIfPresent(Bool.self, forKey: .coordinatorManagedAutoAdvance)
         queueState = try container.decodeIfPresent(HandoffPlanQueueState.self, forKey: .queueState)

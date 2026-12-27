@@ -860,6 +860,7 @@ enum HandoffModelValidationOutcome: Equatable {
         closeReplacedHandoffPlans(loaded)
         if plansChanged { markCoordinatorDigestPlans(loaded) }
         logHandoffPlanStates()
+        await autoArchiveCompletedPlanChats()
         let actions = planHandoffPlanReconciliation(plans: loaded, currentProposals: currentProposals)
         guard !actions.removeIDs.isEmpty || !actions.writeProposals.isEmpty else { return }
         let changed = await Task.detached(priority: .utility) {
@@ -1259,6 +1260,7 @@ enum HandoffModelValidationOutcome: Equatable {
             persist()
             refreshHandoffProposals()
             reconcileCoordinatorDigests()
+            Task { [weak self] in _ = await self?.autoArchiveCompletedPlanChats(planID: planKey) }
             return nil
         }
         let nextKey = nextStep.id.lowercased()
@@ -1397,6 +1399,9 @@ enum HandoffModelValidationOutcome: Equatable {
         }
         persist()
         refreshHandoffPlans()
+        if skipped, plan.isFinished(control: handoffPlanControl(for: planKey)) {
+            Task { [weak self] in _ = await self?.autoArchiveCompletedPlanChats(planID: planKey) }
+        }
         return true
     }
 
@@ -1841,6 +1846,7 @@ enum HandoffModelValidationOutcome: Equatable {
         guard let chat = chat(threadID),
               let ref = chat.handoffPlanRef else { return }
         let planKey = ref.planID.lowercased()
+        await autoArchiveCompletedPlanChats(planID: planKey)
         let control = handoffPlanControl(for: planKey)
         guard control.autoAdvanceEnabled, control.pausedReason == nil else { return }
 

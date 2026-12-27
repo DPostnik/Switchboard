@@ -459,6 +459,8 @@ struct ChatRunState: Equatable {
     var autoArchiveWakeDelay: Duration = .seconds(30)
     var autoArchiveInterval: Duration = .seconds(300)
     var autoArchivePassRunning = false
+    var completedPlanAutoArchiveRunning = false
+    var completedPlanAutoArchiveNeedsRevisit = false
     /// Waiting and running checks of finished turns by chat, and the last of them, which the next one waits for (`TurnChecks.swift`).
     var turnCheckTimers: [String: Task<Void, Never>] = [:]
     var lastTurnCheck: Task<Void, Never>?
@@ -1706,7 +1708,7 @@ struct ChatRunState: Equatable {
     }
     /// Confirms all chats with their agents concurrently, then commits the confirmed ones in one save.
     /// Failures keep the remaining chats and are reported once.
-    func archiveChats(_ ids: [String], autoArchivedAt: Date? = nil, source: ArchiveActionSource = .manual) async {
+    func archiveChats(_ ids: [String], autoArchivedAt: Date? = nil, markReadAt: Date? = nil, source: ArchiveActionSource = .manual) async {
         let ids = ids.filter { !isArchived($0) }
         var failures: [String?] = []
         var targets: [(id: String, client: AgentClient, session: AgentSessionReference, record: Bool)] = []
@@ -1737,7 +1739,7 @@ struct ChatRunState: Equatable {
                 failures.append(L10n.text("Не удалось подтвердить архивирование: ", "Could not confirm archiving: ") + failure)
             } else { confirmed.append(target.id) }
         }
-        applyArchived(confirmed, archived: true, revealArchive: false, autoArchivedAt: autoArchivedAt, source: source)
+        applyArchived(confirmed, archived: true, revealArchive: false, autoArchivedAt: autoArchivedAt, markReadAt: markReadAt, source: source)
         await saveArchived(confirmed)
         if selectedChatIsArchived { leaveRemovedChat() }
         if !failures.isEmpty {
@@ -1802,13 +1804,14 @@ struct ChatRunState: Equatable {
     /// Applies agent-confirmed status changes in memory. Summaries are never queued here:
     /// they are generated only on explicit request from the archive.
     private func applyArchived(_ ids: [String], archived: Bool, revealArchive: Bool, autoArchivedAt: Date? = nil,
-                               source: ArchiveActionSource, openRestored: Bool = false) {
+                               markReadAt: Date? = nil, source: ArchiveActionSource, openRestored: Bool = false) {
         for id in ids {
             guard let index = chatIndex(id) else { continue }
             if archived {
                 mobileRemote.withdrawPushChat(id)
                 forgetTurnCheckpoints(chatID: id)
                 clearChatNotifications(id)
+                if let markReadAt { state.chats[index].readAt = markReadAt }
             }
             state.chats[index].archived = archived
             state.chats[index].autoArchivedAt = archived ? autoArchivedAt : nil
