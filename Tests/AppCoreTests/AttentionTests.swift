@@ -174,3 +174,20 @@ import Testing
     ledger.setCard(nil, for: id)
     #expect(ledger.open.isEmpty && ledger.resolved.first?.resolvedAutomatically == true)
 }
+
+@Test func attentionLedgerBatchResolveMarksOnlyOpenMatchingItems() {
+    var ledger = AttentionLedger()
+    let job = UUID()
+    let start = Date(timeIntervalSince1970: 2_000)
+    let first = ledger.record(AttentionSource(jobID: job, jobName: "Daily", runID: UUID(), threadID: "chat-a"),
+                              status: .completed, output: "BLOCKER: First item\nBLOCKER: Second item", now: start)
+    let other = ledger.record(AttentionSource(jobID: job, jobName: "Daily", runID: UUID(), threadID: "chat-b"),
+                              status: .completed, output: "BLOCKER: Other chat", now: start)
+    #expect(first.count == 2 && other.count == 1)
+
+    let closed = ledger.resolve(ids: Set(first.map(\.id)), resolvedAutomatically: true, now: start + 60)
+    #expect(Set(closed) == Set(first.map(\.id)))
+    #expect(ledger.open.map(\.id) == other.map(\.id))
+    #expect(ledger.resolved.count == 2 && ledger.resolved.allSatisfy(\.resolvedAutomatically))
+    #expect(ledger.resolve(ids: Set(first.map(\.id)), resolvedAutomatically: true, now: start + 120).isEmpty)
+}

@@ -619,6 +619,10 @@ struct WorkspaceView: View {
                 SidebarMenuAction(title: L10n.text("Решено", "Resolved")) { model.clearChatWaiting(chat.id, resolved: true) },
                 SidebarMenuAction(title: L10n.text("Неактуально", "Not relevant")) { model.clearChatWaiting(chat.id) }
             ]
+        case .waiting(.important):
+            actions.append(SidebarMenuAction(title: L10n.text("Решено", "Resolved")) {
+                Task { await model.resolveChatAttention(chat.id) }
+            })
         default: break
         }
         actions += [

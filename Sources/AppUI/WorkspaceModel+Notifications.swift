@@ -18,6 +18,11 @@ import AgentContract
         let answer = latestAnswers.removeValue(forKey: threadID)
             ?? (chatID == threadID ? items.last(where: { $0.kind == "assistant" })?.text : nil)
         state.chats[index].lastTurnFailed = failed ? true : nil
+        if state.chats[index].userJoined == true,
+           !jobLedger.runs.contains(where: { $0.threadID == threadID && $0.status.active }) {
+            let clean = !failed && answer.map { AttentionMarkers.blockers(in: $0).isEmpty } == true
+            attentionState.followUpAttentionClearance[threadID] = clean ? .clean : .blocked
+        }
         if let recap = TurnRecap.make((failed ? error : nil) ?? answer ?? "") { state.chats[index].recap = recap }
     }
     /// Chats that wait for the user (`ChatState`), most urgent first, without those whose reason has its own card on the page.
@@ -103,6 +108,9 @@ import AgentContract
             notices.removeAll { $0.threadID == threadID && $0.completionID != nil }
             let identifiers = notifiedTurns.filter { $0.hasPrefix(threadID + ":") }.map { "turn:" + $0 }
             removeDeliveredSystemNotifications(identifiers + [completionID])
+            if overviewAttention.contains(where: { $0.threadID == threadID && $0.kind != .quotaWait }) {
+                Task { [weak self] in await self?.reconcileReviewedChatAttention(threadID) }
+            }
         } else {
             notices.removeAll { $0.threadID == threadID && $0.completionID == completionID }
             removeDeliveredSystemNotifications([completionID])

@@ -26,6 +26,7 @@ import AppCore
             let (ledger, created) = try await attentionStore.update { $0.record(source, status: status, output: report, now: finished) }
             let closed = attention.open.filter { old in !ledger.open.contains { $0.id == old.id } }.map(\.id)
             attention = ledger
+            if let thread = run.threadID { attentionState.followUpAttentionClearance[thread] = nil }
             removeAttentionNotifications(closed)
             created.forEach(postAttentionNotification)
         } catch {
@@ -117,6 +118,74 @@ import AppCore
         if reopened == false {
             error = L10n.text("Это сообщение уже снова открыто после нового запуска.", "This message is already open again after a newer run.")
         }
+    }
+
+    /// Clears open non-quota attention items of a user-joined chat after a clean follow-up turn finishes and is read.
+    func reconcileReviewedChatAttention(_ threadID: String) async {
+        guard canClearReviewedChatAttention(threadID) else { return }
+        let openItems = overviewAttention.filter { $0.threadID == threadID && $0.kind != .quotaWait }
+        guard !openItems.isEmpty else { return }
+        switch attentionState.followUpAttentionClearance[threadID] {
+        case .blocked:
+            return
+        case .clean:
+            break
+        case nil:
+            guard let chat = chat(threadID),
+                  let latestItemDate = openItems.map(\.lastSeen).max(),
+                  chat.updated > latestItemDate else { return }
+            let answer: String?
+            if chatID == threadID, let text = items.last(where: { $0.kind == "assistant" })?.text {
+                answer = text
+            } else if let text = await finalAnswer(threadID: threadID, turnID: nil) {
+                answer = text
+            } else if let stored = try? await store.recentMessages(conversationID: threadID, limit: 20),
+                      let text = stored.last(where: { $0.kind == "assistant" })?.text {
+                answer = text
+            } else {
+                answer = nil
+            }
+            guard let answer, AttentionMarkers.blockers(in: answer).isEmpty else { return }
+            guard canClearReviewedChatAttention(threadID) else { return }
+        }
+        _ = await resolveAttentionItems(openItems, resolvedAutomatically: true)
+        attentionState.followUpAttentionClearance[threadID] = nil
+    }
+
+    private func canClearReviewedChatAttention(_ threadID: String) -> Bool {
+        guard let chat = chat(threadID), !chat.isArchived, chat.userJoined == true, !chat.hasUnreadResponse,
+              !isChatWorking(threadID), !isCodingWorkerActive(chatID: threadID), !isCrossReviewActive(chatID: threadID),
+              chat.lastTurnOutcome == .completed, chat.lastTurnFailed != true, chat.currentTurnCheck?.waits != true,
+              !chatHasBlockingCard(threadID), handoffProposalsByChat[threadID] == nil,
+              !jobLedger.runs.contains(where: { $0.threadID == threadID && $0.status.active }) else { return false }
+        return true
+    }
+
+    /// Manually resolves all open non-quota Overview attention items belonging to `threadID`.
+    @discardableResult
+    func resolveChatAttention(_ threadID: String) async -> Bool {
+        let openItems = overviewAttention.filter { $0.threadID == threadID && $0.kind != .quotaWait }
+        guard !openItems.isEmpty else { return false }
+        let resolved = await resolveAttentionItems(openItems, resolvedAutomatically: false)
+        if resolved {
+            attentionState.followUpAttentionClearance[threadID] = nil
+            _ = await runAutoArchivePass()
+        }
+        return resolved
+    }
+
+    @discardableResult
+    private func resolveAttentionItems(_ items: [AttentionItem], resolvedAutomatically: Bool) async -> Bool {
+        let ids = Set(items.map(\.id))
+        guard !ids.isEmpty,
+              let closed = await changeAttention({ $0.resolve(ids: ids, resolvedAutomatically: resolvedAutomatically) }),
+              !closed.isEmpty else { return false }
+        let closedSet = Set(closed)
+        for item in items where closedSet.contains(item.id) && item.kind == .runProblem {
+            if let job = item.jobID { autonomyIntake.resolveOverviewEvent(episodeKey: Self.routineEpisodeKey(job)) }
+        }
+        removeAttentionNotifications(closed)
+        return true
     }
 
     @discardableResult

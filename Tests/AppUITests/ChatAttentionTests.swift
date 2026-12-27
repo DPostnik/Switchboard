@@ -242,3 +242,117 @@ private func state(_ set: (inout ChatState.Facts) -> Void) -> ChatState {
     #expect(restarted.attentionChats.map(\.chat.id) == [activeUnread.id])
     #expect(restarted.needsYouCount == 1)
 }
+
+@Test @MainActor func scheduledChatAttentionClearsAfterCleanFollowUpAndRead() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = AppStore(file: root.appendingPathComponent("store.sqlite"))
+    let jobStore = JobStore(file: root.appendingPathComponent("jobs.json"))
+    let model = WorkspaceModel(store: store, summaryResources: nil, jobStore: jobStore)
+    let project = Project(path: root.path)
+    var job = ManagedJob(); job.name = "Job Search"; job.prompt = "Run"; job.projectID = project.id
+    #expect(await model.saveJob(job))
+    var chat = Chat(session: .init(connection: .appClaude, nativeID: "job-chat"), projectID: project.id, title: job.name, model: "claude")
+    chat.scheduledJobID = job.id
+    model.state.projects = [project]; model.state.chats = [chat]; model.projectID = project.id
+
+    func finishTurn(_ turn: String, answer: String, failed: Bool = false) async {
+        await model.receive(.init(session: chat.nativeSession, payload: .started(turn: turn)))
+        var item = TranscriptItem(id: "assistant:" + turn, kind: "assistant", text: answer); item.turnID = turn
+        await model.receive(.init(session: chat.nativeSession, payload: .item(item)))
+        await model.receive(.init(session: chat.nativeSession, payload: .completed(.init(
+            id: turn, status: failed ? .failed : .completed, hasError: failed,
+            error: failed ? "Turn failed" : nil,
+            history: AgentHistoryTurn(id: turn, items: [item], startedAt: nil, completedAt: nil, duration: nil, isComplete: true)))))
+    }
+
+    // Turn 1 (scheduled run) emits a blocker. Reading Turn 1 without joining must keep it open.
+    await finishTurn("t1", answer: "BLOCKER: V-1539 check bot challenge")
+    var run = JobRun(jobID: job.id, engine: .claude, name: job.name, started: Date().addingTimeInterval(-60))
+    run.finished = Date().addingTimeInterval(-30)
+    run.threadID = chat.id
+    await model.recordAttention(run, status: .completed, output: "BLOCKER: V-1539 check bot challenge")
+    #expect(model.overviewAttention.count == 1)
+    #expect(model.chatState(model.chat(chat.id)!, model.chatStateContext()) == .waiting(.important))
+    model.markOverviewChatRead(chat.id)
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(model.overviewAttention.count == 1)
+    #expect(model.chatState(model.chat(chat.id)!, model.chatStateContext()) == .waiting(.important))
+
+    // User joins and runs follow-up Turn 2, which still reports a blocker -> stays highlighted even after reading.
+    model.noteUserJoined(chat.id)
+    await finishTurn("t2", answer: "Still blocked.\n\nBLOCKER: Allow taking open Chrome tab")
+    model.markOverviewChatRead(chat.id)
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(model.overviewAttention.count == 1)
+    #expect(model.chatState(model.chat(chat.id)!, model.chatStateContext()) == .waiting(.important))
+
+    // Follow-up Turn 3 completes cleanly with no blocker: stays flagged while unread, clears once user reads it.
+    await finishTurn("t3", answer: "Submitted and closed the action card. Nothing else needed.")
+    #expect(model.chat(chat.id)?.hasUnreadResponse == true)
+    #expect(model.overviewAttention.count == 1)
+    model.markOverviewChatRead(chat.id)
+    for _ in 0..<40 where !model.overviewAttention.isEmpty { try await Task.sleep(for: .milliseconds(25)) }
+    #expect(model.overviewAttention.isEmpty)
+    #expect(model.attention.resolved.first?.resolvedAutomatically == true)
+    #expect(model.chatState(model.chat(chat.id)!, model.chatStateContext()) == .done)
+    #expect(model.needsYouCount == 0)
+}
+
+@Test @MainActor func reviewedChatAttentionStaysOpenWhenPendingQuestionExistsAndClearsAfterRestartOrManualResolve() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = AppStore(file: root.appendingPathComponent("store.sqlite"))
+    let jobStore = JobStore(file: root.appendingPathComponent("jobs.json"))
+    let model = WorkspaceModel(store: store, summaryResources: nil, jobStore: jobStore)
+    let project = Project(path: root.path)
+    var job = ManagedJob(); job.name = "Job Search"; job.prompt = "Run"; job.projectID = project.id
+    #expect(await model.saveJob(job))
+    var chat = Chat(session: .init(connection: .appClaude, nativeID: "job-chat-2"), projectID: project.id, title: job.name, model: "claude")
+    chat.scheduledJobID = job.id
+    chat.userJoined = true
+    model.state.projects = [project]; model.state.chats = [chat]; model.projectID = project.id
+    try await store.save(model.state)
+
+    var run = JobRun(jobID: job.id, engine: .claude, name: job.name, started: Date().addingTimeInterval(-120))
+    run.finished = Date().addingTimeInterval(-60)
+    run.threadID = chat.id
+    await model.recordAttention(run, status: .completed, output: "BLOCKER: Resolve item A")
+    #expect(model.overviewAttention.count == 1)
+
+    // Clean follow-up turn, but a pending question is still open -> reading must NOT clear the attention item.
+    await model.receive(.init(session: chat.nativeSession, payload: .started(turn: "t2")))
+    var cleanItem = TranscriptItem(id: "assistant:t2", kind: "assistant", text: "Done with item A."); cleanItem.turnID = "t2"
+    await model.receive(.init(session: chat.nativeSession, payload: .item(cleanItem)))
+    await model.receive(.init(session: chat.nativeSession, payload: .completed(.init(
+        id: "t2", status: .completed, hasError: false, error: nil,
+        history: AgentHistoryTurn(id: "t2", items: [cleanItem], startedAt: nil, completedAt: nil, duration: nil, isComplete: true)))))
+    model.pending = [PendingAction(interaction: .init(id: UUID(), session: chat.nativeSession!, turn: "t2", kind: .questions([]), reason: "Confirm", details: ""), threadID: chat.id)]
+    model.markOverviewChatRead(chat.id)
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(model.overviewAttention.count == 1)
+
+    // Simulate restart (no in-memory clearance) with no pending question and clean stored transcript -> reading clears it.
+    model.pending = []
+    model.attentionState.followUpAttentionClearance.removeAll()
+    if let index = model.state.chats.firstIndex(where: { $0.id == chat.id }) {
+        model.state.chats[index].unreadCompletionID = "turn:\(chat.id):t2"
+        model.state.chats[index].updated = Date()
+    }
+    model.markOverviewChatRead(chat.id)
+    for _ in 0..<40 where !model.overviewAttention.isEmpty { try await Task.sleep(for: .milliseconds(25)) }
+    #expect(model.overviewAttention.isEmpty)
+
+    // Manual sidebar resolution clears .waiting(.important) with resolvedAutomatically == false.
+    var run2 = JobRun(jobID: job.id, engine: .claude, name: job.name, started: Date())
+    run2.finished = Date()
+    run2.threadID = chat.id
+    await model.recordAttention(run2, status: .completed, output: "BLOCKER: Manual item")
+    #expect(model.chatState(model.chat(chat.id)!, model.chatStateContext()) == .waiting(.important))
+    #expect(await model.resolveChatAttention(chat.id))
+    #expect(model.overviewAttention.isEmpty)
+    #expect(model.attention.resolved.first?.resolvedAutomatically == false)
+    #expect(model.chatState(model.chat(chat.id)!, model.chatStateContext()) == .done)
+}

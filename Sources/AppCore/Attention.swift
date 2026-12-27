@@ -151,6 +151,17 @@ public struct AttentionLedger: Codable, Equatable, Sendable {
         items[index].resolved = now; items[index].resolvedAutomatically = false
         return true
     }
+    @discardableResult public mutating func resolve(ids: Set<UUID>, resolvedAutomatically: Bool = false, now: Date = Date()) -> [UUID] {
+        guard !ids.isEmpty else { return [] }
+        var closed: [UUID] = []
+        for index in items.indices where items[index].isOpen && ids.contains(items[index].id) {
+            items[index].resolved = now
+            items[index].resolvedAutomatically = resolvedAutomatically
+            closed.append(items[index].id)
+        }
+        if !closed.isEmpty { prune() }
+        return closed
+    }
     /// Links a message to the project card that asks the same. Without its card the message is settled.
     public mutating func setCard(_ card: String?, for id: UUID, now: Date = Date()) {
         guard let index = items.firstIndex(where: { $0.id == id && $0.isOpen }), items[index].cardID != card else { return }

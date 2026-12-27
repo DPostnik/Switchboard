@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Cleared stale needs-attention highlights on scheduled-job chats once follow-up turns finish cleanly without blockers or pending prompts and the user reads the response, and added a "Resolved" action for important-message chats in the sidebar menu.
+
 - Fixed app freezes with many chats: open access requests are matched to chats in one pass, capped cards are measured once per width during layout, and the app state is saved at most about once per second instead of up to five times.
 
 - Fixed Overview coordinator chat panel shifting downward and clipping the bottom half of the message composer off-screen when opened while top chrome (tabs or autonomy incidents) is shown; Overview now bounds its top chrome, scrolling page, and coordinator panel inside the visible window height.

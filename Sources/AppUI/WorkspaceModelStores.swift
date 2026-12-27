@@ -80,12 +80,16 @@ enum OverviewTab: Hashable { case projects, needsYou }
 /// UI attention state (important messages ledger, notices, unread response anchors, the window's mode and the Overview page).
 /// Distinct from `AppCore.AttentionStore` (the disk persistence actor).
 @MainActor @Observable final class WorkspaceAttentionStore {
+    enum FollowUpAttentionClearance: Equatable { case clean, blocked }
+
     private(set) var attention = AttentionLedger()
     private(set) var openAttentionCount = 0
     private(set) var notices: [AppNotice] = []
     /// Tracked revision bumped whenever `notices` changes so memoized `attentionNotices` stays Observation-tracked.
     private(set) var noticesRevision: UInt64 = 0
     private(set) var unreadResponseItems: [String: String] = [:]
+    /// Whether a user-joined chat's latest follow-up turn finished cleanly without `BLOCKER:` markers.
+    @ObservationIgnored var followUpAttentionClearance: [String: FollowUpAttentionClearance] = [:]
     /// `WorkspaceModel.boot` opens Overview.
     private(set) var mode = WorkspaceMode.chats
     /// Overview shows its own page, not a chat, the schedule or the archive in its place; true only in Overview.
