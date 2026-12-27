@@ -71,6 +71,63 @@ struct SubagentChipLayoutTests {
         }
     }
 
+    @Test func codingWorkerTimelineCacheAndExpandedFileReadStayBounded() {
+        SubagentBlockCache.clearForTesting()
+        let longFile = (1...120).map { "line \($0): let value\($0) = computeSomething(with: \(String(repeating: "x", count: 40)))" }
+            .joined(separator: "\n")
+        let readCall = AgentToolCall(id: "r1", kind: .read, status: .completed, title: "Read Tokens.swift",
+                                     locations: [.init(path: "/tmp/Tokens.swift", line: 1)])
+        let editDiff = AgentToolCall.Diff(path: "/tmp/Tokens.swift",
+                                          oldText: (1...60).map { "old line \($0)" }.joined(separator: "\n"),
+                                          newText: (1...60).map { "new line \($0)" }.joined(separator: "\n"))
+        let editCall = AgentToolCall(id: "e1", kind: .edit, status: .completed, title: "Edit Tokens.swift",
+                                     locations: [.init(path: "/tmp/Tokens.swift", line: 1)], content: [.diff(editDiff)])
+        let steps: [AgentSubagent.Step] = [
+            .init(id: "r1", kind: .tool, text: "Read: /tmp/Tokens.swift", toolCall: readCall),
+            .init(id: "r1:result", kind: .result, text: longFile),
+            .init(id: "e1", kind: .tool, text: "Edit: /tmp/Tokens.swift", toolCall: editCall),
+            .init(id: "e1:result", kind: .result, text: "Updated /tmp/Tokens.swift"),
+        ]
+        let timeline = CodingWorkerTimeline(CodingWorkerProgress(turn: 4, activity: "Reading Tokens.swift",
+                                                                 steps: steps, droppedSteps: 0, pendingTools: []))
+
+        let first = SubagentBlockCache.codingWorkerTimeline(id: "w1", timeline: timeline, isActive: true)
+        let second = SubagentBlockCache.codingWorkerTimeline(id: "w1", timeline: timeline, isActive: true)
+        #expect(first == second)
+        #expect(first.count == 1)
+
+        // Expanded Read and Edit rows must bound their height under both normal and zero-width probes.
+        if case .toolGroup(_, let entries) = first[0] {
+            for entry in entries {
+                let row = NSHostingController(rootView: SubagentToolRow(entry: entry, isExpanded: .constant(true)))
+                let fitted = row.sizeThatFits(in: CGSize(width: 580, height: 10_000))
+                #expect(fitted.height > 40 && fitted.height < 600, "expanded row height \(Int(fitted.height)) must stay bounded")
+                let zeroWidth = row.sizeThatFits(in: CGSize(width: 0, height: 10_000))
+                #expect(zeroWidth.height < 200, "zero-width probe height \(Int(zeroWidth.height)) must stay bounded")
+            }
+        } else {
+            Issue.record("Expected a grouped tool block")
+        }
+
+        // Hosting the full SubagentsPanel with a running coding worker and live timeline updates lays out cleanly.
+        let model = WorkspaceModel(summaryResources: nil)
+        var chat = Chat(id: "worker-live-read", projectID: UUID(), title: "Live", model: "")
+        chat.codingWorker = worker("w1", .running, turn: 4)
+        model.state.chats = [chat]
+        model.activity.setCodingWorkerTimeline(timeline, for: chat.id, worker: "w1")
+        let panel = NSHostingController(rootView: SubagentsPanel(model: model, chatID: chat.id))
+        panel.view.frame = NSRect(x: 0, y: 0, width: 880, height: 600)
+        panel.view.layoutSubtreeIfNeeded()
+        #expect(panel.view.fittingSize.width == 880)
+        #expect(panel.view.fittingSize.height == 600)
+
+        let updated = CodingWorkerTimeline(CodingWorkerProgress(turn: 5, activity: "Editing Tokens.swift",
+                                                                steps: steps, droppedSteps: 5, pendingTools: []))
+        model.activity.setCodingWorkerTimeline(updated, for: chat.id, worker: "w1")
+        panel.view.layoutSubtreeIfNeeded()
+        #expect(panel.view.fittingSize.width == 880)
+    }
+
     private func sampleServer(port: UInt16, command: String) -> AgentServer {
         let record = ProcessRecord(pid: Int32(1000 + port), parent: 1, started: Date(timeIntervalSince1970: 1_700_000_000),
                                    path: "/usr/bin/node", command: command,

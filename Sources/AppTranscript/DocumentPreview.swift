@@ -456,8 +456,10 @@ public struct DocumentPreviewView: View {
                              } })
         } else if model.url.pathExtension.lowercased() == "pdf" {
             PDFDocumentPreview(url: model.url, revision: model.revision)
-        } else {
+        } else if model.kind == .quickLook {
             QuickLookPreview(url: model.url, revision: model.revision)
+        } else {
+            ProgressView().controlSize(.small)
         }
     }
 }

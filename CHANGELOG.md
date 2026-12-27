@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed Switchboard UI freezes when inspecting an active Antigravity coding worker and expanding file read/edit rows: replaced nested raw `ScrollView`s with width-cached `BoundedVerticalScroll`, cached coding-worker timeline blocks, removed animated re-layout loops in `SubagentTimelineView`, and avoided transient Quick Look instantiation while code/Markdown previews load asynchronously.
+
 - Overview decisions now open in a focused review: one compact banner replaces the stacked cards, and a sheet shows one decision at a time with formatted text, selectable answers, and questions to the coordinator. Plans paused by a crash and incidents that need you join the same queue with resume, retry and revert actions, and backlog items that need no decision (`[ready]` without questions, unresearched `[raw]`, or already in progress) no longer appear.
 
 - Fixed My Chrome `open` failing with `tab_group_failed` when a Chrome PWA window (such as YouTube Music) is focused or is the only open window: the extension now always targets a `normal` Chrome window (creating one in the background if none exists) and closes the newly created tab immediately if grouping still fails so no orphan unleased tabs are left behind.

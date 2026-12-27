@@ -237,8 +237,9 @@ struct SubagentsPanel: View {
             Divider()
             Group {
                 if let worker = workers.first(where: { $0.panelID == selected }) {
-                    CodingWorkerDetail(model: model, chatID: chatID, worker: worker,
-                                       timeline: model.activity.codingWorkerTimelines[chatID]?[worker.id]).id(worker.panelID)
+                    CodingWorkerDetail(worker: worker,
+                                       timeline: model.activity.codingWorkerTimelines[chatID]?[worker.id],
+                                       onStop: { model.stopCodingWorker(chatID: chatID) }).id(worker.panelID)
                 } else if let agent = agents.first(where: { $0.id == selected }) {
                     SubagentDetail(model: model, chatID: chatID, agent: agent, stalled: stalled.contains(agent.id),
                                    waiting: tasks.filter { $0.parentID == agent.id && $0.status == .running }).id(agent.id)
@@ -396,9 +397,9 @@ private struct BackgroundTaskDetail: View {
                 if let parent { Text(L10n.text("запустил подагент «\(parent)»", "started by sub-agent \"\(parent)\"")).lineLimit(1) }
             }.font(.ui(.caption)).foregroundStyle(.secondary)
             if let command = task.command {
-                ScrollView {
+                BoundedVerticalScroll(maxHeight: 70) {
                     Text(command).font(.ui(.caption, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(maxHeight: 70).padding(8).background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: 8))
+                }.padding(8).background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: 8))
             }
             if let activity = task.activity { Label(activity, systemImage: "ellipsis.circle").font(.ui(.callout)).lineLimit(2) }
             if let report = task.report, task.status != .running {
@@ -642,10 +643,10 @@ private struct SubagentPromptCard: View {
             }.buttonStyle(PointerButtonStyle(base: .plain))
             if showingPrompt {
                 Divider()
-                ScrollView {
+                BoundedVerticalScroll(maxHeight: 140) {
                     Text(prompt).font(.ui(.caption)).foregroundStyle(AppPalette.inkSoft)
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                }.frame(maxHeight: 140)
+                }
             }
         }
         .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 8))
@@ -666,14 +667,16 @@ private struct SubagentTimelineView<Outcome: View>: View {
     @ViewBuilder let outcome: Outcome
     /// Tool entry IDs whose expanded state the user explicitly toggled.
     @State private var expandedTools: [String: Bool] = [:]
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The list follows new steps only while the user is at (or near) its end.
     @State private var followsEnd = true
     @State private var viewportHeight: CGFloat = 0
     /// Content already measured; a geometry change from newer content is not a user scroll.
-    @State private var seenSteps = 0
+    @State private var seenStepVersion = 0
     @State private var seenStatus: AgentSubagent.Status?
     private let stepsSpace = "subagentSteps"
+
+    /// Monotonic across `stepLimit` eviction so `onChange` and `followsEnd` still track new steps after 150 steps.
+    private var stepVersion: Int { stepCount + droppedSteps }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -715,8 +718,9 @@ private struct SubagentTimelineView<Outcome: View>: View {
                         Color.clear.frame(height: 1).id("end")
                             .background(GeometryReader { end in
                                 Color.clear.onChange(of: end.frame(in: .named(stepsSpace)).minY) { _, y in
-                                    guard stepCount == seenSteps, status == seenStatus else { return }
-                                    followsEnd = y - viewportHeight < 80
+                                    guard stepVersion == seenStepVersion, status == seenStatus else { return }
+                                    let next = y - viewportHeight < 80
+                                    if followsEnd != next { followsEnd = next }
                                 }
                             })
                     }.padding(.vertical, 4).padding(.trailing, 2)
@@ -727,12 +731,12 @@ private struct SubagentTimelineView<Outcome: View>: View {
                         .onChange(of: box.size.height) { _, height in viewportHeight = height }
                 })
                 .onAppear {
-                    seenSteps = stepCount; seenStatus = status
+                    seenStepVersion = stepVersion; seenStatus = status
                     proxy.scrollTo("end", anchor: .bottom)
                 }
-                .onChange(of: stepCount) { _, count in
+                .onChange(of: stepVersion) { _, version in
                     if followsEnd { scrollToEnd(proxy) }
-                    seenSteps = count
+                    seenStepVersion = version
                 }
                 .onChange(of: status) { _, status in
                     if followsEnd { scrollToEnd(proxy) }
@@ -759,7 +763,7 @@ private struct SubagentTimelineView<Outcome: View>: View {
     }
 
     private func scrollToEnd(_ proxy: ScrollViewProxy) {
-        withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo("end", anchor: .bottom) }
+        proxy.scrollTo("end", anchor: .bottom)
     }
 }
 
@@ -870,15 +874,13 @@ private struct CodingWorkerRow: View {
 
 /// Read-only view of one coding worker. Without `timeline` (after an app restart) it shows what the chat stored.
 private struct CodingWorkerDetail: View {
-    @ObservedObject var model: WorkspaceModel
-    let chatID: String
     let worker: CodingWorkerState
     let timeline: CodingWorkerTimeline?
+    let onStop: () -> Void
 
     var body: some View {
         let steps = timeline?.steps ?? []
-        let blocks = SubagentTimeline.blocks(steps: steps, isRunning: worker.isActive,
-                                             pendingToolIDs: Set((timeline?.pendingTools ?? []).map(\.id)))
+        let blocks = SubagentBlockCache.codingWorkerTimeline(id: worker.id, timeline: timeline, isActive: worker.isActive)
         let report = worker.isActive ? nil : worker.summary.flatMap { $0.isEmpty ? nil : $0 }
         let hasChanges = worker.changedFiles?.isEmpty == false || worker.diffStat?.isEmpty == false
         VStack(alignment: .leading, spacing: 10) {
@@ -903,7 +905,14 @@ private struct CodingWorkerDetail: View {
                 Text(worker.goal).font(.ui(.headline)).lineLimit(2).textSelection(.enabled)
                 Spacer(minLength: 0)
                 SubagentStatusPill(status: worker.displayStatus, stalled: false, waiting: false, title: worker.statusTitle).fixedSize()
-                if worker.isActive { CodingWorkerStopButton(model: model, chatID: chatID).fixedSize() }
+                if worker.isActive {
+                    SubagentStopButton(
+                        stopping: false,
+                        helpText: L10n.text("Остановить кодера. Уже сделанные правки останутся в рабочей папке.",
+                                            "Stop the coding worker. Edits it already made stay in the workspace."),
+                        action: onStop
+                    ).fixedSize()
+                }
             }
             HStack(spacing: 8) {
                 CodingWorkerModelPill(worker: worker)
@@ -995,11 +1004,13 @@ private struct SubagentStopButton: View {
     }
 }
 
-/// Bounded `@MainActor` cache for sub-agent timeline blocks and parsed Markdown blocks so unrelated
-/// `WorkspaceModel` ticks and hover/expand state toggles do not re-parse unchanged sub-agent content.
-@MainActor private enum SubagentBlockCache {
+/// Bounded `@MainActor` cache for sub-agent and coding worker timeline blocks and parsed Markdown blocks so
+/// unrelated `WorkspaceModel` ticks and hover/expand state toggles do not re-parse unchanged content.
+@MainActor enum SubagentBlockCache {
     private static var timelines: [String: (agent: AgentSubagent, blocks: [SubagentTimeline.Block])] = [:]
     private static var timelineOrder: [String] = []
+    private static var workerTimelines: [String: (timeline: CodingWorkerTimeline?, isActive: Bool, blocks: [SubagentTimeline.Block])] = [:]
+    private static var workerTimelineOrder: [String] = []
     private static let maxTimelines = 24
 
     private static var markdown: [String: [MarkdownBlock]] = [:]
@@ -1021,6 +1032,36 @@ private struct SubagentStopButton: View {
         }
         timelines[agent.id] = (agent, blocks)
         return blocks
+    }
+
+    static func codingWorkerTimeline(id: String, timeline: CodingWorkerTimeline?, isActive: Bool) -> [SubagentTimeline.Block] {
+        if let cached = workerTimelines[id], cached.timeline == timeline, cached.isActive == isActive {
+            return cached.blocks
+        }
+        let steps = timeline?.steps ?? []
+        let blocks = SubagentTimeline.blocks(
+            steps: steps,
+            isRunning: isActive,
+            pendingToolIDs: Set((timeline?.pendingTools ?? []).map(\.id))
+        )
+        if workerTimelines[id] == nil {
+            if workerTimelineOrder.count >= maxTimelines, let evicted = workerTimelineOrder.first {
+                workerTimelineOrder.removeFirst()
+                workerTimelines.removeValue(forKey: evicted)
+            }
+            workerTimelineOrder.append(id)
+        }
+        workerTimelines[id] = (timeline, isActive, blocks)
+        return blocks
+    }
+
+    static func clearForTesting() {
+        timelines.removeAll()
+        timelineOrder.removeAll()
+        workerTimelines.removeAll()
+        workerTimelineOrder.removeAll()
+        markdown.removeAll()
+        markdownOrder.removeAll()
     }
 
     static func markdownBlocks(for text: String) -> [MarkdownBlock] {
@@ -1224,10 +1265,9 @@ private struct SubagentToolGroupCard: View {
 }
 
 /// One paired tool call + result row inside a tool group card.
-private struct SubagentToolRow: View {
+struct SubagentToolRow: View {
     let entry: SubagentTimeline.ToolEntry
     @Binding var isExpanded: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1271,10 +1311,8 @@ private struct SubagentToolRow: View {
         .contentShape(Rectangle())
 
         if entry.hasDetails {
-            Button {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.14)) { isExpanded.toggle() }
-            } label: { content }
-            .buttonStyle(PointerButtonStyle(base: .plain))
+            Button { isExpanded.toggle() } label: { content }
+                .buttonStyle(PointerButtonStyle(base: .plain))
         } else {
             content
         }
@@ -1310,13 +1348,12 @@ private struct SubagentToolRow: View {
                     Text(entry.status == .failed ? L10n.text("Ошибка", "Error") : L10n.text("Результат", "Output"))
                         .font(.ui(.caption2).weight(.semibold))
                         .foregroundStyle(entry.status == .failed ? AppPalette.problem : .secondary)
-                    ScrollView {
+                    BoundedVerticalScroll(maxHeight: 200) {
                         Text(result.isEmpty ? L10n.text("(пустой результат)", "(empty result)") : result)
                             .font(.ui(.caption2, design: .monospaced))
                             .foregroundStyle(entry.status == .failed ? AppPalette.problemInk : AppPalette.inkSoft)
                             .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxHeight: 200)
                     .padding(8)
                     .background(entry.status == .failed ? AppPalette.problemWash : AppPalette.subtle, in: RoundedRectangle(cornerRadius: 6))
                 }
@@ -1351,28 +1388,30 @@ private struct SubagentDiffView: View {
             ForEach(Array(diffs.enumerated()), id: \.offset) { _, diff in
                 let lines = ToolCallDiffLines.lines(old: diff.oldText, new: diff.newText)
                 if !lines.isEmpty {
-                    VStack(alignment: .leading, spacing: 1) {
-                        ForEach(Array(lines.prefix(Self.lineLimit).enumerated()), id: \.offset) { _, line in
-                            let prefix = line.sign == .added ? "+ " : line.sign == .removed ? "- " : "  "
-                            let fg: Color = line.sign == .added ? AppPalette.diffAddText
-                                : line.sign == .removed ? AppPalette.diffDelText : AppPalette.inkSoft
-                            let bg: Color = line.sign == .added ? AppPalette.diffAddWash
-                                : line.sign == .removed ? AppPalette.diffDelWash : .clear
-                            Text(prefix + line.text)
-                                .font(.ui(.caption2, design: .monospaced)).foregroundStyle(fg)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 6).padding(.vertical, 1)
-                                .background(bg)
-                        }
-                        if lines.count > Self.lineLimit {
-                            Text(L10n.text("Ещё \(lines.count - Self.lineLimit) строк скрыто", "\(lines.count - Self.lineLimit) more lines hidden"))
-                                .font(.ui(.caption2)).foregroundStyle(.secondary).padding(.horizontal, 6).padding(.top, 2)
-                        }
-                    }.padding(.vertical, 4)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: 6))
+                    BoundedVerticalScroll(maxHeight: 240) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            ForEach(Array(lines.prefix(Self.lineLimit).enumerated()), id: \.offset) { _, line in
+                                let prefix = line.sign == .added ? "+ " : line.sign == .removed ? "- " : "  "
+                                let fg: Color = line.sign == .added ? AppPalette.diffAddText
+                                    : line.sign == .removed ? AppPalette.diffDelText : AppPalette.inkSoft
+                                let bg: Color = line.sign == .added ? AppPalette.diffAddWash
+                                    : line.sign == .removed ? AppPalette.diffDelWash : .clear
+                                Text(prefix + line.text)
+                                    .font(.ui(.caption2, design: .monospaced)).foregroundStyle(fg)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 6).padding(.vertical, 1)
+                                    .background(bg)
+                            }
+                            if lines.count > Self.lineLimit {
+                                Text(L10n.text("Ещё \(lines.count - Self.lineLimit) строк скрыто", "\(lines.count - Self.lineLimit) more lines hidden"))
+                                    .font(.ui(.caption2)).foregroundStyle(.secondary).padding(.horizontal, 6).padding(.top, 2)
+                            }
+                        }.padding(.vertical, 4)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: 6))
                 }
             }
         }
@@ -1408,12 +1447,12 @@ private struct SubagentOrphanResultCard: View {
                 }.padding(.horizontal, 10).padding(.vertical, 6).contentShape(Rectangle())
             }.buttonStyle(PointerButtonStyle(base: .plain))
             if expanded {
-                ScrollView {
+                BoundedVerticalScroll(maxHeight: 160) {
                     Text(text.isEmpty ? L10n.text("(пустой результат)", "(empty result)") : text)
                         .font(.ui(.caption2, design: .monospaced))
                         .foregroundStyle(isError ? AppPalette.problemInk : AppPalette.inkSoft)
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(maxHeight: 160).padding(.horizontal, 10).padding(.bottom, 8)
+                }.padding(.horizontal, 10).padding(.bottom, 8)
             }
         }
         .background(isError ? AppPalette.problemWash : AppPalette.surface, in: RoundedRectangle(cornerRadius: 8))
