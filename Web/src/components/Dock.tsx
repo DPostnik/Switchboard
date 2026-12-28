@@ -1,22 +1,28 @@
 import { useState, type ReactNode } from 'react'
-import { t, tx } from '../i18n'
+import { language, t, tx } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { allowChatDecision, allowTurnDecision, commands, isValidAnswers, projectSettingsDecision, validateAnswers } from '../protocol/commands'
 import { chatKey } from '../protocol/receipts'
 import { deliveryPhase, waitsInQueue } from '../protocol/outgoing'
 import { displayPastedTexts } from '../protocol/pastedText'
-import type { RemoteApproval, RemoteChat, RemoteDevice, RemoteInteraction, RemoteQuestion } from '../protocol/types'
+import type { RemoteApproval, RemoteChat, RemoteDevice, RemoteHandoffPlan, RemoteInteraction, RemoteQuestion } from '../protocol/types'
 import { describeError } from '../sync/errors'
 import type { EngineState } from '../sync/engine'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, statusTone } from './format'
 import { HandoffCard } from './HandoffCard'
+import { HandoffPlanCard } from './HandoffPlanCard'
 import { Icon } from './Icon'
 import { shouldSubmitOnEnter } from './keys'
 import { approvalCommand, chatOutgoing, deliveryText, handoffCommand, unlistedQueueCommands } from './selectors'
 
+/** An ended plan scrolls away with the transcript instead of taking space above the composer. */
+export function isActivePlan(plan: RemoteHandoffPlan): boolean {
+  return !plan.finished && !plan.cancelled && !plan.closed
+}
+
 /** Everything under a chat's transcript, in the composer's column: delivery notice, the request waiting for an answer
- *  (approval, then question), the desktop queue, then the composer. The working row sits at the end of the transcript. */
+ *  (approval, then question, then handoff), the active handoff plan, the desktop queue, then the composer. The working row sits at the end of the transcript. */
 export function Dock({ engine, state, device, chat, children }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; children: ReactNode }) {
   const key = chatKey(device.id, chat.id)
   const pending = (id: string) => approvalCommand(state, device.id, chat.id, id)
@@ -30,7 +36,7 @@ export function Dock({ engine, state, device, chat, children }: { engine: Engine
     <div className="dock">
       <DeliveryNotice engine={engine} state={state} keyValue={key} onMessage />
       {approval ? (
-        <ApprovalCard engine={engine} state={state} device={device} chat={chat} approval={approval}
+        <ApprovalCard key={approval.id} engine={engine} state={state} device={device} chat={chat} approval={approval}
           position={chat.approvals.indexOf(approval) + 1} total={chat.approvals.length} />
       ) : interaction ? (
         <QuestionCard key={interaction.id} engine={engine} state={state} device={device} chat={chat} interaction={interaction}
@@ -39,6 +45,10 @@ export function Dock({ engine, state, device, chat, children }: { engine: Engine
         <HandoffCard key={handoff.id} engine={engine} state={state} device={device} chat={chat} proposal={handoff}
           position={handoffs.indexOf(handoff) + 1} total={handoffs.length} />
       ) : null}
+      {chat.handoffPlan && isActivePlan(chat.handoffPlan) && (
+        <HandoffPlanCard engine={engine} device={device} chat={chat} plan={chat.handoffPlan}
+          locked={engine.isBlocked(key)} sentCommands={state.commands} lang={language()} />
+      )}
       <QueueList engine={engine} state={state} device={device} chat={chat} />
       {children}
     </div>
@@ -84,38 +94,81 @@ function Counter({ position, total }: { position: number; total: number }) {
   return <span className="card-counter">{t(`${position} из ${total}`, `${position} of ${total}`)}</span>
 }
 
+function CollapseButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" className="button collapse-button" aria-expanded onClick={onClick}>
+      {s('collapse')}
+      <Icon name="chevronRight" size={12} className="chevron-down" />
+    </button>
+  )
+}
+
+/** A collapsed request: one row, so the transcript above can be read before answering. */
+function CollapsedCard({ title, detail, position, total, onExpand }: { title: string; detail: string; position: number; total: number; onExpand: () => void }) {
+  return (
+    <div className="dock-pill attention" role="group" aria-label={title}>
+      <span className="dock-pill-icon"><Icon name="diamond" size={16} /></span>
+      <div className="dock-pill-text">
+        <strong className="ellipsis">{title}</strong>
+        <div className="dock-pill-meta">
+          <span className="ellipsis">{detail}</span>
+          <Counter position={position} total={total} />
+        </div>
+      </div>
+      <div className="dock-pill-actions">
+        <button type="button" className="button primary" aria-expanded={false} autoFocus onClick={onExpand}>
+          {s('expand')}
+          <Icon name="chevronRight" size={12} className="chevron-up" />
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function firstLine(text: string): string {
+  return text.trim().split('\n')[0]!
+}
+
 function ApprovalCard({ engine, state, device, chat, approval, position, total }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; approval: RemoteApproval; position: number; total: number }) {
+  const [collapsed, setCollapsed] = useState(false)
   const response = approvalCommand(state, device.id, chat.id, approval.id)
   const locked = engine.isBlocked(chatKey(device.id, chat.id)) || (response !== undefined && response.status !== 'rejected')
   const base = { owner: engine.owner, device: device.id, project: chat.project }
   const reply = (kind: 'allow' | 'deny', decision = '') => void engine.perform(() => (kind === 'allow'
     ? commands.allow(base, chat.id, approval.id, chat.turn, decision)
     : commands.deny(base, chat.id, approval.id, chat.turn)))
+  if (collapsed) {
+    return <CollapsedCard title={s('approvalRequired')} detail={response ? commandStatusText(response) : firstLine(approval.details)}
+      position={position} total={total} onExpand={() => setCollapsed(false)} />
+  }
   return (
-    <div className="action-card" role="group" aria-label={s('approvalRequired')}>
+    <div className="action-card approval-card" role="group" aria-label={s('approvalRequired')}>
       <div className="action-head">
         <Icon name="diamond" size={17} className="action-icon" />
         <strong className="action-title">{s('approvalRequired')}</strong>
         <Counter position={position} total={total} />
+        <CollapseButton onClick={() => setCollapsed(true)} />
       </div>
       <pre className="action-details">{approval.details}</pre>
       {!approval.canAllow && <div className="action-note">{s('cannotAllowHere')}</div>}
-      <div className="action-buttons">
-        <button type="button" className="button" disabled={locked} onClick={() => reply('deny')}>{s('decline')}</button>
-        {approval.canAllow && !approval.projectSettings && approval.canAllowTurn && (
-          <button type="button" className="button" disabled={locked} onClick={() => reply('allow', allowTurnDecision)}>
-            {s('allowTurn')}
-          </button>
-        )}
-        {approval.canAllow && !approval.projectSettings && approval.canAllowChat && (
-          <button type="button" className="button" disabled={locked} onClick={() => reply('allow', allowChatDecision)}>
-            {s('allowChat')}
-          </button>
-        )}
-        {approval.canAllow && (
-          <button type="button" className="button primary" disabled={locked} onClick={() => reply('allow', approval.projectSettings ? projectSettingsDecision : '')}>
-            {approval.projectSettings ? s('applySettings') : s('allowOnce')}
-          </button>
+      <div className="approval-buttons">
+        <div className="approval-row main">
+          {approval.canAllow && (
+            <button type="button" className="button primary" disabled={locked} onClick={() => reply('allow', approval.projectSettings ? projectSettingsDecision : '')}>
+              {approval.projectSettings ? s('applySettings') : s('allowOnce')}
+            </button>
+          )}
+          <button type="button" className="button" disabled={locked} onClick={() => reply('deny')}>{s('decline')}</button>
+        </div>
+        {approval.canAllow && !approval.projectSettings && (approval.canAllowChat || approval.canAllowTurn) && (
+          <div className="approval-row">
+            {approval.canAllowChat && (
+              <button type="button" className="button" disabled={locked} onClick={() => reply('allow', allowChatDecision)}>{s('allowChat')}</button>
+            )}
+            {approval.canAllowTurn && (
+              <button type="button" className="button" disabled={locked} onClick={() => reply('allow', allowTurnDecision)}>{s('allowTurn')}</button>
+            )}
+          </div>
         )}
       </div>
       {response && <div className={'status-line ' + statusTone(response.status)} role="status">{commandStatusText(response)}</div>}
@@ -130,6 +183,7 @@ const macOnlyText: Record<string, StringKey> = {
 /** A question or tool form: options, free text where the agent accepts it ("Other"), Decline where the desktop has it.
  *  A request that cannot be shown faithfully says "answer on the Mac". */
 function QuestionCard({ engine, state, device, chat, interaction, position, total }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; interaction: RemoteInteraction; position: number; total: number }) {
+  const [collapsed, setCollapsed] = useState(false)
   const [chosen, setChosen] = useState<Record<string, string>>({})
   const [other, setOther] = useState<Record<string, string>>({})
   const [typing, setTyping] = useState<Set<string>>(new Set())
@@ -196,12 +250,18 @@ function QuestionCard({ engine, state, device, chat, interaction, position, tota
     )
   }
 
+  if (collapsed) {
+    return <CollapsedCard title={isQuestions ? s('question') : s('toolRequest')}
+      detail={response ? commandStatusText(response) : firstLine(interaction.message || interaction.questions[0]?.text || '')}
+      position={position} total={total} onExpand={() => setCollapsed(false)} />
+  }
   return (
     <div className="action-card" role="group" aria-label={isQuestions ? s('question') : s('toolRequest')}>
       <div className="action-head">
         <Icon name="diamond" size={17} className="action-icon" />
         <strong className="action-title">{isQuestions ? s('question') : s('toolRequest')}</strong>
         <Counter position={position} total={total} />
+        <CollapseButton onClick={() => setCollapsed(true)} />
       </div>
       <div className="action-scroll">
         {interaction.message && <p className="action-message">{interaction.message}</p>}

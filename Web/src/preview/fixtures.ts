@@ -127,7 +127,7 @@ const chats: RemoteChat[] = [
       { id: 'm1', role: 'user', text: 'Приведи веб-отображение в порядок в соответствии с нативным macOS-приложением. Сайт открывают в основном с Windows.' },
       {
         id: 'm2', role: 'assistant', text: 'Сначала изучу палитру `AppPalette`, боковую панель и ленту сообщений, потом перенесу размеры и цвета в CSS.\n\nПлан:\n\n- цвета и шрифты из кода приложения;\n- светлая и тёмная темы;\n- режим предпросмотра на тестовых данных.',
-        images: [{ id: 'a'.repeat(64) + '.png', name: 'composer-preview.png', mimeType: 'image/png', data: sampleImageData }],
+        images: [...'abcdef01'].map((digit, i) => ({ id: digit.repeat(64) + '.png', name: `composer-preview-${i + 1}.png`, mimeType: 'image/png', data: sampleImageData })),
       },
     ],
     audioJobs: [{ id: 'job-preview-1', stage: 'request-started', path: 'notes/2026-12-12-voice-memo.m4a' }],

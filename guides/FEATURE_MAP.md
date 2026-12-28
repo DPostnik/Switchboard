@@ -40,7 +40,8 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | Transcript minimap & scroll/reading position (миникарта, прокрутка) | `Sources/AppTranscript/TranscriptMinimap.swift`, `Sources/AppTranscript/TranscriptReadingPositions.swift` |
 | Compaction divider & context window (компактификация, размер контекста) | `Sources/AppTranscript/TranscriptCompactionDivider.swift`, `Sources/AppCore/ContextCompaction.swift`, `Sources/AppCore/AgentModelContext.swift` |
 | Message composer, chips & model picker (поле ввода, выбор модели, чипы) | `Sources/AppTranscript/MessageComposer.swift`, `Sources/AppUI/ComposerChips.swift`, `Sources/AppUI/ModelChip.swift` |
-| Attachments, dropped files & image viewer (вложения, картинки, превью) | `Sources/AppUI/ComposerAttachmentsBar.swift`, `Sources/AppTranscript/ComposerImages.swift`, `Sources/AppUI/ImageViewer.swift` |
+| Attachments & dropped files (вложения, превью) | `Sources/AppUI/ComposerAttachmentsBar.swift`, `Sources/AppTranscript/ComposerImages.swift` |
+| Image viewer & chat gallery (просмотр картинок, галерея, ⌘Y) | `Sources/AppUI/ImageViewer.swift`, `Sources/AppTranscript/TranscriptImageTile.swift`, `Sources/AppTranscript/TranscriptImagePaths.swift` |
 | Voice dictation (диктовка, микрофон, голос) | `Sources/AppUI/Dictation.swift`, `Sources/AppCore/Dictation.swift`, `Sources/AppTranscript/ComposerDictation.swift` |
 | Skill slash-suggestions menu (подсказки скиллов, `/`) | `Sources/AppUI/SkillSuggestionMenu.swift`, `Sources/AppCore/SkillSuggestions.swift`, `Sources/AppCore/ProjectSkills.swift` |
 | Turn progress, stall detection & high-context nudge (прогресс хода, зависание) | `Sources/AppUI/TurnProgressView.swift`, `Sources/AppUI/TurnProgressMonitor.swift`, `Sources/AppUI/TurnStallMonitoring.swift` |
@@ -136,8 +137,8 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | --- | --- |
 | Mac mobile remote host & snapshots (удаленный доступ с телефона, хост) | `Sources/AppUI/MobileRemoteHost.swift`, `Sources/AppUI/WorkspaceModel+RemoteCommands.swift`, `Sources/AppUI/WorkspaceModel+RemoteSnapshot.swift` |
 | Mobile push & realtime transport (пуши на телефон, realtime) | `Sources/AppUI/MobilePushCenter.swift`, `Sources/AppCore/MobileRemote.swift`, `Sources/AppCore/MobileRealtime.swift` |
-| Web app shell, sidebar & overview (веб-версия, мобильный веб, обзор) | `Web/src/App.tsx`, `Web/src/components/Workspace.tsx`, `Web/src/components/OverviewPage.tsx` |
-| Web chat view, composer & handoff cards (чат и поле ввода в вебе) | `Web/src/components/ChatView.tsx`, `Web/src/components/Composer.tsx`, `Web/src/components/HandoffPlanCard.tsx` |
+| Web app shell, sidebar, settings & overview (веб-версия, мобильный веб, обзор, настройки) | `Web/src/App.tsx`, `Web/src/components/Workspace.tsx`, `Web/src/components/OverviewPage.tsx`, `Web/src/components/DecisionsModal.tsx`, `Web/src/components/SettingsPage.tsx` |
+| Web chat view, composer, sheets & handoff cards (чат и поле ввода в вебе) | `Web/src/components/ChatView.tsx`, `Web/src/components/Composer.tsx`, `Web/src/components/HandoffCard.tsx`, `Web/src/components/HandoffPlanCard.tsx`, `Web/src/components/SheetModal.tsx` |
 | Web sync engine, reachability & PWA (синхронизация, офлайн, PWA) | `Web/src/sync/engine.ts`, `Web/src/components/useReachability.ts`, `Web/src/pwa.ts` |
 
 ## 12. MCP Runtimes & Repo Tooling

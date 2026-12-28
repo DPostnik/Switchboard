@@ -10,13 +10,12 @@ import type { RemoteChat, RemoteDevice } from '../protocol/types'
 import { idleVoice, type EngineState } from '../sync/engine'
 import type { EngineLike } from './engineLike'
 import { Sidebar } from './Sidebar'
-import type { ThemeController } from './theme'
+import { ShellContext } from './Toolbar'
 
 const deviceID = '22222222-2222-4222-8222-222222222222'
 const projectID = '33333333-3333-4333-8333-333333333333'
 const project = { id: projectID, name: 'switchboard' }
 const noop = () => {}
-const theme: ThemeController = { preference: 'system', resolved: 'swiss-zinc', isDark: false, setPreference: noop }
 
 function chat(patch: Partial<RemoteChat>): RemoteChat {
   return { id: 'chat-1', project: projectID, title: 'Chat', running: false, messages: [], approvals: [], state: { section: 'done' }, ...patch }
@@ -65,10 +64,12 @@ describe('Sidebar indicators on a phone', () => {
     }
     render()
   }
+  let narrow = true
+  let hidden = false
+  const toggleSidebar = () => { hidden = !hidden; render() }
   const render = () => act(() => root.render(
-    <Sidebar engine={engine} device={state.devices[0]} selectedProject={projectID} onSelectProject={noop} view={{ kind: 'none' }} onView={noop}
-      onChooseDevice={noop} onSignOut={noop} onToggleLanguage={noop} theme={theme}
-      narrow onCloseDrawer={noop} hidden={false} />,
+    <ShellContext.Provider value={{ sidebarVisible: !hidden, toggleSidebar }}><Sidebar engine={engine} device={state.devices[0]} selectedProject={projectID} onSelectProject={noop} view={{ kind: 'none' }} onView={noop}
+      narrow={narrow} onCloseDrawer={noop} hidden={hidden} /></ShellContext.Provider>,
   ))
   /** The change as the Mac sends it: a delta with only the changed chat. */
   const receive = (value: RemoteChat) => {
@@ -82,6 +83,37 @@ describe('Sidebar indicators on a phone', () => {
     render()
   }
   const spinner = (scope: string) => host.querySelector(`${scope} .spinner`)
+
+  it('finds chats by title, project and chat link, and returns to the projects when cleared', () => {
+    const device = deviceWith(chat({ id: 'aaaa-1', title: 'Fix the queue' }))
+    device.snapshot.chats.push(chat({ id: 'bbbb-2', title: 'Landing copy' }))
+    show(device)
+    const field = host.querySelector<HTMLInputElement>('.sidebar-search input')!
+    const search = (text: string) => {
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text)
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      return [...host.querySelectorAll('.chat-row-title')].map((row) => row.textContent)
+    }
+    expect(search('QUEUE switch')).toEqual(['Fix the queue'])
+    expect(search('switchboard-chat:bbbb-2')).toEqual(['Landing copy'])
+    expect(search('nothing')).toEqual([])
+    expect(host.querySelector('.sidebar-search-note')?.textContent).toBe('No chats found')
+    expect(host.querySelector('.project-row')).toBeNull()
+    search('')
+    expect(host.querySelector('.project-row')).not.toBeNull()
+  })
+
+  it('shows a hidden sidebar and focuses the search on Cmd+K, in any keyboard layout', () => {
+    narrow = false
+    hidden = true
+    show(deviceWith(done))
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyK', key: 'л', metaKey: true })) })
+    expect(hidden).toBe(false)
+    expect(document.activeElement).toBe(host.querySelector('.sidebar-search input'))
+    narrow = true
+  })
 
   it('follows a chat that starts, leaves work in the background and finishes', () => {
     show(deviceWith(done))

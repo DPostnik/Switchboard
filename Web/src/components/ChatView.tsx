@@ -8,12 +8,12 @@ import { mergeTranscript, type TranscriptMessage } from '../protocol/messages'
 import { canRetry, deliveryPhase, outgoingKey, withOutgoing, type Outgoing } from '../protocol/outgoing'
 import { displayPastedTexts } from '../protocol/pastedText'
 import { chatKey, creationKey } from '../protocol/receipts'
-import { agentTitle, elapsedSeconds, expiryDate, findProject, isChatUnread } from '../protocol/snapshot'
+import { agentTitle, expiryDate, findProject, isChatUnread } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteCrossReview, RemoteCrossReviewStage, RemoteDevice, RemoteTurnProgress } from '../protocol/types'
 import { dismissChatTurnNotifications } from '../pwa'
 import type { EngineState } from '../sync/engine'
 import { Composer, returnToDraft } from './Composer'
-import { DeliveryNotice, Dock } from './Dock'
+import { DeliveryNotice, Dock, isActivePlan } from './Dock'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, formatDate, formatElapsed, formatRelative, statusTone } from './format'
 import { HandoffPlanCard } from './HandoffPlanCard'
@@ -25,16 +25,20 @@ import {
   computeOpenScrollTop,
   findMessageElement,
   findUnreadAnchorMessageID,
+  followsBottom,
   isNearBottom,
   measureAnchorTop,
   type ViewportScrollAnchor,
 } from './chatScroll'
+import { mobileSheetQuery } from './ComposerMenus'
 import { MessageImages } from './MessageImages'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
 import { copyText, renderMarkdown, type ChatLinkRender } from './markdown'
 import { chatOutgoing, deliveryText, pendingCreations } from './selectors'
+import { ChatContextMenu } from './Sidebar'
 import { Toolbar } from './Toolbar'
 import { useEngineSelector } from './useEngineSelector'
+import { useMediaQuery } from './useMediaQuery'
 import { useNow } from './useNow'
 
 function jobStage(stage: string): string {
@@ -257,7 +261,9 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
   const openUnread = useRef(chatCurrentlyUnread)
   const userScrolled = useRef(false)
   const atBottom = useRef(true)
+  // Set by our own scroll until its event arrives; one event consumes it.
   const programmaticTop = useRef<number | null>(null)
+  const lastTop = useRef<number | null>(null)
   const viewportAnchor = useRef<ViewportScrollAnchor | null>(null)
   const awayRef = useRef(false)
   const [away, setAway] = useState(false)
@@ -273,6 +279,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     userScrolled.current = false
     atBottom.current = true
     programmaticTop.current = null
+    lastTop.current = null
     viewportAnchor.current = null
   }
   if (!chatCurrentlyUnread && !loading) {
@@ -280,9 +287,35 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
   }
 
   const unreadAnchorID = openUnread.current ? findUnreadAnchorMessageID(published, true) : null
+  const scrollToTop = useCallback((element: HTMLElement, top: number) => {
+    const before = element.scrollTop
+    element.scrollTop = top
+    // The browser clamps the value, and sends no event when nothing moved.
+    if (element.scrollTop !== before) programmaticTop.current = element.scrollTop
+    lastTop.current = element.scrollTop
+  }, [])
+  const readerScrolled = useCallback((element: HTMLElement) => {
+    const top = element.scrollTop
+    const following = followsBottom(lastTop.current, element.scrollHeight, top, element.clientHeight)
+    programmaticTop.current = null
+    lastTop.current = top
+    openUnread.current = false
+    userScrolled.current = !following
+    atBottom.current = following
+    viewportAnchor.current = following ? null : captureViewportAnchor(element)
+    updateAway(!isNearBottom(element.scrollHeight, top, element.clientHeight))
+  }, [updateAway])
   const alignScroll = useCallback(() => {
     const element = scroller.current
     if (!element) return
+    // The reader has already scrolled, but the event is still on its way: do not pull them back.
+    // A position above the new maximum was only clamped by the browser.
+    if (
+      !(userScrolled.current && !atBottom.current)
+      && lastTop.current !== null
+      && Math.abs(element.scrollTop - lastTop.current) > 2
+      && element.scrollHeight - element.clientHeight >= lastTop.current
+    ) readerScrolled(element)
     if (userScrolled.current && !atBottom.current) {
       if (element.clientHeight === 0 && element.scrollHeight === 0) return
       const saved = viewportAnchor.current
@@ -304,14 +337,15 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
         currentContentTop,
       )
       if (nextTop !== null) {
-        element.scrollTop = nextTop
-        programmaticTop.current = element.scrollTop
+        scrollToTop(element, nextTop)
       }
       viewportAnchor.current = { id: saved.id, contentTop: currentContentTop }
+      updateAway(!isNearBottom(element.scrollHeight, element.scrollTop, element.clientHeight))
       return
     }
 
-    const anchor = !userScrolled.current && unreadAnchorID
+    // `openUnread` may have ended after the render that made this callback.
+    const anchor = openUnread.current && !userScrolled.current && unreadAnchorID
       ? findMessageElement(element, unreadAnchorID)
       : null
     const target = computeOpenScrollTop({
@@ -320,14 +354,12 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
       anchorTop: anchor ? measureAnchorTop(element, anchor) : null,
     })
 
-    element.scrollTop = target.top
-    // Record the clamped scrollTop so the browser's async scroll event is not mistaken for a user scroll.
-    programmaticTop.current = element.scrollTop
+    scrollToTop(element, target.top)
 
     const nextAtBottom = target.mode === 'bottom'
     atBottom.current = nextAtBottom
     updateAway(!nextAtBottom)
-  }, [unreadAnchorID, updateAway])
+  }, [unreadAnchorID, updateAway, readerScrolled, scrollToTop])
 
   const alignScrollRef = useRef(alignScroll)
   alignScrollRef.current = alignScroll
@@ -335,20 +367,13 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
   const onScroll = () => {
     const element = scroller.current
     if (!element) return
-    const currentTop = element.scrollTop
-    const nearBottom = isNearBottom(element.scrollHeight, currentTop, element.clientHeight)
-    if (programmaticTop.current !== null && Math.abs(currentTop - programmaticTop.current) <= 2) {
-      if (atBottom.current && !nearBottom) {
-        alignScrollRef.current()
-      }
+    const expected = programmaticTop.current
+    programmaticTop.current = null
+    if (expected !== null && Math.abs(element.scrollTop - expected) <= 2) {
+      if (atBottom.current && !isNearBottom(element.scrollHeight, element.scrollTop, element.clientHeight)) alignScrollRef.current()
       return
     }
-    programmaticTop.current = null
-    openUnread.current = false
-    userScrolled.current = !nearBottom
-    atBottom.current = nearBottom
-    viewportAnchor.current = nearBottom ? null : captureViewportAnchor(element)
-    updateAway(!nearBottom)
+    readerScrolled(element)
   }
 
   // Sending a message brings the reader to it, wherever they were in the transcript.
@@ -360,6 +385,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     userScrolled.current = false
     atBottom.current = true
     viewportAnchor.current = null
+    lastTop.current = null
     alignScrollRef.current()
   }, [sendingID])
 
@@ -417,15 +443,14 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     updateAway(!nearBottom)
     const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
     if (instant || reduceMotion) {
-      element.scrollTop = top
-      programmaticTop.current = element.scrollTop
+      scrollToTop(element, top)
       viewportAnchor.current = nearBottom ? null : { id: messageID, contentTop: targetContentTop }
     } else {
       programmaticTop.current = null
       viewportAnchor.current = null
       element.scrollTo({ top, behavior: 'smooth' })
     }
-  }, [updateAway])
+  }, [updateAway, scrollToTop])
 
   const jump = () => {
     const element = scroller.current
@@ -437,8 +462,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     updateAway(false)
     const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
     if (reduceMotion) {
-      element.scrollTop = element.scrollHeight
-      programmaticTop.current = element.scrollTop
+      scrollToTop(element, element.scrollHeight)
     } else {
       element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
     }
@@ -478,6 +502,9 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     const next = !chat.disableIdleTakeover
     void engine.perform((owner) => commands.setIdleTakeoverOptOut({ owner, device: device.id, project: chat.project }, chat.id, next))
   }
+  const phone = useMediaQuery(mobileSheetQuery)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const closeMenu = useCallback(() => setMenuOpen(false), [])
   const [copiedLink, setCopiedLink] = useState(false)
   const copyTimer = useRef<number | null>(null)
   useEffect(() => {
@@ -510,28 +537,38 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     <section className="chat">
       <Toolbar title={chat.title || s('newChat')} subtitle={project?.name}>
         {chat.launchedByCoordinator && <span className="handoff-plan-pill" title={s('launchedByCoordinator')}>{s('coordinator')}</span>}
-        {typeof chat.disableIdleTakeover === 'boolean' && (
-          <button
-            type="button"
-            className={'chip' + (chat.disableIdleTakeover ? ' is-elevated' : '')}
-            aria-pressed={chat.disableIdleTakeover}
-            title={chat.disableIdleTakeover ? s('idleTakeoverOptOutOnHint') : s('idleTakeoverOptOutOffHint')}
-            onClick={toggleIdleTakeoverOptOut}
-          >
-            <span className="ellipsis">{s('dontAnswerForMe')}</span>
+        {phone ? (
+          <button type="button" className="icon-button" onClick={() => setMenuOpen(true)} aria-haspopup="menu" aria-expanded={menuOpen}
+            aria-label={s('chatActions')} title={s('chatActions')}>
+            <Icon name="more" size={18} />
           </button>
+        ) : (
+          <>
+            {typeof chat.disableIdleTakeover === 'boolean' && (
+              <button
+                type="button"
+                className={'chip' + (chat.disableIdleTakeover ? ' is-elevated' : '')}
+                aria-pressed={chat.disableIdleTakeover}
+                title={chat.disableIdleTakeover ? s('idleTakeoverOptOutOnHint') : s('idleTakeoverOptOutOffHint')}
+                onClick={toggleIdleTakeoverOptOut}
+              >
+                <span className="ellipsis">{s('dontAnswerForMe')}</span>
+              </button>
+            )}
+            {detail && <span className="toolbar-detail">{detail}</span>}
+            <button
+              type="button"
+              className="icon-button"
+              onClick={copyLink}
+              aria-label={copiedLink ? s('copied') : s('copyChatID')}
+              title={copiedLink ? s('copied') : s('copyChatID')}
+            >
+              <Icon name={copiedLink ? 'check' : 'link'} size={16} />
+            </button>
+          </>
         )}
-        {detail && <span className="toolbar-detail">{detail}</span>}
-        <button
-          type="button"
-          className="icon-button"
-          onClick={copyLink}
-          aria-label={copiedLink ? s('copied') : s('copyChatID')}
-          title={copiedLink ? s('copied') : s('copyChatID')}
-        >
-          <Icon name={copiedLink ? 'check' : 'link'} size={16} />
-        </button>
       </Toolbar>
+      {phone && menuOpen && <ChatContextMenu engine={engine} device={device} chat={chat} point={{ x: 0, y: 0 }} onClose={closeMenu} />}
       <div className="transcript-wrap">
         <div className="transcript" ref={scroller} onScroll={onScroll} onClick={onTranscriptClick}>
           <div className="column" ref={column}>
@@ -559,7 +596,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
             )}
             {unavailableIn === chat.id && <p className="transcript-note error" role="alert">{s('chatLinkUnavailable')}</p>}
             {restoreErrors.map((error, index) => <p key={index} className="transcript-note error">{error}</p>)}
-            {chat.handoffPlan && (
+            {chat.handoffPlan && !isActivePlan(chat.handoffPlan) && (
               <HandoffPlanCard engine={engine} device={device} chat={chat} plan={chat.handoffPlan}
                 locked={engine.isBlocked(key)} sentCommands={state.commands} lang={currentLang} />
             )}
@@ -821,14 +858,11 @@ const CrossReviewCard = memo(function CrossReviewCard({ engine, device, chat, re
 const TurnProgressCard = memo(function TurnProgressCard({ engine, device, chat, progress }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; progress: RemoteTurnProgress; lang: string }) {
   const [open, setOpen] = useState(false)
   const [requesting, setRequesting] = useState(false)
-  const now = useNow(1000, chat.running && Boolean(progress.startedAt))
   const steps = progress.steps ?? []
   const completedSteps = steps.filter((step) => step.status === 'completed').length
   const history = progress.history ?? []
   const activeStep = steps.find((step) => step.status === 'in_progress')
   const activeTool = progress.activeTool?.trim() || ''
-  const startedMs = progress.startedAt ? Date.parse(progress.startedAt) : Number.NaN
-  const elapsedSeconds = Number.isFinite(startedMs) ? Math.max(0, Math.floor((now - startedMs) / 1000)) : null
   const headline = progress.current?.trim()
     || (progress.refreshing ? s('progressRefreshing') : activeStep?.title || activeTool || s('progressWaiting'))
   const refreshing = progress.refreshing === true || requesting
@@ -853,9 +887,6 @@ const TurnProgressCard = memo(function TurnProgressCard({ engine, device, chat, 
           <span className="turn-progress-headline">{headline}</span>
           {steps.length > 0 && (
             <span className="turn-progress-badge">{completedSteps}/{steps.length}</span>
-          )}
-          {elapsedSeconds !== null && (
-            <span className="turn-progress-elapsed">{formatElapsed(elapsedSeconds)}</span>
           )}
           <Icon name="chevronRight" size={14} className={'turn-progress-chevron' + (open ? ' open' : '')} />
         </button>
@@ -932,15 +963,12 @@ const TurnProgressCard = memo(function TurnProgressCard({ engine, device, chat, 
   )
 })
 
-/** The last row of the transcript while the agent works: pulsing dot, latest activity, elapsed time. */
+/** The last row of the transcript while the agent works: pulsing dot and latest activity. */
 const WorkingRow = memo(function WorkingRow({ chat }: { chat: RemoteChat }) {
-  const now = useNow(1000, chat.running)
-  const elapsed = elapsedSeconds(chat, now)
   return (
     <div className="working-row" role="status">
       <span className="pulse-dot" aria-hidden="true" />
       <span className="working-text">{chat.activity || s('agentWorking')}</span>
-      {elapsed !== null && <span className="working-time" aria-hidden="true">{formatElapsed(elapsed)}</span>}
     </div>
   )
 })

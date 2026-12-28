@@ -7,7 +7,7 @@ import { Icon, type IconName } from './Icon'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
 import { isCoarsePointer, useMediaQuery } from './useMediaQuery'
 
-const mobileSheetQuery = '(max-width: 640px)'
+export const mobileSheetQuery = '(max-width: 640px)'
 
 function blurActiveInputOnTouch() {
   if (!isCoarsePointer()) return

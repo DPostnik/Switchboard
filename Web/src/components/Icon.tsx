@@ -3,7 +3,7 @@ export type IconName =
   | 'sidebar' | 'compose' | 'search' | 'folder' | 'folderFill' | 'chevronRight' | 'arrowUp' | 'stop' | 'globe'
   | 'signOut' | 'copy' | 'check' | 'sparkle' | 'lock' | 'lockOpen' | 'desktop' | 'bubbles' | 'warning' | 'diamond'
   | 'hourglass' | 'close' | 'arrowDown' | 'tray' | 'cpu' | 'person' | 'phone' | 'interrupt'
-  | 'sun' | 'moon' | 'paperclip' | 'audio' | 'image' | 'download' | 'external' | 'pencil' | 'pin' | 'bell' | 'bellOff' | 'link' | 'mic' | 'refresh' | 'calendar' | 'play' | 'document'
+  | 'sun' | 'moon' | 'paperclip' | 'audio' | 'image' | 'download' | 'external' | 'pencil' | 'pin' | 'bell' | 'bellOff' | 'link' | 'mic' | 'refresh' | 'calendar' | 'play' | 'document' | 'more' | 'gear'
 
 const paths: Record<IconName, string> = {
   sidebar: 'M2.5 3.5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1ZM6 3.5v9M3.3 5.6h1.3M3.3 7.4h1.3',
@@ -50,6 +50,8 @@ const paths: Record<IconName, string> = {
   calendar: 'M3 3.5h10a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1ZM2 6.5h12M5.2 2v2.5M10.8 2v2.5',
   document: 'M4 1.8h5l3.5 3.5v8.9H4V1.8ZM9 1.8v3.5h3.5M6 8.5h4.5M6 11h4.5',
   play: 'M5 3.2v9.6L12.5 8 5 3.2Z',
+  gear: 'M8 10.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4ZM6.9 1.8h2.2l.4 1.8 1.2.7 1.8-.6 1.1 1.9-1.4 1.3v1.4l1.4 1.3-1.1 1.9-1.8-.6-1.2.7-.4 1.8H6.9l-.4-1.8-1.2-.7-1.8.6-1.1-1.9 1.4-1.3V6.9L2.4 5.6l1.1-1.9 1.8.6 1.2-.7.4-1.8Z',
+  more: 'M3.5 8h.01M8 8h.01M12.5 8h.01',
 }
 
 const filled = new Set<IconName>(['folderFill', 'stop', 'sparkle', 'moon', 'play'])

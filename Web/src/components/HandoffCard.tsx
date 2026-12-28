@@ -23,6 +23,7 @@ import type { EngineLike } from './engineLike'
 import { commandStatusText, statusTone } from './format'
 import { Icon } from './Icon'
 import { handoffCommand } from './selectors'
+import { SheetModal } from './SheetModal'
 import { useNow } from './useNow'
 
 interface Props {
@@ -37,8 +38,9 @@ interface Props {
 
 const defaultRoleValue = ''
 
-/** Confirmation card for a staged `prepare_handoff` proposal, mirroring desktop `HandoffProposalCard`. */
+/** A staged `prepare_handoff` proposal: a one-row pill above the composer, with every setting in a sheet. */
 export function HandoffCard({ engine, state, device, chat, proposal, position, total }: Props) {
+  const [editing, setEditing] = useState(false)
   const [projectID, setProjectID] = useState(proposal.targetProjectID)
   const [roleID, setRoleID] = useState(defaultRoleValue)
   const [title, setTitle] = useState(proposal.title)
@@ -165,11 +167,13 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
 
   const dismiss = () => {
     if (locked) return
+    setEditing(false)
     void engine.perform(() => commands.dismissHandoff(base, chat.id, proposal.id))
   }
 
   const launch = () => {
     if (!canLaunch) return
+    setEditing(false)
     void engine.perform(() => commands.launchHandoff(base, chat.id, {
       id: proposal.id,
       project: activeProjectID,
@@ -184,179 +188,207 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
     }))
   }
 
+  const stepLabel = proposal.stepPosition != null && proposal.totalSteps != null
+    ? t(`Шаг ${proposal.stepPosition}/${proposal.totalSteps}`, `Step ${proposal.stepPosition}/${proposal.totalSteps}`)
+    : null
+  const modelLabel = (reconciledSelection.model && modelOptions.find((item) => item.id === reconciledSelection.model)?.label)
+    || agentTitle(reconciledSelection)
+  const projectLabel = projectOptions.find((item) => item.id === activeProjectID)?.label
+  const problem = activeSelectionIssue ? handoffSelectionIssueText(activeSelectionIssue) : promptTooLong ? s('handoffPromptTooLong') : null
+
   return (
-    <div className="action-card handoff-card" role="group" aria-label={s('handoffCardTitle')}>
-      <div className="action-head">
-        <Icon name="external" size={17} className="action-icon" />
-        <strong className="action-title">{s('handoffCardTitle')}</strong>
-        {proposal.stepPosition != null && proposal.totalSteps != null && (
-          <span className="handoff-plan-step-badge">
-            {t(`Шаг ${proposal.stepPosition}/${proposal.totalSteps}`, `Step ${proposal.stepPosition}/${proposal.totalSteps}`)}
-          </span>
-        )}
-        <span className="handoff-plan-step-badge" title={s('agent')}>{agentTitle(reconciledSelection)}</span>
-        {total > 1 && <span className="card-counter">{t(`${position} из ${total}`, `${position} of ${total}`)}</span>}
-      </div>
-
-      {countdownRemaining != null && (
-        <div className="handoff-countdown-banner" role="status">
-          <span>
-            {t(
-              `Автозапуск шага через ${countdownRemaining} с`,
-              `Auto-launching step in ${countdownRemaining}s`,
-            )}
-          </span>
-          <button type="button" className="button small" onClick={pauseCountdown}>
-            {s('handoffPlanPause')}
-          </button>
+    <div className="dock-pill handoff-card" role="group" aria-label={s('handoffCardTitle')}>
+      <span className="dock-pill-icon"><Icon name="external" size={16} /></span>
+      <div className="dock-pill-text">
+        <strong className="ellipsis" title={trimmedTitle}>{trimmedTitle || s('handoffCardTitle')}</strong>
+        <div className="dock-pill-meta">
+          {countdownRemaining != null && (
+            <button type="button" className="handoff-countdown-badge" onClick={pauseCountdown} title={s('handoffPlanPause')}
+              aria-label={t(`Автозапуск через ${countdownRemaining} с. Поставить на паузу`, `Auto-launching in ${countdownRemaining}s. Pause`)}>
+              <span aria-hidden="true">❚❚</span> {t(`${countdownRemaining} с`, `${countdownRemaining}s`)}
+            </button>
+          )}
+          {launching ? (
+            <span className="handoff-launching ellipsis" role="status">
+              <span className="spinner small" aria-hidden="true" />
+              <span>{s('handoffLaunching')}</span>
+            </span>
+          ) : (
+            <span className={'ellipsis' + (problem ? ' handoff-plan-warn' : '')} title={problem ?? undefined}>
+              {problem ?? [projectLabel, modelLabel, stepLabel].filter(Boolean).join(' · ')}
+            </span>
+          )}
+          {total > 1 && <span className="card-counter">{t(`${position} из ${total}`, `${position} of ${total}`)}</span>}
         </div>
-      )}
-
-      <div className="handoff-controls">
-        <ChoiceMenu
-          icon="folder"
-          label={s('project')}
-          options={projectOptions}
-          value={activeProjectID}
-          onChange={handleProjectChange}
-          disabled={locked}
-          direction="up"
-        />
-        <ChoiceMenu
-          icon="cpu"
-          label={s('agent')}
-          options={agentOptions}
-          value={reconciledSelection.agent}
-          onChange={handleAgentChange}
-          disabled={locked}
-          direction="up"
-        />
-        <ChoiceMenu
-          icon="lock"
-          label={s('role')}
-          options={roleOptions}
-          value={activeRole}
-          onChange={setRoleID}
-          disabled={locked}
-          direction="up"
-        />
-        <ChoiceMenu
-          icon="sparkle"
-          label={s('model')}
-          options={modelOptions}
-          value={reconciledSelection.model}
-          onChange={handleModelChange}
-          disabled={locked}
-          direction="up"
-        />
-        {effortOptions.length > 0 && (
-          <ChoiceMenu
-            icon="diamond"
-            label={s('reasoning')}
-            options={effortOptions}
-            value={reconciledSelection.effort}
-            onChange={handleEffortChange}
-            disabled={locked}
-            direction="up"
-          />
-        )}
       </div>
-
-      <input
-        type="text"
-        className="field-input handoff-title-input"
-        value={title}
-        maxLength={limits.handoffTitleLength}
-        disabled={locked}
-        placeholder={s('handoffTitlePlaceholder')}
-        aria-label={s('handoffTitlePlaceholder')}
-        onChange={(event) => setTitle(event.target.value)}
-      />
-
-      <textarea
-        className="field-input handoff-prompt"
-        rows={4}
-        value={prompt}
-        disabled={locked}
-        placeholder={s('handoffPromptPlaceholder')}
-        aria-label={s('handoffPromptPlaceholder')}
-        onChange={(event) => setPrompt(event.target.value)}
-      />
-
-      <div className="handoff-options">
-        <label className="handoff-checkbox">
-          <input
-            type="checkbox"
-            checked={useWorktree}
-            disabled={locked}
-            onChange={(event) => setUseWorktree(event.target.checked)}
-          />
-          <span>{s('handoffWorktree')}</span>
-        </label>
-        <label className="handoff-checkbox">
-          <input
-            type="checkbox"
-            checked={roleAddOns.includes('mail')}
-            disabled={locked}
-            onChange={(event) => {
-              setRoleAddOns((prev) => event.target.checked
-                ? Array.from(new Set([...prev, 'mail']))
-                : prev.filter((id) => id !== 'mail'))
-              setHasExplicitAddOns(true)
-            }}
-          />
-          <span>{s('handoffAddOnMail')}</span>
-        </label>
-        <label className="handoff-checkbox">
-          <input
-            type="checkbox"
-            checked={roleAddOns.includes('userChrome')}
-            disabled={locked}
-            onChange={(event) => {
-              setRoleAddOns((prev) => event.target.checked
-                ? Array.from(new Set([...prev, 'userChrome']))
-                : prev.filter((id) => id !== 'userChrome'))
-              setHasExplicitAddOns(true)
-            }}
-          />
-          <span>{s('handoffAddOnUserChrome')}</span>
-        </label>
-        {supportsVerifyBuild && (
-          <label className="handoff-checkbox">
-            <input
-              type="checkbox"
-              checked={skipVerifyBuild}
-              disabled={locked}
-              onChange={(event) => setSkipVerifyBuild(event.target.checked)}
-            />
-            <span>{s('skipVerifyBuild')}</span>
-          </label>
-        )}
-        <span className="handoff-hint">{s('handoffParentLinkHint')}</span>
-      </div>
-
-      {activeSelectionIssue && (
-        <div className="status-line bad" role="alert">{handoffSelectionIssueText(activeSelectionIssue)}</div>
-      )}
-      {!projectShared && <div className="action-note">{s('handoffProjectNotShared')}</div>}
-      {promptTooLong && <div className="status-line bad" role="alert">{s('handoffPromptTooLong')}</div>}
-
-      <div className="action-buttons">
-        {launching && (
-          <span className="handoff-launching" role="status">
-            <span className="spinner small" aria-hidden="true" />
-            <span>{s('handoffLaunching')}</span>
-          </span>
-        )}
-        <button type="button" className="button" disabled={locked} onClick={dismiss}>
-          {s('handoffDismiss')}
+      <div className="dock-pill-actions">
+        <button type="button" className="button primary" disabled={!canLaunch} onClick={launch}>{s('handoffLaunch')}</button>
+        <button type="button" className="icon-button" onClick={() => setEditing(true)} aria-haspopup="dialog" aria-label={s('handoffConfigure')} title={s('handoffConfigure')}>
+          <Icon name="pencil" size={15} />
         </button>
-        <button type="button" className="button primary" disabled={!canLaunch} onClick={launch}>
-          {total > 1 ? s('handoffLaunch') : s('handoffLaunchChat')}
+        <button type="button" className="icon-button" disabled={locked} onClick={dismiss} aria-label={s('handoffDismiss')} title={s('handoffDismiss')}>
+          <Icon name="close" size={15} />
         </button>
       </div>
-
       {response && <div className={'status-line ' + statusTone(response.status)} role="status">{commandStatusText(response)}</div>}
+
+      {editing && (
+        <SheetModal
+          title={s('handoffCardTitle')}
+          subtitle={[stepLabel, s('handoffParentLinkHint')].filter(Boolean).join(' · ')}
+          onClose={() => setEditing(false)}
+          footer={(
+            <>
+              <button type="button" className="button" disabled={locked} onClick={dismiss}>{s('handoffDismiss')}</button>
+              <button type="button" className="button primary" disabled={!canLaunch} onClick={launch}>
+                {total > 1 ? s('handoffLaunch') : s('handoffLaunchChat')}
+              </button>
+            </>
+          )}
+        >
+          {countdownRemaining != null && (
+            <div className="handoff-countdown-banner" role="status">
+              <span>
+                {t(
+                  `Автозапуск шага через ${countdownRemaining} с`,
+                  `Auto-launching step in ${countdownRemaining}s`,
+                )}
+              </span>
+              <button type="button" className="button small" onClick={pauseCountdown}>
+                {s('handoffPlanPause')}
+              </button>
+            </div>
+          )}
+
+          <div className="handoff-controls">
+            <ChoiceMenu
+              icon="folder"
+              label={s('project')}
+              options={projectOptions}
+              value={activeProjectID}
+              onChange={handleProjectChange}
+              disabled={locked}
+              direction="up"
+            />
+            <ChoiceMenu
+              icon="cpu"
+              label={s('agent')}
+              options={agentOptions}
+              value={reconciledSelection.agent}
+              onChange={handleAgentChange}
+              disabled={locked}
+              direction="up"
+            />
+            <ChoiceMenu
+              icon="lock"
+              label={s('role')}
+              options={roleOptions}
+              value={activeRole}
+              onChange={setRoleID}
+              disabled={locked}
+              direction="up"
+            />
+            <ChoiceMenu
+              icon="sparkle"
+              label={s('model')}
+              options={modelOptions}
+              value={reconciledSelection.model}
+              onChange={handleModelChange}
+              disabled={locked}
+              direction="up"
+            />
+            {effortOptions.length > 0 && (
+              <ChoiceMenu
+                icon="diamond"
+                label={s('reasoning')}
+                options={effortOptions}
+                value={reconciledSelection.effort}
+                onChange={handleEffortChange}
+                disabled={locked}
+                direction="up"
+              />
+            )}
+          </div>
+
+          <input
+            type="text"
+            className="field-input handoff-title-input"
+            value={title}
+            maxLength={limits.handoffTitleLength}
+            disabled={locked}
+            placeholder={s('handoffTitlePlaceholder')}
+            aria-label={s('handoffTitlePlaceholder')}
+            onChange={(event) => setTitle(event.target.value)}
+          />
+
+          <textarea
+            className="field-input handoff-prompt"
+            rows={4}
+            value={prompt}
+            disabled={locked}
+            placeholder={s('handoffPromptPlaceholder')}
+            aria-label={s('handoffPromptPlaceholder')}
+            onChange={(event) => setPrompt(event.target.value)}
+          />
+
+          <div className="handoff-options">
+            <label className="handoff-checkbox">
+              <input
+                type="checkbox"
+                checked={useWorktree}
+                disabled={locked}
+                onChange={(event) => setUseWorktree(event.target.checked)}
+              />
+              <span>{s('handoffWorktree')}</span>
+            </label>
+            <label className="handoff-checkbox">
+              <input
+                type="checkbox"
+                checked={roleAddOns.includes('mail')}
+                disabled={locked}
+                onChange={(event) => {
+                  setRoleAddOns((prev) => event.target.checked
+                    ? Array.from(new Set([...prev, 'mail']))
+                    : prev.filter((id) => id !== 'mail'))
+                  setHasExplicitAddOns(true)
+                }}
+              />
+              <span>{s('handoffAddOnMail')}</span>
+            </label>
+            <label className="handoff-checkbox">
+              <input
+                type="checkbox"
+                checked={roleAddOns.includes('userChrome')}
+                disabled={locked}
+                onChange={(event) => {
+                  setRoleAddOns((prev) => event.target.checked
+                    ? Array.from(new Set([...prev, 'userChrome']))
+                    : prev.filter((id) => id !== 'userChrome'))
+                  setHasExplicitAddOns(true)
+                }}
+              />
+              <span>{s('handoffAddOnUserChrome')}</span>
+            </label>
+            {supportsVerifyBuild && (
+              <label className="handoff-checkbox">
+                <input
+                  type="checkbox"
+                  checked={skipVerifyBuild}
+                  disabled={locked}
+                  onChange={(event) => setSkipVerifyBuild(event.target.checked)}
+                />
+                <span>{s('skipVerifyBuild')}</span>
+              </label>
+            )}
+          </div>
+
+          {activeSelectionIssue && (
+            <div className="status-line bad" role="alert">{handoffSelectionIssueText(activeSelectionIssue)}</div>
+          )}
+          {!projectShared && <div className="action-note">{s('handoffProjectNotShared')}</div>}
+          {promptTooLong && <div className="status-line bad" role="alert">{s('handoffPromptTooLong')}</div>}
+        </SheetModal>
+      )}
     </div>
   )
 }

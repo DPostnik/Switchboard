@@ -21,6 +21,7 @@ import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteHandoffPlan, Remote
 import { ChoiceMenu } from './ComposerMenus'
 import type { EngineLike } from './engineLike'
 import { Icon } from './Icon'
+import { SheetModal } from './SheetModal'
 import { useNow } from './useNow'
 
 interface Props {
@@ -132,20 +133,15 @@ function useCountdownSeconds(countdown: CountdownProps['countdown']): number {
 }
 
 /** Owns its timer, so a tick does not re-render the whole card. */
-function CountdownHead({ countdown, disabled, onPause }: CountdownProps) {
+function CountdownBadge({ countdown }: Pick<CountdownProps, 'countdown'>) {
   const seconds = useCountdownSeconds(countdown)
   return (
-    <div className="handoff-plan-head-countdown" role="status">
-      <span>
-        {t(
-          `Шаг ${countdown.nextStepPosition} через ${seconds} с`,
-          `Step ${countdown.nextStepPosition} in ${seconds}s`,
-        )}
-      </span>
-      <button type="button" className="button small" disabled={disabled} onClick={onPause}>
-        {s('handoffPlanPause')}
-      </button>
-    </div>
+    <span className="handoff-plan-head-countdown" role="status">
+      {t(
+        `Шаг ${countdown.nextStepPosition} через ${seconds} с`,
+        `Step ${countdown.nextStepPosition} in ${seconds}s`,
+      )}
+    </span>
   )
 }
 
@@ -171,9 +167,9 @@ function CountdownBanner({ countdown, disabled, onPause }: CountdownProps) {
   )
 }
 
-/** Multi-step `/handoff-plan` tracker synced from the Mac with auto-advance review, 5s countdown, and controls. */
+/** Multi-step `/handoff-plan` tracker synced from the Mac: a one-row pill, with the steps and auto-advance review in a sheet. */
 export const HandoffPlanCard = memo(function HandoffPlanCard({ engine, device, chat, plan }: Props) {
-  const [open, setOpen] = useState(Boolean(!plan.finished && (plan.countdown || plan.pausedReason)))
+  const [open, setOpen] = useState(false)
   const [reviewMode, setReviewMode] = useState<'enable' | 'reapprove' | null>(null)
   const [confirmCancel, setConfirmCancel] = useState(false)
   const [acting, setActing] = useState(false)
@@ -444,32 +440,57 @@ export const HandoffPlanCard = memo(function HandoffPlanCard({ engine, device, c
     runAction(() => commands.handoffPlanStageNext(base, chat.id, { planID: plan.id, stepID }))
   }
 
+  const currentStep = finished ? plan.totalSteps : remainingSteps[0]?.position ?? Math.min(plan.completedCount + 1, plan.totalSteps)
+  const autoActive = !withdrawn && !finished && plan.autoAdvanceEnabled === true
+  const closeSheet = () => {
+    setOpen(false)
+    setConfirmCancel(false)
+  }
+  const resumeFromPill = () => {
+    if (!plan.pausedRequiresReapproval) {
+      resumeAuto()
+      return
+    }
+    openReview('reapprove')
+    setOpen(true)
+  }
+
   return (
-    <section className={'handoff-plan' + (open ? ' open' : '')} aria-label={s('handoffPlanTitle')}>
-      <div className="handoff-plan-head">
-        <button
-          type="button"
-          className="handoff-plan-toggle"
-          aria-expanded={open}
-          onClick={() => setOpen((value) => !value)}
-        >
-          <span className="handoff-plan-title ellipsis">{plan.title}</span>
-          <span className="handoff-plan-pill">
-            {cancelled ? s('handoffPlanCancelled') : closed ? s('handoffPlanClosed') : `${plan.completedCount}/${plan.totalSteps}`}
-          </span>
-          {!withdrawn && !finished && plan.autoAdvanceEnabled && (
+    <section className="dock-pill handoff-plan" aria-label={s('handoffPlanTitle')}>
+      <span className="dock-pill-icon"><Icon name="document" size={16} /></span>
+      <div className="dock-pill-text">
+        <strong className="ellipsis" title={plan.title}>{plan.title}</strong>
+        <div className="dock-pill-meta">
+          {countdown ? <CountdownBadge countdown={countdown} /> : (
+            <span className="handoff-plan-pill">
+              {cancelled ? s('handoffPlanCancelled') : closed ? s('handoffPlanClosed') : t(`Шаг ${currentStep}/${plan.totalSteps}`, `Step ${currentStep}/${plan.totalSteps}`)}
+            </span>
+          )}
+          {finished && !withdrawn && <span className="handoff-plan-pill good">{s('handoffPlanStatusDone')}</span>}
+          {autoActive && (
             <span className={'handoff-plan-pill ' + (plan.pausedReason ? 'warn' : 'good')}>
               {plan.pausedReason ? s('handoffPlanPausedBadge') : s('handoffPlanAutoBadge')}
             </span>
           )}
-          <Icon name="chevronRight" size={14} className={'handoff-plan-chevron' + (open ? ' open' : '')} />
-        </button>
-
-        {countdown && <CountdownHead countdown={countdown} disabled={blocked} onPause={pausePlan} />}
+        </div>
       </div>
+      <div className="dock-pill-actions">
+        {(countdown || (autoActive && !plan.pausedReason)) && (
+          <button type="button" className="button" disabled={blocked} onClick={pausePlan}>{s('handoffPlanPause')}</button>
+        )}
+        {!countdown && autoActive && plan.pausedReason && (plan.pausedRequiresReapproval || plan.pausedIsTransient) && (
+          <button type="button" className="button primary" disabled={blocked || (plan.pausedRequiresReapproval === true && operatorBlocked)} onClick={resumeFromPill}>
+            {s('handoffPlanResume')}
+          </button>
+        )}
+        <button type="button" className="button" aria-haspopup="dialog" onClick={() => setOpen(true)}>{s('progressSteps')}</button>
+      </div>
+      {!open && lastAutoCommand?.status === 'rejected' && (
+        <div className="status-line bad" role="alert">{s('handoffPlanAutoRejected')}</div>
+      )}
 
       {open && (
-        <div className="handoff-plan-body">
+        <SheetModal title={plan.title} subtitle={s('handoffPlanTitle')} className="handoff-plan-body" onClose={closeSheet}>
           {plan.documentPath && (
             <div className="handoff-plan-meta">
               {s('handoffPlanSpec')}: <code>{plan.documentPath}</code>
@@ -925,7 +946,7 @@ export const HandoffPlanCard = memo(function HandoffPlanCard({ engine, device, c
               )}
             </div>
           )}
-        </div>
+        </SheetModal>
       )}
     </section>
   )

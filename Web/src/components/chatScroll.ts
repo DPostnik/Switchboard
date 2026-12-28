@@ -9,6 +9,17 @@ export function isNearBottom(scrollHeight: number, scrollTop: number, clientHeig
 }
 
 /**
+ * Whether the transcript keeps following its end after the reader moved it from `previousTop` to `scrollTop`.
+ * Near the bottom a move up already means reading: following would pull the reader back on the next update.
+ * At the very bottom a smaller `scrollTop` only means that the content became shorter.
+ */
+export function followsBottom(previousTop: number | null, scrollHeight: number, scrollTop: number, clientHeight: number): boolean {
+  if (!isNearBottom(scrollHeight, scrollTop, clientHeight)) return false
+  const movedUp = previousTop !== null && scrollTop < previousTop
+  return !movedUp || scrollHeight - scrollTop - clientHeight <= 2
+}
+
+/**
  * Returns the ID of the first message in the latest unread assistant reply block
  * (all trailing non-user messages after the last user message), or `null` when
  * the chat is not unread or ends with a user message.

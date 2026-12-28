@@ -9,6 +9,8 @@ import { mergeTranscript } from '../protocol/messages'
 import type { RemoteChat, RemoteCommand, RemoteDevice } from '../protocol/types'
 import { Engine } from '../sync/engine'
 import { ChatView } from './ChatView'
+import type { ThemeController } from './theme'
+import { WorkspaceShell } from './Workspace'
 
 const owner = '11111111-1111-4111-8111-111111111111'
 const deviceID = '22222222-2222-4222-8222-222222222222'
@@ -229,5 +231,68 @@ describe('messages from the coordinator', () => {
     const sent = [...stored.values()].find((cmd) => cmd.kind === 'control')
     expect(sent?.chat).toBe('takeover-opt-out:c')
     expect(JSON.parse(sent!.text)).toEqual({ action: 'set_idle_takeover_opt_out', chat: 'c', disabled: true })
+  })
+})
+
+describe('clean chat and explicit project of a new chat', () => {
+  let root: Root, container: HTMLElement
+  const matchMedia = window.matchMedia
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    localStorage.clear()
+    setLanguage('en')
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove(); location.hash = ''; window.matchMedia = matchMedia })
+
+  const synchronize = (engine: Engine) => act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+
+  it('shows activity and progress without elapsed time, and one menu in the phone toolbar', async () => {
+    const since = new Date(Date.now() - 510_000).toISOString()
+    const running: RemoteChat = { ...chat('c', 'Done'), running: true, runningSince: since, activity: 'npm test', disableIdleTakeover: false,
+      progress: { turnID: 't', current: 'Checking', done: [], startedAt: since, updatedAt: since } as unknown as RemoteChat['progress'] }
+    const engine = testEngine(() => [running], new Map())
+    await synchronize(engine)
+    const render = () => act(async () => root.render(<ChatView engine={engine} device={engine.getState().devices[0]} chatID="c" onOpen={() => {}} />))
+    await render()
+    expect(container.querySelector('.working-row')!.textContent).toBe('npm test')
+    expect(container.querySelector('.turn-progress')!.textContent).toBe('Checking')
+
+    act(() => root.unmount())
+    window.matchMedia = ((query: string) => ({ matches: query === '(max-width: 640px)', addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
+    root = createRoot(container)
+    await render()
+    const tools = container.querySelectorAll<HTMLButtonElement>('.toolbar-trailing button')
+    expect([...tools].map((item) => item.getAttribute('aria-label'))).toEqual([s('chatActions')])
+    await act(async () => tools[0]!.click())
+    expect(document.querySelector('[role="menu"]')!.textContent).toContain(s('dontAnswerForMe'))
+  })
+
+  it('changes the project inside the new chat form and keeps the typed text', async () => {
+    const other = '55555555-5555-4555-8555-555555555555'
+    const engine = testEngine(() => [], new Map())
+    const devices = await engine.api.devices()
+    const models = [{ id: 'm', name: 'M' }]
+    devices[0]!.snapshot.projects = [project, other].map((id, index) =>
+      ({ id, name: ['super-wiki', 'switchboard'][index]!, canUseWeb: true, newChatModels: models, models })) as RemoteDevice['snapshot']['projects']
+    Object.assign(engine.api, { devices: async () => devices })
+    await synchronize(engine)
+    location.hash = '#/new'
+    const theme: ThemeController = { preference: 'swiss-zinc', resolved: 'swiss-zinc', isDark: false, setPreference: () => {} }
+    await act(async () => root.render(<WorkspaceShell engine={engine} lang="en" theme={theme} onToggleLanguage={() => {}} onSignOut={() => {}} />))
+    const picker = () => container.querySelector<HTMLButtonElement>('.project-picker')!
+    expect(picker().textContent).toBe('super-wiki')
+    const field = () => container.querySelector<HTMLTextAreaElement>('textarea.composer-input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(), 'Fix it')
+      field().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => picker().click())
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((item) => item.textContent === 'switchboard')!.click())
+    expect(picker().textContent).toBe('switchboard')
+    expect(field().value).toBe('Fix it')
+    expect(localStorage.getItem('switchboard.project')).toBe(other)
   })
 })

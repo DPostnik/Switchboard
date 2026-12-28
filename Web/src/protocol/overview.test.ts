@@ -1,6 +1,8 @@
+// @vitest-environment happy-dom
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { createElement } from 'react'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { HandoffPlanCard } from '../components/HandoffPlanCard'
@@ -124,6 +126,7 @@ it('shows a closed handoff plan as closed, not as active', () => {
 })
 
 it('shows a step as not done only when the agent reported it', () => {
+  ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   const engine = { owner: 'o', isBlocked: () => false } as unknown as EngineLike
   const step = (id: string, result?: string) => ({
     id, position: 1, title: id, targetProjectID: 'p', targetProjectName: 'p', prompt: 'p', status: 'completed', summary: 'not done', result,
@@ -134,8 +137,13 @@ it('shows a step as not done only when the agent reported it', () => {
   }
   for (const [language, done, notDone] of [['en', 'Done', 'Not done'], ['ru', 'Готов', 'Не выполнен']] as const) {
     setLanguage(language)
-    const html = renderToStaticMarkup(createElement(HandoffPlanCard, { engine, device, chat: chat('done-old'), plan }))
-    const labels = [...html.matchAll(/<span class="(handoff-plan-step-status[^"]*)">([^<]*)</g)].map((match) => [match[1], match[2]])
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    act(() => root.render(createElement(HandoffPlanCard, { engine, device, chat: chat('done-old'), plan })))
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!.click())
+    const labels = [...document.querySelectorAll('.handoff-plan-step-status')].map((node) => [node.className, node.textContent])
+    act(() => root.unmount())
+    container.remove()
     expect(labels).toEqual([['handoff-plan-step-status', done], ['handoff-plan-step-status', done], ['handoff-plan-step-status not-done', notDone]])
   }
 })

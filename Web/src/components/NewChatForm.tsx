@@ -10,7 +10,7 @@ import type { RemoteDevice, RemoteProject } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { AttachmentBar } from './AttachmentBar'
 import { VoiceBanner, VoiceButton, useAutosize } from './Composer'
-import { ModelMenu, RoleMenu, modelGroupKey } from './ComposerMenus'
+import { ChoiceMenu, ModelMenu, RoleMenu, modelGroupKey } from './ComposerMenus'
 import { DeliveryNotice } from './Dock'
 import { EmptyState } from './EmptyState'
 import type { EngineLike } from './engineLike'
@@ -26,12 +26,13 @@ interface Props {
   device: RemoteDevice
   projects: RemoteProject[]
   project: RemoteProject | undefined
+  onSelectProject: (id: string) => void
   onOpen: (chat: string) => void
   onCancel: () => void
 }
 
 /** A new chat as the Mac app starts one: an empty transcript with a greeting, and the composer with role & model menus. */
-export function NewChatForm({ engine, state, device, projects, project, onOpen, onCancel }: Props) {
+export function NewChatForm({ engine, state, device, projects, project, onSelectProject, onOpen, onCancel }: Props) {
   const models = newChatModels(project)
   const { roles, defaultRole } = newChatRoles(project)
   const [modelChoice, setModelChoice] = useState<{ id: string; agent: string | null } | null>(null)
@@ -56,6 +57,13 @@ export function NewChatForm({ engine, state, device, projects, project, onOpen, 
     ?? null
   const effort = (effortChoice && modelEfforts.includes(effortChoice) ? effortChoice : null) ?? defaultEffort
   const role = roles.some((value) => value.id === roleChoice) ? roleChoice : defaultRole ?? ''
+  const selectProject = (id: string) => {
+    // The text stays; the role must not carry its access over to another project.
+    setModelChoice(null)
+    setEffortChoice(null)
+    setRole('')
+    onSelectProject(id)
+  }
   const key = project ? creationKey(device.id, project.id) : ''
   const voiceChatID = project ? 'create:' + project.id.toLowerCase() : ''
   const blocked = key ? engine.isBlocked(key) : true
@@ -112,7 +120,21 @@ export function NewChatForm({ engine, state, device, projects, project, onOpen, 
         icon="bubbles"
         title={s('newChatHeadline')}
         text={project ? t(`Первое сообщение создаст новый чат в папке «${project.name}»`, `Your first message will create a new chat in “${project.name}”`) : undefined}
-      />
+      >
+        <div className="project-field">
+          <span aria-hidden="true">{s('project')}</span>
+          <ChoiceMenu
+            icon="folder"
+            label={s('project')}
+            options={projects.map((item) => ({ id: item.id, label: item.name }))}
+            value={project?.id ?? ''}
+            onChange={selectProject}
+            disabled={sending || attachments.loading}
+            direction="down"
+            triggerClassName="project-picker"
+          />
+        </div>
+      </EmptyState>
       <form className="dock" onSubmit={submit} onKeyDown={cancelOnEscape(onCancel)}>
         {attachments.error && (
           <div role="alert" className="composer-status bad">

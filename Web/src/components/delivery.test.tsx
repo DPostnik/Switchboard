@@ -337,4 +337,90 @@ describe('delivery of a message in the open chat', () => {
     expect(engine.getState().outgoing).toEqual([])
     expect(Object.keys(engine.getState().chatErrors)).toHaveLength(1)
   })
+
+  const click = (element: Element | null | undefined) => act(async () => (element as HTMLButtonElement).click())
+  const button = (label: string) => [...document.querySelectorAll('button')].find((item) => item.textContent === label || item.getAttribute('aria-label') === label)
+  const sent = () => [...cloud.stored.values()]
+
+  it('collapses an approval into a pill, expands it and expands the next one by itself', async () => {
+    const request = { id: approval, details: 'npm install\ncwd: ~/Web', canAllow: true, canAllowTurn: true, canAllowChat: true }
+    cloud.chat = { ...cloud.chat, running: true, turn: 'turn-1', approvals: [request] }
+    await open()
+    expect([...container.querySelectorAll('.approval-row')].map((row) => [...row.querySelectorAll('button')].map((item) => item.textContent)))
+      .toEqual([['Allow once', 'Decline'], ['Allow in chat', 'Allow for turn']])
+    await press('Collapse')
+    expect(container.querySelector('.approval-card')).toBeNull()
+    expect(container.querySelector('.dock-pill.attention')!.textContent).toContain('npm install')
+    expect(container.querySelector('.dock-pill.attention')!.textContent).not.toContain('cwd')
+    await press('Expand')
+    await press('Collapse')
+    cloud.chat = { ...cloud.chat, approvals: [{ ...request, id: '55555555-5555-4555-8555-555555555555', details: 'rm file' }] }
+    await refresh()
+    expect(container.querySelector('.approval-card')!.textContent).toContain('rm file')
+    expect(cloud.stored.size).toBe(0)
+  })
+
+  it('keeps a typed answer while its question is collapsed', async () => {
+    cloud.chat = { ...cloud.chat, interactions: [{ id: 'q', kind: 'questions', message: '', canAnswer: true, canDecline: false,
+      questions: [{ id: 'one', header: '', text: 'Which port?', options: [], allowsOther: true, required: true }] }] as unknown as RemoteChat['interactions'] }
+    await open()
+    const field = () => container.querySelector<HTMLTextAreaElement>('.action-card textarea')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(), '8080')
+      field().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await press('Collapse')
+    expect(container.querySelector('.dock-pill.attention')!.textContent).toContain('Which port?')
+    await press('Expand')
+    expect(field().value).toBe('8080')
+  })
+
+  it('shows a handoff as a pill, edits it in a sheet and launches the edited version', async () => {
+    cloud.chat = { ...cloud.chat, handoffs: [{ id: 'h1', targetProjectID: project, targetProjectName: 'p', title: 'Phase 2', prompt: 'Do it', createdAt: '' }] }
+    await open()
+    expect(container.querySelector('.handoff-card')!.textContent).toContain('Phase 2')
+    expect(document.querySelector('.handoff-prompt')).toBeNull()
+    await click(button(s('handoffConfigure')))
+    const sheet = document.querySelector('.modal-sheet')!
+    expect(sheet.contains(document.activeElement)).toBe(true)
+    await act(async () => {
+      const title = sheet.querySelector<HTMLInputElement>('.handoff-title-input')!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(title, 'Phase 3')
+      title.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })) })
+    expect(document.querySelector('.modal-sheet')).toBeNull()
+    expect(container.querySelector('.handoff-card')!.textContent).toContain('Phase 3')
+    await click(button(s('handoffLaunch')))
+    expect(sent()).toHaveLength(1)
+    expect(sent()[0]!.text).toContain('"title":"Phase 3"')
+  })
+
+  it('keeps a paused plan as a pill: Resume resumes, or opens the review when the plan needs approval', async () => {
+    const plan = {
+      id: '66666666-6666-4666-8666-666666666666', title: 'Redesign', sourceChatID: 'chat-delivery', completedCount: 1, totalSteps: 3,
+      planImmutableDigest: 'a'.repeat(64), autoAdvanceEnabled: true, pausedReason: 'userPaused', pausedIsTransient: true,
+      steps: [1, 2, 3].map((position) => ({ id: `77777777-7777-4777-8777-77777777777${position}`, position, title: `S${position}`, targetProjectID: project, targetProjectName: 'p', prompt: 'Do', status: position === 1 ? 'completed' : 'pending' })),
+    }
+    cloud.chat = { ...cloud.chat, handoffPlan: plan }
+    await open()
+    const pill = () => container.querySelector('.dock .handoff-plan')!
+    expect(pill().textContent).toContain('Step 2/3')
+    expect(document.querySelector('.modal-sheet')).toBeNull()
+    await press(s('handoffPlanResume'))
+    expect(sent()).toHaveLength(1)
+    expect(sent()[0]!.text).toContain('"action":"resume"')
+
+    cloud.chat = { ...cloud.chat, handoffPlan: { ...plan, pausedIsTransient: false, pausedRequiresReapproval: true } }
+    cloud.publish(cloud.chat.messages, 'submitted')
+    await refresh()
+    await press(s('handoffPlanResume'))
+    expect(document.querySelector('.modal-sheet .handoff-plan-review')).not.toBeNull()
+    expect(sent()).toHaveLength(1)
+
+    cloud.chat = { ...cloud.chat, handoffPlan: { ...plan, finished: true } }
+    await refresh()
+    expect(container.querySelector('.dock .handoff-plan')).toBeNull()
+    expect(container.querySelector('.transcript .handoff-plan')).not.toBeNull()
+  })
 })

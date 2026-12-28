@@ -1,4 +1,5 @@
-export type View = { kind: 'none' } | { kind: 'chat'; id: string } | { kind: 'new' } | { kind: 'search' } | { kind: 'overview' }
+/** `none` is the address without a hash: the landing screen, which shows Overview. */
+export type View = { kind: 'none' } | { kind: 'chat'; id: string } | { kind: 'new' } | { kind: 'search' } | { kind: 'overview' } | { kind: 'settings' }
 
 export interface HistoryLike {
   readonly state: unknown
@@ -29,6 +30,7 @@ export function parseHash(hash: string): View {
   if (hash === '#/search') return { kind: 'search' }
   // `#/attention` is the page's address before Overview; open tabs and bookmarks still use it.
   if (hash === '#/overview' || hash === '#/attention') return { kind: 'overview' }
+  if (hash === '#/settings') return { kind: 'settings' }
   if (hash.startsWith('#/chat/')) {
     try {
       const id = decodeURIComponent(hash.slice('#/chat/'.length))
@@ -46,6 +48,7 @@ export function hashOf(view: View): string {
     case 'new': return '#/new'
     case 'search': return '#/search'
     case 'overview': return '#/overview'
+    case 'settings': return '#/settings'
     default: return ''
   }
 }

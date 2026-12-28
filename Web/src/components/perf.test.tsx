@@ -317,7 +317,6 @@ describe('Wave 4B: Web rendering, block Markdown LRU, Sidebar timers & Composer 
     }))
       // Count individual ChatRow & Message renders vs 0A-2 unmemoized baseline (50 ChatRows + 60 Messages = 110/delta -> 1,100 over 10 deltas).
       // Here only 1 Message updates per delta while Sidebar has 0 commits and 59 Messages bail out via React.memo.
-      // Disable chat.running here so WorkingRow's 1s useNow timer doesn't add an unrelated commit during the sync loop.
       manyChats[0] = { ...manyChats[0]!, running: false }
     const device: RemoteDevice = {
       ...makeDevice(60),
@@ -341,8 +340,8 @@ describe('Wave 4B: Web rendering, block Markdown LRU, Sidebar timers & Composer 
         <>
           <Profiler id="Sidebar" onRender={(_id, _phase, actualDuration) => { sidebarCommits.push(actualDuration) }}>
             <Sidebar engine={engine} device={device} selectedProject={PROJECT_ID} onSelectProject={noop}
-              view={{ kind: 'chat', id: CHAT_ID }} onView={noop} onChooseDevice={noop} onSignOut={noop}
-              onToggleLanguage={noop} theme={dummyTheme} narrow={false} onCloseDrawer={noop} hidden={false} />
+              view={{ kind: 'chat', id: CHAT_ID }} onView={noop}
+              narrow={false} onCloseDrawer={noop} hidden={false} />
           </Profiler>
           <Profiler id="ChatView" onRender={(_id, _phase, actualDuration, baseDuration) => {
             chatCommits.push(actualDuration)
@@ -411,14 +410,14 @@ describe('Wave 4B: Web rendering, block Markdown LRU, Sidebar timers & Composer 
         root.render(
           <Profiler id="Sidebar" onRender={(_id, _phase, actualDuration) => { commits.push(actualDuration) }}>
             <Sidebar engine={engine} device={device} selectedProject={PROJECT_ID} onSelectProject={noop}
-              view={{ kind: 'none' }} onView={noop} onChooseDevice={noop} onSignOut={noop}
-              onToggleLanguage={noop} theme={dummyTheme} narrow={false} onCloseDrawer={noop} hidden={false} />
+              view={{ kind: 'none' }} onView={noop}
+              narrow={false} onCloseDrawer={noop} hidden={false} />
           </Profiler>,
         )
       })
       commits.length = 0
 
-      // Advance 5 minutes: neither Sidebar (root useNow removed) nor MacCard (online=true) should re-render.
+      // Advance 5 minutes: Sidebar (root useNow removed) should not re-render.
       act(() => { vi.advanceTimersByTime(300_000) })
       expect(commits.length).toBe(0)
 
@@ -512,6 +511,7 @@ describe('Renders limited to what changed', () => {
       act(() => setState({ ...engine.getState(), web: { [key]: { messages, loading: false, stale: false, error: null } } }))
     }
   }
+  const openSteps = () => act(() => container.querySelector<HTMLButtonElement>('.handoff-plan button[aria-haspopup="dialog"]')!.click())
   /** A plan that counts the renders of its card: only the card reads the title. */
   const countingPlan = (patch: Partial<RemoteHandoffPlan> = {}) => {
     const counter = { renders: 0 }
@@ -576,13 +576,14 @@ describe('Renders limited to what changed', () => {
     const device = withChat({ handoffPlan: plan })
     const handle = makeSubscribableEngine(makeState(device, []), { isBlocked: (value) => handle.engine.getState().inFlight.has(value) })
     act(() => root.render(<ChatView engine={handle.engine} device={device} chatID={CHAT_ID} onOpen={noop} />))
-    expect(container.querySelector('.handoff-plan.open')).not.toBeNull()
+    expect(document.querySelector('.modal-sheet')).toBeNull()
+    openSteps()
     counter.renders = 0
     stream(handle, 10)
     expect(container.querySelector('.transcript')!.textContent).toContain('Delta Delta')
     expect(counter.renders).toBe(0)
 
-    const button = container.querySelector<HTMLButtonElement>('.handoff-plan-footer button')!
+    const button = document.querySelector<HTMLButtonElement>('.handoff-plan-footer button')!
     expect(button.disabled).toBe(false)
     act(() => handle.setState({ ...handle.engine.getState(), inFlight: new Set([key]) }))
     expect(button.disabled).toBe(true)
@@ -600,10 +601,11 @@ describe('Renders limited to what changed', () => {
     const { engine } = makeSubscribableEngine(makeState(device, []))
     act(() => root.render(<ChatView engine={engine} device={device} chatID={CHAT_ID} onOpen={noop} />))
     expect(container.querySelector('.handoff-plan-head-countdown')!.textContent).toContain('in 5s')
+    openSteps()
     counter.renders = 0
     act(() => { vi.advanceTimersByTime(2_000) })
     expect(container.querySelector('.handoff-plan-head-countdown')!.textContent).toContain('in 3s')
-    expect(container.querySelector('.handoff-countdown-banner')!.textContent).toContain('in 3s')
+    expect(document.querySelector('.handoff-countdown-banner')!.textContent).toContain('in 3s')
     expect(counter.renders).toBe(0)
   })
 
@@ -613,8 +615,8 @@ describe('Renders limited to what changed', () => {
     const { engine } = makeSubscribableEngine(makeState(device, []))
     const render = (chatID: string | null) => act(() => root.render(
       <Sidebar engine={engine} device={device} selectedProject="other" onSelectProject={noop}
-        view={chatID ? { kind: 'chat', id: chatID } : { kind: 'none' }} onView={noop} onChooseDevice={noop} onSignOut={noop}
-        onToggleLanguage={() => {}} theme={dummyTheme} narrow={false} onCloseDrawer={noop} hidden={false} />,
+        view={chatID ? { kind: 'chat', id: chatID } : { kind: 'none' }} onView={noop}
+        narrow={false} onCloseDrawer={noop} hidden={false} />,
     ))
     render(null)
     expect(container.querySelector('.project-row.selected')!.textContent).toContain('other')

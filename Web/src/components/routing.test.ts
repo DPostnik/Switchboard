@@ -49,6 +49,8 @@ describe('routing', () => {
     expect(parseHash('#/search')).toEqual({ kind: 'search' })
     expect(parseHash('#/overview')).toEqual({ kind: 'overview' })
     expect(parseHash('#/attention')).toEqual({ kind: 'overview' })
+    expect(parseHash('#/settings')).toEqual({ kind: 'settings' })
+    expect(hashOf({ kind: 'settings' })).toBe('#/settings')
     expect(parseHash('#/chat/abc%20123')).toEqual({ kind: 'chat', id: 'abc 123' })
     expect(parseHash('#/chat/')).toEqual({ kind: 'none' })
     expect(parseHash('#/chat/%E0%A4%A')).toEqual({ kind: 'none' })

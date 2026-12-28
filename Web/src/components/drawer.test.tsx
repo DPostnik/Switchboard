@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { setLanguage } from '../i18n'
+import { s } from '../i18n/strings'
 import { PreviewEngine } from '../preview/PreviewEngine'
 import type { EngineState } from '../sync/engine'
 import type { ThemeController } from './theme'
@@ -92,4 +93,21 @@ it('keeps the drawer as the user left it when the server adds a Mac', async () =
   await toggle()
   await addMac()
   expect(states).toEqual([false, true])
+})
+
+it('lands on Overview without a hash, and opens Settings from the drawer', async () => {
+  expect(location.hash).toBe('')
+  expect(host.querySelector('.attention-page')).not.toBeNull()
+  await toggle()
+  await tap('.nav-row', s('settings'))
+  expect(location.hash).toBe('#/settings')
+  expect(isOpen()).toBe(false)
+  expect(host.querySelector('.settings-page')).not.toBeNull()
+})
+
+it('keeps signing out within reach before the first sync', async () => {
+  act(() => (engine as unknown as { set(patch: Partial<EngineState>): void }).set({ synced: false, devices: [] }))
+  await toggle()
+  await tap('.nav-row', s('settings'))
+  expect(host.querySelector('.settings-sign-out')).not.toBeNull()
 })

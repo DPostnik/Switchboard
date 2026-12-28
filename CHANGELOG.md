@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Redesigned Switchboard Web for phone and desktop: compact non-blocking `HandoffCard` and `HandoffPlanCard` pills with bottom-sheet/modal editors, collapsible `ApprovalCard` and `QuestionCard` dock cards, long-chat scroll-jump fix, explicit project picker in New Chat, clean active chat without noisy elapsed timers, Overview as the default landing screen with a compact project dropdown, focused 1-at-a-time Decisions modal, embedded Overview Coordinator chat, 0-token sidebar search (`⌘K`), and a dedicated Settings view.
+
 - Autonomous backlog pipeline: verify and publish Web-only changes via `verify-project.py` (`needs_live: false`, no macOS restart) with read-only `Web/node_modules` lockfile validation, TS test-weakening checks, clone ancestor exclusion in `accessProject`, 30s startup connect timeout, debounced limit-refresh reconcile, full circuit-breaker wakeups, and `AutoArchive` backlog chat shielding.
 
 - Stopped repeated macOS Keychain prompts for the mail password and the browser sign-in import key: Switchboard now checks that these items exist without reading them at launch or when a chat starts, and reads them only for mail work or a sign-in import.

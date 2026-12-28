@@ -2,11 +2,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
 import { s } from '../i18n/strings'
-import type { RemoteCommand, RemoteDevice, RemoteOverviewCard } from '../protocol/types'
+import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard } from '../protocol/types'
 import { Engine } from '../sync/engine'
+import { armDelay } from './DecisionsModal'
 import { OverviewPage } from './OverviewPage'
 
 const owner = '11111111-1111-4111-8111-111111111111'
@@ -141,7 +142,8 @@ describe('autonomy events', () => {
     expect(rows()).toHaveLength(2)
     expect(rows()[0]!.textContent).toContain('seen 3 times')
     expect(rows()[1]!.querySelector('button')).toBeNull()
-    await act(async () => [...container.querySelectorAll<HTMLButtonElement>('.overview-chip')].find((chip) => chip.textContent === 'Second')!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('.toolbar .select-trigger')!.click())
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((item) => item.textContent === 'Second')!.click())
     expect(rows().map((row) => row.textContent?.includes('Work finished'))).toEqual([true])
   })
 })
@@ -221,5 +223,97 @@ describe('auto-ready section and wakeupAudit chat links', () => {
     expect(sent[0]!.kind).toBe('control')
     expect(sent[0]!.chat).toBe('auto-ready:item-key-1')
     expect(JSON.parse(sent[0]!.text)).toEqual({ action: 'cancel_auto_ready', itemKey: 'item-key-1' })
+  })
+})
+
+describe('decisions and the coordinator', () => {
+  let root: Root, container: HTMLElement, engine: Engine, stored: Map<string, RemoteCommand>
+  const setViewport = (width: number) => (window as unknown as { happyDOM: { setViewport(size: { width: number; height: number }): void } }).happyDOM.setViewport({ width, height: 800 })
+  const coordinator: RemoteChat = { id: 'coordinator', project, title: 'Overview Coordinator', coordinator: true, running: false, messages: [], approvals: [], state: { section: 'done' } }
+  const failed = (id: string, title: string): RemoteChat => ({ id, project, title, running: false, messages: [], approvals: [], state: { section: 'waiting', reason: 'failed' } })
+  const deviceWith = (chats: RemoteChat[]): RemoteDevice => ({ id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project],
+    snapshot: { version: 1, chats, projects: [{ id: project, name: 'Shop', waiting: [{ id: 'n', kind: 'notice', title: 'Only a notice' }] }] } })
+  const render = (chats: RemoteChat[]) => act(async () => {
+    root.render(<OverviewPage engine={engine} state={{ ...engine.getState(), macs: new Map([[deviceID, null]]) }} device={deviceWith(chats)} onOpen={() => {}} />)
+  })
+  const button = (scope: ParentNode, label: string) => [...scope.querySelectorAll('button')].find((item) => item.textContent === label || item.getAttribute('aria-label') === label)!
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!
+  const typeInto = (field: HTMLTextAreaElement, text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, text)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    localStorage.clear()
+    setLanguage('en')
+    setViewport(1280)
+    stored = new Map()
+    engine = new Engine({} as SupabaseClient, owner)
+    Object.assign(engine, { stopped: false, requestUpdates() {}, loadWeb() {}, watch() {} })
+    Object.assign(engine.api, { submit: async (command: RemoteCommand) => { stored.set(command.id, command) }, command: async (id: string) => stored.get(id) ?? null })
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove(); setViewport(1024); vi.useRealTimers() })
+
+  it('shows one decision at a time, skips, and moves on when a decision is resolved elsewhere', async () => {
+    vi.useFakeTimers()
+    const [a, b, c] = [failed('a', 'First'), failed('b', 'Second'), failed('c', 'Third')]
+    await render([a, b, c])
+    expect(container.querySelector('.decisions-banner strong')?.textContent).toBe('3 decisions are waiting')
+    await act(async () => button(container, s('decisionsStart')).click())
+    const title = () => dialog().querySelector('.decision-title')?.textContent
+    expect([title(), dialog().getAttribute('aria-label')]).toEqual(['First', 'Decision 1 of 3'])
+
+    await act(async () => vi.advanceTimersByTime(armDelay))
+    expect(dialog().querySelector('.decision-actions')!.hasAttribute('inert')).toBe(false)
+    await render([b, c])
+    expect([title(), dialog().getAttribute('aria-label')]).toEqual(['Second', 'Decision 2 of 3'])
+    // A tap meant for the first decision must not reach the second.
+    expect(dialog().querySelector('.decision-actions')!.hasAttribute('inert')).toBe(true)
+
+    await act(async () => button(dialog(), s('skip')).click())
+    expect(title()).toBe('Third')
+    await act(async () => button(dialog(), s('skip')).click())
+    expect(dialog().textContent).toContain('Still waiting: 2')
+  })
+
+  it('sends a follow-up to the chat of the decision, or to the coordinator with its context when that chat takes none', async () => {
+    await render([failed('a', 'First'), coordinator])
+    await act(async () => button(container, s('decisionsStart')).click())
+    await typeInto(dialog().querySelector('textarea')!, 'Try again')
+    await act(async () => button(dialog(), s('send')).click())
+    expect([...stored.values()].map(({ chat, kind, text }) => [chat, kind, text])).toEqual([['a', 'send', 'Try again']])
+
+    await render([{ ...failed('a', 'First'), readOnly: true }, coordinator])
+    await typeInto(dialog().querySelector('textarea')!, 'Why?')
+    await act(async () => button(dialog(), s('send')).click())
+    const last = [...stored.values()].at(-1)!
+    expect(last.chat).toBe('coordinator')
+    expect(last.text).toContain('First')
+    expect(last.text).toContain('Why?')
+  })
+
+  it('puts the coordinator beside Overview on a wide window and behind a switch on a narrow one', async () => {
+    await render([coordinator])
+    expect(container.querySelector('aside.overview-coordinator')!.textContent).toContain('Overview Coordinator')
+    expect(container.querySelector('.decisions-banner')).toBeNull()
+
+    act(() => root.unmount())
+    root = createRoot(container)
+    setViewport(390)
+    await render([coordinator])
+    expect(container.querySelector('.overview-coordinator')).toBeNull()
+    await typeInto(container.querySelector<HTMLTextAreaElement>('.overview-ask textarea')!, 'What is next?')
+    await act(async () => button(container.querySelector('.overview-ask')!, s('send')).click())
+    expect([...stored.values()].map((command) => command.chat)).toEqual(['coordinator'])
+    expect(container.querySelector('.overview-coordinator .chat')).not.toBeNull()
+    expect(container.querySelector('.attention-page')).toBeNull()
+  })
+
+  it('shows a hint when there is no coordinator chat', async () => {
+    await render([])
+    expect(container.querySelector('.overview-coordinator')!.textContent).toContain(s('coordinatorMissing'))
   })
 })

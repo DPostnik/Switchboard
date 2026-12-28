@@ -1,16 +1,15 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type TouchEvent } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type TouchEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { language, t, tx } from '../i18n'
-import { s, type StringKey } from '../i18n/strings'
+import { language, t } from '../i18n'
+import { s } from '../i18n/strings'
 import { commands } from '../protocol/commands'
-import { chatReferenceLink, chatReferenceText } from '../protocol/links'
+import { chatLinkID, chatReferenceLink, chatReferenceText } from '../protocol/links'
 import { chatState, waitingCount } from '../protocol/overview'
 import { displayPastedTexts } from '../protocol/pastedText'
 import { chatKey } from '../protocol/receipts'
 import { compareSidebarChats, expiryDate, favoriteChats, findProject, isChatUnread, listedChats } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
-import type { WebPushController } from '../protocol/webPush'
-import type { Connection, EngineState } from '../sync/engine'
+import type { EngineState } from '../sync/engine'
 import { ChoiceMenu } from './ComposerMenus'
 import type { EngineLike } from './engineLike'
 import { formatDate, formatRelative } from './format'
@@ -18,17 +17,9 @@ import { Icon } from './Icon'
 import { pendingCreations } from './selectors'
 import { useEngineSelector } from './useEngineSelector'
 import { useMediaQuery } from './useMediaQuery'
-import { useNow } from './useNow'
 import type { View } from './Workspace'
 import { store, stored } from './storage'
-import type { ThemeController } from './theme'
-import { ThemePicker } from './ThemePicker'
-import { VersionInfo } from './VersionInfo'
-
-const connectionText: Record<Connection, StringKey> = {
-  connecting: 'connConnecting', syncing: 'connSyncing', connected: 'connConnected', retrying: 'connRetrying',
-  offline: 'connOffline', signedOut: 'connSignedOut', failed: 'connFailed', stopped: 'connStopped',
-}
+import { ShellContext } from './Toolbar'
 
 interface Props {
   engine: EngineLike
@@ -38,11 +29,6 @@ interface Props {
   onSelectProject: (id: string) => void
   view: View
   onView: (view: View) => void
-  onChooseDevice: (id: string) => void
-  onSignOut: () => void
-  onToggleLanguage: () => void
-  theme: ThemeController
-  push?: WebPushController
   narrow: boolean
   onCloseDrawer: () => void
   hidden: boolean
@@ -52,13 +38,10 @@ function sameSidebarState(a: EngineState, b: EngineState): boolean {
   return (
     a === b || (
       a.synced === b.synced &&
-      a.connection === b.connection &&
-      a.error === b.error &&
       a.devices === b.devices &&
       a.commands === b.commands &&
       a.own === b.own &&
       a.receipts === b.receipts &&
-      a.macs === b.macs &&
       a.lastActive === b.lastActive &&
       a.readCompletions === b.readCompletions
     )
@@ -94,8 +77,29 @@ function readExpansion(): Record<string, boolean> {
   }
 }
 
-/** The Mac app's sidebar: title, the Mac, page rows, projects with their browser chats, and the bottom dock. */
-export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device, selectedProject, onSelectProject, view, onView, onChooseDevice, onSignOut, onToggleLanguage, theme, push, narrow, onCloseDrawer, hidden }: Props) {
+const searchLimit = 50
+
+/** Chats on this page whose title, project name or ID contains every word of the query, latest first. Nothing leaves the browser. */
+export function findChats(device: RemoteDevice | undefined, query: string): RemoteChat[] {
+  const words = (chatLinkID(query) ?? query).toLowerCase().split(/\s+/).filter(Boolean)
+  if (!device || words.length === 0) return []
+  return listedChats(device)
+    .filter((chat) => {
+      const text = [chat.title, findProject(device, chat.project)?.name, chat.id].join('\n').toLowerCase()
+      return words.every((word) => text.includes(word))
+    })
+    .sort((a, b) => (Date.parse(b.updated ?? '') || 0) - (Date.parse(a.updated ?? '') || 0))
+}
+
+function focusField(field: HTMLInputElement | null): void {
+  field?.focus()
+  field?.select()
+}
+
+const isApple = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+
+/** The Mac app's sidebar: title, instant search, page rows, projects with their chats, and Settings. */
+export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device, selectedProject, onSelectProject, view, onView, narrow, onCloseDrawer, hidden }: Props) {
   const selectedState = useEngineSelector(engine, (s) => s, sameSidebarState)
   const state = stateProp ?? selectedState
   const [expansion, setExpansion] = useState(readExpansion)
@@ -106,7 +110,6 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   const hiddenOpen = expansion[hiddenSectionID] ?? false
   const pending = useMemo(() => (device ? pendingCreations(state, device) : noCreations), [device, state.commands, state.own, state.receipts])
   const canCreate = projects.some((project) => project.canUseWeb === true && project.canCreateChat !== false)
-  const canSearch = projects.some((project) => project.canUseWeb === true && project.canSearchChats === true)
   const anyWeb = projects.some((project) => project.canUseWeb === true)
   const chatsByProject = useMemo(() => {
     const groups = groupByProject(listedChats(device))
@@ -117,12 +120,46 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   const hiddenChats = useMemo(() => hiddenProjects.flatMap((project) => chatsByProject.get(project.id.toLowerCase()) ?? noChats), [hiddenProjects, chatsByProject])
   const hiddenCreations = useMemo(() => hiddenProjects.flatMap((project) => creationsByProject.get(project.id.toLowerCase()) ?? noCreations), [hiddenProjects, creationsByProject])
   const lastActive = useMemo(() => (device ? state.lastActive[device.id] ?? {} : {}), [device, state.lastActive])
+  const onOverview = view.kind === 'overview' || view.kind === 'none'
   const selectedChat = view.kind === 'chat' ? view.id : null
-  const tone = state.connection === 'connected' ? 'ok' : ['failed', 'signedOut', 'offline'].includes(state.connection) ? 'bad' : 'wait'
-  const pinnedChats = useMemo(() => favoriteChats(device), [device])
+  const [filter, setFilter] = useState('')
+  // Only the drawer has the filter; a project that is gone or hidden no longer filters.
+  const filtered = narrow ? visibleProjects.find((project) => project.id === filter) : undefined
+  const shownProjects = filtered ? [filtered] : visibleProjects
+  const pinnedChats = useMemo(() => favoriteChats(device).filter((chat) => !filtered || chat.project.toLowerCase() === filtered.id.toLowerCase()), [device, filtered])
+  const [query, setQuery] = useState('')
+  const searching = query.trim() !== ''
+  const found = useMemo(() => findChats(device, query), [device, query])
   const waiting = useMemo(() => waitingCount(device), [device])
   const menuChat = menuTarget && device ? device.snapshot.chats.find((chat) => chat.id === menuTarget.chatID) : undefined
 
+  const search = useRef<HTMLInputElement>(null)
+  const focusSearch = useRef(false)
+  const { toggleSidebar } = useContext(ShellContext)
+  useEffect(() => {
+    if (narrow) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      // The physical key: other keyboard layouts report another letter.
+      if (event.code !== 'KeyK' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
+      if (document.querySelector('[aria-modal="true"]')) return
+      event.preventDefault()
+      if (hidden) {
+        focusSearch.current = true
+        toggleSidebar()
+      } else focusField(search.current)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [narrow, hidden, toggleSidebar])
+  useEffect(() => {
+    if (hidden || !focusSearch.current) return
+    focusSearch.current = false
+    focusField(search.current)
+  }, [hidden])
+  const openFound = useCallback((next: View) => {
+    setQuery('')
+    onView(next)
+  }, [onView])
   const openChatMenu = useCallback((chat: RemoteChat, point: { x: number; y: number }) => {
     const active = document.activeElement
     if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) active.blur()
@@ -136,6 +173,13 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
       return next
     })
   }, [])
+
+  const chooseFilter = (id: string) => {
+    setFilter(id)
+    if (!id) return
+    onSelectProject(id)
+    if (expansion[id] === false) toggleExpansion(id, false)
+  }
 
   const toggleProject = useCallback((projectID: string, open: boolean) => {
     toggleExpansion(projectID, open)
@@ -174,10 +218,27 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
           </button>
         )}
       </div>
-      {device && <MacCard state={state} device={device} onChooseDevice={onChooseDevice} />}
+      <div className="sidebar-search">
+        <Icon name="search" size={14} />
+        <input ref={search} type="search" value={query} placeholder={s('searchChats')} aria-label={s('searchChats')} autoComplete="off" spellCheck={false}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && query) {
+              // The first Escape clears the field; the next one closes the drawer.
+              event.preventDefault()
+              event.stopPropagation()
+              setQuery('')
+            } else if (event.key === 'Enter' && !event.nativeEvent.isComposing && found[0]) openFound({ kind: 'chat', id: found[0].id })
+          }} />
+        {query ? (
+          <button type="button" className="icon-button small" onClick={() => { setQuery(''); search.current?.focus() }} aria-label={s('searchClear')} title={s('searchClear')}>
+            <Icon name="close" size={12} />
+          </button>
+        ) : !narrow && <kbd>{isApple ? '⌘K' : 'Ctrl K'}</kbd>}
+      </div>
       <nav className="sidebar-pages">
-        <button type="button" className={'nav-row' + (view.kind === 'overview' ? ' selected' : '')} disabled={!device}
-          aria-current={view.kind === 'overview' ? 'page' : undefined} onClick={() => onView({ kind: 'overview' })}>
+        <button type="button" className={'nav-row' + (onOverview ? ' selected' : '')} disabled={!device}
+          aria-current={onOverview ? 'page' : undefined} onClick={() => onView({ kind: 'overview' })}>
           <Icon name="tray" />
           <span>{s('overview')}</span>
           {waiting > 0 && <span className="nav-badge" aria-label={t(`Ждёт тебя: ${waiting}`, `Waiting for you: ${waiting}`)}>{waiting}</span>}
@@ -187,16 +248,19 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
           <Icon name="compose" />
           <span>{s('newChat')}</span>
         </button>
-        {canSearch && (
-          <button type="button" className={'nav-row' + (view.kind === 'search' ? ' selected' : '')}
-            aria-current={view.kind === 'search' ? 'page' : undefined} onClick={() => onView({ kind: 'search' })}>
-            <Icon name="search" />
-            <span>{s('findInArchive')}</span>
-          </button>
-        )}
       </nav>
       {!anyWeb && state.synced && device && <p className="sidebar-notice">{s('noWebSupport')}</p>}
-      <div className="sidebar-scroll">
+      {searching ? (
+        <div className="sidebar-scroll" role="region" aria-label={s('searchResults')}>
+          {found.slice(0, searchLimit).map((chat) => (
+            <ChatRow key={chat.id} chat={chat} detail={findProject(device!, chat.project)?.name} unread={isChatUnread(chat, state.readCompletions[chatKey(device!.id, chat.id)])}
+              selected={selectedChat === chat.id} active={lastActive[chat.id] ?? chat.updated ?? undefined} onView={openFound} onOpenMenu={openChatMenu} />
+          ))}
+          <p className="sidebar-search-note" role="status">
+            {found.length === 0 ? s('searchEmpty') : found.length > searchLimit ? t(`Показаны ${searchLimit} из ${found.length}. Уточни запрос.`, `Showing ${searchLimit} of ${found.length}. Refine the search.`) : ''}
+          </p>
+        </div>
+      ) : <div className="sidebar-scroll">
         {device && pinnedChats.length > 0 && (
           <>
             <div className="section-header">{s('favorites')}</div>
@@ -208,9 +272,17 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
             </div>
           </>
         )}
-        {device && visibleProjects.length > 0 && <div className="section-header">{s('projects')}</div>}
-        {device && visibleProjects.map((project) => projectGroup(device, project))}
-        {device && hiddenProjects.length > 0 && (
+        {device && visibleProjects.length > 0 && (
+          <div className="section-header sidebar-projects-head">
+            <span>{s('projects')}</span>
+            {narrow && visibleProjects.length > 1 && (
+              <ChoiceMenu icon="folder" label={s('project')} value={filtered?.id ?? ''} onChange={chooseFilter} direction="down" triggerClassName="select-trigger"
+                options={[{ id: '', label: s('allProjects') }, ...visibleProjects.map((project) => ({ id: project.id, label: project.name }))]} />
+            )}
+          </div>
+        )}
+        {device && shownProjects.map((project) => projectGroup(device, project))}
+        {device && !filtered && hiddenProjects.length > 0 && (
           <>
             <button type="button" className="section-header section-toggle" aria-expanded={hiddenOpen} onClick={() => toggleExpansion(hiddenSectionID, hiddenOpen)}>
               <Icon name="chevronRight" size={12} className={'chevron' + (hiddenOpen ? ' open' : '')} />
@@ -220,80 +292,20 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
             {hiddenOpen && hiddenProjects.map((project) => projectGroup(device, project))}
           </>
         )}
-      </div>
+      </div>}
       {device && menuTarget && menuChat && (
         <ChatContextMenu engine={engine} device={device} chat={menuChat} point={menuTarget} onClose={() => setMenuTarget(null)} />
       )}
-      {push?.notice && (
-        <div className="sidebar-push-note" role="status">
-          <span>{s(push.notice)}</span>
-          <button type="button" className="icon-button" onClick={push.clearNotice} aria-label={s('close')} title={s('close')}>
-            <Icon name="close" size={14} />
-          </button>
-        </div>
-      )}
-      <VersionInfo mac={projects.find((project) => project.appVersion)?.appVersion} />
-      <div className="sidebar-dock">
-        <ThemePicker theme={theme} variant="dock" />
-        <button type="button" className="dock-button" onClick={onToggleLanguage} title={s('languageToggleHint')} aria-label={s('languageToggleHint')}>
-          <Icon name="globe" />
-          <span>{s('languageToggle')}</span>
+      <div className="sidebar-footer">
+        <button type="button" className={'nav-row' + (view.kind === 'settings' ? ' selected' : '')}
+          aria-current={view.kind === 'settings' ? 'page' : undefined} onClick={() => onView({ kind: 'settings' })}>
+          <Icon name="gear" />
+          <span>{s('settings')}</span>
         </button>
-        {push && (
-          <button
-            type="button"
-            className={'dock-button icon-only' + (push.status === 'on' ? ' active' : '')}
-            disabled={push.status === 'busy'}
-            aria-pressed={push.status === 'on'}
-            onClick={push.toggle}
-            title={push.status === 'on' ? s('pushDisable') : s('pushEnable')}
-            aria-label={push.status === 'on' ? s('pushDisable') : s('pushEnable')}
-          >
-            <Icon name={push.status === 'denied' || push.status === 'unsupported' ? 'bellOff' : 'bell'} />
-          </button>
-        )}
-        <button type="button" className="dock-button icon-only" onClick={onSignOut} title={s('signOut')} aria-label={s('signOut')}>
-          <Icon name="signOut" />
-        </button>
-        <span className="dock-status" title={state.error ? tx(state.error) : undefined} role="status">
-          <span className={'dot ' + tone} aria-hidden="true" />
-          <span className="ellipsis">{s(connectionText[state.connection])}</span>
-        </span>
       </div>
     </aside>
   )
 })
-
-/** The Mac this site talks to, with its presence; a picker when the account has several. */
-function MacCard({ state, device, onChooseDevice }: { state: EngineState; device: RemoteDevice; onChooseDevice: (id: string) => void }) {
-  const online = state.macs.has(device.id.toLowerCase())
-  const now = useNow(30_000, !online)
-  const seen = !online ? formatRelative(device.seen, now) : null
-  return (
-    <div className="mac-card">
-      <Icon name="desktop" className="mac-icon" />
-      <div className="mac-text">
-        {state.devices.length > 1 ? (
-          <ChoiceMenu
-            label={s('mac')}
-            options={state.devices.map((value) => ({ id: value.id, label: value.name }))}
-            value={device.id}
-            onChange={onChooseDevice}
-            direction="down"
-            triggerClassName="mac-picker-trigger"
-          />
-        ) : (
-          <span className="mac-name ellipsis">{device.name}</span>
-        )}
-        <span className="mac-status ellipsis" aria-label={s('macStatus')}>
-          <span className={'dot ' + (online ? 'ok' : 'off')} aria-hidden="true" />
-          {online ? s('macOnline') : s('macOffline')}
-          {!online && seen ? t(` · был в сети ${seen}`, ` · last seen ${seen}`) : ''}
-        </span>
-      </div>
-    </div>
-  )
-}
 
 interface GroupStatusValue { waiting: boolean; running: boolean; unread: boolean }
 
@@ -384,8 +396,10 @@ const longPressMs = 450
 const longPressMovePx = 10
 const mobileSheetQuery = '(max-width: 640px)'
 
-const ChatRow = memo(function ChatRow({ chat, unread, selected, active, onView, onOpenMenu }: {
+const ChatRow = memo(function ChatRow({ chat, detail, unread, selected, active, onView, onOpenMenu }: {
   chat: RemoteChat
+  /** Shown after the title, e.g. the project of a found chat. */
+  detail?: string
   unread: boolean
   selected: boolean
   active: string | undefined
@@ -469,6 +483,7 @@ const ChatRow = memo(function ChatRow({ chat, unread, selected, active, onView, 
       onTouchCancel={clearTimer}
     >
       <span className="chat-row-title">{title}</span>
+      {detail && <span className="chat-row-detail ellipsis">{detail}</span>}
       {chat.chatSearch === true && <span className="tag">{s('searchBadge')}</span>}
       {chat.pinned === true && <Icon name="pin" size={12} className="chat-row-badge" label={s('pinnedInFavorites')} />}
       {chat.keepActive === true && <Icon name="lock" size={12} className="chat-row-badge" label={s('protectedFromAutoArchive')} />}
@@ -481,7 +496,7 @@ const ChatRow = memo(function ChatRow({ chat, unread, selected, active, onView, 
   )
 })
 
-function ChatContextMenu({ engine, device, chat, point, onClose }: {
+export function ChatContextMenu({ engine, device, chat, point, onClose }: {
   engine: EngineLike
   device: RemoteDevice
   chat: RemoteChat

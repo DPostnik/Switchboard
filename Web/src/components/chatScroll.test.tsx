@@ -11,6 +11,7 @@ import {
   computeAnchoredScrollTop,
   computeOpenScrollTop,
   findUnreadAnchorMessageID,
+  followsBottom,
   isNearBottom,
 } from './chatScroll'
 import type { EngineLike } from './engineLike'
@@ -185,6 +186,13 @@ describe('chatScroll helpers', () => {
     expect(isNearBottom(2000, 1400, 600)).toBe(true)
     expect(isNearBottom(2000, 1321, 600)).toBe(true)
     expect(isNearBottom(2000, 1320, 600)).toBe(false)
+  })
+
+  it('stops following on a small move up, but not when the content became shorter', () => {
+    expect(followsBottom(1400, 2000, 1370, 600)).toBe(false)
+    expect(followsBottom(1300, 2000, 1370, 600)).toBe(true)
+    expect(followsBottom(1400, 1900, 1300, 600)).toBe(true)
+    expect(followsBottom(null, 2000, 1000, 600)).toBe(false)
   })
 
   it('computes anchored scrollTop delta when content above grows or shrinks', () => {
@@ -485,5 +493,67 @@ describe('ChatView scroll behavior on open, hydration, and manual scroll', () =>
     expect(scroller.scrollTop).toBe(880 + expandedOffset)
 
     act(() => { root.unmount() })
+  })
+
+  /** An open chat, measured and aligned once. */
+  function openMeasured(chatID: string, unread: boolean, anchors: Record<string, number> = {}) {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const triggerResize = setupResizeObserverMock()
+    globalThis.requestAnimationFrame = () => 1
+    globalThis.cancelAnimationFrame = () => {}
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    const messages = makeMessages(['user', 'assistant', 'user', 'assistant'])
+    const device = makeDevice(makeChat(chatID, { webMessages: 4, ...(unread ? { unread: true, unreadCompletionID: 'turn:1' } : {}) }))
+    const state = makeState(device, chatID, { messages, loading: false })
+    const engine = makeEngine(() => state)
+    act(() => root.render(<ChatView engine={engine} state={state} device={device} chatID={chatID} onOpen={() => {}} />))
+    const scroller = container.querySelector<HTMLElement>('.transcript')!
+    const resize = (scrollHeight: number) => {
+      mockScrollMetrics(scroller, { scrollHeight, clientHeight: 600 }, anchors)
+      act(() => { triggerResize() })
+    }
+    const scroll = () => act(() => { scroller.dispatchEvent(new Event('scroll')) })
+    resize(3000)
+    return { scroller, resize, scroll, close: () => act(() => root.unmount()) }
+  }
+
+  it('takes only one scroll event for its own scroll, so a return to the same place counts as reading', () => {
+    const { scroller, resize, scroll, close } = openMeasured('chat-consume', true, { 'm-3': 1000 })
+    const opened = 1000 - UNREAD_TOP_OFFSET_PX
+    expect(scroller.scrollTop).toBe(opened)
+    scroll()
+    // A second event at that place is the reader's: the unread anchor no longer holds the transcript.
+    scroll()
+    scroller.scrollTop = opened + 300
+    resize(3400)
+    expect(scroller.scrollTop).toBe(opened + 300)
+    close()
+  })
+
+  it('does not pull back a reader whose scroll event has not arrived yet', () => {
+    for (const [unread, opened, moved] of [[true, 1000 - UNREAD_TOP_OFFSET_PX, 1300], [false, 2400, 2000]] as const) {
+      const { scroller, resize, scroll, close } = openMeasured('chat-pending-' + unread, unread, { 'm-3': 1000 })
+      expect(scroller.scrollTop).toBe(opened)
+      scroll()
+      scroller.scrollTop = moved
+      resize(3400)
+      expect(scroller.scrollTop).toBe(moved)
+      close()
+    }
+  })
+
+  it('leaves the end on a small scroll up and follows again on the way down', () => {
+    const { scroller, resize, scroll, close } = openMeasured('chat-small-up', false)
+    scroll()
+    scroller.scrollTop = 2370
+    scroll()
+    resize(3200)
+    expect(scroller.scrollTop).toBe(2370)
+    scroller.scrollTop = 2590
+    scroll()
+    resize(3300)
+    expect(scroller.scrollTop).toBe(2700)
+    close()
   })
 })

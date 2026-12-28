@@ -8,7 +8,6 @@ import { attentionBadgeCount, syncAppBadge, usePwaUpdate } from '../pwa'
 import { Engine, type EngineState } from '../sync/engine'
 import { purgeTranscriptCache } from '../sync/transcriptCache'
 import { ChatView } from './ChatView'
-import { waitingCount } from '../protocol/overview'
 import type { EngineLike } from './engineLike'
 import { EmptyState } from './EmptyState'
 import { Icon } from './Icon'
@@ -16,13 +15,14 @@ import { OverviewPage } from './OverviewPage'
 import { NewChatForm } from './NewChatForm'
 import { ensureRootHistoryEntry, navigateToView, parseHash, type View } from './routing'
 import { SearchForm } from './SearchForm'
+import { SettingsPage } from './SettingsPage'
 import { Sidebar } from './Sidebar'
 import { store, stored } from './storage'
 import type { ThemeController } from './theme'
 import { ShellContext, Toolbar } from './Toolbar'
 import { formatRelative } from './format'
 import { useEngineSelector, shallowEqual } from './useEngineSelector'
-import { useMediaQuery, useVisualViewportHeight } from './useMediaQuery'
+import { narrowQuery, useMediaQuery, useVisualViewportHeight } from './useMediaQuery'
 import { useNow } from './useNow'
 import { useReachability, useRestart } from './useReachability'
 
@@ -62,8 +62,6 @@ export function Workspace({ client, owner, lang, theme, onToggleLanguage }: Prop
   return <WorkspaceShell engine={engine} lang={lang} theme={theme} onToggleLanguage={onToggleLanguage} onSignOut={signOut} push={push} />
 }
 
-/** Narrow windows show the sidebar as a drawer over the content. */
-const narrowQuery = '(max-width: 900px)'
 /** Large phones in landscape are wider than the drawer layout but still have an on-screen keyboard. */
 const phoneLandscapeQuery = '(max-width: 950px) and (max-height: 500px)'
 
@@ -176,8 +174,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   const chooseDevice = useCallback((id: string) => {
     store('switchboard.device', id)
     setDeviceChoice(id)
-    setView({ kind: 'none' })
-  }, [setView])
+  }, [])
   const chooseProject = useCallback((id: string) => {
     store('switchboard.project', id)
     setProjectChoiceState(id)
@@ -200,31 +197,15 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   const seen = reach === 'mac' ? formatRelative(device?.seen, now) : null
 
   let main
-  if (!state.synced) main = <Page title={s('appName')}><EmptyState icon="desktop" title={state.error ? tx(state.error) : s('waitingForData')} busy={!state.error} /></Page>
+  // Before the sync check: signing out must work without a connection or a Mac.
+  if (view.kind === 'settings') main = <SettingsPage lang={lang} theme={theme} push={push} connection={state.connection} error={state.error} device={device} devices={state.devices}
+    online={device !== undefined && state.macs.has(device.id.toLowerCase())} onChooseDevice={chooseDevice} onToggleLanguage={onToggleLanguage} onSignOut={onSignOut} />
+  else if (!state.synced) main = <Page title={s('appName')}><EmptyState icon="desktop" title={state.error ? tx(state.error) : s('waitingForData')} busy={!state.error} /></Page>
   else if (!device) main = <Page title={s('appName')}><EmptyState icon="desktop" title={s('noMacs')} /></Page>
-  else if (view.kind === 'new') main = <WithEngineState key="new" engine={engine} isEqual={sameFormState}>{(full) => <NewChatForm key={device.id + '|' + draftStart} engine={engine} state={full} device={device} projects={newChatProjects} project={draftProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>
+  else if (view.kind === 'new') main = <WithEngineState key="new" engine={engine} isEqual={sameFormState}>{(full) => <NewChatForm key={device.id + '|' + draftStart} engine={engine} state={full} device={device} projects={newChatProjects} project={draftProject} onSelectProject={chooseProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>
   else if (view.kind === 'search') main = <WithEngineState key="search" engine={engine} isEqual={sameFormState}>{(full) => <SearchForm engine={engine} state={full} device={device} initialProject={selectedProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>
-  else if (view.kind === 'overview') main = <WithEngineState key="overview" engine={engine} isEqual={sameOverviewState}>{(full) => <OverviewPage engine={engine} state={full} device={device} onOpen={openChat} />}</WithEngineState>
   else if (view.kind === 'chat') main = <ChatView key={device.id + '|' + view.id} engine={engine} device={device} chatID={view.id} covered={narrow && drawerOpen} onOpen={openChat} />
-  else {
-    const canCreate = device.snapshot.projects.some((project) => project.canUseWeb === true && project.canCreateChat !== false)
-    const canSearch = device.snapshot.projects.some((project) => project.canUseWeb === true && project.canSearchChats === true)
-    const waiting = waitingCount(device)
-    main = (
-      <Page title={s('appName')} subtitle={device.name}>
-        <EmptyState icon="bubbles" title={s('emptyTitle')} text={s('selectChat')}>
-          {waiting > 0 && (
-            <button type="button" className="button primary" onClick={() => setView({ kind: 'overview' })}>
-              {`${s('overview')} (${waiting})`}
-            </button>
-          )}
-          {narrow && <button type="button" className={waiting > 0 ? 'button' : 'button primary'} onClick={() => setDrawerOpen(true)}>{s('openChats')}</button>}
-          {canCreate && <button type="button" className="button" onClick={() => setView({ kind: 'new' })}>{s('newChat')}</button>}
-          {canSearch && <button type="button" className="button" onClick={() => setView({ kind: 'search' })}>{s('findInArchive')}</button>}
-        </EmptyState>
-      </Page>
-    )
-  }
+  else main = <WithEngineState key="overview" engine={engine} isEqual={sameOverviewState}>{(full) => <OverviewPage key={device.id} engine={engine} state={full} device={device} covered={narrow && drawerOpen} onOpen={openChat} />}</WithEngineState>
 
   const shell = useMemo(() => ({ sidebarVisible, toggleSidebar }), [sidebarVisible, toggleSidebar])
   const className = ['app', narrow ? 'narrow' : 'wide', sidebarVisible ? 'sidebar-shown' : 'sidebar-hidden'].join(' ')
@@ -232,7 +213,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
     <ShellContext.Provider value={shell}>
       <div className={className} data-lang={lang}>
         <Sidebar engine={engine} device={device} selectedProject={view.kind === 'new' ? draftProject?.id ?? '' : selectedProject} onSelectProject={selectSidebarProject} view={view} onView={setView}
-          onChooseDevice={chooseDevice} onSignOut={onSignOut} onToggleLanguage={onToggleLanguage} theme={theme} push={push} narrow={narrow} onCloseDrawer={closeDrawer} hidden={!sidebarVisible} />
+          narrow={narrow} onCloseDrawer={closeDrawer} hidden={!sidebarVisible} />
         {narrow && <div className="scrim" onClick={closeDrawer} aria-hidden="true" />}
         <main className="main">
           {pwaUpdate.updateAvailable && (

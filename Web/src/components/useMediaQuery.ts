@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
 
+/** Narrow windows show the sidebar as a drawer over the content, and Overview one pane at a time. */
+export const narrowQuery = '(max-width: 900px)'
+
 /** Whether a CSS media query matches, following changes. */
 export function useMediaQuery(query: string): boolean {
   const subscribe = useCallback((listener: () => void) => {
