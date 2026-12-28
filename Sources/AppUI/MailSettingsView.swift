@@ -125,20 +125,20 @@ struct MailSettingsView: View {
         }
         .onAppear { loadFromModel() }
         .onChange(of: config.email) { _, newValue in
-            hasStoredPassword = MailKeychain.load(account: newValue) != nil
+            hasStoredPassword = MailKeychain.isStored(account: newValue)
         }
     }
 
     private func loadFromModel() {
         config = model.state.mailAccount ?? MailAccountConfig()
-        hasStoredPassword = MailKeychain.load(account: config.normalizedEmail) != nil
+        hasStoredPassword = MailKeychain.isStored(account: config.normalizedEmail)
     }
 
     private func save() async {
         let trimmedPassword = passwordInput.trimmingCharacters(in: .whitespacesAndNewlines)
         await model.saveMailAccount(config, password: trimmedPassword.isEmpty ? nil : trimmedPassword)
         passwordInput = ""
-        hasStoredPassword = MailKeychain.load(account: config.normalizedEmail) != nil
+        hasStoredPassword = MailKeychain.isStored(account: config.normalizedEmail)
         statusIsError = false
         statusMessage = L10n.text("Настройки почты сохранены.", "Mail settings saved.")
     }

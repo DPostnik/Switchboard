@@ -445,11 +445,11 @@ private actor CookieWriteProbe {
     try Data(#"{"site":"not a domain","profile":"Default"}"#.utf8).write(to: root.appendingPathComponent("environments/x.json"))
     let key = try #require(PolicySigning.memoryKey)
     // A key already exists: nothing is blessed.
-    #expect(try ChromeSessionImportPolicy.adoptExistingPolicies(browserRoot: root, existingKey: { key }, createKey: { key }).isEmpty)
+    #expect(try ChromeSessionImportPolicy.adoptExistingPolicies(browserRoot: root, keyExists: { true }, createKey: { key }).isEmpty)
     #expect(throws: ChromeCookieError.unsignedPolicy) { try ChromeSessionImportPolicy.loadShared(browserRoot: root) }
     // First creation: both existing files are signed in place.
     var created = 0
-    let signed = try ChromeSessionImportPolicy.adoptExistingPolicies(browserRoot: root, existingKey: { nil }, createKey: { created += 1; return key })
+    let signed = try ChromeSessionImportPolicy.adoptExistingPolicies(browserRoot: root, keyExists: { false }, createKey: { created += 1; return key })
     #expect(created == 1 && Set(signed) == [root.path, environment.path])
     #expect(try ChromeSessionImportPolicy.loadShared(browserRoot: root)?.coversAnySite == true)
     #expect(try ChromeSessionImportPolicy.load(environment: environment)?.site == "linkedin.com")

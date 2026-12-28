@@ -111,10 +111,10 @@ extension ChromeSessionImportPolicy {
     /// Returns the folders whose files were signed.
     @discardableResult
     public static func adoptExistingPolicies(browserRoot: URL = BrowserEnvironmentStore.directory) throws -> [String] {
-        try adoptExistingPolicies(browserRoot: browserRoot, existingKey: PolicySigning.existingKey, createKey: PolicySigning.key)
+        try adoptExistingPolicies(browserRoot: browserRoot, keyExists: PolicySigning.keyExists, createKey: PolicySigning.key)
     }
-    static func adoptExistingPolicies(browserRoot: URL, existingKey: () throws -> SymmetricKey?, createKey: () throws -> SymmetricKey) throws -> [String] {
-        guard try existingKey() == nil else { return [] }
+    static func adoptExistingPolicies(browserRoot: URL, keyExists: () throws -> Bool, createKey: () throws -> SymmetricKey) throws -> [String] {
+        guard try !keyExists() else { return [] }
         let key = try createKey()
         var folders = [browserRoot]
         let environments = browserRoot.appendingPathComponent("environments")
@@ -148,6 +148,15 @@ enum PolicySigning {
     static let memoryKey: SymmetricKey? = Bundle.main.bundleURL.pathExtension == "app"
         ? nil : SymmetricKey(data: SHA256.hash(data: Data("switchboard-unit-test-policy-key".utf8)))
 
+    /// Runs at every launch, so it must not read the key: reading can make macOS ask the user.
+    static func keyExists() throws -> Bool {
+        if memoryKey != nil { return true }
+        switch KeychainPresence.status(service: service, account: account) {
+        case errSecSuccess: return true
+        case errSecItemNotFound: return false
+        default: throw ChromeCookieError.keychain
+        }
+    }
     static func existingKey() throws -> SymmetricKey? {
         if let memoryKey { return memoryKey }
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,

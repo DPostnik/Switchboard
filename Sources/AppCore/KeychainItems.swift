@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import AgentContract
 
 /// Named Keychain items a project grants to its agents (user decision 2026-11-12). Under the external boundary the mediated
@@ -199,5 +200,13 @@ public enum ProxyCredentialRule {
             return "keyring://\(service)/\(encoded)"
         }
         return "keyring://\(service)"
+    }
+}
+
+/// Looks an app-owned item up without its secret: macOS checks the item's access list only when the secret is read.
+enum KeychainPresence {
+    static func status(service: String, account: String) -> OSStatus {
+        SecItemCopyMatching([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                             kSecAttrAccount as String: account, kSecMatchLimit as String: kSecMatchLimitOne] as CFDictionary, nil)
     }
 }

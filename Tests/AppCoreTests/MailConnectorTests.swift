@@ -30,10 +30,17 @@ import AgentContract
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
 
-    let broker = MailBroker(root: dir, passwordLoader: { account in
-        account == "dev@gmail.com" ? "app-pass-1234" : nil
-    })
+    // A grant only needs to know that a password is saved. Reading it for every chat would make macOS ask each time.
+    let broker = MailBroker(root: dir, passwordLoader: { _ in
+        Issue.record("a grant read the mail password")
+        return nil
+    }, passwordStored: { $0 == "dev@gmail.com" })
     let account = MailAccountConfig(enabled: true, preset: .gmail, email: "dev@gmail.com")
+    await broker.configure(account: account)
+
+    // No saved password -> no grant.
+    await broker.configure(account: MailAccountConfig(enabled: true, preset: .gmail, email: "other@gmail.com"))
+    #expect(try await broker.grant(chat: "chat-1", connectors: .read, scheduled: false) == nil)
     await broker.configure(account: account)
 
     // Connectors off -> no grant.

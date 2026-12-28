@@ -93,6 +93,12 @@ public struct MailAccountConfig: Codable, Equatable, Sendable {
 public enum MailKeychain {
     public static let service = AppIdentity.keychainMailService + ".v1"
 
+    /// Whether a password is saved, without reading it, so macOS has nothing to ask the user about.
+    public static func isStored(account: String) -> Bool {
+        let key = account.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !key.isEmpty && KeychainPresence.status(service: service, account: key) == errSecSuccess
+    }
+
     public static func load(account: String) -> String? {
         let key = account.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !key.isEmpty else { return nil }
@@ -173,6 +179,7 @@ public actor MailBroker {
 
     private let root: URL
     private let passwordLoader: @Sendable (String) -> String?
+    private let passwordStored: @Sendable (String) -> Bool
     private var account: MailAccountConfig?
     private var grantsByToken: [String: ActiveGrant] = [:]
     private var tokenByChat: [String: String] = [:]
@@ -181,8 +188,10 @@ public actor MailBroker {
     private var acceptTask: Task<Void, Never>?
 
     public init(root: URL = MailBroker.directory,
-                passwordLoader: @escaping @Sendable (String) -> String? = { MailKeychain.load(account: $0) }) {
+                passwordLoader: @escaping @Sendable (String) -> String? = { MailKeychain.load(account: $0) },
+                passwordStored: @escaping @Sendable (String) -> Bool = { MailKeychain.isStored(account: $0) }) {
         self.root = root
+        self.passwordStored = passwordStored
         self.passwordLoader = passwordLoader
     }
 
@@ -198,7 +207,7 @@ public actor MailBroker {
 
     public func hasUsableAccount() -> Bool {
         guard let account, account.isComplete else { return false }
-        return passwordLoader(account.normalizedEmail) != nil
+        return passwordStored(account.normalizedEmail)
     }
 
     /// Issues or updates a per-chat capability file for `MailRuntime/server.py`, or revokes it when
@@ -246,7 +255,7 @@ public actor MailBroker {
                 NSLocalizedDescriptionKey: L10n.text("Заполни адрес почты и IMAP-сервер.", "Fill in the email address and IMAP host.")
             ])
         }
-        guard passwordLoader(account.normalizedEmail) != nil else {
+        guard passwordStored(account.normalizedEmail) else {
             throw NSError(domain: AppIdentity.keychainMailService, code: 2, userInfo: [
                 NSLocalizedDescriptionKey: L10n.text("Пароль приложения не сохранён в Связке ключей.", "App password is not saved in Keychain.")
             ])
