@@ -1357,4 +1357,120 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         #expect(finishedFixture.model.autoReadyOverviewItems().isEmpty)
         await finishedFixture.finish()
     }
+
+    // MARK: Auto-reconciliation of landed / closed runs
+
+    @Test func autoReconcileClearsClosedBacklogItemAndCleansOnlyCleanCheckouts() async throws {
+        // 1) Clean committed checkout whose backlog item is closed -> cleared and checkout removed.
+        let cleanFixture = try await Fixture(["CleanItem", "KeepOpen"]), cleanExecutor = cleanFixture.executor
+        let cleanRun = try await cleanFixture.store(.branchReady, title: "CleanItem", clone: true)
+        let keepRun = try await cleanFixture.store(.branchReady, title: "KeepOpen", clone: true)
+        let cleanPath = try #require(cleanRun.clonePath)
+        try cleanFixture.write("A.swift", "let value = 2\n", in: cleanPath)
+        _ = try await cleanFixture.git(["add", "-A"], in: cleanPath)
+        _ = try await cleanFixture.git(["commit", "-q", "-m", "clean work"], in: cleanPath)
+
+        // Close CleanItem (remove from open items in BACKLOG.md), keep KeepOpen open.
+        try cleanFixture.write("BACKLOG.md", Fixture.backlog(["KeepOpen"]))
+        try await cleanFixture.start()
+        try await cleanFixture.look()
+        #expect(cleanExecutor.run(cleanRun.runID) == nil)
+        #expect(try await cleanFixture.ledger.backlogRun(cleanRun.runID)?.state == .mergedByUser)
+        #expect(!FileManager.default.fileExists(atPath: cleanPath))
+        // Open unmerged run stays visible with its checkout intact.
+        #expect(cleanExecutor.run(keepRun.runID)?.state == .branchReady)
+        #expect(FileManager.default.fileExists(atPath: try #require(keepRun.clonePath)))
+        await cleanFixture.finish()
+
+        // 2) Dirty uncommitted checkout whose backlog item is closed -> card cleared, dirty checkout preserved on disk.
+        let dirtyFixture = try await Fixture(["DirtyItem"]), dirtyExecutor = dirtyFixture.executor
+        let dirtyRun = try await dirtyFixture.store(.quarantined, title: "DirtyItem", clone: true) { $0.quarantineReason = .testsFailed }
+        let dirtyPath = try #require(dirtyRun.clonePath)
+        try dirtyFixture.write("A.swift", "uncommitted edit\n", in: dirtyPath)
+        try dirtyFixture.write("BACKLOG.md", "")
+        try await dirtyFixture.start()
+        try await dirtyFixture.look()
+        #expect(dirtyExecutor.run(dirtyRun.runID) == nil)
+        #expect(try await dirtyFixture.ledger.backlogRun(dirtyRun.runID)?.state == .mergedByUser)
+        #expect(FileManager.default.fileExists(atPath: dirtyPath))
+        await dirtyFixture.finish()
+
+        // 3) Unavailable hub source does NOT falsely clear a hub run.
+        let hubFixture = try await Fixture(["HubItem"]), hubExecutor = hubFixture.executor
+        let hubKey = AutonomyBacklogKey.itemKey(projectID: hubFixture.project.id, source: "hub", section: "switchboard", title: "HubItem")
+        let hubHash = AutonomyBacklogKey.contentHash(title: "HubItem", details: "text")
+        let hubRow = AutonomyBacklogWorkItem(itemKey: hubKey, projectID: hubFixture.project.id, source: "hub", section: "switchboard",
+                                             title: "HubItem", contentHash: hubHash, backlogStatus: .ready, statusProvenance: .userUI, updatedAt: Date())
+        try await hubFixture.ledger.upsertBacklogWorkItem(hubRow)
+        let hubRun = Run(itemKey: hubRow.itemKey, projectID: hubFixture.project.id, contentHash: hubRow.contentHash, state: .branchReady, baseBranch: "main", baseSHA: hubFixture.base, createdAt: Date())
+        #expect(try await hubFixture.ledger.claimBacklogRun(hubRun) == .claimed)
+        // listOverride returns only local source (hub unavailable) with empty items.
+        hubFixture.model.autonomyBacklogGrooming.listOverride = { _ in BacklogHostSnapshot(items: [], sources: ["local"]) }
+        try await hubFixture.start()
+        try await hubFixture.look()
+        #expect(hubExecutor.run(hubRun.runID)?.state == .branchReady)
+        await hubFixture.finish()
+    }
+
+    @Test func autoReconcileClearsExternallyMergedBranchAndCherryPickedTree() async throws {
+        // 1) Run whose branch is already an ancestor of main -> auto-cleared even while backlog item is still open.
+        let mergedFixture = try await Fixture(["MergedItem", "UnmergedItem"]), mergedExecutor = mergedFixture.executor
+        let mergedRun = try await mergedFixture.store(.branchReady, title: "MergedItem", clone: true)
+        let unmergedRun = try await mergedFixture.store(.branchReady, title: "UnmergedItem", clone: true)
+        let branchName = try #require(mergedRun.branch)
+        try await mergedFixture.git(["checkout", "-q", "-b", branchName])
+        try mergedFixture.write("A.swift", "let value = 2\n")
+        _ = try await mergedFixture.commit("external branch work")
+        try await mergedFixture.git(["checkout", "-q", "main"])
+        try await mergedFixture.git(["merge", "-q", "--no-ff", branchName, "-m", "Merge external branch"])
+
+        try await mergedFixture.start()
+        try await mergedFixture.look()
+        #expect(mergedExecutor.run(mergedRun.runID) == nil)
+        #expect(try await mergedFixture.ledger.backlogRun(mergedRun.runID)?.state == .mergedByUser)
+        #expect(!FileManager.default.fileExists(atPath: try #require(mergedRun.clonePath)))
+        // Open unmerged run stays visible.
+        #expect(mergedExecutor.run(unmergedRun.runID)?.state == .branchReady)
+        await mergedFixture.finish()
+
+        // 2) Run whose branch and checkout were deleted externally (with no candidateTree) -> auto-cleared.
+        let absentFixture = try await Fixture(["AbsentItem"]), absentExecutor = absentFixture.executor
+        let absentRun = try await absentFixture.store(.quarantined, title: "AbsentItem", clone: true) { $0.quarantineReason = .mergeConflict }
+        try FileManager.default.removeItem(atPath: try #require(absentRun.clonePath))
+        try await absentFixture.start()
+        try await absentFixture.look()
+        #expect(absentExecutor.run(absentRun.runID) == nil)
+        #expect(try await absentFixture.ledger.backlogRun(absentRun.runID)?.state == .mergedByUser)
+        await absentFixture.finish()
+
+        // 3) Cherry-picked run whose candidateTree changes are already in main -> auto-cleared even when commit SHA differs.
+        let cherryFixture = try await Fixture(["CherryItem"]), cherryExecutor = cherryFixture.executor
+        try await cherryFixture.confirm("CherryItem")
+        try await cherryFixture.start()
+        let cherryRun = try await cherryFixture.reach(.branchReadyUnverified)
+        #expect(cherryRun.candidateTree != nil)
+        // Apply the exact same edit directly to main as a new commit (simulating cherry-pick / squash merge).
+        try cherryFixture.write("A.swift", "let value = 2\n")
+        _ = try await cherryFixture.commit("cherry-pick into main")
+        try await cherryFixture.look()
+        #expect(cherryExecutor.run(cherryRun.runID) == nil)
+        #expect(try await cherryFixture.ledger.backlogRun(cherryRun.runID)?.state == .mergedByUser)
+        await cherryFixture.finish()
+    }
+
+    @Test func autoReconcileNeverClearsRunningRunWhileInProgress() async throws {
+        let fixture = try await Fixture(["RunningItem"]), executor = fixture.executor, gate = Gate()
+        try await fixture.confirm("RunningItem")
+        fixture.work = { _ in await gate.pass(); return .finished }
+        try await fixture.start()
+        try await fixture.eventually { executor.runs.first?.state == .running }
+        let running = try #require(executor.runs.first)
+        #expect(!Executor.isAutoReconcilable(running.state))
+        // Trigger a look while running — run stays active.
+        executor.reconcile()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(executor.run(running.runID)?.state == .running)
+        gate.isOpen = true
+        await fixture.finish()
+    }
 }

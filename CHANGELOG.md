@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Automatically reconcile and clear non-active Autonomous Backlog Run cards on app startup, when viewing runs, and during periodic sweeps once their backlog item is closed or their branch/changes have been merged into `main`, safely cleaning up clean/merged checkouts while preserving active runs and open unmerged work.
+
 - Render Mermaid diagram code blocks visually in Mac and Web chat transcripts using bundled Mermaid JS, with source toggle, copy, zoom/expand controls, raw streaming view, and syntax error notices.
 
 - Local UI action and UX friction tracking across Mac and Web (`ui-actions.sqlite`, 30-day auto-rotation, stable screen/element IDs and timestamps, no message contents or secrets), plus the read-only `query_ui_actions` MCP tool (`summary`, `events`, and `flows` modes) for on-demand workflow analysis.

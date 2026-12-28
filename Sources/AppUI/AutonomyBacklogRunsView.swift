@@ -45,6 +45,7 @@ struct AutonomyBacklogRunsView: View {
                     if !stopped.isEmpty { section(L10n.text("Остановлено — нужно решение", "Stopped — needs a decision"), stopped.count) { rows(stopped, content: stoppedRow) } }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
+            .onAppear { if !executor.runs.isEmpty { executor.reconcile() } }
             .confirmationDialog(Text(verbatim: confirming.map { Self.confirmTitle($0) } ?? ""), isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
                                 titleVisibility: .visible, presenting: confirming) { branch in
                 Button(Self.confirmButton(branch)) { deliver(branch, confirmed: true) }

@@ -758,6 +758,170 @@ extension WorkspaceModel {
         return item.fileTag == .ready && (row == nil || row?.statusProvenance == .fileTag) ? .needsConfirmation : nil
     }
 
+    /// Non-active runs waiting for user action that can be automatically reconciled when their item is closed or branch is externally merged.
+    static func isAutoReconcilable(_ state: State) -> Bool {
+        switch state {
+        case .branchReady, .branchReadyUnverified, .quarantined, .cancelled, .publishedClosePending, .installedUnpublished: true
+        default: false
+        }
+    }
+
+    /// True when the run's backlog source was read and its item is no longer open (closed/removed or pending close).
+    private func isBacklogItemClosed(_ run: Run, _ row: AutonomyBacklogWorkItem?, in snapshot: BacklogHostSnapshot) -> Bool {
+        let requiredSources: Set<String>
+        if let source = row?.source {
+            requiredSources = [source]
+        } else {
+            requiredSources = model.backlogHub != nil ? ["local", "hub"] : ["local"]
+        }
+        guard requiredSources.isSubset(of: snapshot.sources) else { return false }
+        let same = snapshot.items.filter { $0.itemKey == run.itemKey }
+        if same.count == 1 { return same[0].pendingClose }
+        if same.count > 1 { return false }
+        if let moved = snapshot.items.first(where: { $0.contentHash == run.contentHash }) { return moved.pendingClose }
+        return true
+    }
+
+    /// Automatically clears non-active runs whose backlog item is closed or whose branch/changes have already landed in the base branch.
+    private func reconcileLandedRuns(_ project: Project, _ rows: [String: AutonomyBacklogWorkItem], _ snapshot: BacklogHostSnapshot?) async {
+        let candidates = runs.filter { run in
+            run.projectID == project.id
+                && Self.isAutoReconcilable(run.state)
+                && !provisional.contains(run.runID)
+                && !acting.contains(run.runID)
+                && tasks[run.runID] == nil
+                && (run.state != .installedUnpublished || run.revertNonce == nil)
+                && run.chatID.map { model.isBusy(threadID: $0) || model.isSending(threadID: $0) } != true
+        }
+        guard !candidates.isEmpty else { return }
+        var repository: String?
+        var targetCache: [String: [String]] = [:]
+        var clearedAny = false
+
+        for run in candidates {
+            guard !Task.isCancelled, let current = self.run(run.runID), current.state == run.state else { continue }
+            if let snapshot, isBacklogItemClosed(current, rows[current.itemKey], in: snapshot) {
+                await clearReconciledRun(current, project: project, reason: "backlog_closed", isMerged: false)
+                clearedAny = true
+                continue
+            }
+            // `.publishedClosePending` is already known to be merged and specifically waits for its backlog item to close.
+            guard current.state != .publishedClosePending else { continue }
+            if repository == nil {
+                repository = (try? await AutonomyBacklogClone.locate(project).repository) ?? project.path
+            }
+            guard let repo = repository else { continue }
+            let targets: [String]
+            if let cached = targetCache[current.baseBranch] {
+                targets = cached
+            } else {
+                targets = await resolvedBaseTargets(baseBranch: current.baseBranch, in: repo)
+                targetCache[current.baseBranch] = targets
+            }
+            if let reason = await externallyMergedReason(current, in: repo, targets: targets) {
+                await clearReconciledRun(current, project: project, reason: reason, isMerged: true)
+                clearedAny = true
+            }
+        }
+        if clearedAny {
+            model.overviewChanges.send()
+            model.mobileRemote.requestPublication(immediate: true)
+        }
+    }
+
+    private func resolvedBaseTargets(baseBranch: String, in repository: String) async -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        let refs = [
+            baseBranch.isEmpty ? nil : "refs/heads/" + baseBranch,
+            "HEAD",
+            baseBranch.isEmpty ? nil : "refs/remotes/origin/" + baseBranch,
+        ].compactMap(\.self)
+        for ref in refs {
+            if let commit = try? await AutonomyGit.text(["rev-parse", "--verify", ref + "^{commit}"], in: repository),
+               !commit.isEmpty, seen.insert(commit).inserted {
+                result.append(commit)
+            }
+        }
+        return result
+    }
+
+    private func isCloneClean(_ clone: String) async -> Bool {
+        guard AutonomyBacklogClone.tampering(in: clone) == nil else { return false }
+        return (try? await AutonomyGit.run(["status", "--porcelain", "--untracked-files=all"], in: clone).isEmpty) == true
+    }
+
+    private func externallyMergedReason(_ run: Run, in repository: String, targets: [String]) async -> String? {
+        func isMergedCommit(_ commit: String) async -> Bool {
+            guard !commit.isEmpty, commit != run.workerBaseSHA else { return false }
+            for target in targets {
+                if await model.worktrees.isAncestor(commit, of: target, in: repository) == true { return true }
+            }
+            return false
+        }
+
+        if let commit = run.expectedPublishedCommit ?? run.publishedCommit, await isMergedCommit(commit) {
+            return "commit_ancestor"
+        }
+        if let branch = run.branch, !branch.isEmpty,
+           let branchCommit = try? await AutonomyGit.text(["rev-parse", "--verify", "refs/heads/\(branch)^{commit}"], in: repository),
+           await isMergedCommit(branchCommit) {
+            return "branch_ancestor"
+        }
+        if let clone = run.clonePath, FileManager.default.fileExists(atPath: clone),
+           AutonomyBacklogClone.tampering(in: clone) == nil,
+           let cloneCommit = try? await AutonomyGit.text(["rev-parse", "--verify", "HEAD^{commit}"], in: clone),
+           await isCloneClean(clone),
+           await isMergedCommit(cloneCommit) {
+            return "clone_head_ancestor"
+        }
+        if let tree = run.candidateTree, !tree.isEmpty, !run.baseSHA.isEmpty,
+           let files = try? await AutonomyGit.changedFiles(from: run.baseSHA, to: tree, in: repository), !files.isEmpty {
+            for target in targets where target != run.baseSHA {
+                if (try? await AutonomyGit.run(["diff", "--quiet", "--no-ext-diff", "--ignore-submodules=none", target, tree, "--"] + files, in: repository)) != nil {
+                    return "tree_in_base"
+                }
+            }
+        }
+        if let branch = run.branch, !branch.isEmpty, let clone = run.clonePath, !clone.isEmpty,
+           !FileManager.default.fileExists(atPath: clone),
+           (try? await AutonomyGit.text(["rev-parse", "--verify", "refs/heads/\(branch)^{commit}"], in: repository)) == nil,
+           run.candidateTree == nil {
+            return "branch_and_clone_absent"
+        }
+        return nil
+    }
+
+    private func clearReconciledRun(_ run: Run, project: Project, reason: String, isMerged: Bool) async {
+        let targetState: State = (run.state == .publishedClosePending && run.batchID != nil) ? .published : .mergedByUser
+        if run.state == .installedUnpublished {
+            await discardStage(nonce: nil, batch: run.batchID, run, "reconciled_" + reason)
+        }
+        guard await move(run.runID, to: targetState, from: run.state) else { return }
+        AppLog.lifecycle.notice("Auto-reconciled backlog run \(run.runID.uuidString.prefix(8), privacy: .public) (\(run.state.rawValue, privacy: .public) -> \(targetState.rawValue, privacy: .public), reason: \(reason, privacy: .public), branch: \(run.branch ?? "-", privacy: .public))")
+        if let path = run.clonePath {
+            if FileManager.default.fileExists(atPath: path) {
+                let canClean: Bool
+                if isMerged {
+                    canClean = true
+                } else {
+                    canClean = await isCloneClean(path)
+                }
+                if canClean {
+                    await deleteFolder(path)
+                    await removeLeftovers(of: run.itemKey, besides: nil)
+                } else {
+                    AppLog.lifecycle.notice("Kept dirty backlog checkout during auto-reconcile: \(run.runID.uuidString.prefix(8), privacy: .public)")
+                }
+            } else {
+                await removeLeftovers(of: run.itemKey, besides: nil)
+            }
+        } else {
+            await removeLeftovers(of: run.itemKey, besides: nil)
+        }
+        await archive(run.chatID)
+    }
+
     /// The table of reactions to an edit: work that nobody saw yet ends, a finished branch stays but counts as out of date.
     private func react(_ project: Project, _ rows: [String: AutonomyBacklogWorkItem], _ snapshot: BacklogHostSnapshot) async {
         for run in runs where run.projectID == project.id && !provisional.contains(run.runID) && !acting.contains(run.runID) && Self.isChanged(run, rows[run.itemKey], in: snapshot) {
@@ -832,6 +996,8 @@ extension WorkspaceModel {
             let byKey = Dictionary(rows.map { ($0.itemKey, $0) }) { first, _ in first }
             for row in rows where titles[row.itemKey] != row.title { titles[row.itemKey] = row.title }
             let snapshot = try? await list(project)
+            guard !Task.isCancelled else { return }
+            await reconcileLandedRuns(project, byKey, snapshot)
             guard !Task.isCancelled else { return }
             if let snapshot {
                 await react(project, byKey, snapshot)
