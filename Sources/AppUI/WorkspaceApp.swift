@@ -275,9 +275,7 @@ private struct MainWindowContent: View {
                     if let model { TurnChangesWindow.show(changes, chatID: chatID, model: model, file: file) }
                 }
                 TurnChangesWindow.showMainWindow = { [weak delegate] in delegate?.showMainWindow() }
-                TranscriptImagePaths.openImage = { [weak model] url in
-                    ImageViewerState.shared.show(url, gallery: model.map { ImageViewerState.gallery($0.transcript.displayItems(project: $0.projectID, chat: $0.chatID)) } ?? [])
-                }
+                TranscriptImagePaths.openImage = { ImageViewerState.shared.show($0, gallery: $1) }
                 EditorLauncher.projectFolders = { [weak model] in
                     guard let model else { return [] }
                     return model.state.projects.map(\.path) + model.state.chats.compactMap { $0.worktree?.workingDirectory }

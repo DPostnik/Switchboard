@@ -4,6 +4,14 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added an image gallery: images an agent links to show as previews under the answer, inside Markdown tables and in documents, and open in one viewer with a filmstrip, zoom, 1:1 and copy.
+
+- Added keyboard control of the image viewer: `⌘Y` opens the chat's latest images, arrows, Home and End step, `+`, `−`, `0` and `1` zoom, Shift+arrows pan, `⌘C` copies, Esc or Space closes.
+
+- Fixed embedded images that stayed a text link until the message was drawn again, and Overview coordinator images that opened in Preview.
+
+- Web: several images of a message show as a grid and open in one viewer with arrows, swipe, pinch zoom and a filmstrip.
+
 - Redesigned Switchboard Web for phone and desktop: compact non-blocking `HandoffCard` and `HandoffPlanCard` pills with bottom-sheet/modal editors, collapsible `ApprovalCard` and `QuestionCard` dock cards, long-chat scroll-jump fix, explicit project picker in New Chat, clean active chat without noisy elapsed timers, Overview as the default landing screen with a compact project dropdown, focused 1-at-a-time Decisions modal, embedded Overview Coordinator chat, 0-token sidebar search (`⌘K`), and a dedicated Settings view.
 
 - Autonomous backlog pipeline: verify and publish Web-only changes via `verify-project.py` (`needs_live: false`, no macOS restart) with read-only `Web/node_modules` lockfile validation, TS test-weakening checks, clone ancestor exclusion in `accessProject`, 30s startup connect timeout, debounced limit-refresh reconcile, full circuit-breaker wakeups, and `AutoArchive` backlog chat shielding.

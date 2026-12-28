@@ -122,7 +122,7 @@ public struct NativeTranscript: NSViewRepresentable {
         var styleGeneration: Int
         var baseDirectory: String?
         var source: String?
-        var hasSources: Bool
+        var hasFooter: Bool
     }
     private var incrementalState: IncrementalItemState?
     fileprivate struct GroupingMemo {
@@ -292,6 +292,8 @@ public struct NativeTranscript: NSViewRepresentable {
                                                name: NSWindow.didBecomeKeyNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(scheduleReadCheck),
                                                name: NSApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(imageLoaded),
+                                               name: TranscriptMarkdown.didLoadImageNotification, object: nil)
         workingIndicator.isHidden = true
         workingIndicator.setAccessibilityLabel(L10n.text("Агент работает", "Agent is working"))
         transcript.addSubview(workingIndicator)
@@ -364,7 +366,7 @@ public struct NativeTranscript: NSViewRepresentable {
         var expandedMetrics: Set<String>
         var expandedBlocks: Set<String>
         var expandedDetails: Set<String>
-        var sourcesDeferred: Set<String>
+        var footerDeferred: Set<String>
         var styledWidth: CGFloat
         var projectPath: String?
         var wasWorking: Bool
@@ -435,7 +437,7 @@ public struct NativeTranscript: NSViewRepresentable {
                 storage: storage, previous: previous, ranges: ranges, historyBacklog: historyBacklog, historyPending: historyPending,
                 historyPendingLength: historyPendingLength, groupingMemo: groupingMemo, actionGroups: actionGroups,
                 expandedActions: expandedActions, expandedMetrics: expandedMetrics, expandedBlocks: expandedBlocks,
-                expandedDetails: expandedDetails, sourcesDeferred: sourcesDeferred, styledWidth: styledWidth,
+                expandedDetails: expandedDetails, footerDeferred: footerDeferred, styledWidth: styledWidth,
                 projectPath: projectPath, wasWorking: wasWorking)))
             transcript.setSelectedRange(NSRange(location: 0, length: 0))
             manager.replaceTextStorage(kept?.storage ?? NSTextStorage())
@@ -454,7 +456,7 @@ public struct NativeTranscript: NSViewRepresentable {
         historyBacklog = chat.historyBacklog; historyPending = chat.historyPending; historyPendingLength = chat.historyPendingLength
         groupingMemo = chat.groupingMemo; actionGroups = chat.actionGroups
         expandedActions = chat.expandedActions; expandedMetrics = chat.expandedMetrics
-        expandedBlocks = chat.expandedBlocks; expandedDetails = chat.expandedDetails; sourcesDeferred = chat.sourcesDeferred
+        expandedBlocks = chat.expandedBlocks; expandedDetails = chat.expandedDetails; footerDeferred = chat.footerDeferred
         styledWidth = chat.styledWidth; projectPath = chat.projectPath; wasWorking = chat.wasWorking
         return true
     }
@@ -545,7 +547,7 @@ public struct NativeTranscript: NSViewRepresentable {
         // Rows opened during the turn close when it finishes; they are re-rendered in place below.
         let closing = finished && !switched ? expandedActions : []
         if (switched && !reused) || finished { expandedActions.removeAll() }
-        if switched && !reused { expandedMetrics.removeAll(); expandedBlocks.removeAll(); expandedDetails.removeAll(); sourcesDeferred.removeAll() }
+        if switched && !reused { expandedMetrics.removeAll(); expandedBlocks.removeAll(); expandedDetails.removeAll(); footerDeferred.removeAll() }
         // A finished answer is rendered once more from scratch: file chips and images it mentioned may exist by now.
         if switched || finished || projectChanged || themeChanged { renderCache.removeAll(); incrementalState = nil }
         if let feedback = copyFeedback,
@@ -699,8 +701,8 @@ public struct NativeTranscript: NSViewRepresentable {
                 contentView.scroll(to: oldOrigin); reflectScrolledClipView(contentView)
             }
         }
-        // An answer that stopped streaming before the turn finished (more tool calls followed) gets its sources now.
-        for id in sourcesDeferred where id != streamingItemID { sourcesDeferred.remove(id); rerenderItem(id: id) }
+        // An answer that stopped streaming before the turn finished (more tool calls followed) gets its footer now.
+        for id in footerDeferred where id != streamingItemID { footerDeferred.remove(id); rerenderItem(id: id) }
         // A reading position inside the older history needs its row now.
         if case let .anchor(itemID, _, _, _)? = pendingPosition, let index = historyBacklog.firstIndex(where: { $0.id == itemID }) {
             renderHistory(from: index)
@@ -709,10 +711,14 @@ public struct NativeTranscript: NSViewRepresentable {
         scheduleHistoryChunk()
     }
 
-    /// The row being written while the agent works; its web sources wait until it stops growing.
+    /// Messages whose image placeholders got their real proportions, waiting for `layOutLoadedImages`.
+    private var resizedImageItems: Set<String> = []
+    private var imageLayout: Task<Void, Never>?
+
+    /// The row being written while the agent works; its image previews and web sources wait until it stops growing.
     private(set) var streamingItemID: String?
-    /// Answers rendered while streaming whose text may hold a sources list.
-    var sourcesDeferred: Set<String> = []
+    /// Answers rendered while streaming whose text may link to images or hold a sources list.
+    var footerDeferred: Set<String> = []
 
     /// Older rows of the open chat not in the text yet, oldest first; `previous` holds the rows after them.
     private(set) var historyBacklog: [TranscriptItem] = []
@@ -1806,7 +1812,7 @@ public struct NativeTranscript: NSViewRepresentable {
                 blocks: info.summary.blocks, trimmedContentEnd: trimmedContentEnd, totalLength: result.length,
                 width: info.width, styledWidth: styledWidth, styleGeneration: renderCache.styleGeneration,
                 baseDirectory: linkOptions.baseDirectory?.path, source: linkOptions.source?.path,
-                hasSources: info.summary.hasSources)
+                hasFooter: info.summary.hasFooter)
         }
         return result
     }
@@ -1880,20 +1886,21 @@ public struct NativeTranscript: NSViewRepresentable {
               oldState.styleGeneration == renderCache.styleGeneration,
               oldState.baseDirectory == options.baseDirectory?.path,
               oldState.source == options.source?.path,
-              !oldState.hasSources else { return false }
+              !oldState.hasFooter else { return false }
         let lines = MarkdownBlocks.lines(newItem.text)
         let nodes = MarkdownBlocks.nodes(from: lines)
         guard !nodes.isEmpty else { return false }
-        // Non-streaming updates that gain a web sources list fall back to full render so sources append cleanly.
+        // Non-streaming updates that gain a web sources list or image previews fall back to full render so the footer appends cleanly.
         if !isDocument {
             if streamingItemID != newItem.id {
+                if TranscriptImagePaths.mayHaveFiles(newItem.text) { return false }
                 if TranscriptMarkdown.mayHaveSources(newItem.text),
                    TranscriptMarkdown.webSources(in: newItem.text, nodes: nodes, lines: lines).count >= TranscriptMarkdown.sourcesThreshold {
                     return false
                 }
-                sourcesDeferred.remove(newItem.id)
-            } else if !sourcesDeferred.contains(newItem.id), TranscriptMarkdown.mayHaveSources(newItem.text) {
-                sourcesDeferred.insert(newItem.id)
+                footerDeferred.remove(newItem.id)
+            } else if !footerDeferred.contains(newItem.id), TranscriptMarkdown.mayHaveFooter(newItem.text) {
+                footerDeferred.insert(newItem.id)
             }
         }
         var copyIndex = 0
@@ -1954,7 +1961,7 @@ public struct NativeTranscript: NSViewRepresentable {
             itemID: newItem.id, headerLength: oldState.headerLength, headerIsAtBodyStart: oldState.headerIsAtBodyStart,
             blocks: updatedBlocks, trimmedContentEnd: newTrimmedContentEnd, totalLength: replaceOffset + tailResult.length,
             width: width, styledWidth: styledWidth, styleGeneration: renderCache.styleGeneration,
-            baseDirectory: options.baseDirectory?.path, source: options.source?.path, hasSources: false)
+            baseDirectory: options.baseDirectory?.path, source: options.source?.path, hasFooter: false)
         return true
     }
 
@@ -2309,6 +2316,14 @@ public struct NativeTranscript: NSViewRepresentable {
             needsLayout = true
             return true
         }
+        if value.hasPrefix("app-gallery:") {
+            let id = String(value.dropFirst("app-gallery:".count))
+            if let item = previous.first(where: { $0.id == id }) {
+                let files = TranscriptImagePaths.files(in: item.text, options: linkOptions)
+                if let first = files.first { TranscriptImagePaths.openImage?(first, files) }
+            }
+            return true
+        }
         if let link = TranscriptChangesCard.parse(value) {
             if let changes = previous.first(where: { $0.id == link.itemID })?.timing?.changes {
                 if let onOpenFile, let url = TranscriptChangesCard.previewURL(changes, file: link.file) { onOpenFile(url, nil) }
@@ -2343,8 +2358,8 @@ public struct NativeTranscript: NSViewRepresentable {
             if isDocument, let fragment = url.fragment, url.path == documentURL?.path {
                 scroll(toAnchor: TranscriptLinks.slug(fragment)); return true
             }
-            switch Self.fileClickAction(NSApp.currentEvent?.modifierFlags ?? [], url: url, canPreview: onOpenFile != nil) {
-            case .preview: onOpenFile?(url, line)
+            switch Self.fileClickAction(NSApp.currentEvent?.modifierFlags ?? [], url: url, canPreview: canPreview(url)) {
+            case .preview: preview(url, line: line, at: charIndex)
             case .browser: EditorLauncher.openInDefaultBrowser(url)
             case .reveal: NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: url.path)])
             case .open:
@@ -2356,6 +2371,58 @@ public struct NativeTranscript: NSViewRepresentable {
             return true
         }
         NSWorkspace.shared.open(url); return true
+    }
+
+    private func canPreview(_ url: URL) -> Bool {
+        onOpenFile != nil || TranscriptImagePaths.isImage(url) && TranscriptImagePaths.openImage != nil
+    }
+
+    /// Images open in the viewer over the window, other files beside the chat.
+    private func preview(_ url: URL, line: Int?, at charIndex: Int) {
+        if TranscriptImagePaths.isImage(url), let openImage = TranscriptImagePaths.openImage { openImage(url, gallery(at: charIndex)) }
+        else { onOpenFile?(url, line) }
+    }
+
+    /// What the viewer's arrows step through: a document's images, or those of the message at `charIndex`; a message with
+    /// a single image steps through the chat's.
+    func gallery(at charIndex: Int) -> [URL] {
+        if !isDocument, let index = Self.rangeIndex(containing: charIndex, in: ranges), previous.indices.contains(index) {
+            let own = TranscriptImagePaths.files(in: previous[index].text, options: linkOptions)
+            if own.count > 1 { return own }
+        }
+        return TranscriptImagePaths.files(in: historyBacklog + previous, project: projectPath)
+    }
+
+    /// A decoded image takes its place: a tile whose proportions were unknown needs new layout, the others only a redraw.
+    @objc private func imageLoaded(_ notification: Notification) {
+        guard let url = notification.object as? URL, let storage = transcript.textStorage, storage.length > 0 else { return }
+        storage.enumerateAttribute(.imagePreview, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard (value as? URL)?.path == url.path else { return }
+            if let tile = storage.attribute(.imageTile, at: range.location, effectiveRange: nil) as? TranscriptImageTile, !tile.isSized {
+                if let index = Self.rangeIndex(containing: range.location, in: ranges), previous.indices.contains(index) {
+                    resizedImageItems.insert(previous[index].id)
+                }
+            } else {
+                (storage.attribute(.attachment, at: range.location, effectiveRange: nil) as? NSTextAttachment)?.image?.recache()
+                transcript.layoutManager?.invalidateDisplay(forCharacterRange: range)
+            }
+        }
+        guard !resizedImageItems.isEmpty, imageLayout == nil else { return }
+        // The images of one message are decoded one after another: lay it out once for several of them.
+        imageLayout = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            self?.imageLayout = nil
+            self?.layOutLoadedImages()
+        }
+    }
+
+    private func layOutLoadedImages() {
+        if deferWhileClicking("images", { [weak self] in self?.layOutLoadedImages() }) { return }
+        let position = pendingPosition ?? capturePosition()
+        for id in resizedImageItems { rerenderItem(id: id) }
+        resizedImageItems.removeAll()
+        guard !liveScrolling, let position else { return }
+        if case .end = position { scrollToEnd() } else { pendingPosition = position }
     }
 
     public enum FileClickAction: Equatable { case preview, browser, reveal, open }
@@ -2416,7 +2483,7 @@ public struct NativeTranscript: NSViewRepresentable {
             var directory: ObjCBool = false
             if FileManager.default.fileExists(atPath: file.path, isDirectory: &directory), !directory.boolValue {
                 let line = storage.attribute(.fileLine, at: charIndex, effectiveRange: nil) as? Int
-                if let onOpenFile { add(L10n.text("Предпросмотр", "Preview")) { onOpenFile(url, line) } }
+                if canPreview(url) { add(L10n.text("Предпросмотр", "Preview")) { [weak self] in self?.preview(url, line: line, at: charIndex) } }
                 add(EditorLauncher.openTitle) { EditorLauncher.open(file.path, line: line) }
                 items.append(contentsOf: EditorLauncher.browserItems(url))
                 items.append(EditorLauncher.submenu(file.path, line: line))

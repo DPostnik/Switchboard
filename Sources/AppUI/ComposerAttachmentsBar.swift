@@ -68,7 +68,7 @@ private struct ComposerAttachmentTile: View {
                 }
             }
             .task(id: url) {
-                thumbnail = await TranscriptImagePaths.loadThumbnail(url)
+                thumbnail = await TranscriptImagePaths.loadThumbnail(url, pixels: 400)
             }
             .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppPalette.border, lineWidth: 1))

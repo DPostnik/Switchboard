@@ -629,10 +629,11 @@ struct ChatView: View {
         .padding(.horizontal, .ui(24)).padding(.top, .ui(8)).padding(.bottom, .ui(8))
     }
 
-    /// Images go to the viewer over the window (with the chat's other images), other files to the side preview.
+    /// Images of the side panels go to the viewer over the window (with the chat's other images), other files to the side preview.
     private func openPreview(_ url: URL, line: Int?) {
         if TranscriptImagePaths.isImage(url) {
-            ImageViewerState.shared.show(url, gallery: ImageViewerState.gallery(model.transcript.displayItems(project: model.projectID, chat: model.chatID)))
+            ImageViewerState.shared.show(url, gallery: ImageViewerState.gallery(
+                model.transcript.displayItems(project: model.projectID, chat: model.chatID), project: model.chatID.flatMap { model.workingDirectory(forChat: $0) }))
         } else {
             preview.open(url, line: line)
         }

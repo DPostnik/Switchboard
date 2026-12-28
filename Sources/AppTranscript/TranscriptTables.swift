@@ -9,7 +9,7 @@ extension NSAttributedString.Key {
 /// text view as prose. No HTML parsing, attachment screenshots or web view.
 @MainActor enum TranscriptTables {
     static func render(_ model: MarkdownTable, attributes: [NSAttributedString.Key: Any],
-                       options: TranscriptLinks.Options = TranscriptLinks.Options()) -> NSAttributedString {
+                       options: TranscriptLinks.Options = TranscriptLinks.Options(), imageWidth: CGFloat = 180) -> NSAttributedString {
         let result = NSMutableAttributedString()
         let table = NSTextTable()
         table.numberOfColumns = model.alignments.count
@@ -49,7 +49,7 @@ extension NSAttributedString.Key {
                 }
                 cellAttributes[.paragraphStyle] = style
                 cellAttributes[.transcriptTableStyle] = style
-                result.append(TranscriptLinks.render(value, attributes: cellAttributes, options: options))
+                result.append(TranscriptImagePaths.renderInline(value, attributes: cellAttributes, options: options, maxWidth: imageWidth))
                 result.append(NSAttributedString(string: "\n", attributes: cellAttributes))
             }
         }

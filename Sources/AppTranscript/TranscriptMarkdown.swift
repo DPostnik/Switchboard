@@ -61,7 +61,8 @@ final class TableBox: NSObject {
 
     struct RenderSummary {
         var blocks: [RenderedBlockSpan]
-        var hasSources: Bool
+        /// Previews of linked images or a sources list follow the blocks.
+        var hasFooter: Bool
     }
 
     /// Top-level blocks come from the view's render cache when nothing they depend on changed; a streamed
@@ -70,20 +71,22 @@ final class TableBox: NSObject {
     mutating func render(into result: NSMutableAttributedString) -> RenderSummary {
         let lines = MarkdownBlocks.lines(item.text)
         let nodes = MarkdownBlocks.nodes(from: lines)
+        let start = result.length
         let spans = renderRange(nodes: nodes, range: 0..<nodes.count, baseOffset: 0,
                                 initialBodyStarted: !isAtBodyStart(result), into: result)
         view.renderCache.trim(item: item.id, blockCount: nodes.count)
-        // A streaming answer gets its sources when it finishes: scanning the growing text every tick was wasted work.
-        var hasSources = false
+        // A streaming answer gets its image previews and sources when it finishes: scanning the growing text every tick was wasted work.
+        var hasFooter = false
         if !view.isDocument {
             if view.streamingItemID != item.id {
-                view.sourcesDeferred.remove(item.id)
-                let beforeSources = result.length
+                view.footerDeferred.remove(item.id)
+                let beforeFooter = result.length
+                appendImages(into: result, from: start)
                 appendSources(into: result, nodes: nodes, lines: lines)
-                hasSources = result.length > beforeSources
-            } else if Self.mayHaveSources(item.text) { view.sourcesDeferred.insert(item.id) }
+                hasFooter = result.length > beforeFooter
+            } else if Self.mayHaveFooter(item.text) { view.footerDeferred.insert(item.id) }
         }
-        return RenderSummary(blocks: spans, hasSources: hasSources)
+        return RenderSummary(blocks: spans, hasFooter: hasFooter)
     }
 
     /// Renders top-level blocks from `startIndex` onward into `result` for incremental `NSTextStorage` updates.
@@ -117,7 +120,7 @@ final class TableBox: NSObject {
                 copyIndex: copyIndex, blockCounter: blockCounter,
                 baseDirectory: options.baseDirectory?.path, source: options.source?.path)
             let copyStart = copyIndex, blockStart = blockCounter
-            let cacheable = Self.isCacheable(node.block)
+            var cacheable = Self.isCacheable(node.block)
             if let entry = cache.entry(item: item.id, block: index, dependencies: dependencies),
                entry.expanded == Self.expandedKeys(in: view, itemID: item.id, from: blockCounter, count: entry.blockCount),
                entry.feedback == Self.copyFeedback(in: view, itemID: item.id, from: copyIndex, count: entry.copyCount) {
@@ -132,6 +135,10 @@ final class TableBox: NSObject {
                 renderBlock(node.block, next: next, into: result, indent: 0, tail: -4,
                             sectionCopyIndex: sectionCopyIndex, firstOverride: first)
                 cache.misses += 1
+                // A tile is replaced when its image is decoded; a cached block would bring the placeholder back.
+                result.enumerateAttribute(.imageTile, in: NSRange(location: start, length: result.length - start)) { tile, _, stop in
+                    if tile != nil { cacheable = false; stop.pointee = true }
+                }
                 let copyCount = copyIndex - copyStart
                 let blockCount = blockCounter - blockStart
                 let expanded = Self.expandedKeys(in: view, itemID: item.id, from: blockStart, count: blockCount)
@@ -620,7 +627,8 @@ final class TableBox: NSObject {
         // Very long tables show their first rows until expanded; copy and the window keep every row.
         let limited = table.rows.count > Self.tableRowLimit + 1 && !view.expandedBlocks.contains(tableKey)
         let shown = limited ? MarkdownTable(rows: Array(table.rows.prefix(Self.tableRowLimit + 1)), alignments: table.alignments) : table
-        result.append(TranscriptTables.render(shown, attributes: body, options: options))
+        result.append(TranscriptTables.render(shown, attributes: body, options: options,
+                                              imageWidth: max(48, width / CGFloat(max(1, table.alignments.count)) - 20)))
         if table.rows.count > Self.tableRowLimit + 1 {
             let total = table.rows.count - 1
             let title = limited ? L10n.text("Показать все \(total) \(Self.russianLines(total))", "Show all \(total) rows")
@@ -635,24 +643,11 @@ final class TableBox: NSObject {
     }
 
     private mutating func renderImage(alt: String, source: String, into result: NSMutableAttributedString, indent: CGFloat, tail: CGFloat) {
-        let url: URL?
-        if source.hasPrefix("http://") || source.hasPrefix("https://") { url = TranscriptLinks.destination(source) }
-        else if let file = TranscriptLinks.fileReference(source.removingPercentEncoding ?? source, options: options) { url = file.url }
-        else if let base = options.baseDirectory, !source.contains("://"),
-                case let candidate = URL(fileURLWithPath: source.removingPercentEncoding ?? source, relativeTo: base).standardizedFileURL,
-                options.fileExists(candidate.path) { url = candidate }
-        else if source.hasPrefix("file://"), let fileURL = URL(string: source), FileManager.default.fileExists(atPath: fileURL.path) { url = fileURL }
-        else { url = nil }
-        if let url, url.isFileURL, let image = Self.image(at: url) {
-            let maxWidth = min(520, max(120, width + tail - indent - 8)), maxHeight: CGFloat = 420
-            let scale = min(1, maxWidth / max(1, image.size.width), maxHeight / max(1, image.size.height))
-            let attachment = NSTextAttachment()
-            attachment.image = image
-            attachment.bounds = NSRect(x: 0, y: 0, width: (image.size.width * scale).rounded(), height: (image.size.height * scale).rounded())
-            let line = NSMutableAttributedString(attachment: attachment)
-            line.addAttributes([.link: url, .toolTip: url.path + "\n" + L10n.text("Нажмите, чтобы открыть", "Click to open")],
-                               range: NSRange(location: 0, length: line.length))
-            append(line, to: result, style: paragraph(indent, tail) { $0.lineSpacing = 0 }, after: alt.isEmpty ? 10 : 2, before: 4)
+        let url = source.hasPrefix("http://") || source.hasPrefix("https://") ? TranscriptLinks.destination(source)
+            : TranscriptImagePaths.file(source, options: options)
+        if let url, url.isFileURL, !Self.isKnownUnreadableImage(at: url) || Self.image(at: url) != nil {
+            let tile = TranscriptImageTile(url, shape: .whole(maxWidth: min(520, max(120, width + tail - indent - 8)), maxHeight: 420))
+            append(tile.text(), to: result, style: paragraph(indent, tail) { $0.lineSpacing = 0 }, after: alt.isEmpty ? 10 : 2, before: 4)
             if !alt.isEmpty {
                 append(NSAttributedString(string: alt, attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: AppPalette.ns.muted]),
                        to: result, style: paragraph(indent, tail), after: 10)
@@ -673,6 +668,36 @@ final class TableBox: NSObject {
         line.append(NSAttributedString(string: " " + title, attributes: style))
         append(line, to: result, style: paragraph(indent, tail), after: 10)
     }
+
+    /// Previews of the image files an answer links to but does not show itself (`start` is where the answer begins).
+    private func appendImages(into result: NSMutableAttributedString, from start: Int) {
+        guard TranscriptImagePaths.mayHaveFiles(item.text) else { return }
+        var shown = Set<URL>()
+        result.enumerateAttribute(.imagePreview, in: NSRange(location: start, length: result.length - start)) { value, _, _ in
+            if let url = value as? URL { shown.insert(url.standardizedFileURL) }
+        }
+        let files = TranscriptImagePaths.files(in: item.text, options: options)
+            .filter { !shown.contains($0) && !Self.isKnownUnreadableImage(at: $0) }
+        guard let first = files.first else { return }
+        let available = max(120, width - 16)
+        if files.count == 1 {
+            append(TranscriptImageTile(first, shape: .whole(maxWidth: min(360, available), maxHeight: 240)).text(), to: result,
+                   style: paragraph(0, -4) { $0.lineSpacing = 0 }, after: 10, before: 4)
+            return
+        }
+        let font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        let header = NSMutableAttributedString(string: L10n.text("Изображения: \(files.count)", "Images: \(files.count)") + "   ",
+                                               attributes: [.font: font, .foregroundColor: AppPalette.ns.muted])
+        header.append(NSAttributedString(string: L10n.text("Смотреть все", "View all"), attributes: [
+            .font: font, .foregroundColor: AppPalette.ns.accentDeep, .link: "app-gallery:" + item.id
+        ]))
+        append(header, to: result, style: paragraph(0, -4) { $0.lineSpacing = 0 }, after: 6, before: 6)
+        append(TranscriptImageStrip.render(files, available: available), to: result,
+               style: paragraph(0, 0) { $0.lineSpacing = TranscriptImageStrip.gap; $0.lineBreakMode = .byCharWrapping }, after: 8)
+    }
+
+    /// Cheap check for text that may get image previews or a sources list when it stops growing.
+    static func mayHaveFooter(_ text: String) -> Bool { mayHaveSources(text) || TranscriptImagePaths.mayHaveFiles(text) }
 
     /// A collapsed list of the web pages an answer links to.
     private mutating func appendSources(into result: NSMutableAttributedString, nodes: [MarkdownNode], lines: [String]) {
@@ -774,7 +799,7 @@ final class TableBox: NSObject {
     }
 
     private func inline(_ text: String, font: NSFont = .systemFont(ofSize: 14), color: NSColor = AppPalette.ns.ink) -> NSAttributedString {
-        TranscriptLinks.render(text, attributes: [.font: font, .foregroundColor: color], options: options)
+        TranscriptImagePaths.renderInline(text, attributes: [.font: font, .foregroundColor: color], options: options, maxWidth: max(120, width - 40))
     }
 
     private func paragraph(_ indent: CGFloat, _ tail: CGFloat, _ configure: (NSMutableParagraphStyle) -> Void = { _ in }) -> NSMutableParagraphStyle {
@@ -882,6 +907,8 @@ final class TableBox: NSObject {
     nonisolated(unsafe) private static var imageModCache: [String: (modified: TimeInterval, checkedAt: ContinuousClock.Instant)] = [:]
     nonisolated(unsafe) private static var inFlightImages: Set<String> = []
     nonisolated(unsafe) private static var unreadableImages: Set<String> = []
+    /// Sizes in points of the images decoded so far: text laid out again keeps its place while a bitmap is decoded anew.
+    nonisolated(unsafe) private static var imageSizes: [String: NSSize] = [:]
     nonisolated private static let imageModTTL: Duration = .seconds(2)
     /// Memory pressure (`TranscriptCaches.release`).
     static func releaseImages() {
@@ -898,11 +925,13 @@ final class TableBox: NSObject {
         imageLock.withLock { unreadableImages.contains(url.path) }
     }
 
+    static func imageSize(at url: URL) -> NSSize? { imageLock.withLock { imageSizes[url.path] } }
+
     /// Decodes and caches the image off the main actor on the dedicated serial `DispatchQueue`.
-    public nonisolated static func loadImage(at url: URL) async -> NSImage? {
+    public nonisolated static func loadImage(at url: URL, pixels: Int = imagePixels) async -> NSImage? {
         await withCheckedContinuation { continuation in
             imageQueue.async {
-                let decoded = decodeAndCacheOffMain(at: url)
+                let decoded = decodeAndCacheOffMain(at: url, pixels: pixels)
                 continuation.resume(returning: decoded)
             }
         }
@@ -910,26 +939,29 @@ final class TableBox: NSObject {
 
     /// Non-blocking cache lookup on `@MainActor`. On a cache miss or expired mtime TTL, schedules an off-main decode
     /// on `imageQueue` and posts `didLoadImageNotification` once ready so `@MainActor` never performs disk I/O.
-    static func image(at url: URL) -> NSImage? {
-        let path = url.path
+    static func image(at url: URL, pixels: Int = imagePixels) -> NSImage? {
+        let path = url.path, flight = "\(path)#\(pixels)"
         let now = ContinuousClock.now
         let (cached, needsLoad): (NSImage?, Bool) = imageLock.withLock {
             if let entry = imageModCache[path] {
-                let key = "\(path)#\(entry.modified)" as NSString
+                let key = "\(flight)#\(entry.modified)" as NSString
                 let hit = images.object(forKey: key)
                 let fresh = entry.checkedAt.duration(to: now) < imageModTTL
                 if hit != nil && fresh { return (hit, false) }
-                let schedule = inFlightImages.insert(path).inserted
+                let schedule = inFlightImages.insert(flight).inserted
                 return (hit, schedule)
             }
-            let schedule = inFlightImages.insert(path).inserted
+            let schedule = inFlightImages.insert(flight).inserted
             return (nil, schedule)
         }
         if needsLoad {
             imageQueue.async {
-                let decoded = decodeAndCacheOffMain(at: url)
-                imageLock.withLock { _ = inFlightImages.remove(path) }
-                if decoded != nil {
+                let wasUnreadable = imageLock.withLock { unreadableImages.contains(path) }
+                let decoded = decodeAndCacheOffMain(at: url, pixels: pixels)
+                imageLock.withLock { _ = inFlightImages.remove(flight) }
+                // An unchanged image is no news: redrawing it would check the file again, without end.
+                // A first failure is news too: the placeholder becomes a link.
+                if decoded == nil ? !wasUnreadable : decoded !== cached {
                     DispatchQueue.main.async {
                         NotificationCenter.default.post(name: didLoadImageNotification, object: url)
                     }
@@ -939,7 +971,7 @@ final class TableBox: NSObject {
         return cached
     }
 
-    private nonisolated static func decodeAndCacheOffMain(at url: URL) -> NSImage? {
+    private nonisolated static func decodeAndCacheOffMain(at url: URL, pixels limit: Int) -> NSImage? {
         let path = url.path
         let now = ContinuousClock.now
         let modified: TimeInterval
@@ -954,34 +986,39 @@ final class TableBox: NSObject {
                 imageModCache[path] = (modified, now)
             }
         }
-        let key = "\(path)#\(modified)" as NSString
+        let key = "\(path)#\(limit)#\(modified)" as NSString
         if let cached = images.object(forKey: key) { return cached }
         guard ["png", "jpg", "jpeg", "gif", "heic", "tiff", "tif", "bmp", "webp", "pdf"].contains(url.pathExtension.lowercased()),
-              let (image, pixels) = downsampled(url) ?? NSImage(contentsOf: url).map({ image in
+              let (image, pixels) = downsampled(url, limit: limit) ?? NSImage(contentsOf: url).map({ image in
                   (image, image.representations.map { $0.pixelsWide * $0.pixelsHigh }.max() ?? 0) }),
               image.size.width > 0, image.size.height > 0 else {
             imageLock.withLock { _ = unreadableImages.insert(path) }
             return nil
         }
-        imageLock.withLock { _ = unreadableImages.remove(path) }
+        imageLock.withLock {
+            unreadableImages.remove(path)
+            if imageSizes.count > 4096 { imageSizes.removeAll() }
+            imageSizes[path] = image.size
+        }
         images.totalCostLimit = imageCacheBytes
-        images.setObject(image, forKey: key, cost: max(pixels, Int(image.size.width * image.size.height)) * 4)
+        // A PDF has no pixels of its own. A downsampled bitmap keeps the original size in points, which is not what it costs.
+        images.setObject(image, forKey: key, cost: (pixels > 0 ? pixels : Int(image.size.width * image.size.height)) * 4)
         return image
     }
     /// Decoded bitmap bytes the image cache keeps; older images are re-read from their files.
     nonisolated static let imageCacheBytes = 64 << 20
     /// Raster images are decoded at most at this many pixels on the long side: twice the widest inline image (520 pt).
     nonisolated static let imagePixels = 1040
-    /// A raster image larger than `imagePixels` as a thumbnail of that size with the original point size (so the layout
+    /// A raster image larger than `limit` pixels as a thumbnail of that size with the original point size (so the layout
     /// is unchanged), with its pixel count; nil for PDFs, small images and unreadable files, which load as they are.
-    nonisolated static func downsampled(_ url: URL) -> (image: NSImage, pixels: Int)? {
+    nonisolated static func downsampled(_ url: URL, limit: Int = imagePixels) -> (image: NSImage, pixels: Int)? {
         guard url.pathExtension.lowercased() != "pdf", let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
               let width = properties[kCGImagePropertyPixelWidth as String] as? Int,
               let height = properties[kCGImagePropertyPixelHeight as String] as? Int,
-              max(width, height) > imagePixels,
+              max(width, height) > limit,
               let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: imagePixels] as CFDictionary),
+                  kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: limit] as CFDictionary),
               thumbnail.width > 0, thumbnail.height > 0 else { return nil }
         // Points as NSImage(contentsOf:) gives them (pixels at the file's DPI); the thumbnail is already oriented.
         let dpi = (properties[kCGImagePropertyDPIWidth as String] as? Double).flatMap { $0 > 0 ? $0 : nil } ?? 72

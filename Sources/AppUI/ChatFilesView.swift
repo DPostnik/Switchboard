@@ -234,6 +234,7 @@ struct ChatPanelCommands: View {
         Group {
             Button(L10n.text("Файлы чата", "Chat Files")) { model.toggleChatFiles() }
             Button(L10n.text("Файлы проекта", "Project Files")) { model.toggleProjectFiles() }.keyboardShortcut("e", modifiers: [.command, .shift])
+            Button(L10n.text("Изображения чата", "Chat Images")) { model.toggleChatImages() }.keyboardShortcut("y", modifiers: .command)
             Button(L10n.text("Терминал в папке чата", "Terminal in the Chat’s Folder")) { model.openChatTerminal() }.keyboardShortcut("t", modifiers: [.command, .control])
         }.disabled(!menu.ready || !menu.hasProject)
     }

@@ -12,9 +12,10 @@ extension NSAttributedString.Key {
 @MainActor public enum TranscriptImagePaths {
     static let extensions: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "tiff", "tif", "bmp", "webp"]
     /// Set by the app: shows an image in its viewer. Without it images open in the default app.
-    public static var openImage: ((URL) -> Void)?
+    /// The second argument is what the arrows step through.
+    public static var openImage: ((URL, [URL]) -> Void)?
     public static func open(_ url: URL) {
-        if isImage(url), let openImage { openImage(url) } else { NSWorkspace.shared.open(url) }
+        if isImage(url), let openImage { openImage(url, []) } else { NSWorkspace.shared.open(url) }
     }
     /// The file is an image the viewer shows.
     public static func isImage(_ url: URL) -> Bool { url.isFileURL && extensions.contains(url.pathExtension.lowercased()) }
@@ -54,6 +55,86 @@ extension NSAttributedString.Key {
                 break
             }
         }
+        return result
+    }
+
+    /// `![alt](path)` (group 1 starts the image mark, 2 is the alt) or `[title](path)`, with an optional "title" after the path.
+    private static let reference = try? NSRegularExpression(
+        pattern: #"(!)?\[([^\]\n]*)\]\((<[^>\n]+>|[^)\s]+)(?:\s+"[^"\n]*")?\)"#)
+
+    /// Cheap check before `files(in:options:)`.
+    static func mayHaveFiles(_ text: String) -> Bool {
+        guard let end, text.contains("/") || text.contains("](") else { return false }
+        return end.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) != nil
+    }
+
+    /// A Markdown target that names an existing image file: absolute, `file://`, or relative to the project or document.
+    static func file(_ source: String, options: TranscriptLinks.Options) -> URL? {
+        let plain = source.removingPercentEncoding ?? source
+        if let file = TranscriptLinks.fileReference(plain, options: options, explicit: true) { return file.url }
+        guard source.hasPrefix("file://"), let url = URL(string: source), options.fileExists(url.path) else { return nil }
+        return url
+    }
+
+    /// The image files a message or document shows or links to, in text order, each once. Fenced code is skipped.
+    static func files(in text: String, options: TranscriptLinks.Options) -> [URL] {
+        guard mayHaveFiles(text) else { return [] }
+        var fence: Substring?
+        let prose = text.split(separator: "\n", omittingEmptySubsequences: false).filter { line in
+            let mark = line.drop { $0 == " " }.prefix(3)
+            guard mark == "```" || mark == "~~~" else { return fence == nil }
+            if fence == nil { fence = mark } else if fence == mark { fence = nil }
+            return false
+        }.joined(separator: "\n")
+        var found = find(in: prose, isFile: options.fileExists).map { (location: $0.range.location, url: $0.url) }
+        for match in references(in: prose) {
+            if let url = file(match.source, options: options), isImage(url) { found.append((match.range.location, url)) }
+        }
+        var seen = Set<URL>()
+        return found.sorted { $0.location < $1.location }.map(\.url.standardizedFileURL).filter { seen.insert($0).inserted }
+    }
+
+    /// The images of a chat's messages, in order, each once.
+    public static func files(in items: [TranscriptItem], project: String?) -> [URL] {
+        let options = TranscriptLinks.Options(chips: true, baseDirectory: project.map { URL(fileURLWithPath: $0, isDirectory: true) })
+        var seen = Set<URL>()
+        return items.filter { $0.kind == "user" || $0.kind == "assistant" }
+            .flatMap { files(in: $0.text, options: options) }.filter { seen.insert($0).inserted }
+    }
+
+    private static func references(in text: String) -> [(range: NSRange, isImage: Bool, source: String)] {
+        guard text.contains("]("), let reference else { return [] }
+        let string = text as NSString
+        return reference.matches(in: text, range: NSRange(location: 0, length: string.length)).map { match in
+            (match.range, match.range(at: 1).location != NSNotFound,
+             string.substring(with: match.range(at: 3)).trimmingCharacters(in: CharacterSet(charactersIn: "<>")))
+        }
+    }
+
+    /// Text of a paragraph or a table cell with each local `![alt](path)` as a preview; the rest as `TranscriptLinks.render` does.
+    static func renderInline(_ text: String, attributes: [NSAttributedString.Key: Any], options: TranscriptLinks.Options,
+                             maxWidth: CGFloat) -> NSAttributedString {
+        guard text.contains("![") else { return TranscriptLinks.render(text, attributes: attributes, options: options) }
+        let string = text as NSString
+        let result = NSMutableAttributedString()
+        var position = 0
+        func prose(to end: Int) {
+            guard end > position else { return }
+            result.append(TranscriptLinks.render(string.substring(with: NSRange(location: position, length: end - position)),
+                                                 attributes: attributes, options: options))
+        }
+        for match in references(in: text) where match.isImage {
+            // Inside inline code the mark is an example, not an image.
+            let quoted = string.substring(to: match.range.location).filter { $0 == "`" }.count % 2 == 1
+            guard !quoted, let url = file(match.source, options: options), isImage(url),
+                  !TranscriptMarkdown.isKnownUnreadableImage(at: url) else { continue }
+            prose(to: match.range.location)
+            let tile = TranscriptImageTile(url, shape: .cropped(height: 112, maxWidth: maxWidth, more: 0)).text()
+            tile.addAttributes(attributes, range: NSRange(location: 0, length: tile.length))
+            result.append(tile)
+            position = NSMaxRange(match.range)
+        }
+        prose(to: string.length)
         return result
     }
 
@@ -148,7 +229,7 @@ extension NSAttributedString.Key {
     }
 
     public static func thumbnail(_ url: URL) -> NSImage? { TranscriptMarkdown.image(at: url) }
-    public static func loadThumbnail(_ url: URL) async -> NSImage? { await TranscriptMarkdown.loadImage(at: url) }
+    public static func loadThumbnail(_ url: URL, pixels: Int) async -> NSImage? { await TranscriptMarkdown.loadImage(at: url, pixels: pixels) }
 
     private static func chip(_ url: URL, label: String, attributes: [NSAttributedString.Key: Any]) -> NSAttributedString {
         let size = ComposerImages.chipSize(label)
