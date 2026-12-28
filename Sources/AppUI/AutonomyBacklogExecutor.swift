@@ -99,7 +99,7 @@ extension WorkspaceModel {
 /// A run takes its slot before the first wait, and everything is asked again after each wait.
 @MainActor final class AutonomyBacklogExecutor: ObservableObject {
     static let tool = "autonomy_backlog_exec"
-    static let maximumUnreviewed = 5
+    static let maximumUnreviewed = 15
     static let minimumFreeBytes: Int64 = 2 << 30
     static let maximumPreparations = 3
     static let evaluationsPerHour = 12, evaluationsPerDay = 48

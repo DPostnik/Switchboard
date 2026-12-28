@@ -784,6 +784,32 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         await fixture.finish()
     }
 
+    @Test func unreviewedCapBlocksAtFifteenAndAllowsFourteen() async throws {
+        #expect(Executor.maximumUnreviewed == 15)
+        func check(total: Int, expectBlocked: Bool) async throws {
+            let titles = (0..<total).map { "Item \($0)" }
+            let fixture = try await Fixture(titles), executor = fixture.executor, projectID = fixture.project.id
+            for (index, title) in titles.enumerated() {
+                if index < 5 {
+                    let clone = fixture.root.appendingPathComponent("retained-\(index)").path
+                    try FileManager.default.createDirectory(atPath: clone, withIntermediateDirectories: true)
+                    _ = try await fixture.store(.quarantined, title: title) {
+                        $0.clonePath = clone
+                        $0.quarantineReason = .testsFailed
+                    }
+                } else {
+                    _ = try await fixture.store(.branchReady, title: title)
+                }
+            }
+            try await fixture.start()
+            try await fixture.look()
+            #expect((executor.blockers[projectID]?.contains(.tooManyUnreviewed) ?? false) == expectBlocked)
+            await fixture.finish()
+        }
+        try await check(total: 14, expectBlocked: false)
+        try await check(total: 15, expectBlocked: true)
+    }
+
     @Test func aFailureOverAGreenBaseGetsOneMoreAttempt() async throws {
         let fixture = try await Fixture(), verification = fixture.verification
         fixture.model.state.projects[0].autonomyVerifyCommand = "make test"
