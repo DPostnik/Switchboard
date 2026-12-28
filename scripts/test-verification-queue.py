@@ -646,6 +646,112 @@ class ReleaseSlotAndWaitlistTests(unittest.TestCase):
         })
 
 
+class AutonomousSlotTests(unittest.TestCase):
+    CHAT = {'claudeSession': 'chat-a'}
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.queue = module.VerificationQueue(self.temp.name)
+        self.addCleanup(lambda: self.queue.close())
+
+    def build(self, name, requester=None, now=1000):
+        """A built batch that awaits its live check and holds the slot, as `run` leaves it."""
+        self.queue.submit(dict(id=name, base='base', snapshot_id=name, checks=[dict(kind='build')], needs_live=True), requester=requester)
+        self.assertEqual(self.queue.acquire_slot(requester, name, now=now, stage='building')['state'], 'acquired')
+        batch = self.queue.execute_next(lambda *args: 0, caller_requester=requester)
+        self.queue.advance_slot_stage(batch['id'], 'awaiting_install', now=now, requester=requester)
+        return batch['id']
+
+    def refused(self, state, action, *args, **values):
+        with self.assertRaises(module.SlotDisplaced) as caught:
+            action(*args, **values)
+        self.assertEqual(caught.exception.details['state'], state)
+
+    def test_a_manual_batch_does_not_wait_for_a_staged_build(self):
+        batch = self.build('auto')
+        self.assertEqual(self.queue.acquire_slot(self.CHAT, 'manual', now=1001, allow_enqueue=False)['state'], 'busy')
+        self.assertEqual(self.queue.release_slot_for_batch(batch, reason='awaiting_window', now=1002)['state'], 'released')
+        self.assertEqual(self.queue.release_slot_for_batch(batch, now=1003)['state'], 'not_held')
+        self.assertEqual(self.queue.batch(batch)['status'], 'awaiting_live')
+        manual = self.build('manual', self.CHAT, now=1004)
+        # Its slot is never released or taken on behalf of the staged build.
+        self.assertEqual(self.queue.release_slot_for_batch(batch, now=1005)['state'], 'not_held')
+        self.refused('refused', self.queue.release_slot_for_batch, manual, now=1005)
+        self.refused('busy', self.queue.claim_autonomous_restart, batch, now=1006)
+        self.assertEqual(self.queue.release_slot(1006)['batch_id'], manual)
+        self.queue.complete_slot_for_batch(manual, now=1007)
+        claimed = self.queue.claim_autonomous_restart(batch, ttl=900, now=1008)['slot']
+        self.assertEqual((claimed['batch_id'], claimed['stage'], claimed['expires_at']), (batch, 'awaiting_restart', 1908))
+        self.queue.check_slot_ownership(batch, now=1009)
+
+    def test_an_installed_manual_batch_is_not_overwritten(self):
+        batch = self.build('auto')
+        self.queue.release_slot_for_batch(batch, now=1001)
+        manual = self.build('manual', self.CHAT, now=1002)
+        self.queue.record_install_lease(manual, 1003)
+        self.queue.release_slot_for_batch(manual, requester=self.CHAT, now=1004)
+        self.refused('busy', self.queue.claim_autonomous_restart, batch, now=1005)
+        self.assertIsNone(self.queue.release_slot(1005))
+        late = 1003 + module.INSTALL_LEASE_LIMIT_SECONDS
+        self.assertEqual(self.queue.claim_autonomous_restart(batch, now=late)['state'], 'claimed')
+
+    def test_the_heartbeat_keeps_the_slot_through_the_observation_and_sleep(self):
+        batch = self.build('auto')
+        self.queue.release_slot_for_batch(batch, now=1001)
+        self.refused('free', self.queue.renew_slot, batch, now=1002)
+        self.queue.claim_autonomous_restart(batch, now=1010)
+        for now in (1010, 1310, 1610):
+            self.assertEqual(self.queue.renew_slot(batch, ttl=900, now=now)['slot']['expires_at'], now + 900)
+        self.refused('displaced', self.queue.renew_slot, batch, requester=self.CHAT, now=1611)
+        # The Mac slept past the limit and nobody took the slot.
+        self.assertTrue(self.queue.release_slot(9000)['expired'])
+        self.assertFalse(self.queue.renew_slot(batch, now=9000)['slot']['expired'])
+
+    def test_publishing_again_claims_the_slot_back(self):
+        batch = self.build('auto')
+        self.queue.claim_autonomous_restart(batch, now=1010)
+        manual = self.build('manual', self.CHAT, now=5000)
+        self.assertEqual(self.queue.batch(batch)['status'], 'blocked')
+        self.refused('displaced', self.queue.renew_slot, batch, now=5001)
+        self.refused('busy', self.queue.claim_autonomous_restart, batch, now=5001)
+        self.queue.release_slot_for_batch(manual, requester=self.CHAT, now=5002)
+        self.assertEqual(self.queue.claim_autonomous_restart(batch, now=5003)['state'], 'claimed')
+        self.assertEqual((self.queue.batch(batch)['status'], self.queue.status('auto')['status']), ('awaiting_live', 'awaiting_live'))
+        self.queue.check_slot_ownership(batch, now=5004)
+
+    def test_only_the_app_claims_and_only_a_usable_batch(self):
+        batch = self.build('auto')
+        with self.assertRaises(ValueError):
+            self.queue.claim_autonomous_restart(batch, requester=self.CHAT, now=1001)
+        with self.assertRaises(KeyError):
+            self.queue.claim_autonomous_restart('missing', now=1001)
+        self.queue.cancel_batch(batch, now=1002)
+        self.refused('unusable', self.queue.claim_autonomous_restart, batch, now=1003)
+
+    def test_every_end_of_an_autonomous_build_frees_the_slot_for_the_next_chat(self):
+        for reason in ('drain_expired', 'stale_base', 'watchdog_timed_out', 'watchdogRolledBack', 'quarantine', 'cancel', 'installedUnpublished', 'published'):
+            with self.subTest(reason=reason):
+                batch = self.build(reason)
+                self.queue.claim_autonomous_restart(batch, now=1010)
+                entry = self.queue.acquire_slot(self.CHAT, 'next', now=1011)['entry']
+                self.assertEqual(self.queue.release_slot_for_batch(batch, reason=reason, now=1012)['next_slot']['reserved_entry_id'], entry['id'])
+                self.queue.dequeue_waitlist(requester=self.CHAT, now=1013)
+                self.assertIsNone(self.queue.release_slot(1014))
+
+    def test_the_command_line_reports_a_lost_slot_with_its_own_code(self):
+        batch = self.build('auto', now=time.time())
+        environment = {k: v for k, v in os.environ.items() if k not in dict(module.REQUESTER_ENV)}
+        def call(*arguments):
+            return subprocess.run([sys.executable, str(Path(__file__).with_name('verify-project.py')), '--state-dir', self.temp.name, *arguments],
+                                  env=environment, capture_output=True, text=True, timeout=60)
+        released = call('release-slot', batch, '--reason', 'awaiting_window')
+        self.assertEqual((released.returncode, json.loads(released.stdout)['state']), (0, 'released'), released.stderr)
+        self.assertEqual(call('renew-slot', batch, '--ttl', '900').returncode, 3)
+        self.assertEqual(call('claim-autonomous-restart', batch, '--ttl', '900').returncode, 0)
+        self.assertEqual(call('renew-slot', batch, '--ttl', '900').returncode, 0)
+
+
 class FailureCapTests(unittest.TestCase):
     CHAT = {'claudeSession': 'chat-a'}
 

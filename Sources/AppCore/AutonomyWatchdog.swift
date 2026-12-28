@@ -21,11 +21,24 @@ public struct AutonomyDeployment: Hashable, Sendable {
     public var state: AutonomyDeploymentState
     public let issued: Date
     public var updated: Date
+    /// The start of the Mac and its awake time when the restart began; nil in rows of older builds.
+    public let bootSessionID: String?
+    public let issuedUptime: TimeInterval?
     public init(bootNonce: String, incidentID: UUID?, batchID: String, treeSHA: String, bundleSHA256: String,
-                state: AutonomyDeploymentState = .restartIssued, issued: Date, updated: Date? = nil, backlogItemKey: String? = nil) {
+                state: AutonomyDeploymentState = .restartIssued, issued: Date, updated: Date? = nil, backlogItemKey: String? = nil,
+                bootSessionID: String? = nil, issuedUptime: TimeInterval? = nil) {
         self.bootNonce = bootNonce; self.incidentID = incidentID; self.batchID = batchID; self.treeSHA = treeSHA
         self.bundleSHA256 = bundleSHA256; self.state = state; self.issued = issued; self.updated = updated ?? issued
-        self.backlogItemKey = backlogItemKey
+        self.backlogItemKey = backlogItemKey; self.bootSessionID = bootSessionID; self.issuedUptime = issuedUptime
+    }
+
+    /// The watchdog needs two attempts of 45 s and 120 s for the old app, so after this awake time it is lost.
+    public static let recoveryLimit: TimeInterval = 900
+    /// Whether the watchdog of this restart can no longer be at work: the Mac started again, or its time is over.
+    public func isOverdue(now: Date, bootSessionID current: String?, uptime: TimeInterval) -> Bool {
+        if let bootSessionID, let current, bootSessionID != current { return true }
+        guard let issuedUptime else { return now.timeIntervalSince(issued) > Self.recoveryLimit }
+        return uptime - issuedUptime > Self.recoveryLimit
     }
 }
 
@@ -63,6 +76,16 @@ public struct AutonomyWatchdog: Sendable {
     public func pendingBundle(_ nonce: String) -> URL { folder.appendingPathComponent("pending/\(nonce)/\(AppIdentity.bundleName)", isDirectory: true) }
 
     /// The script accepts the same characters.
+    /// The label of the launchd job of a restart.
+    public static func job(_ nonce: String) -> String { "\(AppIdentity.bundleID).watchdog.\(nonce)" }
+    /// Changes with every start of the Mac.
+    public static func bootSessionID() -> String? {
+        var size = 0
+        guard sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0) == 0, size > 1 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: size)
+        guard sysctlbyname("kern.bootsessionuuid", &bytes, &size, nil, 0) == 0 else { return nil }
+        return String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+    }
     static func isValid(nonce: String) -> Bool {
         (1...64).contains(nonce.utf8.count) && nonce.utf8.allSatisfy { ($0 | 0x20 >= 97 && $0 | 0x20 <= 122) || (48...57).contains($0) || $0 == 45 }
     }
@@ -138,15 +161,17 @@ public struct AutonomyWatchdog: Sendable {
     public func launch(_ request: Request, expectedSHA256: String, launcher: ([String]) throws -> Void = Self.launchctl) throws {
         let run = try prepareRun(request.bootNonce, expectedSHA256: expectedSHA256)
         do {
-            try launcher(["submit", "-l", "\(AppIdentity.bundleID).watchdog.\(request.bootNonce)", "--", "/bin/sh", run.path] + arguments(request))
+            try launcher(["submit", "-l", Self.job(request.bootNonce), "--", "/bin/sh", run.path] + arguments(request))
         } catch { unlink(run.path); throw error }
     }
+    /// Fails also when `launchctl` hangs for a minute.
     public static func launchctl(_ arguments: [String]) throws {
-        let process = Process()
+        let process = Process(), ended = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in ended.signal() }
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl"); process.arguments = arguments
         process.standardInput = FileHandle.nullDevice; process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
         do { try process.run() } catch { throw Failure.launch }
-        process.waitUntilExit()
+        guard ended.wait(timeout: .now() + 60) == .success else { process.terminate(); throw Failure.launch }
         guard process.terminationStatus == 0 else { throw Failure.launch }
     }
 
@@ -235,6 +260,16 @@ public struct AutonomyWatchdog: Sendable {
         for url in [pendingBundle(nonce).deletingLastPathComponent(), snapshot(nonce)] { try? FileManager.default.removeItem(at: url) }
     }
 
+    /// Gives a staged build that was not installed to a new restart, because every restart has its own nonce and files.
+    public func restage(_ nonce: String, as new: String) -> Bool {
+        guard Self.isValid(nonce: nonce), Self.isValid(nonce: new) else { return false }
+        return rename(pendingBundle(nonce).deletingLastPathComponent().path, pendingBundle(new).deletingLastPathComponent().path) == 0
+    }
+    public func discardPending(_ nonce: String) {
+        guard Self.isValid(nonce: nonce) else { return }
+        try? FileManager.default.removeItem(at: pendingBundle(nonce).deletingLastPathComponent())
+    }
+
     // MARK: - Snapshot
 
     /// Files next to the database that belong to the same moment. The script restores the same names.
@@ -292,6 +327,18 @@ public struct AutonomyWatchdog: Sendable {
     }
     /// The user quit the app before it was healthy, which is not a failed start.
     public func markCleanQuit(_ boot: Boot) throws { try mark("clean-quit-\(boot.nonce)", Data()) }
+    /// Takes a restart back. The script reads the mark before it swaps the bundles.
+    public func cancel(_ nonce: String) throws {
+        guard Self.isValid(nonce: nonce) else { throw Failure.invalidNonce }
+        try mark("cancel-\(nonce)", Data())
+    }
+    /// Stores the end of a restart whose script is gone. Without a journal there is nothing to end.
+    public func finishJournal(_ nonce: String, phase: String) throws {
+        guard Self.isValid(nonce: nonce) else { throw Failure.invalidNonce }
+        guard let data = try? Self.read(journal(nonce), limit: 64 * 1024), var values = try? JSONDecoder().decode([String: JSONValue].self, from: data) else { return }
+        values["phase"] = .string(phase)
+        try mark("journal-\(nonce).json", JSONEncoder().encode(values))
+    }
     private func mark(_ name: String, _ data: Data) throws {
         let partial = folder.appendingPathComponent(".mark-" + UUID().uuidString), target = folder.appendingPathComponent(name)
         defer { unlink(partial.path) }
@@ -376,7 +423,7 @@ public struct AutonomyWatchdog: Sendable {
         trim(items(replaced, AppIdentity.executableName + "-", ".app"), limit: 3)
         trim(items(quarantined, AppIdentity.executableName + "-", ".app"), limit: 3)
         trim(items(folder.appendingPathComponent("pending"), ""))
-        for (prefix, suffix) in [("journal-", ".json"), ("run-", ".sh"), ("boot-pid-", ""), ("health-", ".json"), ("clean-quit-", "")] {
+        for (prefix, suffix) in [("journal-", ".json"), ("run-", ".sh"), ("boot-pid-", ""), ("health-", ".json"), ("clean-quit-", ""), ("cancel-", "")] {
             trim(items(folder, prefix, suffix))
         }
     }

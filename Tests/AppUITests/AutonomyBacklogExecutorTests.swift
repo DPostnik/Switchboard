@@ -89,7 +89,7 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
 
         let executor = model.autonomyBacklogExecutor
         executor.bootSettleDelay = .zero; executor.safetyInterval = .seconds(3600); executor.watchDebounce = .milliseconds(20); executor.retryInterval = 0.05
-        executor.hostProjectID = { nil }; executor.freeDisk = { _ in 1 << 40 }; executor.heavyTasks = { 0 }; executor.remoteMain = { _ in nil }
+        executor.hostProjectID = { nil }; executor.freeDisk = { _ in 1 << 40 }; executor.heavyTasks = { 0 }; executor.remoteMain = { _ in .unreachable("test") }
         executor.verification = verification
         executor.workerOverride = { [weak self] run, prompt in
             guard let self else { return .uncertain }
@@ -247,6 +247,33 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         try await fixture.start()
         let run = try await fixture.reach(.branchReadyUnverified)
         #expect(run.contentHash == applied && fixture.worked.count == 1 && fixture.executor.waiting.isEmpty)
+        await fixture.finish()
+    }
+
+    enum Edit: CaseIterable { case applied, appliedAndRead, unrelated }
+
+    @Test(arguments: Edit.allCases) func onlyTheUsersOwnDecisionMovesTheContentOfARun(_ edit: Edit) async throws {
+        let fixture = try await Fixture(), executor = fixture.executor
+        var row = try await fixture.confirm()
+        let applied = AutonomyBacklogKey.contentHash(title: "Fix", details: "decided")
+        row.userDecision = .init(status: .ready, decidedAt: Date(), provenance: .userUI, pendingAppliedContentHash: applied)
+        try await fixture.ledger.upsertBacklogWorkItem(row)
+        try await fixture.start()
+        let run = try await fixture.reach(.branchReadyUnverified)
+        #expect(run.contentHash == row.contentHash && run.contentHash != applied)
+
+        // The hub writes the decision into its file, or somebody edits the text.
+        try fixture.write("BACKLOG.md", Fixture.backlog(["Fix"], details: edit == .unrelated ? "something else" : "decided"))
+        if edit == .appliedAndRead {
+            let snapshot = try await fixture.list()
+            let entries = snapshot.items.map { AutonomyBacklogSnapshotEntry(itemKey: $0.itemKey, section: $0.section, title: $0.title, contentHash: $0.contentHash, fileTag: $0.fileTag) }
+            try await fixture.ledger.reconcileBacklogSnapshot(projectID: fixture.project.id, source: "local", items: entries, now: Date())
+            #expect(try await fixture.ledger.backlogWorkItem(key: row.itemKey)?.userDecision?.pendingAppliedContentHash == nil)
+        }
+        try await fixture.look()
+        let after = try #require(executor.run(run.runID))
+        #expect(after.contentHash == (edit == .unrelated ? run.contentHash : applied) && after.isSupersededContent == (edit == .unrelated))
+        #expect(try await fixture.ledger.backlogAttemptCount(after) == 1 && fixture.worked.count == 1)
         await fixture.finish()
     }
 
@@ -713,7 +740,7 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         if ![.noBatch, .neverBegan].contains(publication) {
             try fixture.write(".build/verification/batches/batch-1/publication-attempt.json", #"{"state":"\#(publication == .confirmed ? "published" : "pushing")","plan":{"head":"\#(commit)"}}"#)
         }
-        executor.remoteMain = { _ in switch publication { case .arrived: commit; case .refused: base; default: nil } }
+        executor.remoteMain = { _ in switch publication { case .arrived: .commit(commit); case .refused: .commit(base); default: .unreachable("test") } }
         await executor.recover()
         let after = try #require(try await fixture.ledger.backlogRun(run.runID))
         switch publication {

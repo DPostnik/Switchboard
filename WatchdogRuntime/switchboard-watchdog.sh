@@ -77,6 +77,7 @@ main() {
     quarantined_bundle=$quarantine_dir/Switchboard-$nonce.app
     failed_state=$watchdog_dir/failed-state-$nonce
     clean_quit=$watchdog_dir/clean-quit-$nonce
+    cancelled=$watchdog_dir/cancel-$nonce
     child_pid=
 
     mkdir -p "$watchdog_dir" </dev/null || exit 1
@@ -270,6 +271,14 @@ print(total.hexdigest())
 ' "$1" </dev/null 2>/dev/null
 }
 
+# The app took this restart back before anything was swapped. It settles the rest itself, so there is no report and no launch.
+stop_if_cancelled() {
+    exists "$cancelled" || return 0
+    discard_pending
+    set_phase aborted reason cancelled
+    finish 0
+}
+
 pending_is_intact() {
     [ -f "$snapshot_dir/complete.json" ] && [ -s "$snapshot_dir/metadata.sqlite" ] || return 1
     [ -d "$pending_bundle" ] && [ ! -L "$pending_bundle" ] || return 1
@@ -286,6 +295,7 @@ promote() {
     start_timer
     # Another instance of the old build also has the database open, so it must be gone too.
     until ! kill -0 "$old_pid" 2>/dev/null && none_alive; do
+        stop_if_cancelled
         if [ "$awake" -ge "$old_pid_timeout" ]; then
             discard_pending
             write_report old_pid_timeout
@@ -294,6 +304,7 @@ promote() {
         fi
         advance_timer
     done
+    stop_if_cancelled
     pending_is_intact || abort_and_relaunch pending_integrity_mismatch
     # `mv` into an existing folder would nest the bundle instead of replacing it.
     if exists "$backup_bundle" || exists "$quarantined_bundle" || [ ! -d "$bundle" ] || [ -L "$bundle" ]; then
@@ -301,6 +312,8 @@ promote() {
     fi
     mkdir -p "$(dirname "$backup_bundle")" "$quarantine_dir" </dev/null || abort_and_relaunch swap_failed
     set_phase swapping || abort_and_relaunch swap_failed
+    # After the phase is stored: either the app reads it, or this sees the mark.
+    stop_if_cancelled
     mv "$bundle" "$backup_bundle" </dev/null || abort_and_relaunch swap_failed
     crash_point backup_moved
     if ! mv "$pending_bundle" "$bundle" </dev/null; then

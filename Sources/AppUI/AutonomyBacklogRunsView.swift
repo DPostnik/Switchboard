@@ -409,7 +409,8 @@ struct AutonomyBacklogRunsView: View {
         default: (run.quarantineReason ?? .unknown).localizedDescription(language: language)
         }
     }
-    static let unpublishedReasons = ["autonomy_off", "crashed_during_soak", "quit_during_soak", "serious_incident", "remote_main_moved", "stale_base", "push_uncertain", "push_not_confirmed"]
+    static let unpublishedReasons = ["autonomy_off", "crashed_during_soak", "quit_during_soak", "serious_incident", "remote_main_moved", "stale_base", "push_uncertain", "push_not_confirmed",
+                                     "slot_displaced", "remote_unreachable", "bundle_not_running", "not_working"]
     static func unpublishedReason(_ code: String?, language: AppLanguage = L10n.language) -> String {
         switch code {
         case "autonomy_off": L10n.text("Автономию выключили во время наблюдения за новой сборкой, поэтому она не опубликована.", "Autonomy was switched off while the new build was watched, so it was not published.", language: language)
@@ -419,6 +420,10 @@ struct AutonomyBacklogRunsView: View {
         case "remote_main_moved", "stale_base": L10n.text("Ветка main изменилась после сборки, поэтому публикация не выполнена.", "The main branch changed after the build, so it was not published.", language: language)
         case "push_uncertain": L10n.text("Неизвестно, дошла ли публикация до удалённого репозитория.", "It is unknown whether the publication reached the remote repository.", language: language)
         case "push_not_confirmed": L10n.text("Публикация прервалась и не дошла до удалённого репозитория.", "The publication was cut off and did not reach the remote repository.", language: language)
+        case "slot_displaced": L10n.text("Очередь выпуска заняла другая сборка, поэтому публикация не выполнена. Приложение повторит её до трёх раз.", "Another build took the release slot, so this one was not published. The app tries again up to three times.", language: language)
+        case "remote_unreachable": L10n.text("Удалённый репозиторий не ответил, поэтому публикация не выполнена. Приложение повторит её до трёх раз.", "The remote repository did not answer, so the build was not published. The app tries again up to three times.", language: language)
+        case "bundle_not_running": L10n.text("Сейчас установлена другая сборка, поэтому публикация не выполнена.", "Another build is installed now, so this one was not published.", language: language)
+        case "not_working": L10n.text("За время наблюдения не было ни одного хода, а проверка работы новой сборки не прошла, поэтому она не опубликована.", "No turn ran while the new build was watched, and the check that it works failed, so it was not published.", language: language)
         default: L10n.text("Сборка установлена, но публикация не выполнена (\(code ?? "unknown")).", "The build is installed, but its publication failed (\(code ?? "unknown")).", language: language)
         }
     }

@@ -24,6 +24,8 @@ enum AutonomyVerificationFailure: Error, Equatable, Sendable {
     case revoked
     case boundary(String), git(String), files(String)
     case staleBase, tampered, queueBusy, noTests
+    /// Another batch took the release slot, or the remote could not be read. Both may pass.
+    case slotDisplaced, remoteUnreachable
     case testsFailed(log: String), commandFailed(status: Int32, log: String)
     case timedOut, processesAlive
     case bundle(String)
@@ -42,6 +44,8 @@ enum AutonomyVerificationFailure: Error, Equatable, Sendable {
         case .tampered: "git_folder_changed"
         case .queueBusy: "verification_queue_busy"
         case .noTests: "no_tests_selected"
+        case .slotDisplaced: "slot_displaced"
+        case .remoteUnreachable: "remote_unreachable"
         case .testsFailed: "tests_failed"
         case .commandFailed: "command_failed"
         case .timedOut: "timed_out"
@@ -51,6 +55,42 @@ enum AutonomyVerificationFailure: Error, Equatable, Sendable {
         }
     }
 }
+
+/// What an autonomous build does with the release slot of the verification queue.
+enum AutonomySlotStep: Equatable, Sendable {
+    case release(String), claim, renew
+
+    static let ttl = 900
+    func arguments(_ batchID: String) -> [String] {
+        switch self {
+        case .release(let reason): ["release-slot", batchID, "--reason", reason]
+        case .claim: ["claim-autonomous-restart", batchID, "--ttl", String(Self.ttl)]
+        case .renew: ["renew-slot", batchID, "--ttl", String(Self.ttl)]
+        }
+    }
+}
+enum AutonomySlotResult: Equatable, Sendable {
+    case done
+    /// Another batch has the slot.
+    case displaced
+    /// The batch was cancelled or failed, so it never gets the slot again.
+    case unusable
+    /// The scripts of the base commit do not know the step.
+    case unsupported
+    case failed
+
+    init(status: Int32, log: String) {
+        self = switch status {
+        case 0: .done
+        case 2: .unsupported
+        case 3: log.contains(#""state": "unusable""#) ? .unusable : .displaced
+        default: .failed
+        }
+    }
+}
+
+/// The commit `main` has on the remote, or why it is unknown. The text is for the log only.
+enum RemoteMainResult: Equatable, Sendable { case commit(String), unreachable(String) }
 
 /// What the engine needs from the verification; tests replace it.
 @MainActor protocol AutonomyVerifying: AnyObject {
@@ -133,11 +173,24 @@ enum AutonomyGit {
         defer { unlink(index); unlink(index + ".lock") }
         return try await body(["GIT_INDEX_FILE": index])
     }
-    /// The commit `main` has on the remote; nil when it cannot be read. Without a credential helper, so only for a readable remote.
-    static func remoteMain(in repository: String) async -> String? {
-        guard let output = try? await run(["ls-remote", "--refs", "origin", "refs/heads/main"], in: repository, timeout: 30) else { return nil }
-        let lines = String(decoding: output, as: UTF8.self).split(separator: "\n")
-        return lines.count == 1 ? lines[0].split(whereSeparator: \.isWhitespace).first.map(String.init) : nil
+    static let remoteMainTimeout: TimeInterval = 15
+    static let remoteMainEnvironment = ["GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https", "HOME": FileManager.default.homeDirectoryForCurrentUser.path]
+    /// Reads the remote `main` with the sign-in for github.com from the Keychain (user decision 2026-12-28). Only this app's own process
+    /// does it, never an agent's sandbox. Git runs outside the repository with the address of `origin`: an agent can edit the
+    /// repository's settings, and a proxy or a switched-off certificate check there would give the sign-in away.
+    static func remoteMain(in repository: String) async -> RemoteMainResult {
+        do {
+            let address = line(try await run(["config", "--get", "remote.origin.url"], in: repository))
+            guard address.hasPrefix("https://") else { return .unreachable("origin is not https") }
+            let output = try await run(ExternalSandboxPlanner.gitKeychainPrepend(helper: ExternalSandboxPlanner.gitCredentialHelper()) + ["ls-remote", "--refs", "--", address, "refs/heads/main"],
+                                       in: "/", environment: remoteMainEnvironment, timeout: remoteMainTimeout)
+            let lines = String(decoding: output, as: UTF8.self).split(separator: "\n")
+            guard lines.count == 1, let commit = lines[0].split(whereSeparator: \.isWhitespace).first else { return .unreachable("no main") }
+            return .commit(String(commit))
+        } catch {
+            AppLog.lifecycle.error("Remote main not readable: \(String(describing: error), privacy: .private)")
+            return .unreachable(error.code)
+        }
     }
     /// One hash over the repository settings and hooks, which `git push` would run with the user's sign-in.
     static func integrity(of repository: String) throws(AutonomyVerificationFailure) -> String {
@@ -687,6 +740,7 @@ enum AutonomyGit {
             // A second try after a failed push finds the batch already confirmed.
             if VerificationQueueIO.readStatus(projectPath: repository).status?.tasks.first(where: { $0.batch_id == batchID })?.status == "awaiting_live" {
                 let confirmed = try await run(workspace, "/usr/bin/env", queue + ["confirm-live", batchID, file.path], timeout: Self.publishTimeout, session: session)
+                guard confirmed.status != 3 else { throw .slotDisplaced }
                 guard confirmed.status == 0 else { throw .commandFailed(status: confirmed.status, log: confirmed.log) }
             }
             return try await push(candidate, batchID: batchID, gitIntegrity: gitIntegrity, workspace: workspace, queue: queue, session: session)
@@ -707,13 +761,35 @@ enum AutonomyGit {
             guard !stoppedWhilePushing else { throw AutonomyVerificationFailure.uncertain("stopped") }
             if pushed.status == 0, let attempt, attempt.confirmed { return attempt.commit }
             // Without a record the script refused before it pushed.
-            throw attempt == nil ? AutonomyVerificationFailure.commandFailed(status: pushed.status, log: pushed.log) : .uncertain("unconfirmed")
+            throw attempt == nil ? pushed.status == 3 ? AutonomyVerificationFailure.slotDisplaced : .commandFailed(status: pushed.status, log: pushed.log) : .uncertain("unconfirmed")
         } catch {
             let failure = error as? AutonomyVerificationFailure ?? .uncertain("unknown")
             switch failure {
             case .revoked, .timedOut, .processesAlive: throw .uncertain(failure.code)
             default: throw failure
             }
+        }
+    }
+
+    // MARK: - Release slot
+
+    /// One step with the release slot. The sandbox is the one of the build, which has neither GitHub nor code of the candidate; the scripts
+    /// have a folder of their own, because the observation runs beside other stages.
+    func slot(_ step: AutonomySlotStep, batchID: String, baseSHA: String) async -> AutonomySlotResult {
+        let session = session
+        do {
+            let repository = try currentProject().path
+            guard Self.isPlainName(batchID), !batchID.hasPrefix("-") else { return .failed }
+            return try await withWorkFolder { folder async throws(AutonomyVerificationFailure) in
+                let scripts = folder.appendingPathComponent("source", isDirectory: true)
+                try await Self.extract(["scripts", "app-identity.json"], of: baseSHA, from: repository, to: scripts)
+                let workspace = Workspace(stage: .build, path: repository, reads: [folder.path], workerID: Self.workerID())
+                let result = try await run(workspace, "/usr/bin/env", Self.queueArguments(scripts, repository) + step.arguments(batchID), timeout: 60, session: session)
+                return AutonomySlotResult(status: result.status, log: result.log)
+            }
+        } catch {
+            AppLog.lifecycle.error("Release slot step failed: \(error.code, privacy: .public)")
+            return .failed
         }
     }
 

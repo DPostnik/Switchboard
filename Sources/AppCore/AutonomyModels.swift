@@ -271,13 +271,6 @@ public struct AutonomyFixRun: Codable, Hashable, Sendable {
     public init(incidentID: UUID, fingerprint: String, baseSHA: String) {
         self.incidentID = incidentID; self.fingerprint = fingerprint; self.workerBaseSHA = baseSHA; self.baseSHA = baseSHA
     }
-
-    /// The incident counts against this deployment: it is serious and new, or it is the very problem the fix should have removed.
-    public func isBlamed(for incident: AutonomyIncident) -> Bool {
-        guard let healthyAt, failureAttributed != true, incident.severity == .p0 || incident.severity == .p1 || incident.id == incidentID else { return false }
-        let seen = incident.id == incidentID ? incident.lastSeen : incident.firstSeen
-        return seen > healthyAt && seen <= healthyAt.addingTimeInterval(Self.attribution)
-    }
 }
 
 // MARK: - Backlog
@@ -544,8 +537,8 @@ public struct AutonomyBacklogRun: Codable, Hashable, Sendable {
     public let runID: UUID
     public var itemKey: String
     public let projectID: UUID
-    /// The content that the user confirmed.
-    public let contentHash: String
+    /// The content that the user confirmed. It moves only with the user's own decision (`AutonomyLedger.adoptAppliedBacklogContent`).
+    public var contentHash: String
     /// Grows with every retry by the user; each one has its own attempts.
     public var epoch: Int
     public var state: AutonomyBacklogExecutionState
@@ -601,6 +594,15 @@ public struct AutonomyBacklogRun: Codable, Hashable, Sendable {
     public var evaluationSummary: String?
     /// Since when no independent reviewer has been available.
     public var reviewQuotaWaitSince: Date?
+    /// Restarts into this build that never began.
+    public var installAttempts: Int?
+    /// Automatic repetitions of the publication, and of the closing of the item.
+    public var publishRetries: Int?
+    public var closeRetries: Int?
+    /// Windows that ended because the restart itself did not work. Waiting for the user does not count.
+    public var windowFailureAttempts: Int?
+    /// Since when the branch has waited for the user to be away; it is built again only in such a moment.
+    public var windowWaitSince: Date?
     public let createdAt: Date
     public var updatedAt: Date
     public init(runID: UUID = UUID(), itemKey: String, projectID: UUID, contentHash: String, epoch: Int = 0, state: AutonomyBacklogExecutionState = .queued,

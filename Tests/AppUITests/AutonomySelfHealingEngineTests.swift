@@ -65,7 +65,7 @@ import Testing
         engine.protectedPaths = { try AutonomyProtectedPaths(url: list) }
         engine.soak = 0; engine.retryInterval = 0.02; engine.stopConfirmation = .milliseconds(300)
         engine.idleWindow = Self.window(night: true)
-        engine.remoteMain = { _ in nil }
+        engine.remoteMain = { _ in .unreachable("test") }
         engine.workerOverride = { [weak self] run, prompt in
             self?.prompts.append(prompt)
             do { try self?.edit(run) } catch { return .failed("edit") }
@@ -408,6 +408,72 @@ import Testing
         await fixture.finish()
     }
 
+    enum Observation: CaseIterable { case allFailed, oneWorked, startedBefore, overloaded, failedBefore, silentAndBroken }
+
+    @Test(arguments: Observation.allCases) func theTurnsUnderTheNewBuildDecide(_ observation: Observation) async throws {
+        let fixture = try await Fixture(), model = fixture.model, a = try #require(model.chat("a")?.nativeSession), b = try #require(model.chat("b")?.nativeSession)
+        var checks = 0
+        model.autonomyDeployment.worksAfterStart = { checks += 1; return observation != .silentAndBroken }
+        func begin(_ session: AgentSessionReference, _ turn: String) async { await model.receive(.init(session: session, payload: .started(turn: turn))) }
+        func end(_ session: AgentSessionReference, _ turn: String, error: String?) async {
+            await model.receive(.init(session: session, payload: .completed(.init(id: turn, status: error == nil ? .completed : .failed, hasError: error != nil, error: error,
+                                                                                  history: AgentHistoryTurn(id: turn, items: [], startedAt: nil, completedAt: nil, duration: nil)))))
+        }
+        fixture.engine.soak = 1.5
+        let id = try await fixture.report()
+        try await fixture.reach(id, .restartIssued)
+        if observation == .failedBefore { await begin(a, "old"); await end(a, "old", error: "Internal error") }
+        if observation == .startedBefore { await begin(a, "t1") }
+        await fixture.engine.deploymentHealthy("nonce-1")
+        if ![.startedBefore, .silentAndBroken].contains(observation) { await begin(a, "t1") }
+        if observation != .silentAndBroken { await end(a, "t1", error: observation == .overloaded ? "529 overloaded" : "Internal error") }
+        if observation == .oneWorked { await begin(b, "t2"); await end(b, "t2", error: nil) }
+
+        let isBlamed = observation == .allFailed, isPublished = !isBlamed && observation != .silentAndBroken
+        try await fixture.automation.eventually { fixture.engine.task == nil && (isPublished ? !fixture.verification.published.isEmpty : true) && fixture.model.autonomyIntake.incidents.first { $0.id == id }?.state != .postRestartSoak }
+        #expect(fixture.verification.published.isEmpty == !isPublished, "\(observation)")
+        #expect(try await fixture.state(id) == (isPublished ? .resolved : .installedUnpublished))
+        if isBlamed { try await fixture.automation.eventually { model.state.autonomyCircuitBreaker?.isOpen == true } } else { #expect(model.state.autonomyCircuitBreaker?.isOpen != true) }
+        // Without a turn that says anything, the app itself is asked.
+        #expect(checks == ([.allFailed, .oneWorked].contains(observation) ? 0 : 1))
+        await fixture.finish()
+    }
+
+    @Test func onlyNewTroubleOfTheBuildItselfIsBlamed() {
+        typealias Coordinator = AutonomyDeploymentCoordinator
+        let host = UUID(), other = UUID(), healthy = Date(), claude = AgentIntegrationFactory.claudeProfile.connection, codex = AgentIntegrationFactory.codexProfile.connection
+        func incident(_ kind: AutonomyIncidentKind, _ severity: AutonomySeverity, project: UUID?, chat: String? = nil, first: TimeInterval = 10, last: TimeInterval = 10, id: UUID = UUID()) -> AutonomyIncident {
+            .init(id: id, fingerprint: "f", kind: kind, severity: severity, state: .detected, code: "x", projectID: project, chatID: chat, detail: nil, occurrences: 1,
+                  firstSeen: healthy.addingTimeInterval(first), lastSeen: healthy.addingTimeInterval(last), diagnosis: nil)
+        }
+        func turn(_ chat: String, _ result: Coordinator.TurnEvidence.Result, project: UUID? = nil, start: TimeInterval? = 1, _ connection: AgentConnectionID = .originalCodex, degraded: Bool = false) -> Coordinator.TurnEvidence {
+            .init(chatID: chat, projectID: project ?? other, connection: connection, startedAt: start.map(healthy.addingTimeInterval), date: healthy.addingTimeInterval(20), result: result, isProviderDegraded: degraded)
+        }
+        func isBlamed(_ incidents: [AutonomyIncident] = [], _ turns: [Coordinator.TurnEvidence] = [], failing: Set<AgentConnectionID> = [], over: Bool = false, repairing: UUID? = nil) -> Bool {
+            Coordinator.blamedIncident(incidents, turns: turns, .init(healthyAt: healthy, failingBefore: failing, host: host, repairing: repairing, isSoakOver: over)) != nil
+        }
+        // Always.
+        #expect(isBlamed([incident(.turnFailed, .p0, project: other)]) && isBlamed([incident(.unexpectedRestart, .p1, project: other)]) && isBlamed([incident(.diagnosticError, .p1, project: nil)]))
+        // Old, late and minor ones.
+        #expect(!isBlamed([incident(.diagnosticError, .p0, project: nil, first: -1)]) && !isBlamed([incident(.diagnosticError, .p0, project: nil, first: 1801)]))
+        #expect(!isBlamed([incident(.verificationFailed, .p2, project: host)]))
+        // One serious problem counts in the app's own project, elsewhere only in a second chat.
+        #expect(isBlamed([incident(.verificationFailed, .p1, project: host, chat: "a")]) && !isBlamed([incident(.verificationFailed, .p1, project: other, chat: "a")]))
+        #expect(isBlamed([], [turn("a", .stalled, project: host)]) && !isBlamed([], [turn("a", .stalled)]) && !isBlamed([], [turn("a", .stalled), turn("a", .stalled)]))
+        #expect(isBlamed([], [turn("a", .stalled), turn("b", .stalled)]))
+        // Turns of the time before, and trouble of the provider.
+        #expect(!isBlamed([], [turn("a", .stalled, project: host, start: -5)]) && !isBlamed([], [turn("a", .stalled, project: host, start: nil)]))
+        #expect(!isBlamed([], [turn("a", .stalled, project: host, claude)], failing: [claude]) && isBlamed([], [turn("a", .stalled, project: host, codex)], failing: [claude]))
+        #expect(isBlamed([], [turn("b", .succeeded, claude), turn("a", .stalled, project: host, claude)], failing: [claude]))
+        #expect(!isBlamed([], [turn("a", .stalled, project: host, degraded: true)]))
+        // The share of failed turns, at the end only.
+        #expect(isBlamed([], [turn("a", .failed)], over: true) && !isBlamed([], [turn("a", .failed)]))
+        #expect(!isBlamed([], [turn("a", .failed), turn("b", .succeeded)], over: true) && !isBlamed([], [], over: true) && !isBlamed([], [turn("a", .failed, degraded: true)], over: true))
+        // The repaired problem came back.
+        let id = UUID(), back = incident(.turnFailed, .p2, project: other, first: -900, id: id)
+        #expect(isBlamed([back], repairing: id) && !isBlamed([back]))
+    }
+
     @Test func anUnconfirmedPushIsRepeatedOnlyAfterTheRemoteDeniesIt() async throws {
         let fixture = try await Fixture()
         fixture.verification.publication = .failure(.uncertain("stopped"))
@@ -421,7 +487,7 @@ import Testing
         #expect(fixture.verification.published.count == 1)
 
         let tip = fixture.base
-        fixture.engine.remoteMain = { _ in tip }
+        fixture.engine.remoteMain = { _ in .commit(tip) }
         fixture.verification.publication = .success("second")
         // The attempt names a commit that the repository does not have, so nothing proves that it is missing on the remote.
         await #expect(throws: AutonomySelfHealingEngine.ActionFailure.remoteUnknown) { try await fixture.engine.retryUnpublishedPublish(id) }
@@ -461,7 +527,7 @@ import Testing
             try await fixture.storeRun(id, state: .publishing)
             let pushed = evidence == "remote" ? base : try await fixture.git(["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "fix"])
             try fixture.storeAttempt(pushed, state: evidence == "queue" ? "published" : "pushing")
-            fixture.engine.remoteMain = { _ in evidence == "unreadable" ? nil : base }
+            fixture.engine.remoteMain = { _ in evidence == "unreadable" ? .unreachable("test") : .commit(base) }
             stored = id
         }
         let id = try #require(stored), published = evidence == "queue" || evidence == "remote"

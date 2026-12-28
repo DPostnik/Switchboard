@@ -185,7 +185,7 @@ restart and publication, `needs_live: true` cycles are serialized through a sing
 python3 scripts/verify-project.py wait --title "Short task title" [--worktree PATH] [--fetch]
 python3 scripts/verify-project.py submit-files --title "Short title" --files path/a path/b [--worktree PATH] [--build] [--native-tests Filter | --full-native-tests [--allow-full-native-tests]] [--web-build] [--web-tests src/x.test.ts] [--verification-tests] [--scope-reason "..."] [--override-failure-cap] [--needs-live | --no-live] [--run]
 python3 scripts/verify-project.py status [--full | --batch ID | --task ID]
-python3 scripts/verify-project.py release-slot [--force] [--reason "..."]
+python3 scripts/verify-project.py release-slot [BATCH_ID] [--force] [--reason "..."]
 python3 scripts/verify-project.py dequeue [ENTRY_ID]
 ```
 
@@ -196,6 +196,7 @@ python3 scripts/verify-project.py dequeue [ENTRY_ID]
 - `status` defaults to a compact view (`compactVersion: 1`, `<= 6 000` UTF-8 bytes) that pins the calling chat's and active slot's tasks/batches; `.build/verification/status.json` stays full (`schemaVersion: 1`). Use `status --batch ID`, `status --task ID`, or `status --full` for full inspection.
 - `submit-files` builds an explicit patch relative to `--base` (default `HEAD`, resolved to a full SHA) without mutating `.git/index` (`GIT_OPTIONAL_LOCKS=0`), reports `omitted_dirty_files`, rejects secrets (`.env*` except templates), `docs/`, `.build/`, `build/`, symlinks, globs, and gitignored files, deduplicates matching non-terminal tasks, and automatically creates `-r2` retries after terminal failures/interruptions.
 - On `publish`, `fail-live`, `cancel`, or `release-slot`, the slot atomically transitions to `reserved` for the head of `waitlist` and Switchboard App wakes that chat with a fixed app-owned continuation message.
+- Only the Switchboard app uses `claim-autonomous-restart BATCH_ID [--ttl 900]` and `renew-slot BATCH_ID [--ttl 900]`. A staged autonomous build frees the slot with `release-slot BATCH_ID` while it waits for an idle moment, so manual batches never wait for it; the batch stays `awaiting_live`. The app claims the slot in stage `awaiting_restart` right before the restart, renews it during the observation and before the push, and frees it at every end. A claim refuses a slot that another chat holds and an installed batch that still waits for its live check (exit `3`); a renewal works only for the batch that holds the slot.
 - `needs_live: false` tasks do not claim `release_slot` and run whenever `executor.lock` is free, except while `restartPending: true` (when they queue as `non_live` and wake after restart).
 
 After restart, `confirm-live` accepts either an explicit JSON evidence file (`confirm-live BATCH_ID evidence.json`) or CLI flags (`confirm-live BATCH_ID --check "Observed check" [--verified-by ...] [--pid INT]`). In CLI flag mode, it auto-assembles `live-evidence.json` (`evidence_source: "cli_auto_assembled"`) via `libproc`, requires at least one non-empty `--check`, `restart_pending == false`, an active matching `install_lease`, exact archived bundle/executable digest and `codesign --verify --deep --strict` parity, and `process_started_at >= install_lease.installed_at` (rejecting confirmation before restart). Evidence is saved under the batch directory.

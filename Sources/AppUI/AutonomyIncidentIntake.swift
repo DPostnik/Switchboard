@@ -83,6 +83,7 @@ import Observation
     func collect(_ kind: AutonomyIncidentKind, _ severity: AutonomySeverity, code: String, chatID: String? = nil, projectID: UUID? = nil,
                  now: Date = Date(), detail: () -> String? = { nil }) -> Bool {
         guard let attribution = attribution(chatID: chatID, projectID: projectID) else { return false }
+        if kind == .turnStalled, severity == .p1, let chatID { model?.autonomyDeployment.noteTurn(chatID, .stalled, now: now) }
         let signal = switch attribution {
         case .project(let id): AutonomySignal(kind: kind, severity: severity, code: code, projectID: id, chatID: chatID, detail: detail())
         case .system: AutonomySignal(kind: kind, severity: severity, code: code)
@@ -139,8 +140,13 @@ import Observation
     }
 
     func turnFinished(chatID: String, completion: AgentTurnCompletion, stopRequested: Bool) {
-        guard attribution(chatID: chatID, projectID: nil) != nil,
-              Self.isReportableFailure(completion, stopRequested: stopRequested) else { return }
+        guard attribution(chatID: chatID, projectID: nil) != nil else { return }
+        // A stopped turn and one with an unknown end say nothing about the build that runs.
+        if !stopRequested, completion.status != .cancelled, completion.status != .uncertain {
+            model?.autonomyDeployment.noteTurn(chatID, completion.status == .completed && !completion.hasError ? .succeeded : .failed,
+                                               isProviderDegraded: completion.usageLimit != nil || Self.isProviderDegraded(completion.error ?? ""))
+        }
+        guard Self.isReportableFailure(completion, stopRequested: stopRequested) else { return }
         collect(.turnFailed, .p2, code: "turn." + completion.status.rawValue, chatID: chatID) { completion.error }
     }
 
@@ -184,6 +190,11 @@ import Observation
         case .completed, .failed, .blocked: break
         }
         return !stopRequested && completion.usageLimit == nil && !isTransient(completion.error ?? "")
+    }
+    /// The provider itself says that it is overloaded or out of quota. A lost connection may as well be the fault of this app.
+    static func isProviderDegraded(_ text: String) -> Bool {
+        text.range(of: #"(?i)rate.?limit|too many requests|usage limit|(?:session|weekly|hourly) limit|\bquota\b|overloaded|\b(?:429|502|503|504|529)\b|service unavailable"#,
+                   options: .regularExpression) != nil
     }
     static func isTransient(_ text: String) -> Bool {
         text.range(of: #"""

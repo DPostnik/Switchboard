@@ -787,9 +787,15 @@ def main():
     wait_cmd.add_argument('--fetch', action='store_true', help='fetch origin main (15s timeout, non-fatal) after acquiring the slot')
     wait_cmd.add_argument('--claim-expired', action='store_true', help=claim_help)
     rel_cmd = subs.add_parser('release-slot', help='release the active release slot')
+    rel_cmd.add_argument('batch_id', nargs='?', default=None, help='release only while this batch holds the slot; the batch stays usable')
     rel_cmd.add_argument('--force', action='store_true', help='force release another holder and block its awaiting_live tasks')
     rel_cmd.add_argument('--reason', default='Released via CLI')
     rel_cmd.add_argument('--claim-expired', action='store_true', help=claim_help)
+    for name, text in (('claim-autonomous-restart', 'take the slot for a build that the Switchboard app installs by itself'),
+                       ('renew-slot', 'extend the slot that the batch holds')):
+        slot_cmd = subs.add_parser(name, help=text)
+        slot_cmd.add_argument('batch_id')
+        slot_cmd.add_argument('--ttl', type=float, default=INSTALL_LEASE_LIMIT_SECONDS, help='seconds until the slot expires (default: 900)')
     deq_cmd = subs.add_parser('dequeue', help='remove a waitlist entry by ID or current chat session')
     deq_cmd.add_argument('entry_id', nargs='?')
     run = subs.add_parser('run', help='run compatible batches; never publish/restart')
@@ -872,6 +878,14 @@ def main():
                                claim_expired=args.claim_expired)
             if code:
                 sys.exit(code)
+        elif args.action == 'release-slot' and args.batch_id is not None:
+            if args.force or args.claim_expired:
+                raise ValueError('release-slot BATCH_ID takes neither --force nor --claim-expired')
+            emit(queue.release_slot_for_batch(args.batch_id, requester=requester, reason=args.reason, now=now, directives=directives))
+        elif args.action == 'claim-autonomous-restart':
+            emit(queue.claim_autonomous_restart(args.batch_id, ttl=args.ttl, requester=requester, now=now, directives=directives))
+        elif args.action == 'renew-slot':
+            emit(queue.renew_slot(args.batch_id, ttl=args.ttl, requester=requester, now=now, directives=directives))
         elif args.action == 'release-slot':
             emit(queue.release_slot_cmd(requester=requester, force=args.force, reason=args.reason, now=now, directives=directives,
                                         claim_expired=args.claim_expired))

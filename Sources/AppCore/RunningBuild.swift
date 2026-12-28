@@ -66,6 +66,23 @@ public enum RunningBuild {
         return missing.isEmpty ? .current : .behind(missing)
     }
 
+    /// Whether `base` has everything that the build of `commit` has, so a build of `base` takes nothing away. A snapshot commit of the
+    /// queue is never in the history of `main`; there one commit up to `base` must hold the app code that the snapshot changed.
+    /// False when git cannot tell.
+    public static func isContained(commit: String, in base: String, repository: String, runner: GitRunner = GitRunner()) async -> Bool {
+        guard isCommitID(commit), isCommitID(base), let ancestor = try? await line(["merge-base", commit, base], repository, runner),
+              let changed = try? await runner.run(["diff", "--name-only", "--no-renames", "-z", ancestor, commit, "--"], in: repository), changed.succeeded else { return false }
+        let files = changed.text.split(separator: "\0").map(String.init).filter(isAppCode)
+        guard !files.isEmpty else { return true }
+        guard let later = try? await runner.run(["rev-list", "--first-parent", "--reverse", "\(ancestor)..\(base)", "--"], in: repository), later.succeeded else { return false }
+        // shortcut: the 50 commits after the common ancestor; a snapshot is published on top of its own base, so its commit is among the first.
+        for candidate in later.text.split(separator: "\n").prefix(50) {
+            guard let same = try? await runner.run(["--literal-pathspecs", "diff", "--quiet", commit, String(candidate), "--"] + files, in: repository) else { return false }
+            if same.status == 0 { return true }
+        }
+        return false
+    }
+
     /// `log`: entries newest first, each "\u{1}<commit> <tree>" and then its files. Reading stops at the commit with the
     /// build's own tree: that commit and everything before it are in the build.
     static func missingCommits(log: String, buildTree: String, differing: Set<String>) -> [String] {

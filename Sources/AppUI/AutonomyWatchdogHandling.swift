@@ -11,6 +11,11 @@ import Foundation
     var task: Task<Void, Never>?
     /// Stores how the restarts of earlier starts ended. Whoever settles own work after a launch waits for it.
     var settling: Task<Void, Never>?
+    /// Goes on with restarts whose watchdog had not ended when this start settled the others.
+    var recovery: Task<Void, Never>?
+    var recoveryInterval: Duration = .seconds(15)
+    /// How long a removed launchd job may take to end.
+    var jobExitLimit: Duration = .seconds(3)
     /// How long the app must work before the watchdog may keep the build. The script waits 45 s in all.
     var stability: Duration = .seconds(10)
     var readSignature: @Sendable (URL) async throws -> AutonomyWatchdog.CodeSignature = { try await AutonomyWatchdog.codeSignature(of: $0) }
@@ -90,7 +95,8 @@ extension WorkspaceModel {
         guard readyForRestart else { throw RestartFailure.busy }
         try await autonomyIntake.ledger.recordDeployment(AutonomyDeployment(
             bootNonce: restart.bootNonce, incidentID: restart.incidentID, batchID: restart.batchID, treeSHA: restart.treeSHA,
-            bundleSHA256: restart.bundleSHA256, issued: Date(), backlogItemKey: restart.backlogItemKey))
+            bundleSHA256: restart.bundleSHA256, issued: Date(), backlogItemKey: restart.backlogItemKey,
+            bootSessionID: AutonomyWatchdog.bootSessionID(), issuedUptime: ProcessInfo.processInfo.systemUptime))
         let folders = watchdogBundleFolders
         let request = AutonomyWatchdog.Request(
             bootNonce: restart.bootNonce, bundle: hostBundle.bundle,
@@ -103,6 +109,11 @@ extension WorkspaceModel {
     /// circuit breaker stays as it is.
     func abandonAutonomousRestart(_ restart: AutonomousRestart, reason: String = "preflight_or_backup_failed") async {
         AppLog.lifecycle.error("Autonomous restart abandoned: \(reason, privacy: .public)")
+        if reason == "watchdog_launch_failed", await autonomyBacklogExecutor.retryInstallation(restart.bootNonce) {
+            autonomyWatchdog.watchdog.discard(restart.bootNonce)
+            _ = await autonomyIntake.commit { try await $0.finishDeployment(restart.bootNonce, .aborted) }
+            return
+        }
         autonomyWatchdog.watchdog.discard(restart.bootNonce)
         await reportRolledBack(batchID: restart.batchID, incidentID: restart.incidentID, backlogItemKey: restart.backlogItemKey, reason: reason)
         _ = await autonomyIntake.commit { ledger in
@@ -156,6 +167,14 @@ extension WorkspaceModel {
             await self?.settleOldDeployments()
         }
         runtime.settling = settling
+        runtime.recovery = Task { [weak self] in
+            await settling.value
+            while let interval = await self?.recoveryDelay() {
+                do { try await Task.sleep(for: interval) } catch { return }
+                await self?.ingestWatchdogReport()
+                await self?.settleOldDeployments(continuing: true)
+            }
+        }
         runtime.task = Task { [weak self] in
             // After the results of earlier restarts are stored, before this start is confirmed.
             await settling.value
@@ -202,26 +221,101 @@ extension WorkspaceModel {
         watchdog.removeReport()
     }
 
-    /// Restarts whose end no report describes, then the files that nothing needs any more.
-    func settleOldDeployments(now: Date = Date()) async {
-        let watchdog = autonomyWatchdog.watchdog, current = autonomyWatchdog.boot?.nonce
-        guard let deployments = await autonomyIntake.commit({ try await $0.deployments(limit: 1000) }) else { return }
-        for deployment in deployments where deployment.state == .restartIssued && deployment.bootNonce != current {
-            let nonce = deployment.bootNonce
-            switch watchdog.phase(nonce) {
-            case "healthy": _ = await autonomyIntake.commit { try await $0.finishDeployment(nonce, .healthy) }
-            case "clean_quit": _ = await autonomyIntake.commit { try await $0.finishDeployment(nonce, .cleanQuit) }
-            // The app ended before it handed over. A script file without a journal may mean that the watchdog is just starting.
-            case nil where !FileManager.default.fileExists(atPath: watchdog.runScript(nonce).path) || now.timeIntervalSince(deployment.issued) > 600:
-                await abandonAutonomousRestart(.init(bootNonce: nonce, incidentID: deployment.incidentID, batchID: deployment.batchID,
-                                                     treeSHA: deployment.treeSHA, bundleSHA256: deployment.bundleSHA256, backlogItemKey: deployment.backlogItemKey),
-                                                reason: "watchdog_not_started")
-            default: break
-            }
+    /// Restarts whose end no report describes, then the files that nothing needs any more. Without `continuing`, whoever starts after
+    /// this reads the results from the ledger.
+    func settleOldDeployments(now: Date = Date(), bootSessionID: String? = AutonomyWatchdog.bootSessionID(),
+                              uptime: TimeInterval = ProcessInfo.processInfo.systemUptime, continuing: Bool = false) async {
+        let watchdog = autonomyWatchdog.watchdog
+        guard let old = await unsettledDeployments() else { return }
+        for deployment in old {
+            let isHealthy = await settleOldDeployment(deployment, isOverdue: deployment.isOverdue(now: now, bootSessionID: bootSessionID, uptime: uptime))
+            if isHealthy, continuing { await autonomyDeployment.deploymentHealthy(deployment.bootNonce) }
         }
         guard let open = await autonomyIntake.commit({ try await $0.deployments(limit: 1000).filter { $0.state == .restartIssued }.map(\.bootNonce) }) else { return }
         let folders = watchdogBundleFolders
         await Task.detached(priority: .utility) { watchdog.sweep(replaced: folders.replaced, quarantined: folders.quarantined, keeping: Set(open)) }.value
+    }
+    private func unsettledDeployments() async -> [AutonomyDeployment]? {
+        let current = autonomyWatchdog.boot?.nonce
+        return await autonomyIntake.commit { try await $0.deployments(limit: 1000).filter { $0.state == .restartIssued && $0.bootNonce != current } }
+    }
+    /// Nil when nothing is left to settle.
+    private func recoveryDelay() async -> Duration? {
+        guard !shuttingDown, await unsettledDeployments()?.isEmpty == false else { return nil }
+        return autonomyWatchdog.recoveryInterval
+    }
+
+    /// True when the build of this restart runs and its watchdog can no longer take it back.
+    private func settleOldDeployment(_ deployment: AutonomyDeployment, isOverdue: Bool) async -> Bool {
+        let runtime = autonomyWatchdog, watchdog = runtime.watchdog, nonce = deployment.bootNonce, phase = watchdog.phase(nonce)
+        func finish(_ state: AutonomyDeploymentState) async -> Bool { await autonomyIntake.commit { try await $0.finishDeployment(nonce, state) } != nil }
+        if phase == "healthy" { return await finish(.healthy) }
+        if phase == "clean_quit" { return await finish(.cleanQuit) }
+        // Its result could not be stored yet.
+        guard watchdog.report()?.bootNonce != nonce else { return false }
+        // The app ended before it handed over. A script file without a journal may mean that the watchdog is just starting.
+        let neverBegan = phase == nil && !FileManager.default.fileExists(atPath: watchdog.runScript(nonce).path)
+        let isOver = isOverdue || neverBegan || phase == "aborted" || phase == "rolled_back"
+        if !isOver, await isWatchdogJobAlive(nonce) { return false }
+        guard let running = await runningBundleSHA256() else { return false }
+        if running == deployment.bundleSHA256, phase != "rolled_back" {
+            // Until the job is gone it could still take the build back in the middle of the observation.
+            guard await stopWatchdogJob(nonce), watchdog.phase(nonce) != "rolling_back", watchdog.phase(nonce) != "rolled_back",
+                  await runningBundleSHA256() == deployment.bundleSHA256 else { return false }
+            do { try watchdog.finishJournal(nonce, phase: "healthy") } catch { return false }
+            watchdog.discardPending(nonce)
+            return await finish(.healthy)
+        }
+        guard isOver, await stopWatchdogJob(nonce) else { return false }
+        switch watchdog.phase(nonce) {
+        // The last step came while the job was stopped; the next look settles it.
+        case "healthy", "clean_quit": return false
+        case "swapping", "launching", "rolling_back", "rolled_back": await takeBack(deployment, swapped: true)
+        default: await takeBack(deployment, swapped: false)
+        }
+        return false
+    }
+    func runningBundleSHA256() async -> String? {
+        let bundle = hostBundle.bundle
+        return try? await Task.detached { try AutonomyWatchdog.bundleSHA256(at: bundle) }.value
+    }
+    private func isWatchdogJobAlive(_ nonce: String) async -> Bool {
+        let launcher = autonomyWatchdog.launcher
+        return await Task.detached { (try? launcher(["list", AutonomyWatchdog.job(nonce)])) != nil }.value
+    }
+    /// The mark goes first, so a script that `launchctl` does not reach stops by itself before the swap. False while the job still exists.
+    func stopWatchdogJob(_ nonce: String) async -> Bool {
+        let runtime = autonomyWatchdog, launcher = runtime.launcher
+        do { try runtime.watchdog.cancel(nonce) } catch { return false }
+        await Task.detached { try? launcher(["remove", AutonomyWatchdog.job(nonce)]) }.value
+        let deadline = ContinuousClock.now + runtime.jobExitLimit
+        while await isWatchdogJobAlive(nonce) {
+            guard ContinuousClock.now < deadline else { return false }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return true
+    }
+    /// The build of this restart does not run and its watchdog is gone. Only a build that was already swapped in counts as a failure.
+    /// The deployment is finished last, so an interruption repeats all of it.
+    private func takeBack(_ deployment: AutonomyDeployment, swapped: Bool) async {
+        let nonce = deployment.bootNonce, reason = swapped ? "watchdog_lost_after_swap" : "watchdog_timed_out"
+        AppLog.lifecycle.error("Restart \(nonce, privacy: .public) taken back: \(reason, privacy: .public)")
+        autonomyWatchdog.watchdog.discardPending(nonce)
+        if swapped {
+            state.autonomyCircuitBreaker = state.autonomyCircuitBreaker ?? .init()
+            state.autonomyCircuitBreaker?.trip()
+            do { try await store.save(state) } catch { self.error = error.localizedDescription; return }
+            let project = await deployedProject(incidentID: deployment.incidentID, backlogItemKey: deployment.backlogItemKey)
+            await recordAutonomyDecision(tool: "autonomy_watchdog", target: [reason, deployment.batchID, nonce].joined(separator: " "), decision: .used, outcome: .failed,
+                                         reason: "autonomySelfBrickRolledBack", requestID: nonce, projectID: project?.id, chatID: nil)
+        }
+        await reportRolledBack(batchID: deployment.batchID, incidentID: deployment.incidentID, backlogItemKey: deployment.backlogItemKey, reason: reason)
+        if swapped { await autonomyBacklogExecutor.restartTakenBack(nonce) } else { await autonomyBacklogExecutor.restartNeverBegan(nonce) }
+        do { try autonomyWatchdog.watchdog.finishJournal(nonce, phase: swapped ? "rolled_back" : "aborted") } catch { return }
+        _ = await autonomyIntake.commit { ledger in
+            if let id = deployment.incidentID { try await ledger.transition(id, to: .quarantined, reason: reason) }
+            try await ledger.finishDeployment(nonce, swapped ? .rolledBack : .aborted)
+        }
     }
 
     /// Tells the watchdog to keep this build once the app works and still does after `stability`. Without that the script
@@ -247,7 +341,7 @@ extension WorkspaceModel {
         await autonomyDeployment.deploymentHealthy(boot.nonce)
     }
     /// The coordinator can open, and one connected agent answers; without an agent to connect at launch the app alone decides.
-    private func worksAfterStart() async -> Bool {
+    func worksAfterStart() async -> Bool {
         _ = await ensureHandoffReady()
         guard !isBootstrapping, state.visibleProjects.isEmpty || coordinator.home != nil else { return false }
         let connected = agentIDs.filter { agentState($0).connected }

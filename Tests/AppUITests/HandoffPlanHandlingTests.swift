@@ -1609,9 +1609,10 @@ actor PlanModelTestAgent: AgentIntegration {
         model.handoffProposalDirectory = root.appendingPathComponent("inbox", isDirectory: true)
         return model
     }
+    /// From before the launch: the app discards a newer card of the coordinator that no turn of the user asked for.
     func card(model named: String? = nil, effort: String? = nil) -> HandoffProposal {
         HandoffProposal(id: "card", sourceChatID: coordinator.id, targetProjectID: project.id, targetProjectName: project.name,
-                        title: "Task", prompt: "Do it", model: named, effort: effort)
+                        title: "Task", prompt: "Do it", createdAt: Date().addingTimeInterval(-60), model: named, effort: effort)
     }
     func step(_ title: String, status: HandoffPlanStepStatus, model named: String? = nil) -> HandoffPlanStep {
         HandoffPlanStep(title: title, targetProjectID: project.id, targetProjectName: project.name, prompt: title, model: named, status: status)
@@ -2333,6 +2334,53 @@ func coordinatorHandoffsStartWithTheTargetProjectsDefault(coordinatorAgent: Agen
         fixture.boot()
         #expect(fixture.reason == .planModified)
         #expect(await fixture.incidents().isEmpty)
+        await fixture.plans.base.remove()
+    }
+
+    @Test func aPlannedRestartBetweenTwoStepsStartsTheNextOne() async throws {
+        let fixture = try await RestartFixture(completed: true), model = fixture.model
+        model.handoffPlanCountdownDuration = 60
+        model.planQueue.settleDelay = .zero; model.planQueue.safetyInterval = .seconds(3600)
+        try fixture.intent(.plannedRestart)
+        fixture.boot()
+        #expect(fixture.reason == nil && model.handoffPlanCountdowns[fixture.plan.id] == nil)
+        model.planQueue.start()
+        try await fixture.plans.base.eventually { model.handoffPlanCountdowns[fixture.plan.id] != nil || fixture.reason != nil }
+        #expect(model.handoffPlanCountdowns[fixture.plan.id]?.nextStepID == fixture.plan.steps[1].id && fixture.reason == nil, "\(String(describing: fixture.reason))")
+        model.cancelHandoffPlanCountdown(planID: fixture.plan.id)
+        model.planQueue.stop()
+        await fixture.plans.base.remove()
+    }
+
+    @Test(arguments: ["failed", "uncertain turn", "uncertain launch", "rollback", "old report", "long downtime"]) func onlyACleanPlannedRestartKeepsAutoAdvance(_ trouble: String) async throws {
+        let fixture = try await RestartFixture(), model = fixture.model, plan = fixture.plan, watchdog = model.autonomyWatchdog.watchdog
+        try fixture.intent(.plannedRestart)
+        func report(_ date: Date) throws {
+            try FileManager.default.createDirectory(at: watchdog.folder, withIntermediateDirectories: true)
+            try Data(#"{"reason": "crash_loop", "boot_nonce": "n", "timestamp": \#(Int(date.timeIntervalSince1970))}"#.utf8).write(to: watchdog.reportFile)
+        }
+        var now = Date()
+        switch trouble {
+        case "failed": try fixture.plans.base.change("a") { $0.lastTurnFailed = true }
+        case "uncertain turn": try fixture.plans.base.change("a") { $0.lastTurnOutcome = .uncertain }
+        case "uncertain launch": model.mutateHandoffPlanControl(for: plan.id) { $0.stepLaunchStates[plan.steps[1].id] = .uncertain }
+        case "rollback": try report(now)
+        case "old report": try report(now.addingTimeInterval(-3600))
+        default: now += 601
+        }
+        model.recoverHandoffPlansForBoot(continuationURL: fixture.continuationURL, intentURL: fixture.intentURL, now: now)
+        #expect(fixture.reason == (trouble == "old report" ? nil : .appRestarted))
+        await fixture.plans.base.remove()
+    }
+
+    @Test(arguments: [HandoffPlanPauseReason.userPaused, .queuedQuotaWait]) func aPlannedRestartKeepsAnEarlierPause(_ reason: HandoffPlanPauseReason) async throws {
+        let fixture = try await RestartFixture()
+        // The list was written before the pause.
+        try fixture.intent(.plannedRestart)
+        fixture.model.pauseHandoffPlanAutoAdvance(planID: fixture.plan.id, reason: reason)
+        let before = fixture.plans.control(fixture.plan)
+        fixture.boot()
+        #expect(fixture.plans.control(fixture.plan) == before && fixture.reason == reason)
         await fixture.plans.base.remove()
     }
 

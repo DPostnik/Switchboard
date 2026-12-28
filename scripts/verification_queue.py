@@ -861,6 +861,74 @@ class VerificationQueue:
                 next_slot = self._reserve_next_tx(now)
                 return {'state': 'released', 'next_slot': next_slot}
 
+    def release_slot_for_batch(self, batch_id, requester=None, reason='Released by owner', now=None, directives=None):
+        """Release the slot only while `batch_id` holds it. The batch keeps its state, so it can claim the slot again."""
+        now = time.time() if now is None else float(now)
+        with self.transaction():
+            self._reconcile_directives_tx(directives, now)
+            slot = self.release_slot(now)
+            if slot is None or slot['batch_id'] != batch_id:
+                return {'state': 'not_held', 'batch_id': batch_id, 'current_slot': slot}
+            if slot['stage'] == 'building' or not self._same_owner(slot, requester):
+                raise SlotDisplaced({'state': 'refused', 'batch_id': batch_id, 'current_slot': slot,
+                                     'reason': f"release slot of batch {batch_id} is building or belongs to another chat ({slot['holder_title']})"})
+            self.db.execute('DELETE FROM release_slot')
+            self._bump_generation_tx()
+            return {'state': 'released', 'batch_id': batch_id, 'reason': reason, 'next_slot': self._reserve_next_tx(now)}
+
+    def claim_autonomous_restart(self, batch_id, ttl=INSTALL_LEASE_LIMIT_SECONDS, requester=None, now=None, directives=None):
+        """Take the slot in stage `awaiting_restart` for a build that the app installs or publishes by itself.
+
+        A batch that lost the slot to another chat was only blocked by that, so it becomes usable again; the app proves
+        separately that the installed build is still this batch."""
+        now = time.time() if now is None else float(now)
+        if requester is not None:
+            raise ValueError('claim-autonomous-restart is only for the Switchboard app, not for a chat')
+        if ttl <= 0:
+            raise ValueError('ttl must be positive')
+        with self.transaction():
+            self._reconcile_directives_tx(directives, now)
+            batch = self.batch(batch_id)
+            if batch is None:
+                raise KeyError(batch_id)
+            was_displaced = batch['status'] == 'blocked' and (batch['detail'] or '').startswith('Slot displaced:')
+            if batch['status'] not in ('awaiting_live', 'verified') and not was_displaced:
+                raise SlotDisplaced({'state': 'unusable', 'batch_id': batch_id, 'reason': f"batch {batch_id} is {batch['status']}"})
+            lease = self.install_lease(now)
+            if lease and lease['active'] and lease['batch_id'] != batch_id and lease['age_seconds'] < INSTALL_LEASE_LIMIT_SECONDS:
+                raise SlotDisplaced({'state': 'busy', 'batch_id': batch_id, 'install_lease': lease,
+                                     'reason': f"installed batch {lease['batch_id']} still waits for its live confirmation"})
+            slot, displaced = self.release_slot(now), None
+            if slot is not None and slot['batch_id'] != batch_id:
+                reclaim = self.reclaim_reason(slot, now, directives)
+                if reclaim is None:
+                    raise SlotDisplaced({'state': 'busy', 'batch_id': batch_id, 'current_slot': slot,
+                                         'reason': f"release slot belongs to {slot['holder_title']}"})
+                displaced = self._displace_slot_tx(reclaim, 'autonomous', now, reserve_next=False)
+            if was_displaced:
+                self.db.execute("UPDATE tasks SET status='awaiting_live',detail=NULL WHERE batch_id=? AND status='blocked' AND detail=?",
+                                (batch_id, batch['detail']))
+                self.db.execute("UPDATE batches SET status='awaiting_live',detail=NULL WHERE id=?", (batch_id,))
+            task = self.status(batch['spec']['task_ids'][0])
+            self._insert_slot_tx(None, task['spec'].get('title', task['id']), batch_id, 'awaiting_restart', now, displaced)
+            self.db.execute('UPDATE release_slot SET expires_at=? WHERE singleton=1', (now + ttl,))
+            return {'state': 'claimed', 'slot': self.release_slot(now), 'displaced': displaced}
+
+    def renew_slot(self, batch_id, ttl=INSTALL_LEASE_LIMIT_SECONDS, requester=None, now=None, directives=None):
+        """Extend the slot that `batch_id` still holds, also after its time ran out while the Mac slept."""
+        now = time.time() if now is None else float(now)
+        if ttl <= 0:
+            raise ValueError('ttl must be positive')
+        with self.transaction():
+            self._reconcile_directives_tx(directives, now)
+            slot = self.release_slot(now)
+            if slot is None or slot['batch_id'] != batch_id or not self._same_owner(slot, requester):
+                raise SlotDisplaced({'state': 'free' if slot is None else 'displaced', 'batch_id': batch_id, 'current_slot': slot,
+                                     'reason': f'batch {batch_id} does not hold the release slot'})
+            if slot['expires_at'] is not None:
+                self.db.execute('UPDATE release_slot SET expires_at=? WHERE singleton=1', (max(slot['expires_at'], now + ttl),))
+            return {'state': 'renewed', 'slot': self.release_slot(now)}
+
     def install_lease(self, now):
         """The batch whose bundle `install` last placed in build/, and whether it still holds it.
 

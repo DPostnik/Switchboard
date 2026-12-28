@@ -163,7 +163,7 @@ extension WorkspaceModel {
     }
     /// Why a project with `fullCycle` still leaves its finished branches to the user.
     enum DeliveryNotice: Hashable, CaseIterable, Sendable {
-        case watchdogMissing, watchdogOutdated, otherProject, hostCapped
+        case watchdogMissing, watchdogOutdated, otherProject, signingAccessMissing, githubAccessMissing, nodeAccessMissing, remoteUnreachable, installedBuildAhead
 
         func localizedDescription(language: AppLanguage = L10n.language) -> String {
             switch self {
@@ -173,18 +173,21 @@ extension WorkspaceModel {
                                               "The Watchdog is outdated or modified, so finished branches wait for you. Update it in Settings.", language: language)
             case .otherProject: L10n.text("Полный цикл работает только в проекте, из которого собрано это приложение. Здесь готовые ветки ждут тебя.",
                                           "The full cycle works only in the project this app is built from. Finished branches here wait for you.", language: language)
-            case .hostCapped: L10n.text("Автоматическая установка и публикация Switchboard временно выключены, поэтому готовые ветки ждут тебя.",
-                                        "Automatic installation and publication of Switchboard are off for now, so finished branches wait for you.", language: language)
+            case .signingAccessMissing: L10n.text("В проекте не включён набор доступа «Подпись приложений Apple», поэтому готовые ветки ждут тебя. Включи его в настройках проекта.",
+                                                  "The \"Apple code signing\" access set is off in this project, so finished branches wait for you. Turn it on in the project settings.", language: language)
+            case .githubAccessMissing: L10n.text("В проекте не включён набор доступа GitHub, поэтому готовые ветки ждут тебя. Включи его в настройках проекта.",
+                                                 "The GitHub access set is off in this project, so finished branches wait for you. Turn it on in the project settings.", language: language)
+            case .nodeAccessMissing: L10n.text("В проекте есть папка Web, но не включён набор доступа Node.js, поэтому готовые ветки ждут тебя. Включи его в настройках проекта.",
+                                               "This project has a Web folder, but its Node.js access set is off, so finished branches wait for you. Turn it on in the project settings.", language: language)
+            case .remoteUnreachable: L10n.text("Удалённый репозиторий не отвечает, поэтому сборки не начинаются. Проверь сеть и вход в GitHub. Приложение повторяет попытки само.",
+                                               "The remote repository does not answer, so no build starts. Check the network and the GitHub sign-in. The app keeps trying by itself.", language: language)
+            case .installedBuildAhead: L10n.text("В установленной сборке есть изменения, которых нет в main, поэтому автоматическая установка ждёт. Опубликуй их или установи сборку из main.",
+                                                 "The installed build has changes that main does not have, so the automatic installation waits. Publish them, or install a build of main.", language: language)
             }
         }
     }
-    /// The restart whose build serious incidents count against for a while, also after its publication.
-    private struct Deployed {
-        let bootNonce: String, healthyAt: Date, runID: UUID?, projectID: UUID?
-        func isBlamed(for incident: AutonomyIncident) -> Bool {
-            AutonomyDeploymentCoordinator.isSerious(incident) && incident.firstSeen > healthyAt && incident.firstSeen <= healthyAt.addingTimeInterval(AutonomyFixRun.attribution)
-        }
-    }
+    /// The restart whose build new trouble counts against for a while, also after its publication.
+    private struct Deployed { let bootNonce: String, healthyAt: Date, runID: UUID?, projectID: UUID? }
     /// A finished branch with what the user needs for the decision.
     struct ReadyBranch: Identifiable, Equatable, Sendable {
         let run: Run, title: String
@@ -270,9 +273,6 @@ extension WorkspaceModel {
     /// The tip of the base branch at the last look, by project.
     @Published private var tips: [UUID: String] = [:]
 
-    /// shortcut: Switchboard's own branches stop at `branchReady`; removed in Step 2 of the Autonomy E2E plan, which repairs the install and publish stages.
-    var hostFullCycleCap = true
-
     // MARK: Seams for tests
 
     /// A stopped worker still counts as alive this long, because a chat may look idle between two turns.
@@ -307,7 +307,23 @@ extension WorkspaceModel {
         return Reviewers(connected: connected, targets: await model.autonomyTargets(now: Date()).filter { allowed.contains($0.connection.agent) })
     }
     var closeOverride: (@MainActor (BacklogCloseRequest, Project) async throws -> BacklogCloseResult)?
-    var remoteMain: (String) async -> String? = { await AutonomyGit.remoteMain(in: $0) }
+    var remoteMain: (String) async -> RemoteMainResult = { await AutonomyGit.remoteMain(in: $0) }
+    /// After this many failed looks at the remote, `remoteRetry` apart, the user is told; the looks go on.
+    static let remoteFailuresBeforeNotice = 3
+    var remoteRetry: TimeInterval = 300
+    lazy var runningBundleSHA256: () async -> String? = { [unowned model] in await model.runningBundleSHA256() }
+    /// The commit that the running app was built from.
+    var runningCommit: () -> String? = { AppVersion.current.commit }
+    var slotHeartbeat: TimeInterval = 300
+    var installLimit: TimeInterval = 60
+    static let maximumInstallAttempts = 2
+    /// After so many windows without a working restart, or this long without a quiet moment, the branch goes to the user.
+    static let maximumWindowFailures = 3
+    static let maximumWindowWait: TimeInterval = 86_400
+    /// When an installed build that a passing problem kept unpublished is published again, and a delivered item closed again.
+    var publishRetryDelays: [TimeInterval] = [300, 900, 1800]
+    var closeRetryDelay: TimeInterval = 600
+    static let maximumCloseRetries = 6
     var soak: TimeInterval = AutonomyFixRun.soak
     var idleWindow = AutonomyIdleWindow()
     lazy var readyForRestart: () -> Bool = { [unowned model] in model.readyForRestart }
@@ -333,6 +349,13 @@ extension WorkspaceModel {
     private var checkedProject: UUID?
     private var checksForUser = false
     private var soakTask: Task<Void, Never>?
+    private var heartbeat: Task<Void, Never>?
+    private var installTimer: Task<Void, Never>?
+    /// Failed looks at the remote in a row, and projects whose installed build has more than the next one would.
+    private var remoteFailures: [UUID: Int] = [:]
+    private var installedAhead: Set<UUID> = []
+    /// Runs whose restart was refused, or whose slot could not be asked for, during the present window.
+    private var failedWindows: Set<UUID> = []
     /// Runs whose observation this very start of the app began; any other one was cut off.
     private var soaking: Set<UUID> = []
     private var deployed: Deployed?
@@ -361,6 +384,8 @@ extension WorkspaceModel {
         wake?.task.cancel()
         folderTimer?.cancel()
         soakTask?.cancel()
+        heartbeat?.cancel()
+        installTimer?.cancel()
         for watcher in watchers.values { watcher.cancel() }
     }
 
@@ -459,6 +484,8 @@ extension WorkspaceModel {
     func noteCleanQuit() async {
         isStopping = true
         soakTask?.cancel()
+        heartbeat?.cancel()
+        installTimer?.cancel()
         for run in runs where run.state == .postRestartSoak && soaking.contains(run.runID) { await move(run.runID, from: .postRestartSoak) { $0.cleanQuitRequested = true } }
     }
     /// The app quits. Nothing is moved: the next start sees how far each run came.
@@ -526,16 +553,27 @@ extension WorkspaceModel {
     private func isHost(_ project: Project) -> Bool { (hostProjectID.map { $0() } ?? model.verificationObserver.runningBuild.hostProject(in: model)?.id) == project.id }
     /// The user lets the app install and publish the work on this project.
     func wantsFullCycle(_ id: UUID) -> Bool { activeProject(id).map { $0.resolvedAutonomyMode == .fullCycle && isHost($0) } ?? false }
-    private func deliversFullCycle(_ id: UUID) -> Bool { !hostFullCycleCap && wantsFullCycle(id) && deployment.watchdogStatus() == .current }
+    private func deliversFullCycle(_ id: UUID) -> Bool { wantsFullCycle(id) && deployment.watchdogStatus() == .current && model.project(id).map { missingAccess($0) == nil } ?? false }
+    /// The access sets that the build, the push and the Web checks need.
+    private func missingAccess(_ project: Project) -> DeliveryNotice? {
+        let sets = project.accessPresets ?? []
+        if !sets.contains("apple-signing") { return .signingAccessMissing }
+        if !sets.contains("github") { return .githubAccessMissing }
+        var isFolder: ObjCBool = false
+        let hasWeb = FileManager.default.fileExists(atPath: project.path + "/Web", isDirectory: &isFolder) && isFolder.boolValue
+        return hasWeb && !sets.contains("node") ? .nodeAccessMissing : nil
+    }
     private func deliveryNotice(_ project: Project) -> DeliveryNotice? {
         guard project.resolvedAutonomyMode == .fullCycle else { return nil }
         guard isHost(project) else { return .otherProject }
-        guard !hostFullCycleCap else { return .hostCapped }
-        return switch deployment.watchdogStatus() {
-        case .current: nil
-        case .notInstalled: .watchdogMissing
-        case .changed: .watchdogOutdated
+        switch deployment.watchdogStatus() {
+        case .current: break
+        case .notInstalled: return .watchdogMissing
+        case .changed: return .watchdogOutdated
         }
+        if let missing = missingAccess(project) { return missing }
+        if remoteFailures[project.id, default: 0] >= Self.remoteFailuresBeforeNotice { return .remoteUnreachable }
+        return installedAhead.contains(project.id) ? .installedBuildAhead : nil
     }
     private func protectedList(_ project: Project) throws -> AutonomyProtectedPaths {
         isSwitchboard(project) ? try protectedPaths() : try .universal(extraPatterns: project.autonomyProtectedPaths ?? [])
@@ -611,7 +649,20 @@ extension WorkspaceModel {
 
     // MARK: - Backlog
 
+    /// The open items of a project. A run whose item now holds the user's own decision, written by the hub, takes over that content first.
     private func list(_ project: Project) async throws -> BacklogHostSnapshot {
+        let snapshot = try await readList(project)
+        var isAdopted = false
+        for run in runs where run.projectID == project.id && !provisional.contains(run.runID) {
+            let same = snapshot.items.filter { $0.itemKey == run.itemKey }
+            guard same.count == 1, let hash = same.first?.contentHash, hash != run.contentHash else { continue }
+            let key = run.itemKey
+            if await intake.commit({ try await $0.adoptAppliedBacklogContent(itemKey: key, contentHash: hash) }) == true { isAdopted = true }
+        }
+        if isAdopted { await reload() }
+        return snapshot
+    }
+    private func readList(_ project: Project) async throws -> BacklogHostSnapshot {
         if let list = model.autonomyBacklogGrooming.listOverride { return try await list(project) }
         guard let script = model.autonomyBacklogGrooming.script else { throw ActionFailure.backlogUnreadable }
         return try await BacklogHostReader(script: script).list(project: project, hub: model.backlogHub)
@@ -645,7 +696,7 @@ extension WorkspaceModel {
         do { snapshot = try await list(project) } catch { throw Halt.wait(.backlogUnreadable, .queued, until: Date().addingTimeInterval(retryInterval)) }
         let allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
         guard let row = await workItem(run), let item = Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt),
-              item.contentHash == run.contentHash else { throw Halt.dropped }
+              item.contentHash == (self.run(run.runID) ?? run).contentHash else { throw Halt.dropped }
         return EligibleItem(row: row, item: item)
     }
 
@@ -778,7 +829,9 @@ extension WorkspaceModel {
         if self.blockers != blockers { self.blockers = blockers }
         if deliveryNotices != notices { deliveryNotices = notices }
         await settleSwitches()
+        retryDeliveries()
         await remindOfBranches()
+        await endWindowWaits()
         guard !Task.isCancelled, !model.restartRequested, !model.shuttingDown else { return }
         await openWindow()
         guard !Task.isCancelled, !model.restartRequested, !model.shuttingDown else { return }
@@ -1340,6 +1393,7 @@ extension WorkspaceModel {
         } else {
             await move(id, to: .quarantined) { $0.quarantineReason = reason }
         }
+        if run.state.holdsDeploymentLane { await releaseSlot(run, reason.rawValue) }
         await record(run, reason.rawValue, .denied, AgentCapabilityRecord.Reason.autonomyBacklogExecQuarantined)
         if run.isAutoReadyLight == true {
             let itemTitle = CodingWorkerRedaction.redact(title(of: run))
@@ -1725,8 +1779,7 @@ extension WorkspaceModel {
         guard let deployment = try? await intake.ledger.deployment(nonce) else { await move(run.runID, to: .awaitingWindow); return await recoverStagedBuild(self.run(run.runID) ?? run) }
         // The watchdog has not told the end of this restart yet.
         guard deployment.state != .restartIssued else { return }
-        let bundle = model.hostBundle.bundle
-        let running = try? await Task.detached(operation: { try AutonomyWatchdog.bundleSHA256(at: bundle) }).value
+        let running = await runningBundleSHA256()
         guard deployment.state == .healthy || deployment.state == .cleanQuit, running != nil, running == run.bundleSHA256 else { return await quarantine(run.runID, .watchdogRolledBack) }
         guard wantsFullCycle(run.projectID) else {
             await leaveUnpublished(run.runID, "autonomy_off", from: run.state) { $0.healthyAt = $0.healthyAt ?? deployment.updated }
@@ -1760,12 +1813,20 @@ extension WorkspaceModel {
             runs.first { run in
                 run.state == .branchReady && run.deliveryMode == .fullCycle && run.autoReadyManualReview != true && !run.isSupersededContent && !acting.contains(run.runID)
                     && notBefore[run.runID.uuidString].map { $0 <= Date() } != false && deliversFullCycle(run.projectID)
+                    && (run.windowWaitSince == nil || isUserAway)
             }
         }
         guard checkTask == nil, next() != nil else { return }
         if let end = await deployment.backlogCooldownEnd() { return lookAgain(after: end.timeIntervalSinceNow) }
         guard model.autonomousSlotsInUse() < model.state.resolvedMaxConcurrentAutonomousWorkers, await heavyTasks() < 2 else { return lookAgain(after: min(retryInterval, 30)) }
-        guard checkTask == nil, !isStopping, !model.restartRequested, let run = next() else { return }
+        guard let first = next() else { return }
+        guard await mayReplaceInstalledBuild(first) else {
+            installedAhead.insert(first.projectID)
+            notBefore[first.runID.uuidString] = Date().addingTimeInterval(remoteRetry)
+            return lookAgain(after: remoteRetry)
+        }
+        installedAhead.remove(first.projectID)
+        guard checkTask == nil, !isStopping, !model.restartRequested, let run = next(), run.runID == first.runID else { return lookAgain(after: retryInterval) }
         let owner = AutonomyDeploymentCoordinator.Owner.backlog(run.runID)
         guard deployment.claimBuild(owner) else { return lookAgain(after: retryInterval) }
         checkedProject = run.projectID
@@ -1778,6 +1839,15 @@ extension WorkspaceModel {
         }
     }
 
+    /// A build of this run takes nothing away that the user has installed: no build waits for its publication, and the base has everything
+    /// of the running one.
+    private func mayReplaceInstalledBuild(_ run: Run) async -> Bool {
+        guard !runs.contains(where: { $0.runID != run.runID && $0.projectID == run.projectID && $0.state == .installedUnpublished }),
+              !intake.incidents.contains(where: { $0.state == .installedUnpublished }),
+              let project = model.project(run.projectID), let commit = runningCommit() else { return false }
+        return await RunningBuild.isContained(commit: commit, in: run.baseSHA, repository: project.path)
+    }
+
     private func buildAndStage(_ id: UUID) async {
         guard await move(id, to: .verifying, from: .branchReady) else { return }
         do {
@@ -1785,14 +1855,22 @@ extension WorkspaceModel {
             try await enforceAutoReadyDiffGate(run, base: run.baseSHA, tree: tree, repository: project.path, project: project)
             guard try await tip(run.baseBranch, project) == run.baseSHA else { throw AutonomyVerificationFailure.staleBase }
             // A build on commits that the remote does not have, or without some that it has, could never be published.
-            let remote = await remoteMain(project.path)
-            guard remote == nil || remote == run.baseSHA else { throw AutonomyVerificationFailure.queueBusy }
+            switch await remoteMain(project.path) {
+            case .commit(let tip):
+                remoteFailures[project.id] = nil
+                guard tip == run.baseSHA else { throw AutonomyVerificationFailure.queueBusy }
+            case .unreachable:
+                remoteFailures[project.id, default: 0] += 1
+                throw AutonomyVerificationFailure.remoteUnreachable
+            }
             let integrity = try AutonomyGit.integrity(of: project.path)
             let staged = try await verification.build(.init(incidentID: id, baseSHA: run.baseSHA, tree: tree, title: title(of: run)))
             let isStored = stops[id] == nil && !isStopping ? await move(id, to: .awaitingWindow, from: .verifying) {
                 $0.bootNonce = staged.bootNonce; $0.batchID = staged.batchID; $0.bundleSHA256 = staged.bundleSHA256; $0.gitIntegrity = integrity; $0.awaitingWindowSince = Date()
             } : false
             guard !isStored else {
+                // Until the quiet moment comes, the queue belongs to the batches of the user's chats.
+                if let stored = self.run(id) { await releaseSlot(stored, "awaiting_window") }
                 // A stop that came while the state was stored.
                 if let reason = stops.removeValue(forKey: id) { await finishStopped(id, reason) }
                 return
@@ -1805,9 +1883,10 @@ extension WorkspaceModel {
             switch error {
             case AutonomyVerificationFailure.staleBase:
                 if await move(id, to: .queuedForVerify, from: .verifying) { await countBaseMove(id) }
-            case AutonomyVerificationFailure.queueBusy, AutonomyVerificationFailure.revoked:
-                notBefore[id.uuidString] = Date().addingTimeInterval(retryInterval)
-                lookAgain(after: retryInterval)
+            case AutonomyVerificationFailure.queueBusy, AutonomyVerificationFailure.revoked, AutonomyVerificationFailure.remoteUnreachable:
+                let delay = error as? AutonomyVerificationFailure == .remoteUnreachable ? remoteRetry : retryInterval
+                notBefore[id.uuidString] = Date().addingTimeInterval(delay)
+                lookAgain(after: delay)
                 await move(id, to: .branchReady, from: .verifying)
             case AutonomyVerificationFailure.commandFailed: await quarantine(id, .testsFailed)
             default:
@@ -1819,18 +1898,65 @@ extension WorkspaceModel {
     }
 
     /// Takes a run whose build waits for the restart back to the checks; false when the restart began first.
-    private func returnFromWindow(_ run: Run, _ reason: String) async -> Bool {
-        guard await move(run.runID, to: .queuedForVerify, from: .awaitingWindow, {
+    private func returnFromWindow(_ run: Run, _ reason: String, to state: State = .queuedForVerify, _ change: (inout Run) -> Void = { _ in }) async -> Bool {
+        guard await move(run.runID, to: state, from: .awaitingWindow, {
             $0.bootNonce = nil; $0.batchID = nil; $0.bundleSHA256 = nil; $0.gitIntegrity = nil; $0.awaitingWindowSince = nil
+            change(&$0)
         }) else { return false }
         AppLog.lifecycle.notice("Staged backlog build discarded: \(reason, privacy: .public)")
         await discardStage(nonce: run.bootNonce, batch: run.batchID, run, reason)
         model.planQueue.reconcile()
         return true
     }
+    private var isUserAway: Bool { idleWindow.isOpen(lastActivityAt: model.userActivityClock.effectiveLastActivityAt(), readyForRestart: readyForRestart()) }
+    /// The time for the restart is over. Nothing is wrong with the checked branch, so it keeps its result and waits for the next quiet moment.
+    private func endWindow(_ run: Run) async {
+        let hasFailed = failedWindows.remove(run.runID) != nil, failures = (run.windowFailureAttempts ?? 0) + (hasFailed ? 1 : 0)
+        let givesUp = failures >= Self.maximumWindowFailures
+        guard await returnFromWindow(run, hasFailed ? "window_failed" : "drain_expired", to: .branchReady, {
+            if hasFailed { $0.windowFailureAttempts = failures } else { $0.windowWaitSince = $0.windowWaitSince ?? Date() }
+            if givesUp { $0.deliveryMode = .branchOnly }
+        }), givesUp else { return }
+        await tellMissedWindow(run)
+    }
+    private func endWindowWaits() async {
+        for run in runs where run.state == .branchReady && run.deliveryMode == .fullCycle && run.windowWaitSince.map({ Date().timeIntervalSince($0) >= Self.maximumWindowWait }) == true {
+            if await move(run.runID, from: .branchReady, { $0.deliveryMode = .branchOnly }) { await tellMissedWindow(run) }
+        }
+    }
+    private func tellMissedWindow(_ run: Run) async {
+        _ = await intake.recordOverviewEvent(.init(
+            episodeKey: "backlog-window-missed:" + run.runID.uuidString, kind: .digest, tone: .warning, title: Self.missedWindowTitle(title(of: run)), detail: Self.missedWindowDetail(),
+            projectID: run.projectID, chatID: run.chatID))
+    }
+    static func missedWindowTitle(_ title: String, language: AppLanguage = L10n.language) -> String {
+        L10n.text("Сборка «\(title)» не установлена автоматически", "The build of \"\(title)\" was not installed automatically", language: language)
+    }
+    static func missedWindowDetail(language: AppLanguage = L10n.language) -> String {
+        L10n.text("Перезапуск не удался три раза, или за сутки не нашлось подходящего момента. Ветка проверена и ждёт тебя в Обзоре.",
+                  "The restart failed three times, or no suitable moment came within a day. The branch is verified and waits for you in Overview.", language: language)
+    }
     private func discardStage(nonce: String?, batch: String?, _ run: Run, _ reason: String) async {
         if let nonce { model.autonomyWatchdog.watchdog.discard(nonce) }
+        await releaseSlot(batch: batch, run, reason)
         if let batch, let project = model.project(run.projectID) { await model.verificationObserver.recordRolledBackBatch(projectPath: project.path, batchID: batch, reason: reason) }
+    }
+    /// The release slot of the verification queue. Only a batch that holds it loses it, so a second call does no harm.
+    private func releaseSlot(_ run: Run, _ reason: String) async { await releaseSlot(batch: run.batchID, run, reason) }
+    private func releaseSlot(batch: String?, _ run: Run, _ reason: String) async {
+        guard let batch, let project = model.project(run.projectID) else { return }
+        _ = await deployment.slot(.release(reason), batch, run.baseSHA, project)
+    }
+    /// Extends the slot. One that was lost comes back only while it is free and the installed build is still this one.
+    private func keepSlot(_ run: Run) async -> Bool {
+        guard let batch = run.batchID, let project = model.project(run.projectID) else { return false }
+        switch await deployment.slot(.renew, batch, run.baseSHA, project) {
+        // The queue checks the owner again before the push.
+        case .done, .unsupported, .failed: return true
+        case .displaced, .unusable: break
+        }
+        guard await runningBundleSHA256() == run.bundleSHA256 else { return false }
+        return await deployment.slot(.claim, batch, run.baseSHA, project) == .done
     }
     /// After a few rounds with a base that moved in the meantime the user decides.
     private func countBaseMove(_ id: UUID) async {
@@ -1841,12 +1967,6 @@ extension WorkspaceModel {
 
     /// What the switches forbid now: a staged build goes back, and an observed one stays installed without a publication.
     private func settleSwitches() async {
-        if hostFullCycleCap {
-            for run in runs where run.deliveryMode == .fullCycle {
-                if run.state == .awaitingWindow { _ = await returnFromWindow(run, "host_capped") }
-                if run.state == .branchReady { await move(run.runID, from: .branchReady) { $0.deliveryMode = .branchOnly } }
-            }
-        }
         for run in runs where !wantsFullCycle(run.projectID) {
             if run.state == .awaitingWindow { _ = await returnFromWindow(run, "autonomy_off") }
             if run.state == .postRestartSoak, soaking.contains(run.runID) { await leaveUnpublished(run.runID, "autonomy_off", from: .postRestartSoak) }
@@ -1863,13 +1983,12 @@ extension WorkspaceModel {
             // The next build waits as well, so that other work gets its turn.
             notBefore[id.uuidString] = Date().addingTimeInterval(deployment.backlogCooldown)
             lookAgain(after: deployment.backlogCooldown)
-            _ = await returnFromWindow(run, "drain_expired")
-            return
+            return await endWindow(run)
         }
         func again() { lookAgain(after: min(retryInterval, max(deadline.timeIntervalSinceNow, 0.05))) }
         func isBaseCurrent() async -> Bool { (try? await tip(run.baseBranch, project)) == run.baseSHA }
         func isOpen() -> Bool {
-            isQuiet && !model.autonomyEngine.isFixWorkerActive && !model.restartRequested && idleWindow.isOpen(lastActivityAt: model.userActivityClock.lastActivityAt, readyForRestart: readyForRestart())
+            isQuiet && !model.autonomyEngine.isFixWorkerActive && !model.restartRequested && isUserAway
         }
         guard await isBaseCurrent() else {
             if await returnFromWindow(run, "stale_base") { await countBaseMove(id) }
@@ -1880,16 +1999,83 @@ extension WorkspaceModel {
         await archiveFinishedChats()
         guard let snapshot = try? await list(project) else { return again() }
         guard Self.eligible(await workItem(run), in: snapshot, allowAutoReadyLight: model.state.isBacklogAutoReadyLightEnabled,
-                            enabledAt: model.state.autoReadyLightEnabledAt)?.contentHash == run.contentHash else { return await end(id, .itemChanged) }
-        guard await isBaseCurrent(), isOpen(), !isStopping, !Task.isCancelled, wantsFullCycle(project.id) else { return again() }
+                            enabledAt: model.state.autoReadyLightEnabledAt)?.contentHash == (self.run(id) ?? run).contentHash else { return await end(id, .itemChanged) }
+        guard await mayReplaceInstalledBuild(run) else {
+            // The next build waits until the installed one is in the base.
+            _ = await returnFromWindow(run, "installed_build_ahead")
+            return
+        }
+        switch await deployment.slot(.claim, batch, run.baseSHA, project) {
+        case .done, .unsupported: break
+        // A manual batch goes first, which is no failure of this build.
+        case .displaced: return again()
+        case .failed: failedWindows.insert(id); return again()
+        case .unusable: _ = await returnFromWindow(run, "slot_displaced"); return
+        }
+        guard await isBaseCurrent(), isOpen(), !isStopping, !Task.isCancelled, wantsFullCycle(project.id) else {
+            await releaseSlot(run, "window_closed")
+            return again()
+        }
         // Stored first: the restart may follow at once.
-        guard await move(id, to: .installing, from: .awaitingWindow, { $0.cleanQuitRequested = false }) else { return }
+        guard await move(id, to: .installing, from: .awaitingWindow, { $0.cleanQuitRequested = false }) else { return await releaseSlot(run, "state_changed") }
+        limitInstallation(nonce)
         let restart = AutonomousRestart(bootNonce: nonce, incidentID: nil, batchID: batch, treeSHA: tree, bundleSHA256: hash, backlogItemKey: run.itemKey)
         guard model.requestAutonomousWatchdogRestart?(restart) == true else {
             await move(id, to: .awaitingWindow, from: .installing)
+            await releaseSlot(run, "restart_refused")
+            failedWindows.insert(id)
             return again()
         }
         await move(id, to: .restartIssued, from: .installing)
+    }
+    /// The run must leave `installing` in time.
+    func limitInstallation(_ nonce: String) {
+        installTimer?.cancel()
+        let limit = installLimit
+        installTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(limit)) } catch { return }
+            guard let self, self.runs.contains(where: { $0.bootNonce == nonce && $0.state == .installing }) else { return }
+            _ = await self.retryInstallation(nonce)
+            self.reconcile()
+        }
+    }
+    /// The watchdog was not started, or nobody answered in time. The same build waits for another quiet moment under a new nonce; after
+    /// `maximumInstallAttempts` the user decides. False when no run has this restart.
+    func retryInstallation(_ bootNonce: String) async -> Bool {
+        if !isReady { await reload() }
+        guard let run = runs.first(where: { $0.bootNonce == bootNonce }), run.state == .installing || run.state == .restartIssued else { return false }
+        let attempts = (run.installAttempts ?? 0) + 1, new = UUID().uuidString
+        // `launchctl` may have taken the job although it did not answer.
+        let isStopped = await model.stopWatchdogJob(bootNonce)
+        guard attempts < Self.maximumInstallAttempts, isStopped, model.autonomyWatchdog.watchdog.restage(bootNonce, as: new) else {
+            await move(run.runID) { $0.installAttempts = attempts }
+            await discardStage(nonce: bootNonce, batch: run.batchID, run, "install_failed")
+            await quarantine(run.runID, .preparingFailed)
+            return true
+        }
+        guard await move(run.runID, to: .awaitingWindow, from: run.state, { $0.bootNonce = new; $0.installAttempts = attempts }) else {
+            model.autonomyWatchdog.watchdog.discard(new)
+            return true
+        }
+        await releaseSlot(run, "install_failed")
+        lookAgain(after: retryInterval)
+        return true
+    }
+    /// The watchdog of this restart ended before it touched the installed build. Nothing is wrong with the branch, so it is built again.
+    func restartNeverBegan(_ bootNonce: String) async {
+        if !isReady { await reload() }
+        if let run = runs.first(where: { $0.revertNonce == bootNonce }) { await move(run.runID) { $0.revertNonce = nil } }
+        guard let run = runs.first(where: { $0.bootNonce == bootNonce }), [.awaitingWindow, .installing, .restartIssued].contains(run.state) else { return }
+        await releaseSlot(run, "watchdog_timed_out")
+        let attempts = (run.installAttempts ?? 0) + 1
+        guard attempts < Self.maximumInstallAttempts else {
+            await move(run.runID) { $0.installAttempts = attempts }
+            return await quarantine(run.runID, .preparingFailed)
+        }
+        await move(run.runID, to: .branchReady, from: run.state) {
+            $0.bootNonce = nil; $0.batchID = nil; $0.bundleSHA256 = nil; $0.gitIntegrity = nil; $0.awaitingWindowSince = nil; $0.installAttempts = attempts
+        }
+        reconcile()
     }
     private func archiveFinishedChats() async {
         let finished = model.state.chats.filter { chat in
@@ -1910,6 +2096,7 @@ extension WorkspaceModel {
             }
             guard let run = runs.first(where: { $0.bootNonce == restart.bootNonce }), run.state == .installing || run.state == .restartIssued else { return }
             await move(run.runID, to: .awaitingWindow, from: run.state)
+            await releaseSlot(run, "restart_withdrawn")
             lookAgain(after: retryInterval)
         }
     }
@@ -1933,10 +2120,13 @@ extension WorkspaceModel {
     private func beginSoak(_ run: Run, healthyAt: Date) async {
         let id = run.runID
         soaking.insert(id)
-        guard await move(id, to: .postRestartSoak, from: run.state, { $0.healthyAt = $0.healthyAt ?? healthyAt; $0.soakStartedAt = Date(); $0.cleanQuitRequested = false }) else {
+        guard await move(id, to: .postRestartSoak, from: run.state, { $0.healthyAt = $0.healthyAt ?? healthyAt; $0.soakStartedAt = Date(); $0.cleanQuitRequested = false; $0.windowWaitSince = nil }) else {
             soaking.remove(id); return
         }
         deployed = run.bootNonce.map { .init(bootNonce: $0, healthyAt: healthyAt, runID: id, projectID: run.projectID) }
+        if let nonce = run.bootNonce { await deployment.noteProviders(before: nonce, healthyAt: healthyAt) }
+        guard self.run(id)?.state == .postRestartSoak, !isStopping else { return }
+        startHeartbeat(id)
         soakTask?.cancel()
         let duration = soak
         soakTask = Task { [weak self] in
@@ -1945,11 +2135,29 @@ extension WorkspaceModel {
             await self?.finishSoak(id)
         }
     }
+    /// The clock of the sleep goes on while the Mac sleeps, so a beat that was missed follows right after the wake.
+    private func startHeartbeat(_ id: UUID) {
+        heartbeat?.cancel()
+        heartbeat = Task { [weak self] in
+            while let interval = await self?.beat(id) {
+                do { try await Task.sleep(for: .seconds(interval), clock: .continuous) } catch { return }
+            }
+        }
+    }
+    private func beat(_ id: UUID) async -> TimeInterval? {
+        guard !isStopping, let run = run(id), run.state == .postRestartSoak else { return nil }
+        if await !keepSlot(run) { AppLog.lifecycle.notice("The release slot is lost during the observation") }
+        return slotHeartbeat
+    }
     private func finishSoak(_ id: UUID) async {
         // Signals of the last moments must be stored before the decision.
         await intake.settle()
-        attributeIncidents()
+        attributeIncidents(isSoakOver: true)
+        guard !Task.isCancelled, let observed = deployed.map({ observed($0) }) else { return }
+        let works = await deployment.worksWithoutTurns(observed)
+        // Trouble may have come during the last check.
         guard !Task.isCancelled, !isStopping, let run = run(id), run.state == .postRestartSoak else { return }
+        guard works else { return await leaveUnpublished(id, "not_working", from: .postRestartSoak) }
         guard wantsFullCycle(run.projectID) else { return await leaveUnpublished(id, "autonomy_off", from: .postRestartSoak) }
         await publish(id)
         reconcile()
@@ -1957,7 +2165,8 @@ extension WorkspaceModel {
     private func leaveUnpublished(_ id: UUID, _ reason: String, from state: State, _ change: (inout Run) -> Void = { _ in }) async {
         if soaking.remove(id) != nil { soakTask?.cancel() }
         AppLog.lifecycle.notice("Backlog build stays unpublished: \(reason, privacy: .public)")
-        await move(id, to: .installedUnpublished, from: state) { change(&$0); $0.unpublishedReason = reason }
+        guard await move(id, to: .installedUnpublished, from: state, { change(&$0); $0.unpublishedReason = reason }), let run = run(id) else { return }
+        await releaseSlot(run, "installedUnpublished")
     }
 
     /// The last restart, when an earlier start of the app installed the running build for a backlog item.
@@ -1966,10 +2175,15 @@ extension WorkspaceModel {
               last.updated.addingTimeInterval(AutonomyFixRun.attribution) > Date() else { return }
         let run = runs.first { $0.bootNonce == last.bootNonce }
         deployed = .init(bootNonce: last.bootNonce, healthyAt: run?.healthyAt ?? last.updated, runID: run?.runID, projectID: run?.projectID)
+        await deployment.noteProviders(before: last.bootNonce, healthyAt: run?.healthyAt ?? last.updated)
     }
-    /// Counts a new serious incident once against the build that was deployed shortly before it. Called at every change of the incidents.
-    func attributeIncidents() {
-        guard let blamed = deployed, let incident = intake.incidents.first(where: blamed.isBlamed) else { return }
+    private func observed(_ deployed: Deployed, isSoakOver: Bool = false) -> AutonomyDeploymentCoordinator.Observed {
+        let host = hostProjectID.map { $0() } ?? model.verificationObserver.runningBuild.hostProject(in: model)?.id
+        return deployment.observed(deployed.bootNonce, healthyAt: deployed.healthyAt, host: host, isSoakOver: isSoakOver)
+    }
+    /// Counts new trouble once against the build that was deployed shortly before it. Called at every change of the incidents.
+    func attributeIncidents(isSoakOver: Bool = false) {
+        guard let blamed = deployed, let code = deployment.blamedIncident(observed(blamed, isSoakOver: isSoakOver)) else { return }
         deployed = nil
         let isSoaking = blamed.runID.map { soaking.contains($0) && run($0)?.state == .postRestartSoak } ?? false
         if isSoaking { soakTask?.cancel() }
@@ -1977,7 +2191,7 @@ extension WorkspaceModel {
             if isSoaking, let id = blamed.runID { await leaveUnpublished(id, "serious_incident", from: .postRestartSoak) { $0.failureAttributed = true } }
             // Once per deployment, also after the user reset the breaker and started the app again.
             guard await intake.commit({ try await $0.consumeAttempt("backlog-attribution", fingerprint: blamed.bootNonce, limit: 1) }) != false else { return }
-            await tripBreaker(incident.code, runID: blamed.runID, projectID: blamed.projectID)
+            await tripBreaker(code, runID: blamed.runID, projectID: blamed.projectID)
         }
     }
 
@@ -2000,8 +2214,13 @@ extension WorkspaceModel {
         guard let project = model.project(run.projectID), let batch = run.batchID, let hash = run.bundleSHA256, let integrity = run.gitIntegrity, let tree = run.candidateTree else {
             return await leave("run_missing", from: run.state)
         }
-        let remote = await remoteMain(project.path)
-        guard remote == nil || remote == run.baseSHA else { return await leave("remote_main_moved", from: run.state) }
+        switch await remoteMain(project.path) {
+        case .unreachable: return await leave("remote_unreachable", from: run.state)
+        case .commit(let tip): guard tip == run.baseSHA else { return await leave("remote_main_moved", from: run.state) }
+        }
+        // Another build may have been installed since the restart.
+        guard await runningBundleSHA256() == hash else { return await leave("bundle_not_running", from: run.state) }
+        guard await keepSlot(run) else { return await leave("slot_displaced", from: run.state) }
         let name = await workItem(run)?.title ?? title(of: run)
         guard !isStopping, await move(id, to: .publishing, from: run.state) else { return "state_changed" }
         await model.recordAutonomyDecision(tool: "autonomy_publish", target: batch, decision: .allowed, outcome: nil, reason: "autonomyAutoPublishAllowed", requestID: id.uuidString,
@@ -2019,7 +2238,7 @@ extension WorkspaceModel {
             var reason = (error as? AutonomyVerificationFailure)?.code ?? "failed"
             if let attempt {
                 await move(id) { $0.expectedPublishedCommit = attempt.commit }
-                if let tip = await remoteMain(project.path), tip != run.baseSHA, await model.worktrees.isAncestor(attempt.commit, of: tip, in: project.path) == false { reason = "remote_main_moved" }
+                if case .commit(let tip) = await remoteMain(project.path), tip != run.baseSHA, await model.worktrees.isAncestor(attempt.commit, of: tip, in: project.path) == false { reason = "remote_main_moved" }
             }
             return await leave(reason, from: .publishing)
         }
@@ -2027,19 +2246,60 @@ extension WorkspaceModel {
     private func finishPublication(_ id: UUID, _ commit: String) async {
         soaking.remove(id)
         await move(id) { $0.expectedPublishedCommit = commit }
+        if let run = run(id) { await releaseSlot(run, "published") }
         await deliver(id, commit: commit, as: .published)
     }
 
     /// Publishes an installed build again. First the remote must show that the earlier push did not arrive.
-    func retryUnpublishedPublish(_ id: UUID) async throws {
-        try await act(id) {
-            guard let run = run(id), run.state == .installedUnpublished, run.revertNonce == nil, let batch = run.batchID, let project = model.project(run.projectID), !project.isRemoved,
-                  !model.restartRequested, deployment.holder == nil else { throw ActionFailure.unavailable }
-            let earlier = await deployment.publishedCommit(batch, repository: project.path, remoteMain: remoteMain)
-            if let commit = earlier.commit { return await finishPublication(id, commit) }
-            guard earlier.known else { throw ActionFailure.uncertainPush }
-            if AutonomyVerificationRunner.attemptedCommit(batch, repository: project.path) != nil { AutonomyVerificationRunner.setAsideAttempt(batch, repository: project.path) }
-            if let reason = await publish(id, forUser: true) { throw ActionFailure.failed(reason) }
+    func retryUnpublishedPublish(_ id: UUID) async throws { try await act(id) { try await publishAgain(id, forUser: true) } }
+    private func publishAgain(_ id: UUID, forUser: Bool) async throws {
+        guard let run = run(id), run.state == .installedUnpublished, run.revertNonce == nil, let batch = run.batchID, let project = model.project(run.projectID), !project.isRemoved,
+              !model.restartRequested, deployment.holder == nil else { throw ActionFailure.unavailable }
+        let earlier = await deployment.publishedCommit(batch, repository: project.path, remoteMain: remoteMain)
+        if let commit = earlier.commit { return await finishPublication(id, commit) }
+        guard earlier.known else { throw ActionFailure.uncertainPush }
+        if AutonomyVerificationRunner.attemptedCommit(batch, repository: project.path) != nil { AutonomyVerificationRunner.setAsideAttempt(batch, repository: project.path) }
+        if let reason = await publish(id, forUser: forUser) { throw ActionFailure.failed(reason) }
+    }
+
+    /// When the app repeats the last step of a delivery by itself; nil when only the user may.
+    private func deliveryRetry(_ run: Run) -> Date? {
+        switch run.state {
+        case .installedUnpublished:
+            let done = run.publishRetries ?? 0
+            guard ["slot_displaced", "remote_unreachable"].contains(run.unpublishedReason), run.failureAttributed != true, run.revertNonce == nil,
+                  publishRetryDelays.indices.contains(done), wantsFullCycle(run.projectID) else { return nil }
+            return run.updatedAt.addingTimeInterval(publishRetryDelays[done])
+        case .publishedClosePending:
+            // An item that the user edited stays open.
+            guard !run.suppressHostClose, (run.closeRetries ?? 0) < Self.maximumCloseRetries, activeProject(run.projectID) != nil else { return nil }
+            return run.updatedAt.addingTimeInterval(closeRetryDelay)
+        default: return nil
+        }
+    }
+    private func retryDeliveries() {
+        guard !isStopping, !model.restartRequested else { return }
+        for run in runs where !acting.contains(run.runID) {
+            guard let date = deliveryRetry(run) else { continue }
+            guard date <= Date() else { lookAgain(after: date.timeIntervalSinceNow); continue }
+            guard run.state == .publishedClosePending || (checkTask == nil && deployment.holder == nil) else { lookAgain(after: retryInterval); continue }
+            let id = run.runID
+            // The delivery keeps the model alive to its end.
+            Task { [weak self, model] in
+                defer { withExtendedLifetime(model) {} }
+                try? await self?.act(id) {
+                    // The state may have changed since the look.
+                    guard let self, let run = self.run(id), self.deliveryRetry(run).map({ $0 <= Date() }) == true else { return }
+                    if run.state == .installedUnpublished {
+                        // Counted first, so an interruption uses up its try.
+                        guard await self.move(id, { $0.publishRetries = ($0.publishRetries ?? 0) + 1 }) else { return }
+                        try await self.publishAgain(id, forUser: false)
+                    } else {
+                        guard await self.move(id, { $0.closeRetries = ($0.closeRetries ?? 0) + 1 }) else { return }
+                        try await self.closePending(id, forUser: false)
+                    }
+                }
+            }
         }
     }
 
@@ -2152,7 +2412,7 @@ extension WorkspaceModel {
         guard let run = run(id), run.state == .branchReady || run.state == .branchReadyUnverified, let project = model.project(run.projectID), !project.isRemoved else { throw ActionFailure.unavailable }
         guard !run.isSupersededContent else { throw ActionFailure.itemChanged }
         guard let snapshot = try? await list(project) else { throw ActionFailure.backlogUnreadable }
-        guard !Self.isChanged(run, await workItem(run), in: snapshot) else {
+        guard !Self.isChanged(self.run(id) ?? run, await workItem(run), in: snapshot) else {
             await move(id) { $0.isSupersededContent = true }
             throw ActionFailure.itemChanged
         }
@@ -2304,7 +2564,7 @@ extension WorkspaceModel {
         try await act(id) {
             let (run, project, _) = try await requireDeliverable(id, confirmed: false)
             guard deliversFullCycle(project.id) else { throw ActionFailure.unavailable }
-            guard await move(run.runID, from: .branchReady, { $0.deliveryMode = .fullCycle; $0.autoReadyManualReview = nil }) else { throw ActionFailure.unavailable }
+            guard await move(run.runID, from: .branchReady, { $0.deliveryMode = .fullCycle; $0.autoReadyManualReview = nil; $0.windowFailureAttempts = nil; $0.windowWaitSince = nil }) else { throw ActionFailure.unavailable }
         }
     }
 
@@ -2415,18 +2675,19 @@ extension WorkspaceModel {
 
     /// Closes the item of a delivered run whose file could not be closed before. The user asks for it, so an item that is gone counts as closed.
     func closeBacklogItemPending(_ id: UUID) async throws {
-        try await act(id) {
-            guard let run = run(id), run.state == .publishedClosePending, let project = model.project(run.projectID) else { throw ActionFailure.unavailable }
-            guard let snapshot = try? await list(project) else { throw ActionFailure.backlogUnreadable }
-            let source = await workItem(run)?.source ?? "local"
-            guard snapshot.sources.contains(source) else { throw ActionFailure.backlogUnreadable }
-            if snapshot.items.contains(where: { $0.itemKey == run.itemKey && !$0.pendingClose }) {
-                let closed: BacklogCloseResult
-                do { closed = try await close(run, project, commit: run.publishedCommit ?? "") } catch { throw ActionFailure.itemChanged }
-                await commitClosedFile(closed, run, project)
-            }
-            await complete(id, run.batchID == nil ? .mergedByUser : .published, project)
-        }
+        try await act(id) { try await closePending(id, forUser: true) }
+    }
+    private func closePending(_ id: UUID, forUser: Bool) async throws {
+        guard let run = run(id), run.state == .publishedClosePending, let project = model.project(run.projectID) else { throw ActionFailure.unavailable }
+        guard let snapshot = try? await list(project) else { throw ActionFailure.backlogUnreadable }
+        let source = await workItem(run)?.source ?? "local"
+        guard snapshot.sources.contains(source) else { throw ActionFailure.backlogUnreadable }
+        if snapshot.items.contains(where: { $0.itemKey == run.itemKey && !$0.pendingClose }) {
+            let closed: BacklogCloseResult
+            do { closed = try await close(run, project, commit: run.publishedCommit ?? "") } catch { throw ActionFailure.itemChanged }
+            await commitClosedFile(closed, run, project)
+        } else if !forUser { throw ActionFailure.itemChanged }
+        await complete(id, run.batchID == nil ? .mergedByUser : .published, project)
     }
 
     /// Stops a run that waits or works. The item starts again only after Retry.

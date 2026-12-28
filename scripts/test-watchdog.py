@@ -254,6 +254,16 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(self.run_watchdog('quit').returncode, 0)
         self.assertEqual((self.mode(self.bundle), self.phase(), self.report()), ('quit', 'clean_quit', None))
 
+    def test_a_cancelled_restart_swaps_and_starts_nothing(self):
+        (self.watchdog / f'cancel-{NONCE}').write_text('')
+        result = self.run_watchdog('healthy')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        journal = json.loads(self.journal.read_text())
+        self.assertEqual((journal['phase'], journal['reason']), ('aborted', 'cancelled'))
+        self.assertEqual((self.bundle / 'Contents/MacOS/mode').read_text(), 'old')
+        self.assertFalse(self.pending.exists() or self.backup.exists() or (self.watchdog / 'rollback-report.json').exists())
+        self.assertFalse((self.watchdog / 'launches').exists())
+
     def test_a_changed_bundle_is_not_installed(self):
         self.assertEqual(self.run_watchdog('healthy', sha='0' * 64).returncode, 1)
         self.assert_untouched()

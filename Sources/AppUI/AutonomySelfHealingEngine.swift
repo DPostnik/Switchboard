@@ -41,7 +41,7 @@ import Foundation
     var hostProject: (() -> Project?)?
     var workerOverride: (@MainActor (AutonomyFixRun, String) async -> WorkerResult)?
     var evaluationOverride: (@MainActor (String) async throws -> AutonomyFixEvaluator.Outcome)?
-    var remoteMain: (String) async -> String? = { await AutonomyGit.remoteMain(in: $0) }
+    var remoteMain: (String) async -> RemoteMainResult = { await AutonomyGit.remoteMain(in: $0) }
 
     private(set) var task: Task<Void, Never>?
     /// Takes one of the slots for autonomous agents (`AutonomyConcurrencyPolicy`), also while the worker's chat does not run.
@@ -92,7 +92,9 @@ import Foundation
                     await move(incident.id, .detected, "the staged build is gone"); continue
                 }
             // The build must run quietly in one piece.
-            case .postRestartSoak: update(incident.id) { $0.soakStartedAt = Date() }
+            case .postRestartSoak:
+                update(incident.id) { $0.soakStartedAt = Date() }
+                await noteProviders(incident.id)
             default: break
             }
         }
@@ -548,7 +550,7 @@ import Foundation
         guard let run = runs[id], let nonce = run.bootNonce, let batch = run.batchID, let hash = run.bundleSHA256, let tree = run.candidateTree else { throw Quarantine(reason: "run_missing") }
         guard try await AutonomyGit.main(in: project.path) == run.baseSHA else { return await startAnew(id, "main moved before the installation") }
         try Task.checkCancellation()
-        guard idleWindow.isOpen(lastActivityAt: model.userActivityClock.lastActivityAt, readyForRestart: model.readyForRestart), !model.restartRequested else { throw Later() }
+        guard idleWindow.isOpen(lastActivityAt: model.userActivityClock.effectiveLastActivityAt(), readyForRestart: model.readyForRestart), !model.restartRequested else { throw Later() }
         // Checks and workers of the backlog end first, but only as long as nothing new of them starts.
         guard model.autonomyBacklogExecutor.isQuiet || !model.autonomyDeployment.isDrainingForAutonomousRestart else { throw Later() }
         // Stored first: the restart may follow at once.
@@ -583,8 +585,13 @@ import Foundation
               let state = ledger.incidents.first(where: { $0.id == run.incidentID })?.state, state == .restartIssued || state == .installing else { return }
         update(run.incidentID) { $0.healthyAt = now; $0.soakStartedAt = now }
         try? await save(run.incidentID)
+        await noteProviders(run.incidentID)
         await move(run.incidentID, .postRestartSoak)
         reconcile()
+    }
+    private func noteProviders(_ id: UUID) async {
+        guard let nonce = runs[id]?.bootNonce, let healthyAt = runs[id]?.healthyAt else { return }
+        await model.autonomyDeployment.noteProviders(before: nonce, healthyAt: healthyAt)
     }
     /// The project even when the switches are off now: they do not change where the running build came from.
     private var deployedProject: Project? { if let hostProject { hostProject() } else { model.verificationObserver.runningBuild.hostProject(in: model) } }
@@ -601,21 +608,26 @@ import Foundation
             await quarantine(id, "another_build_runs"); return
         }
         update(id) { $0.healthyAt = $0.healthyAt ?? deployment.updated; $0.soakStartedAt = Date() }
+        await noteProviders(id)
         await move(id, .postRestartSoak)
     }
 
-    /// Counts a new serious incident against the build that was deployed shortly before it.
-    private func attributeIncidents() {
+    private func observed(_ run: AutonomyFixRun, isSoakOver: Bool = false) -> AutonomyDeploymentCoordinator.Observed? {
+        guard let nonce = run.bootNonce, let healthyAt = run.healthyAt else { return nil }
+        return model.autonomyDeployment.observed(nonce, healthyAt: healthyAt, host: deployedProject?.id, repairing: run.incidentID, isSoakOver: isSoakOver)
+    }
+    /// Counts new trouble against the build that was deployed shortly before it. `finished` is the run whose observation ends now.
+    private func attributeIncidents(finished: UUID? = nil) {
         guard started else { return }
-        for run in runs.values {
-            guard let incident = ledger.incidents.first(where: { run.isBlamed(for: $0) }) else { continue }
+        for run in runs.values where run.failureAttributed != true {
+            guard let observed = observed(run, isSoakOver: run.incidentID == finished), let code = model.autonomyDeployment.blamedIncident(observed) else { continue }
             let id = run.incidentID, isSoaking = ledger.incidents.first { $0.id == id }?.state == .postRestartSoak
             update(id) { $0.failureAttributed = true }
             if isSoaking { wake?.task.cancel(); wake = nil; task?.cancel(); task = nil }
             Task {
                 try? await save(id)
                 if isSoaking { await move(id, .installedUnpublished, "a serious incident followed the deployment") }
-                await tripBreaker(id, incident.code)
+                await tripBreaker(id, code)
             }
         }
     }
@@ -626,7 +638,15 @@ import Foundation
         if rest > 0 { try await Task.sleep(for: .seconds(rest)) }
         // Signals of the last moments must be stored before the decision.
         await ledger.settle()
-        attributeIncidents()
+        attributeIncidents(finished: id)
+        try Task.checkCancellation()
+        guard let run = runs[id], run.failureAttributed != true else { return }
+        if let observed = observed(run), await !model.autonomyDeployment.worksWithoutTurns(observed) {
+            try Task.checkCancellation()
+            await move(id, .installedUnpublished, "not_working")
+            return
+        }
+        // Trouble may have come during the last check.
         try Task.checkCancellation()
         guard runs[id]?.failureAttributed != true else { return }
         guard project?.resolvedAutonomyMode == .fullCycle else { throw Later() }

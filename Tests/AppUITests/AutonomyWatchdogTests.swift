@@ -79,6 +79,35 @@ import Testing
     func recordDeployment() async throws {
         try await ledger.recordDeployment(.init(bootNonce: nonce, incidentID: incident, batchID: "batch-1", treeSHA: "tree", bundleSHA256: "h", issued: Date()))
     }
+
+    /// A restart that an earlier start issued. `installed` is the content of the bundle that runs now.
+    func issue(phase: String?, installed: String, bootSession: String = "boot") async throws {
+        let bundle = model.hostBundle.bundle
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        try Data(installed.utf8).write(to: bundle.appendingPathComponent("app"))
+        if let phase { try Data(#"{"phase": "\#(phase)"}"#.utf8).write(to: watchdog.journal(nonce)) }
+        try await ledger.recordDeployment(.init(bootNonce: nonce, incidentID: incident, batchID: "batch-1", treeSHA: "tree", bundleSHA256: restart.bundleSHA256,
+                                                issued: Date(), bootSessionID: bootSession, issuedUptime: 1000))
+    }
+    /// launchd knows the job until it is removed; `isStuck` keeps it.
+    func setJob(isAlive: Bool, isStuck: Bool = false) {
+        let job = Job(isAlive), launches = launches
+        model.autonomyWatchdog.jobExitLimit = .milliseconds(150)
+        model.autonomyWatchdog.launcher = { arguments in
+            launches.add(arguments)
+            if arguments.first == "remove", !isStuck { job.end() }
+            if arguments.first == "list", !job.isAlive { throw AutonomyWatchdog.Failure.launch }
+        }
+    }
+    private final class Job: @unchecked Sendable {
+        private let lock = NSLock()
+        private var alive: Bool
+        init(_ alive: Bool) { self.alive = alive }
+        var isAlive: Bool { lock.withLock { alive } }
+        func end() { lock.withLock { alive = false } }
+    }
+    var isCancelled: Bool { exists(watchdog.folder.appendingPathComponent("cancel-\(nonce)")) }
+    var wasRemoved: Bool { launches.arguments.contains(["remove", AutonomyWatchdog.job(nonce)]) }
 }
 
 @Suite @MainActor struct AutonomyWatchdogTests {
@@ -202,6 +231,49 @@ import Testing
         #expect(try await fixture.ledger.deployment(fixture.nonce)?.state == .aborted)
         #expect(try await fixture.ledger.open().count == 1)
         #expect(try fixture.rolledBack.map(\.batch_id) == ["batch-1"])
+        await fixture.finish()
+    }
+
+    // MARK: A restart whose watchdog did not tell its end
+
+    @Test(arguments: ["launching", nil]) func theRunningBuildIsKeptOnceItsWatchdogIsGone(_ phase: String?) async throws {
+        let fixture = try await WatchdogFixture(), model = fixture.model
+        try await fixture.issue(phase: phase, installed: "new")
+        // A watchdog that works within its time is left alone.
+        if phase != nil {
+            fixture.setJob(isAlive: true)
+            await model.settleOldDeployments(bootSessionID: "boot", uptime: 1100)
+            #expect(try await fixture.ledger.deployment(fixture.nonce)?.state == .restartIssued && !fixture.isCancelled && fixture.exists(fixture.pending))
+        }
+        // One that cannot be stopped could still take the build back.
+        fixture.setJob(isAlive: true, isStuck: true)
+        await model.settleOldDeployments(bootSessionID: "boot", uptime: 1901)
+        #expect(try await fixture.ledger.deployment(fixture.nonce)?.state == .restartIssued && fixture.isCancelled)
+
+        fixture.setJob(isAlive: true)
+        await model.settleOldDeployments(bootSessionID: "boot", uptime: 1901)
+        #expect(try await fixture.ledger.deployment(fixture.nonce)?.state == .healthy && fixture.wasRemoved && !fixture.exists(fixture.pending))
+        #expect(model.state.autonomyCircuitBreaker == nil && fixture.watchdog.phase(fixture.nonce) == (phase == nil ? nil : "healthy"))
+        await fixture.finish()
+    }
+
+    @Test(arguments: [nil, "waiting_old_pid", "swapping", "launching", "rolling_back", "rolled_back"], ["reboot", "awake"])
+    func aLostRestartEndsByItsLastStep(_ phase: String?, _ cause: String) async throws {
+        let fixture = try await WatchdogFixture(), model = fixture.model, swapped = !["waiting_old_pid", nil].contains(phase)
+        try await fixture.issue(phase: phase, installed: "old")
+        // The script exists, so only the time tells that a restart without a journal is lost.
+        try Data().write(to: fixture.watchdog.runScript(fixture.nonce))
+        fixture.setJob(isAlive: true)
+        if phase != "rolled_back" {
+            await model.settleOldDeployments(bootSessionID: "boot", uptime: 1900)
+            #expect(try await fixture.ledger.deployment(fixture.nonce)?.state == .restartIssued && !fixture.isCancelled && fixture.exists(fixture.pending))
+        }
+        await model.settleOldDeployments(bootSessionID: cause == "reboot" ? "another" : "boot", uptime: cause == "reboot" ? 10 : 1901)
+        #expect(try await fixture.ledger.deployment(fixture.nonce)?.state == (swapped ? .rolledBack : .aborted))
+        #expect(fixture.isCancelled && fixture.wasRemoved && !fixture.exists(fixture.pending))
+        #expect((model.state.autonomyCircuitBreaker?.isOpen == true) == swapped)
+        #expect(try await fixture.ledger.incident(fixture.incident)?.state == .quarantined)
+        #expect(try fixture.rolledBack.map(\.reason) == [swapped ? "watchdog_lost_after_swap" : "watchdog_timed_out"])
         await fixture.finish()
     }
 

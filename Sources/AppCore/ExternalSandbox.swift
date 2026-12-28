@@ -991,13 +991,13 @@ public enum ExternalSandboxPlanner {
          "-c", "gpg.format=openpgp", "-c", "gpg.program=gpg"]
     }
     /// Apple's signed copies of the credential helper, in root-owned folders.
-    static let appleGitCredentialHelpers = ["/Library/Developer/CommandLineTools", "/Applications/Xcode.app/Contents/Developer"]
+    public static let appleGitCredentialHelpers = ["/Library/Developer/CommandLineTools", "/Applications/Xcode.app/Contents/Developer"]
         .map { $0 + "/usr/libexec/git-core/git-credential-osxkeychain" }
     /// The credential helper mediated git runs. macOS checks the caller's code signature against the Keychain item's partition
     /// list, also for an item every app may read. Apple's helper is always `apple:`; Homebrew's is ad-hoc signed, so its
     /// partition is its own hash: every Homebrew update asks again, and "Always Allow" cannot save the answer because the
     /// sandbox only reads the Keychain. Without Apple's tools: git's own helper by name.
-    static func gitCredentialHelper(candidates: [String] = appleGitCredentialHelpers) -> String {
+    public static func gitCredentialHelper(candidates: [String] = appleGitCredentialHelpers) -> String {
         candidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? "osxkeychain"
     }
     public static let gitPullRefusal = "git pull does not run with the Keychain under the external boundary: it would run the repository's merge drivers and filters with it. Run `git fetch`, then `git merge --ff-only` or `git rebase`. / git pull под внешней границей не получает Связку ключей: он запустил бы с ней драйверы слияния и фильтры репозитория. Выполни `git fetch`, затем `git merge --ff-only` или `git rebase`."

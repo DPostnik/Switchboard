@@ -41,6 +41,8 @@ import Foundation
     private var alerted: [String: Date] = [:]
     /// Since when each plan could start at once.
     private var launchableSince: [String: Date] = [:]
+    /// Active plans that a planned restart left between two steps.
+    private var restarted: Set<String> = []
     private var enrichment: Task<Void, Never>?
     private var runner: AgentGenerationRunner?
 
@@ -67,6 +69,11 @@ import Foundation
                 self?.reconcile()
             }
         }
+    }
+    /// A planned restart may have cut off the countdown to the next step, and no turn follows that would start it again.
+    func resumeAfterRestart(_ planKey: String) {
+        restarted.insert(planKey)
+        reconcile()
     }
     private var isLoaded: Bool { model.handoffPlansLoaded && model.handoffProposalsLoaded }
 
@@ -107,7 +114,7 @@ import Foundation
     }
 
     private var controls: [String: HandoffPlanControl] { model.state.handoffPlanControls ?? [:] }
-    private var hasWork: Bool { controls.values.contains { $0.queueState == .waiting || $0.pausedReason?.isAutoResumableByQueue == true } }
+    private var hasWork: Bool { !restarted.isEmpty || controls.values.contains { $0.queueState == .waiting || $0.pausedReason?.isAutoResumableByQueue == true } }
     private var mayWork: Bool {
         !model.shuttingDown && model.state.coordinatorMayLaunch && !model.restartRequested && model.restartWaitingChatIDs.isEmpty
             && model.state.autonomyCircuitBreaker?.isOpen != true && !model.autonomyDeployment.isDrainingForAutonomousRestart
@@ -138,6 +145,7 @@ import Foundation
         await model.refreshHandoffPlansAsync()
         for planKey in queuedPlans() where mayWork { await checkPredecessor(planKey) }
         for planKey in waitingActivePlans() where mayWork { await resumeActive(planKey) }
+        for planKey in restarted.sorted() where mayWork { await goOnAfterRestart(planKey) }
         for planKey in queuedPlans() where mayWork { await launch(planKey) }
         guard mayWork else { return }
         for (planKey, control) in controls where control.isLongQueueWait(now: model.coordinatorAutomation.clock()) && !control.isWithdrawn && control.finishedAt == nil {
@@ -539,6 +547,16 @@ import Foundation
         guard mayWork, model.handoffPlanControl(for: planKey).pausedReason == reason else { return }
         guard model.resumeHandoffPlanAutoAdvance(planID: planKey, afterWait: true) else { return }
         AppLog.lifecycle.notice("Plan \(planKey, privacy: .public) goes on after \(reason?.rawValue ?? "", privacy: .public)")
+        await model.continueHandoffPlanAfterWait(planKey)
+    }
+
+    private func goOnAfterRestart(_ planKey: String) async {
+        restarted.remove(planKey)
+        let control = model.handoffPlanControl(for: planKey)
+        guard control.autoAdvanceEnabled, control.pausedReason == nil, !control.isWithdrawn, control.finishedAt == nil, model.handoffPlanCountdowns[planKey] == nil,
+              let plan = load(planKey), let next = model.remainingStepsForAutoAdvanceReview(plan: plan).first, !model.isStartedStep(next, of: plan),
+              // The end of a turn that still runs starts the next step by itself.
+              !plan.steps.contains(where: { model.stepChat($0, of: plan).map(isWorking) == true }) else { return }
         await model.continueHandoffPlanAfterWait(planKey)
     }
 

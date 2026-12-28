@@ -1,3 +1,4 @@
+import AgentContract
 import AppCore
 import Foundation
 
@@ -14,7 +15,18 @@ import Foundation
     var backlogDrain: TimeInterval = 45 * 60, incidentDrain: TimeInterval = 30 * 60
     lazy var watchdogStatus: () -> AutonomyWatchdogStatus = { [unowned model] in model.autonomyWatchdogStatus() }
 
+    /// A runner of its own for each step: the observation and a stop go on while the shared one checks another change.
+    lazy var slot: @MainActor (AutonomySlotStep, _ batchID: String, _ baseSHA: String, Project) async -> AutonomySlotResult = { [unowned model] step, batchID, baseSHA, project in
+        let id = project.id
+        return await AutonomyVerificationRunner(model: model) { [weak model] in model?.project(id) }.slot(step, batchID: batchID, baseSHA: baseSHA)
+    }
+
+    lazy var worksAfterStart: () async -> Bool = { [unowned model] in await model.worksAfterStart() }
+
     private unowned let model: WorkspaceModel
+    private(set) var turns: [TurnEvidence] = []
+    /// Providers that already failed before the restart with this nonce.
+    private var failingBefore: [String: Set<AgentConnectionID>] = [:]
     private var building: Owner?
     init(model: WorkspaceModel) { self.model = model }
 
@@ -80,15 +92,96 @@ import Foundation
         executor.restartWithdrawn(restart)
     }
 
+    // MARK: - Observation
+
+    /// How one turn went, without any text of it.
+    struct TurnEvidence: Equatable, Sendable {
+        enum Result: Sendable { case succeeded, failed, stalled }
+        let chatID: String, projectID: UUID?, connection: AgentConnectionID?
+        /// Nil when this start of the app did not see it begin.
+        let startedAt: Date?
+        let date: Date, result: Result
+        let isProviderDegraded: Bool
+    }
+    /// The build that the evidence counts for.
+    struct Observed: Sendable {
+        let healthyAt: Date, failingBefore: Set<AgentConnectionID>
+        /// The project this app is built from.
+        let host: UUID?
+        /// The incident that the build repairs; it counts also when it only comes back.
+        var repairing: UUID?
+        /// The share of failed turns counts only at the end: one early failure says little.
+        var isSoakOver = false
+    }
+
+    func noteTurn(_ chatID: String, _ result: TurnEvidence.Result, isProviderDegraded: Bool = false, now: Date = Date()) {
+        let chat = model.chat(chatID), connection = chat?.nativeSession?.connection
+        let isExhausted = model.agentState(connection).limits?.buckets.contains { $0.windows.contains { ($0.remainingPercent ?? 1) <= 0 } } ?? false
+        turns.removeAll { now.timeIntervalSince($0.date) > AutonomyFixRun.attribution }
+        turns.append(.init(chatID: chatID, projectID: chat?.projectID, connection: connection, startedAt: model.turnStallClock.turns[chatID]?.startedAt, date: now, result: result,
+                           isProviderDegraded: isProviderDegraded || isExhausted))
+    }
+    /// Remembers which providers failed in the hour before the restart: the last turn that each of them ended then.
+    func noteProviders(before bootNonce: String, healthyAt: Date) async {
+        let issued = min((try? await model.autonomyIntake.ledger.deployment(bootNonce))?.issued ?? healthyAt, healthyAt)
+        var last: [AgentConnectionID: Chat] = [:]
+        for chat in model.state.chats where chat.updated < issued && issued.timeIntervalSince(chat.updated) <= 3600 {
+            guard chat.lastTurnOutcome == .completed || chat.lastTurnOutcome == .failed, let connection = chat.nativeSession?.connection,
+                  last[connection].map({ $0.updated < chat.updated }) != false else { continue }
+            last[connection] = chat
+        }
+        failingBefore = [bootNonce: Set(last.filter { $0.value.lastTurnOutcome == .failed || $0.value.lastTurnFailed == true }.keys)]
+    }
+    func observed(_ bootNonce: String, healthyAt: Date, host: UUID?, repairing: UUID? = nil, isSoakOver: Bool = false) -> Observed {
+        .init(healthyAt: healthyAt, failingBefore: failingBefore[bootNonce] ?? [], host: host, repairing: repairing, isSoakOver: isSoakOver)
+    }
+    func blamedIncident(_ observed: Observed) -> String? { Self.blamedIncident(model.autonomyIntake.incidents, turns: turns, observed) }
+
+    /// Turns that began under this build and that no trouble of their provider explains.
+    nonisolated static func relevant(_ turns: [TurnEvidence], _ observed: Observed) -> [TurnEvidence] {
+        let new = turns.filter { turn in
+            turn.startedAt.map { $0 >= observed.healthyAt } == true && turn.date <= observed.healthyAt.addingTimeInterval(AutonomyFixRun.attribution)
+        }
+        let working = Set(new.filter { $0.result == .succeeded }.compactMap(\.connection))
+        return new.filter { turn in
+            turn.result == .succeeded || !turn.isProviderDegraded && turn.connection.map { observed.failingBefore.contains($0) && !working.contains($0) } != true
+        }
+    }
+    /// The code of what counts against the build; nil when nothing does.
+    nonisolated static func blamedIncident(_ incidents: [AutonomyIncident], turns: [TurnEvidence], _ observed: Observed) -> String? {
+        let end = observed.healthyAt.addingTimeInterval(AutonomyFixRun.attribution)
+        func isNew(_ date: Date) -> Bool { date > observed.healthyAt && date <= end }
+        if let back = incidents.first(where: { $0.id == observed.repairing && isNew($0.lastSeen) }) { return back.code }
+        let new = incidents.filter { isNew($0.firstSeen) }
+        if let hard = new.first(where: { $0.severity == .p0 || $0.kind == .unexpectedRestart || $0.kind == .diagnosticError }) { return hard.code }
+
+        // An incident keeps only its latest chat, so the turns tell more about stalls than it does.
+        let turns = relevant(turns, observed)
+        let serious = new.filter { $0.severity == .p1 && $0.kind != .turnStalled && $0.kind != .turnFailed }.map { (code: $0.code, projectID: $0.projectID, chatID: $0.chatID) }
+            + turns.filter { $0.result == .stalled }.map { (code: "turn_stalled", projectID: $0.projectID, chatID: $0.chatID) }
+        if let own = serious.first(where: { $0.projectID == nil || $0.projectID == observed.host }) { return own.code }
+        if Set(serious.compactMap(\.chatID)).count >= 2 { return serious[0].code }
+
+        let ended = turns.filter { $0.result != .stalled }
+        return observed.isSoakOver && !ended.isEmpty && ended.allSatisfy { $0.result == .failed } ? "turns_failed" : nil
+    }
+    /// At the end of an observation without a single turn, the app itself must show that it works.
+    func worksWithoutTurns(_ observed: Observed) async -> Bool {
+        guard !Self.relevant(turns, observed).contains(where: { $0.result != .stalled }) else { return true }
+        let works = await worksAfterStart()
+        AppLog.lifecycle.notice("soak_zero_turns: the app \(works ? "works" : "does not work", privacy: .public)")
+        return works
+    }
+
     // MARK: - Publication and return
 
     /// Whether the push of this batch arrived; `known` is false when the remote cannot tell.
-    func publishedCommit(_ batchID: String, repository: String, remoteMain: (String) async -> String?) async -> (known: Bool, commit: String?) {
+    func publishedCommit(_ batchID: String, repository: String, remoteMain: (String) async -> RemoteMainResult) async -> (known: Bool, commit: String?) {
         let attempt = AutonomyVerificationRunner.attemptedCommit(batchID, repository: repository)
         let entry = VerificationQueueIO.readStatus(projectPath: repository).status?.tasks.first { $0.batch_id == batchID }
         if entry?.status == "published" || attempt?.confirmed == true, let commit = entry?.commit ?? attempt?.commit { return (true, commit) }
         guard let attempt else { return (true, nil) }
-        guard let tip = await remoteMain(repository) else { return (false, nil) }
+        guard case .commit(let tip) = await remoteMain(repository) else { return (false, nil) }
         if tip == attempt.commit { return (true, tip) }
         // Other commits may lie on top of it; that needs the remote's commit here.
         switch await model.worktrees.isAncestor(attempt.commit, of: tip, in: repository) {

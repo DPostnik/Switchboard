@@ -105,10 +105,10 @@ public actor AutonomyLedger {
     /// Stores a restart before it starts. A boot nonce is used once, so a second record of it fails.
     public func recordDeployment(_ deployment: AutonomyDeployment) throws {
         try transaction { db in
-            try Self.run(db, "INSERT INTO deployments (boot_nonce, incident, batch_id, tree_sha, bundle_sha256, state, issued, updated, backlog_item_key) VALUES (?,?,?,?,?,?,?,?,?)",
+            try Self.run(db, "INSERT INTO deployments (boot_nonce, incident, batch_id, tree_sha, bundle_sha256, state, issued, updated, backlog_item_key, boot_session_id, issued_uptime) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                          [.text(deployment.bootNonce), .text(deployment.incidentID?.uuidString), .text(deployment.batchID), .text(deployment.treeSHA),
                           .text(deployment.bundleSHA256), .text(deployment.state.rawValue), .real(deployment.issued), .real(deployment.updated),
-                          .text(deployment.backlogItemKey)])
+                          .text(deployment.backlogItemKey), .text(deployment.bootSessionID), .double(deployment.issuedUptime)])
         }
     }
     /// Stores how an issued restart ended; false for an unknown nonce or one that already has a result.
@@ -128,7 +128,7 @@ public actor AutonomyLedger {
     }
     private static func deployments(_ db: OpaquePointer, where condition: String, _ values: [Value]) throws -> [AutonomyDeployment] {
         let statement = try prepare(db, """
-            SELECT boot_nonce, incident, batch_id, tree_sha, bundle_sha256, state, issued, updated, backlog_item_key FROM deployments WHERE \(condition)
+            SELECT boot_nonce, incident, batch_id, tree_sha, bundle_sha256, state, issued, updated, backlog_item_key, boot_session_id, issued_uptime FROM deployments WHERE \(condition)
             """, values)
         defer { sqlite3_finalize(statement) }
         func text(_ index: Int32) -> String { sqlite3_column_text(statement, index).map { String(cString: $0) } ?? "" }
@@ -140,7 +140,9 @@ public actor AutonomyLedger {
             guard step == SQLITE_ROW else { throw failure }
             result.append(AutonomyDeployment(bootNonce: text(0), incidentID: UUID(uuidString: text(1)), batchID: text(2), treeSHA: text(3), bundleSHA256: text(4),
                                              state: AutonomyDeploymentState(rawValue: text(5)) ?? .unknownFallback, issued: date(6), updated: date(7),
-                                             backlogItemKey: sqlite3_column_text(statement, 8).map { String(cString: $0) }))
+                                             backlogItemKey: sqlite3_column_text(statement, 8).map { String(cString: $0) },
+                                             bootSessionID: sqlite3_column_text(statement, 9).map { String(cString: $0) },
+                                             issuedUptime: sqlite3_column_type(statement, 10) == SQLITE_NULL ? nil : sqlite3_column_double(statement, 10)))
         }
     }
 
@@ -426,6 +428,7 @@ public actor AutonomyLedger {
                         decision.pendingAppliedContentHash = nil
                         try Self.run(db, "UPDATE backlog_work_items SET content_hash = ?, user_decision_json = ?, updated_at = ? WHERE item_key = ?",
                                      [.text(pending), .text(String(decoding: try JSONEncoder().encode(decision), as: UTF8.self)), .real(now), .text(key)])
+                        try Self.adopt(db, pending, itemKey: key, from: row.contentHash)
                     }
                     continue
                 }
@@ -663,7 +666,7 @@ public actor AutonomyLedger {
             guard let stored = try Self.backlogRuns(db, where: "run_id = ?", [.text(run.runID.uuidString)]).first, stored.state == expected, !expected.releasesItem else { return false }
             var run = run
             // The key moves with a renamed item (`reconcileBacklogSnapshot`), and the caller may still have the old one.
-            run.itemKey = stored.itemKey; run.updatedAt = now
+            run.itemKey = stored.itemKey; run.contentHash = stored.contentHash; run.updatedAt = now
             try Self.store(db, run)
             if run.state.completesContent {
                 try Self.run(db, """
@@ -673,6 +676,26 @@ public actor AutonomyLedger {
             }
             return true
         }
+    }
+    /// The hub wrote the user's own decision into its file, so the run of the item goes on with that content. False for any other content.
+    public func adoptAppliedBacklogContent(itemKey: String, contentHash: String) throws -> Bool {
+        try transaction { db in
+            guard let item = try Self.backlogItems(db, where: "item_key = ?", [.text(itemKey)]).first, item.statusProvenance.isUserConfirmed,
+                  item.userDecision?.pendingAppliedContentHash == contentHash else { return false }
+            return try Self.adopt(db, contentHash, itemKey: itemKey, from: item.contentHash)
+        }
+    }
+    @discardableResult private static func adopt(_ db: OpaquePointer, _ contentHash: String, itemKey: String, from old: String) throws -> Bool {
+        let active = try backlogRuns(db, where: "item_key = ? AND content_hash = ? AND state NOT IN (\(releasedStates))", [.text(itemKey), .text(old)])
+        for var run in active where run.contentHash == old && old != contentHash {
+            // Its attempts stay spent.
+            try Self.run(db, "UPDATE OR REPLACE launch_attempts SET key = ? WHERE key = ?",
+                         [.text(antiSpinKey(itemKey: itemKey, contentHash: contentHash, epoch: run.epoch)), .text(antiSpinKey(itemKey: itemKey, contentHash: old, epoch: run.epoch))])
+            run.contentHash = contentHash
+            try Self.run(db, "UPDATE backlog_executions SET content_hash = ? WHERE run_id = ?", [.text(contentHash), .text(run.runID.uuidString)])
+            try store(db, run)
+        }
+        return !active.isEmpty
     }
     public func backlogRun(_ runID: UUID) throws -> AutonomyBacklogRun? {
         try withDatabase { try Self.backlogRuns($0, where: "run_id = ?", [.text(runID.uuidString)]).first }
@@ -958,7 +981,7 @@ public actor AutonomyLedger {
     private static let releasedStates = AutonomyBacklogExecutionState.allCases.filter(\.releasesItem).map { "'\($0.rawValue)'" }.joined(separator: ",")
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     private static var failure: ClientFailure { ClientFailure(L10n.text("Не удалось записать журнал инцидентов", "Could not write the incident ledger")) }
-    private enum Value { case text(String?), int(Int), real(Date) }
+    private enum Value { case text(String?), int(Int), real(Date), double(Double?) }
 
     private static func prepare(_ db: OpaquePointer, _ sql: String, _ values: [Value]) throws -> OpaquePointer {
         var statement: OpaquePointer?
@@ -970,6 +993,8 @@ public actor AutonomyLedger {
             case .text(nil): sqlite3_bind_null(statement, index)
             case .int(let number): sqlite3_bind_int64(statement, index, Int64(number))
             case .real(let date): sqlite3_bind_double(statement, index, date.timeIntervalSince1970)
+            case .double(let number?): sqlite3_bind_double(statement, index, number)
+            case .double(nil): sqlite3_bind_null(statement, index)
             }
         }
         return statement
@@ -1085,6 +1110,8 @@ public actor AutonomyLedger {
                 decided_at REAL NOT NULL, attempt_count INTEGER NOT NULL DEFAULT 1, audit_chat_id TEXT, PRIMARY KEY (chat_id, turn_id));
             """)
         try Self.addColumn(db, "deployments", "backlog_item_key", "TEXT")
+        try Self.addColumn(db, "deployments", "boot_session_id", "TEXT")
+        try Self.addColumn(db, "deployments", "issued_uptime", "REAL")
         try Self.addColumn(db, "backlog_work_items", "routed_to_coordinator_at", "REAL")
         connection = opened
         return db
