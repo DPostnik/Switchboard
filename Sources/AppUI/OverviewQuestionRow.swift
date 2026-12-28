@@ -5,24 +5,41 @@ import AppTranscript
 import SwiftUI
 
 /// A row of "Needs you": text and its buttons on one line, or the buttons below when they would leave the text too little room.
+/// With `overviewActionRowStacked` the buttons are always below: a sheet sizes its window from its content's ideal size, and
+/// `ViewThatFits` there, around rows that keep `@State`, makes a layout cycle that freezes the app (Overview deck, 2026-12-28).
 struct OverviewActionRow<Content: View, Buttons: View>: View {
     @ViewBuilder let content: Content
     @ViewBuilder let buttons: Buttons
+    @Environment(\.overviewActionRowStacked) private var stacked
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: .ui(28)) {
-                content.frame(minWidth: .ui(400), idealWidth: .ui(400), maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: .ui(6)) { buttons }.fixedSize()
-            }
-            VStack(alignment: .leading, spacing: .ui(10)) {
-                content.frame(maxWidth: .infinity, alignment: .leading)
-                WrapLayout(spacing: .ui(6)) { buttons }
+        Group {
+            if stacked { stackedLayout }
+            else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: .ui(28)) {
+                        content.frame(minWidth: .ui(400), idealWidth: .ui(400), maxWidth: .infinity, alignment: .leading)
+                        HStack(spacing: .ui(6)) { buttons }.fixedSize()
+                    }
+                    stackedLayout
+                }
             }
         }
         .padding(.vertical, .ui(12))
         .accessibilityElement(children: .contain)
     }
+
+    private var stackedLayout: some View {
+        VStack(alignment: .leading, spacing: .ui(10)) {
+            content.frame(maxWidth: .infinity, alignment: .leading)
+            WrapLayout(spacing: .ui(6)) { buttons }
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// `OverviewActionRow` puts its buttons below the text without measuring both layouts.
+    @Entry var overviewActionRowStacked = false
 }
 
 /// What the user has to do in a row of "Needs you", as a small pill.

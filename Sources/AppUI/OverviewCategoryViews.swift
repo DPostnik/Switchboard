@@ -331,6 +331,7 @@ struct OverviewDeckSheet: View {
             if let index, let item = items.first(where: { $0.id == queue.currentID }) {
                 ScrollView {
                     OverviewCategoryRow(model: model, item: item, projectID: projectID)
+                        .environment(\.overviewActionRowStacked, true)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, .ui(20)).padding(.vertical, .ui(8)).background(OverlayScrollers())
                 }.id(item.id)
                 Divider()
@@ -349,7 +350,9 @@ struct OverviewDeckSheet: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minWidth: 560, idealWidth: 680, maxWidth: .infinity, minHeight: 340, idealHeight: 440, maxHeight: .infinity)
+        // A fixed width: the window of a sheet follows its content's ideal size, so a width that depends on the row would
+        // resize the window while the row lays itself out again.
+        .frame(width: .ui(680)).frame(minHeight: 340, idealHeight: 440, maxHeight: .infinity)
         .onChange(of: live, initial: true) { _, live in queue.update(live: live) }
         // A button of the item opened a chat or another page.
         .onChange(of: model.currentLocation) { dismiss() }
