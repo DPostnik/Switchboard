@@ -15,6 +15,7 @@ public actor CodexIntegration: AgentIntegration {
     struct ChromeScope: Equatable {
         let grant: AgentUserChromeGrant?
         var mailGrant: AgentMailGrant? = nil
+        var memoryGrant: AgentMemoryGrant? = nil
         let project: String
         let permissions: AgentPermissionProfile
         let route: AgentRoute
@@ -35,6 +36,7 @@ public actor CodexIntegration: AgentIntegration {
         let scheduled: Bool
         let userChromeGrant: AgentUserChromeGrant?
         let mailGrant: AgentMailGrant?
+        let memoryGrant: AgentMemoryGrant?
         let chatDirectory: [String]?
         let hasMissingFolders: Bool
         let preparedAt: Date
@@ -42,7 +44,7 @@ public actor CodexIntegration: AgentIntegration {
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.project == rhs.project && lhs.permissions == rhs.permissions && lhs.route == rhs.route
                 && lhs.scheduled == rhs.scheduled && lhs.userChromeGrant == rhs.userChromeGrant
-                && lhs.mailGrant == rhs.mailGrant && lhs.chatDirectory == rhs.chatDirectory
+                && lhs.mailGrant == rhs.mailGrant && lhs.memoryGrant == rhs.memoryGrant && lhs.chatDirectory == rhs.chatDirectory
                 && lhs.hasMissingFolders == rhs.hasMissingFolders
         }
     }
@@ -319,7 +321,7 @@ public actor CodexIntegration: AgentIntegration {
         if let reason = descriptor.validate(request) { throw IntegrationRejection(reason) }
     }
     private func chromeScope(_ request: AgentExecutionRequest, boundary: ExternalSandboxLaunch?, inboxFolder: String) throws -> ChromeScope {
-        ChromeScope(grant: request.userChromeGrant, mailGrant: request.mailGrant, project: request.projectPath, permissions: try access(request.permissions),
+        ChromeScope(grant: request.userChromeGrant, mailGrant: request.mailGrant, memoryGrant: request.memoryGrant, project: request.projectPath, permissions: try access(request.permissions),
                     route: request.route, scheduled: request.kind == .scheduled, chatDirectory: request.chatDirectory,
                     projectSkills: projectSkills(request.projectPath)?.folder, boundaryAuthority: boundary?.plan.authority, inboxFolder: inboxFolder)
     }
@@ -488,6 +490,7 @@ public actor CodexIntegration: AgentIntegration {
            prepared.scheduled == (request.kind == .scheduled),
            prepared.userChromeGrant == request.userChromeGrant,
            prepared.mailGrant == request.mailGrant,
+           prepared.memoryGrant == request.memoryGrant,
            prepared.chatDirectory == request.chatDirectory,
            chromeScopes[session] != nil {
             chromeIdle.removeValue(forKey: session)
@@ -504,7 +507,7 @@ public actor CodexIntegration: AgentIntegration {
             preparedBoundaries[session] = PreparedBoundary(
                 project: request.projectPath, permissions: currentAccess, route: request.route,
                 scheduled: request.kind == .scheduled, userChromeGrant: request.userChromeGrant,
-                mailGrant: request.mailGrant, chatDirectory: request.chatDirectory,
+                mailGrant: request.mailGrant, memoryGrant: request.memoryGrant, chatDirectory: request.chatDirectory,
                 hasMissingFolders: !(decision.launch?.plan.missingFolders.isEmpty ?? true),
                 preparedAt: Date())
             return
@@ -520,7 +523,7 @@ public actor CodexIntegration: AgentIntegration {
             await bindChromeWorker(fresh, session: session, scope: scope)
             try await fresh.resume(session, projectPath: request.projectPath, permissions: scope.permissions,
                                    route: route(request.route), scheduled: scope.scheduled, userChromeGrant: request.userChromeGrant,
-                                   mailGrant: request.mailGrant, chatDirectory: request.chatDirectory)
+                                   mailGrant: request.mailGrant, memoryGrant: request.memoryGrant, chatDirectory: request.chatDirectory)
         } catch {
             if chromeWorkers[session] === fresh {
                 chromeWorkers[session] = nil; chromeScopes[session] = nil
@@ -536,7 +539,7 @@ public actor CodexIntegration: AgentIntegration {
         preparedBoundaries[session] = PreparedBoundary(
             project: request.projectPath, permissions: currentAccess, route: request.route,
             scheduled: request.kind == .scheduled, userChromeGrant: request.userChromeGrant,
-            mailGrant: request.mailGrant, chatDirectory: request.chatDirectory,
+            mailGrant: request.mailGrant, memoryGrant: request.memoryGrant, chatDirectory: request.chatDirectory,
             hasMissingFolders: !(decision.launch?.plan.missingFolders.isEmpty ?? true),
             preparedAt: Date())
     }
@@ -561,7 +564,8 @@ public actor CodexIntegration: AgentIntegration {
                 do {
                     session = try await worker.createSession(projectPath: request.projectPath, permissions: access, model: request.model.model, route: route,
                                                              browserProfile: request.browserProfile, scheduled: request.kind == .scheduled,
-                                                             userChromeGrant: request.userChromeGrant, mailGrant: request.mailGrant, chatDirectory: request.chatDirectory)
+                                                             userChromeGrant: request.userChromeGrant, mailGrant: request.mailGrant,
+                                                             memoryGrant: request.memoryGrant, chatDirectory: request.chatDirectory)
                 } catch { await worker.stop(); throw error }
                 if decision.launch?.settingsInbox != nil { SettingsProposalInbox.recordAuthor(folder: folder, session: session.nativeID) }
                 await self.bindChromeWorker(worker, session: session, scope: try self.chromeScope(request, boundary: decision.launch, inboxFolder: folder))
@@ -571,7 +575,7 @@ public actor CodexIntegration: AgentIntegration {
                 self.preparedBoundaries[session] = PreparedBoundary(
                     project: request.projectPath, permissions: access, route: request.route,
                     scheduled: request.kind == .scheduled, userChromeGrant: request.userChromeGrant,
-                    mailGrant: request.mailGrant, chatDirectory: request.chatDirectory,
+                    mailGrant: request.mailGrant, memoryGrant: request.memoryGrant, chatDirectory: request.chatDirectory,
                     hasMissingFolders: !(decision.launch?.plan.missingFolders.isEmpty ?? true),
                     preparedAt: Date())
                 return session
@@ -597,8 +601,8 @@ public actor CodexIntegration: AgentIntegration {
                 }
                 let turn = try await self.worker(for: session).send(request.prompt, to: session, projectPath: request.projectPath,
                     permissions: self.access(request.permissions), model: request.model.model, effort: request.model.effort ?? "",
-                    userChromeGrant: request.userChromeGrant, mailGrant: request.mailGrant, useSubagents: request.useSubagents,
-                    skipVerifyBuild: request.skipVerifyBuild)
+                    userChromeGrant: request.userChromeGrant, mailGrant: request.mailGrant, memoryGrant: request.memoryGrant,
+                    useSubagents: request.useSubagents, skipVerifyBuild: request.skipVerifyBuild)
                 guard let turn, !turn.isEmpty else { throw ClientFailure(L10n.text("Не получен ID запуска", "No turn ID received")) }
                 self.turnContexts[session, default: [:]][turn] = request.model.context
                 // The turn's model and effort as the session's settings; no request is made for them.

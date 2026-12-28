@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { language, t, tx } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { allowChatDecision, allowTurnDecision, commands, isValidAnswers, projectSettingsDecision, validateAnswers } from '../protocol/commands'
+import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { chatKey } from '../protocol/receipts'
 import { deliveryPhase, waitsInQueue } from '../protocol/outgoing'
 import { displayPastedTexts } from '../protocol/pastedText'
@@ -134,9 +135,20 @@ function ApprovalCard({ engine, state, device, chat, approval, position, total }
   const response = approvalCommand(state, device.id, chat.id, approval.id)
   const locked = engine.isBlocked(chatKey(device.id, chat.id)) || (response !== undefined && response.status !== 'rejected')
   const base = { owner: engine.owner, device: device.id, project: chat.project }
-  const reply = (kind: 'allow' | 'deny', decision = '') => void engine.perform(() => (kind === 'allow'
-    ? commands.allow(base, chat.id, approval.id, chat.turn, decision)
-    : commands.deny(base, chat.id, approval.id, chat.turn)))
+  const reply = (kind: 'allow' | 'deny', decision = '') => {
+    uiActions.record({
+      element: kind === 'allow' ? UIElementID.approvalAllow : UIElementID.approvalDeny,
+      action: kind === 'allow' ? 'click' : 'dismiss',
+      category: 'approval',
+      friction: kind === 'deny' ? 'proposal_denied' : undefined,
+      project: chat.project,
+      chat: chat.id,
+      target: approval.id,
+    })
+    void engine.perform(() => (kind === 'allow'
+      ? commands.allow(base, chat.id, approval.id, chat.turn, decision)
+      : commands.deny(base, chat.id, approval.id, chat.turn)))
+  }
   if (collapsed) {
     return <CollapsedCard title={s('approvalRequired')} detail={response ? commandStatusText(response) : firstLine(approval.details)}
       position={position} total={total} onExpand={() => setCollapsed(false)} />
@@ -209,9 +221,13 @@ function QuestionCard({ engine, state, device, chat, interaction, position, tota
       return
     }
     setLocalError(null)
+    uiActions.record({ element: UIElementID.questionSubmit, action: 'submit', category: 'approval', project: chat.project, chat: chat.id, target: interaction.id })
     void engine.perform(() => commands.answer(base, chat.id, interaction.id, answers))
   }
-  const decline = () => void engine.perform(() => commands.deny(base, chat.id, interaction.id, chat.turn))
+  const decline = () => {
+    uiActions.record({ element: UIElementID.questionDismiss, action: 'dismiss', category: 'approval', friction: 'card_dismissed', project: chat.project, chat: chat.id, target: interaction.id })
+    void engine.perform(() => commands.deny(base, chat.id, interaction.id, chat.turn))
+  }
   const macOnly = interaction.canAnswer ? null : s(macOnlyText[interaction.macOnly ?? ''] ?? 'answerOnMac')
 
   const optionRow = (question: RemoteQuestion) => {

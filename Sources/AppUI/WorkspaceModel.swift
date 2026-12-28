@@ -439,6 +439,10 @@ struct ChatRunState: Equatable {
     /// Full-text index of chat dialogue for the archive search and the chat-search tools (`ChatSearch.swift`).
     let chatSearchIndex: ChatSearchIndex
     var chatIndexTask: Task<Void, Never>?
+    /// Local cross-agent semantic memory (`huggingface/funes`) background indexer and status.
+    lazy var semanticMemoryIndexer = SemanticMemoryIndexer(paths: SemanticMemoryPaths(appDataRoot: Locations.root))
+    var semanticMemorySyncTask: Task<Void, Never>?
+    @Published var semanticMemoryStatus = SemanticMemoryRuntimeStatus()
     /// The chats as the last completed index run saw them; an unchanged list skips the run.
     var chatIndexedInfos: [ChatSearchIndex.ChatInfo]?
     var chatIndexedFingerprint: Int?
@@ -857,10 +861,14 @@ struct ChatRunState: Equatable {
     let store: AppStore
     /// Every capability use and permission decision (roles plan, Phase 0); writes never block a decision.
     let capabilityLedger: CapabilityLedger
+    /// Local UI interaction and UX friction ledger (30-day auto-rotation); writes never block UI.
+    let uiActionLedger: UIActionLedger
+    var uiActionState = UIActionTrackerState()
     /// Failures the app noticed in its own work, with their ledger.
     let autonomyIntake: AutonomyIncidentIntake
     /// `agents` comes from `AgentIntegrationFactory.registrations` (the convenience initializer there builds it).
     init(agents: [AgentRegistration], store: AppStore, capabilityLedger: CapabilityLedger, autonomyLedger: AutonomyLedger? = nil,
+         uiActionLedger: UIActionLedger? = nil,
          summaryResources: URL?, summaryHome: URL, jobStore: JobStore) {
         self.jobStore = jobStore
         self.attentionStore = AttentionStore(file: jobStore.file.deletingLastPathComponent().appendingPathComponent("attention.json"))
@@ -878,6 +886,7 @@ struct ChatRunState: Equatable {
         })
         self.store = store
         self.capabilityLedger = capabilityLedger
+        self.uiActionLedger = uiActionLedger ?? UIActionLedger(file: jobStore.file.deletingLastPathComponent().appendingPathComponent(UIActionLedger.fileName))
         // Beside the job store like the files above, so a model with its own test folder never writes to the app's data.
         self.autonomyIntake = AutonomyIncidentIntake(
             ledger: autonomyLedger ?? AutonomyLedger(file: jobStore.file.deletingLastPathComponent().appendingPathComponent(AutonomyLedger.fileName)))
@@ -1028,6 +1037,7 @@ struct ChatRunState: Equatable {
             } catch { AppLog.browser.error("Could not sign cookie-import permission files: \(error.localizedDescription, privacy: .public)") }
         }
         Task { [capabilityLedger] in try? await capabilityLedger.sweep() }
+        Task { [uiActionLedger] in try? await uiActionLedger.sweep() }
         autonomyIntake.start()
         refreshProjectFolderCache()
         if Bundle.main.bundleURL.pathExtension == "app" {
@@ -2087,6 +2097,8 @@ struct ChatRunState: Equatable {
     func send() async {
         guard canSend, let project = selectedProject else { return }
         userActivityClock.recordLocalActivity()
+        recordUIAction(elementID: chatID == nil ? UIElementID.chatCreate : UIElementID.chatSend,
+                       action: .submit, category: .chat, projectID: project.id, chatID: chatID)
         // The text stays in the composer until the agent confirms that the chat left the archive.
         if let thread = chatID, chat(thread)?.takesMessages == false {
             let selection = selectionGeneration
@@ -2173,8 +2185,10 @@ struct ChatRunState: Equatable {
                 let userChromeGrant = try await UserChromeControl.shared.grant(chat: thread, projectRoot: workingDirectory,
                     allowed: state.userChromeEnabled != false && access.effective.browser == .appAndUserChrome)
                 let mailGrant = try await MailBroker.shared.grant(chat: thread, connectors: access.effective.connectors, scheduled: false)
+                let memoryGrant = memoryGrant(for: thread, scheduled: false)
                 try await client.resume(session, projectPath: workingDirectory, permissions: access, route: .direct,
                                         kind: .interactive, userChromeGrant: userChromeGrant, mailGrant: mailGrant,
+                                        memoryGrant: memoryGrant,
                                         chatDirectory: chatDirectoryArguments(for: thread))
                 loadedThreads.insert(thread)
             }
@@ -2395,6 +2409,8 @@ struct ChatRunState: Equatable {
             let userChromeGrant = try await UserChromeControl.shared.grant(chat: reservedChatID, projectRoot: workingDirectory,
                 allowed: state.userChromeEnabled != false && scheduledRun == nil && access.effective.browser == .appAndUserChrome)
             let mailGrant = try await MailBroker.shared.grant(chat: reservedChatID, connectors: access.effective.connectors, scheduled: scheduledRun != nil)
+            let memoryGrant: AgentMemoryGrant? = threadID.flatMap { memoryGrant(for: $0, scheduled: scheduledRun != nil) }
+                ?? initialMemoryGrant(project: project, roleID: role.id, scheduled: scheduledRun != nil)
             if scheduledRun == nil && handoffContext == nil { noteChatReferences(chatID: reservedChatID, text: text) }
             var id = threadID
             if id == nil {
@@ -2404,7 +2420,7 @@ struct ChatRunState: Equatable {
                 let session = try await client.createSession(projectPath: workingDirectory, permissions: access,
                                                                  model: effectiveModel, route: route, browserProfile: browserProfile,
                                                                  kind: scheduledRun == nil ? .interactive : .scheduled, userChromeGrant: userChromeGrant,
-                                                                 mailGrant: mailGrant,
+                                                                 mailGrant: mailGrant, memoryGrant: memoryGrant,
                                                                  chatDirectory: initialChatDirectoryArguments(id: reservedChatID, agent: newConnection, projectPath: workingDirectory, projectID: project.id, projectName: project.name, permissions: access, roleID: role.id, scheduled: scheduledRun != nil))
                 if let browserProfile, newChatBrowserProfiles[project.id] == browserProfile.id {
                     newChatBrowserProfiles.removeValue(forKey: project.id)
@@ -2472,7 +2488,7 @@ struct ChatRunState: Equatable {
             if !loadedThreads.contains(id), handoffContext == nil {
                 try await client.resume(sessionForChat(id), projectPath: workingDirectory, permissions: access, route: route,
                                         kind: scheduledRun == nil ? .interactive : .scheduled, userChromeGrant: userChromeGrant,
-                                        mailGrant: mailGrant,
+                                        mailGrant: mailGrant, memoryGrant: self.memoryGrant(for: id, scheduled: scheduledRun != nil),
                                         // The same scope as the send below: another one stops this worker and starts a second.
                                         chatDirectory: chatDirectoryArguments(for: id, scheduled: scheduledRun != nil))
                 loadedThreads.insert(id)
@@ -2603,7 +2619,8 @@ struct ChatRunState: Equatable {
                                                           advisor: modelCatalog(targetConnection)?.advisor(state.claudeAdvisor, effectiveModel),
                                                           kind: scheduledRun == nil ? .interactive : .scheduled, conversation: ConversationID(id),
                                                           chatDirectory: chatDirectoryArguments(for: id, scheduled: scheduledRun != nil), userChromeGrant: userChromeGrant,
-                                                          mailGrant: mailGrant, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild,
+                                                          mailGrant: mailGrant, memoryGrant: self.memoryGrant(for: id, scheduled: scheduledRun != nil),
+                                                          useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild,
                                                           codingWorkerTarget: codingWorkerTarget)
             } catch { outcome = DeliveryOutcome(sendFailure: error); throw error }
             timing.mark("submit")
@@ -2820,6 +2837,8 @@ struct ChatRunState: Equatable {
         coordinator.setPhase(id, phase)
     }
     func interrupt() async {
+        recordUIAction(elementID: UIElementID.chatInterrupt, action: .cancel, category: .chat,
+                       frictionSignal: .turnInterrupted, chatID: currentRunKey)
         await interruptThread(currentRunKey)
     }
     /// Starts a job with this "done when" criterion, or changes the criterion of the open one. The agent receives it
@@ -3000,6 +3019,7 @@ struct ChatRunState: Equatable {
             group.addTask { _ = await ChatEventLog.flush(timeout: 1.0) }
         }
         step("capability ledger"); await capabilityLedger.flush()
+        step("ui action ledger"); await uiActionLedger.flush()
         step("autonomy ledger"); await autonomyIntake.flush()
         step("orphan processes"); await orphanProcesses.shutdown()
         step("done")

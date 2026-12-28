@@ -354,6 +354,15 @@ enum AppSettingsCatalog {
                 keywords: ["бэклог", "backlog", "задачи", "tasks", "superwiki", "вики", "wiki", "хаб", "hub", "inbox", "todo"]
             ),
             .init(
+                id: "advanced.memory",
+                target: .init(tab: .advanced, advancedPanel: .memory, anchor: "advanced.memory"),
+                title: L10n.text("Семантическая память (funes)", "Semantic memory (funes)"),
+                subtitle: L10n.text("Локальный поиск по смыслу по завершённым чатам Claude, Codex и Antigravity", "Local semantic recall across completed Claude, Codex and Antigravity chats"),
+                location: "\(advanced) → \(AdvancedSettings.Panel.memory.title)",
+                icon: "brain.head.profile",
+                keywords: ["память", "memory", "funes", "семантика", "semantic", "recall", "эмбеддинги", "embeddings", "lance", "скоуп", "scope"]
+            ),
+            .init(
                 id: "advanced.mail",
                 target: .init(tab: .advanced, advancedPanel: .mail, anchor: "advanced.mail"),
                 title: L10n.text("Почта (IMAP/SMTP)", "Mail (IMAP/SMTP)"),

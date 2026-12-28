@@ -394,6 +394,7 @@ public actor ClaudeIntegration: AgentIntegration {
             // The user's Chrome uses the app's own `switchboard_user_chrome` server with this chat's grant.
             let chromeServer = policy.userChrome ? Self.userChromeServer(resources: resources, grant: request.userChromeGrant) : nil
             let mailServer = policy.connectors ? MailBroker.serverArguments(resources: resources, grant: request.mailGrant) : nil
+            let memoryServer = scheduled ? nil : SwitchboardMCPServers.memoryArguments(resources: resources, grant: request.memoryGrant)
             let boundaryDecision = boundaryPlan(profile: profile, cwd: record.cwd, skills: skills, scheduled: scheduled, inbox: inbox)
             var boundary: ClaudeBoundaryLaunch? = if case .success(let value) = boundaryDecision { value } else { nil }
             /// The launch identity: the CLI arguments and, under the boundary, the plan's authority.
@@ -404,7 +405,7 @@ public actor ClaudeIntegration: AgentIntegration {
             let launch = identity(try Self.arguments(id: id, resumed: true, permissions: profile, model: request.model.model, effort: request.model.effort,
                                             advisor: request.model.advisor, chatDirectory: request.chatDirectory, scheduled: scheduled, projectInstructions: ProjectInstructions.prompt(projectPath: record.cwd),
                                             projectAgents: ProjectAgents.argument(projectPath: record.cwd), projectServers: projectServers,
-                                            home: home, userChrome: userChrome, userChromeServer: chromeServer, mailServer: mailServer, skills: skills, projectSkills: projectSkills, cwd: record.cwd, boundary: boundary != nil), boundary)
+                                            home: home, userChrome: userChrome, userChromeServer: chromeServer, mailServer: mailServer, memoryServer: memoryServer, skills: skills, projectSkills: projectSkills, cwd: record.cwd, boundary: boundary != nil), boundary)
             // A worker's token cannot be refreshed inside the boundary: before it expires, the next turn starts a new process.
             if let current = wires[id], let state = boundaries[id], state.expiresAt.timeIntervalSinceNow <= ClaudeBoundaryToken.minimumLifetime {
                 wires.removeValue(forKey: id); abandonWait(id); await current.closeAndWait()
@@ -420,7 +421,7 @@ public actor ClaudeIntegration: AgentIntegration {
                     identity(try Self.arguments(id: id, resumed: true, permissions: profile, model: model ?? request.model.model, effort: effort ?? request.model.effort,
                                        advisor: advisor ?? request.model.advisor, chatDirectory: request.chatDirectory, scheduled: scheduled, projectInstructions: ProjectInstructions.prompt(projectPath: record.cwd),
                                        projectAgents: ProjectAgents.argument(projectPath: record.cwd), projectServers: projectServers,
-                                       home: home, userChrome: userChrome, userChromeServer: chromeServer, mailServer: mailServer, skills: skills, projectSkills: projectSkills, cwd: record.cwd, boundary: boundary != nil), boundary)
+                                       home: home, userChrome: userChrome, userChromeServer: chromeServer, mailServer: mailServer, memoryServer: memoryServer, skills: skills, projectSkills: projectSkills, cwd: record.cwd, boundary: boundary != nil), boundary)
                 }
                 let live = try variant(scheduled: false, userChrome: false)
                 if scheduledWires.contains(id), wireArguments[id] == (try variant(scheduled: true, userChrome: userChrome)) {
@@ -619,20 +620,21 @@ public actor ClaudeIntegration: AgentIntegration {
     /// One `--mcp-config` with the app's browser server (when given) and the project's approved servers.
     /// Only the browser's tools are pre-allowed; project tools go through the app's `can_use_tool` answers.
     public static func mcpArguments(browser server: [String]?, project: [String: JSONValue] = [:], chats: [String]? = nil,
-                                    userChrome: [String]? = nil, mail: [String]? = nil) throws -> [String] {
-        try SwitchboardMCPServers.claudeMCPArguments(browser: server, project: project, chats: chats, userChrome: userChrome, mail: mail)
+                                    userChrome: [String]? = nil, mail: [String]? = nil, memory: [String]? = nil) throws -> [String] {
+        try SwitchboardMCPServers.claudeMCPArguments(browser: server, project: project, chats: chats, userChrome: userChrome, mail: mail, memory: memory)
     }
     /// Flags for one launch. A scheduled turn runs unattended, so connector actions are never held for approval.
     static func arguments(id: String, resumed: Bool, permissions requested: AgentPermissionProfile, model: String, effort: String?, advisor: String? = nil, chatDirectory: [String]? = nil, scheduled: Bool = false,
                           projectInstructions: String? = nil, projectAgents: String? = nil, browserServer: [String]? = nil,
                           projectServers: [String: JSONValue] = [:], home: URL? = nil, userChrome: Bool = false, userChromeServer: [String]? = nil,
-                          mailServer: [String]? = nil, skills: String? = nil, projectSkills: Bool = false, cwd: String? = nil, boundary: Bool = false) throws -> [String] {
+                          mailServer: [String]? = nil, memoryServer: [String]? = nil, skills: String? = nil, projectSkills: Bool = false, cwd: String? = nil, boundary: Bool = false) throws -> [String] {
         let policy = ClaudeLaunchPolicy(requested, scheduled: scheduled, userChromeEnabled: userChrome, boundary: boundary)
         // Only roles with connectors load the account's claude.ai connectors such as Gmail.
         let connectors = policy.connectors
         // The user's Chrome uses the app's own `switchboard_user_chrome` MCP server (behind the relay under the boundary).
         let appChrome = policy.userChrome ? userChromeServer : nil
         let appMail = connectors ? mailServer : nil
+        let appMemory = scheduled ? nil : memoryServer
         var args = ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                     "--permission-prompt-tool", "stdio", "--setting-sources", ""]
         if !connectors { args.append("--strict-mcp-config") }
@@ -640,9 +642,9 @@ public actor ClaudeIntegration: AgentIntegration {
         // `--disable-slash-commands` turns off skills only; MCP servers' prompts stay available as `/mcp__<server>__<prompt>`.
         // The user's skill plugins (`ClaudeSkills`) take its place; `--plugin-dir=` keeps the variadic flag off the next argument.
         let skillArguments = skills.map { ["--plugin-dir=" + $0] } ?? ["--disable-slash-commands"]
-        if browser != nil || !projectServers.isEmpty || chatDirectory != nil || appChrome != nil || appMail != nil {
+        if browser != nil || !projectServers.isEmpty || chatDirectory != nil || appChrome != nil || appMail != nil || appMemory != nil {
             // The app's browser server (its tools run without a prompt, like scheduled runs) and the project's approved servers.
-            args += skillArguments + (try Self.mcpArguments(browser: browser, project: projectServers, chats: chatDirectory, userChrome: appChrome, mail: appMail))
+            args += skillArguments + (try Self.mcpArguments(browser: browser, project: projectServers, chats: chatDirectory, userChrome: appChrome, mail: appMail, memory: appMemory))
         } else if connectors || skills != nil {
             // `--safe-mode` would also drop claude.ai connectors and skill plugins, so its isolation is spelled out as in browser chats.
             args += skillArguments + ["--mcp-config", "{\"mcpServers\":{}}"]

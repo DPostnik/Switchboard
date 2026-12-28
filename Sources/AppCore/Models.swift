@@ -64,6 +64,9 @@ public struct Project: Identifiable, Codable, Hashable, Sendable {
     public var autonomyVerifyCommand: String?
     /// Prepares the dependencies of `autonomyVerifyCommand` on the unchanged base commit. Set only by the user.
     public var autonomyVerifyPrepareCommand: String?
+    /// Physical semantic memory isolation scope (`funes`); absent defaults to `.isolated` when Semantic Memory is enabled.
+    public var memoryScope: SemanticMemoryScope?
+    public var resolvedMemoryScope: SemanticMemoryScope { memoryScope ?? .isolated }
     public init(path: String) {
         self.id = UUID(); self.path = URL(fileURLWithPath: path).standardizedFileURL.path
         self.name = URL(fileURLWithPath: path).lastPathComponent
@@ -560,6 +563,9 @@ public struct SavedState: Codable, Sendable {
     /// Optional central backlog hub configured by the user (Settings → Advanced → Backlog).
     /// Passed to app-owned backlog MCP tools (`switchboard_chats`) outside the sandbox; never modified by agents.
     public var backlogHub: BacklogHubConfig?
+    /// Global opt-in for local cross-agent semantic memory (`huggingface/funes`); absent means off.
+    public var semanticMemoryEnabled: Bool?
+    public var isSemanticMemoryEnabled: Bool { semanticMemoryEnabled == true }
     public var projects: [Project] = []
     public var chats: [Chat] = []
     public var model: String = CodexModelDefaults.model

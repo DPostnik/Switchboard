@@ -72,40 +72,43 @@ public actor AgentClient {
                          model: String, effort: String = "", advisor: String? = nil, route: RequestRoute, kind: AgentExecutionRequest.Kind = .interactive,
                          conversation: ConversationID = ConversationID(), context suppliedContext: AgentContext? = nil,
                          browserProfile: AgentBrowserProfile? = nil, chatDirectory: [String]? = nil,
-                         userChromeGrant: AgentUserChromeGrant? = nil, mailGrant: AgentMailGrant? = nil, useSubagents: Bool? = nil,
+                         userChromeGrant: AgentUserChromeGrant? = nil, mailGrant: AgentMailGrant? = nil,
+                         memoryGrant: AgentMemoryGrant? = nil, useSubagents: Bool? = nil,
                          skipVerifyBuild: Bool? = nil, codingWorkerTarget: String? = nil) async throws -> AgentExecutionRequest {
         let context: AgentContext
         if let suppliedContext { context = suppliedContext } else { context = try await descriptor().context }
         return AgentExecutionRequest(conversation: conversation, session: session, kind: kind, prompt: prompt, projectPath: projectPath,
             permissions: .profile(profile, root: projectPath),
             model: .init(context: context, model: model, effort: effort, advisor: advisor), route: route.agentRoute, browserProfile: browserProfile,
-            chatDirectory: chatDirectory, userChromeGrant: userChromeGrant, mailGrant: mailGrant, useSubagents: useSubagents,
+            chatDirectory: chatDirectory, userChromeGrant: userChromeGrant, mailGrant: mailGrant, memoryGrant: memoryGrant, useSubagents: useSubagents,
             skipVerifyBuild: skipVerifyBuild, codingWorkerTarget: codingWorkerTarget)
     }
     public func createSession(projectPath: String, permissions: AgentPermissionProfile, model: String, route: RequestRoute,
                               context: AgentContext? = nil, browserProfile: AgentBrowserProfile? = nil,
                               kind: AgentExecutionRequest.Kind = .interactive, userChromeGrant: AgentUserChromeGrant? = nil,
-                              mailGrant: AgentMailGrant? = nil, chatDirectory: [String]? = nil) async throws -> AgentSessionReference {
-        let request = try await request(prompt: "", session: nil, projectPath: projectPath, permissions: permissions, model: model, route: route, kind: kind, context: context, browserProfile: browserProfile, chatDirectory: chatDirectory, userChromeGrant: userChromeGrant, mailGrant: mailGrant)
+                              mailGrant: AgentMailGrant? = nil, memoryGrant: AgentMemoryGrant? = nil,
+                              chatDirectory: [String]? = nil) async throws -> AgentSessionReference {
+        let request = try await request(prompt: "", session: nil, projectPath: projectPath, permissions: permissions, model: model, route: route, kind: kind, context: context, browserProfile: browserProfile, chatDirectory: chatDirectory, userChromeGrant: userChromeGrant, mailGrant: mailGrant, memoryGrant: memoryGrant)
         let session = try await integration.prepare(request).value(); sessionRoutes[session] = route; sessionContexts[session] = request.model.context; return session
     }
     public func resume(_ session: AgentSessionReference, projectPath: String, permissions: AgentPermissionProfile, route: RequestRoute,
                        kind: AgentExecutionRequest.Kind = .interactive, userChromeGrant: AgentUserChromeGrant? = nil,
-                       mailGrant: AgentMailGrant? = nil, chatDirectory: [String]? = nil) async throws {
-        let request = try await request(prompt: "", session: session, projectPath: projectPath, permissions: permissions, model: "", route: route, kind: kind, chatDirectory: chatDirectory, userChromeGrant: userChromeGrant, mailGrant: mailGrant)
+                       mailGrant: AgentMailGrant? = nil, memoryGrant: AgentMemoryGrant? = nil, chatDirectory: [String]? = nil) async throws {
+        let request = try await request(prompt: "", session: session, projectPath: projectPath, permissions: permissions, model: "", route: route, kind: kind, chatDirectory: chatDirectory, userChromeGrant: userChromeGrant, mailGrant: mailGrant, memoryGrant: memoryGrant)
         _ = try await integration.prepare(request).value(); sessionRoutes[session] = route; sessionContexts[session] = request.model.context
     }
     public func send(_ text: String, to session: AgentSessionReference, projectPath: String, permissions: AgentPermissionProfile,
                      model: String, effort: String, advisor: String? = nil, kind: AgentExecutionRequest.Kind = .interactive,
                      conversation: ConversationID = ConversationID(), chatDirectory: [String]? = nil,
-                     userChromeGrant: AgentUserChromeGrant? = nil, mailGrant: AgentMailGrant? = nil, useSubagents: Bool? = nil,
+                     userChromeGrant: AgentUserChromeGrant? = nil, mailGrant: AgentMailGrant? = nil,
+                     memoryGrant: AgentMemoryGrant? = nil, useSubagents: Bool? = nil,
                      skipVerifyBuild: Bool? = nil, codingWorkerTarget: String? = nil) async throws -> String? {
         guard let route = sessionRoutes[session], let context = sessionContexts[session] else {
             throw AgentOperationFailure(rejection: .staleContext, failure: nil)
         }
         let request = try await request(prompt: text, session: session, projectPath: projectPath, permissions: permissions, model: model,
             effort: effort, advisor: advisor, route: route, kind: kind, conversation: conversation, context: context, chatDirectory: chatDirectory,
-            userChromeGrant: userChromeGrant, mailGrant: mailGrant, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild,
+            userChromeGrant: userChromeGrant, mailGrant: mailGrant, memoryGrant: memoryGrant, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild,
             codingWorkerTarget: codingWorkerTarget)
         return try await integration.submit(request).value().turnID
     }

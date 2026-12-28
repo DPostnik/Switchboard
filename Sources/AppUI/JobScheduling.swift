@@ -96,6 +96,10 @@ import AppCore
         guard schedulerReady, !schedulerStopping, scheduledQuota.launching.insert(id).inserted else { return }
         defer { scheduledQuota.launching.remove(id) }
         guard let job = jobLedger.jobs.first(where: { $0.id == id }) else { return }
+        if manual {
+            recordUIAction(elementID: UIElementID.jobRunNow, action: .click, category: .job,
+                           projectID: job.projectID, targetID: id.uuidString.lowercased())
+        }
         do {
             if jobLedger.runs.contains(where: { $0.jobID == id && $0.status.blocksDuplicate }) {
                 _ = try await jobStore.claim(id, manual: manual, now: now)

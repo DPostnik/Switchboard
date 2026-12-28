@@ -13,7 +13,7 @@ public actor CodexClient {
     var requestGeneration: UUID?
     var seenRequestIDs = Set<JSONValue>()
     var knownSessions = Set<AgentSessionReference>()
-    private var diagnosticScopes: [AgentSessionReference: (project: String, shell: AgentPermissionProfile.Shell, route: RequestRoute, scheduled: Bool, browser: AgentPermissionProfile.Browser, userChromeGrant: AgentUserChromeGrant?, mailGrant: AgentMailGrant?)] = [:]
+    private var diagnosticScopes: [AgentSessionReference: (project: String, shell: AgentPermissionProfile.Shell, route: RequestRoute, scheduled: Bool, browser: AgentPermissionProfile.Browser, userChromeGrant: AgentUserChromeGrant?, mailGrant: AgentMailGrant?, memoryGrant: AgentMemoryGrant?)] = [:]
     private var chatDirectories: [AgentSessionReference: [String]] = [:]
     /// Matches the configured initial bundle so compaction and resumed-turn delivery use the same guidance.
     private var sessionGuidance: [AgentSessionReference: String] = [:]
@@ -185,7 +185,7 @@ public actor CodexClient {
 
     public func createSession(projectPath: String, permissions: AgentPermissionProfile, model: String, route: RequestRoute,
                               browserProfile: AgentBrowserProfile? = nil, scheduled: Bool = false, userChromeGrant: AgentUserChromeGrant? = nil,
-                              mailGrant: AgentMailGrant? = nil, chatDirectory: [String]? = nil) async throws -> AgentSessionReference {
+                              mailGrant: AgentMailGrant? = nil, memoryGrant: AgentMemoryGrant? = nil, chatDirectory: [String]? = nil) async throws -> AgentSessionReference {
         var params = permissions.codexThreadParameters(external: boundary != nil)
         let profiles = BrowserProfileStore(root: browserRoot)
         guard browserProfile == nil || browserResources != nil else { throw BrowserProfileError.scope }
@@ -199,6 +199,7 @@ public actor CodexClient {
         params["config"] = Self.chatDirectoryConfiguration(params["config"] ?? .object([:]), arguments: chatDirectory)
         params["config"] = try userChromeConfiguration(params["config"] ?? .object([:]), permissions: permissions, scheduled: scheduled, grant: userChromeGrant)
         params["config"] = mailConfiguration(params["config"] ?? .object([:]), permissions: permissions, grant: mailGrant)
+        params["config"] = memoryConfiguration(params["config"] ?? .object([:]), scheduled: scheduled, grant: memoryGrant)
         params["config"] = try relayed(params["config"] ?? .object([:]))
         params["cwd"] = .string(projectPath)
         params["modelProvider"] = .string(route.providerID)
@@ -215,12 +216,13 @@ public actor CodexClient {
         try await verifyUserChromeDiscovery(session: session, permissions: permissions, scheduled: scheduled, grant: userChromeGrant)
         if let grant { try profiles.acknowledge(grant, session: session) }
         chatDirectories[session] = chatDirectory
-        diagnosticScopes[session] = (projectPath, permissions.shell, route, scheduled, permissions.effective.browser, userChromeGrant, mailGrant)
+        diagnosticScopes[session] = (projectPath, permissions.shell, route, scheduled, permissions.effective.browser, userChromeGrant, mailGrant, memoryGrant)
         knownSessions.insert(session)
         return session
     }
     public func resume(_ session: AgentSessionReference, projectPath: String, permissions: AgentPermissionProfile, route: RequestRoute,
-                       scheduled: Bool = false, userChromeGrant: AgentUserChromeGrant? = nil, mailGrant: AgentMailGrant? = nil, chatDirectory: [String]? = nil) async throws {
+                       scheduled: Bool = false, userChromeGrant: AgentUserChromeGrant? = nil, mailGrant: AgentMailGrant? = nil,
+                       memoryGrant: AgentMemoryGrant? = nil, chatDirectory: [String]? = nil) async throws {
         var params = permissions.codexThreadParameters(external: boundary != nil)
         let id = try nativeID(session)
         let profiles = BrowserProfileStore(root: browserRoot)
@@ -232,6 +234,7 @@ public actor CodexClient {
         params["config"] = Self.chatDirectoryConfiguration(params["config"] ?? .object([:]), arguments: chatDirectory)
         params["config"] = try userChromeConfiguration(params["config"] ?? .object([:]), permissions: permissions, scheduled: scheduled, grant: userChromeGrant)
         params["config"] = mailConfiguration(params["config"] ?? .object([:]), permissions: permissions, grant: mailGrant)
+        params["config"] = memoryConfiguration(params["config"] ?? .object([:]), scheduled: scheduled, grant: memoryGrant)
         params["config"] = try relayed(params["config"] ?? .object([:]))
         params["cwd"] = .string(projectPath)
         params["modelProvider"] = .string(route.providerID)
@@ -245,7 +248,7 @@ public actor CodexClient {
         try await verifyUserChromeDiscovery(session: session, permissions: permissions, scheduled: scheduled, grant: userChromeGrant)
         if let grant { try profiles.acknowledge(grant, session: session) }
         chatDirectories[session] = chatDirectory
-        diagnosticScopes[session] = (projectPath, permissions.shell, route, scheduled, permissions.effective.browser, userChromeGrant, mailGrant)
+        diagnosticScopes[session] = (projectPath, permissions.shell, route, scheduled, permissions.effective.browser, userChromeGrant, mailGrant, memoryGrant)
         await watchBackgroundTerminals(session)
     }
     /// Unloads an idle thread from this process so another app-server can take its writer lock.
@@ -297,6 +300,9 @@ public actor CodexClient {
     private func mailConfiguration(_ base: JSONValue, permissions: AgentPermissionProfile, grant: AgentMailGrant?) -> JSONValue {
         SwitchboardMCPServers.codexMailConfiguration(base, permissions: permissions, resources: diagnosticsResources, grant: grant)
     }
+    private func memoryConfiguration(_ base: JSONValue, scheduled: Bool, grant: AgentMemoryGrant?) -> JSONValue {
+        SwitchboardMCPServers.codexMemoryConfiguration(base, resources: diagnosticsResources, grant: scheduled ? nil : grant)
+    }
     /// A launch payload is not proof that Codex discovered the server. Fail before a model turn if missing.
     private func verifyUserChromeDiscovery(session: AgentSessionReference, permissions: AgentPermissionProfile,
                                            scheduled: Bool, grant: AgentUserChromeGrant?) async throws {
@@ -346,14 +352,15 @@ public actor CodexClient {
     /// Acknowledges submission only. Never retries after any transport failure.
     public func send(_ text: String, to session: AgentSessionReference, projectPath: String,
                      permissions: AgentPermissionProfile, model: String, effort: String,
-                     userChromeGrant: AgentUserChromeGrant? = nil, mailGrant: AgentMailGrant? = nil, useSubagents: Bool? = nil,
+                     userChromeGrant: AgentUserChromeGrant? = nil, mailGrant: AgentMailGrant? = nil,
+                     memoryGrant: AgentMemoryGrant? = nil, useSubagents: Bool? = nil,
                      skipVerifyBuild: Bool? = nil) async throws -> String? {
         if diagnosticsResources != nil || userChromeEnabled {
             guard let scope = diagnosticScopes[session] else {
                 throw ClientFailure(L10n.text("Сначала возобнови чат для обновления диагностики.", "Resume this chat before updating diagnostics."))
             }
-            if scope.project != projectPath || scope.shell != permissions.shell || scope.browser != permissions.effective.browser || scope.userChromeGrant != userChromeGrant || scope.mailGrant != mailGrant {
-                try await resume(session, projectPath: projectPath, permissions: permissions, route: scope.route, scheduled: scope.scheduled, userChromeGrant: userChromeGrant, mailGrant: mailGrant, chatDirectory: chatDirectories[session])
+            if scope.project != projectPath || scope.shell != permissions.shell || scope.browser != permissions.effective.browser || scope.userChromeGrant != userChromeGrant || scope.mailGrant != mailGrant || scope.memoryGrant != memoryGrant {
+                try await resume(session, projectPath: projectPath, permissions: permissions, route: scope.route, scheduled: scope.scheduled, userChromeGrant: userChromeGrant, mailGrant: mailGrant, memoryGrant: memoryGrant, chatDirectory: chatDirectories[session])
             }
         }
         let prepared = modelContextCache.prepare(session: session, model: model, provider: .codex, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild)

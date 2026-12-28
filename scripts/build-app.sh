@@ -29,6 +29,8 @@ record.update(version=version, build=int(build), commit=commit, dirty=dirty == '
 json.dump(record, open(target, 'w'), indent=2)
 PY
 cp Assets/AppIcon/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+mkdir -p "$app/Contents/Resources/Mermaid"
+cp Assets/Mermaid/mermaid.min.js "$app/Contents/Resources/Mermaid/mermaid.min.js"
 # The app accent (NSAccentColorName) tints native menu highlights, focus rings, list selection and text selection.
 # actool ships only with Xcode; without it the app keeps the system accent.
 accent_key=""
@@ -43,6 +45,8 @@ mkdir -p "$app/Contents/Resources/ChatDirectoryRuntime"
 cp ChatDirectoryRuntime/*.py "$app/Contents/Resources/ChatDirectoryRuntime/"
 mkdir -p "$app/Contents/Resources/MailRuntime"
 cp MailRuntime/server.py "$app/Contents/Resources/MailRuntime/"
+mkdir -p "$app/Contents/Resources/FunesRuntime"
+cp FunesRuntime/{server.py,install.py,runtime.lock.json,README.md} "$app/Contents/Resources/FunesRuntime/"
 mkdir -p "$app/Contents/Resources/BrowserRuntime"
 cp BrowserRuntime/{server.py,broker.py,assist.py,transport.py,chrome_host.py,profiles.py,cdp.py,page_input.py,install.py,cards.js,page_read.js,page_tree.js,runtime.lock.json,README.md} "$app/Contents/Resources/BrowserRuntime/"
 mkdir -p "$app/Contents/Resources/SandboxRuntime"
@@ -88,7 +92,7 @@ if list(runtime_dir.rglob("__pycache__")) or list(runtime_dir.rglob("*.pyc")):
     sys.exit("error: bytecode artifacts created in staged ChatDirectoryRuntime")
 PY
 # Run each remaining entry script: Python 3.9's file reader rejects some long non-ASCII lines that py_compile accepts.
-for script in MailRuntime/server.py BrowserRuntime/server.py BrowserRuntime/broker.py UserChromeRuntime/server.py SandboxRuntime/mcp_host.py; do
+for script in MailRuntime/server.py FunesRuntime/server.py FunesRuntime/install.py BrowserRuntime/server.py BrowserRuntime/broker.py UserChromeRuntime/server.py SandboxRuntime/mcp_host.py; do
   if ! /usr/bin/python3 -B "$app/Contents/Resources/$script" --help </dev/null >/dev/null; then
     echo "error: /usr/bin/python3 cannot start $script" >&2
     exit 1

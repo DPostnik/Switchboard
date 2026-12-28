@@ -65,7 +65,9 @@ extension WorkspaceModel {
     /// `WorkspaceView` calls it for every change of `currentLocation`, after all parts of one transition are in place.
     func recordLocation() {
         guard let location = currentLocation, navigation.history.current != location else { return }
+        let previous = navigation.history.current
         navigation.history.record(location)
+        recordLocationChangeUIAction(previous: previous, next: location)
     }
 
     var canGoBack: Bool { navigation.history.target(-1, isAvailable: isAvailable) != nil }
@@ -75,6 +77,7 @@ extension WorkspaceModel {
 
     func navigateHistory(_ step: Int) {
         guard let location = navigation.history.move(step, isAvailable: isAvailable) else { return }
+        recordHistoryNavigationUIAction(step: step)
         navigation.paletteShown = false
         restore(location)
     }

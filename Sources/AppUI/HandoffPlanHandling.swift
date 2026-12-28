@@ -1166,6 +1166,8 @@ enum HandoffModelValidationOutcome: Equatable {
     func dismissHandoffPlanStep(planID: String, stepID: String) {
         let planKey = planID.lowercased()
         let stepKey = stepID.lowercased()
+        recordUIAction(elementID: UIElementID.planStepDismiss, action: .dismiss, category: .plan,
+                       frictionSignal: .cardDismissed, targetID: "\(planKey):\(stepKey)")
         cancelHandoffPlanCountdown(planID: planKey, stepID: stepKey)
         let detID = HandoffPlan.deterministicProposalID(planID: planKey, stepID: stepKey)
         HandoffProposalInbox.remove(detID, directory: handoffProposalDirectory)
@@ -2142,6 +2144,8 @@ enum HandoffModelValidationOutcome: Equatable {
         guard handoffPlanControl(for: planKey).pausedReason == .narrowAccessBlocked,
               let plan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory),
               let step = remainingStepsForAutoAdvanceReview(plan: plan).first else { return nil }
+        recordUIAction(elementID: UIElementID.planStepRetry, action: .retry, category: .plan,
+                       frictionSignal: .manualPlanRetry, projectID: step.targetProjectID, targetID: "\(planKey):\(step.id.lowercased())")
         let stepKey = step.id.lowercased(), ref = HandoffPlanRef(planID: planKey, stepID: stepKey)
         let config = resolvedHandoffStepConfig(for: step, control: handoffPlanControl(for: planKey), allowsConnectOnLaunch: true)
         if let issue = config.issue { error = issue.localizedDescription; return nil }
@@ -2166,6 +2170,11 @@ enum HandoffModelValidationOutcome: Equatable {
     /// Starts a step at the user's click, in the project's own role, and opens its chat.
     func launchHandoffStepManually(planKey: String, step: HandoffPlanStep, config: ResolvedHandoffStepConfig, sourceChatID: String?) async -> Chat? {
         let stepKey = step.id.lowercased(), cardID = HandoffPlan.deterministicProposalID(planID: planKey, stepID: stepKey)
+        let isRetry = handoffPlanControl(for: planKey).stepLaunchStates[stepKey] == .uncertain || handoffPlanControl(for: planKey).pausedReason != nil
+        recordUIAction(elementID: isRetry ? UIElementID.planStepRetry : UIElementID.planStepLaunch,
+                       action: isRetry ? .retry : .click, category: .plan,
+                       frictionSignal: isRetry ? .manualPlanRetry : nil,
+                       projectID: step.targetProjectID, chatID: sourceChatID, targetID: "\(planKey):\(stepKey)")
         if !handoffProposals.contains(where: { $0.id == cardID }) { restoreHandoffPlanStep(planID: planKey, stepID: stepKey, sourceChatID: sourceChatID) }
         return await launchHandoffProposal(
             cardID, projectID: step.targetProjectID, agent: config.agent, model: config.model, effort: config.effort, roleAddOns: config.roleAddOns,

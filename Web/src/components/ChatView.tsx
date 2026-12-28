@@ -32,6 +32,8 @@ import {
 } from './chatScroll'
 import { mobileSheetQuery } from './ComposerMenus'
 import { MessageImages } from './MessageImages'
+import { MermaidBlock } from './MermaidBlock'
+import { hasMermaidFence, splitMarkdownMermaid } from './mermaid'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
 import { copyText, renderMarkdown, type ChatLinkRender } from './markdown'
 import { chatOutgoing, deliveryText, pendingCreations } from './selectors'
@@ -579,6 +581,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
             {messages.map((message, index) => (
               <Message key={message.id} message={message} links={linkRender} original={downloadOriginal}
                 onImageLoad={onImageLoad}
+                streaming={chat.running && index === messages.length - 1 && message.role !== 'user'}
                 author={message.role !== 'user' && (index === 0 || messages[index - 1].role === 'user') ? author : null}
                 authorProvider={authorProvider} lang={currentLang}
                 delivery={message.outgoing && <Delivery engine={engine} state={state} item={message.outgoing} />} />
@@ -1011,6 +1014,7 @@ interface MessageProps {
   author?: string | null
   authorProvider?: ProviderKind
   onImageLoad?: () => void
+  streaming?: boolean
   lang?: string
 }
 
@@ -1018,6 +1022,7 @@ function areMessagePropsEqual(prev: MessageProps, next: MessageProps): boolean {
   return (
     prev.delivery === next.delivery &&
     prev.lang === next.lang &&
+    prev.streaming === next.streaming &&
     prev.author === next.author &&
     prev.authorProvider === next.authorProvider &&
     prev.links === next.links &&
@@ -1046,7 +1051,7 @@ function userText(text: string, links: ChatLinkRender | null): ReactNode {
   })
 }
 
-const Message = memo(function Message({ message, links: allLinks = null, author = null, authorProvider = 'openai', onImageLoad, original, lang: langProp, delivery }: MessageProps) {
+const Message = memo(function Message({ message, links: allLinks = null, author = null, authorProvider = 'openai', onImageLoad, original, streaming = false, lang: langProp, delivery }: MessageProps) {
   const user = message.role === 'user'
   const isAutoReply = user && message.origin === 'coordinatorAutoReply'
   const fromCoordinator = user && (message.origin === 'coordinator' || isAutoReply)
@@ -1057,7 +1062,9 @@ const Message = memo(function Message({ message, links: allLinks = null, author 
   // Link and copy labels change with the restore state and the language; the HTML is rebuilt when they do.
   const labels = links ? collectLabels(message.text, links).join('|') : ''
   const lang = langProp ?? language()
-  const html = useMemo(() => (user ? '' : renderMarkdown(message.text, links)), [user, message.text, labels, links === null, lang])
+  const hasMermaid = !user && hasMermaidFence(message.text)
+  const segments = useMemo(() => (hasMermaid ? splitMarkdownMermaid(message.text) : null), [hasMermaid, message.text])
+  const html = useMemo(() => (user || hasMermaid ? '' : renderMarkdown(message.text, links)), [user, hasMermaid, message.text, labels, links === null, lang])
   const [copied, setCopied] = useState(false)
   const copy = () => {
     void navigator.clipboard?.writeText(fromCoordinator ? `${coordinatorLabel}: ${message.text}` : message.text).then(() => {
@@ -1075,7 +1082,27 @@ const Message = memo(function Message({ message, links: allLinks = null, author 
         </div>
       )}
       {fromCoordinator && <span className="tag message-origin" title={coordinatorTitle} aria-hidden="true">{coordinatorLabel}</span>}
-      {user ? <div className="bubble">{userText(message.text, links)}</div> : <div className="markdown" dangerouslySetInnerHTML={{ __html: html }} />}
+      {user ? (
+        <div className="bubble">{userText(message.text, links)}</div>
+      ) : segments ? (
+        <div className="markdown">
+          {segments.map((segment, index) => (
+            segment.kind === 'mermaid' ? (
+              <MermaidBlock
+                key={`mermaid-${index}`}
+                source={segment.source}
+                closed={segment.closed}
+                streaming={streaming}
+                lang={lang}
+              />
+            ) : (
+              <div key={`md-${index}`} dangerouslySetInnerHTML={{ __html: renderMarkdown(segment.text, links) }} />
+            )
+          ))}
+        </div>
+      ) : (
+        <div className="markdown" dangerouslySetInnerHTML={{ __html: html }} />
+      )}
       <MessageImages original={original} images={message.images} imageError={message.imageError} onLoad={onImageLoad} />
       {message.truncated && <div className="message-note">{s('messageTruncated')}</div>}
       {delivery}

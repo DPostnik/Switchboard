@@ -66,6 +66,7 @@ public actor ACPIntegration: AgentIntegration {
         let browserAttached: Bool
         let userChromeGrant: AgentUserChromeGrant?
         var mailGrant: AgentMailGrant? = nil
+        var memoryGrant: AgentMemoryGrant? = nil
         let chatDirectory: [String]?
         var projectServers: [ACPMCPServer] = []
     }
@@ -1048,14 +1049,14 @@ public actor ACPIntegration: AgentIntegration {
 
     private func sessionServers(permissions: AgentPermissionIntent, scheduled: Bool,
                                 browserGrant: BrowserProfileGrant?, userChromeGrant: AgentUserChromeGrant?,
-                                mailGrant: AgentMailGrant?, chatDirectory: [String]?) -> [String: ExternalSandboxServer] {
+                                mailGrant: AgentMailGrant?, memoryGrant: AgentMemoryGrant?, chatDirectory: [String]?) -> [String: ExternalSandboxServer] {
         let roleProfile: AgentPermissionProfile?
         if case .profile(let profile, _) = permissions { roleProfile = profile } else { roleProfile = nil }
         return SwitchboardMCPServers.externalSandboxServers(
             permissions: roleProfile, scheduled: scheduled,
             browserResources: browserResources, browserRoot: browserRoot, browserGrant: browserGrant,
             resources: resources, userChromeEnabled: userChromeEnabled, userChromeGrant: userChromeGrant,
-            mailGrant: mailGrant, chatDirectory: chatDirectory
+            mailGrant: mailGrant, memoryGrant: scheduled ? nil : memoryGrant, chatDirectory: chatDirectory
         )
     }
 
@@ -1199,6 +1200,7 @@ public actor ACPIntegration: AgentIntegration {
         let permissions: AgentPermissionIntent
         let userChromeGrant: AgentUserChromeGrant?
         let mailGrant: AgentMailGrant?
+        let memoryGrant: AgentMemoryGrant?
         let chatDirectory: [String]?
         let projectServers: [ACPMCPServer]
         let hasMissingFolders: Bool
@@ -1213,7 +1215,7 @@ public actor ACPIntegration: AgentIntegration {
     /// A role that requires the boundary never reaches the primary process: it throws instead.
     private func ensureTransport(for session: String, cwd: String, permissions: AgentPermissionIntent,
                                  userChromeGrant: AgentUserChromeGrant?, mailGrant: AgentMailGrant?,
-                                 chatDirectory: [String]?, projectServers: [ACPMCPServer],
+                                 memoryGrant: AgentMemoryGrant?, chatDirectory: [String]?, projectServers: [ACPMCPServer],
                                  allowPrepared: Bool = false) async throws -> ACPConnection {
         guard let primary = transport else { throw ACPTransportError.notConnected }
         let boundaryOnly = permissions.profile.map(Self.requiresBoundary) == true
@@ -1228,6 +1230,7 @@ public actor ACPIntegration: AgentIntegration {
            prepared.permissions == permissions,
            prepared.userChromeGrant == userChromeGrant,
            prepared.mailGrant == mailGrant,
+           prepared.memoryGrant == memoryGrant,
            prepared.chatDirectory == chatDirectory,
            prepared.projectServers == projectServers,
            let current = workers[session],
@@ -1243,11 +1246,12 @@ public actor ACPIntegration: AgentIntegration {
                                       browserAttached: browserResources != nil && roleProfile.effective.browser != .off,
                                       userChromeGrant: userChromeEnabled && roleProfile.effective.browser == .appAndUserChrome ? userChromeGrant : nil,
                                       mailGrant: roleProfile.effective.connectors != .off ? mailGrant : nil,
+                                      memoryGrant: memoryGrant,
                                       chatDirectory: chatDirectory,
                                       projectServers: projectServers)
             let prepared = PreparedBoundary(
                 project: cwd, permissions: permissions, userChromeGrant: userChromeGrant,
-                mailGrant: mailGrant, chatDirectory: chatDirectory, projectServers: projectServers,
+                mailGrant: mailGrant, memoryGrant: memoryGrant, chatDirectory: chatDirectory, projectServers: projectServers,
                 hasMissingFolders: !launch.plan.missingFolders.isEmpty, preparedAt: Date())
             if let current = workers[session], current.scope == scope, await current.connection.isRunning {
                 idleWorkers.removeValue(forKey: session)
@@ -1301,6 +1305,7 @@ public actor ACPIntegration: AgentIntegration {
                 let projectServers = Self.projectMCPServers(projectPath: record.cwd, permissions: roleProfile)
                 _ = try await ensureTransport(for: session.nativeID, cwd: record.cwd, permissions: intent,
                                               userChromeGrant: request.userChromeGrant, mailGrant: request.mailGrant,
+                                              memoryGrant: request.kind == .scheduled ? nil : request.memoryGrant,
                                               chatDirectory: request.chatDirectory, projectServers: projectServers)
                 return .success(session)
             } catch { return .failed(.init(delivery: .notSent, diagnostic: error.localizedDescription)) }
@@ -1326,7 +1331,8 @@ public actor ACPIntegration: AgentIntegration {
             }
             let servers = sessionServers(permissions: intent, scheduled: request.kind == .scheduled,
                                          browserGrant: browserGrant, userChromeGrant: request.userChromeGrant,
-                                         mailGrant: request.mailGrant, chatDirectory: request.chatDirectory)
+                                         mailGrant: request.mailGrant, memoryGrant: request.memoryGrant,
+                                         chatDirectory: request.chatDirectory)
             let projectServers = Self.projectMCPServers(projectPath: request.projectPath, permissions: roleProfile)
             let target: ACPConnection
             if let launch = decision.launch {
@@ -1362,12 +1368,14 @@ public actor ACPIntegration: AgentIntegration {
                                           browserAttached: browserResources != nil && roleProfile.effective.browser != .off,
                                           userChromeGrant: userChromeEnabled && roleProfile.effective.browser == .appAndUserChrome ? request.userChromeGrant : nil,
                                           mailGrant: roleProfile.effective.connectors != .off ? request.mailGrant : nil,
+                                          memoryGrant: request.kind == .scheduled ? nil : request.memoryGrant,
                                           chatDirectory: request.chatDirectory,
                                           projectServers: projectServers)
                 bindWorker(startedWorker, session: record.id, scope: scope, plan: launch.plan, inbox: launch.settingsInbox)
                 preparedBoundaries[record.id] = PreparedBoundary(
                     project: request.projectPath, permissions: intent, userChromeGrant: request.userChromeGrant,
-                    mailGrant: request.mailGrant, chatDirectory: request.chatDirectory, projectServers: projectServers,
+                    mailGrant: request.mailGrant, memoryGrant: request.kind == .scheduled ? nil : request.memoryGrant,
+                    chatDirectory: request.chatDirectory, projectServers: projectServers,
                     hasMissingFolders: !launch.plan.missingFolders.isEmpty, preparedAt: Date())
                 if launch.settingsInbox != nil { SettingsProposalInbox.recordAuthor(folder: folder, session: record.id) }
                 noteFallback(nil, session: record.id)
@@ -1424,6 +1432,7 @@ public actor ACPIntegration: AgentIntegration {
             let projectServers = Self.projectMCPServers(projectPath: record.cwd, permissions: roleProfile)
             let active = try await ensureTransport(for: id, cwd: record.cwd, permissions: intent,
                                                    userChromeGrant: request.userChromeGrant, mailGrant: request.mailGrant,
+                                                   memoryGrant: request.kind == .scheduled ? nil : request.memoryGrant,
                                                    chatDirectory: request.chatDirectory, projectServers: projectServers,
                                                    allowPrepared: true)
             let profiles = BrowserProfileStore(root: browserRoot)
@@ -1432,7 +1441,8 @@ public actor ACPIntegration: AgentIntegration {
             } else { nil }
             let servers = sessionServers(permissions: intent, scheduled: request.kind == .scheduled,
                                          browserGrant: browserGrant, userChromeGrant: request.userChromeGrant,
-                                         mailGrant: request.mailGrant, chatDirectory: request.chatDirectory)
+                                         mailGrant: request.mailGrant, memoryGrant: request.memoryGrant,
+                                         chatDirectory: request.chatDirectory)
             let promptContext = Self.promptContext(boundary: workers[id] != nil,
                                                    shellEnabled: roleProfile.map { $0.effective.shell == .on } ?? true,
                                                    readOnly: roleProfile?.effective.filesystem == .readOnly,

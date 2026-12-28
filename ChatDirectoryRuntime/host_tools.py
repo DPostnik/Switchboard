@@ -302,6 +302,7 @@ HEAVY_TASK_SEVERITY = {
     "swift": 2,
     "swiftc": 3,
     "performance-probe": 4,
+    "funes": 5,
 }
 
 
@@ -350,6 +351,8 @@ def _diag_heavy_tasks(composite=False):
             kind = "swift"
         elif re.match(r"^(?:\S*/)?swiftc(?: |$)", command):
             kind = "swiftc"
+        elif re.match(r"^(?:\S*/)?funes index(?: |$)", command):
+            kind = "funes"
         if kind:
             tasks.append({"pid": pid, "kind": kind})
     scope = "Recognized build/test/probe processes across the Mac; not all CPU work"

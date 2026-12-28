@@ -573,6 +573,17 @@ export const strings = {
   account: ['Аккаунт', 'Account'],
   thisBrowser: ['Этот браузер', 'This browser'],
   signOutHint: ['Выход только здесь. Mac и iPhone останутся в аккаунте.', 'Signs out here only. The Mac and the iPhone stay signed in.'],
+
+  // Mermaid diagrams
+  mermaidDiagram: ['Диаграмма', 'Diagram'],
+  mermaidSource: ['Исходник', 'Source'],
+  mermaidExpand: ['Открыть', 'Expand'],
+  mermaidRendering: ['Отрисовка диаграммы…', 'Rendering diagram…'],
+  mermaidError: ['Ошибка диаграммы Mermaid', 'Mermaid diagram error'],
+  mermaidZoomIn: ['Увеличить', 'Zoom in'],
+  mermaidZoomOut: ['Уменьшить', 'Zoom out'],
+  mermaidZoomReset: ['Сбросить масштаб', 'Reset zoom'],
+  mermaidTitle: ['Диаграмма Mermaid', 'Mermaid diagram'],
 } as const satisfies Record<string, readonly [string, string]>
 
 export type StringKey = keyof typeof strings

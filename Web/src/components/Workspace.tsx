@@ -25,6 +25,8 @@ import { useEngineSelector, shallowEqual } from './useEngineSelector'
 import { narrowQuery, useMediaQuery, useVisualViewportHeight } from './useMediaQuery'
 import { useNow } from './useNow'
 import { useReachability, useRestart } from './useReachability'
+import { commands } from '../protocol/commands'
+import { uiActions, UIElementID } from '../telemetry/uiActions'
 
 export type { View }
 
@@ -92,6 +94,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   const [drawerOpen, setDrawerOpen] = useState(false)
   const sidebarVisible = narrow ? drawerOpen : !sidebarHidden
   const toggleSidebar = useCallback(() => {
+    uiActions.record({ element: UIElementID.navSidebarToggle, action: 'toggle', category: 'navigation' })
     if (narrow) setDrawerOpen((value) => !value)
     else setSidebarHidden((value) => {
       store('switchboard.sidebar', value ? 'shown' : 'hidden')
@@ -171,6 +174,47 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   const [deviceChoice, setDeviceChoice] = useState(() => stored('switchboard.device'))
   const [projectChoice, setProjectChoiceState] = useState(() => stored('switchboard.project'))
   const device = state.devices.find((value) => value.id === deviceChoice) ?? state.devices[0]
+
+  // Attach best-effort Web UI action batching to the active Mac device and flush on tab hide/unmount.
+  const telemetryDeviceID = device?.id
+  const telemetryProjectID = device?.snapshot.projects.find((p) => p.id === projectChoice)?.id ?? device?.snapshot.projects[0]?.id
+  useEffect(() => {
+    if (!telemetryDeviceID || !telemetryProjectID) {
+      uiActions.attach(null)
+      return
+    }
+    uiActions.attach((session, batch) =>
+      engine.perform((owner) => commands.uiActions({ owner, device: telemetryDeviceID, project: telemetryProjectID }, session, batch)))
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') uiActions.flush()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      uiActions.flush()
+      uiActions.attach(null)
+    }
+  }, [engine, telemetryDeviceID, telemetryProjectID])
+
+  // Record screen switches whenever the Web view changes.
+  useEffect(() => {
+    const screen = view.kind === 'chat'
+      ? UIElementID.screenChat
+      : view.kind === 'new'
+        ? UIElementID.screenNewChat
+        : view.kind === 'search'
+          ? UIElementID.screenSearch
+          : UIElementID.screenOverviewProjects
+    uiActions.record({
+      screen,
+      element: UIElementID.navScreenView,
+      action: 'screen_view',
+      category: 'navigation',
+      project: telemetryProjectID,
+      chat: view.kind === 'chat' ? view.id : undefined,
+    })
+  }, [view, telemetryProjectID])
+
   const chooseDevice = useCallback((id: string) => {
     store('switchboard.device', id)
     setDeviceChoice(id)

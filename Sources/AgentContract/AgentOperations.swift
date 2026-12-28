@@ -24,6 +24,22 @@ public struct AgentMailGrant: Sendable, Equatable {
     }
 }
 
+/// App-issued authority for one chat's isolated local semantic memory MCP server (`switchboard_memory`).
+/// Paths are constructed strictly by Switchboard from `Project.memoryScope` (or `personal` for the Overview
+/// coordinator); never from agent input.
+public struct AgentMemoryGrant: Sendable, Equatable {
+    public let scopeID: String
+    public let binaryPath: URL
+    public let funesHome: URL
+    public let hfHome: URL
+    public init(scopeID: String, binaryPath: URL, funesHome: URL, hfHome: URL) {
+        self.scopeID = scopeID
+        self.binaryPath = binaryPath
+        self.funesHome = funesHome
+        self.hfHome = hfHome
+    }
+}
+
 public struct AgentExecutionRequest: Sendable {
     /// App-generated correlation ID; it is NOT permission to replay a request.
     public let id: UUID
@@ -40,6 +56,7 @@ public struct AgentExecutionRequest: Sendable {
     public let chatDirectory: [String]?
     public let userChromeGrant: AgentUserChromeGrant?
     public let mailGrant: AgentMailGrant?
+    public let memoryGrant: AgentMemoryGrant?
     /// A chat's explicit delegation instruction. This does not control tool permissions.
     public let useSubagents: Bool?
     /// Explicit user override for project verify-build workflow (`true` = disabled, `false` = re-enabled, `nil` = default).
@@ -54,14 +71,14 @@ public struct AgentExecutionRequest: Sendable {
     public init(id: UUID = UUID(), conversation: ConversationID, session: AgentSessionReference? = nil,
                 kind: Kind, prompt: String, projectPath: String, permissions: AgentPermissionIntent,
                 model: AgentModelSelection, route: AgentRoute, browserProfile: AgentBrowserProfile? = nil, chatDirectory: [String]? = nil,
-                userChromeGrant: AgentUserChromeGrant? = nil, mailGrant: AgentMailGrant? = nil, useSubagents: Bool? = nil,
-                skipVerifyBuild: Bool? = nil, codingWorkerTarget: String? = nil) {
+                userChromeGrant: AgentUserChromeGrant? = nil, mailGrant: AgentMailGrant? = nil, memoryGrant: AgentMemoryGrant? = nil,
+                useSubagents: Bool? = nil, skipVerifyBuild: Bool? = nil, codingWorkerTarget: String? = nil) {
         self.id = id; self.conversation = conversation; self.session = session; self.kind = kind
         self.prompt = prompt; self.projectPath = projectPath; self.permissions = permissions
         self.model = model; self.route = route
         self.browserProfile = browserProfile; self.chatDirectory = chatDirectory; self.userChromeGrant = userChromeGrant
-        self.mailGrant = mailGrant; self.useSubagents = useSubagents; self.skipVerifyBuild = skipVerifyBuild
-        self.codingWorkerTarget = codingWorkerTarget
+        self.mailGrant = mailGrant; self.memoryGrant = memoryGrant; self.useSubagents = useSubagents
+        self.skipVerifyBuild = skipVerifyBuild; self.codingWorkerTarget = codingWorkerTarget
     }
 }
 

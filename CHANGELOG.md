@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Render Mermaid diagram code blocks visually in Mac and Web chat transcripts using bundled Mermaid JS, with source toggle, copy, zoom/expand controls, raw streaming view, and syntax error notices.
+
+- Local UI action and UX friction tracking across Mac and Web (`ui-actions.sqlite`, 30-day auto-rotation, stable screen/element IDs and timestamps, no message contents or secrets), plus the read-only `query_ui_actions` MCP tool (`summary`, `events`, and `flows` modes) for on-demand workflow analysis.
+
+- Opt-in local cross-agent semantic memory powered by `huggingface/funes` (off by default, SHA-256-pinned binary + offline model cache, strict per-project scope isolation defaulting to `isolated`, read-only Overview coordinator access to `personal`, background heavy-task-aware indexing, Settings UI, and the read-only `switchboard_memory` Channel 3 MCP server across Claude Code, Codex, and Antigravity).
+
 - Autonomy backlog grooming and inline Decisions modal discussions now always generate summaries, questions, options, and coordinator replies in Russian while keeping technical identifiers and `wiki/backlog.md` entries in English.
 
 - Decisions modal: automatically clean up stale backlog decision cards on modal open and during periodic coordinator sweeps, and dismiss the modal with Escape or by clicking outside on the dimmed backdrop.

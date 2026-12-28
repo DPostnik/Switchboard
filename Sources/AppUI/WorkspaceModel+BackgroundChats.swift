@@ -35,8 +35,10 @@ extension WorkspaceModel {
         let chrome = try await UserChromeControl.shared.grant(chat: id, projectRoot: project.path,
             allowed: state.userChromeEnabled != false && permissions.effective.browser == .appAndUserChrome)
         let mail = try await MailBroker.shared.grant(chat: id, connectors: permissions.effective.connectors, scheduled: false)
+        let memory = initialMemoryGrant(project: project, roleID: role.id, scheduled: false, coordinator: coordinator)
         let session = try await client.createSession(projectPath: project.path, permissions: permissions, model: model, route: .direct,
                                                      browserProfile: browserProfile, userChromeGrant: chrome, mailGrant: mail,
+                                                     memoryGrant: memory,
                                                      chatDirectory: initialChatDirectoryArguments(id: id, agent: agent, projectPath: project.path, projectID: project.id, projectName: project.name, permissions: permissions, roleID: role.id, coordinator: coordinator))
         guard ConversationIdentity.appID(for: session.nativeID, in: state, connection: session.connection) == nil else { throw ConversationIdentity.invalidStorage }
         var chat = Chat(session: session, projectID: project.id, title: title, model: model)

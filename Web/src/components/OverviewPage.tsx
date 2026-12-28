@@ -3,6 +3,7 @@ import { language, locale, t } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { APP_NAME } from '../identity'
 import { attentionChatPrefix, autoReadyChatPrefix, cardChatPrefix, commands, jobChatPrefix } from '../protocol/commands'
+import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { actionBlocker, autonomyEvents, autoReadyItems, doneChats, isStale, progressChats, safeLink, waitingEntries, type WaitingEntry } from '../protocol/overview'
 import { chatKey } from '../protocol/receipts'
 import { isChatUnread } from '../protocol/snapshot'
@@ -141,8 +142,14 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
         // The Mac took it: from here the card's own state tells the rest.
         send: submitted ? 'idle' : progressOf(chat, last?.commandID),
         submittedID: submitted ? last.commandID : null,
-        onAction: (digest, action, input) => performCard(card.id, owner.id, (base) => commands.cardAction(base, card.id, digest, action, input)),
-        onUnlock: (digest, request) => performCard(card.id, owner.id, (base) => commands.unlockCard(base, digest, request)),
+        onAction: (digest, action, input) => {
+          uiActions.record({ element: UIElementID.overviewCardAction, action: 'submit', category: 'card', project: owner.id, target: `${card.id}:${action}` })
+          return performCard(card.id, owner.id, (base) => commands.cardAction(base, card.id, digest, action, input))
+        },
+        onUnlock: (digest, request) => {
+          uiActions.record({ element: UIElementID.overviewCardUnlock, action: 'click', category: 'card', project: owner.id, target: card.id })
+          return performCard(card.id, owner.id, (base) => commands.unlockCard(base, digest, request))
+        },
         children: openButton(card.run?.chat, true, owner.id, 'openChat'),
       } satisfies Omit<CardProps, 'projectName'>,
     }
@@ -152,7 +159,10 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
     return (
       <>
         <button type="button" className="button primary small" disabled={value === 'busy'}
-          onClick={() => void perform((base) => commands.resolveAttention(base, item.id), owner.id)}>
+          onClick={() => {
+            uiActions.record({ element: UIElementID.overviewAttentionResolve, action: 'dismiss', category: 'card', project: owner.id, chat: item.threadID, target: item.id })
+            void perform((base) => commands.resolveAttention(base, item.id), owner.id)
+          }}>
           <Icon name="check" size={14} />
           <span>{value === 'busy' ? s('resolving') : s('markResolved')}</span>
         </button>
@@ -351,7 +361,10 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
                           <RoutineRow routine={routine} online={state.macs.has(device.id.toLowerCase())} start={progressOf(chat)}
                             submitted={state.commands.find((value) => value.id === sent[chat])?.status === 'submitted'}
                             blocked={engine.isBlocked(chatKey(device.id, chat))}
-                            onRun={() => void perform((base) => commands.runJob(base, routine.id), project.id)}>
+                            onRun={() => {
+                              uiActions.record({ element: UIElementID.jobRunNow, action: 'click', category: 'job', project: project.id, target: routine.id })
+                              void perform((base) => commands.runJob(base, routine.id), project.id)
+                            }}>
                             {openButton(routine.chat, routine.canRestoreChat === true, project.id, 'openChat')}
                           </RoutineRow>
                           <DeliveryNotice engine={engine} state={state} keyValue={chatKey(device.id, chat)} />
@@ -382,7 +395,10 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
                     return (
                       <AutoReadyRow key={item.id} item={item} projectName={project ? null : owner.name}
                         online={online} cancelState={cancelState}
-                        onCancel={() => void perform((base) => commands.cancelAutoReady(base, item.id), owner.id)}>
+                        onCancel={() => {
+                          uiActions.record({ element: UIElementID.overviewAutoReadyCancel, action: 'cancel', category: 'autonomy', friction: 'auto_ready_cancelled', project: owner.id, chat: item.chatID, target: item.id })
+                          void perform((base) => commands.cancelAutoReady(base, item.id), owner.id)
+                        }}>
                         {openButton(item.chatID, item.canRestoreChat === true, owner.id, 'openChat')}
                       </AutoReadyRow>
                     )

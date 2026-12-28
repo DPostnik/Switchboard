@@ -2,6 +2,7 @@ import { memo, useMemo, useState } from 'react'
 import { t } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { commands } from '../protocol/commands'
+import { uiActions, UIElementID } from '../telemetry/uiActions'
 import {
   availableHandoffAgents,
   effortMenuOptions,
@@ -369,13 +370,22 @@ export const HandoffPlanCard = memo(function HandoffPlanCard({ engine, device, c
       .finally(() => setActing(false))
   }
 
-  const pausePlan = () => runAction(() => commands.handoffPlanPause(base, chat.id, plan.id))
-  const disableAuto = () => runAction(() => commands.handoffPlanAuto(base, chat.id, { planID: plan.id, action: 'disable' }), true)
-  const resumeAuto = () => runAction(() => commands.handoffPlanAuto(base, chat.id, {
-    planID: plan.id,
-    action: 'resume',
-    planDigest: plan.planImmutableDigest,
-  }), true)
+  const pausePlan = () => {
+    uiActions.record({ element: UIElementID.planPause, action: 'click', category: 'plan', project: chat.project, chat: chat.id, target: plan.id })
+    runAction(() => commands.handoffPlanPause(base, chat.id, plan.id))
+  }
+  const disableAuto = () => {
+    uiActions.record({ element: UIElementID.planAutoAdvanceToggle, action: 'toggle', category: 'plan', project: chat.project, chat: chat.id, target: plan.id, outcome: 'disable' })
+    runAction(() => commands.handoffPlanAuto(base, chat.id, { planID: plan.id, action: 'disable' }), true)
+  }
+  const resumeAuto = () => {
+    uiActions.record({ element: UIElementID.planAutoAdvanceToggle, action: 'toggle', category: 'plan', project: chat.project, chat: chat.id, target: plan.id, outcome: 'resume' })
+    runAction(() => commands.handoffPlanAuto(base, chat.id, {
+      planID: plan.id,
+      action: 'resume',
+      planDigest: plan.planImmutableDigest,
+    }), true)
+  }
   const hasReviewSelectionIssue = remainingSteps.some((step) => {
     const draft = stepDrafts[step.id.toLowerCase()]
     return Boolean(step.selectionIssue && !draft?.userEditedModel)
@@ -434,9 +444,21 @@ export const HandoffPlanCard = memo(function HandoffPlanCard({ engine, device, c
   }
   const cancelPlan = () => {
     setConfirmCancel(false)
+    uiActions.record({ element: UIElementID.planCancel, action: 'cancel', category: 'plan', friction: 'card_dismissed', project: chat.project, chat: chat.id, target: plan.id })
     runAction(() => commands.handoffPlanCancel(base, chat.id, plan.id))
   }
   const stageNext = (stepID: string) => {
+    const step = plan.steps.find((item) => item.id === stepID)
+    const isRetry = Boolean(plan.pausedReason || step?.status === 'failed')
+    uiActions.record({
+      element: isRetry ? UIElementID.planStepRetry : UIElementID.planStepLaunch,
+      action: isRetry ? 'retry' : 'click',
+      category: 'plan',
+      friction: isRetry ? 'manual_plan_retry' : undefined,
+      project: chat.project,
+      chat: chat.id,
+      target: `${plan.id}:${stepID}`,
+    })
     runAction(() => commands.handoffPlanStageNext(base, chat.id, { planID: plan.id, stepID }))
   }
 

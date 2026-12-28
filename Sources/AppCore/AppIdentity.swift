@@ -50,6 +50,7 @@ public enum AppIdentity {
     public static let mcpUserChrome = mcpPrefix + "_user_chrome"
     public static let mcpChats = mcpPrefix + "_chats"
     public static let mcpMail = mcpPrefix + "_mail"
+    public static let mcpMemory = mcpPrefix + "_memory"
     public static let mcpDiagnostics = mcpPrefix + "_diagnostics"
     /// Base name without a version: `KeychainItemRule.reserved` matches prefixes, so every version stays reserved.
     public static let keychainMailService = keychainPrefix + ".Mail"

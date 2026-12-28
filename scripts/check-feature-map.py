@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MAP = ROOT / "guides" / "FEATURE_MAP.md"
 PATH_RE = re.compile(
     r"`((?:Sources|Tests|Web|scripts|guides|ChatDirectoryRuntime|BrowserRuntime|"
-    r"UserChromeRuntime|UserChromeExtension|MailRuntime|WatchdogRuntime|NonoRuntime|"
+    r"UserChromeRuntime|UserChromeExtension|FunesRuntime|MailRuntime|WatchdogRuntime|NonoRuntime|"
     r"SandboxRuntime|Skills|\.agents|\.github)/[^`\s]+|"
     r"(?:AGENTS|PERMISSIONS|CHANGELOG|README)\.md|Package\.swift|app-identity\.json)`"
 )

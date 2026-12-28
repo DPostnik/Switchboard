@@ -367,6 +367,7 @@ public struct NativeTranscript: NSViewRepresentable {
         var expandedBlocks: Set<String>
         var expandedDetails: Set<String>
         var footerDeferred: Set<String>
+        var mermaidDeferred: Set<String>
         var styledWidth: CGFloat
         var projectPath: String?
         var wasWorking: Bool
@@ -394,6 +395,7 @@ public struct NativeTranscript: NSViewRepresentable {
     public static func releaseMemoryPressureCaches() {
         chatTranscript?.releaseRenderedChats()
         chatTranscript?.renderCache.removeAll()
+        MermaidRenderer.shared.clearCache()
     }
 
     /// Evicts the least recently shown chats until the kept and the shown text fit the limit.
@@ -437,7 +439,7 @@ public struct NativeTranscript: NSViewRepresentable {
                 storage: storage, previous: previous, ranges: ranges, historyBacklog: historyBacklog, historyPending: historyPending,
                 historyPendingLength: historyPendingLength, groupingMemo: groupingMemo, actionGroups: actionGroups,
                 expandedActions: expandedActions, expandedMetrics: expandedMetrics, expandedBlocks: expandedBlocks,
-                expandedDetails: expandedDetails, footerDeferred: footerDeferred, styledWidth: styledWidth,
+                expandedDetails: expandedDetails, footerDeferred: footerDeferred, mermaidDeferred: mermaidDeferred, styledWidth: styledWidth,
                 projectPath: projectPath, wasWorking: wasWorking)))
             transcript.setSelectedRange(NSRange(location: 0, length: 0))
             manager.replaceTextStorage(kept?.storage ?? NSTextStorage())
@@ -457,6 +459,7 @@ public struct NativeTranscript: NSViewRepresentable {
         groupingMemo = chat.groupingMemo; actionGroups = chat.actionGroups
         expandedActions = chat.expandedActions; expandedMetrics = chat.expandedMetrics
         expandedBlocks = chat.expandedBlocks; expandedDetails = chat.expandedDetails; footerDeferred = chat.footerDeferred
+        mermaidDeferred = chat.mermaidDeferred
         styledWidth = chat.styledWidth; projectPath = chat.projectPath; wasWorking = chat.wasWorking
         return true
     }
@@ -547,7 +550,10 @@ public struct NativeTranscript: NSViewRepresentable {
         // Rows opened during the turn close when it finishes; they are re-rendered in place below.
         let closing = finished && !switched ? expandedActions : []
         if (switched && !reused) || finished { expandedActions.removeAll() }
-        if switched && !reused { expandedMetrics.removeAll(); expandedBlocks.removeAll(); expandedDetails.removeAll(); footerDeferred.removeAll() }
+        if switched && !reused {
+            expandedMetrics.removeAll(); expandedBlocks.removeAll(); expandedDetails.removeAll()
+            footerDeferred.removeAll(); mermaidDeferred.removeAll()
+        }
         // A finished answer is rendered once more from scratch: file chips and images it mentioned may exist by now.
         if switched || finished || projectChanged || themeChanged { renderCache.removeAll(); incrementalState = nil }
         if let feedback = copyFeedback,
@@ -701,8 +707,9 @@ public struct NativeTranscript: NSViewRepresentable {
                 contentView.scroll(to: oldOrigin); reflectScrolledClipView(contentView)
             }
         }
-        // An answer that stopped streaming before the turn finished (more tool calls followed) gets its footer now.
+        // An answer that stopped streaming before the turn finished (more tool calls followed) gets its footer and Mermaid diagrams now.
         for id in footerDeferred where id != streamingItemID { footerDeferred.remove(id); rerenderItem(id: id) }
+        for id in mermaidDeferred where id != streamingItemID { mermaidDeferred.remove(id); rerenderItem(id: id) }
         // A reading position inside the older history needs its row now.
         if case let .anchor(itemID, _, _, _)? = pendingPosition, let index = historyBacklog.firstIndex(where: { $0.id == itemID }) {
             renderHistory(from: index)
@@ -719,6 +726,8 @@ public struct NativeTranscript: NSViewRepresentable {
     private(set) var streamingItemID: String?
     /// Answers rendered while streaming whose text may link to images or hold a sources list.
     var footerDeferred: Set<String> = []
+    /// Answers rendered while streaming whose text holds a Mermaid diagram waiting for streaming to finish.
+    var mermaidDeferred: Set<String> = []
 
     /// Older rows of the open chat not in the text yet, oldest first; `previous` holds the rows after them.
     private(set) var historyBacklog: [TranscriptItem] = []

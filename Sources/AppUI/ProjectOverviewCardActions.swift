@@ -99,7 +99,11 @@ struct ProjectOverviewCardActions: View {
                     Button(L10n.text("Отменить", "Cancel")) { model.overviewActions.unlock(record.id) }.buttonStyle(AppButtonStyle(kind: .text, compact: true))
                 }
                 if record.state == .notConfirmed {
-                    Button(L10n.text("Проверил, разблокировать", "Checked, unlock")) { model.overviewActions.unlock(record.id) }
+                    Button(L10n.text("Проверил, разблокировать", "Checked, unlock")) {
+                        model.recordUIAction(elementID: UIElementID.overviewCardUnlock, action: .click, category: .card,
+                                             projectID: project, targetID: card.id)
+                        model.overviewActions.unlock(record.id)
+                    }
                         .buttonStyle(AppButtonStyle(kind: .text, compact: true))
                         .help(L10n.text("Кнопки карточки снова заработают. Нажимай их, только если действие не выполнено.",
                                         "The card's buttons work again. Use them only if the action was not done."))
@@ -142,8 +146,12 @@ struct ProjectOverviewCardActions: View {
             defer { sending = false }
             do throws(OverviewActionRequest.Refusal) {
                 try await model.overviewActions.submit(request, remote: false, bodyVisible: bodyVisible || action.showsBody)
+                model.recordUIAction(elementID: UIElementID.overviewCardAction, action: .submit, category: .card,
+                                     projectID: project, targetID: "\(card.id):\(action.id)", outcome: "ok")
                 withAnimation(AppMotion.standard(reduceMotion)) { editing = nil; refusal = nil }
             } catch {
+                model.recordUIAction(elementID: UIElementID.overviewCardAction, action: .submit, category: .card,
+                                     projectID: project, targetID: "\(card.id):\(action.id)", outcome: "refused")
                 refusal = error.message
                 // The user reads the new card now; the text in the form stays. `card` is still the one of the click.
                 if error == .cardChanged { seen = model.projectOverviews.snapshots[project]?.cards.first { $0.id == card.id }?.digest ?? card.digest }

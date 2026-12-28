@@ -1,0 +1,16 @@
+{
+  "version": "1.15.0",
+  "license": "Apache-2.0",
+  "source": "https://github.com/huggingface/funes",
+  "platforms": {
+    "arm64-apple-darwin": {
+      "asset": "funes-arm64-apple-darwin",
+      "url": "https://huggingface.co/buckets/huggingface/funes/resolve/v1.15.0/funes-arm64-apple-darwin",
+      "sha256": "21a6195ef22360b0ac2ffd557d6be932b3426076697a116601e9ee3e79231da8"
+    }
+  },
+  "models": {
+    "embedder": "BAAI/bge-small-en-v1.5",
+    "note": "Downloaded once on user opt-in into ~/Library/Application Support/Switchboard/funes/hf-cache; strictly offline (HF_HUB_OFFLINE=1) thereafter."
+  }
+}

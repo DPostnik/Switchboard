@@ -51,9 +51,11 @@ import AgentContract
         let chromeGrant = try await UserChromeControl.shared.grant(chat: command.chat, projectRoot: project.path,
             allowed: state.userChromeEnabled != false && permissions.effective.browser == .appAndUserChrome)
         let mailGrant = try await MailBroker.shared.grant(chat: command.chat, connectors: permissions.effective.connectors, scheduled: false)
+        let memoryGrant = initialMemoryGrant(project: project, roleID: role.id, scheduled: false)
         noteChatReferences(chatID: command.chat, text: command.text)
         let session = try await client.createSession(projectPath: project.path, permissions: permissions,
                                                      model: model, route: route, userChromeGrant: chromeGrant, mailGrant: mailGrant,
+                                                     memoryGrant: memoryGrant,
                                                      chatDirectory: initialChatDirectoryArguments(id: command.chat, agent: agent, projectPath: project.path, projectID: project.id, projectName: project.name, permissions: permissions, roleID: role.id))
         guard !hasChat(command.chat),
               ConversationIdentity.appID(for: session.nativeID, in: state, connection: session.connection) == nil else { throw RemoteFailure.invalidCommand }
@@ -139,6 +141,18 @@ import AgentContract
                 if let current = chatIndex(targetChatID) { state.chats[current].coordinatorTakeoverOptOut = previous }
                 throw error
             }
+            return "submitted"
+        case RemoteControl.uiActions:
+            guard command.chat.hasPrefix(RemoteControl.uiActionsChatPrefix),
+                  state.remoteProjectIDs.contains(command.project),
+                  state.projects.contains(where: { $0.id.uuidString == command.project && !$0.isRemoved }),
+                  let rawEvents = control.events, !rawEvents.isEmpty, rawEvents.count <= RemoteControl.maxUIActionsPerBatch else {
+                throw RemoteFailure.invalidCommand
+            }
+            try rawEvents.forEach { try $0.validate() }
+            let mapped = rawEvents.compactMap { $0.toUIActionEvent() }
+            guard !mapped.isEmpty else { throw RemoteFailure.invalidCommand }
+            await uiActionLedger.recordBatch(mapped)
             return "submitted"
         default: throw RemoteFailure.invalidCommand
         }

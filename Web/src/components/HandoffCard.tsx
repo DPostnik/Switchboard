@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { t } from '../i18n'
 import { s } from '../i18n/strings'
 import { commands, limits, utf8Length } from '../protocol/commands'
+import { uiActions, UIElementID } from '../telemetry/uiActions'
 import {
   availableHandoffAgents,
   effortMenuOptions,
@@ -168,12 +169,14 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
   const dismiss = () => {
     if (locked) return
     setEditing(false)
+    uiActions.record({ element: UIElementID.handoffDismiss, action: 'dismiss', category: 'handoff', friction: 'handoff_dismissed', project: chat.project, chat: chat.id, target: proposal.id })
     void engine.perform(() => commands.dismissHandoff(base, chat.id, proposal.id))
   }
 
   const launch = () => {
     if (!canLaunch) return
     setEditing(false)
+    uiActions.record({ element: UIElementID.handoffLaunch, action: 'click', category: 'handoff', project: activeProjectID, chat: chat.id, target: proposal.id })
     void engine.perform(() => commands.launchHandoff(base, chat.id, {
       id: proposal.id,
       project: activeProjectID,

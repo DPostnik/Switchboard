@@ -47,6 +47,7 @@ public struct MarkdownCode: Equatable, Sendable {
     public var lineCount: Int { text.isEmpty ? 0 : text.components(separatedBy: "\n").count }
     public var isShell: Bool { ["sh", "bash", "zsh", "shell", "console", "terminal", "fish"].contains(language?.lowercased() ?? "") }
     public var isDiff: Bool { ["diff", "patch"].contains(language?.lowercased() ?? "") }
+    public var isMermaid: Bool { (language?.lowercased() ?? "") == "mermaid" }
 
     /// Box drawing or an ASCII grid: wrapped lines would break the picture, so such blocks are not wrapped.
     public var isDrawing: Bool {
@@ -57,7 +58,7 @@ public struct MarkdownCode: Equatable, Sendable {
 
     /// The table a whole block draws with characters (`┌─┬─┐`, `+---+`, psql output); Markdown source stays code.
     public var drawnTable: MarkdownTable? {
-        guard closed, !isDiff, !["markdown", "md"].contains(language?.lowercased() ?? "") else { return nil }
+        guard closed, !isDiff, !isMermaid, !["markdown", "md"].contains(language?.lowercased() ?? "") else { return nil }
         return MarkdownTable.drawn(text)
     }
 

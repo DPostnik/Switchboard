@@ -164,10 +164,13 @@ final class TableBox: NSObject {
         return false
     }
 
-    /// Images are looked up on disk at render time (the file may appear or change later), so they are always rendered.
+    /// Images and Mermaid diagrams are resolved asynchronously or on disk, so they are never cached in `TranscriptRenderCache`.
     static func isCacheable(_ block: MarkdownBlock) -> Bool {
-        if case .image = block { return false }
-        return true
+        switch block {
+        case .image: return false
+        case .code(let code) where code.isMermaid: return false
+        default: return true
+        }
     }
 
     /// The open blocks of this item whose keys were numbered from `start`; nested blocks consume numbers too.
@@ -318,6 +321,39 @@ final class TableBox: NSObject {
     }
 
     private mutating func renderCode(_ code: MarkdownCode, into result: NSMutableAttributedString, indent: CGFloat, tail: CGFloat) {
+        // Mermaid diagrams render visually once streaming finishes; while streaming or on syntax error they show raw code.
+        // Both views consume the same toggle key and copy index so later blocks keep theirs when toggled.
+        var mermaidKey: String?
+        var mermaidError: String?
+        if code.isMermaid {
+            let key = nextKey("m")
+            let isStreaming = !code.closed || view.streamingItemID == item.id
+            if isStreaming {
+                if view.streamingItemID == item.id { view.mermaidDeferred.insert(item.id) }
+            } else {
+                let showSource = view.expandedBlocks.contains(key)
+                let diagramWidth = max(200, width - 10 - (indent + Self.cardPadding) + (tail - Self.cardPadding) - 2)
+                let cached = MermaidRenderer.shared.cachedResult(for: code.text, theme: view.theme, maxWidth: diagramWidth)
+                switch cached {
+                case .rendered(let image, _, let size) where !showSource:
+                    renderMermaidCard(code: code, image: image, imageSize: size, toggleKey: key,
+                                      into: result, indent: indent, tail: tail)
+                    return
+                case nil where !showSource:
+                    let targetID = item.id
+                    let targetView = view
+                    MermaidRenderer.shared.requestRender(source: code.text, theme: view.theme, maxWidth: diagramWidth) { _ in
+                        targetView.rerenderItem(id: targetID)
+                    }
+                    renderMermaidPendingCard(code: code, toggleKey: key, into: result, indent: indent, tail: tail)
+                    return
+                case .failed(let error):
+                    mermaidError = error
+                default:
+                    mermaidKey = key
+                }
+            }
+        }
         // A table drawn with characters reads as a native table; its original text is one click away.
         // Both views take the same keys and copy indices, so later blocks keep theirs when the view switches.
         var tableKey: String?
@@ -365,6 +401,18 @@ final class TableBox: NSObject {
             .font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: AppPalette.ns.muted
         ])
         let headerLink: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: AppPalette.ns.accentDeep]
+        if let mermaidKey {
+            header.append(NSAttributedString(string: "   ", attributes: [.font: NSFont.systemFont(ofSize: 11)]))
+            header.append(NSAttributedString(string: L10n.text("Диаграмма", "Diagram"), attributes: headerLink.merging([
+                .link: "app-toggle:" + mermaidKey,
+                .toolTip: L10n.text("Показать визуальную диаграмму Mermaid", "Show rendered Mermaid diagram")
+            ]) { $1 }))
+            header.append(NSAttributedString(string: "   ", attributes: [.font: NSFont.systemFont(ofSize: 11)]))
+            header.append(NSAttributedString(string: L10n.text("Открыть", "Expand"), attributes: headerLink.merging([
+                .link: "app-mermaid-open", .blockCopy: code.text,
+                .toolTip: L10n.text("Открыть диаграмму в отдельном окне с масштабированием", "Open diagram in a separate zoomable window")
+            ]) { $1 }))
+        }
         if let tableKey {
             header.append(NSAttributedString(string: "   ", attributes: [.font: NSFont.systemFont(ofSize: 11)]))
             header.append(NSAttributedString(string: L10n.text("Показать таблицей", "Show as table"), attributes: headerLink.merging([
@@ -398,6 +446,20 @@ final class TableBox: NSObject {
             $0.lineSpacing = 0; $0.minimumLineHeight = 22
         }, after: 8, before: 6)
         result.addAttribute(.rightTabInset, value: -(tail - pad), range: headerRange)
+
+        if let mermaidError {
+            let notice = NSMutableAttributedString()
+            let icon = NSTextAttachment()
+            icon.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold).applying(.init(hierarchicalColor: AppPalette.ns.problemInk)))
+            icon.bounds = NSRect(x: 0, y: -2, width: 13, height: 13)
+            notice.append(NSAttributedString(attachment: icon))
+            notice.append(NSAttributedString(
+                string: " " + L10n.text("Ошибка диаграммы Mermaid: ", "Mermaid diagram error: ") + mermaidError,
+                attributes: [.font: NSFont.systemFont(ofSize: 11.5, weight: .medium), .foregroundColor: AppPalette.ns.problemInk]
+            ))
+            append(notice, to: result, style: paragraph(indent + pad, tail - pad) { $0.lineSpacing = 2 }, after: 8)
+        }
 
         // Body: highlighted, optionally numbered, diff lines tinted.
         let text = shown.joined(separator: "\n")
@@ -454,6 +516,82 @@ final class TableBox: NSObject {
         }
         result.addAttribute(.codeCard, value: key, range: NSRange(location: start, length: result.length - start))
         appendSpacer(to: result, height: 20)
+    }
+
+    private mutating func renderMermaidCard(code: MarkdownCode, image: NSImage, imageSize: NSSize, toggleKey: String,
+                                            into result: NSMutableAttributedString, indent: CGFloat, tail: CGFloat) {
+        let cardKey = nextKey("c")
+        let index = copyIndex; copyIndex += 1
+        let start = result.length
+        let pad = Self.cardPadding
+        appendMermaidHeader(code: code, toggleKey: toggleKey, copyIndex: index, canExpand: true,
+                            into: result, indent: indent, tail: tail)
+
+        let maxWidth = max(160, width - 10 - (indent + pad) + (tail - pad) - 2)
+        let maxHeight: CGFloat = 520
+        let natural = imageSize.width > 0 && imageSize.height > 0 ? imageSize : image.size
+        let scale = min(1, maxWidth / max(1, natural.width), maxHeight / max(1, natural.height))
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = NSRect(x: 0, y: 0, width: (natural.width * scale).rounded(), height: (natural.height * scale).rounded())
+        let bodyLine = NSMutableAttributedString(attachment: attachment)
+        bodyLine.addAttributes([
+            .link: "app-mermaid-open",
+            .blockCopy: code.text,
+            .toolTip: L10n.text("Нажмите, чтобы увеличить диаграмму", "Click to expand diagram")
+        ], range: NSRange(location: 0, length: bodyLine.length))
+        append(bodyLine, to: result, style: paragraph(indent + pad, tail - pad) { $0.lineSpacing = 0 }, after: 4)
+        result.addAttribute(.codeCard, value: cardKey, range: NSRange(location: start, length: result.length - start))
+        appendSpacer(to: result, height: 20)
+    }
+
+    private mutating func renderMermaidPendingCard(code: MarkdownCode, toggleKey: String,
+                                                   into result: NSMutableAttributedString, indent: CGFloat, tail: CGFloat) {
+        let cardKey = nextKey("c")
+        let index = copyIndex; copyIndex += 1
+        let start = result.length
+        let pad = Self.cardPadding
+        appendMermaidHeader(code: code, toggleKey: toggleKey, copyIndex: index, canExpand: false,
+                            into: result, indent: indent, tail: tail)
+        let pending = NSAttributedString(string: L10n.text("Отрисовка диаграммы…", "Rendering diagram…"), attributes: [
+            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: AppPalette.ns.muted
+        ])
+        append(pending, to: result, style: paragraph(indent + pad, tail - pad) { $0.lineSpacing = 2 }, after: 4)
+        result.addAttribute(.codeCard, value: cardKey, range: NSRange(location: start, length: result.length - start))
+        appendSpacer(to: result, height: 20)
+    }
+
+    private mutating func appendMermaidHeader(code: MarkdownCode, toggleKey: String, copyIndex index: Int, canExpand: Bool,
+                                              into result: NSMutableAttributedString, indent: CGFloat, tail: CGFloat) {
+        let pad = Self.cardPadding
+        let small = NSFont.systemFont(ofSize: 11, weight: .medium)
+        let headerLink: [NSAttributedString.Key: Any] = [.font: small, .foregroundColor: AppPalette.ns.accentDeep]
+        let header = NSMutableAttributedString(string: "mermaid", attributes: [.font: small, .foregroundColor: AppPalette.ns.muted])
+        header.append(NSAttributedString(string: "   ", attributes: [.font: small]))
+        header.append(NSAttributedString(string: L10n.text("Исходник", "Source"), attributes: headerLink.merging([
+            .link: "app-toggle:" + toggleKey,
+            .toolTip: L10n.text("Показать исходный код Mermaid", "Show Mermaid source code")
+        ]) { $1 }))
+        if canExpand {
+            header.append(NSAttributedString(string: "   ", attributes: [.font: small]))
+            header.append(NSAttributedString(string: L10n.text("Открыть", "Expand"), attributes: headerLink.merging([
+                .link: "app-mermaid-open", .blockCopy: code.text,
+                .toolTip: L10n.text("Открыть диаграмму в отдельном окне с масштабированием", "Open diagram in a separate zoomable window")
+            ]) { $1 }))
+        }
+        header.append(NSAttributedString(string: "\t", attributes: [.font: small]))
+        let feedback = view.copyFeedback.flatMap { $0.id == item.id && $0.block == index ? $0.succeeded : nil }
+        header.append(view.copyControl(
+            feedback: feedback,
+            description: L10n.text("Скопировать код Mermaid", "Copy Mermaid source"),
+            label: L10n.text("Копировать", "Copy"),
+            tint: AppPalette.ns.accentDeep,
+            attributes: [.link: "app-block-copy", .blockCopy: code.text, .quoteIndex: index]
+        ))
+        let headerRange = append(header, to: result, style: paragraph(indent + pad, tail - pad) {
+            $0.lineSpacing = 0; $0.minimumLineHeight = 22
+        }, after: 8, before: 6)
+        result.addAttribute(.rightTabInset, value: -(tail - pad), range: headerRange)
     }
 
     private mutating func renderQuote(_ text: String, into result: NSMutableAttributedString, indent: CGFloat, tail: CGFloat) {

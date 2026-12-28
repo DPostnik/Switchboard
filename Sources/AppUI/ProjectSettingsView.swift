@@ -87,6 +87,21 @@ struct ProjectSettingsView: View {
     @State private var autonomyPrepareCommand: String
     @State private var autonomyHotspots: String
     @State private var autonomyProtectedPaths: String
+    @State private var memoryScopeKind: MemoryScopeChoice
+    @State private var memorySharedSlug: String
+
+    private enum MemoryScopeChoice: String, CaseIterable, Identifiable {
+        case isolated, personal, shared, off
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .isolated: return L10n.text("Изолированный (по умолчанию)", "Isolated (default)")
+            case .personal: return L10n.text("Личный (personal)", "Personal (personal)")
+            case .shared: return L10n.text("Общий скоуп…", "Shared scope…")
+            case .off: return L10n.text("Выключено для проекта", "Off for this project")
+            }
+        }
+    }
 
     init(model: WorkspaceModel, project: Project, section: Pane = .roles) {
         self.model = model; self.project = project
@@ -114,6 +129,20 @@ struct ProjectSettingsView: View {
         _autonomyPrepareCommand = State(initialValue: project.autonomyVerifyPrepareCommand ?? "")
         _autonomyHotspots = State(initialValue: (project.autonomyHotspots ?? []).joined(separator: "\n"))
         _autonomyProtectedPaths = State(initialValue: (project.autonomyProtectedPaths ?? []).joined(separator: "\n"))
+        switch project.resolvedMemoryScope {
+        case .isolated:
+            _memoryScopeKind = State(initialValue: .isolated)
+            _memorySharedSlug = State(initialValue: "")
+        case .personal:
+            _memoryScopeKind = State(initialValue: .personal)
+            _memorySharedSlug = State(initialValue: "")
+        case .shared(let slug):
+            _memoryScopeKind = State(initialValue: .shared)
+            _memorySharedSlug = State(initialValue: slug)
+        case .off:
+            _memoryScopeKind = State(initialValue: .off)
+            _memorySharedSlug = State(initialValue: "")
+        }
         projectServers = ProjectMCPServers.servers(projectPath: project.path)
     }
 
@@ -893,6 +922,34 @@ struct ProjectSettingsView: View {
             }
             hint(L10n.text("Одобренные серверы запускаются в чатах Claude этого проекта от твоего имени, их инструменты работают без подтверждений. Одобряй только серверы, которым доверяешь.",
                            "Approved servers start in this project’s Claude chats as your user, and their tools run without prompts. Approve only servers you trust."))
+
+            Divider().padding(.vertical, .ui(4))
+
+            VStack(alignment: .leading, spacing: .ui(8)) {
+                Text(L10n.text("Семантическая память (funes)", "Semantic memory (funes)")).font(.ui(.callout).weight(.semibold))
+                Picker(L10n.text("Скоуп памяти", "Memory scope"), selection: $memoryScopeKind) {
+                    ForEach(MemoryScopeChoice.allCases) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }
+                .pickerStyle(.menu)
+                if memoryScopeKind == .shared {
+                    TextField(L10n.text("Имя общего скоупа (например, acedia или client-acme)",
+                                        "Shared scope name (e.g. acedia or client-acme)"), text: $memorySharedSlug)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.ui(.callout))
+                    if !memorySharedSlug.isEmpty && SemanticMemoryScope.normalizedSharedSlug(memorySharedSlug) == nil {
+                        Text(L10n.text("Допустимы строчные латинские буквы, цифры, - и _ (1–48 символов).",
+                                       "Use lowercase ASCII letters, digits, - or _ (1–48 characters)."))
+                            .font(.ui(.caption)).foregroundStyle(AppPalette.attentionInk)
+                    }
+                }
+                hint(L10n.text(
+                    "Определяет физически отдельную папку индекса funes для этого проекта. Изолированный режим гарантирует, что клиентские проекты никогда не смешаются с личными.",
+                    "Selects the physically isolated funes index directory for this project. Isolated mode guarantees client repositories never mix with personal or other client memories."
+                ))
+            }
+            .settingsAnchor("mcp.memory", highlighted: highlightedAnchor, cornerRadius: 10)
         }
         .settingsAnchor("mcp.servers", highlighted: highlightedAnchor, cornerRadius: 10)
     }
@@ -956,6 +1013,19 @@ struct ProjectSettingsView: View {
         model.updateProjectAutonomyExecution(project.id, verifyCommand: autonomyVerifyCommand, prepareCommand: autonomyPrepareCommand,
                                              hotspots: AutonomySettingField.patterns(autonomyHotspots), protectedPaths: AutonomySettingField.patterns(autonomyProtectedPaths))
         model.updateProjectAutonomyMode(project.id, autonomyMode)
+        let resolvedScope: SemanticMemoryScope = {
+            switch memoryScopeKind {
+            case .isolated: return .isolated
+            case .personal: return .personal
+            case .off: return .off
+            case .shared:
+                if let slug = SemanticMemoryScope.normalizedSharedSlug(memorySharedSlug) {
+                    return .shared(slug)
+                }
+                return .isolated
+            }
+        }()
+        model.updateProjectMemoryScope(project.id, scope: resolvedScope)
         // A new role, sandbox choice or pattern may let waiting items start.
         model.autonomyBacklogExecutor.reconcile()
         dismiss()

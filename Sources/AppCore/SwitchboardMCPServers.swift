@@ -9,10 +9,11 @@ public enum SwitchboardMCPServers {
     public static let userChrome = AppIdentity.mcpUserChrome
     public static let chats = ChatDirectory.serverName
     public static let mail = MailBroker.serverName
+    public static let memory = AppIdentity.mcpMemory
     public static let diagnostics = AppIdentity.mcpDiagnostics
     public static let pythonExecutable = "/usr/bin/python3"
     public static let disabledExecutable = "/usr/bin/false"
-    public static let allAppServers: Set<String> = [browser, chats, userChrome, mail]
+    public static let allAppServers: Set<String> = [browser, chats, userChrome, mail, memory]
 
     /// Whether a session is permitted to attach `switchboard_user_chrome`.
     public static func userChromeAllowed(enabled: Bool, permissions: AgentPermissionProfile,
@@ -66,6 +67,12 @@ public enum SwitchboardMCPServers {
         return MailBroker.serverArguments(resources: resources, grant: grant)
     }
 
+    /// Arguments (after `/usr/bin/python3`) for `switchboard_memory` (`FunesRuntime/server.py`) when granted.
+    public static func memoryArguments(resources: URL?, grant: AgentMemoryGrant?,
+                                       maxObservationBytes: Int? = nil) -> [String]? {
+        SemanticMemoryPolicy.serverArguments(resources: resources, grant: grant, maxObservationBytes: maxObservationBytes)
+    }
+
     /// Arguments (after `/usr/bin/python3`) for `switchboard_chats` (`-I` isolates sys.path).
     public static func chatDirectoryArguments(_ arguments: [String]?, maxObservationBytes: Int? = nil,
                                               allowEmpty: Bool = false) -> [String]? {
@@ -83,7 +90,7 @@ public enum SwitchboardMCPServers {
     /// and approved project `.mcp.json` servers. Only `switchboard_browser` and `switchboard_chats` are pre-allowed.
     public static func claudeMCPArguments(browser: [String]? = nil, project: [String: JSONValue] = [:],
                                           chats: [String]? = nil, userChrome: [String]? = nil,
-                                          mail: [String]? = nil) throws -> [String] {
+                                          mail: [String]? = nil, memory: [String]? = nil) throws -> [String] {
         var servers = project
         func stdio(_ args: [String]) -> JSONValue {
             .object(["type": .string("stdio"), "command": .string(pythonExecutable), "args": .array(args.map(JSONValue.string))])
@@ -92,8 +99,11 @@ public enum SwitchboardMCPServers {
         if let mail { servers[Self.mail] = stdio(mail) }
         if let browser { servers[Self.browser] = stdio(browser) }
         if let chats = chatDirectoryArguments(chats, allowEmpty: true) { servers[Self.chats] = stdio(chats) }
+        if let memory { servers[Self.memory] = stdio(memory) }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
-        let allowed = (browser == nil ? [] : ["mcp__" + Self.browser]) + (chats == nil ? [] : ["mcp__" + Self.chats])
+        let allowed = (browser == nil ? [] : ["mcp__" + Self.browser])
+            + (chats == nil ? [] : ["mcp__" + Self.chats])
+            + (memory == nil ? [] : ["mcp__" + Self.memory])
         return ["--mcp-config", String(decoding: try encoder.encode(JSONValue.object(["mcpServers": .object(servers)])), as: UTF8.self)]
             + (allowed.isEmpty ? [] : ["--allowedTools", allowed.joined(separator: ",")])
     }
@@ -160,6 +170,18 @@ public enum SwitchboardMCPServers {
         return .object(config)
     }
 
+    /// Codex `mcp_servers.switchboard_memory` override.
+    public static func codexMemoryConfiguration(_ base: JSONValue, resources: URL?,
+                                                grant: AgentMemoryGrant?) -> JSONValue {
+        var config = base.object
+        if let args = memoryArguments(resources: resources, grant: grant) {
+            config["mcp_servers.\(memory)"] = codexEnabledEntry(arguments: args, required: false, toolTimeoutSeconds: 60)
+        } else {
+            config["mcp_servers.\(memory)"] = codexDisabledEntry(toolTimeoutSeconds: 60)
+        }
+        return .object(config)
+    }
+
     // MARK: - ACP `ExternalSandboxServer` map
 
     /// App-owned MCP servers for an ACP session, applying Antigravity's inline observation budget.
@@ -167,7 +189,7 @@ public enum SwitchboardMCPServers {
         permissions: AgentPermissionProfile?, scheduled: Bool,
         browserResources: URL?, browserRoot: URL, browserGrant: BrowserProfileGrant?,
         resources: URL?, userChromeEnabled: Bool, userChromeGrant: AgentUserChromeGrant?,
-        mailGrant: AgentMailGrant?, chatDirectory: [String]?,
+        mailGrant: AgentMailGrant?, memoryGrant: AgentMemoryGrant? = nil, chatDirectory: [String]?,
         maxObservationBytes: Int? = BrowserGuidance.antigravityObservationBudgetBytes
     ) -> [String: ExternalSandboxServer] {
         var servers: [String: ExternalSandboxServer] = [:]
@@ -183,6 +205,9 @@ public enum SwitchboardMCPServers {
             if let args = mailArguments(permissions: permissions, resources: resources, grant: mailGrant) {
                 servers[mail] = ExternalSandboxServer(command: pythonExecutable, arguments: args)
             }
+        }
+        if let args = memoryArguments(resources: resources, grant: memoryGrant, maxObservationBytes: maxObservationBytes) {
+            servers[memory] = ExternalSandboxServer(command: pythonExecutable, arguments: args)
         }
         if let args = chatDirectoryArguments(chatDirectory, maxObservationBytes: maxObservationBytes) {
             servers[chats] = ExternalSandboxServer(command: pythonExecutable, arguments: args)

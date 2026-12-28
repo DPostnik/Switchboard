@@ -166,6 +166,8 @@ import AppCore
             dismissHandoffPlanStep(planID: planID, stepID: stepID)
             return
         }
+        recordUIAction(elementID: UIElementID.handoffDismiss, action: .dismiss, category: .handoff,
+                       frictionSignal: .handoffDismissed, targetID: id)
         HandoffProposalInbox.remove(id, directory: handoffProposalDirectory)
         refreshHandoffProposals()
     }
@@ -184,6 +186,8 @@ import AppCore
                                model: String? = nil, effort: String? = nil, roleAddOns: [String]? = nil,
                                skipVerifyBuild: Bool = false,
                                title: String, prompt: String, useWorktree: Bool, openAfterLaunch: Bool) async -> Chat? {
+        recordUIAction(elementID: UIElementID.handoffLaunch, action: .click, category: .handoff,
+                       projectID: projectID, targetID: id)
         if case .launched(let chat) = await launchHandoffProposalOutcome(
             id, projectID: projectID, agent: agent, roleID: roleID, model: model, effort: effort, roleAddOns: roleAddOns,
             skipVerifyBuild: skipVerifyBuild,
@@ -535,6 +539,7 @@ import AppCore
             let chromeGrant = try await UserChromeControl.shared.grant(chat: reservedID, projectRoot: workingDirectory,
                 allowed: state.userChromeEnabled != false && permissions.effective.browser == .appAndUserChrome)
             let mailGrant = try await MailBroker.shared.grant(chat: reservedID, connectors: permissions.effective.connectors, scheduled: false)
+            let memoryGrant = initialMemoryGrant(project: targetProject, roleID: resolvedRole.id, scheduled: false)
             noteChatReferences(chatID: reservedID, text: fullPrompt)
 
             // Point of no return: persist `.launching` immediately before `createSession`. The plan leaves the queue in the same
@@ -554,6 +559,7 @@ import AppCore
 
             let session = try await client.createSession(projectPath: workingDirectory, permissions: permissions,
                                                          model: model, route: route, userChromeGrant: chromeGrant, mailGrant: mailGrant,
+                                                         memoryGrant: memoryGrant,
                                                          chatDirectory: initialChatDirectoryArguments(id: reservedID, agent: agent, projectPath: workingDirectory, projectID: targetProject.id, projectName: targetProject.name, permissions: permissions, roleID: resolvedRole.id))
             if deferredSessionModelValidation {
                 await refreshModels(agent)

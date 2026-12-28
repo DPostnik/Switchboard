@@ -82,6 +82,8 @@ import AgentContract
             SettingsProposalInbox.remove(id, directory: settingsProposalDirectory); refreshSettingsProposals(); return
         }
         let chat = review.requestingChat(in: state.chats)?.id
+        recordUIAction(elementID: UIElementID.settingsProposalAllow, action: .click, category: .approval,
+                       projectID: review.projects.first?.projectID, chatID: chat, targetID: id)
         // Decided before the change, for the requesting chat's kind only: app-side facts, never the proposal's text.
         let outcome = SettingsProposalOutcome.afterApply(review, notes: chat == nil ? [] : proposalBoundaryNotes(review))
         if state.apply(review) {
@@ -93,7 +95,10 @@ import AgentContract
     }
     func rejectSettingsProposal(_ id: String) {
         refreshSettingsProposals()
-        let chat = settingsProposals.first { $0.id == id }?.requestingChat(in: state.chats)?.id
+        let review = settingsProposals.first { $0.id == id }
+        let chat = review?.requestingChat(in: state.chats)?.id
+        recordUIAction(elementID: UIElementID.settingsProposalDeny, action: .dismiss, category: .approval,
+                       frictionSignal: .proposalDenied, projectID: review?.projects.first?.projectID, chatID: chat, targetID: id)
         finishSettingsProposal(id, chat: chat, outcome: .rejected)
     }
     /// Exactly once: the file goes first, and only a proposal whose file is gone continues its chat, so a second click,

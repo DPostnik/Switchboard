@@ -2060,6 +2060,14 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.takeoverOptOutChatPrefix + chat, kind: controlKind,
                     text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
     }
+    public static func uiActions(owner: String, device: String, project: String, session: String, events: [RemoteUIActionEvent]) throws -> Self {
+        guard !session.isEmpty, session.utf8.count <= UIActionEvent.maxTokenBytes,
+              !events.isEmpty, events.count <= RemoteControl.maxUIActionsPerBatch else { throw RemoteFailure.invalidCommand }
+        try events.forEach { try $0.validate() }
+        let control = RemoteControl(action: RemoteControl.uiActions, events: events)
+        return Self(owner: owner, device: device, project: project, chat: RemoteControl.uiActionsChatPrefix + session, kind: controlKind,
+                    text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
+    }
     public func control() throws -> RemoteControl {
         guard kind == Self.controlKind, text.utf8.count <= RemoteControl.textBytes,
               let control = try? JSONDecoder().decode(RemoteControl.self, from: Data(text.utf8)) else { throw RemoteFailure.invalidCommand }
@@ -2204,9 +2212,70 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         return text + "\n\n" + L10n.text("Прикреплённые фотографии (открой для обработки):", "Attached photos (open to process):") + "\n" + paths.joined(separator: "\n")
     }
 }
+/// One privacy-safe Web UI interaction event sent in a `RemoteControl.uiActions` batch.
+public struct RemoteUIActionEvent: Codable, Sendable, Equatable {
+    /// Epoch timestamp in milliseconds from the Web client.
+    public var ts: Double
+    public var session: String
+    public var screen: String
+    public var element: String
+    public var action: String
+    public var category: String
+    public var friction: String?
+    public var project: String?
+    public var chat: String?
+    public var target: String?
+    public var outcome: String?
+    public var durationMs: Int?
+
+    public init(ts: Double, session: String, screen: String, element: String, action: String, category: String,
+                friction: String? = nil, project: String? = nil, chat: String? = nil, target: String? = nil,
+                outcome: String? = nil, durationMs: Int? = nil) {
+        self.ts = ts; self.session = session; self.screen = screen; self.element = element
+        self.action = action; self.category = category; self.friction = friction
+        self.project = project; self.chat = chat; self.target = target; self.outcome = outcome; self.durationMs = durationMs
+    }
+
+    public func validate() throws {
+        guard ts.isFinite, ts > 0,
+              !session.isEmpty, session.utf8.count <= UIActionEvent.maxTokenBytes,
+              !screen.isEmpty, screen.utf8.count <= UIActionEvent.maxTokenBytes,
+              !element.isEmpty, element.utf8.count <= UIActionEvent.maxIdentifierBytes,
+              UIActionKind(rawValue: action) != nil,
+              UIActionCategory(rawValue: category) != nil else { throw RemoteFailure.invalidCommand }
+        if let friction, UIFrictionSignal(rawValue: friction) == nil { throw RemoteFailure.invalidCommand }
+        if let project, UUID(uuidString: project) == nil { throw RemoteFailure.invalidCommand }
+        if let chat, chat.utf8.count > UIActionEvent.maxIdentifierBytes { throw RemoteFailure.invalidCommand }
+        if let target, target.utf8.count > UIActionEvent.maxIdentifierBytes { throw RemoteFailure.invalidCommand }
+        if let outcome, outcome.utf8.count > UIActionEvent.maxTokenBytes { throw RemoteFailure.invalidCommand }
+        if let durationMs, durationMs < 0 || durationMs > 86_400_000 { throw RemoteFailure.invalidCommand }
+    }
+
+    public func toUIActionEvent() -> UIActionEvent? {
+        guard let kind = UIActionKind(rawValue: action),
+              let cat = UIActionCategory(rawValue: category) else { return nil }
+        return UIActionEvent(
+            date: Date(timeIntervalSince1970: ts / 1000.0),
+            surface: .web,
+            sessionID: session,
+            screen: screen,
+            elementID: element,
+            action: kind,
+            category: cat,
+            frictionSignal: friction.flatMap(UIFrictionSignal.init(rawValue:)),
+            projectID: project.flatMap(UUID.init(uuidString:)),
+            chatID: chat,
+            targetID: target,
+            outcome: outcome,
+            durationMs: durationMs
+        )
+    }
+}
+
 /// Payload of a `control` command. `WorkspaceModel.executeRemote` rejects an action it does not know.
 public struct RemoteControl: Codable, Sendable, Equatable {
     public static let textBytes = 65_536
+    public static let maxUIActionsPerBatch = 50
     public static let runJob = "run_job"
     public static let jobChatPrefix = "job:"
     public static let cardAction = "card_action"
@@ -2226,6 +2295,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let setIdleTakeoverOptOut = "set_idle_takeover_opt_out"
     /// Synthetic chat column prefix for idle takeover opt-out commands (`takeover-opt-out:<chatID>`).
     public static let takeoverOptOutChatPrefix = "takeover-opt-out:"
+    /// Batched privacy-safe Web UI interaction events for local UX friction analysis.
+    public static let uiActions = "ui_actions"
+    /// Synthetic chat column prefix for Web UI action batches (`ui-actions:<sessionID>`).
+    public static let uiActionsChatPrefix = "ui-actions:"
     public var action: String
     public var job: String?
     public var card: String?
@@ -2242,8 +2315,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var typing: Bool?
     /// Target opt-out flag for `set_idle_takeover_opt_out`.
     public var disabled: Bool?
-    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil) {
-        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled
+    /// Batched UI interaction events for `ui_actions`.
+    public var events: [RemoteUIActionEvent]?
+    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, events: [RemoteUIActionEvent]? = nil) {
+        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.events = events
     }
 }
 public enum RemoteFailure: Error, LocalizedError {

@@ -179,7 +179,7 @@ def load(path):
         return None
 
 
-ALLOWED_MODULES = ("_common", "chats", "jobs", "projects", "usage", "ledger", "host_tools", "handoff", "backlog", "archive", "chat_control", "limits")
+ALLOWED_MODULES = ("_common", "chats", "jobs", "projects", "usage", "ledger", "host_tools", "handoff", "backlog", "archive", "chat_control", "limits", "ui_actions")
 STANDALONE_MODULES = ("_common", "host_tools", "handoff", "backlog", "archive", "chat_control")
 _SIBLING_CACHE = {}
 
@@ -354,6 +354,28 @@ GET_ACCOUNT_LIMITS_TOOL = {
     "annotations": {"readOnlyHint": True},
 }
 
+QUERY_UI_ACTIONS_TOOL = {
+    "name": "query_ui_actions",
+    "description": "Read-only queries over local ui-actions.sqlite (Mac + Web UI actions, timing, multi-step flows, and UX friction signals; "
+                   "modes: summary, events, flows). Contains only stable element/screen IDs and timestamps — no message text or secrets.",
+    "inputSchema": {"type": "object", "properties": {
+        "mode": {"type": "string", "enum": ["summary", "events", "flows"]},
+        "since": {"type": "string", "description": "YYYY-MM-DD or ISO-8601 start (inclusive)"},
+        "until": {"type": "string", "description": "YYYY-MM-DD (inclusive local day) or ISO-8601 end (exclusive)"},
+        "surface": {"type": "string", "enum": ["mac", "web"]},
+        "screen": {"type": "string"},
+        "element_id": {"type": "string"},
+        "category": {"type": "string"},
+        "friction_signal": {"type": "string"},
+        "friction_only": {"type": "boolean"},
+        "session_id": {"type": "string"},
+        "project": {"type": "string", "description": "Filter by project name or UUID"},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+        "offset": {"type": "integer", "minimum": 0}},
+        "additionalProperties": False},
+    "annotations": {"readOnlyHint": True},
+}
+
 APP_STATE_TOOLS = [
     LIST_SCHEDULED_JOBS_TOOL,
     GET_SCHEDULED_JOB_TOOL,
@@ -361,6 +383,7 @@ APP_STATE_TOOLS = [
     USAGE_SUMMARY_TOOL,
     QUERY_CAPABILITY_LEDGER_TOOL,
     GET_ACCOUNT_LIMITS_TOOL,
+    QUERY_UI_ACTIONS_TOOL,
 ]
 
 SCHEDULE_ENGINES = ["codex", "claude", "antigravity"]
@@ -1499,6 +1522,10 @@ def handle(request, options):
                 if not app_state_available(options):
                     raise ValueError("Unknown tool")
                 result = load_sibling("limits").get_account_limits(_runtime_context(options), arguments)
+            elif name == "query_ui_actions":
+                if not app_state_available(options):
+                    raise ValueError("Unknown tool")
+                result = load_sibling("ui_actions").query_ui_actions(_runtime_context(options), arguments)
             else:
                 raise ValueError("Unknown tool")
         except (ValueError, TypeError, OSError, RuntimeError, subprocess.SubprocessError, plistlib.InvalidFileException) as error:
@@ -1506,7 +1533,7 @@ def handle(request, options):
         compact = getattr(options, "max_observation_bytes", None) is not None and name in (
             "list_chats", "read_chat", "search_chats", "chat_outline", "read_messages", "inspect_chat",
             "list_scheduled_jobs", "get_scheduled_job", "create_scheduled_job", "update_scheduled_job",
-            "get_project_settings", "usage_summary", "query_capability_ledger", "list_backlog", "get_account_limits",
+            "get_project_settings", "usage_summary", "query_capability_ledger", "list_backlog", "get_account_limits", "query_ui_actions",
         )
         encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":")) if compact else json.dumps(result, ensure_ascii=False)
         return {"content": [{"type": "text", "text": encoded}]}

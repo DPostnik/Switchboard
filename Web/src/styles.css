@@ -946,6 +946,33 @@ button:disabled { cursor: default; }
 .code-block pre { margin: 0; overflow-x: auto; scrollbar-width: thin; }
 .code-block pre code { display: block; background: none; padding: 0; border-radius: 0; font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
 
+.mermaid-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mermaid-action {
+  display: inline-flex; align-items: center; border: none; background: transparent; padding: 2px 6px;
+  border-radius: 6px; color: var(--accent-deep); font-size: 12px; font-weight: 500; cursor: pointer;
+}
+.mermaid-action:hover { background: color-mix(in srgb, var(--accent-deep) 12%, transparent); }
+.mermaid-diagram {
+  overflow-x: auto; padding: 8px 4px 4px; cursor: zoom-in; scrollbar-width: thin;
+  display: flex; justify-content: center;
+}
+.mermaid-diagram svg { display: block; max-width: 100%; height: auto; }
+.mermaid-diagram:focus-visible { outline: 2px solid var(--ring); border-radius: 8px; }
+.mermaid-status { font-size: 12.5px; color: var(--muted); padding: 8px 2px 4px; }
+.mermaid-error {
+  margin: 0 0 8px; padding: 7px 10px; border-radius: 8px; font-size: 12px; line-height: 1.4;
+  background: var(--problem-wash); color: var(--problem-ink); border: 1px solid color-mix(in srgb, var(--problem) 25%, transparent);
+}
+.mermaid-lightbox-panel { width: min(1040px, 100%); height: min(760px, calc(100dvh - 40px)); }
+.mermaid-lightbox-body { align-items: flex-start; justify-content: flex-start; }
+.mermaid-lightbox-canvas { margin: auto; padding: 12px; }
+.mermaid-lightbox-canvas svg { display: block; max-width: none; height: auto; }
+.mermaid-lightbox-source {
+  width: 100%; margin: 0; padding: 14px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border);
+  overflow: auto; font-family: var(--mono); font-size: 13px; line-height: 1.55; white-space: pre-wrap;
+}
+.mermaid-zoom-controls { display: inline-flex; align-items: center; gap: 4px; }
+
 .table-wrap { margin: 0 0 16px; overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; scrollbar-width: thin; max-width: 100%; }
 .markdown table { border-collapse: collapse; width: 100%; font-size: 14px; line-height: 1.45; }
 .markdown th, .markdown td { padding: 7px 10px; text-align: left; vertical-align: top; border-top: 1px solid var(--border); }

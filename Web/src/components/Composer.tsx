@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent,
 import { language } from '../i18n'
 import { s } from '../i18n/strings'
 import { commands, limits, utf8Length } from '../protocol/commands'
+import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { appendDictatedText } from '../protocol/dictation'
 import { expandPastedTexts, withPastedTexts } from '../protocol/pastedText'
 import { chatKey } from '../protocol/receipts'
@@ -192,9 +193,15 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
     const sent = engine.perform(() => {
       const build = () => {
         switch (action) {
-          case 'queue': return commands.queue(base, chat.id, body)
-          case 'interrupt': return commands.interrupt(base, chat.id, chat.turn ?? '', body)
-          default: return waiting ? commands.queue(base, chat.id, body) : commands.send(base, chat.id, body, chat.turn)
+          case 'queue':
+            uiActions.record({ element: UIElementID.chatQueue, action: 'submit', category: 'chat', project: chat.project, chat: chat.id })
+            return commands.queue(base, chat.id, body)
+          case 'interrupt':
+            uiActions.record({ element: UIElementID.chatInterrupt, action: 'submit', category: 'chat', friction: 'turn_interrupted', project: chat.project, chat: chat.id })
+            return commands.interrupt(base, chat.id, chat.turn ?? '', body)
+          default:
+            uiActions.record({ element: waiting ? UIElementID.chatQueue : UIElementID.chatSend, action: 'submit', category: 'chat', project: chat.project, chat: chat.id })
+            return waiting ? commands.queue(base, chat.id, body) : commands.send(base, chat.id, body, chat.turn)
         }
       }
       const value = build()
@@ -222,7 +229,10 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
       if (sentOriginal) refreshDelivery()
     } else if (built && !(drafts.get(key) ?? '')) setDraft(text)
   }
-  const stop = () => void engine.perform(() => commands.stop(base, chat.id, chat.turn))
+  const stop = () => {
+    uiActions.record({ element: UIElementID.chatInterrupt, action: 'cancel', category: 'chat', friction: 'turn_interrupted', project: chat.project, chat: chat.id })
+    void engine.perform(() => commands.stop(base, chat.id, chat.turn))
+  }
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Escape' && voiceActiveHere) {

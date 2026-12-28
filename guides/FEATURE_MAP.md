@@ -36,6 +36,7 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | --- | --- |
 | Active chat screen & cards (экран чата, полоски, карточки) | `Sources/AppUI/ChatView.swift`, `Sources/AppUI/ChatStates.swift`, `Sources/AppUI/ChatActivityStrip.swift` |
 | Native transcript, markdown & tables (транскрипт, сообщения, таблицы) | `Sources/AppTranscript/NativeTranscript.swift`, `Sources/AppTranscript/TranscriptMarkdown.swift`, `Sources/AppTranscript/TranscriptTables.swift` |
+| Mermaid diagrams in transcript & viewer window (диаграммы Mermaid, схемы) | `Sources/AppTranscript/TranscriptMermaid.swift`, `Sources/AppTranscript/TranscriptMermaidWindow.swift` |
 | Tool call cards & activity detail (карточки тулов, детали шагов) | `Sources/AppTranscript/TranscriptToolCalls.swift`, `Sources/AppTranscript/TranscriptActivityDetail.swift`, `Sources/AppCore/ToolCallPresentation.swift` |
 | Transcript minimap & scroll/reading position (миникарта, прокрутка) | `Sources/AppTranscript/TranscriptMinimap.swift`, `Sources/AppTranscript/TranscriptReadingPositions.swift` |
 | Compaction divider & context window (компактификация, размер контекста) | `Sources/AppTranscript/TranscriptCompactionDivider.swift`, `Sources/AppCore/ContextCompaction.swift`, `Sources/AppCore/AgentModelContext.swift` |
@@ -92,6 +93,7 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | Account limits & auto-resume (лимиты, квоты, автопродолжение) | `Sources/AppUI/AccountLimitsView.swift`, `Sources/AppUI/LimitResumeViews.swift`, `Sources/AppUI/LimitResumeScheduling.swift`, `Sources/AppUI/AccountLimitsSnapshotHandling.swift`, `Sources/AppCore/AccountLimitsSnapshot.swift`, `ChatDirectoryRuntime/limits.py` |
 | Chat archive, summaries & auto-archive (архив чатов, саммари) | `Sources/AppUI/ArchiveView.swift`, `Sources/AppUI/ArchiveSummaries.swift`, `Sources/AppUI/AutoArchive.swift` |
 | Full-text chat search (поиск по чатам) | `Sources/AppUI/ChatSearch.swift`, `Sources/AppCore/ChatSearchIndex.swift`, `ChatDirectoryRuntime/chats.py` |
+| Local semantic memory (`funes`, `switchboard_memory`, семантическая память) | `Sources/AppCore/SemanticMemory.swift`, `Sources/AppUI/SemanticMemorySettingsView.swift`, `FunesRuntime/server.py` |
 
 ## 8. Browsers & Connectors
 
@@ -130,6 +132,7 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | Codex adapter (адаптер Codex) | `Sources/CodexAdapter/CodexIntegration.swift`, `Sources/CodexAdapter/CodexClient.swift`, `Sources/CodexAdapter/CodexEvents.swift` |
 | Antigravity / ACP adapter (адаптер Antigravity, ACP) | `Sources/ACPAdapter/ACPIntegration.swift`, `Sources/ACPAdapter/ACPConnection.swift`, `Sources/ACPAdapter/ACPTurn.swift` |
 | Unified app logs & diagnostics (логи приложения, диагностика) | `Sources/AppUI/AppLog.swift`, `ChatDirectoryRuntime/host_tools.py` |
+| Local UI action & UX friction tracking (трекинг действий UI, анализ трения) | `Sources/AppCore/UIActionLedger.swift`, `Sources/AppUI/WorkspaceModel+UIActions.swift`, `Web/src/telemetry/uiActions.ts`, `ChatDirectoryRuntime/ui_actions.py` |
 
 ## 11. Web & Mobile Remote
 
@@ -139,6 +142,7 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | Mobile push & realtime transport (пуши на телефон, realtime) | `Sources/AppUI/MobilePushCenter.swift`, `Sources/AppCore/MobileRemote.swift`, `Sources/AppCore/MobileRealtime.swift` |
 | Web app shell, sidebar, settings & overview (веб-версия, мобильный веб, обзор, настройки) | `Web/src/App.tsx`, `Web/src/components/Workspace.tsx`, `Web/src/components/OverviewPage.tsx`, `Web/src/components/DecisionsModal.tsx`, `Web/src/components/SettingsPage.tsx` |
 | Web chat view, composer, sheets & handoff cards (чат и поле ввода в вебе) | `Web/src/components/ChatView.tsx`, `Web/src/components/Composer.tsx`, `Web/src/components/HandoffCard.tsx`, `Web/src/components/HandoffPlanCard.tsx`, `Web/src/components/SheetModal.tsx` |
+| Web Mermaid diagrams & zoom lightbox (диаграммы Mermaid в вебе) | `Web/src/components/MermaidBlock.tsx`, `Web/src/components/mermaid.ts` |
 | Web sync engine, reachability & PWA (синхронизация, офлайн, PWA) | `Web/src/sync/engine.ts`, `Web/src/components/useReachability.ts`, `Web/src/pwa.ts` |
 
 ## 12. MCP Runtimes & Repo Tooling

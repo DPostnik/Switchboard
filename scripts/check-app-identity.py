@@ -87,6 +87,7 @@ WHOLE_FILES = {
     'Assets/AppIcon/prompt.txt': 'history: the prompt that made the icon',
     'supabase/migrations/202609280005_photo_cleanup_cron.sql': 'an applied migration never changes',
     'Sources/FringeProtocol/FringeProtocol.swift': 'vendored from the Fringe repository',
+    'Assets/Mermaid/mermaid.min.js': 'vendored third-party Mermaid JS bundle',
     'scripts/check-app-identity.py': 'this list',
 }
 

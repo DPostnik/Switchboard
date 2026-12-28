@@ -1,0 +1,208 @@
+import Foundation
+import AppCore
+import AgentContract
+
+@MainActor extension WorkspaceModel {
+    var semanticMemoryPaths: SemanticMemoryPaths {
+        SemanticMemoryPaths(appDataRoot: Locations.root)
+    }
+
+    /// Resolves the Channel 3 `switchboard_memory` grant for an existing chat, or `nil` if disabled/excluded.
+    func memoryGrant(for id: String, scheduled: Bool = false) -> AgentMemoryGrant? {
+        guard let chat = chat(id) else { return nil }
+        let project = state.projects.first { $0.id == chat.projectID }
+        let roleID = project.map { chat.resolvedRole(in: $0, catalog: roleCatalog).id }
+        let isAutonomousWorker = roleID == AgentRoleID.autonomyBacklogWorker
+            || roleID == AgentRoleID.autonomyFixWorker
+            || chat.autonomyBacklogItemKey != nil
+        return SemanticMemoryPolicy.grant(
+            enabled: state.isSemanticMemoryEnabled,
+            project: project,
+            isCoordinator: chat.isCoordinator,
+            scheduled: scheduled,
+            isAutonomousWorker: isAutonomousWorker,
+            isAuditChat: chat.isWakeupAudit,
+            isChatSearch: chat.chatSearch == true,
+            paths: semanticMemoryPaths
+        )
+    }
+
+    /// Resolves the Channel 3 `switchboard_memory` grant before a new session is created.
+    func initialMemoryGrant(project: Project, roleID: String? = nil, scheduled: Bool = false,
+                            coordinator: Bool = false, autonomousBacklog: Bool = false) -> AgentMemoryGrant? {
+        let isAutonomousWorker = autonomousBacklog
+            || roleID == AgentRoleID.autonomyBacklogWorker
+            || roleID == AgentRoleID.autonomyFixWorker
+        return SemanticMemoryPolicy.grant(
+            enabled: state.isSemanticMemoryEnabled,
+            project: project,
+            isCoordinator: coordinator,
+            scheduled: scheduled,
+            isAutonomousWorker: isAutonomousWorker,
+            isAuditChat: false,
+            isChatSearch: false,
+            paths: semanticMemoryPaths
+        )
+    }
+
+    func setSemanticMemoryEnabled(_ enabled: Bool) {
+        let next: Bool? = enabled ? true : nil
+        guard state.semanticMemoryEnabled != next else { return }
+        state.semanticMemoryEnabled = next
+        persist()
+        if !enabled {
+            semanticMemorySyncTask?.cancel()
+            semanticMemorySyncTask = nil
+        }
+        refreshSemanticMemoryStatus()
+        if enabled {
+            scheduleSemanticMemorySync(debounceSeconds: 5)
+        }
+    }
+
+    func updateProjectMemoryScope(_ projectID: UUID, scope: SemanticMemoryScope) {
+        guard let index = state.projects.firstIndex(where: { $0.id == projectID }) else { return }
+        let normalized: SemanticMemoryScope? = (scope == .isolated) ? nil : scope
+        guard state.projects[index].memoryScope != normalized else { return }
+        state.projects[index].memoryScope = normalized
+        persist()
+        if state.isSemanticMemoryEnabled {
+            scheduleSemanticMemorySync(debounceSeconds: 5)
+        }
+    }
+
+    func refreshSemanticMemoryStatus() {
+        let enabled = state.isSemanticMemoryEnabled
+        let lock = SemanticMemoryRuntimeLock.load(resources: Bundle.main.resourceURL)
+        let indexer = semanticMemoryIndexer
+        Task { [weak self] in
+            let status = await indexer.inspectStatus(enabled: enabled, lock: lock)
+            await MainActor.run {
+                self?.semanticMemoryStatus = status
+            }
+        }
+    }
+
+    /// Explicit user-triggered one-time download & verification of the pinned `funes` binary and model weights.
+    func installSemanticMemoryRuntime() {
+        guard semanticMemoryStatus.state != .installing else { return }
+        semanticMemoryStatus.state = .installing
+        semanticMemoryStatus.message = nil
+        let indexer = semanticMemoryIndexer
+        let resources = Bundle.main.resourceURL
+        let enabled = state.isSemanticMemoryEnabled
+        let lock = SemanticMemoryRuntimeLock.load(resources: resources)
+        Task { [weak self] in
+            do {
+                try await indexer.installRuntime(resources: resources)
+                let status = await indexer.inspectStatus(enabled: enabled, lock: lock)
+                await MainActor.run {
+                    self?.semanticMemoryStatus = status
+                    if self?.state.isSemanticMemoryEnabled == true {
+                        self?.scheduleSemanticMemorySync(debounceSeconds: 2)
+                    }
+                }
+            } catch {
+                var status = await indexer.inspectStatus(enabled: enabled, lock: lock)
+                status.state = .error
+                status.message = error.localizedDescription
+                await MainActor.run {
+                    self?.semanticMemoryStatus = status
+                }
+            }
+        }
+    }
+
+    /// Schedules a debounced export + background `funes index` pass (does not hold app restart).
+    func scheduleSemanticMemorySync(debounceSeconds: Double = 90) {
+        guard state.isSemanticMemoryEnabled else { return }
+        semanticMemorySyncTask?.cancel()
+        semanticMemorySyncTask = Task { [weak self] in
+            if debounceSeconds > 0 {
+                try? await Task.sleep(for: .seconds(debounceSeconds))
+            }
+            guard !Task.isCancelled else { return }
+            await self?.runSemanticMemorySync(bypassLoadCheck: false)
+        }
+    }
+
+    func syncSemanticMemoryNow() {
+        guard state.isSemanticMemoryEnabled else { return }
+        semanticMemorySyncTask?.cancel()
+        semanticMemorySyncTask = Task { [weak self] in
+            await self?.runSemanticMemorySync(bypassLoadCheck: false)
+        }
+    }
+
+    private func runSemanticMemorySync(bypassLoadCheck: Bool) async {
+        guard state.isSemanticMemoryEnabled else { return }
+        let projectsByID = Dictionary(uniqueKeysWithValues: state.projects.map { ($0.id, $0) })
+        let candidates = state.chats.filter { chat in
+            !chat.isCoordinator && !chat.isWakeupAudit && chat.chatSearch != true
+                && chat.autonomyBacklogItemKey == nil && chat.nativeSession != nil
+        }
+        var sources: [SemanticMemoryExporter.ChatSource] = []
+        for start in stride(from: 0, to: candidates.count, by: 8) {
+            let batch = Array(candidates[start..<min(start + 8, candidates.count)])
+            let blobs = (try? await store.transcriptBlobs(conversationIDs: batch.map(\.id))) ?? [:]
+            for chat in batch {
+                guard let project = projectsByID[chat.projectID],
+                      let scopeDir = project.resolvedMemoryScope.directoryName(projectID: project.id),
+                      let data = blobs[chat.id] else { continue }
+                let harness = chat.nativeSession?.connection.agent.rawValue ?? "switchboard"
+                sources.append(.init(
+                    chatID: chat.id,
+                    projectID: project.id,
+                    projectPath: project.path,
+                    scopeDirectory: scopeDir,
+                    harness: harness,
+                    updatedAt: chat.updated,
+                    transcriptData: data
+                ))
+            }
+        }
+        let paths = semanticMemoryPaths
+        let exportSummary: SemanticMemoryExporter.ExportSummary
+        do {
+            exportSummary = try await Task.detached(priority: .utility) {
+                try SemanticMemoryExporter.sync(sources: sources, paths: paths)
+            }.value
+        } catch {
+            semanticMemoryStatus.state = .error
+            semanticMemoryStatus.message = error.localizedDescription
+            return
+        }
+        let scopesToIndex = exportSummary.exportedScopes.sorted()
+        guard !scopesToIndex.isEmpty else {
+            refreshSemanticMemoryStatus()
+            return
+        }
+        semanticMemoryStatus.state = .indexing
+        semanticMemoryStatus.message = nil
+        var deferred = false
+        var lastError: String?
+        for scope in scopesToIndex {
+            guard !Task.isCancelled, state.isSemanticMemoryEnabled else { break }
+            let outcome = await semanticMemoryIndexer.indexScope(directoryName: scope, bypassLoadCheck: bypassLoadCheck)
+            switch outcome {
+            case .deferredBusy:
+                deferred = true
+            case .failed(let msg):
+                lastError = msg
+            case .indexed, .skippedEmpty, .skippedNotInstalled, .skippedAlreadyRunning:
+                break
+            }
+        }
+        let lock = SemanticMemoryRuntimeLock.load(resources: Bundle.main.resourceURL)
+        var status = await semanticMemoryIndexer.inspectStatus(enabled: state.isSemanticMemoryEnabled, lock: lock)
+        if let lastError, !lastError.isEmpty {
+            status.state = .error
+            status.message = lastError
+        } else if deferred {
+            status.state = .deferredBusy
+            status.message = L10n.text("Индексация отложена: Mac занят другой тяжёлой задачей.",
+                                       "Indexing deferred: Mac is busy with another heavy task.")
+        }
+        semanticMemoryStatus = status
+    }
+}

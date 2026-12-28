@@ -106,6 +106,8 @@ import AppCore
         let item = attention.open.first { $0.id == id }
         guard let resolved = await changeAttention({ $0.resolve(id) }) else { return false }
         if resolved {
+            recordUIAction(elementID: UIElementID.overviewAttentionResolve, action: .dismiss, category: .card,
+                           projectID: item?.threadID.flatMap { chat($0)?.projectID }, chatID: item?.threadID, targetID: id.uuidString.lowercased())
             // The same failure is an event too (`overviewAutonomyDecisions`).
             if item?.kind == .runProblem, let job = item?.jobID { autonomyIntake.resolveOverviewEvent(episodeKey: Self.routineEpisodeKey(job)) }
             removeAttentionNotifications([id])

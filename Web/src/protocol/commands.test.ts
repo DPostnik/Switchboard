@@ -474,5 +474,18 @@ describe('handoff plan commands', () => {
     expect(optOut.chat).toBe('takeover-opt-out:chat-1')
     expect(JSON.parse(optOut.text)).toEqual({ action: 'set_idle_takeover_opt_out', chat: 'chat-1', disabled: true })
     validateCommand(optOut)
+
+    const uiBatch = commands.uiActions(base, 'web-sess-1', [{
+      ts: 1760000000000,
+      session: 'web-sess-1',
+      screen: 'chat',
+      element: 'chat.send',
+      action: 'submit',
+      category: 'chat',
+    }])
+    expect(uiBatch.kind).toBe('control')
+    expect(uiBatch.chat).toBe('ui-actions:web-sess-1')
+    expect(JSON.parse(uiBatch.text).action).toBe('ui_actions')
+    validateCommand(uiBatch)
   })
 })

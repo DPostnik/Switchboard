@@ -34,7 +34,7 @@ GLOB_CHARS = frozenset(('*?[]'))
 # "App code": the inputs of scripts/build-app.sh. A change here changes the built Switchboard.app, so it must end with
 # the new build installed and the app restarted. `RunningBuild.isAppCode` in the app has the same list; a Swift test
 # compares them.
-APP_CODE_DIRS = ('Sources', 'Assets', 'BrowserRuntime', 'ChatDirectoryRuntime', 'MailRuntime', 'NonoRuntime',
+APP_CODE_DIRS = ('Sources', 'Assets', 'BrowserRuntime', 'ChatDirectoryRuntime', 'FunesRuntime', 'MailRuntime', 'NonoRuntime',
                  'SandboxRuntime', 'UserChromeExtension', 'UserChromeRuntime', 'WatchdogRuntime', 'Skills',
                  '.agents/skills/cross-review')
 APP_CODE_FILES = frozenset(('Package.swift', 'Package.resolved', 'VERSION', 'app-identity.json',

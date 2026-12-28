@@ -113,6 +113,8 @@ export const autoReadyChatPrefix = 'auto-ready:'
 export const presenceChatPrefix = 'presence:'
 /** Synthetic chat column of a `control` command toggling per-chat idle takeover opt-out. */
 export const takeoverOptOutChatPrefix = 'takeover-opt-out:'
+/** Synthetic chat prefix for batched privacy-safe Web UI interaction events (`ui-actions:<sessionID>`). */
+export const uiActionsChatPrefix = 'ui-actions:'
 export const progressRefreshPrefix = 'progress-refresh:'
 export const crossReviewDismissPrefix = 'cross-review-dismiss:'
 export const handoffDismissPrefix = 'handoff-dismiss:'
@@ -304,6 +306,12 @@ export const commands = {
   setIdleTakeoverOptOut(base: Base, chat: string, disabled: boolean): RemoteCommand {
     return make(base, takeoverOptOutChatPrefix + chat, 'control', {
       text: JSON.stringify({ action: 'set_idle_takeover_opt_out', chat, disabled }),
+    })
+  },
+  /** Sends a privacy-safe batch of Web UI interaction events to the Mac's local UX ledger. */
+  uiActions(base: Base, session: string, events: unknown[]): RemoteCommand {
+    return make(base, uiActionsChatPrefix + session, 'control', {
+      text: JSON.stringify({ action: 'ui_actions', events }),
     })
   },
   /** Requests an immediate live progress digest refresh on the Mac for the observed running turn. */
