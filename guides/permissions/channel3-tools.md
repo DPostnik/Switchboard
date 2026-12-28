@@ -451,7 +451,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     `autonomyBacklogGroomed` and `autonomyBacklogAutoReadyPromoted`, one row per item asked about.
 - **Backlog execution (E4.2-E4.4, 2026-12-27, `AutonomyBacklogExecutor`, `AutonomyDeploymentCoordinator`, `AutonomyConflictGraph`, `AutonomyLedger`, `AutonomyLaunchGate`):**
   in a project with `autonomyMode` of `branchOnly` or higher, one worker per item that the user made `ready` or that passed rollout-safe `.groomerReadyLight` (gated by `backlogAutoReadyLightEnabled` + `groomedAt >= autoReadyLightEnabledAt`). For `.groomerReadyLight` runs, the real `git diff` is re-checked for `protectedPaths` and `<= 5` changed files before verify, merge and deploy (violations quarantine and open a Decisions event). The result is a branch
-  that waits in Overview; only `fullCycle` of Switchboard itself also installs and publishes it (below).
+  that waits in Overview; only `fullCycle` goes on without the user (below).
   - **Standalone clone (`AutonomyBacklogClone`):** a repository of its own with the last 50 commits and no remote, under the worktrees
     folder. `accessProject` makes it the project folder of the chat, so the worker reaches neither the user's repository nor its `.git`.
     It also drops every extra folder that is the repository, lies in it or holds it, and every one that is the clone or holds it (such as
@@ -468,7 +468,16 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   - **Delivery is the user's click (`branchOnly`):** Switchboard goes through `verify-project.py`; another project gets a local merge, and a push is a
     separate click that needs the `github` set (D3). An unverified branch needs a second confirmation, and an edited item blocks the merge.
   - **Temporary cap (2026-12-28):** `AutonomyBacklogExecutor.hostFullCycleCap` keeps Switchboard's own branches at `branchOnly`.
-  - **`fullCycle` (E4.4):** only for the project this app is built from, and only while `autonomyWatchdogStatus()` is `current`.
+  - **`fullCycle` of another project (2026-12-29):** a branch that passed `Project.autonomyVerifyCommand` is merged into its base branch on this
+    Mac; an unverified one waits for the user. The files are inspected again right before the merge. A dirty folder, another checked-out branch or an
+    unfinished merge postpones it; a base that moved sends the branch through the check again (3 times at most). With the `github` set the
+    base branch is pushed once (`autonomyAutoPublishAllowed`), with every local commit on it; a failed push is left to the user.
+  - **Repair by a worker (2026-12-29):** a conflict with the base branch or a failed build uses the attempts that are left (2 per `epoch`). For a
+    conflict the app fetches the new base commit into the clone as `autonomy-base`, without a remote. The worker's files are compared
+    with that commit only when the user's repository has it on the base branch.
+  - **Texts and media of Switchboard:** `isNonCodeDiff` (`design/`, `media/`, `guides/`, `docs/`, `changelog.d/`, top-level `*.md`; never
+    `protected-paths.json`) needs no test and no restart. The review, the protected paths and the `github` and `apple-signing` sets still apply.
+  - **`fullCycle` of Switchboard (E4.4):** only for the project this app is built from, and only while `autonomyWatchdogStatus()` is `current`.
     Otherwise the branch waits for the user, and Overview says why. The security gate, the checks and the independent review pass before the build.
     - **Independent review:** only a provider other than the worker's judges a change. Without one, or after 24 hours without its quota, the branch
       stays `branchOnly` with `skippedReview`. The user's confirmed click (`installAndPublish`) sends it the same way: drain, watchdog, observation.

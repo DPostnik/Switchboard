@@ -19,6 +19,22 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 
+class FingerprintTests(unittest.TestCase):
+    def test_the_shims_of_one_nono_process_do_not_change_the_toolchain(self):
+        def identity(path):
+            done = subprocess.CompletedProcess([], 0, stdout='1', stderr='')
+            with tempfile.TemporaryDirectory() as checkout, patch.dict(os.environ, {'PATH': path}), \
+                    patch.object(module.subprocess, 'run', return_value=done), patch.object(module.platform, 'platform', return_value='test'):
+                return module.fingerprint(Path(checkout))
+        plain = identity('/usr/bin:/bin')
+        self.assertEqual(plain['environment']['PATH'], '/usr/bin:/bin')
+        for root in ('/private/tmp', '/tmp'):
+            for name in ('11-22-ab', '33-44-cd'):
+                self.assertEqual(identity(f'{root}/nono-tool-sandbox-{name}/shims:/usr/bin:/bin'), plain)
+        for other in ('/opt/tools:/usr/bin:/bin', '/tmp/nono-tool-sandbox-1/other:/usr/bin:/bin', '/tmp/x/nono-tool-sandbox-1/shims:/usr/bin:/bin'):
+            self.assertNotEqual(identity(other)['environment'], plain['environment'])
+
+
 class CommandPolicyTests(unittest.TestCase):
     def test_clone_fallback_removes_only_its_partial_copy(self):
         with tempfile.TemporaryDirectory() as directory:

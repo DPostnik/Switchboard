@@ -601,6 +601,14 @@ enum AutonomyGit {
     nonisolated static func isWebOnlyDiff(_ files: [String], changelogFragment: String?) -> Bool {
         hasWebFiles(files) && !hasNonWebCode(files, changelogFragment: changelogFragment)
     }
+    /// Texts and media that neither the app, the Web app, the tests nor a script use. Any other path counts as code.
+    nonisolated static func isNonCodeDiff(_ files: [String], changelogFragment: String?) -> Bool {
+        !files.isEmpty && files.allSatisfy { file in
+            // The one file of `guides` that is built into the app.
+            guard file != AutonomyProtectedPaths.repositoryPath else { return false }
+            return file == changelogFragment || ["design/", "media/", "guides/", "docs/", "changelog.d/"].contains(where: file.hasPrefix) || !file.contains("/") && file.hasSuffix(".md")
+        }
+    }
     nonisolated static func editsWebDependencies(_ files: [String]) -> Bool { files.contains("Web/package.json") || files.contains(webLock) }
     private nonisolated static let webLock = "Web/package-lock.json"
 

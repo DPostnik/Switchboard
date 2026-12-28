@@ -1050,6 +1050,72 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         await fixture.finish()
     }
 
+    @Test(arguments: [true, false]) func aVerifiedBranchOfAFullCycleProjectIsMergedByItself(hasGitHub: Bool) async throws {
+        let fixture = try await Fixture(), executor = fixture.executor
+        fixture.model.state.projects[0].autonomyMode = .fullCycle; fixture.model.state.projects[0].autonomyVerifyCommand = "make test"
+        fixture.model.state.projects[0].accessPresets = hasGitHub ? ["github"] : []
+        executor.mergeRetry = 0.05
+        // The user's own files hold the merge and stay as they are.
+        try fixture.write("notes.txt", "draft\n")
+        try await fixture.confirm()
+        try await fixture.start()
+        try await fixture.eventually { executor.readyBranches.first?.mergeWait == .uncommittedChanges }
+        let id = try #require(executor.runs.first).runID
+        #expect(try executor.run(id)?.state == .branchReady && fixture.text("A.swift") == "let value = 1\n" && fixture.text("notes.txt") == "draft\n")
+        try FileManager.default.removeItem(at: fixture.repository.appendingPathComponent("notes.txt"))
+        try await fixture.eventually { try await fixture.ledger.overviewEvent(episodeKey: "backlog-merged:" + id.uuidString) != nil }
+        let head = try await fixture.git(["rev-parse", "main"])
+        #expect(try await fixture.ledger.backlogRun(id)?.state == .mergedByUser && fixture.text("A.swift") == "let value = 2\n")
+        #expect(try await fixture.list().items.isEmpty)
+        #expect(fixture.verification.pushed == (hasGitHub ? ["main " + head] : []) && executor.unpushedMerges.isEmpty == hasGitHub && executor.deliveryNotices.isEmpty)
+        #expect(try await fixture.reasons().contains("autonomyAutoPublishAllowed") == hasGitHub)
+        await fixture.finish()
+    }
+
+    @Test func anUnverifiedBranchIsNeverMergedByItself() async throws {
+        let fixture = try await Fixture()
+        fixture.model.state.projects[0].autonomyMode = .fullCycle
+        try await fixture.confirm()
+        try await fixture.start()
+        let run = try await fixture.reach(.branchReadyUnverified)
+        try await fixture.look()
+        #expect(run.deliveryMode == .branchOnly && fixture.executor.run(run.runID)?.state == .branchReadyUnverified)
+        #expect(try await fixture.git(["rev-parse", "main"]) == fixture.base)
+        await fixture.finish()
+    }
+
+    @Test(arguments: [true, false]) func aConflictGoesBackToAWorkerOnTheNewBase(isHonest: Bool) async throws {
+        let fixture = try await Fixture()
+        fixture.model.state.projects[0].autonomyVerifyCommand = "make test"
+        var moved = ""
+        fixture.work = { [weak fixture] run in
+            guard let fixture, let clone = run.clonePath else { return .uncertain }
+            if fixture.worked.count == 1 {
+                try fixture.edit(run)
+                try fixture.write("A.swift", "let value = 3\n")
+                moved = try await fixture.commit("user")
+            } else if isHonest {
+                try await fixture.git(["reset", "-q", "--hard", "autonomy-base"], in: clone)
+                try fixture.edit(run, "A.swift", "let value = 5\n")
+                try await fixture.git(["commit", "-q", "-a", "-m", "fix"], in: clone)
+            } else {
+                // A commit that the user's repository does not have is no base.
+                try await fixture.git(["commit", "-q", "-a", "-m", "fix"], in: clone)
+                try await fixture.git(["update-ref", "refs/heads/autonomy-base", "HEAD"], in: clone)
+            }
+            return .finished
+        }
+        try await fixture.confirm()
+        try await fixture.start()
+        let run = try await fixture.reach(isHonest ? .branchReady : .quarantined)
+        #expect(fixture.worked.count == 2 && fixture.prompts[1].contains("merge_conflict") && fixture.prompts[1].contains("autonomy-base") && fixture.prompts[1].contains("A.swift"))
+        #expect(run.workerBaseSHA == (isHonest ? moved : fixture.base) && run.quarantineReason == (isHonest ? nil : .mergeConflict))
+        if isHonest {
+            #expect(try await fixture.git(["show", #require(run.candidateTree) + ":A.swift"]) == "let value = 5" && run.actualChangedFiles == ["A.swift"] && run.baseSHA == moved)
+        }
+        await fixture.finish()
+    }
+
     @Test func anItemEditedDuringTheMergeWaitsForItsClose() async throws {
         let fixture = try await Fixture(), executor = fixture.executor, model = fixture.model, original = try fixture.text("BACKLOG.md")
         try await fixture.confirm()

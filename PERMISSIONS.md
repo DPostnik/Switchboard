@@ -200,7 +200,8 @@ Do not reopen these without the user. Full specifications live in the topic guid
 - **Backlog execution (2026-12-27, project mode `branchOnly` or higher):** `AutonomyBacklogExecutor` runs user-confirmed `ready` and eligible `.groomerReadyLight` items (re-checking real `git diff` for `protectedPaths` and <=5 files before merge/deploy -> Decisions), as `autonomy-backlog-worker`
   (chat role without `github`/`apple-signing`/connectors/add-ons/secrets; closed for Operator, Reader or no sandbox), in a standalone clone (no extra folder that is or holds the clone or the repository); the user merges. `AutonomyLaunchGate`, conflict locks,
   `ChatDirectory` guard (no restart, control or backlog writes); `CoordinatorAccessHandling` never answers its cards, a `PendingAction` quarantines (`channel3-tools.md`).
-  `fullCycle` (Switchboard only, current watchdog): the app builds, restarts when idle, watches 10 min and publishes; new autonomous work waits at most 45 min for it.
+  `fullCycle` in Switchboard (current watchdog): the app builds, restarts when idle, watches 10 min and publishes; new autonomous work waits at most 45 min for it. Texts and media are published without a restart.
+  `fullCycle` in another project (2026-12-29): a branch that passed `autonomyVerifyCommand` is merged on this Mac and, with the `github` set, pushed.
 - **Other standing decisions:** sub-agents inherit parent rights; newer stored rights fail closed on
   downgrade; other surfaces (dictation, Web, plans, cross-review, backlog, cards) live in section 5 guides.
 

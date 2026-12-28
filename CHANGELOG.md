@@ -4,6 +4,7 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed `Verify & Publish` failing with `command_failed`; in full-cycle mode, changes to texts and media in Switchboard and verified branches of other projects are now delivered by themselves, an agent gets the remaining attempts to repair merge conflicts and failed builds, and errors are told in plain words.
 - Web: a page opened while a new version is being deployed no longer stays without styles; it reloads itself once.
 - Web Overview: the labels of backlog cards follow the language of the site instead of the language of the Mac app, and an unverified branch has a warning label instead of a green one.
 - Fixed My Chrome refusing every tab command with `invalid_request` in chats started on the Web: the extension now accepts their chat IDs. Update the extension files in Settings > Browser > My Chrome and reload the extension in Chrome.

@@ -584,6 +584,8 @@ public struct AutonomyBacklogRun: Codable, Hashable, Sendable {
     public var awaitingWindowSince: Date?
     /// Stable code: why an installed build was not published.
     public var unpublishedReason: String?
+    /// One short, redacted line of the command that failed last, such as a compiler error.
+    public var lastFailureDetail: String?
     /// The restart back to the previous build.
     public var revertNonce: String?
     /// The redacted end of the last test run, for the independent review; only while `AutonomyBacklogExecutionState.keepsTestLog`.

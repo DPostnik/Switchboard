@@ -90,6 +90,51 @@ extension WorkspaceModel {
     }
 }
 
+// MARK: - Failures
+
+extension AutonomyVerificationFailure {
+    static let maximumDetail = 200
+
+    /// The last line of a log that names an error, else its last line with a word. Redacted and short.
+    static func detail(of log: String) -> String? {
+        let lines = CodingWorkerRedaction.redact(log).replacing(#/\u{1B}\[[0-9;]*m/#, with: "").split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.contains(where: \.isLetter) }
+        guard let line = lines.last(where: { line in ["Error:", "error:", "fatal:", "FAILED"].contains(where: line.contains) }) ?? lines.last else { return nil }
+        return line.count > maximumDetail ? line.prefix(maximumDetail - 1) + "…" : line
+    }
+    var detail: String? {
+        switch self {
+        case .testsFailed(let log), .commandFailed(_, let log): Self.detail(of: log)
+        default: nil
+        }
+    }
+
+    func localizedDescription(language: AppLanguage = L10n.language) -> String {
+        func with(_ text: String) -> String { detail.map { text + " " + $0 } ?? text }
+        return switch self {
+        case .notAllowed(let what): L10n.text("Проекту не хватает прав для этого шага: \(what). Проверь наборы доступа в настройках проекта.",
+                                              "The project does not have the rights for this step: \(what). Check the access sets in the project settings.", language: language)
+        case .revoked: L10n.text("Права проекта или переключатели автономии изменились, поэтому шаг остановлен.", "The project's rights or the autonomy switches changed, so the step was stopped.", language: language)
+        case .boundary: L10n.text("Песочница для проверки не запустилась.", "The sandbox for the check could not start.", language: language)
+        case .git: L10n.text("Команда Git не выполнена.", "A Git command failed.", language: language)
+        case .files: L10n.text("Не удалось подготовить файлы для проверки.", "The files for the check could not be prepared.", language: language)
+        case .staleBase: L10n.text("Основная ветка изменилась. Повтори попытку.", "The base branch has moved. Try again.", language: language)
+        case .tampered: L10n.text("Настройки или хуки Git в проекте изменились во время работы, поэтому ничего не опубликовано.", "The project's Git settings or hooks changed during the work, so nothing was published.", language: language)
+        case .queueBusy: L10n.text("Очередь проверок занята другой задачей. Повтори позже.", "Another task uses the verification queue. Try again later.", language: language)
+        case .noTests: L10n.text("Для этих изменений не нашлось тестов.", "No tests were found for this change.", language: language)
+        case .nodeModulesMismatch: AutonomyBacklogRunsView.unpublishedReason(code, language: language)
+        case .slotDisplaced: L10n.text("Очередь выпуска заняла другая сборка. Повтори позже.", "Another build took the release slot. Try again later.", language: language)
+        case .remoteUnreachable: L10n.text("Удалённый репозиторий не ответил. Проверь сеть и вход в GitHub.", "The remote repository did not answer. Check the network and the GitHub sign-in.", language: language)
+        case .testsFailed: with(L10n.text("Проверки не прошли.", "The checks failed.", language: language))
+        case .commandFailed: with(L10n.text("Сборка или публикация завершилась с ошибкой.", "The build or the publication ended with an error.", language: language))
+        case .timedOut: L10n.text("Шаг не закончился вовремя.", "The step did not finish in time.", language: language)
+        case .processesAlive: L10n.text("Процессы проверки не завершились, поэтому результат не принят.", "Processes of the check did not end, so its result does not count.", language: language)
+        case .bundle: L10n.text("Готовая сборка не прошла проверку.", "The finished build did not pass its check.", language: language)
+        case .uncertain: L10n.text("Неизвестно, дошла ли публикация. Проверь удалённый репозиторий.", "It is unknown whether the push arrived. Check the remote repository.", language: language)
+        }
+    }
+}
+
 // MARK: - Executor
 
 /// Does the backlog items that the user made `ready`: one worker in its own checkout per item, then the app's checks, then a branch
@@ -195,8 +240,10 @@ extension WorkspaceModel {
         let isVerified: Bool, isStaleBase: Bool, isSwitchboard: Bool
         /// The app can install and watch this build before it publishes it.
         let installs: Bool
-        /// The change reaches its users without a new build of the app.
+        /// The change reaches its users without a new build of the app: the Web app alone, or texts and media.
         var isWebOnly = false
+        /// Why the app has not merged the branch by itself yet.
+        var mergeWait: ActionFailure?
         var canDeliver: Bool { !run.isSupersededContent }
         var skippedReview: Bool { run.skippedReview == true }
         /// Another provider approved these very files.
@@ -213,6 +260,16 @@ extension WorkspaceModel {
     enum ActionFailure: LocalizedError, Equatable {
         case unavailable, backlogUnreadable, itemChanged, notConfirmed, recheckStarted, confirmationNeeded, otherBranch(String), uncommittedChanges, operationInProgress, mergeConflict
         case checksFailed, baseTestsFailing, baseMoved, protectedFiles, noIdentity, checkRunning, noGitHub, uncertainPush, noPreviousBuild, failed(String)
+        case verification(AutonomyVerificationFailure)
+
+        static func from(_ failure: AutonomyVerificationFailure) -> Self {
+            switch failure {
+            case .staleBase: .baseMoved
+            case .queueBusy: .checkRunning
+            case .uncertain: .uncertainPush
+            default: .verification(failure)
+            }
+        }
         var errorDescription: String? { localizedDescription(language: L10n.language) }
         func localizedDescription(language: AppLanguage) -> String {
             switch self {
@@ -236,6 +293,8 @@ extension WorkspaceModel {
             case .noGitHub: L10n.text("В проекте не включён набор доступа GitHub.", "The GitHub access set is off in this project.", language: language)
             case .uncertainPush: L10n.text("Неизвестно, дошла ли публикация. Проверь удалённый репозиторий.", "It is unknown whether the push arrived. Check the remote repository.", language: language)
             case .noPreviousBuild: L10n.text("Прошлая сборка не найдена.", "The previous build was not found.", language: language)
+            case .verification(let failure): failure.localizedDescription(language: language)
+            case .failed(let code) where AutonomyBacklogRunsView.unpublishedReasons.contains(code): AutonomyBacklogRunsView.unpublishedReason(code, language: language)
             case .failed(let code): L10n.text("Не удалось: \(code).", "Failed: \(code).", language: language)
             }
         }
@@ -270,7 +329,9 @@ extension WorkspaceModel {
     @Published private(set) var waiting: [WaitingItem] = []
     @Published private(set) var deliveryNotices: [UUID: DeliveryNotice] = [:]
     @Published private(set) var unpushedMerges: [UnpushedMerge] = []
-    /// Runs whose button the user pressed.
+    /// Why a finished branch of another project is not merged yet.
+    @Published private var mergeWaits: [UUID: ActionFailure] = [:]
+    /// Runs whose button the user pressed, or that the app merges.
     @Published private(set) var acting: Set<UUID> = []
     @Published private(set) var isReady = false
     @Published private var titles: [String: String] = [:]
@@ -332,6 +393,8 @@ extension WorkspaceModel {
     var publishRetryDelays: [TimeInterval] = [300, 900, 1800]
     var closeRetryDelay: TimeInterval = 600
     static let maximumCloseRetries = 6
+    /// When the app tries again to merge a branch, for example after the user committed the changes in the project folder.
+    var mergeRetry: TimeInterval = 300
     var soak: TimeInterval = AutonomyFixRun.soak
     var idleWindow = AutonomyIdleWindow()
     lazy var readyForRestart: () -> Bool = { [unowned model] in model.readyForRestart }
@@ -357,6 +420,7 @@ extension WorkspaceModel {
     /// The project whose candidate `verification` checks now.
     private var checkedProject: UUID?
     private var checksForUser = false
+    private var isPushingMerge = false
     private var soakTask: Task<Void, Never>?
     private var heartbeat: Task<Void, Never>?
     private var installTimer: Task<Void, Never>?
@@ -417,7 +481,8 @@ extension WorkspaceModel {
     var readyBranches: [ReadyBranch] {
         runs.filter { $0.state == .branchReady || $0.state == .branchReadyUnverified }.map { run in
             ReadyBranch(run: run, title: title(of: run), isVerified: run.state == .branchReady, isStaleBase: tips[run.projectID].map { $0 != run.baseSHA } ?? false,
-                        isSwitchboard: model.project(run.projectID).map(isSwitchboard) ?? false, installs: run.state == .branchReady && !looksWebOnly(run) && deliversFullCycle(run.projectID), isWebOnly: looksWebOnly(run))
+                        isSwitchboard: model.project(run.projectID).map(isSwitchboard) ?? false, installs: run.state == .branchReady && !needsNoRestart(run) && deliversFullCycle(run.projectID), isWebOnly: needsNoRestart(run),
+                        mergeWait: mergeWaits[run.runID])
         }
     }
     /// Full access may open the checkout unless its files or git's own files were attacked.
@@ -539,7 +604,7 @@ extension WorkspaceModel {
         watchers = [:]
         verification.stop()
         // The push has its own time limit, and the next start asks the remote; the quit does not wait for it.
-        let isPublishing = runs.contains { $0.state == .publishing && $0.deliveryMode == .fullCycle }
+        let isPublishing = isPushingMerge || runs.contains { $0.state == .publishing && $0.deliveryMode == .fullCycle }
         let running = [passTask, reviewTask].compactMap(\.self) + Array(tasks.values) + (isPublishing ? [] : [checkTask, soakTask].compactMap(\.self))
         for task in running { task.cancel() }
         if let evaluator { await evaluator.stop() }
@@ -598,9 +663,18 @@ extension WorkspaceModel {
     private func deliversFullCycle(_ id: UUID) -> Bool { wantsFullCycle(id) && deployment.watchdogStatus() == .current && model.project(id).map { missingAccess($0) == nil } ?? false }
     /// A change of the Web app needs neither the watchdog nor the signature.
     private func deliversWebOnly(_ id: UUID) -> Bool { wantsFullCycle(id) && Set(model.project(id)?.accessPresets ?? []).isSuperset(of: ["github", "node"]) }
-    private func deliversByItself(_ run: Run) -> Bool { looksWebOnly(run) ? deliversWebOnly(run.projectID) : deliversFullCycle(run.projectID) }
-    /// What the worker's own files say; `isWebOnly` reads the real change before anything depends on it.
+    /// Texts and media need no restart either, but the queue still builds them, which takes the signature.
+    private func deliversNonCode(_ id: UUID) -> Bool { wantsFullCycle(id) && Set(model.project(id)?.accessPresets ?? []).isSuperset(of: ["github", "apple-signing"]) }
+    /// A project without the rules of this app gets its verified branches merged on this Mac.
+    private func mergesByItself(_ id: UUID) -> Bool { activeProject(id).map { $0.resolvedAutonomyMode == .fullCycle && !isSwitchboard($0) } ?? false }
+    private func deliversByItself(_ run: Run) -> Bool {
+        if mergesByItself(run.projectID) { return true }
+        return looksWebOnly(run) ? deliversWebOnly(run.projectID) : looksNonCode(run) ? deliversNonCode(run.projectID) : deliversFullCycle(run.projectID)
+    }
+    /// What the worker's own files say; the real change is read before anything depends on it.
     private func looksWebOnly(_ run: Run) -> Bool { AutonomyVerificationRunner.isWebOnlyDiff(run.actualChangedFiles ?? [], changelogFragment: run.changelogFragmentPath) }
+    private func looksNonCode(_ run: Run) -> Bool { AutonomyVerificationRunner.isNonCodeDiff(run.actualChangedFiles ?? [], changelogFragment: run.changelogFragmentPath) }
+    private func needsNoRestart(_ run: Run) -> Bool { looksWebOnly(run) || looksNonCode(run) }
     private func isWebOnly(_ run: Run, tree: String, repository: String) async throws(AutonomyVerificationFailure) -> Bool {
         AutonomyVerificationRunner.isWebOnlyDiff(try await AutonomyGit.changedFiles(from: run.baseSHA, to: tree, in: repository), changelogFragment: run.changelogFragmentPath)
     }
@@ -615,7 +689,7 @@ extension WorkspaceModel {
     }
     private func deliveryNotice(_ project: Project) -> DeliveryNotice? {
         guard project.resolvedAutonomyMode == .fullCycle else { return nil }
-        guard isHost(project) else { return .otherProject }
+        guard isHost(project) else { return isSwitchboard(project) ? .otherProject : nil }
         switch deployment.watchdogStatus() {
         case .current: break
         case .notInstalled: return .watchdogMissing
@@ -1329,6 +1403,9 @@ extension WorkspaceModel {
     /// One branch name per item, so a leftover checkout can be told apart.
     static func branch(_ itemKey: String) -> String { AppIdentity.worktreeBranchPrefix + "backlog-" + itemKey.prefix(8).lowercased() }
 
+    /// The branch of a checkout that shows a worker the commit it must move its work to, and the feedback that asks for it.
+    static let baseReference = "autonomy-base", conflictFeedback = "merge_conflict"
+
     /// The item comes from a file that many can write to, so it stays data.
     static func prompt(_ item: BacklogHostItem, spec: AutonomyTaskSpec?, fragment: String?, feedback: (reason: String, text: String)?, nonce: String = CoordinatorAccessTriage.nonce()) -> String {
         struct Task: Encodable { let title: String, details: String?, preparedSummary: String?, likelyFiles: [String]? }
@@ -1360,6 +1437,10 @@ extension WorkspaceModel {
             \(CodingWorkerRedaction.redact(feedback.text))
             </check-output-\(nonce)>
             """
+            if feedback.reason == Self.conflictFeedback {
+                result += "\nThe base branch changed the same files. Its new commit is here as the local branch \(baseReference). Rebase your commits onto it, resolve the conflicts so that both changes stay, "
+                    + "and commit. Do not move or change \(baseReference)."
+            }
         }
         return result
     }
@@ -1468,9 +1549,22 @@ extension WorkspaceModel {
         throw Halt.quarantine(protected.isEmpty ? .unsafeFiles : .protectedPathViolation)
     }
 
+    /// After a conflict the worker moves its work to a newer base commit, and its files are compared with that one from then on. The checkout
+    /// only names the commit: it counts when the user's repository has it on the base branch, after the old base.
+    private func adoptMovedBase(_ id: UUID) async {
+        guard let run = run(id), let clone = run.clonePath, let project = model.project(run.projectID), AutonomyBacklogClone.tampering(in: clone) == nil,
+              let base = try? await AutonomyGit.text(["rev-parse", "--verify", "-q", "refs/heads/\(Self.baseReference)^{commit}"], in: clone), base != run.workerBaseSHA,
+              let repository = try? await AutonomyBacklogClone.locate(project).repository,
+              await model.worktrees.isAncestor(run.workerBaseSHA, of: base, in: repository) == true,
+              await model.worktrees.isAncestor(base, of: "refs/heads/" + run.baseBranch, in: repository) == true,
+              (try? await AutonomyGit.run(["merge-base", "--is-ancestor", base, "HEAD"], in: clone)) != nil else { return }
+        await move(id) { $0.workerBaseSHA = base }
+    }
+
     /// Nil when the run left the worker; else what the next attempt should correct.
     private func settle(_ id: UUID, _ result: TurnResult) async throws -> Feedback? {
         guard !isStopping else { throw Halt.quitting }
+        await adoptMovedBase(id)
         guard let run = run(id) else { throw Halt.dropped }
         let found = try await inspect(run)
         await move(id) {
@@ -1569,6 +1663,8 @@ extension WorkspaceModel {
             run = left
         }
         // The files decide first: nothing reopens a checkout that was attacked.
+        await adoptMovedBase(id)
+        run = self.run(id) ?? run
         if run.clonePath != nil, reason != .pendingAction || run.actualChangedFiles == nil {
             do {
                 let found = try await inspect(run)
@@ -1595,7 +1691,7 @@ extension WorkspaceModel {
             await move(id, to: .cancelled)
         }
     }
-    private func quarantine(_ id: UUID, _ reason: Reason) async {
+    private func quarantine(_ id: UUID, _ reason: Reason, detail: String? = nil) async {
         guard var run = run(id) else { return }
         AppLog.lifecycle.notice("Backlog run waits for the user: \(reason.rawValue, privacy: .public)")
         if provisional.contains(id) {
@@ -1607,7 +1703,7 @@ extension WorkspaceModel {
             provisional.remove(id); launching.remove(id)
             if let index = runs.firstIndex(where: { $0.runID == id }) { runs[index] = stored }
         } else {
-            await move(id, to: .quarantined) { $0.quarantineReason = reason }
+            await move(id, to: .quarantined) { $0.quarantineReason = reason; $0.lastFailureDetail = detail ?? $0.lastFailureDetail }
         }
         if run.state.holdsDeploymentLane { await releaseSlot(run, reason.rawValue) }
         await record(run, reason.rawValue, .denied, AgentCapabilityRecord.Reason.autonomyBacklogExecQuarantined)
@@ -1690,11 +1786,11 @@ extension WorkspaceModel {
     }
 
     private func check(_ id: UUID) async {
-        guard await move(id, to: .verifying, { $0.skippedReview = nil; $0.evaluationSummary = nil; $0.reviewQuotaWaitSince = nil; $0.unpublishedReason = nil }) else { return }
+        guard await move(id, to: .verifying, { $0.skippedReview = nil; $0.evaluationSummary = nil; $0.reviewQuotaWaitSince = nil; $0.unpublishedReason = nil; $0.lastFailureDetail = nil }) else { return }
         do {
             guard let run = run(id), let project = activeProject(run.projectID) else { throw AutonomyVerificationFailure.revoked }
             let place = try await AutonomyBacklogClone.locate(project)
-            try await moveToCurrentBase(id, project, place.repository)
+            do { try await moveToCurrentBase(id, project, place.repository) } catch Halt.quarantine(.mergeConflict) { return await resolveConflict(id, project, place.repository) }
             guard let run = self.run(id), let tree = run.candidateTree else { throw Halt.quarantine(.uncertainOutcome) }
             try await enforceAutoReadyDiffGate(run, base: run.baseSHA, tree: tree, repository: place.repository, project: project)
             let isHost = isSwitchboard(project)
@@ -1715,8 +1811,9 @@ extension WorkspaceModel {
                     if !AutonomyVerificationRunner.isWebOnlyDiff(files, changelogFragment: run.changelogFragmentPath) { logs.append(try await verification.runTests(candidate)) }
                     if AutonomyVerificationRunner.hasWebFiles(files) { logs.append(try await verification.runWebChecks(candidate)) }
                 } catch AutonomyVerificationFailure.noTests {
-                    // A change without a test, such as a text or a script, was not proved by a run.
-                    return await finish(id, verified: false)
+                    // A change without a test, such as a script, was not proved by a run. Texts and media have nothing to run.
+                    guard AutonomyVerificationRunner.isNonCodeDiff(files, changelogFragment: run.changelogFragmentPath) else { return await finish(id, verified: false) }
+                    logs = ["The change has no code, so no test applies to it."]
                 } catch AutonomyVerificationFailure.nodeModulesMismatch {
                     return await finish(id, verified: false, unpublishedReason: AutonomyVerificationFailure.nodeModulesMismatch.code)
                 } catch AutonomyVerificationFailure.notAllowed("node") {
@@ -1745,6 +1842,24 @@ extension WorkspaceModel {
         do { moved = try await AutonomyGit.rebase(tree, from: run.baseSHA, onto: base, in: repository) } catch { throw Halt.quarantine(.mergeConflict) }
         try await refuse(violations(project, from: base, to: moved, in: repository), run)
         await move(id) { $0.candidateTree = moved; $0.baseSHA = base }
+    }
+
+    /// The base branch changed the same lines. A worker with an attempt left moves its work to the new base commit; else the user decides.
+    private func resolveConflict(_ id: UUID, _ project: Project, _ repository: String) async {
+        guard let run = run(id), let clone = run.clonePath, AutonomyAntiSpinPolicy.allows(attempts: await attempts(run)), AutonomyBacklogClone.tampering(in: clone) == nil else {
+            return await quarantine(id, .mergeConflict)
+        }
+        do {
+            let base = try await tip(run.baseBranch, project)
+            // By address, so the checkout still has no remote.
+            _ = try await AutonomyGit.run(["fetch", "-q", "--no-tags", "--no-write-fetch-head", URL(fileURLWithPath: repository).absoluteString, base], in: clone, timeout: 600)
+            _ = try await AutonomyGit.run(["update-ref", "refs/heads/" + Self.baseReference, base], in: clone)
+            let theirs = Set(try await AutonomyGit.changedFiles(from: run.baseSHA, to: base, in: repository))
+            await tryAgain(id, .init(reason: Self.conflictFeedback, text: (run.actualChangedFiles ?? []).filter(theirs.contains).joined(separator: "\n")), spent: .mergeConflict)
+        } catch {
+            AppLog.lifecycle.error("New base not available in the backlog checkout: \((error as? AutonomyVerificationFailure)?.code ?? "failed", privacy: .public)")
+            await quarantine(id, .mergeConflict)
+        }
     }
 
     /// A list that differs from the commit is no fault of the change: the check waits until the base branch or the app changes.
@@ -1809,7 +1924,7 @@ extension WorkspaceModel {
             notBefore[id.uuidString] = Date().addingTimeInterval(retryInterval)
             await move(id, to: .queuedForVerify)
             lookAgain(after: retryInterval)
-        case AutonomyVerificationFailure.testsFailed(let log): await tryAgain(id, .init(reason: "tests_failed", text: log), spent: .testsFailed)
+        case AutonomyVerificationFailure.testsFailed(let log): await tryAgain(id, .init(reason: "tests_failed", text: log), spent: .testsFailed, detail: AutonomyVerificationFailure.detail(of: log))
         case AutonomyVerificationFailure.timedOut: await tryAgain(id, .init(reason: "checks_timed_out"), spent: .verifyTimedOut)
         default:
             // The machinery failed. After a few tries the branch goes to the user as what it is: unverified.
@@ -1823,11 +1938,11 @@ extension WorkspaceModel {
         }
     }
     /// Sends the work back to a worker, or to the user when no attempt is left.
-    private func tryAgain(_ id: UUID, _ feedback: Feedback, spent: Reason) async {
+    private func tryAgain(_ id: UUID, _ feedback: Feedback, spent: Reason, detail: String? = nil) async {
         guard let run = run(id) else { return }
         if let reason = stops.removeValue(forKey: id) { return await finishStopped(id, reason) }
-        guard AutonomyAntiSpinPolicy.allows(attempts: await attempts(run)) else { return await quarantine(id, spent) }
-        guard await move(id, to: .preparing) else { return }
+        guard AutonomyAntiSpinPolicy.allows(attempts: await attempts(run)) else { return await quarantine(id, spent, detail: detail) }
+        guard await move(id, to: .preparing, { $0.lastFailureDetail = detail }) else { return }
         feedbacks[id] = feedback
         begin(id)
     }
@@ -1979,6 +2094,8 @@ extension WorkspaceModel {
     }
     private func recoverTurn(_ run: Run) async {
         let id = run.runID, chat = run.chatID.flatMap(model.chat)
+        await adoptMovedBase(id)
+        let run = self.run(id) ?? run
         do {
             let found = try await inspect(run)
             await move(id) {
@@ -2019,7 +2136,7 @@ extension WorkspaceModel {
         let result = await deployment.publishedCommit(batch, repository: project.path, remoteMain: remoteMain)
         if let commit = result.commit {
             await deliver(id, commit: commit, as: .published)
-            if run.deliveryMode == .fullCycle, !isInstalled { await tellWebPublication(run) }
+            if run.deliveryMode == .fullCycle, !isInstalled { await tellPublication(run) }
             return
         }
         guard result.known || isInstalled else { return await quarantine(id, .uncertainOutcome) }
@@ -2043,29 +2160,29 @@ extension WorkspaceModel {
         func next(restarts: Bool = true) -> Run? {
             runs.first { run in
                 run.state == .branchReady && run.deliveryMode == .fullCycle && run.autoReadyManualReview != true && !run.isSupersededContent && !acting.contains(run.runID)
-                    && notBefore[run.runID.uuidString].map { $0 <= Date() } != false && deliversByItself(run)
-                    && (looksWebOnly(run) || restarts && (run.windowWaitSince == nil || isUserAway))
+                    && notBefore[run.runID.uuidString].map { $0 <= Date() } != false && deliversByItself(run) && !mergesByItself(run.projectID)
+                    && (needsNoRestart(run) || restarts && (run.windowWaitSince == nil || isUserAway))
             }
         }
-        guard checkTask == nil, next() != nil else { return }
+        guard checkTask == nil, !startMerge(), next() != nil else { return }
         let cooldownEnd = await deployment.backlogCooldownEnd(), restarts = cooldownEnd == nil
         if let cooldownEnd { lookAgain(after: cooldownEnd.timeIntervalSinceNow) }
         guard next(restarts: restarts) != nil else { return }
         guard model.autonomousSlotsInUse() < model.state.resolvedMaxConcurrentAutonomousWorkers, await heavyTasks() < 2 else { return lookAgain(after: min(retryInterval, 30)) }
         guard let first = next(restarts: restarts) else { return }
-        let isWebOnly = looksWebOnly(first), mayBuild = isWebOnly ? true : await mayReplaceInstalledBuild(first)
+        let isDirect = needsNoRestart(first), mayBuild = isDirect ? true : await mayReplaceInstalledBuild(first)
         guard mayBuild else {
             installedAhead.insert(first.projectID)
             notBefore[first.runID.uuidString] = Date().addingTimeInterval(remoteRetry)
             return lookAgain(after: remoteRetry)
         }
-        if !isWebOnly { installedAhead.remove(first.projectID) }
+        if !isDirect { installedAhead.remove(first.projectID) }
         guard checkTask == nil, !isStopping, !model.restartRequested, let run = next(restarts: restarts), run.runID == first.runID else { return lookAgain(after: retryInterval) }
         let owner = AutonomyDeploymentCoordinator.Owner.backlog(run.runID)
         guard deployment.claimBuild(owner) else { return lookAgain(after: retryInterval) }
         checkedProject = run.projectID
         checkTask = Task { [weak self] in
-            if isWebOnly { await self?.publishWebOnly(run.runID) } else { await self?.buildAndStage(run.runID) }
+            if isDirect { await self?.publishWithoutRestart(run.runID) } else { await self?.buildAndStage(run.runID) }
             guard let self else { return }
             self.deployment.releaseBuild(owner)
             self.checkTask = nil; self.checkedProject = nil
@@ -2106,20 +2223,24 @@ extension WorkspaceModel {
         } catch { await buildFailed(id, error) }
     }
 
-    /// Publishes a change of the Web app alone. The installed app stays as it is, so nothing waits for the user, restarts or is observed.
-    private func publishWebOnly(_ id: UUID) async {
+    /// Publishes a change of the Web app alone, or of texts and media. The installed app stays as it is, so nothing waits for the user, restarts or is observed.
+    private func publishWithoutRestart(_ id: UUID) async {
         guard await move(id, to: .verifying, from: .branchReady) else { return }
         do {
-            guard let run = run(id), let tree = run.candidateTree, let project = activeProject(run.projectID), deliversWebOnly(project.id) else { throw AutonomyVerificationFailure.revoked }
+            guard let run = run(id), let tree = run.candidateTree, let project = activeProject(run.projectID) else { throw AutonomyVerificationFailure.revoked }
             try await enforceAutoReadyDiffGate(run, base: run.baseSHA, tree: tree, repository: project.path, project: project)
-            guard try await isWebOnly(run, tree: tree, repository: project.path) else { throw AutonomyVerificationFailure.notAllowed("web_only") }
+            let files = try await AutonomyGit.changedFiles(from: run.baseSHA, to: tree, in: project.path)
+            let isNonCode = AutonomyVerificationRunner.isNonCodeDiff(files, changelogFragment: run.changelogFragmentPath)
+            guard isNonCode || AutonomyVerificationRunner.isWebOnlyDiff(files, changelogFragment: run.changelogFragmentPath) else { throw AutonomyVerificationFailure.notAllowed("web_only") }
+            func isAllowed() -> Bool { isNonCode ? deliversNonCode(project.id) : deliversWebOnly(project.id) }
+            guard isAllowed() else { throw AutonomyVerificationFailure.revoked }
             guard try await tip(run.baseBranch, project) == run.baseSHA else { throw AutonomyVerificationFailure.staleBase }
             try await requireRemoteBase(run, project)
             let integrity = try AutonomyGit.integrity(of: project.path)
             let candidate = AutonomyCandidate(incidentID: id, baseSHA: run.baseSHA, tree: tree, title: title(of: run))
-            let batch = try await verification.buildWebOnly(candidate)
+            let batch = try await isNonCode ? verification.buildBranch(candidate) : verification.buildWebOnly(candidate)
             // The batch is stored before the push, so a restart can ask the remote about it.
-            guard stops[id] == nil, !isStopping, deliversWebOnly(project.id), await move(id, to: .publishing, from: .verifying, { $0.batchID = batch }) else {
+            guard stops[id] == nil, !isStopping, isAllowed(), await move(id, to: .publishing, from: .verifying, { $0.batchID = batch }) else {
                 await discardStage(nonce: nil, batch: batch, run, "stopped")
                 throw AutonomyVerificationFailure.revoked
             }
@@ -2136,13 +2257,85 @@ extension WorkspaceModel {
                 }
             }
             await deliver(id, commit: commit, as: .published)
-            await tellWebPublication(run)
+            await tellPublication(run)
         } catch { await buildFailed(id, error) }
     }
-    private func tellWebPublication(_ run: Run) async {
+    private func tellPublication(_ run: Run) async {
+        let isNonCode = looksNonCode(run), title = title(of: run)
         _ = await intake.recordOverviewEvent(.init(
-            episodeKey: "backlog-web-published:" + run.runID.uuidString, kind: .digest, tone: .info, title: Self.webPublishedTitle(title(of: run)), detail: Self.webPublishedDetail(),
+            episodeKey: (isNonCode ? "backlog-published:" : "backlog-web-published:") + run.runID.uuidString, kind: .digest, tone: .info,
+            title: isNonCode ? Self.publishedTitle(title) : Self.webPublishedTitle(title), detail: isNonCode ? Self.publishedDetail() : Self.webPublishedDetail(),
             projectID: run.projectID, chatID: run.chatID))
+    }
+    static func publishedTitle(_ title: String, language: AppLanguage = L10n.language) -> String {
+        L10n.text("Изменения «\(title)» опубликованы", "The changes of \"\(title)\" are published", language: language)
+    }
+    static func publishedDetail(language: AppLanguage = L10n.language) -> String {
+        L10n.text("Они отправлены в origin/main. Код не менялся, поэтому приложение не перезапускалось.", "They were pushed to origin/main. No code changed, so the app did not restart.", language: language)
+    }
+    static func mergedTitle(_ title: String, branch: String, language: AppLanguage = L10n.language) -> String {
+        L10n.text("Ветка «\(title)» слита в \(branch)", "The branch \"\(title)\" is merged into \(branch)", language: language)
+    }
+    static func mergedDetail(isPushed: Bool, language: AppLanguage = L10n.language) -> String {
+        isPushed ? L10n.text("Проверки прошли, изменения отправлены в origin.", "The checks passed, and the changes were pushed to origin.", language: language)
+            : L10n.text("Проверки прошли. Изменения есть только на этом Mac.", "The checks passed. The changes are only on this Mac.", language: language)
+    }
+
+    /// Merges the oldest verified branch of another project that may go on without the user. False when there is none.
+    private func startMerge() -> Bool {
+        guard let run = runs.first(where: { run in
+            run.state == .branchReady && run.deliveryMode == .fullCycle && run.autoReadyManualReview != true && !run.isSupersededContent && !acting.contains(run.runID)
+                && notBefore[run.runID.uuidString].map { $0 <= Date() } != false && mergesByItself(run.projectID)
+        }) else { return false }
+        checkedProject = run.projectID
+        checkTask = Task { [weak self] in
+            await self?.mergeByItself(run)
+            guard let self else { return }
+            self.checkTask = nil; self.checkedProject = nil
+            if !self.isStopping { self.reconcile() }
+        }
+        return true
+    }
+    private func mergeByItself(_ run: Run) async {
+        let id = run.runID
+        if mergeWaits[id] != nil { mergeWaits[id] = nil }
+        // Its own task: the end of the app waits for the merge instead of cutting git off in the middle.
+        let work = Task {
+            try await act(id) {
+                let (_, project, repository) = try await requireDeliverable(id, confirmed: false)
+                try await requireMergeable(id, repository)
+                // The switches and the user's own decision may have changed during the waits.
+                guard !isStopping, let run = self.run(id), run.state == .branchReady, run.deliveryMode == .fullCycle, run.autoReadyManualReview != true, mergesByItself(run.projectID),
+                      let tree = run.candidateTree else { throw ActionFailure.unavailable }
+                guard try await tip(run.baseBranch, project) == run.baseSHA else { throw ActionFailure.baseMoved }
+                try await merge(run, tree, project, repository)
+            }
+        }
+        do { try await work.value } catch ActionFailure.baseMoved {
+            // The checks run again on the new base, which also resolves a conflict.
+            if await move(id, to: .queuedForVerify, from: .branchReady) { await countBaseMove(id) }
+            return
+        } catch {
+            guard !isStopping, self.run(id)?.state == .branchReady else { return }
+            // Mostly the user's own work in the project folder, which nothing here touches.
+            mergeWaits[id] = error as? ActionFailure ?? .unavailable
+            notBefore[id.uuidString] = Date().addingTimeInterval(mergeRetry)
+            return lookAgain(after: mergeRetry)
+        }
+        let isPushed = await pushByItself(id)
+        _ = await intake.recordOverviewEvent(.init(
+            episodeKey: "backlog-merged:" + id.uuidString, kind: .digest, tone: .info, title: Self.mergedTitle(title(of: run), branch: run.baseBranch), detail: Self.mergedDetail(isPushed: isPushed),
+            projectID: run.projectID, chatID: run.chatID))
+    }
+    /// One try. After a failure the merge stays in Overview, where the user may push it.
+    private func pushByItself(_ id: UUID) async -> Bool {
+        guard !isStopping, let merged = unpushedMerges.first(where: { $0.id == id }), mergesByItself(merged.projectID), let project = model.project(merged.projectID),
+              project.accessPresets?.contains("github") == true else { return false }
+        await model.recordAutonomyDecision(tool: "autonomy_publish", target: merged.commit, decision: .allowed, outcome: nil, reason: "autonomyAutoPublishAllowed", requestID: id.uuidString,
+                                           projectID: project.id, chatID: nil)
+        isPushingMerge = true
+        defer { isPushingMerge = false }
+        do { try await act(id) { try await push(merged, project) }; return true } catch { return false }
     }
     static func webPublishedTitle(_ title: String, language: AppLanguage = L10n.language) -> String {
         L10n.text("Изменения Web «\(title)» опубликованы", "The Web changes of \"\(title)\" are published", language: language)
@@ -2175,12 +2368,17 @@ extension WorkspaceModel {
             notBefore[id.uuidString] = Date().addingTimeInterval(delay)
             lookAgain(after: delay)
             await move(id, to: .branchReady, from: state) { $0.batchID = nil }
-        case AutonomyVerificationFailure.commandFailed where state == .verifying: await quarantine(id, .testsFailed)
+        case AutonomyVerificationFailure.commandFailed(let status, let log) where state == .verifying:
+            let detail = AutonomyVerificationFailure.detail(of: log)
+            AppLog.lifecycle.error("Backlog build failed with status \(status, privacy: .public): \(detail ?? "-", privacy: .private)")
+            // Without a checkout or any output a worker has nothing to correct.
+            guard run(id)?.clonePath != nil, detail != nil else { return await quarantine(id, .testsFailed, detail: detail) }
+            await tryAgain(id, .init(reason: "build_failed", text: log), spent: .testsFailed, detail: detail)
         default:
             // The app cannot build by itself here, so the branch goes to the user like any other.
             AppLog.lifecycle.error("Backlog build did not run: \((error as? AutonomyVerificationFailure)?.code ?? "failed", privacy: .public)")
             await move(id, to: .branchReady, from: state) {
-                $0.deliveryMode = .branchOnly; $0.batchID = nil
+                $0.deliveryMode = .branchOnly; $0.batchID = nil; $0.lastFailureDetail = (error as? AutonomyVerificationFailure)?.detail
                 if error as? AutonomyVerificationFailure == .nodeModulesMismatch { $0.unpublishedReason = AutonomyVerificationFailure.nodeModulesMismatch.code }
             }
         }
@@ -2529,7 +2727,9 @@ extension WorkspaceModel {
                 await move(id) { $0.expectedPublishedCommit = attempt.commit }
                 if case .commit(let tip) = await remoteMain(project.path), tip != run.baseSHA, await model.worktrees.isAncestor(attempt.commit, of: tip, in: project.path) == false { reason = "remote_main_moved" }
             }
-            return await leave(reason, from: .publishing)
+            let detail = (error as? AutonomyVerificationFailure)?.detail
+            await leaveUnpublished(id, reason, from: .publishing) { $0.lastFailureDetail = detail }
+            return reason
         }
     }
     private func finishPublication(_ id: UUID, _ commit: String) async {
@@ -2683,7 +2883,10 @@ extension WorkspaceModel {
             case .mergeConflict: throw ActionFailure.mergeConflict
             default: throw ActionFailure.failed(reason.rawValue)
             }
-        } catch let failure as AutonomyVerificationFailure { throw ActionFailure.failed(failure.code) } catch { throw ActionFailure.failed("unknown") }
+        } catch let failure as AutonomyVerificationFailure {
+            AppLog.lifecycle.error("Backlog action failed: \(failure.code, privacy: .public) \(failure.detail ?? "", privacy: .private)")
+            throw ActionFailure.from(failure)
+        } catch { throw ActionFailure.failed("unknown") }
     }
 
     /// The user's click on an item that waits only for a confirmation. It counts for the content that was listed.
@@ -2800,23 +3003,26 @@ extension WorkspaceModel {
         tips[project.id] = unpushedMerges.last?.commit
     }
 
-    /// Sends a merged branch to `origin`. Always a separate step of the user.
+    /// Sends a merged branch to `origin` at the user's click.
     func pushBranch(_ id: UUID) async throws {
         try await act(id) {
             guard let merged = unpushedMerges.first(where: { $0.id == id }), let project = model.project(merged.projectID) else { throw ActionFailure.unavailable }
             guard project.accessPresets?.contains("github") == true else { throw ActionFailure.noGitHub }
             guard checkTask == nil else { throw ActionFailure.checkRunning }
-            let repository = try await AutonomyBacklogClone.locate(project).repository
             checkedProject = project.id
             defer { checkedProject = nil }
-            do { try await verification.pushCommit(merged.commit, to: merged.branch, repository: repository) } catch let error as AutonomyVerificationFailure {
-                switch error {
-                case .timedOut, .revoked, .processesAlive, .uncertain: throw ActionFailure.uncertainPush
-                default: throw error
-                }
-            }
-            unpushedMerges.removeAll { $0.projectID == merged.projectID && $0.branch == merged.branch }
+            try await push(merged, project)
         }
+    }
+    private func push(_ merged: UnpushedMerge, _ project: Project) async throws {
+        let repository = try await AutonomyBacklogClone.locate(project).repository
+        do { try await verification.pushCommit(merged.commit, to: merged.branch, repository: repository) } catch {
+            switch error {
+            case .timedOut, .revoked, .processesAlive, .uncertain: throw ActionFailure.uncertainPush
+            default: throw error
+            }
+        }
+        unpushedMerges.removeAll { $0.projectID == merged.projectID && $0.branch == merged.branch }
     }
 
     /// Builds and publishes a finished branch of this app through its own queue, the only way to its `main`.
@@ -2842,7 +3048,7 @@ extension WorkspaceModel {
             }
             // The batch is stored before the push, so a restart can ask the remote about it.
             let state = run.state
-            guard await move(id, to: .publishing, { $0.batchID = batch; $0.unpublishedReason = nil }) else { throw ActionFailure.unavailable }
+            guard await move(id, to: .publishing, { $0.batchID = batch; $0.unpublishedReason = nil; $0.lastFailureDetail = nil }) else { throw ActionFailure.unavailable }
             do {
                 let commit = try await verification.publishBranch(candidate, batchID: batch, gitIntegrity: integrity)
                 await deliver(id, commit: commit, as: .published)

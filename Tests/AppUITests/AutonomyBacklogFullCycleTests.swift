@@ -15,12 +15,17 @@ private typealias State = AutonomyBacklogExecutionState
     var log: [String] = []
     var candidates: [AutonomyCandidate] = []
     var staged: (String) throws -> Void = { _ in }
-    var buildFailure: AutonomyVerificationFailure?, webFailure: AutonomyVerificationFailure?, webBuildFailure: AutonomyVerificationFailure?
+    var buildFailure: AutonomyVerificationFailure?, webFailure: AutonomyVerificationFailure?, webBuildFailure: AutonomyVerificationFailure?, testFailure: AutonomyVerificationFailure?
+    var branchBuild: Result<String, AutonomyVerificationFailure> = .failure(.queueBusy)
     var publication: Result<String, AutonomyVerificationFailure> = .success(String(repeating: "c", count: 40))
     var builds: Int { log.count { $0 == "build" } }
     var publications: Int { log.count { $0 == "publish" } }
 
-    func runTests(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String { log.append("tests"); return "Test run with 1 test in 1 suite passed" }
+    func runTests(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String {
+        log.append("tests")
+        if let testFailure { throw testFailure }
+        return "Test run with 1 test in 1 suite passed"
+    }
     func build(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> AutonomyStagedBuild {
         log.append("build"); candidates.append(candidate)
         if let buildFailure { throw buildFailure }
@@ -32,7 +37,10 @@ private typealias State = AutonomyBacklogExecutionState
         return try publication.get()
     }
     func runProjectCheck(_ check: AutonomyProjectCheck) async throws(AutonomyVerificationFailure) -> String { throw .noTests }
-    func buildBranch(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String { throw .queueBusy }
+    func buildBranch(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String {
+        log.append("branch-build")
+        return try branchBuild.get()
+    }
     func runWebChecks(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String {
         log.append("web")
         if let webFailure { throw webFailure }
@@ -600,6 +608,54 @@ private typealias State = AutonomyBacklogExecutionState
         }
     }
 
+    @Test func aFailedBuildGoesBackToAWorkerWithItsOutputUntilNoAttemptIsLeft() async throws {
+        let fixture = try await Fixture(), id = try await fixture.store(.branchReady)
+        fixture.stages.buildFailure = .commandFailed(status: 1, log: "Compiling\nValue.swift:1: error: boom\n}")
+        try await fixture.start()
+        let run = try await fixture.reach(.quarantined, id)
+        #expect(run.quarantineReason == .testsFailed && run.lastFailureDetail == "Value.swift:1: error: boom")
+        #expect(fixture.worked == 2 && fixture.stages.builds == 3 && fixture.restarts.isEmpty && fixture.deployment.holder == nil)
+        await fixture.finish()
+    }
+
+    // MARK: Texts and media
+
+    @Test func aChangeWithoutCodeIsPublishedWithoutARestart() async throws {
+        let fixture = try await Fixture()
+        fixture.edits = ["docs/guide.md": "A guide.\n"]
+        fixture.stages.testFailure = .noTests; fixture.stages.branchBuild = .success("text-batch")
+        fixture.watchdogStatus = .notInstalled; fixture.executor.readyForRestart = { false }
+        try await fixture.confirm(files: ["docs/guide.md"])
+        try await fixture.start()
+        try await fixture.eventually { try await fixture.ledger.recentOverviewEvents().contains { $0.episodeKey.hasPrefix("backlog-published:") } }
+        #expect(fixture.stages.log == ["tests", "review", "branch-build", "publish-branch text-batch"] && fixture.restarts.isEmpty && fixture.executor.runs.isEmpty)
+        await fixture.finish()
+    }
+
+    @Test func onlyTextsAndMediaCountAsNoCode() {
+        func isNonCode(_ files: [String]) -> Bool { AutonomyVerificationRunner.isNonCodeDiff(files, changelogFragment: "changelog.d/e4-1.md") }
+        #expect(isNonCode(["docs/a.md", "guides/b.md", "media/c.png", "design/d.md", "README.md", "changelog.d/e4-1.md"]))
+        for file in ["Sources/A.swift", "Web/README.md", "Tests/a.md", "scripts/a.py", "VERSION", "Package.swift", "Skills/a.md", "guides/permissions/protected-paths.json"] {
+            #expect(!isNonCode(["docs/a.md", file]), "\(file)")
+        }
+        #expect(!isNonCode([]))
+    }
+
+    @Test func aFailedClickNamesTheErrorInPlainWords() async throws {
+        let fixture = try await Fixture(), id = try await fixture.store(.branchReady) { $0.deliveryMode = .branchOnly }
+        let failure = AutonomyVerificationFailure.commandFailed(status: 1, log: "{\n}\nverify-project: ValueError: toolchain changed\n")
+        fixture.stages.branchBuild = .failure(failure)
+        try await fixture.start()
+        await #expect(throws: Executor.ActionFailure.verification(failure)) { try await fixture.executor.verifyAndPublishSwitchboard(id) }
+        let text = Executor.ActionFailure.from(failure).localizedDescription(language: .english)
+        #expect(text.hasSuffix("ValueError: toolchain changed") && !text.contains("command_failed"))
+        #expect(fixture.executor.run(id)?.state == .branchReady)
+        await fixture.finish()
+
+        let detail = try #require(AutonomyVerificationFailure.detail(of: "error: API_KEY=hunter2hunter2 " + String(repeating: "x", count: 400) + "\n}\n"))
+        #expect(detail.count == 200 && !detail.contains("hunter2") && AutonomyVerificationFailure.detail(of: "\n{\n}\n") == nil)
+    }
+
     // MARK: Independent review
 
     @Test func aStoredLogReachesTheReviewAfterARestart() async throws {
@@ -1025,9 +1081,11 @@ private typealias State = AutonomyBacklogExecutionState
         run.lastTestLog = "l"; run.skippedReview = true; run.evaluationSummary = "e"; run.reviewQuotaWaitSince = Date()
         #expect(run.windowFailureAttempts == nil && run.windowWaitSince == nil && run.installAttempts == nil)
         run.windowFailureAttempts = 1; run.windowWaitSince = Date()
+        #expect(run.lastFailureDetail == nil)
+        run.lastFailureDetail = "d"
         let after = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(run)) as? [String: Any]).keys
         #expect(Set(after).subtracting(before) == ["awaitingWindowSince", "unpublishedReason", "revertNonce", "gitIntegrity", "lastTestLog", "skippedReview", "evaluationSummary", "reviewQuotaWaitSince",
-                                                       "windowFailureAttempts", "windowWaitSince"] && Set(before).isSubset(of: after))
+                                                       "windowFailureAttempts", "windowWaitSince", "lastFailureDetail"] && Set(before).isSubset(of: after))
         #expect(try JSONDecoder().decode([AutonomyBacklogQuarantineReason].self, from: Data(#"["reason of a newer build"]"#.utf8)) == [.unknown])
         let fix = #"{"incidentID":"\#(id)","fingerprint":"f","workerBaseSHA":"s","baseSHA":"s"}"#
         #expect(try JSONDecoder().decode(AutonomyFixRun.self, from: Data(fix.utf8)).awaitingWindowSince == nil)
@@ -1047,12 +1105,33 @@ private typealias State = AutonomyBacklogExecutionState
         check("no previous build") { Executor.ActionFailure.noPreviousBuild.localizedDescription(language: $0) }
         check("delivery") { RunsView.automaticDeliveryTitle(language: $0) }
         check("web delivery") { RunsView.automaticDeliveryTitle(isWebOnly: true, language: $0) }
+        let failures: [AutonomyVerificationFailure] = [.notAllowed("x"), .revoked, .boundary("x"), .git("x"), .files("x"), .staleBase, .tampered, .queueBusy, .noTests, .nodeModulesMismatch, .slotDisplaced,
+                                                       .remoteUnreachable, .testsFailed(log: "x"), .commandFailed(status: 1, log: "x"), .timedOut, .processesAlive, .bundle("x"), .uncertain("x")]
+        for failure in failures {
+            check(failure.code) { failure.localizedDescription(language: $0) }
+            check("action " + failure.code) { Executor.ActionFailure.from(failure).localizedDescription(language: $0) }
+            #expect(!Executor.ActionFailure.from(failure).localizedDescription(language: .english).contains(failure.code))
+        }
+        check("merge delivery") { RunsView.automaticDeliveryTitle(isSwitchboard: false, language: $0) }
+        check("merge wait") { RunsView.mergeWaitNote(.uncommittedChanges, language: $0) }
+        check("failure note") { RunsView.failureNote("x", language: $0) }
+        check("published") { Executor.publishedTitle("1", language: $0) }
+        check("published detail") { Executor.publishedDetail(language: $0) }
+        check("merged") { Executor.mergedTitle("1", branch: "main", language: $0) }
+        for flag in [true, false] { check("merged detail") { Executor.mergedDetail(isPushed: flag, language: $0) } }
         check("web published") { Executor.webPublishedTitle("1", language: $0) }
         check("web published detail") { Executor.webPublishedDetail(language: $0) }
         check("drain") { RunsView.drainNote(language: $0) }
         check("item") { RunsView.keepsItemNote(language: $0) }
         var run = Run(itemKey: "k", projectID: UUID(), contentHash: "h", state: .installedUnpublished, baseBranch: "main", baseSHA: "s", createdAt: Date())
         run.unpublishedReason = "autonomy_off"
+        var stopped = run
+        stopped.state = .quarantined
+        for (reason, title) in [(AutonomyBacklogQuarantineReason.testsFailed, "Fix & Merge with Agent"), (.mergeConflict, "Fix & Merge with Agent"), (.protectedPathViolation, "Retry"), (.cloneTampered, "Retry"), (.unsafeFiles, "Retry")] {
+            stopped.quarantineReason = reason
+            check("retry \(reason)") { RunsView.retryTitle(stopped, language: $0) }
+            #expect(RunsView.retryTitle(stopped, language: .english) == title)
+        }
         #expect(RunsView.needsAttention(run) && !RunsView.isActive(run.state) && RunsView.stopReason(run) == RunsView.unpublishedReason("autonomy_off"))
     }
 }

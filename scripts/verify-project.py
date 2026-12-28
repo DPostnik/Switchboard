@@ -165,16 +165,26 @@ def preflight(state_dir=None, since=0.0):
         raise VerificationDeferred(f'host busy: heavy jobs {count}, {host}; no check launched')
 
 
+EPHEMERAL_SHIMS = re.compile(r'(?:/private)?/tmp/nono-tool-sandbox-[^/]+/shims/?')
+
+
+def stable_path(path):
+    """PATH without the shim folder that nono makes anew for each process; `submit` and `run` are two of them."""
+    return path and os.pathsep.join(entry for entry in path.split(os.pathsep) if not EPHEMERAL_SHIMS.fullmatch(entry))
+
+
 def fingerprint(checkout):
+    path = stable_path(os.environ.get('PATH'))
     versions = {}
     for tool, argv in [('swift', ['swift', '--version']), ('node', ['node', '--version']), ('npm', ['npm', '--version']), ('xcode', ['xcodebuild', '-version'])]:
         try:
             result = subprocess.run(argv, capture_output=True, text=True, timeout=20)
-            versions[tool] = {'executable': shutil.which(argv[0]), 'exit': result.returncode, 'version': (result.stdout + result.stderr).strip()}
+            versions[tool] = {'executable': shutil.which(argv[0], path=path), 'exit': result.returncode, 'version': (result.stdout + result.stderr).strip()}
         except (OSError, subprocess.TimeoutExpired) as error:
             versions[tool] = {'error': str(error)}
     files = ['Package.swift', 'Package.resolved', 'Web/package.json', 'Web/package-lock.json', 'scripts/build-app.sh', 'scripts/test.sh', 'scripts/swift-task.py']
-    environment = {key: os.environ.get(key) for key in ['DEVELOPER_DIR', 'SDKROOT', 'SWIFT_EXEC', 'SWIFTFLAGS', 'CFLAGS', 'CXXFLAGS', 'LDFLAGS', 'SWITCHBOARD_INDEX_STORE', 'SWITCHBOARD_SIGN_IDENTITY', 'SWITCHBOARD_DATA_ROOT', 'PATH']}
+    environment = {key: os.environ.get(key) for key in ['DEVELOPER_DIR', 'SDKROOT', 'SWIFT_EXEC', 'SWIFTFLAGS', 'CFLAGS', 'CXXFLAGS', 'LDFLAGS', 'SWITCHBOARD_INDEX_STORE', 'SWITCHBOARD_SIGN_IDENTITY', 'SWITCHBOARD_DATA_ROOT']}
+    environment['PATH'] = path
     return {'environment': environment, 'tools': versions, 'inputs': {p: digest(checkout / p) for p in files if (checkout / p).is_file()}, 'platform': platform.platform()}
 
 

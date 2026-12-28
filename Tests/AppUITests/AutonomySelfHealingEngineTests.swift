@@ -127,7 +127,8 @@ import Testing
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .gmt
         let hour = calendar.component(.hour, from: Date())
-        calendar.timeZone = TimeZone(secondsFromGMT: ((night ? 4 : 14) - hour) * 3600)!
+        // From -12 to 11 hours: `TimeZone` refuses more than 18.
+        calendar.timeZone = TimeZone(secondsFromGMT: (((night ? 4 : 14) - hour + 36) % 24 - 12) * 3600)!
         return AutonomyIdleWindow(calendar: calendar)
     }
 

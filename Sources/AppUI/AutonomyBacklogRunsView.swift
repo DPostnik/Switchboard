@@ -155,12 +155,14 @@ struct AutonomyBacklogRunsView: View {
                 if !branch.canDeliver { warning(Self.supersededTitle()) }
                 if branch.isStaleBase || branch.skippedReview || branch.run.deliveryMode == .fullCycle {
                     WrapLayout(spacing: .ui(6)) {
-                        if branch.run.deliveryMode == .fullCycle { OverviewChip(text: Self.automaticDeliveryTitle(isWebOnly: branch.isWebOnly)) }
+                        if branch.run.deliveryMode == .fullCycle { OverviewChip(text: Self.automaticDeliveryTitle(isSwitchboard: branch.isSwitchboard, isWebOnly: branch.isWebOnly)) }
                         if branch.isStaleBase { OverviewChip(text: Self.staleBaseTitle()) }
                         if branch.skippedReview { chip(Self.skippedReviewTitle()) }
                     }
                 }
                 if let reason = branch.run.unpublishedReason { note(Self.unpublishedReason(reason)) }
+                if let wait = branch.mergeWait { note(Self.mergeWaitNote(wait)) }
+                if let detail = branch.run.lastFailureDetail { note(Self.failureNote(detail)).textSelection(.enabled) }
                 errorText(id)
             }
         } buttons: {
@@ -200,6 +202,7 @@ struct AutonomyBacklogRunsView: View {
                 header(Self.stateTitle(run.state), run.state == .quarantined ? .problem : .attention, run.projectID, run)
                 titleText(title)
                 note(Self.stopReason(run))
+                if let detail = run.lastFailureDetail { note(Self.failureNote(detail)).textSelection(.enabled) }
                 if run.state == .quarantined, let summary = run.evaluationSummary { note(Self.reviewNote(summary)).textSelection(.enabled) }
                 if run.isSupersededContent { warning(Self.supersededTitle()) }
                 if run.state == .installedUnpublished, run.suppressHostClose { note(Self.keepsItemNote()) }
@@ -220,7 +223,7 @@ struct AutonomyBacklogRunsView: View {
                     .help(L10n.text("Сначала проверит, не дошла ли прошлая публикация.", "First checks whether the earlier publication arrived."))
             }
             if run.state.isRetryable {
-                Button(L10n.text("Повторить", "Retry")) { perform(id) { try await executor.retryRun(id) } }
+                Button(Self.retryTitle(run)) { perform(id) { try await executor.retryRun(id) } }
                     .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id)).fixedSize()
                     .help(L10n.text("Начнёт заново в новой копии от текущей основной ветки.", "Starts again in a new checkout from the current base branch."))
             }
@@ -426,7 +429,7 @@ struct AutonomyBacklogRunsView: View {
         }
     }
     static let unpublishedReasons = ["autonomy_off", "crashed_during_soak", "quit_during_soak", "serious_incident", "remote_main_moved", "stale_base", "push_uncertain", "push_not_confirmed",
-                                     "slot_displaced", "remote_unreachable", "bundle_not_running", "not_working", "node_modules_mismatch", "watchdog_timed_out"]
+                                     "slot_displaced", "remote_unreachable", "bundle_not_running", "not_working", "node_modules_mismatch", "watchdog_timed_out", "command_failed"]
     static func unpublishedReason(_ code: String?, language: AppLanguage = L10n.language) -> String {
         switch code {
         case "autonomy_off": L10n.text("Автономию выключили во время наблюдения за новой сборкой, поэтому она не опубликована.", "Autonomy was switched off while the new build was watched, so it was not published.", language: language)
@@ -441,14 +444,28 @@ struct AutonomyBacklogRunsView: View {
         case "bundle_not_running": L10n.text("Сейчас установлена другая сборка, поэтому публикация не выполнена.", "Another build is installed now, so this one was not published.", language: language)
         case "node_modules_mismatch": L10n.text("Зависимости Web не совпадают с установленными в Web/node_modules, поэтому проверки Web не выполнялись. Установи зависимости и прими ветку вручную.",
                                                 "The Web dependencies differ from the ones installed in Web/node_modules, so the Web checks did not run. Install the dependencies and deliver the branch yourself.", language: language)
+        case "command_failed": L10n.text("Команда публикации завершилась с ошибкой, поэтому сборка не опубликована.", "The publication command ended with an error, so the build was not published.", language: language)
         case "watchdog_timed_out": L10n.text("Перезапуск для установки сборки не начался вовремя. Установленное приложение не изменилось, публикация не выполнена.",
                                              "The restart that installs the build did not begin in time. The installed app did not change, and nothing was published.", language: language)
         case "not_working": L10n.text("За время наблюдения не было ни одного хода, а проверка работы новой сборки не прошла, поэтому она не опубликована.", "No turn ran while the new build was watched, and the check that it works failed, so it was not published.", language: language)
         default: L10n.text("Сборка установлена, но публикация не выполнена (\(code ?? "unknown")).", "The build is installed, but its publication failed (\(code ?? "unknown")).", language: language)
         }
     }
-    static func automaticDeliveryTitle(isWebOnly: Bool = false, language: AppLanguage = L10n.language) -> String {
-        isWebOnly ? L10n.text("Опубликуется сама", "Publishes by itself", language: language)
+    /// An agent may repair whatever stopped the run, unless it touched files that only the user may change.
+    static func retryTitle(_ run: AutonomyBacklogRun, language: AppLanguage = L10n.language) -> String {
+        let blocked: [AutonomyBacklogQuarantineReason] = [.protectedPathsPredicted, .protectedPathViolation, .cloneTampered, .unsafeFiles]
+        return run.state == .quarantined && !(run.quarantineReason.map(blocked.contains) ?? false)
+            ? L10n.text("Починить и слить агентом", "Fix & Merge with Agent", language: language) : L10n.text("Повторить", "Retry", language: language)
+    }
+    static func failureNote(_ detail: String, language: AppLanguage = L10n.language) -> String {
+        L10n.text("Ошибка: \(detail)", "Error: \(detail)", language: language)
+    }
+    static func mergeWaitNote(_ failure: AutonomyBacklogExecutor.ActionFailure, language: AppLanguage = L10n.language) -> String {
+        L10n.text("Слияние отложено, приложение повторит его само.", "The merge is postponed, and the app tries again by itself.", language: language) + " " + failure.localizedDescription(language: language)
+    }
+    static func automaticDeliveryTitle(isSwitchboard: Bool = true, isWebOnly: Bool = false, language: AppLanguage = L10n.language) -> String {
+        !isSwitchboard ? L10n.text("Сольётся сама", "Merges by itself", language: language)
+            : isWebOnly ? L10n.text("Опубликуется сама", "Publishes by itself", language: language)
             : L10n.text("Установится и опубликуется сама", "Installs and publishes by itself", language: language)
     }
     static func drainNote(language: AppLanguage = L10n.language) -> String {
