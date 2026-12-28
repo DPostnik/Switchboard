@@ -11,6 +11,8 @@ export interface OverviewItem {
   key: string
   category: OverviewCategory
   kind: string
+  /** `kind` is a warning. */
+  warns?: boolean
   title: string
   detail?: string | null
   /** What a card says instead of `detail`. */
@@ -53,7 +55,7 @@ export function ItemHead({ item, projectName, now, children }: { item: OverviewI
   const at = formatRelative(item.at, now)
   return (
     <div className={`item-head tone-${item.category}`}>
-      <span className="item-chip">{item.kind}</span>
+      <span className={'item-chip' + (item.warns ? ' warning' : '')}>{item.kind}</span>
       {item.busy && <span className="spinner small" role="img" aria-label={s('running')} />}
       <span className="item-source ellipsis">{[projectName, chat === item.title ? null : chat].filter(Boolean).join(' · ')}</span>
       {children ?? (at && <time className="item-time" dateTime={item.at!}>{at}</time>)}

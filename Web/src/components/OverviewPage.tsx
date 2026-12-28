@@ -265,10 +265,11 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
       actions: () => <div className="attention-card-actions">{openButton(item.chat, item.canRestoreChat === true, owner.id, 'openChat', true)}</div>,
     }
   }
-  const backlogItem = ({ card, category, project: owner }: ReturnType<typeof backlogCards>[number]): OverviewItem => {
+  const backlogItem = ({ card: published, category, project: owner }: ReturnType<typeof backlogCards>[number]): OverviewItem => {
+    const card = { ...published, ...published.texts?.[language()] }
     const key = `backlog:${owner.id}:${card.id}`, commandKey = chatKey(device.id, backlogChatPrefix + card.id)
     return {
-      key, category, kind: card.tag, title: card.title, detail: card.detail, brief: card.questions.map((question) => question.question).join('\n') || null,
+      key, category, kind: card.tag, warns: card.warns === true, title: card.title, detail: card.detail, brief: card.questions.map((question) => question.question).join('\n') || null,
       recommendation: recommendationText(card), chips: card.chips, project: owner, chat: listedChat(card.chatID), busy: card.busy === true || category === 'working',
       actions: (inReview) => (
         <>

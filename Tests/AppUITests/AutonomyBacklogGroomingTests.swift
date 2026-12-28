@@ -572,6 +572,9 @@ private let everyStatus = """
         }
         let decide = try card("Decide")
         #expect(decide.category == "decisions" && decide.actions == ["approve", "postpone"] && decide.batch == nil)
+        let other: AppLanguage = L10n.language == .russian ? .english : .russian
+        let texts = try #require(decide.texts?[other.rawValue])
+        #expect(texts.tag == L10n.text("Нужно решение", "Needs a decision", language: other) && texts.title == nil && texts.detail == nil)
         await #expect(throws: RemoteFailure.self) { try await click(decide, .approve, in: UUID()) }
         await #expect(throws: RemoteFailure.self) { try await click(decide, .approve, digest: "old") }
         await #expect(throws: RemoteFailure.self) { try await click(decide, .deliver) }

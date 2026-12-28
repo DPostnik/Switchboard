@@ -357,7 +357,7 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         #expect(executor.readyBranches.map(\.canDeliver) == [true])
         // Nobody checked this branch, so the web only shows it.
         let card = try #require(fixture.model.remoteBacklogCards(projectID: fixture.project.id).first { $0.category == "merge" })
-        #expect(card.actions.isEmpty && card.confirmation == nil)
+        #expect(card.actions.isEmpty && card.confirmation == nil && card.warns == true)
         await #expect(throws: RemoteFailure.self) {
             try await fixture.model.executeRemote(.backlogAction(owner: "o", device: "d", project: fixture.project.id.uuidString, card: card.id, action: .deliver, digest: card.digest))
         }

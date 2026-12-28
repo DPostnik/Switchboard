@@ -59,15 +59,15 @@ import SwiftUI
         }
     }
 
-    static func tag(_ incident: AutonomyIncident) -> OverviewTag {
-        if incident.state == .quarantined { return OverviewTag(title: L10n.text("Ждёт решения", "Needs a decision"), tone: .attention) }
-        if incident.state == .installedUnpublished { return OverviewTag(title: L10n.text("Не опубликовано", "Unpublished"), tone: .attention) }
-        if incident.state == .postRestartSoak { return OverviewTag(title: L10n.text("Наблюдение", "Soaking"), tone: .neutral) }
+    static func tag(_ incident: AutonomyIncident, language: AppLanguage = L10n.language) -> OverviewTag {
+        if incident.state == .quarantined { return OverviewTag(title: L10n.text("Ждёт решения", "Needs a decision", language: language), tone: .attention) }
+        if incident.state == .installedUnpublished { return OverviewTag(title: L10n.text("Не опубликовано", "Unpublished", language: language), tone: .attention) }
+        if incident.state == .postRestartSoak { return OverviewTag(title: L10n.text("Наблюдение", "Soaking", language: language), tone: .neutral) }
         return switch incident.severity {
-        case .p0: OverviewTag(title: L10n.text("Критично", "Critical"), tone: .problem)
-        case .p1: OverviewTag(title: L10n.text("Ошибка", "Error"), tone: .problem)
-        case .p2: OverviewTag(title: L10n.text("Сбой", "Problem"), tone: .attention)
-        case .info: OverviewTag(title: L10n.text("К сведению", "For information"), tone: .neutral)
+        case .p0: OverviewTag(title: L10n.text("Критично", "Critical", language: language), tone: .problem)
+        case .p1: OverviewTag(title: L10n.text("Ошибка", "Error", language: language), tone: .problem)
+        case .p2: OverviewTag(title: L10n.text("Сбой", "Problem", language: language), tone: .attention)
+        case .info: OverviewTag(title: L10n.text("К сведению", "For information", language: language), tone: .neutral)
         }
     }
 

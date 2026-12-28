@@ -105,15 +105,27 @@ export interface RemoteBacklogQuestion {
   recommendation?: string | null
 }
 
+export interface RemoteBacklogTexts {
+  tag?: string
+  title?: string
+  detail?: string
+  chips?: string[]
+  confirmation?: { title: string; message: string; button: string }
+}
+
 /** One decision, finished branch or run of the backlog autonomy, as the Mac's Overview shows it. */
 export interface RemoteBacklogCard {
   id: string
   /** The Mac's category; a future one shows under "Needs attention". */
   category: string
   tag: string
+  /** `tag` is a warning, whatever the category's colour is. */
+  warns?: boolean | null
   title: string
   detail?: string | null
   chips: string[]
+  /** The Mac's own texts in its other language, only where they differ. */
+  texts?: Partial<Record<'ru' | 'en', RemoteBacklogTexts>> | null
   questions: RemoteBacklogQuestion[]
   /** The version the user sees; an action names it. */
   digest: string

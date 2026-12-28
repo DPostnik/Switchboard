@@ -6,16 +6,19 @@ import Foundation
 /// Discarding, reverting, full-access launches and the delivery of a branch nobody checked stay on the Mac.
 extension WorkspaceModel {
     func remoteBacklogCards(projectID: UUID) -> [RemoteBacklogCard] {
-        let runtime = autonomyBacklogGrooming, executor = autonomyBacklogExecutor
-        let decisions = AutonomyDecisionItem.decisionItems(grooming: runtime, intake: autonomyIntake, projectID: projectID).map(remoteDecisionCard)
-        let runs = AutonomyBacklogRunsView.items(model: self, executor: executor, projectID: projectID).map(remoteRunCard)
-        let duplicates = runtime.duplicateWarnings.filter { $0.projectID == projectID }.map {
-            RemoteBacklogCard(id: "duplicate:" + $0.id, category: OverviewCategory.attention.rawValue, tag: L10n.text("Одинаковые названия", "Same titles"),
-                              title: $0.title, detail: AutonomyDecisionsView.duplicateTitle(),
-                              chips: $0.place.isEmpty ? [] : [$0.place], digest: "\($0.count)")
+        let runtime = autonomyBacklogGrooming, language = L10n.language, other: AppLanguage = language == .russian ? .english : .russian
+        let decisions = AutonomyDecisionItem.decisionItems(grooming: runtime, intake: autonomyIntake, projectID: projectID)
+        let runs = AutonomyBacklogRunsView.items(model: self, executor: autonomyBacklogExecutor, projectID: projectID)
+        func cards(_ language: AppLanguage) -> [RemoteBacklogCard] {
+            decisions.map { remoteDecisionCard($0, language) } + runs.map { remoteRunCard($0, language) } + runtime.duplicateWarnings.filter { $0.projectID == projectID }.map {
+                RemoteBacklogCard(id: "duplicate:" + $0.id, category: OverviewCategory.attention.rawValue, tag: L10n.text("Одинаковые названия", "Same titles", language: language),
+                                  title: $0.title, detail: AutonomyDecisionsView.duplicateTitle(language: language),
+                                  chips: $0.place.isEmpty ? [] : [$0.place], digest: "\($0.count)")
+            }
         }
-        return (decisions + runs + duplicates).map { card in
+        return zip(cards(language), cards(other)).map { card, translation in
             var card = card
+            card.translate(from: translation, other)
             card.error = runtime.remoteActionErrors[card.id].map { String($0.prefix(RemoteBacklogCard.textLimit)) }
             if runtime.remoteActionsUnderWay.contains(card.id) { card.busy = true }
             if card.chatID.flatMap(chat).flatMap({ remoteCanRestore($0, in: projectID) }) == true { card.canRestoreChat = true } else { card.chatID = nil }
@@ -23,12 +26,12 @@ extension WorkspaceModel {
         }
     }
 
-    private func remoteDecisionCard(_ item: AutonomyDecisionItem) -> RemoteBacklogCard {
+    private func remoteDecisionCard(_ item: AutonomyDecisionItem, _ language: AppLanguage) -> RemoteBacklogCard {
         let category = OverviewCategory.decisions.rawValue
         switch item {
         case .incident(let incident):
             let canResume = AutonomyIncidentsView.resumablePlanID(incident, in: self) != nil
-            return RemoteBacklogCard(id: item.id, category: category, tag: AutonomyIncidentsView.tag(incident).title, title: AutonomyIncidentsView.title(incident.kind),
+            return RemoteBacklogCard(id: item.id, category: category, tag: AutonomyIncidentsView.tag(incident, language: language).title, title: AutonomyIncidentsView.title(incident.kind, language: language),
                                      detail: incident.detail ?? incident.code, digest: incident.state.rawValue, actions: canResume ? [.resume] : [], chatID: incident.chatID)
         case .backlog(let entry, let isReady):
             let isProtected = entry.protection == .confirmedProtected
@@ -36,45 +39,46 @@ extension WorkspaceModel {
                 let recommended = AutonomyDecisionsModalView.recommendedOption($0)
                 return RemoteBacklogCard.Question(question: $0.question, options: $0.options, recommended: recommended, recommendation: recommended == nil ? $0.recommendation : nil)
             }
-            let effort = entry.spec?.effort.map { [AutonomyDecisionsView.effortTitle($0)] } ?? []
-            return RemoteBacklogCard(id: item.id, category: category, tag: isReady ? L10n.text("Готово к запуску", "Ready to start") : L10n.text("Нужно решение", "Needs a decision"),
-                                     title: entry.item.title, detail: entry.spec?.summary ?? entry.item.details, chips: AutonomyDecisionsView.badges(entry) + effort,
+            let effort = entry.spec?.effort.map { [AutonomyDecisionsView.effortTitle($0, language: language)] } ?? []
+            return RemoteBacklogCard(id: item.id, category: category, tag: isReady ? L10n.text("Готово к запуску", "Ready to start", language: language) : L10n.text("Нужно решение", "Needs a decision", language: language),
+                                     title: entry.item.title, detail: entry.spec?.summary ?? entry.item.details, chips: AutonomyDecisionsView.badges(entry, language: language) + effort,
                                      questions: questions, digest: entry.item.contentHash, actions: [isProtected ? .coordinator : .approve, .postpone],
                                      batch: entry.protection == .clear && !questions.isEmpty && questions.allSatisfy { $0.recommended != nil } ? true : nil)
         }
     }
 
-    private func remoteRunCard(_ item: AutonomyBacklogRunsView.Item) -> RemoteBacklogCard {
+    private func remoteRunCard(_ item: AutonomyBacklogRunsView.Item, _ language: AppLanguage) -> RemoteBacklogCard {
         typealias View = AutonomyBacklogRunsView
         let executor = autonomyBacklogExecutor, category = OverviewCategory(item).rawValue
         switch item {
         case .blocked(_, _, let blockers):
-            return RemoteBacklogCard(id: item.id, category: category, tag: L10n.text("Автономия", "Autonomy"), title: AutonomyBlockerBanner.title(),
-                                     detail: blockers.map { $0.localizedDescription() }.joined(separator: "\n"), digest: "")
+            return RemoteBacklogCard(id: item.id, category: category, tag: L10n.text("Автономия", "Autonomy", language: language), title: AutonomyBlockerBanner.title(language: language),
+                                     detail: blockers.map { $0.localizedDescription(language: language) }.joined(separator: "\n"), digest: "")
         case .notice(_, _, let notice):
-            return RemoteBacklogCard(id: item.id, category: category, tag: L10n.text("Автономия", "Autonomy"),
-                                     title: L10n.text("Готовые ветки ждут тебя", "Finished branches wait for you"), detail: notice.localizedDescription(), digest: "")
+            return RemoteBacklogCard(id: item.id, category: category, tag: L10n.text("Автономия", "Autonomy", language: language),
+                                     title: L10n.text("Готовые ветки ждут тебя", "Finished branches wait for you", language: language), detail: notice.localizedDescription(language: language), digest: "")
         case .active(let entry):
             // Without the hash the Mac could not tell which version the user confirms.
             let hash = entry.run == nil && entry.reason?.waitsForConfirmation == true ? executor.waiting.first { $0.itemKey == entry.id }?.contentHash : nil
-            return RemoteBacklogCard(id: item.id, category: category, tag: hash == nil ? View.stateTitle(entry.run?.state ?? .queued) : L10n.text("Ждёт подтверждения", "Needs confirmation"),
-                                     title: entry.title, detail: entry.reason?.localizedDescription(), digest: hash ?? "", actions: hash == nil ? [] : [.confirm],
+            return RemoteBacklogCard(id: item.id, category: category, tag: hash == nil ? View.stateTitle(entry.run?.state ?? .queued, language: language) : L10n.text("Ждёт подтверждения", "Needs confirmation", language: language),
+                                     title: entry.title, detail: entry.reason?.localizedDescription(language: language), digest: hash ?? "", actions: hash == nil ? [] : [.confirm],
                                      busy: entry.run.map { executor.acting.contains($0.runID) } == true ? true : nil, chatID: entry.run?.chatID)
         case .ready(let branch):
             let tree = branch.run.candidateTree, canDeliver = branch.canDeliver && branch.isVerified && tree != nil
-            let chips = [branch.run.branch, branch.isStaleBase ? View.staleBaseTitle() : nil, branch.skippedReview ? View.skippedReviewTitle() : nil].compactMap(\.self)
-            let detail = !branch.canDeliver ? View.supersededTitle() : branch.run.unpublishedReason.map { View.unpublishedReason($0) }
-                ?? (canDeliver ? branch.run.evaluationSummary : L10n.text("Проверки не прошли или не закончились. Прими ветку на Mac.", "The checks did not pass or did not finish. Deliver the branch on the Mac."))
-            return RemoteBacklogCard(id: item.id, category: category, tag: View.verificationTitle(branch.isVerified), title: branch.title, detail: detail, chips: chips,
+            let chips = [branch.run.branch, branch.isStaleBase ? View.staleBaseTitle(language: language) : nil, branch.skippedReview ? View.skippedReviewTitle(language: language) : nil].compactMap(\.self)
+            let detail = !branch.canDeliver ? View.supersededTitle(language: language) : branch.run.unpublishedReason.map { View.unpublishedReason($0, language: language) }
+                ?? (canDeliver ? branch.run.evaluationSummary : L10n.text("Проверки не прошли или не закончились. Прими ветку на Mac.", "The checks did not pass or did not finish. Deliver the branch on the Mac.", language: language))
+            return RemoteBacklogCard(id: item.id, category: category, tag: View.verificationTitle(branch.isVerified, language: language),
+                                     warns: branch.isVerified ? nil : true, title: branch.title, detail: detail, chips: chips,
                                      digest: tree ?? "", actions: canDeliver ? [.deliver] : [],
-                                     confirmation: canDeliver ? .init(title: View.confirmTitle(branch), message: View.confirmMessage(branch), button: View.confirmButton(branch)) : nil,
+                                     confirmation: canDeliver ? .init(title: View.confirmTitle(branch, language: language), message: View.confirmMessage(branch, language: language), button: View.confirmButton(branch, language: language)) : nil,
                                      busy: executor.acting.contains(branch.id) ? true : nil, chatID: branch.run.chatID)
         case .unpushed(let merge):
-            return RemoteBacklogCard(id: item.id, category: category, tag: L10n.text("Слито локально", "Merged locally"), title: merge.title,
-                                     detail: L10n.text("Ветка есть только на этом Mac. Отправь её там.", "The branch is only on this Mac. Push it there."), chips: [merge.branch], digest: merge.commit)
+            return RemoteBacklogCard(id: item.id, category: category, tag: L10n.text("Слито локально", "Merged locally", language: language), title: merge.title,
+                                     detail: L10n.text("Ветка есть только на этом Mac. Отправь её там.", "The branch is only on this Mac. Push it there.", language: language), chips: [merge.branch], digest: merge.commit)
         case .stopped(let run):
-            return RemoteBacklogCard(id: item.id, category: category, tag: View.stateTitle(run.state), title: executor.title(of: run), detail: View.stopReason(run),
-                                     chips: run.isSupersededContent ? [View.supersededTitle()] : [], digest: run.state.rawValue, actions: run.state.isRetryable ? [.retry] : [],
+            return RemoteBacklogCard(id: item.id, category: category, tag: View.stateTitle(run.state, language: language), title: executor.title(of: run), detail: View.stopReason(run, language: language),
+                                     chips: run.isSupersededContent ? [View.supersededTitle(language: language)] : [], digest: run.state.rawValue, actions: run.state.isRetryable ? [.retry] : [],
                                      busy: executor.acting.contains(run.runID) ? true : nil, chatID: run.chatID)
         }
     }

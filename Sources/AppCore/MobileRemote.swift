@@ -327,6 +327,10 @@ public struct RemoteBacklogCard: Codable, Identifiable, Sendable, Equatable {
         public var title: String, message: String, button: String
         public init(title: String, message: String, button: String) { self.title = title; self.message = message; self.button = button }
     }
+    /// The app's own texts in another language; what reads the same there is nil.
+    public struct Texts: Codable, Sendable, Equatable {
+        public var tag: String?, title: String?, detail: String?, chips: [String]?, confirmation: Confirmation?
+    }
     /// What a click on the web may do. `WorkspaceModel` checks it again when the click arrives.
     public enum Action: String, Codable, Sendable { case approve, coordinator, postpone, confirm, deliver, retry, resume }
 
@@ -334,9 +338,13 @@ public struct RemoteBacklogCard: Codable, Identifiable, Sendable, Equatable {
     /// `OverviewCategory` raw value; a string, so a future one never breaks decoding.
     public var category: String
     public var tag: String
+    /// True when `tag` is a warning, whatever the category's colour is.
+    public var warns: Bool?
     public var title: String
     public var detail: String?
     public var chips: [String]
+    /// The texts above are in the Mac's language; the web has its own. By `AppLanguage` raw value.
+    public var texts: [String: Texts]?
     public var questions: [Question]
     /// The version the user sees. An action names it, and the Mac refuses an older one.
     public var digest: String
@@ -350,14 +358,20 @@ public struct RemoteBacklogCard: Codable, Identifiable, Sendable, Equatable {
     public var error: String?
     public var chatID: String?
     public var canRestoreChat: Bool?
-    public init(id: String, category: String, tag: String, title: String, detail: String? = nil, chips: [String] = [], questions: [Question] = [],
+    public init(id: String, category: String, tag: String, warns: Bool? = nil, title: String, detail: String? = nil, chips: [String] = [], questions: [Question] = [],
                 digest: String, actions: [Action] = [], confirmation: Confirmation? = nil, batch: Bool? = nil, busy: Bool? = nil, error: String? = nil,
                 chatID: String? = nil, canRestoreChat: Bool? = nil) {
         func cut(_ text: String) -> String { String(text.prefix(Self.textLimit)) }
-        self.id = id; self.category = category; self.tag = cut(tag); self.title = cut(title); self.detail = detail.map(cut)
+        self.id = id; self.category = category; self.tag = cut(tag); self.warns = warns; self.title = cut(title); self.detail = detail.map(cut)
         self.chips = chips.map(cut); self.questions = Array(questions.prefix(Self.questionLimit)); self.digest = digest
         self.actions = actions.map(\.rawValue); self.confirmation = confirmation; self.batch = batch; self.busy = busy; self.error = error.map(cut)
         self.chatID = chatID; self.canRestoreChat = canRestoreChat
+    }
+    /// Takes the texts of the same card built in another language.
+    public mutating func translate(from card: RemoteBacklogCard, _ language: AppLanguage) {
+        let other = Texts(tag: card.tag == tag ? nil : card.tag, title: card.title == title ? nil : card.title, detail: card.detail == detail ? nil : card.detail,
+                          chips: card.chips == chips ? nil : card.chips, confirmation: card.confirmation == confirmation ? nil : card.confirmation)
+        if other != Texts() { texts = [language.rawValue: other] }
     }
 }
 /// A parked browser tab, a pull request alert, an open autonomy event or an unread completion on the Mac's Overview page.

@@ -406,6 +406,16 @@ describe('decisions and the coordinator', () => {
     expect(button(dialog(), s('backlogApprove')).disabled).toBe(false)
   })
 
+  it('shows the texts of the Mac in the language of the page and marks a warning', async () => {
+    await renderBacklog(decision('branch', { category: 'merge', tag: 'Не проверено', warns: true, detail: 'Сам', questions: [], chips: ['b'], texts: { en: { tag: 'Unverified', detail: 'Yourself' } } }))
+    await openTile(container, 'merge')
+    expect(container.querySelector('.item-chip.warning')?.textContent).toBe('Unverified')
+    const text = container.querySelector('.item-card')!.textContent
+    expect(text).toContain('Yourself')
+    expect(text).toContain('branch')
+    expect(text).not.toContain('Сам')
+  })
+
   it('accepts together only what is safe to, and delivers a branch after a second click', async () => {
     const plain = { questions: [], batch: null }
     await renderBacklog(decision('a'), decision('b'), ...Array.from({ length: 6 }, (_, index) => decision(`p${index}`, plain)))
