@@ -109,6 +109,10 @@ export const jobChatPrefix = 'job:'
 export const cardChatPrefix = 'card:'
 /** Synthetic chat column of a `control` command cancelling an auto-ready light item, followed by its item key. */
 export const autoReadyChatPrefix = 'auto-ready:'
+/** Synthetic chat column of a `control` command dismissing a deliverables event, followed by its ID or `allDeliverables`. */
+export const autonomyEventChatPrefix = 'autonomy-event:'
+/** Stands for every deliverables event of the Mac's shared projects. */
+export const allDeliverables = 'all-deliverables'
 /** Synthetic chat column of a `control` command reporting Web focus/typing presence. */
 export const presenceChatPrefix = 'presence:'
 /** Synthetic chat column of a `control` command toggling per-chat idle takeover opt-out. */
@@ -295,6 +299,10 @@ export const commands = {
   /** Cancels an auto-ready light item (queued/running -> needs_decision, finished -> manual review). */
   cancelAutoReady(base: Base, itemKey: string): RemoteCommand {
     return make(base, autoReadyChatPrefix + itemKey, 'control', { text: JSON.stringify({ action: 'cancel_auto_ready', itemKey }) })
+  },
+  /** Removes one deliverables event from Overview, or all of them with `allDeliverables`. */
+  dismissAutonomyEvent(base: Base, eventID: string): RemoteCommand {
+    return make(base, autonomyEventChatPrefix + eventID, 'control', { text: JSON.stringify({ action: 'dismiss_autonomy_event', eventID }) })
   },
   /** Reports Web/mobile focus or typing presence so 5-minute idle chat takeover stays paused. */
   presenceHeartbeat(base: Base, chat?: string | null, typing = false): RemoteCommand {

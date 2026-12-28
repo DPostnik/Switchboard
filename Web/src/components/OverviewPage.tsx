@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { language, locale, t } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { APP_NAME } from '../identity'
-import { attentionChatPrefix, autoReadyChatPrefix, cardChatPrefix, commands, jobChatPrefix } from '../protocol/commands'
+import { allDeliverables, attentionChatPrefix, autonomyEventChatPrefix, autoReadyChatPrefix, cardChatPrefix, commands, jobChatPrefix } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { actionBlocker, autonomyEvents, autoReadyItems, doneChats, isStale, progressChats, safeLink, waitingEntries, type WaitingEntry } from '../protocol/overview'
 import { chatKey } from '../protocol/receipts'
@@ -75,6 +75,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
     return { progress: progressChats(device).filter(inScope), done: doneChats(device).filter(inScope) }
   }, [device, projectID])
   const events = useMemo(() => autonomyEvents(device, projectID), [device, projectID])
+  const deliverables = events.filter(({ event }) => event.kind === 'deliverables')
   const autoReady = useMemo(() => autoReadyItems(device, projectID), [device, projectID])
   const online = state.macs.has(device.id.toLowerCase())
   const lang = language()
@@ -127,6 +128,22 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
         <Icon name="bubbles" size={14} />
         <span>{value === 'busy' ? s('opening') : value === 'failed' ? s('restoreFailed') : s(label)}</span>
       </button>
+    )
+  }
+
+  const dismissEvent = (eventID: string, projectID: string) => void perform((base) => commands.dismissAutonomyEvent(base, eventID), projectID)
+  const dismissButton = (eventID: string, projectID: string, label: StringKey, onDismiss = () => dismissEvent(eventID, projectID)) => {
+    const sentID = sent[autonomyEventChatPrefix + eventID]
+    // The Mac took "Clear all"; events that come later can be cleared again.
+    const cleared = eventID === allDeliverables && state.commands.some((command) => command.id === sentID && command.status === 'submitted')
+    const value = cleared ? 'idle' : progressOf(autonomyEventChatPrefix + eventID)
+    return (
+      <>
+        <button type="button" className="button small" disabled={!online || value === 'busy'} onClick={onDismiss}>
+          <span>{value === 'busy' ? s('autonomyEventDismissing') : s(label)}</span>
+        </button>
+        {value === 'failed' && <span className="attention-error">{s('autonomyEventDismissFailed')}</span>}
+      </>
     )
   }
 
@@ -409,10 +426,18 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
 
             {events.length > 0 && (
               <Section title={s('autonomyEvents')} count={events.length}>
+                {deliverables.length >= 2 && (
+                  <div className="attention-card-actions">
+                    {/* A project's page clears only the events it lists. */}
+                    {dismissButton(allDeliverables, deliverables[0]!.project.id, 'deliverablesClearAll', projectID === undefined ? undefined
+                      : () => deliverables.forEach(({ event, project: owner }) => dismissEvent(event.id, owner.id)))}
+                  </div>
+                )}
                 <ul className="overview-block overview-events">
                   {events.map(({ event, project: owner }) => (
                     <AutonomyEventRow key={event.id} event={event} projectName={project ? null : owner.name}>
-                      {openButton(event.chatID, event.canRestoreChat === true, owner.id, 'openChat')}
+                      {event.kind === 'deliverables' ? dismissButton(event.id, owner.id, 'dismiss')
+                        : openButton(event.chatID, event.canRestoreChat === true, owner.id, 'openChat')}
                     </AutonomyEventRow>
                   ))}
                 </ul>

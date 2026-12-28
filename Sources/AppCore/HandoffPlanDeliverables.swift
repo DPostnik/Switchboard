@@ -27,16 +27,19 @@ public struct HandoffPlanDeliverable: Codable, Hashable, Identifiable, Sendable 
     /// Lowercased ID of the plan step that produced this file, when known.
     public var stepID: String?
     public var stepTitle: String?
+    /// True when the agent named the file on a "Deliverables:" or "Report:" line. Markdown counts only then.
+    public var explicit: Bool?
 
     public var id: String { path }
     public var url: URL { URL(fileURLWithPath: path) }
     public var fileName: String { url.lastPathComponent }
 
-    public init(path: String, kind: Kind, stepID: String? = nil, stepTitle: String? = nil) {
+    public init(path: String, kind: Kind, stepID: String? = nil, stepTitle: String? = nil, explicit: Bool? = nil) {
         self.path = URL(fileURLWithPath: path).standardizedFileURL.path
         self.kind = kind
         self.stepID = stepID?.lowercased()
         self.stepTitle = stepTitle
+        self.explicit = explicit
     }
 
     /// Project-relative path when inside `projectPath`, otherwise tilde-abbreviated path.
@@ -58,45 +61,54 @@ public enum HandoffPlanDeliverables {
 
     public static let maxPerStep = 12
     public static let maxPerPlan = 24
+    /// A plan that finished longer ago keeps its files but gets no Overview event.
+    public static let surfaceMaxAge: TimeInterval = 24 * 3600
 
     private static let videoExtensions: Set<String> = ["mp4", "mov", "m4v", "webm", "mkv", "avi"]
-    private static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "webp", "tiff", "tif", "bmp", "svg"]
+    private static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "webp", "tiff", "tif", "bmp"]
     private static let audioExtensions: Set<String> = ["mp3", "m4a", "wav", "aac", "ogg", "flac"]
     private static let documentExtensions: Set<String> = [
-        "pdf", "md", "markdown", "html", "htm", "docx", "doc", "pptx", "ppt", "xlsx", "xls",
+        "pdf", "html", "htm", "docx", "doc", "pptx", "ppt", "xlsx", "xls",
         "csv", "rtf", "epub", "pages", "key", "numbers",
     ]
     private static let markdownExtensions: Set<String> = ["md", "markdown"]
 
-    /// Directory segments that hold build artifacts, dependencies, tests, or repo metadata rather than user-facing deliverables.
+    /// Directory segments that hold build artifacts, dependencies, tests, sources, or repo metadata rather than user-facing deliverables.
     private static let excludedDirectorySegments: Set<String> = [
         ".git", ".build", "node_modules", "__pycache__", "deriveddata", ".next", ".turbo",
         "dist", "build", "tests", "__tests__", "changelog.d", ".agents", ".github",
+        "wiki", "inbox", "guides", "skills", "references", "fixtures", "scripts", "sources", "src", "web",
     ]
 
     /// Repository bookkeeping Markdown files that are not user-facing reports.
     private static let excludedMarkdownFileNames: Set<String> = [
         "agents.md", "claude.md", "changelog.md", "readme.md", "license.md", "contributing.md",
         "permissions.md", "skill.md", "feature_map.md", "improvements.md", "todo.md", "memory.md",
-        "code_of_conduct.md", "security.md",
+        "code_of_conduct.md", "security.md", "backlog.md", "log.md", "index.md", "plan.md", "spec.md", "notes.md", "repo-inbox.md",
     ]
 
     private static let fenceRegex = try? NSRegularExpression(pattern: #"(?ms)^[ \t]*(`{3,}|~{3,}).*?^[ \t]*\1[ \t]*$"#)
     private static let markdownLinkRegex = try? NSRegularExpression(
         pattern: #"\[[^\]\n]*\]\(<?((?<=<)[^<>\n]+(?=>)|[^)\s<]+)>?(?:\s+"[^"\n]*")?\)"#
     )
+    /// A line that declares its files as results, such as "- **Report:** `docs/report.md`".
+    private static let declarationRegex = try? NSRegularExpression(
+        pattern: #"^[ \t]*(?:#{1,6}[ \t]+)?(?:(?:[-*+•]|\d+[.)])[ \t]+)?(?:\*\*|__)?(?:Deliverables?|Artifacts?|Report|Guide|Материалы|Артефакты?|Отч[её]т|Гайд)(?:\*\*|__)?[ \t]*:"#,
+        options: [.caseInsensitive, .anchorsMatchLines]
+    )
     private static let codeSpanRegex = try? NSRegularExpression(pattern: #"`([^`\n]+)`"#)
     private static let plainPathRegex = try? NSRegularExpression(
         pattern: #"(?<![\w/.@:-])(?:file://|~/|/)?(?:[\w.@-]+/)+[\w@-][\w.@-]*\.[A-Za-z0-9]{1,10}(?::\d+(?::\d+)?)?"#
     )
 
-    public static func kind(forPath path: String) -> HandoffPlanDeliverable.Kind? {
+    /// Markdown has a kind only when it was `declared` as a deliverable.
+    public static func kind(forPath path: String, declared: Bool = false) -> HandoffPlanDeliverable.Kind? {
         let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
         guard !ext.isEmpty else { return nil }
         if videoExtensions.contains(ext) { return .video }
         if imageExtensions.contains(ext) { return .image }
         if audioExtensions.contains(ext) { return .audio }
-        if documentExtensions.contains(ext) { return .document }
+        if documentExtensions.contains(ext) || (declared && markdownExtensions.contains(ext)) { return .document }
         return nil
     }
 
@@ -119,22 +131,23 @@ public enum HandoffPlanDeliverables {
         var found: [HandoffPlanDeliverable] = []
         var seen: Set<String> = []
 
-        func consider(_ rawPath: String, explicit: Bool) {
+        func consider(_ rawPath: String, explicit: Bool, declared: Bool = false) {
             for resolved in resolveCandidates(rawPath, baseDirectories: baseDirectories, explicit: explicit) {
-                guard seen.insert(resolved).inserted else { continue }
-                guard let kind = kind(forPath: resolved),
+                if seen.contains(resolved) { return }
+                guard let kind = kind(forPath: resolved, declared: declared),
                       !isExcluded(path: resolved, baseDirectories: baseDirectories, excludedSpecPaths: excludedSpecPaths),
                       isFile(resolved) else {
                     continue
                 }
-                found.append(HandoffPlanDeliverable(path: resolved, kind: kind, stepID: stepID, stepTitle: stepTitle))
+                seen.insert(resolved)
+                found.append(HandoffPlanDeliverable(path: resolved, kind: kind, stepID: stepID, stepTitle: stepTitle, explicit: declared ? true : nil))
                 return
             }
         }
 
         for text in texts where !text.isEmpty {
             for ref in extractRawReferences(from: text) {
-                consider(ref.raw, explicit: ref.explicit)
+                consider(ref.raw, explicit: ref.explicit, declared: ref.declared)
             }
         }
         for file in changedFiles where !file.isEmpty {
@@ -150,7 +163,7 @@ public enum HandoffPlanDeliverables {
     }
 
     /// Returns deliverables for one step, preferring persisted `control.stepDeliverables` and falling back to
-    /// synchronous extraction from the step's own summary, notes, and changed files.
+    /// synchronous extraction from the step's own summary, notes, and changed files. Empty once the user dismissed them.
     public static func stepDeliverables(
         for step: HandoffPlanStep,
         in plan: HandoffPlan,
@@ -158,9 +171,16 @@ public enum HandoffPlanDeliverables {
         projectPath: String?,
         isFile: FileCheck = defaultIsFile
     ) -> [HandoffPlanDeliverable] {
+        guard control.deliverablesDismissedAt == nil else { return [] }
         let stepKey = step.id.lowercased()
+        let bases = projectPath.map { [URL(fileURLWithPath: $0, isDirectory: true)] } ?? []
         if let stored = control.stepDeliverables[stepKey] ?? control.stepDeliverables[step.id] {
-            return stored
+            // Older builds stored files that no longer count.
+            let excludedSpecPaths = resolvedSpecPaths(plan.documentPath, baseDirectories: bases)
+            return stored.filter {
+                kind(forPath: $0.path, declared: $0.explicit == true) != nil
+                    && !isExcluded(path: $0.path, baseDirectories: bases, excludedSpecPaths: excludedSpecPaths)
+            }
         }
         let isCompleted = step.status == .completed
             || control.manualStepCompletions[stepKey] != nil
@@ -168,7 +188,6 @@ public enum HandoffPlanDeliverables {
         guard isCompleted else { return [] }
         let manualSummary = control.manualStepCompletions[stepKey]?.summary ?? control.manualStepCompletions[step.id]?.summary
         let texts = [step.summary, step.nextStepNotes, manualSummary].compactMap(\.self)
-        let bases = projectPath.map { [URL(fileURLWithPath: $0, isDirectory: true)] } ?? []
         return extract(
             texts: texts,
             changedFiles: step.changedFiles ?? [],
@@ -220,7 +239,7 @@ public enum HandoffPlanDeliverables {
 
     // MARK: - Private parsing helpers
 
-    private static func extractRawReferences(from text: String) -> [(raw: String, explicit: Bool)] {
+    private static func extractRawReferences(from text: String) -> [(raw: String, explicit: Bool, declared: Bool)] {
         guard text.contains("/") || text.contains("`") || text.contains("](") else { return [] }
         var remaining = text as NSString
         if (text.contains("```") || text.contains("~~~")), let fenceRegex {
@@ -242,7 +261,11 @@ public enum HandoffPlanDeliverables {
         take(markdownLinkRegex, group: 1, explicit: true)
         take(codeSpanRegex, group: 1, explicit: false)
         take(plainPathRegex, group: 0, explicit: false)
-        return found.sorted { $0.range.location < $1.range.location }.map { ($0.raw, $0.explicit) }
+        let declarations = declarationRegex?.matches(in: remaining as String, range: NSRange(location: 0, length: remaining.length))
+            .map { remaining.lineRange(for: $0.range) } ?? []
+        return found.sorted { $0.range.location < $1.range.location }.map { item in
+            (item.raw, item.explicit, declarations.contains { NSLocationInRange(item.range.location, $0) })
+        }
     }
 
     private static func resolveCandidates(_ raw: String, baseDirectories: [URL], explicit: Bool) -> [String] {

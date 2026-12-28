@@ -37,7 +37,10 @@ struct OverviewView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: .ui(16)) {
                     if let project, showsPlanArchive { planArchivePage(project) }
-                    else if case .category(let category) = tab { OverviewCategoryPage(model: model, category: category, projectID: project?.id) }
+                    else if case .category(let category) = tab {
+                        if category == .done { clearDeliverables(project) }
+                        OverviewCategoryPage(model: model, category: category, projectID: project?.id)
+                    }
                     else if let project { projectPage(project) }
                     else {
                         OverviewModuleNotices(notices: model.overviewModuleNotices(nil))
@@ -60,6 +63,18 @@ struct OverviewView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .background(AppPalette.canvas)
         .sheet(item: $closingPlans) { OverviewClosePlansSheet(model: model, plans: $0.plans) }
+    }
+
+    @ViewBuilder private func clearDeliverables(_ project: Project?) -> some View {
+        let events = model.autonomyIntake.overviewEvents.filter { $0.kind == .deliverables && (project == nil || $0.projectID == project?.id) }
+        if !events.isEmpty {
+            Button(L10n.text("Скрыть все материалы (\(events.count))", "Clear all deliverables (\(events.count))")) {
+                model.dismissDeliverablesEvents(events)
+                if project == nil { model.autonomyIntake.dismissDeliverablesOverviewEvents() }
+            }
+            .buttonStyle(AppButtonStyle(kind: .text, compact: true)).fixedSize()
+            .help(L10n.text("Убрать материалы планов из Обзора. Файлы останутся на диске.", "Remove plan deliverables from Overview. The files stay on disk."))
+        }
     }
 
     // MARK: Project page
@@ -151,7 +166,7 @@ struct OverviewFold<Label: View, Trailing: View, Content: View>: View {
 extension OverviewAutonomyEvent {
     var tag: OverviewTag {
         if resolvedAt != nil { return OverviewTag(title: L10n.text("Решено", "Resolved"), tone: .neutral) }
-        if kind == .deliverables { return OverviewTag(title: L10n.text("Материалы", "Deliverables"), tone: .attention) }
+        if kind == .deliverables { return OverviewTag(title: L10n.text("Материалы", "Deliverables"), tone: .neutral) }
         return switch tone {
         case .critical: OverviewTag(title: L10n.text("Критично", "Critical"), tone: .problem)
         case .warning: OverviewTag(title: isOpen ? L10n.text("Ждёт решения", "Needs a decision") : L10n.text("Внимание", "Warning"), tone: .attention)
@@ -647,7 +662,7 @@ private struct OverviewPlanLine: View, Equatable {
             OverviewDisclosureBody(isExpanded: isExpanded) {
                 VStack(alignment: .leading, spacing: .ui(4)) {
                     if !deliverables.isEmpty {
-                        PlanDeliverablesStrip(deliverables: deliverables, projectPath: projectPath)
+                        PlanDeliverablesStrip(deliverables: deliverables, projectPath: projectPath, onDismiss: { model.dismissPlanDeliverables(planID: id) })
                             .padding(.horizontal, .ui(8))
                             .padding(.vertical, .ui(4))
                     }

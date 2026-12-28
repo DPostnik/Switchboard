@@ -115,6 +115,18 @@ import AgentContract
                   autoReadyOverviewItems(projectID: project.id).contains(where: { $0.id == itemKey && $0.canCancel }) else { throw RemoteFailure.invalidCommand }
             do { try await autonomyBacklogExecutor.cancelAutoReady(itemKey: itemKey) } catch { throw RemoteFailure.invalidCommand }
             return "submitted"
+        case RemoteControl.dismissAutonomyEvent:
+            guard let eventID = control.eventID, command.chat == RemoteControl.autonomyEventChatPrefix + eventID,
+                  state.remoteProjectIDs.contains(command.project),
+                  state.projects.contains(where: { $0.id.uuidString == command.project && !$0.isRemoved }) else { throw RemoteFailure.invalidCommand }
+            // Only what the web can list: deliverables of shared projects.
+            let shared = autonomyIntake.overviewEvents.filter { event in
+                event.kind == .deliverables && event.projectID.map { state.remoteProjectIDs.contains($0.uuidString) } != false
+            }
+            let dismissed = eventID == RemoteControl.allDeliverables ? shared : shared.filter { $0.id == UUID(uuidString: eventID) }
+            guard !dismissed.isEmpty else { throw RemoteFailure.invalidCommand }
+            dismissDeliverablesEvents(dismissed)
+            return "submitted"
         case RemoteControl.presenceHeartbeat:
             guard command.chat.hasPrefix(RemoteControl.presenceChatPrefix),
                   state.remoteProjectIDs.contains(command.project),

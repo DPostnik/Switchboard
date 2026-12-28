@@ -224,6 +224,28 @@ describe('auto-ready section and wakeupAudit chat links', () => {
     expect(sent[0]!.chat).toBe('auto-ready:item-key-1')
     expect(JSON.parse(sent[0]!.text)).toEqual({ action: 'cancel_auto_ready', itemKey: 'item-key-1' })
   })
+
+  it('dismisses deliverables one by one or all at once instead of offering their chat', async () => {
+    const event = (id: string, kind = 'deliverables') => ({ id, kind, tone: 'success', title: id, chatID: 'gone', canRestoreChat: true, needsAttention: false, occurrences: 1, at })
+    const deviceWith = (...events: ReturnType<typeof event>[]): RemoteDevice => ({
+      id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project],
+      snapshot: { version: 1, chats: [], projects: [{ id: project, name: 'Shop', autonomyEvents: events }] },
+    })
+    const labels = () => [...section(s('autonomyEvents'))!.querySelectorAll('button')].map((button) => button.textContent)
+    const click = (label: string) => act(async () => [...container.querySelectorAll('button')].find((button) => button.textContent === label)!.click())
+    const sent = () => [...stored.values()].map((command) => [command.kind, command.chat, JSON.parse(command.text)])
+
+    await mountWith(deviceWith(event('d-1'), event('other', 'digest')))
+    expect(labels()).toEqual([s('dismiss'), s('openChat')])
+    await click(s('dismiss'))
+    expect(sent()).toEqual([['control', 'autonomy-event:d-1', { action: 'dismiss_autonomy_event', eventID: 'd-1' }]])
+
+    stored.clear()
+    await mountWith(deviceWith(event('d-2'), event('d-3')))
+    expect(labels()).toEqual([s('deliverablesClearAll'), s('dismiss'), s('dismiss')])
+    await click(s('deliverablesClearAll'))
+    expect(sent()).toEqual([['control', 'autonomy-event:all-deliverables', { action: 'dismiss_autonomy_event', eventID: 'all-deliverables' }]])
+  })
 })
 
 describe('decisions and the coordinator', () => {

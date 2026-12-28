@@ -2503,15 +2503,43 @@ func coordinatorHandoffsStartWithTheTargetProjectsDefault(coordinatorAgent: Agen
     #expect(completedOverview.steps[0].deliverables.map(\.path) == [video.path, sheet.path])
     #expect(completedOverview.steps[1].deliverables.map(\.path) == [report.path])
 
-    // Deliverables are surfaced in Overview ("Needs you") until the user marks them done.
-    let event = try #require(model.autonomyIntake.openOverviewEvents.first { $0.kind == .deliverables && $0.planID == plan.id })
-    #expect(event.needsAttention && event.detail?.contains("tour.mp4") == true)
-    #expect(model.overviewWaiting.contains { if case .autonomyEvent(let item) = $0.item { item.id == event.id } else { false } })
+    // Overview tells about them without asking for anything.
+    func events() -> [OverviewAutonomyEvent] { model.autonomyIntake.overviewEvents.filter { $0.kind == .deliverables && $0.planID == plan.id } }
+    let event = try #require(events().first)
+    #expect(!event.needsAttention && event.detail?.contains("tour.mp4") == true)
+    #expect(!model.autonomyIntake.openOverviewEvents.contains { $0.id == event.id } && !model.overviewAutonomyDecisions.contains { $0.id == event.id })
+    #expect(!model.overviewWaiting.contains { if case .autonomyEvent(let item) = $0.item { item.id == event.id } else { false } })
 
-    // Resolving the Overview event does not re-surface it on subsequent passes.
-    model.autonomyIntake.resolveOverviewEvent(id: event.id)
+    // The web dismisses it only through a shared project and only by its own ID; the event does not come back.
+    func dismiss(_ eventID: String, project: UUID? = nil) async throws -> String {
+        try await model.executeRemote(RemoteCommand.dismissAutonomyEvent(owner: "o", device: "d", project: (project ?? fixture.project.id).uuidString, eventID: eventID))
+    }
+    await #expect(throws: RemoteFailure.self) { try await dismiss(event.id.uuidString.lowercased(), project: UUID()) }
+    await #expect(throws: RemoteFailure.self) { try await dismiss(UUID().uuidString.lowercased()) }
+    #expect(try await dismiss(event.id.uuidString.lowercased()) == "submitted")
     await model.autonomyIntake.settle()
+    #expect(events().isEmpty && model.handoffPlanControl(for: plan.id).deliverablesDismissedAt != nil && model.handoffPlanDeliverables(for: plan).isEmpty)
+    model.mutateHandoffPlanControl(for: plan.id) { $0.deliverablesSurfacedAt = nil }
     #expect(await model.autoArchiveCompletedPlanChats(planID: plan.id).isEmpty)
     await model.autonomyIntake.settle()
-    #expect(!model.autonomyIntake.openOverviewEvents.contains { $0.id == event.id })
+    #expect(events().isEmpty)
+
+    // A plan that finished more than a day ago keeps its files but gets no event.
+    let now = Date()
+    model.mutateHandoffPlanControl(for: plan.id) {
+        $0.deliverablesDismissedAt = nil; $0.stepDeliverables = [:]
+        $0.finishedAt = now.addingTimeInterval(-HandoffPlanDeliverables.surfaceMaxAge - 1)
+    }
+    await model.collectAndSurfacePlanDeliverables(for: plan, now: now)
+    await model.autonomyIntake.settle()
+    #expect(events().isEmpty && model.handoffPlanControl(for: plan.id).deliverablesSurfacedAt == now)
+    #expect(model.handoffPlanDeliverables(for: plan).map(\.path) == [video.path, sheet.path, report.path])
+
+    // One that finished within the day is told about, and "all" clears it.
+    model.mutateHandoffPlanControl(for: plan.id) { $0.deliverablesSurfacedAt = nil; $0.finishedAt = now.addingTimeInterval(-3600) }
+    await model.collectAndSurfacePlanDeliverables(for: plan, now: now)
+    #expect(events().count == 1)
+    #expect(try await dismiss(RemoteControl.allDeliverables) == "submitted")
+    await model.autonomyIntake.settle()
+    #expect(events().isEmpty)
 }

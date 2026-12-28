@@ -328,9 +328,9 @@ public actor AutonomyLedger {
     public func recentOverviewEvents(limit: Int = 30) throws -> [OverviewAutonomyEvent] {
         try withDatabase { try Self.overviewEvents($0, where: "1 ORDER BY updated_at DESC, id LIMIT ?", [.int(limit)]) }
     }
-    /// Everything that waits for the user, latest first, however old it is.
+    /// Everything that waits for the user, latest first, however old it is. Deliverables only inform.
     public func unresolvedAttentionOverviewEvents() throws -> [OverviewAutonomyEvent] {
-        try withDatabase { try Self.overviewEvents($0, where: "needs_attention = 1 AND resolved_at IS NULL ORDER BY updated_at DESC, id", []) }
+        try withDatabase { try Self.overviewEvents($0, where: "needs_attention = 1 AND resolved_at IS NULL AND kind != 'deliverables' ORDER BY updated_at DESC, id", []) }
     }
     public func overviewEvent(episodeKey: String) throws -> OverviewAutonomyEvent? {
         try withDatabase { try Self.overviewEvents($0, where: "episode_key = ?", [.text(episodeKey)]).first }
@@ -342,6 +342,17 @@ public actor AutonomyLedger {
         try transaction { db in
             try Self.run(db, "UPDATE overview_autonomy_events SET resolved_at = ? WHERE \(column) = ? AND resolved_at IS NULL", [.real(now), .text(value)])
             return sqlite3_changes(db) > 0
+        }
+    }
+    /// Deletes the event; false for an unknown one.
+    @discardableResult public func dismissOverviewEvent(id: UUID) throws -> Bool { try deleteOverviewEvents("id = ?", [.text(id.uuidString)]) > 0 }
+    @discardableResult public func dismissOverviewEvent(episodeKey: String) throws -> Bool { try deleteOverviewEvents("episode_key = ?", [.text(episodeKey)]) > 0 }
+    /// Deletes every deliverables event and returns how many there were.
+    @discardableResult public func dismissDeliverablesOverviewEvents() throws -> Int { try deleteOverviewEvents("kind = 'deliverables'", []) }
+    private func deleteOverviewEvents(_ condition: String, _ values: [Value]) throws -> Int {
+        try transaction { db in
+            try Self.run(db, "DELETE FROM overview_autonomy_events WHERE \(condition)", values)
+            return Int(sqlite3_changes(db))
         }
     }
     /// The chats that Overview links to now: those of the latest events and of everything that waits for the user.
@@ -952,6 +963,8 @@ public actor AutonomyLedger {
             try Self.run(db, "DELETE FROM quota_sticky_lows WHERE resets_at <= ?", [.real(now)])
             // What still waits for the user stays, however old it is.
             try Self.run(db, "DELETE FROM overview_autonomy_events WHERE updated_at < ? AND (needs_attention = 0 OR resolved_at IS NOT NULL)", [cutoff])
+            // An older build asked the user about the deliverables of every finished plan.
+            try Self.run(db, "DELETE FROM overview_autonomy_events WHERE kind = 'deliverables' AND needs_attention = 1", [])
             // An unfinished claim stays for `recoverPendingWakeupClaims`.
             try Self.run(db, "DELETE FROM wakeup_claims WHERE phase IN ('done', 'parked') AND updated_at < ?", [cutoff])
             // `backlog_completed_tombstones` is never swept: a finished item must not run again.

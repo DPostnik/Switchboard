@@ -593,7 +593,17 @@ struct OverviewCategoryRow: View {
             .help(Text(verbatim: event.detail ?? event.title))
             .overviewChatMenu(chat)
             if !deliverables.isEmpty {
-                PlanDeliverablesStrip(deliverables: deliverables, projectPath: projectPath, compact: true)
+                PlanDeliverablesStrip(
+                    deliverables: deliverables,
+                    projectPath: projectPath,
+                    compact: true,
+                    onDismiss: event.kind == .deliverables ? { model.dismissDeliverablesEvents([event]) } : nil
+                )
+                    .padding(.leading, .ui(8))
+                    .padding(.bottom, .ui(4))
+            } else if event.kind == .deliverables {
+                Button(L10n.text("Скрыть", "Dismiss")) { model.dismissDeliverablesEvents([event]) }
+                    .buttonStyle(AppButtonStyle(kind: .text, compact: true)).fixedSize()
                     .padding(.leading, .ui(8))
                     .padding(.bottom, .ui(4))
             }

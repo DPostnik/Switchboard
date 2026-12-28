@@ -2048,6 +2048,12 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.autoReadyChatPrefix + itemKey, kind: controlKind,
                     text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
     }
+    /// Dismisses one deliverables event of the page, or all of them with `RemoteControl.allDeliverables`.
+    public static func dismissAutonomyEvent(owner: String, device: String, project: String, eventID: String) throws -> Self {
+        let control = RemoteControl(action: RemoteControl.dismissAutonomyEvent, eventID: eventID)
+        return Self(owner: owner, device: device, project: project, chat: RemoteControl.autonomyEventChatPrefix + eventID, kind: controlKind,
+                    text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
+    }
     /// Reports Web/mobile focus or typing presence so idle chat takeover stays paused while the user is active remotely.
     public static func presenceHeartbeat(owner: String, device: String, project: String, chat: String? = nil, typing: Bool = false) throws -> Self {
         let control = RemoteControl(action: RemoteControl.presenceHeartbeat, chat: chat, typing: typing)
@@ -2287,6 +2293,12 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let cancelAutoReady = "cancel_auto_ready"
     /// Followed by the backlog item key.
     public static let autoReadyChatPrefix = "auto-ready:"
+    /// Removes a deliverables event from Overview.
+    public static let dismissAutonomyEvent = "dismiss_autonomy_event"
+    /// Followed by `eventID`.
+    public static let autonomyEventChatPrefix = "autonomy-event:"
+    /// `eventID` that stands for every deliverables event of the shared projects.
+    public static let allDeliverables = "all-deliverables"
     /// Web/mobile focus or typing heartbeat every 30 s.
     public static let presenceHeartbeat = "presence_heartbeat"
     /// Synthetic chat column prefix for presence heartbeats (`presence:<chatID|app>`).
@@ -2317,8 +2329,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var disabled: Bool?
     /// Batched UI interaction events for `ui_actions`.
     public var events: [RemoteUIActionEvent]?
-    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, events: [RemoteUIActionEvent]? = nil) {
-        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.events = events
+    /// `OverviewAutonomyEvent.id` or `allDeliverables`.
+    public var eventID: String?
+    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil) {
+        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.events = events; self.eventID = eventID
     }
 }
 public enum RemoteFailure: Error, LocalizedError {

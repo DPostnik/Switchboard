@@ -10,6 +10,8 @@ struct PlanDeliverablesStrip: View {
     let deliverables: [HandoffPlanDeliverable]
     let projectPath: String?
     var compact = false
+    /// Shows a Dismiss button after the files.
+    var onDismiss: (() -> Void)?
 
     private var imageGallery: [URL] {
         deliverables.compactMap { item in
@@ -28,6 +30,12 @@ struct PlanDeliverablesStrip: View {
                         gallery: imageGallery,
                         compact: compact
                     )
+                }
+                if let onDismiss {
+                    Button(L10n.text("Скрыть", "Dismiss"), action: onDismiss)
+                        .buttonStyle(AppButtonStyle(kind: .text, compact: true)).fixedSize()
+                        .help(L10n.text("Убрать материалы плана из списка. Файлы останутся на диске.", "Remove the plan's deliverables from the list. The files stay on disk."))
+                        .accessibilityLabel(L10n.text("Скрыть материалы плана", "Dismiss plan deliverables"))
                 }
             }
         }
@@ -224,7 +232,8 @@ private struct PlanDeliverableChip: View {
     }
 
     /// Collects user-facing deliverables from completed steps of a finished plan (including step chat transcripts
-    /// before they are auto-archived), persists them on `HandoffPlanControl`, and surfaces them in Overview once.
+    /// before they are auto-archived), persists them on `HandoffPlanControl`, and tells about them in Overview once.
+    /// A plan that finished more than `surfaceMaxAge` ago is only marked as told.
     func collectAndSurfacePlanDeliverables(for plan: HandoffPlan, now: Date = Date()) async {
         let planKey = plan.id.lowercased()
         let control = handoffPlanControl(for: planKey)
@@ -285,7 +294,16 @@ private struct PlanDeliverableChip: View {
         }
 
         let updatedControl = handoffPlanControl(for: planKey)
-        guard updatedControl.deliverablesSurfacedAt == nil else { return }
+        guard updatedControl.deliverablesSurfacedAt == nil, updatedControl.deliverablesDismissedAt == nil else { return }
+        let stepDates = plan.steps.compactMap { step in
+            step.completedAt ?? (updatedControl.manualStepCompletions[step.id.lowercased()] ?? updatedControl.manualStepCompletions[step.id])?.completedAt
+        }
+        let finishedAt = updatedControl.finishedAt ?? stepDates.max() ?? plan.updatedAt
+        guard now.timeIntervalSince(finishedAt) <= HandoffPlanDeliverables.surfaceMaxAge else {
+            mutateHandoffPlanControl(for: planKey) { $0.deliverablesSurfacedAt = now }
+            persist()
+            return
+        }
         let deliverables = handoffPlanDeliverables(for: plan)
         guard !deliverables.isEmpty else { return }
 
@@ -298,7 +316,7 @@ private struct PlanDeliverableChip: View {
 
         let detail = HandoffPlanDeliverables.summaryLine(for: deliverables, projectPath: primaryProjectPath)
         let event = OverviewAutonomyEvent(
-            episodeKey: "plan-deliverables:\(planKey)",
+            episodeKey: Self.deliverablesEpisodeKey(planKey),
             kind: .deliverables,
             tone: .success,
             title: L10n.text("Материалы плана: \(plan.title)", "Plan deliverables: \(plan.title)"),
@@ -306,7 +324,7 @@ private struct PlanDeliverableChip: View {
             projectID: primaryProjectID,
             chatID: sourceChatID,
             planID: planKey,
-            needsAttention: true,
+            needsAttention: false,
             createdAt: now,
             updatedAt: now
         )
@@ -314,6 +332,23 @@ private struct PlanDeliverableChip: View {
             mutateHandoffPlanControl(for: planKey) { $0.deliverablesSurfacedAt = now }
             persist()
             AppLog.lifecycle.notice("Surfaced \(deliverables.count, privacy: .public) deliverable(s) in Overview for plan \(planKey, privacy: .public)")
+        }
+    }
+
+    static func deliverablesEpisodeKey(_ planID: String) -> String { "plan-deliverables:\(planID.lowercased())" }
+
+    /// Hides the plan's deliverables everywhere for good; the files stay on disk.
+    func dismissPlanDeliverables(planID: String) {
+        mutateHandoffPlanControl(for: planID) { $0.deliverablesDismissedAt = Date() }
+        persist()
+        autonomyIntake.dismissOverviewEvent(episodeKey: Self.deliverablesEpisodeKey(planID))
+    }
+
+    /// Dismisses the plans of these deliverables events, and an event without a plan by itself.
+    func dismissDeliverablesEvents(_ events: [OverviewAutonomyEvent]) {
+        for event in events where event.kind == .deliverables {
+            if let planID = event.planID { dismissPlanDeliverables(planID: planID) }
+            autonomyIntake.dismissOverviewEvent(id: event.id)
         }
     }
 

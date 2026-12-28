@@ -496,10 +496,10 @@ extension WorkspaceModel {
         return result
     }
 
-    /// Autonomy events that wait for the user, without the failed routines that an open message already lists.
+    /// Autonomy events that wait for the user, without deliverables, which only inform, and the failed routines that an open message already lists.
     var overviewAutonomyDecisions: [OverviewAutonomyEvent] {
         let listed = Set(attention.open.lazy.filter { $0.kind == .runProblem }.compactMap(\.jobID).map(Self.routineEpisodeKey))
-        return autonomyIntake.openOverviewEvents.filter { !listed.contains($0.episodeKey) }
+        return autonomyIntake.openOverviewEvents.filter { $0.kind != .deliverables && !listed.contains($0.episodeKey) }
     }
 
     /// Finished answers nobody opened, for the "Notifications" page. A chat with a notification is already listed there and

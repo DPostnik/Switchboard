@@ -63,6 +63,9 @@ import Observation
     func recordOverviewEvent(_ event: OverviewAutonomyEvent) async -> OverviewAutonomyEvent? { await write { try await $0.recordOverviewEvent(event) }.value }
     func resolveOverviewEvent(id: UUID) { write { try await $0.resolveOverviewEvent(id: id) } }
     func resolveOverviewEvent(episodeKey: String) { write { try await $0.resolveOverviewEvent(episodeKey: episodeKey) } }
+    func dismissOverviewEvent(id: UUID) { write { try await $0.dismissOverviewEvent(id: id) } }
+    func dismissOverviewEvent(episodeKey: String) { write { try await $0.dismissOverviewEvent(episodeKey: episodeKey) } }
+    func dismissDeliverablesOverviewEvents() { write { try await $0.dismissDeliverablesOverviewEvents() } }
 
     // MARK: - Consent
 

@@ -558,7 +558,8 @@ struct HandoffPlanPopover: View {
             if !planDeliverables.isEmpty {
                 VStack(alignment: .leading, spacing: .ui(6)) {
                     sectionTitle(L10n.text("Материалы плана", "Plan deliverables"))
-                    PlanDeliverablesStrip(deliverables: planDeliverables, projectPath: planProjectPath)
+                    PlanDeliverablesStrip(deliverables: planDeliverables, projectPath: planProjectPath,
+                                          onDismiss: { model.dismissPlanDeliverables(planID: plan.id) })
                 }
             }
 

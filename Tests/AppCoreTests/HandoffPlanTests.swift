@@ -498,4 +498,64 @@ import Testing
 
     let summary = try #require(HandoffPlanDeliverables.summaryLine(for: extracted, projectPath: root.path, language: .english))
     #expect(summary.contains("focused-decisions-tour.mp4") && summary.contains("contact-sheet.png"))
+    // Only the "Report:" line declares its file.
+    #expect(extracted.map(\.explicit) == [nil, nil, true, nil])
+}
+
+@Test func handoffPlanDeliverablesTakeMarkdownOnlyFromADeclaredLine() {
+    let root = URL(fileURLWithPath: "/project", isDirectory: true)
+    func found(_ texts: [String], changed: [String] = []) -> [HandoffPlanDeliverable] {
+        HandoffPlanDeliverables.extract(texts: texts, changedFiles: changed, baseDirectories: [root], planDocumentPath: "docs/the-spec.md", isFile: { _ in true })
+    }
+    for line in ["Report: docs/a.md", "- **Report:** `docs/a.md`", "**Deliverables**: [a](docs/a.md)", "Материалы: docs/a.md", "1. Отчёт: docs/a.md", "Гайд: docs/a.md"] {
+        #expect(found(["Done.\n" + line]).map(\.path) == ["/project/docs/a.md"], "\(line)")
+        #expect(found([line]).first?.explicit == true)
+    }
+    // Prose, another line and changed files declare nothing.
+    #expect(found(["See the report docs/a.md and `docs/b.md`.\nReport:\ndocs/c.md"], changed: ["docs/d.md", "docs/e.markdown"]).isEmpty)
+    // A mention before the declaration does not hide it.
+    #expect(found(["I wrote docs/a.md.\nReport: docs/a.md"]).map(\.path) == ["/project/docs/a.md"])
+    #expect(found(["Report: docs/the-spec.md, wiki/a.md, docs/notes.md, docs/plan.md, guides/b.md, inbox/c.md"]).isEmpty)
+    #expect(found([], changed: ["docs/icon.svg", "Web/index.html", "src/a.png", "docs/shot.png"]).map(\.path) == ["/project/docs/shot.png"])
+}
+
+@Test func handoffPlanDeliverablesFilterStoredFilesAndHideDismissedOnes() throws {
+    let step = HandoffPlanStep(title: "One", targetProjectID: UUID(), targetProjectName: "App", prompt: "Do", status: .completed)
+    let plan = HandoffPlan(sourceChatID: "c", title: "Plan", steps: [step])
+    let legacy = ["/project/docs/old.md", "/project/wiki/page.html", "/project/docs/icon.svg", "/project/docs/tour.mp4"]
+        .map { HandoffPlanDeliverable(path: $0, kind: .document) }
+    var control = HandoffPlanControl(stepDeliverables: [step.id.lowercased(): legacy + [HandoffPlanDeliverable(path: "/project/docs/new.md", kind: .document, explicit: true)]])
+    func paths(_ control: HandoffPlanControl) -> [String] {
+        HandoffPlanDeliverables.stepDeliverables(for: step, in: plan, control: control, projectPath: "/project").map(\.path)
+    }
+    #expect(paths(control) == ["/project/docs/tour.mp4", "/project/docs/new.md"])
+
+    control.deliverablesDismissedAt = Date(timeIntervalSince1970: 1)
+    let decoded = try JSONDecoder().decode(HandoffPlanControl.self, from: JSONEncoder().encode(control))
+    #expect(decoded.deliverablesDismissedAt == control.deliverablesDismissedAt && paths(decoded).isEmpty)
+    #expect(HandoffPlanDeliverables.planDeliverables(for: plan, control: decoded, projectPath: { _ in "/project" }).isEmpty)
+    #expect(try JSONDecoder().decode(HandoffPlanControl.self, from: Data("{}".utf8)).deliverablesDismissedAt == nil)
+}
+
+@Test func handoffPlanDeliverablesEventsNeverWaitAndLegacyOnesAreSwept() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("deliv-ledger-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let ledger = AutonomyLedger(file: folder.appendingPathComponent("autonomy.sqlite"))
+    func record(_ key: String, _ kind: OverviewAutonomyEvent.Kind = .deliverables, attention: Bool = false) async throws -> OverviewAutonomyEvent {
+        try await ledger.recordOverviewEvent(.init(episodeKey: key, kind: kind, tone: .success, title: key, needsAttention: attention))
+    }
+    func keys() async throws -> Set<String> { Set(try await ledger.recentOverviewEvents().map(\.episodeKey)) }
+    _ = try await record("legacy", attention: true)
+    _ = try await record("question", .queueBlocked, attention: true)
+    let first = try await record("a")
+    for key in ["b", "c", "d"] { _ = try await record(key) }
+    #expect(try await ledger.unresolvedAttentionOverviewEvents().map(\.episodeKey) == ["question"])
+    try await ledger.sweep()
+    #expect(try await keys() == ["question", "a", "b", "c", "d"])
+
+    #expect(try await ledger.dismissOverviewEvent(id: first.id))
+    #expect(try await !ledger.dismissOverviewEvent(id: first.id))
+    #expect(try await ledger.dismissOverviewEvent(episodeKey: "b"))
+    #expect(try await ledger.dismissDeliverablesOverviewEvents() == 2)
+    #expect(try await keys() == ["question"])
 }
