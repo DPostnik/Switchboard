@@ -139,9 +139,9 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 
 | Feature / User Synonyms | Primary Files |
 | --- | --- |
-| Mac mobile remote host & snapshots (удаленный доступ с телефона, хост) | `Sources/AppUI/MobileRemoteHost.swift`, `Sources/AppUI/WorkspaceModel+RemoteCommands.swift`, `Sources/AppUI/WorkspaceModel+RemoteSnapshot.swift` |
+| Mac mobile remote host & snapshots (удаленный доступ с телефона, хост) | `Sources/AppUI/MobileRemoteHost.swift`, `Sources/AppUI/WorkspaceModel+RemoteCommands.swift`, `Sources/AppUI/WorkspaceModel+RemoteBacklog.swift`, `Sources/AppUI/WorkspaceModel+RemoteSnapshot.swift` |
 | Mobile push & realtime transport (пуши на телефон, realtime) | `Sources/AppUI/MobilePushCenter.swift`, `Sources/AppCore/MobileRemote.swift`, `Sources/AppCore/MobileRealtime.swift` |
-| Web app shell, sidebar, settings & overview (веб-версия, мобильный веб, обзор, настройки) | `Web/src/App.tsx`, `Web/src/components/Workspace.tsx`, `Web/src/components/OverviewPage.tsx`, `Web/src/components/DecisionsModal.tsx`, `Web/src/components/SettingsPage.tsx` |
+| Web app shell, sidebar, settings & overview (веб-версия, мобильный веб, обзор, настройки) | `Web/src/App.tsx`, `Web/src/components/Workspace.tsx`, `Web/src/components/OverviewPage.tsx`, `Web/src/components/OverviewCards.tsx`, `Web/src/components/DecisionsModal.tsx`, `Web/src/components/SettingsPage.tsx` |
 | Web chat view, composer, sheets & handoff cards (чат и поле ввода в вебе) | `Web/src/components/ChatView.tsx`, `Web/src/components/Composer.tsx`, `Web/src/components/HandoffCard.tsx`, `Web/src/components/HandoffPlanCard.tsx`, `Web/src/components/SheetModal.tsx` |
 | Web Mermaid diagrams & zoom lightbox (диаграммы Mermaid в вебе) | `Web/src/components/MermaidBlock.tsx`, `Web/src/components/mermaid.ts` |
 | Web design feedback overlay, `?remarq=1` (WebRemarq, разметка элементов, голосовой фидбэк) | `Web/src/remarq.ts` |

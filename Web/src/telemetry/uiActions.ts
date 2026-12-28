@@ -82,6 +82,7 @@ export const UIElementID = {
   overviewCardUnlock: 'overview.card.unlock',
   overviewAttentionResolve: 'overview.attention.resolve',
   overviewAutoReadyCancel: 'overview.auto_ready.cancel',
+  overviewBacklogAction: 'overview.backlog.action',
   jobRunNow: 'job.run_now',
 
   // Handoff proposals & plans

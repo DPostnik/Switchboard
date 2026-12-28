@@ -4,7 +4,7 @@ import { language, t } from '../i18n'
 import { s } from '../i18n/strings'
 import { commands } from '../protocol/commands'
 import { chatLinkID, chatReferenceLink, chatReferenceText } from '../protocol/links'
-import { chatState, waitingCount } from '../protocol/overview'
+import { chatState, needsYouCount } from '../protocol/overview'
 import { displayPastedTexts } from '../protocol/pastedText'
 import { chatKey } from '../protocol/receipts'
 import { compareSidebarChats, expiryDate, favoriteChats, findProject, isChatUnread, listedChats } from '../protocol/snapshot'
@@ -51,6 +51,11 @@ function sameSidebarState(a: EngineState, b: EngineState): boolean {
 const expansionKey = 'switchboard.expanded'
 /** Key of the hidden-projects section in the expansion map, beside project IDs. */
 const hiddenSectionID = 'hidden-projects'
+
+/** Key of the section with the projects that have nothing going on. */
+const quietSectionID = 'quiet-projects'
+/** A project without anything open leaves the active list this long after its last chat. */
+const recentActivity = 3 * 86_400_000
 
 const noProjects: RemoteProject[] = []
 const noChats: RemoteChat[] = []
@@ -108,6 +113,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   const visibleProjects = useMemo(() => projects.filter((project) => project.hidden !== true), [projects])
   const hiddenProjects = useMemo(() => projects.filter((project) => project.hidden === true), [projects])
   const hiddenOpen = expansion[hiddenSectionID] ?? false
+  const quietOpen = expansion[quietSectionID] ?? false
   const pending = useMemo(() => (device ? pendingCreations(state, device) : noCreations), [device, state.commands, state.own, state.receipts])
   const canCreate = projects.some((project) => project.canUseWeb === true && project.canCreateChat !== false)
   const anyWeb = projects.some((project) => project.canUseWeb === true)
@@ -125,12 +131,22 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   const [filter, setFilter] = useState('')
   // Only the drawer has the filter; a project that is gone or hidden no longer filters.
   const filtered = narrow ? visibleProjects.find((project) => project.id === filter) : undefined
-  const shownProjects = filtered ? [filtered] : visibleProjects
+  const { active: activeProjects, quiet: quietProjects } = useMemo(() => {
+    const isActive = (project: RemoteProject) => {
+      const chats = (chatsByProject.get(project.id.toLowerCase()) ?? noChats).filter(inSidebar), creations = creationsByProject.get(project.id.toLowerCase()) ?? noCreations
+      const status = groupStatus([project], chats, creations, device?.id ?? '', state.readCompletions)
+      return status.waiting || status.running || status.unread || chats.some((chat) => chat.id === selectedChat || Date.now() - Date.parse(lastActive[chat.id] ?? chat.updated ?? '') < recentActivity)
+    }
+    const active = visibleProjects.filter(isActive)
+    // With nothing going on anywhere, one folded section would leave the list empty.
+    return active.length === 0 ? { active: visibleProjects, quiet: noProjects } : { active, quiet: visibleProjects.filter((project) => !active.includes(project)) }
+  }, [visibleProjects, chatsByProject, creationsByProject, device?.id, state.readCompletions, lastActive, selectedChat])
+  const shownProjects = filtered ? [filtered] : activeProjects
   const pinnedChats = useMemo(() => favoriteChats(device).filter((chat) => !filtered || chat.project.toLowerCase() === filtered.id.toLowerCase()), [device, filtered])
   const [query, setQuery] = useState('')
   const searching = query.trim() !== ''
   const found = useMemo(() => findChats(device, query), [device, query])
-  const waiting = useMemo(() => waitingCount(device), [device])
+  const waiting = useMemo(() => needsYouCount(device), [device])
   const menuChat = menuTarget && device ? device.snapshot.chats.find((chat) => chat.id === menuTarget.chatID) : undefined
 
   const search = useRef<HTMLInputElement>(null)
@@ -274,7 +290,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
         )}
         {device && visibleProjects.length > 0 && (
           <div className="section-header sidebar-projects-head">
-            <span>{s('projects')}</span>
+            <span>{s(quietProjects.length > 0 && !filtered ? 'activeProjects' : 'projects')}</span>
             {narrow && visibleProjects.length > 1 && (
               <ChoiceMenu icon="folder" label={s('project')} value={filtered?.id ?? ''} onChange={chooseFilter} direction="down" triggerClassName="select-trigger"
                 options={[{ id: '', label: s('allProjects') }, ...visibleProjects.map((project) => ({ id: project.id, label: project.name }))]} />
@@ -282,6 +298,16 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
           </div>
         )}
         {device && shownProjects.map((project) => projectGroup(device, project))}
+        {device && !filtered && quietProjects.length > 0 && (
+          <>
+            <button type="button" className="section-header section-toggle" aria-expanded={quietOpen} onClick={() => toggleExpansion(quietSectionID, quietOpen)}>
+              <Icon name="chevronRight" size={12} className={'chevron' + (quietOpen ? ' open' : '')} />
+              <span>{s('otherProjects')}</span>
+              <span className="section-count">{quietProjects.length}</span>
+            </button>
+            {quietOpen && quietProjects.map((project) => projectGroup(device, project))}
+          </>
+        )}
         {device && !filtered && hiddenProjects.length > 0 && (
           <>
             <button type="button" className="section-header section-toggle" aria-expanded={hiddenOpen} onClick={() => toggleExpansion(hiddenSectionID, hiddenOpen)}>

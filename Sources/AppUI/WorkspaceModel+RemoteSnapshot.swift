@@ -307,6 +307,9 @@ struct RemoteChatCacheKey: Equatable {
             project.waiting = waitingByProject[$0.id]
             project.autonomyEvents = eventsByProject[$0.id]
             project.autoReadyItems = autoReadyByProject[$0.id]
+            let backlog = remoteBacklogCards(projectID: $0.id)
+            if !backlog.isEmpty { project.backlogCards = Array(backlog.prefix(RemoteBacklogCard.projectLimit)) }
+            if backlog.count > RemoteBacklogCard.projectLimit { project.backlogCardsOmitted = backlog.count - RemoteBacklogCard.projectLimit }
             if $0.hasOverviewModule, !$0.isHidden { project.overview = remoteOverview($0, runIndex) }
             if $0.isHidden { project.hidden = true }
             if ChatDirectory.supportsVerifyBuild(projectPath: $0.path) { project.supportsVerifyBuild = true }
@@ -341,7 +344,7 @@ struct RemoteChatCacheKey: Equatable {
         }
         return RemoteChatState(state, summary: summary, routine: !chat.isCoordinator && self.state.sidebarHides(chat))
     }
-    private func remoteCanRestore(_ chat: Chat, in project: UUID) -> Bool? {
+    func remoteCanRestore(_ chat: Chat, in project: UUID) -> Bool? {
         chat.projectID == project && !chat.isScheduledRecord && chat.chatSearch != true ? true : nil
     }
     /// Rollout-safe auto-ready `light` items grouped by shared project for Web Overview.

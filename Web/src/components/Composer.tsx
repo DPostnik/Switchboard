@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { memo, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { language } from '../i18n'
 import { s } from '../i18n/strings'
 import { commands, limits, utf8Length } from '../protocol/commands'
@@ -20,6 +20,7 @@ import { ProviderIcon, providerOf } from './ProviderIcon'
 import { chatOutgoing, latestOwnCommand } from './selectors'
 import { useAttachments } from './useAttachments'
 import { isCoarsePointer } from './useMediaQuery'
+import { PanelContext } from './Toolbar'
 
 /** Drafts survive switching chats within the tab. */
 const drafts = new Map<string, string>()
@@ -157,8 +158,9 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
   )
 
   const input = useRef<HTMLTextAreaElement>(null)
+  const panelKeepsFocus = useContext(PanelContext)?.keepsFocus === true
   useEffect(() => {
-    if (!isCoarsePointer()) input.current?.focus()
+    if (!isCoarsePointer() && !panelKeepsFocus) input.current?.focus()
   }, [key])
   useAutosize(input, draft)
 

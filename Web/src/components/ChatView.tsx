@@ -38,6 +38,7 @@ import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
 import { copyText, renderMarkdown, type ChatLinkRender } from './markdown'
 import { chatOutgoing, deliveryText, pendingCreations } from './selectors'
 import { ChatContextMenu } from './Sidebar'
+import { SheetModal } from './SheetModal'
 import { Toolbar } from './Toolbar'
 import { useEngineSelector } from './useEngineSelector'
 import { useMediaQuery } from './useMediaQuery'
@@ -506,6 +507,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
   }
   const phone = useMediaQuery(mobileSheetQuery)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [planOpen, setPlanOpen] = useState(false)
   const closeMenu = useCallback(() => setMenuOpen(false), [])
   const [copiedLink, setCopiedLink] = useState(false)
   const copyTimer = useRef<number | null>(null)
@@ -534,10 +536,17 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     [canDownloadOriginal, engine, device.id, chat.project, chat.id],
   )
   const currentLang = language()
+  // It has nothing left to do, so it waits behind a button instead of staying under the last message.
+  const endedPlan = chat.handoffPlan && !isActivePlan(chat.handoffPlan) ? chat.handoffPlan : null
 
   return (
     <section className="chat">
       <Toolbar title={chat.title || s('newChat')} subtitle={project?.name}>
+        {endedPlan && (
+          <button type="button" className="icon-button" onClick={() => setPlanOpen(true)} aria-haspopup="dialog" aria-label={s('endedPlan')} title={s('endedPlan')}>
+            <Icon name="document" size={16} />
+          </button>
+        )}
         {chat.launchedByCoordinator && <span className="handoff-plan-pill" title={s('launchedByCoordinator')}>{s('coordinator')}</span>}
         {phone ? (
           <button type="button" className="icon-button" onClick={() => setMenuOpen(true)} aria-haspopup="menu" aria-expanded={menuOpen}
@@ -570,6 +579,11 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
           </>
         )}
       </Toolbar>
+      {endedPlan && planOpen && (
+        <SheetModal title={s('endedPlan')} onClose={() => setPlanOpen(false)}>
+          <HandoffPlanCard engine={engine} device={device} chat={chat} plan={endedPlan} locked={engine.isBlocked(key)} sentCommands={state.commands} lang={currentLang} />
+        </SheetModal>
+      )}
       {phone && menuOpen && <ChatContextMenu engine={engine} device={device} chat={chat} point={{ x: 0, y: 0 }} onClose={closeMenu} />}
       <div className="transcript-wrap">
         <div className="transcript" ref={scroller} onScroll={onScroll} onClick={onTranscriptClick}>
@@ -599,10 +613,6 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
             )}
             {unavailableIn === chat.id && <p className="transcript-note error" role="alert">{s('chatLinkUnavailable')}</p>}
             {restoreErrors.map((error, index) => <p key={index} className="transcript-note error">{error}</p>)}
-            {chat.handoffPlan && !isActivePlan(chat.handoffPlan) && (
-              <HandoffPlanCard engine={engine} device={device} chat={chat} plan={chat.handoffPlan}
-                locked={engine.isBlocked(key)} sentCommands={state.commands} lang={currentLang} />
-            )}
             {chat.crossReview && (
               <CrossReviewCard engine={engine} device={device} chat={chat} review={chat.crossReview} lang={currentLang} />
             )}

@@ -358,7 +358,11 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   - Web Overview (`RemoteOverview.swift`, `runRemoteControl`): publishes visible enabled projects
     (`<= 48 KB` each) as data; owner `control` commands: `run_job` (stored job only, no custom
     prompt/role/options), `card_action` (same checks, refuses Mac-only or truncated-text actions),
-    `unlock_card`, `cancel_auto_ready` (cancels one active auto-ready `light` item in a shared project), `presence_heartbeat` (records remote focus/typing presence in `UserActivityClock` and fresh draft timestamp when typing), `set_idle_takeover_opt_out` (toggles per-chat `disableIdleTakeover` in a shared project); all others rejected.
+    `unlock_card`, `cancel_auto_ready` (cancels one active auto-ready `light` item in a shared project), `presence_heartbeat` (records remote focus/typing presence in `UserActivityClock` and fresh draft timestamp when typing), `set_idle_takeover_opt_out` (toggles per-chat `disableIdleTakeover` in a shared project), `backlog_action` (2026-12-28,
+    `WorkspaceModel+RemoteBacklog.swift`: only an action the published card offers, in its own project and with the
+    current card digest; refuses a stale, missing or busy card and an unanswered question with options, and never
+    fills in a recommendation silently); all others rejected. Discard, revert, full-access launch, push of a local
+    merge and delivery of an unverified branch stay on the Mac.
 - **Parked browser tabs (`browser_assist`, 2026-12-23, 2026-12-24):** available with
   `switchboard_browser` to every role and unattended run; grants nothing. "Done" is app-written
   state (idle ordinary chat gets one fixed continuation). App may close abandoned agent tabs: parked

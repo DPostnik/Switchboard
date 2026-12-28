@@ -1,6 +1,6 @@
 // Dev-only sample data for `?preview=1`: never imported by the production entry.
 import { Receipts } from '../protocol/receipts'
-import type { RemoteChat, RemoteChatSettings, RemoteChatState, RemoteDevice, RemoteOverview, RemoteProject } from '../protocol/types'
+import type { RemoteBacklogCard, RemoteChat, RemoteChatSettings, RemoteChatState, RemoteDevice, RemoteOverview, RemoteProject } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 
 export const previewOwner = '00000000-0000-4000-8000-000000000001'
@@ -78,6 +78,19 @@ const searchAnswer = `Found three chats about the deploy:
 - [Preview deployments and env keys](switchboard-chat:chat-archived-2) — October 28.
 
 The first one is already open in the browser.`
+
+const backlog: RemoteBacklogCard[] = [
+  { id: 'b-1', category: 'decisions', tag: 'Нужно решение', title: 'Звуки уведомлений', detail: 'Сейчас в коде 9 типов уведомлений. Чем меньше звуков, тем быстрее их запомнить на слух.', chips: ['Средняя'], digest: '1', actions: ['approve', 'postpone'], batch: true,
+    chatID: 'web:55555555-5555-4555-8555-555555555555',
+    questions: [{ question: 'Какие типы уведомлений получают свой звук?', options: ['4 звука: вопрос, готово, ошибка, доступ', 'Свой звук для каждого из 9 типов', 'Один общий звук'], recommended: 0 }] },
+  { id: 'b-2', category: 'decisions', tag: 'Нужно решение', title: 'Change the sandbox profile for scheduled runs', detail: 'The task changes a protected file.', chips: ['Защищённые файлы', 'Большая'], digest: '2', actions: ['coordinator', 'postpone'], questions: [] },
+  ...Array.from({ length: 7 }, (_, index): RemoteBacklogCard => ({
+    id: `b-1${index}`, category: 'decisions', tag: 'Нужно решение', title: `Задача бэклога ${index + 3}`, detail: 'Короткое описание задачи.', chips: [], digest: '3', actions: ['approve', 'postpone'], batch: index < 4 || null,
+    questions: [{ question: 'Какой вариант выбрать?', options: ['Простой', 'Полный'], recommended: index < 4 ? 0 : null }] })),
+  { id: 'm-1', category: 'merge', tag: 'Проверено', title: 'Tidy the button padding', detail: 'Independent review: the change is small and matches the task.', chips: ['autonomy/tidy-button-padding', 'Основная ветка ушла вперёд'], digest: '4', actions: ['deliver'], questions: [],
+    confirmation: { title: 'Собрать и опубликовать?', message: 'Соберёт и проверит ветку в очереди, затем опубликует её в main и закроет задачу.', button: 'Собрать и опубликовать' } },
+  { id: 's-1', category: 'attention', tag: 'Остановлено', title: 'Rename the log categories', detail: 'Проверки не прошли.', chips: [], digest: '5', actions: ['retry'], questions: [], error: 'Свободного места для автономной задачи нет.' },
+]
 
 const overview: RemoteOverview = {
   generatedAt: ago(300),
@@ -209,7 +222,7 @@ const chats: RemoteChat[] = [
 
 export const previewDevice: RemoteDevice = {
   id: deviceID, owner: previewOwner, name: 'MacBook Pro', seen: ago(20), projects: [switchboard, wiki, archiveSite], revision: 1,
-  snapshot: { version: 1, projects: [{ ...project(switchboard, 'switchboard', true, 1), appVersion: { label: '1.2.0 (845)', commit: 'f739bcf9+', builtAt: ago(600) } }, {
+  snapshot: { version: 1, projects: [{ ...project(switchboard, 'switchboard', true, 1), backlogCards: backlog, appVersion: { label: '1.2.0 (845)', commit: 'f739bcf9+', builtAt: ago(600) } }, {
       ...project(wiki, 'super-wiki', false),
       overview,
       waiting: [

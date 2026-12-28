@@ -86,8 +86,46 @@ export interface RemoteProject {
   autonomyEvents?: RemoteAutonomyEvent[] | null
   /** Rollout-safe auto-ready light items (queued, running, finished) with 1-click Cancel; absent when empty or on older hosts. */
   autoReadyItems?: RemoteAutoReadyItem[] | null
+  /** Decisions, finished branches and runs of the backlog autonomy; absent when empty or on older hosts. */
+  backlogCards?: RemoteBacklogCard[] | null
+  /** How many of them did not fit. */
+  backlogCardsOmitted?: number | null
   /** The Overview module. Its presence also means that the Mac and the cloud accept `control` commands. */
   overview?: RemoteOverview | null
+}
+
+export type RemoteBacklogActionID = 'approve' | 'coordinator' | 'postpone' | 'confirm' | 'deliver' | 'retry' | 'resume'
+
+export interface RemoteBacklogQuestion {
+  question: string
+  options: string[]
+  /** Index in `options`. */
+  recommended?: number | null
+  /** The recommendation when it names none of the options. */
+  recommendation?: string | null
+}
+
+/** One decision, finished branch or run of the backlog autonomy, as the Mac's Overview shows it. */
+export interface RemoteBacklogCard {
+  id: string
+  /** The Mac's category; a future one shows under "Needs attention". */
+  category: string
+  tag: string
+  title: string
+  detail?: string | null
+  chips: string[]
+  questions: RemoteBacklogQuestion[]
+  /** The version the user sees; an action names it. */
+  digest: string
+  /** `RemoteBacklogActionID`s, the main one first; an unknown one gets no button. */
+  actions: string[]
+  confirmation?: { title: string; message: string; button: string } | null
+  /** It may be approved together with others. */
+  batch?: boolean | null
+  busy?: boolean | null
+  error?: string | null
+  chatID?: string | null
+  canRestoreChat?: boolean | null
 }
 
 /** One rollout-safe auto-ready light backlog item shown in the Overview Auto-ready section. */

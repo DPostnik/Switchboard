@@ -138,6 +138,20 @@ describe('Sidebar indicators on a phone', () => {
     expect(spinner('.section-toggle')).not.toBeNull()
   })
 
+  it('folds projects with nothing going on, and unfolds one as soon as it has something', () => {
+    const quiet = { ...done, project: 'quiet', id: 'quiet-chat', updated: '2020-01-01T00:00:00Z' }
+    const device = deviceWith(background)
+    device.snapshot = { ...device.snapshot, projects: [...device.snapshot.projects, { id: 'quiet', name: 'Quiet one', canUseWeb: true }], chats: [...device.snapshot.chats, quiet] }
+    show(device)
+    expect(host.textContent).not.toContain('Quiet one')
+    act(() => host.querySelector<HTMLButtonElement>('.section-toggle')!.click())
+    // The folded project still starts a chat.
+    expect(host.querySelector('[aria-label="New chat in Quiet one"]')).not.toBeNull()
+    act(() => host.querySelector<HTMLButtonElement>('.section-toggle')!.click())
+    receive({ ...quiet, running: true })
+    expect(host.textContent).toContain('Quiet one')
+  })
+
   it('keeps an unread answer visible while background tasks run', () => {
     show(deviceWith({ ...background, unread: true, unreadCompletionID: 'c-1' }))
     expect(spinner('.chat-row')).not.toBeNull()

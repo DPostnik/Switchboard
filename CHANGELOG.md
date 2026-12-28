@@ -4,6 +4,7 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Redesigned the Web Overview: category tiles open pages of cards that show the question and its answers, longer categories are reviewed one by one beside the chat of the card, backlog decisions and branches to merge can be handled from the Web, the coordinator panel can be hidden, finished handoff plans leave the chat, and the sidebar lists active projects first.
 - Web: opening the site with `?remarq=1` adds a WebRemarq toolbar to mark interface elements by click or Russian voice comments and copy the report for an agent; `?remarq=0` turns it off.
 - Fixed `Plan deliverables` flooding Waiting for you / Decisions: deliverables are now informational only (never `needsAttention`), legacy backfilled rows are cleaned up on launch, extraction is restricted to genuine user-facing media/documents and explicitly declared reports without backfilling historical plans, and both Mac and Web provide Dismiss / Clear all controls.
 - Fixed the app freezing when "Review one by one" opened on an Overview category with autonomous run cards.

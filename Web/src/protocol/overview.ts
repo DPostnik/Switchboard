@@ -1,7 +1,7 @@
 // The Overview page's data. The Mac decides where a chat stands (`RemoteChat.state`) and publishes everything else that
 // waits for the user; this file only groups it, so both pages show the same list.
 import { findProject, openAttentionItems } from './snapshot'
-import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteChat, RemoteChatState, RemoteDevice, RemoteOverview, RemoteOverviewAction, RemoteOverviewCard, RemoteProject, RemoteWaitingItem } from './types'
+import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogCard, RemoteChat, RemoteChatState, RemoteDevice, RemoteOverview, RemoteOverviewAction, RemoteOverviewCard, RemoteProject, RemoteWaitingItem } from './types'
 
 /** Older than this, a project's data is out of date (`ProjectOverview.staleAfter`). */
 export const staleAfter = 24 * 3_600_000
@@ -91,6 +91,32 @@ export function autoReadyItems(device: RemoteDevice, projectID?: string): Array<
     .flatMap((project) => (project.autoReadyItems ?? []).map((item) => ({ item, project })))
     .filter(({ item }) => !seen.has(item.id) && seen.add(item.id))
     .sort((a, b) => time(b.item.at) - time(a.item.at))
+}
+
+/** The tiles of the page, in the Mac's order (`OverviewCategory`). The first five need the user; the last two only inform. */
+export const overviewCategories = ['questions', 'decisions', 'attention', 'merge', 'notices', 'working', 'done'] as const
+export type OverviewCategory = (typeof overviewCategories)[number]
+export const needsUser = (category: OverviewCategory): boolean => category !== 'working' && category !== 'done'
+
+export function entryCategory(entry: WaitingEntry): OverviewCategory {
+  if (entry.kind === 'card') return 'questions'
+  if (entry.kind === 'chat') return entry.state.reason === 'failed' ? 'attention' : 'questions'
+  if (entry.kind === 'item') return entry.item.kind === 'browser' ? 'questions' : entry.item.kind === 'notice' ? 'notices' : 'attention'
+  return 'attention'
+}
+
+/** Backlog cards outside hidden projects; `projectID` keeps those of one project. */
+export function backlogCards(device: RemoteDevice, projectID?: string): Array<{ card: RemoteBacklogCard; category: OverviewCategory; project: RemoteProject }> {
+  return device.snapshot.projects
+    .filter((project) => project.hidden !== true && (projectID === undefined || project.id === projectID))
+    .flatMap((project) => (project.backlogCards ?? []).map((card) => ({
+      card, project, category: overviewCategories.find((value) => value === card.category) ?? 'attention',
+    })))
+}
+
+/** What the page's tiles ask of the user. The app icon's badge keeps `waitingCount`, which the Mac counts the same way. */
+export function needsYouCount(device: RemoteDevice | undefined, now = Date.now()): number {
+  return device ? waitingCount(device, now) + backlogCards(device).filter(({ category }) => needsUser(category)).length : 0
 }
 
 export function waitingCount(device: RemoteDevice | undefined, now = Date.now()): number {

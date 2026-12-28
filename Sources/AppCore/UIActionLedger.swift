@@ -86,6 +86,7 @@ public enum UIElementID {
     public static let overviewCardUnlock = "overview.card.unlock"
     public static let overviewAttentionResolve = "overview.attention.resolve"
     public static let overviewAutoReadyCancel = "overview.auto_ready.cancel"
+    public static let overviewBacklogAction = "overview.backlog.action"
     public static let jobRunNow = "job.run_now"
 
     // Handoff proposals & plans

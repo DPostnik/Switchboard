@@ -421,6 +421,8 @@ describe('delivery of a message in the open chat', () => {
     cloud.chat = { ...cloud.chat, handoffPlan: { ...plan, finished: true } }
     await refresh()
     expect(container.querySelector('.dock .handoff-plan')).toBeNull()
-    expect(container.querySelector('.transcript .handoff-plan')).not.toBeNull()
+    expect(container.querySelector('.transcript .handoff-plan')).toBeNull()
+    await act(async () => container.querySelector<HTMLButtonElement>(`.toolbar [aria-label="${s('endedPlan')}"]`)!.click())
+    expect(document.querySelector('.modal-sheet .handoff-plan')).not.toBeNull()
   })
 })

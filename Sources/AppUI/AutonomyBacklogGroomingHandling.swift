@@ -57,6 +57,10 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
     /// Rollout-safe auto-promoted `light` items waiting in the queue or running.
     @Published fileprivate(set) var autoReadyLight: [AutonomyBacklogDecisionEntry] = []
     @Published fileprivate(set) var duplicateWarnings: [AutonomyBacklogDuplicateWarning] = []
+    /// Why the last web action on a card failed, by `RemoteBacklogCard.id`.
+    @Published var remoteActionErrors: [String: String] = [:]
+    /// Cards whose web action is under way; a second click must not start it again.
+    @Published var remoteActionsUnderWay: Set<String> = []
 
     var pollInterval: Duration = .seconds(300)
     var script = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/backlog.py")

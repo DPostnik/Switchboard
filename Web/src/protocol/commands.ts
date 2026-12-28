@@ -1,6 +1,6 @@
 // Command construction and validation, mirroring RemoteCommand in MobileRemote.swift.
 // A command ID is generated once; the row is immutable once stored.
-import type {
+import type { RemoteBacklogActionID,
   RemoteChatOptions,
   RemoteChatSettings,
   RemoteCommand,
@@ -109,6 +109,8 @@ export const jobChatPrefix = 'job:'
 export const cardChatPrefix = 'card:'
 /** Synthetic chat column of a `control` command cancelling an auto-ready light item, followed by its item key. */
 export const autoReadyChatPrefix = 'auto-ready:'
+/** Synthetic chat column of a `control` command about a backlog card, followed by the card's ID. */
+export const backlogChatPrefix = 'backlog-card:'
 /** Synthetic chat column of a `control` command dismissing a deliverables event, followed by its ID or `allDeliverables`. */
 export const autonomyEventChatPrefix = 'autonomy-event:'
 /** Stands for every deliverables event of the Mac's shared projects. */
@@ -299,6 +301,12 @@ export const commands = {
   /** Cancels an auto-ready light item (queued/running -> needs_decision, finished -> manual review). */
   cancelAutoReady(base: Base, itemKey: string): RemoteCommand {
     return make(base, autoReadyChatPrefix + itemKey, 'control', { text: JSON.stringify({ action: 'cancel_auto_ready', itemKey }) })
+  },
+  /** A click on a backlog card. `answers` holds the chosen option of each question, -1 for none; `input` the user's own answer. */
+  backlogAction(base: Base, card: { id: string; digest: string }, action: RemoteBacklogActionID, answers?: number[], input?: string): RemoteCommand {
+    return make(base, backlogChatPrefix + card.id, 'control', {
+      text: JSON.stringify({ action: 'backlog_action', card: card.id, cardAction: action, digest: card.digest, ...(answers?.length ? { answers } : {}), ...(input ? { input } : {}) }),
+    })
   },
   /** Removes one deliverables event from Overview, or all of them with `allDeliverables`. */
   dismissAutonomyEvent(base: Base, eventID: string): RemoteCommand {

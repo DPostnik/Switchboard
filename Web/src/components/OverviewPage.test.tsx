@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
 import { s } from '../i18n/strings'
-import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard } from '../protocol/types'
+import type { RemoteBacklogCard, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard } from '../protocol/types'
 import { Engine } from '../sync/engine'
 import { armDelay } from './DecisionsModal'
 import { OverviewPage } from './OverviewPage'
@@ -14,6 +14,10 @@ const owner = '11111111-1111-4111-8111-111111111111'
 const deviceID = '22222222-2222-4222-8222-222222222222'
 const project = '33333333-3333-4333-8333-333333333333'
 const [d1, d2] = ['1'.repeat(64), '2'.repeat(64)]
+
+/** Opens the page of one tile of the Overview in `container`. */
+const openTile = (container: HTMLElement, category: string) => act(async () => container.querySelector<HTMLButtonElement>(`.overview-tile.tone-${category}`)!.click())
+const tileCount = (container: HTMLElement, category: string) => container.querySelector(`.overview-tile.tone-${category} .overview-tile-count`)?.textContent
 
 describe('actions of a project card', () => {
   let stored: Map<string, RemoteCommand>, card: RemoteOverviewCard, engine: Engine, root: Root, container: HTMLElement
@@ -59,6 +63,7 @@ describe('actions of a project card', () => {
     document.body.appendChild(container)
     root = createRoot(container)
     await refresh()
+    await openTile(container, 'questions')
     await press('Reply now')
     await type('My answer')
   })
@@ -108,11 +113,12 @@ describe('autonomy events', () => {
   const device: RemoteDevice = { id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project, other], snapshot: { version: 1, chats: [
     { id: 'listed', project, title: 'Listed chat', running: false, messages: [], approvals: [] }], projects: [
     { id: project, name: 'First', waiting: [{ id: 'e1', kind: 'autonomyEvent', title: 'Plan stopped', detail: 'The step failed.', state: 'critical', chat: 'listed' }],
-      autonomyEvents: [{ id: 'e1', kind: 'queueBlocked', tone: 'critical', title: 'Plan stopped', chatID: 'listed', needsAttention: true, occurrences: 3, at }] },
+      autonomyEvents: [{ id: 'e1', kind: 'queueBlocked', tone: 'critical', title: 'Plan stopped', chatID: 'listed', needsAttention: true, occurrences: 3, at },
+        { id: 'e3', kind: 'queueBlocked', tone: 'warning', title: 'Settled', chatID: 'listed', needsAttention: true, resolved: true, occurrences: 3, at: '2026-12-27T11:00:00Z' }] },
     { id: other, name: 'Second', autonomyEvents: [{ id: 'e2', kind: 'digest', tone: 'success', title: 'Work finished', chatID: 'gone', needsAttention: false, occurrences: 1, at }] },
   ] } }
   const opened: string[] = []
-  const section = (title: string) => [...container.querySelectorAll('section.attention-section')].find((value) => value.querySelector('h2')?.textContent === title)
+  const cards = () => [...container.querySelectorAll('.item-card')]
 
   beforeEach(async () => {
     ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -127,31 +133,41 @@ describe('autonomy events', () => {
   })
   afterEach(() => { act(() => root.unmount()); container.remove() })
 
-  it('lists an open event among what waits and opens its chat', async () => {
-    const waiting = section(s('waitingForYou'))!
-    expect(waiting.textContent).toContain('Plan stopped')
-    expect(waiting.textContent).toContain('The step failed.')
-    expect(waiting.querySelector('.attention-card-kind')?.textContent).toBe(s('autonomyToneCritical'))
-    expect(waiting.textContent).not.toContain('Work finished')
-    await act(async () => waiting.querySelector<HTMLButtonElement>('.attention-card button')!.click())
+  it('counts an open event among what needs attention and opens its chat beside the page', async () => {
+    expect(tileCount(container, 'attention')).toBe('1')
+    await openTile(container, 'attention')
+    expect(cards()).toHaveLength(1)
+    expect(cards()[0]!.textContent).toContain('Plan stopped')
+    expect(cards()[0]!.textContent).toContain('The step failed.')
+    expect(cards()[0]!.querySelector('.item-chip')?.textContent).toBe(s('autonomyToneCritical'))
+    await act(async () => cards()[0]!.querySelector('button')!.click())
+    const aside = container.querySelector('aside.overview-coordinator')!
+    expect(aside.querySelector('.toolbar-title')?.textContent).toBe('Listed chat')
+    expect(cards()).toHaveLength(1)
+    await act(async () => [...aside.querySelectorAll('button')].find((button) => button.textContent === s('expandChat'))!.click())
     expect(opened).toEqual(['listed'])
+    await act(async () => aside.querySelector<HTMLButtonElement>('.overview-back')!.click())
+    expect(container.querySelector('aside .toolbar-title')?.textContent).toBe(s('coordinator'))
   })
 
-  it('shows the events of the selected project and no button for a chat that cannot open', async () => {
-    const rows = () => [...section(s('autonomyEvents'))!.querySelectorAll('li')]
-    expect(rows()).toHaveLength(2)
-    expect(rows()[0]!.textContent).toContain('seen 3 times')
-    expect(rows()[1]!.querySelector('button')).toBeNull()
+  it('shows the settled events of the selected project and no button for a chat that cannot open', async () => {
+    await openTile(container, 'done')
+    // The finished chat has no date here, so it comes last; the open event is not repeated.
+    expect(cards().map((card) => card.getAttribute('aria-label'))).toEqual(['Settled', 'Work finished', 'Listed chat'])
+    expect(cards()[0]!.textContent).toContain('seen 3 times')
+    expect(cards()[1]!.querySelector('button')).toBeNull()
+    await act(async () => container.querySelector<HTMLButtonElement>('.overview-back')!.click())
     await act(async () => container.querySelector<HTMLButtonElement>('.toolbar .select-trigger')!.click())
     await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((item) => item.textContent === 'Second')!.click())
-    expect(rows().map((row) => row.textContent?.includes('Work finished'))).toEqual([true])
+    await openTile(container, 'done')
+    expect(cards().map((card) => card.getAttribute('aria-label'))).toEqual(['Work finished'])
   })
 })
 
 describe('auto-ready section and wakeupAudit chat links', () => {
   let root: Root, container: HTMLElement, stored: Map<string, RemoteCommand>, opened: string[]
   const at = '2026-12-27T11:00:00Z'
-  const section = (title: string) => [...container.querySelectorAll('section.attention-section')].find((value) => value.querySelector('h2')?.textContent === title)
+  const cards = () => [...container.querySelectorAll('.item-card')]
 
   const mountWith = async (device: RemoteDevice) => {
     const engine = new Engine({} as SupabaseClient, owner)
@@ -187,7 +203,7 @@ describe('auto-ready section and wakeupAudit chat links', () => {
       snapshot: { version: 1, chats: [], projects: [{ id: project, name: 'Shop' }] },
     }
     await mountWith(emptyDevice)
-    expect(section(s('autoReadySection'))).toBeUndefined()
+    expect(container.querySelector('.overview-tile')).toBeNull()
 
     const populatedDevice: RemoteDevice = {
       id: deviceID, owner, name: 'Mac', seen: '', revision: 2, projects: [project],
@@ -205,18 +221,19 @@ describe('auto-ready section and wakeupAudit chat links', () => {
     }
     await mountWith(populatedDevice)
 
-    // Audit chat is excluded from Overview chat lists ("Done" / "In progress") yet opens cleanly from Autonomy events.
-    expect(section(s('doneSection'))).toBeUndefined()
-    expect(section(s('inProgress'))).toBeUndefined()
-    const eventsSection = section(s('autonomyEvents'))!
-    await act(async () => eventsSection.querySelector<HTMLButtonElement>('button')!.click())
-    expect(opened).toEqual(['audit-1'])
+    // The audit chat is no card of its own, yet it opens from its autonomy event.
+    expect([tileCount(container, 'done'), tileCount(container, 'working')]).toEqual(['1', '1'])
+    await openTile(container, 'done')
+    await act(async () => cards()[0]!.querySelector('button')!.click())
+    expect(container.querySelector('aside .toolbar-title')?.textContent).toBe('Wakeup audit')
 
-    // Auto-ready section shows the item and submits cancel_auto_ready on 1-click Cancel.
-    const autoSection = section(s('autoReadySection'))!
-    expect(autoSection.textContent).toContain('Tidy button padding')
-    expect(autoSection.textContent).toContain(s('autoReadyRunning'))
-    const cancelBtn = [...autoSection.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === s('autoReadyCancel'))!
+    // The auto-ready card submits cancel_auto_ready on 1-click Cancel.
+    await act(async () => container.querySelector<HTMLButtonElement>('.overview-back')!.click())
+    await openTile(container, 'working')
+    const autoCard = cards()[0]!
+    expect(autoCard.textContent).toContain('Tidy button padding')
+    expect(autoCard.textContent).toContain(s('autoReadyRunning'))
+    const cancelBtn = [...autoCard.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === s('autoReadyCancel'))!
     await act(async () => cancelBtn.click())
     const sent = [...stored.values()]
     expect(sent).toHaveLength(1)
@@ -231,11 +248,12 @@ describe('auto-ready section and wakeupAudit chat links', () => {
       id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project],
       snapshot: { version: 1, chats: [], projects: [{ id: project, name: 'Shop', autonomyEvents: events }] },
     })
-    const labels = () => [...section(s('autonomyEvents'))!.querySelectorAll('button')].map((button) => button.textContent)
+    const labels = () => [...container.querySelectorAll('.attention-page button')].map((button) => button.textContent)
     const click = (label: string) => act(async () => [...container.querySelectorAll('button')].find((button) => button.textContent === label)!.click())
     const sent = () => [...stored.values()].map((command) => [command.kind, command.chat, JSON.parse(command.text)])
 
     await mountWith(deviceWith(event('d-1'), event('other', 'digest')))
+    await openTile(container, 'done')
     expect(labels()).toEqual([s('dismiss'), s('openChat')])
     await click(s('dismiss'))
     expect(sent()).toEqual([['control', 'autonomy-event:d-1', { action: 'dismiss_autonomy_event', eventID: 'd-1' }]])
@@ -282,33 +300,43 @@ describe('decisions and the coordinator', () => {
   it('shows one decision at a time, skips, and moves on when a decision is resolved elsewhere', async () => {
     vi.useFakeTimers()
     const [a, b, c] = [failed('a', 'First'), failed('b', 'Second'), failed('c', 'Third')]
-    await render([a, b, c])
-    expect(container.querySelector('.decisions-banner strong')?.textContent).toBe('3 decisions are waiting')
-    await act(async () => button(container, s('decisionsStart')).click())
+    const rest = Array.from({ length: 5 }, (_, index) => failed(`r${index}`, `Rest ${index}`))
+    await render([a, b, c, ...rest])
+    expect(tileCount(container, 'attention')).toBe('8')
+    await openTile(container, 'attention')
+    expect(container.querySelector('.item-card')).toBeNull()
+    await act(async () => button(container, s('reviewStart')).click())
     const title = () => dialog().querySelector('.decision-title')?.textContent
-    expect([title(), dialog().getAttribute('aria-label')]).toEqual(['First', 'Decision 1 of 3'])
+    expect([title(), dialog().getAttribute('aria-label')]).toEqual(['First', 'Needs attention: 1 of 8'])
 
     await act(async () => vi.advanceTimersByTime(armDelay))
     expect(dialog().querySelector('.decision-actions')!.hasAttribute('inert')).toBe(false)
-    await render([b, c])
-    expect([title(), dialog().getAttribute('aria-label')]).toEqual(['Second', 'Decision 2 of 3'])
+    await render([b, c, ...rest])
+    expect([title(), dialog().getAttribute('aria-label')]).toEqual(['Second', 'Needs attention: 2 of 8'])
     // A tap meant for the first decision must not reach the second.
     expect(dialog().querySelector('.decision-actions')!.hasAttribute('inert')).toBe(true)
 
     await act(async () => button(dialog(), s('skip')).click())
     expect(title()).toBe('Third')
-    await act(async () => button(dialog(), s('skip')).click())
-    expect(dialog().textContent).toContain('Still waiting: 2')
+    const press = (key: string, target: EventTarget = document.body) => act(async () => { target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })) })
+    await press('ArrowLeft')
+    expect(title()).toBe('Second')
+    await press('ArrowRight', dialog().querySelector('textarea')!)
+    expect(title()).toBe('Second')
+    for (let step = 0; step < 7; step += 1) await press('ArrowRight')
+    expect(dialog().textContent).toContain('Still waiting: 7')
   })
 
   it('sends a follow-up to the chat of the decision, or to the coordinator with its context when that chat takes none', async () => {
-    await render([failed('a', 'First'), coordinator])
-    await act(async () => button(container, s('decisionsStart')).click())
+    const asks: RemoteChat = { ...failed('a', 'First'), approvals: [{ id: 'q', kind: 'command', detail: 'ls' }] as unknown as RemoteChat['approvals'] }
+    await render([asks, coordinator])
+    await openTile(container, 'attention')
+    await act(async () => button(container, s('answerCard')).click())
     await typeInto(dialog().querySelector('textarea')!, 'Try again')
     await act(async () => button(dialog(), s('send')).click())
     expect([...stored.values()].map(({ chat, kind, text }) => [chat, kind, text])).toEqual([['a', 'send', 'Try again']])
 
-    await render([{ ...failed('a', 'First'), readOnly: true }, coordinator])
+    await render([{ ...asks, readOnly: true }, coordinator])
     await typeInto(dialog().querySelector('textarea')!, 'Why?')
     await act(async () => button(dialog(), s('send')).click())
     const last = [...stored.values()].at(-1)!
@@ -320,7 +348,14 @@ describe('decisions and the coordinator', () => {
   it('puts the coordinator beside Overview on a wide window and behind a switch on a narrow one', async () => {
     await render([coordinator])
     expect(container.querySelector('aside.overview-coordinator')!.textContent).toContain('Overview Coordinator')
-    expect(container.querySelector('.decisions-banner')).toBeNull()
+    await act(async () => button(container.querySelector('aside')!, s('hidePanel')).click())
+    expect(container.querySelector('aside.overview-coordinator')).toBeNull()
+    act(() => root.unmount())
+    root = createRoot(container)
+    await render([coordinator])
+    expect(container.querySelector('aside.overview-coordinator')).toBeNull()
+    await act(async () => button(container.querySelector('.toolbar')!, s('coordinator')).click())
+    expect(container.querySelector('aside.overview-coordinator')).not.toBeNull()
 
     act(() => root.unmount())
     root = createRoot(container)
@@ -337,5 +372,56 @@ describe('decisions and the coordinator', () => {
   it('shows a hint when there is no coordinator chat', async () => {
     await render([])
     expect(container.querySelector('.overview-coordinator')!.textContent).toContain(s('coordinatorMissing'))
+  })
+
+  const decision = (id: string, extra: Partial<RemoteBacklogCard> = {}): RemoteBacklogCard => ({
+    id, category: 'decisions', tag: 'Needs a decision', title: id, chips: [], digest: 'v1', actions: ['approve', 'postpone'], batch: true,
+    questions: [{ question: 'Which way?', options: ['A', 'B'], recommended: 1 }], ...extra,
+  })
+  const renderBacklog = (...backlogCards: RemoteBacklogCard[]) => act(async () => {
+    const device: RemoteDevice = { ...deviceWith([coordinator]), snapshot: { version: 1, chats: [coordinator], projects: [{ id: project, name: 'Shop', backlogCards }] } }
+    root.render(<OverviewPage engine={engine} state={{ ...engine.getState(), macs: new Map([[deviceID, null]]), commands: [...stored.values()] }} device={device} onOpen={() => {}} />)
+  })
+  const controls = () => [...stored.values()].map((command) => JSON.parse(command.text) as Record<string, unknown>)
+
+  it('answers a backlog decision with the chosen option, the version on screen and the own words', async () => {
+    vi.useFakeTimers()
+    await renderBacklog(decision('one'))
+    await openTile(container, 'decisions')
+    expect(container.querySelector('.item-recommendation')?.textContent).toContain('B')
+    await act(async () => button(container, s('answerCard')).click())
+    const radios = () => [...dialog().querySelectorAll<HTMLInputElement>('input[type="radio"]')]
+    expect(radios().map((radio) => radio.checked)).toEqual([false, true])
+    const enter = () => act(async () => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    await enter()
+    expect(controls()).toEqual([])
+    await act(async () => vi.advanceTimersByTime(armDelay))
+    await act(async () => radios()[0]!.click())
+    await typeInto(dialog().querySelector('.decision-actions textarea')!, 'and C')
+    await enter()
+    expect(controls()).toEqual([{ action: 'backlog_action', card: 'one', cardAction: 'approve', digest: 'v1', answers: [0], input: 'and C' }])
+    // A new version of the card is a new question, with nothing kept from the old one.
+    await renderBacklog(decision('one', { digest: 'v2' }))
+    expect(radios().map((radio) => radio.checked)).toEqual([false, true])
+    expect(button(dialog(), s('backlogApprove')).disabled).toBe(false)
+  })
+
+  it('accepts together only what is safe to, and delivers a branch after a second click', async () => {
+    const plain = { questions: [], batch: null }
+    await renderBacklog(decision('a'), decision('b'), ...Array.from({ length: 6 }, (_, index) => decision(`p${index}`, plain)))
+    await openTile(container, 'decisions')
+    await act(async () => button(container, 'Accept 2').click())
+    expect(controls().map(({ card, answers }) => [card, answers])).toEqual([['a', [1]], ['b', [1]]])
+
+    stored.clear()
+    act(() => root.unmount())
+    root = createRoot(container)
+    await renderBacklog(decision('branch', { ...plain, category: 'merge', actions: ['deliver'], confirmation: { title: 'Merge it?', message: 'Pushes nothing.', button: 'Merge branch' } }))
+    await openTile(container, 'merge')
+    await act(async () => button(container, s('backlogDeliver')).click())
+    expect(controls()).toEqual([])
+    expect(container.textContent).toContain('Pushes nothing.')
+    await act(async () => button(container, 'Merge branch').click())
+    expect(controls()).toEqual([{ action: 'backlog_action', card: 'branch', cardAction: 'deliver', digest: 'v1' }])
   })
 })

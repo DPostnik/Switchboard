@@ -115,6 +115,8 @@ import AgentContract
                   autoReadyOverviewItems(projectID: project.id).contains(where: { $0.id == itemKey && $0.canCancel }) else { throw RemoteFailure.invalidCommand }
             do { try await autonomyBacklogExecutor.cancelAutoReady(itemKey: itemKey) } catch { throw RemoteFailure.invalidCommand }
             return "submitted"
+        case RemoteControl.backlogAction:
+            return try await runRemoteBacklogAction(command, control)
         case RemoteControl.dismissAutonomyEvent:
             guard let eventID = control.eventID, command.chat == RemoteControl.autonomyEventChatPrefix + eventID,
                   state.remoteProjectIDs.contains(command.project),

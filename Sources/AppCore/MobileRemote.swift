@@ -230,6 +230,10 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var autonomyEvents: [RemoteAutonomyEvent]?
     /// Rollout-safe auto-ready `light` items (queued, running or finished) with 1-click Cancel; nil when empty or on older hosts.
     public var autoReadyItems: [RemoteAutoReadyItem]?
+    /// Decisions, finished branches and runs of the backlog autonomy; nil when empty or on older hosts.
+    public var backlogCards: [RemoteBacklogCard]?
+    /// How many cards did not fit into `backlogCards`; nil when all did.
+    public var backlogCardsOmitted: Int?
     /// The Overview module of a visible project that has it on. The host publishes it only to a cloud schema with
     /// `remote_overview_version`, so its presence also means that the Mac accepts `RemoteCommand.controlKind`.
     public var overview: RemoteOverview?
@@ -297,6 +301,63 @@ public struct RemoteAutoReadyItem: Codable, Identifiable, Sendable, Equatable {
         self.summary = summary.map { String($0.prefix(Self.textLimit)) }
         self.state = state; self.branch = branch; self.chatID = chatID
         self.canRestoreChat = canRestoreChat; self.canCancel = canCancel; self.at = at
+    }
+}
+/// One decision, finished branch or run of the backlog autonomy, as the Mac's Overview shows it.
+public struct RemoteBacklogCard: Codable, Identifiable, Sendable, Equatable {
+    public static let projectLimit = 30
+    public static let textLimit = 500
+    public static let questionLimit = 5, optionLimit = 6, answerLimit = 1_000
+    public struct Question: Codable, Sendable, Equatable {
+        public var question: String
+        public var options: [String]
+        /// Index in `options`.
+        public var recommended: Int?
+        /// The recommendation when it names none of the options.
+        public var recommendation: String?
+        public init(question: String, options: [String], recommended: Int?, recommendation: String?) {
+            self.question = String(question.prefix(RemoteBacklogCard.textLimit))
+            self.options = options.prefix(RemoteBacklogCard.optionLimit).map { String($0.prefix(RemoteBacklogCard.textLimit)) }
+            self.recommended = recommended.flatMap { $0 < RemoteBacklogCard.optionLimit ? $0 : nil }
+            self.recommendation = recommendation.map { String($0.prefix(RemoteBacklogCard.textLimit)) }
+        }
+    }
+    /// The question before an action that has one.
+    public struct Confirmation: Codable, Sendable, Equatable {
+        public var title: String, message: String, button: String
+        public init(title: String, message: String, button: String) { self.title = title; self.message = message; self.button = button }
+    }
+    /// What a click on the web may do. `WorkspaceModel` checks it again when the click arrives.
+    public enum Action: String, Codable, Sendable { case approve, coordinator, postpone, confirm, deliver, retry, resume }
+
+    public var id: String
+    /// `OverviewCategory` raw value; a string, so a future one never breaks decoding.
+    public var category: String
+    public var tag: String
+    public var title: String
+    public var detail: String?
+    public var chips: [String]
+    public var questions: [Question]
+    /// The version the user sees. An action names it, and the Mac refuses an older one.
+    public var digest: String
+    /// `Action` raw values, the main one first.
+    public var actions: [String]
+    public var confirmation: Confirmation?
+    /// True when it may be approved together with others: every question has a recommendation and nothing needs a closer look.
+    public var batch: Bool?
+    public var busy: Bool?
+    /// Why the last action from the web failed.
+    public var error: String?
+    public var chatID: String?
+    public var canRestoreChat: Bool?
+    public init(id: String, category: String, tag: String, title: String, detail: String? = nil, chips: [String] = [], questions: [Question] = [],
+                digest: String, actions: [Action] = [], confirmation: Confirmation? = nil, batch: Bool? = nil, busy: Bool? = nil, error: String? = nil,
+                chatID: String? = nil, canRestoreChat: Bool? = nil) {
+        func cut(_ text: String) -> String { String(text.prefix(Self.textLimit)) }
+        self.id = id; self.category = category; self.tag = cut(tag); self.title = cut(title); self.detail = detail.map(cut)
+        self.chips = chips.map(cut); self.questions = Array(questions.prefix(Self.questionLimit)); self.digest = digest
+        self.actions = actions.map(\.rawValue); self.confirmation = confirmation; self.batch = batch; self.busy = busy; self.error = error.map(cut)
+        self.chatID = chatID; self.canRestoreChat = canRestoreChat
     }
 }
 /// A parked browser tab, a pull request alert, an open autonomy event or an unread completion on the Mac's Overview page.
@@ -2048,6 +2109,13 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.autoReadyChatPrefix + itemKey, kind: controlKind,
                     text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
     }
+    /// A click on a backlog card of the page. `answers` holds the chosen option of each question, -1 for none; `input` the user's own answer.
+    public static func backlogAction(owner: String, device: String, project: String, card: String, action: RemoteBacklogCard.Action, digest: String,
+                                     answers: [Int]? = nil, input: String? = nil) throws -> Self {
+        let control = RemoteControl(action: RemoteControl.backlogAction, card: card, cardAction: action.rawValue, digest: digest, input: input, answers: answers)
+        return Self(owner: owner, device: device, project: project, chat: RemoteControl.backlogChatPrefix + card, kind: controlKind,
+                    text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
+    }
     /// Dismisses one deliverables event of the page, or all of them with `RemoteControl.allDeliverables`.
     public static func dismissAutonomyEvent(owner: String, device: String, project: String, eventID: String) throws -> Self {
         let control = RemoteControl(action: RemoteControl.dismissAutonomyEvent, eventID: eventID)
@@ -2293,6 +2361,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let cancelAutoReady = "cancel_auto_ready"
     /// Followed by the backlog item key.
     public static let autoReadyChatPrefix = "auto-ready:"
+    /// A click on a `RemoteBacklogCard`: `card`, `cardAction`, `digest`, and for a decision `answers` and `input`.
+    public static let backlogAction = "backlog_action"
+    /// Followed by the card's ID.
+    public static let backlogChatPrefix = "backlog-card:"
     /// Removes a deliverables event from Overview.
     public static let dismissAutonomyEvent = "dismiss_autonomy_event"
     /// Followed by `eventID`.
@@ -2331,8 +2403,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var events: [RemoteUIActionEvent]?
     /// `OverviewAutonomyEvent.id` or `allDeliverables`.
     public var eventID: String?
-    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil) {
-        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.events = events; self.eventID = eventID
+    /// The option chosen for each question of a backlog decision, -1 for none.
+    public var answers: [Int]?
+    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil) {
+        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.events = events; self.eventID = eventID; self.answers = answers
     }
 }
 public enum RemoteFailure: Error, LocalizedError {

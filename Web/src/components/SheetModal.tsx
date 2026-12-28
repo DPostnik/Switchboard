@@ -5,12 +5,14 @@ import { Icon } from './Icon'
 
 const focusable = 'button:not(:disabled), input:not(:disabled), textarea:not(:disabled)'
 
-/** An editor over the page: a bottom sheet on phones, a centered modal on wider windows. */
-export function SheetModal({ title, subtitle, className = '', footer, onClose, children }: {
+/** An editor over the page: a bottom sheet on phones, a centered modal on wider windows.
+ *  `inline` covers only its positioned container, and the rest of the window stays usable. */
+export function SheetModal({ title, subtitle, className = '', footer, inline = false, onClose, children }: {
   title: string
   subtitle?: ReactNode
   className?: string
   footer?: ReactNode
+  inline?: boolean
   onClose: () => void
   children: ReactNode
 }) {
@@ -24,6 +26,7 @@ export function SheetModal({ title, subtitle, className = '', footer, onClose, c
     // Bubble phase: an open menu inside the sheet handles Escape first, in the capture phase.
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (inline && event.target !== document.body && !panel.current?.contains(event.target as Node)) return
       event.preventDefault()
       close.current()
     }
@@ -32,11 +35,11 @@ export function SheetModal({ title, subtitle, className = '', footer, onClose, c
       window.removeEventListener('keydown', onKeyDown)
       if (previous instanceof HTMLElement) previous.focus()
     }
-  }, [])
+  }, [inline])
 
   const keepFocus = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     // Key events of menus opened from the sheet arrive here through React, from outside the panel.
-    if (event.key !== 'Tab' || !event.currentTarget.contains(event.target as Node)) return
+    if (inline || event.key !== 'Tab' || !event.currentTarget.contains(event.target as Node)) return
     const items = event.currentTarget.querySelectorAll<HTMLElement>(focusable)
     const first = items[0]
     const last = items[items.length - 1]
@@ -50,10 +53,10 @@ export function SheetModal({ title, subtitle, className = '', footer, onClose, c
     }
   }
 
-  return createPortal(
-    <div className="modal-sheet-layer">
+  const layer = (
+    <div className={'modal-sheet-layer' + (inline ? ' inline' : '')}>
       <div className="sheet-backdrop" onClick={onClose} aria-hidden="true" />
-      <div ref={panel} className="modal-sheet" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} onKeyDown={keepFocus}>
+      <div ref={panel} className="modal-sheet" role="dialog" aria-modal={inline ? undefined : true} aria-label={title} tabIndex={-1} onKeyDown={keepFocus}>
         <div className="modal-sheet-head">
           <div className="modal-sheet-titles">
             <strong className="ellipsis">{title}</strong>
@@ -66,7 +69,7 @@ export function SheetModal({ title, subtitle, className = '', footer, onClose, c
         <div className={'modal-sheet-body ' + className}>{children}</div>
         {footer && <div className="modal-sheet-footer">{footer}</div>}
       </div>
-    </div>,
-    document.body,
+    </div>
   )
+  return inline ? layer : createPortal(layer, document.body)
 }

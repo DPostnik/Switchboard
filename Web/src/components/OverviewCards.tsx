@@ -1,0 +1,357 @@
+import { useEffect, useId, useState, type ReactNode } from 'react'
+import { t } from '../i18n'
+import { s, type StringKey } from '../i18n/strings'
+import { actionBlocker, safeLink, type OverviewCategory } from '../protocol/overview'
+import type { RemoteAttentionItem, RemoteBacklogActionID, RemoteBacklogCard, RemoteBacklogQuestion, RemoteChat, RemoteOverviewAction, RemoteOverviewCard, RemoteProject, RemoteWaitingItem } from '../protocol/types'
+import { formatDateTime, formatRelative } from './format'
+import { Icon } from './Icon'
+
+/** One thing of the Overview page, ready to show as a card or on its own in the review. */
+export interface OverviewItem {
+  key: string
+  category: OverviewCategory
+  kind: string
+  title: string
+  detail?: string | null
+  /** What a card says instead of `detail`. */
+  brief?: string | null
+  recommendation?: string | null
+  chips?: string[]
+  project?: RemoteProject
+  at?: string | null
+  meta?: ReactNode
+  /** The chat it belongs to, if it is on the list. */
+  chat?: RemoteChat
+  busy?: boolean
+  /** `review`: it stands alone, so it shows its whole form. */
+  actions: (review: boolean) => ReactNode
+}
+
+export type Progress = 'idle' | 'busy' | 'failed'
+
+export const categoryTitles: Record<OverviewCategory, StringKey> = {
+  questions: 'categoryQuestions', decisions: 'decisionsTitle', attention: 'categoryAttention', merge: 'categoryMerge', notices: 'notificationsSection', working: 'inProgress', done: 'doneSection',
+}
+
+export function CategoryTile({ category, count, detail, onOpen }: { category: OverviewCategory; count: number; detail: string; onOpen: () => void }) {
+  return (
+    <button type="button" className={`overview-tile tone-${category}`} onClick={onOpen}>
+      <span className="overview-tile-head">
+        <span className="overview-tile-count">{count}</span>
+        {category === 'working' && <span className="spinner small" aria-hidden="true" />}
+        <Icon name="chevronRight" size={14} className="overview-tile-chevron" />
+      </span>
+      <span className="overview-tile-title">{s(categoryTitles[category])}</span>
+      <span className="overview-tile-detail">{detail}</span>
+    </button>
+  )
+}
+
+/** The line above a title: what it is, where it comes from, when. */
+export function ItemHead({ item, projectName, now, children }: { item: OverviewItem; projectName: string | null; now: number; children?: ReactNode }) {
+  const chat = item.chat?.title
+  const at = formatRelative(item.at, now)
+  return (
+    <div className={`item-head tone-${item.category}`}>
+      <span className="item-chip">{item.kind}</span>
+      {item.busy && <span className="spinner small" role="img" aria-label={s('running')} />}
+      <span className="item-source ellipsis">{[projectName, chat === item.title ? null : chat].filter(Boolean).join(' · ')}</span>
+      {children ?? (at && <time className="item-time" dateTime={item.at!}>{at}</time>)}
+    </div>
+  )
+}
+
+export function ItemChips({ item }: { item: OverviewItem }) {
+  if (!item.chips?.length) return null
+  return <div className="item-chips">{item.chips.map((chip) => <span key={chip} className="item-chip plain">{chip}</span>)}</div>
+}
+
+export function ItemCard({ item, projectName, now }: { item: OverviewItem; projectName: string | null; now: number }) {
+  const detail = item.brief ?? item.detail
+  return (
+    <article className="item-card" aria-label={item.title}>
+      <ItemHead item={item} projectName={projectName} now={now} />
+      <h3 className="item-title">{item.title}</h3>
+      {detail && <p className="item-detail">{detail}</p>}
+      {item.recommendation && <p className="item-recommendation">{t(`Рекомендация: ${item.recommendation}`, `Recommendation: ${item.recommendation}`)}</p>}
+      <ItemChips item={item} />
+      {item.meta && <div className="attention-card-meta">{item.meta}</div>}
+      <div className="item-foot">{item.actions(false)}</div>
+    </article>
+  )
+}
+
+const hasOptions = (question: RemoteBacklogQuestion) => question.options.length > 0
+export const recommendedAnswers = (card: RemoteBacklogCard): number[] => card.questions.map((question) => question.recommended ?? -1)
+export function recommendationText(card: RemoteBacklogCard): string | null {
+  return card.questions.map((question) => (question.recommended != null ? question.options[question.recommended] : question.recommendation)).filter(Boolean).join('; ') || null
+}
+
+const backlogActionTexts: Record<RemoteBacklogActionID, StringKey> = {
+  approve: 'backlogApprove', coordinator: 'backlogCoordinator', postpone: 'backlogPostpone', confirm: 'backlogConfirm', deliver: 'backlogDeliver', retry: 'backlogRetry', resume: 'backlogResume',
+}
+
+/** The buttons of a backlog card. A decision with questions is answered in the review, where its options are. */
+export function BacklogActions({ card, review, unavailable, send, onAction, onReview, children }: {
+  card: RemoteBacklogCard
+  review: boolean
+  unavailable: boolean
+  send: Progress
+  onAction: (action: RemoteBacklogActionID, answers?: number[], input?: string) => void
+  onReview: () => void
+  children: ReactNode
+}) {
+  const name = useId()
+  const [answers, setAnswers] = useState(() => recommendedAnswers(card))
+  const [own, setOwn] = useState('')
+  // The version the question was asked about: a card that changed asks again.
+  const [confirming, setConfirming] = useState<string | null>(null)
+  const actions = card.actions.filter((action): action is RemoteBacklogActionID => action in backlogActionTexts)
+  const disabled = unavailable || send === 'busy' || card.busy === true
+  const asks = card.questions.length > 0
+  const decides = (action: RemoteBacklogActionID) => action === 'approve' || action === 'coordinator'
+  const answered = own.trim() !== '' || card.questions.every((question, index) => !hasOptions(question) || (answers[index] ?? -1) >= 0)
+  const press = (action: RemoteBacklogActionID) => {
+    if (action === 'deliver' && confirming !== card.digest) return setConfirming(card.digest)
+    setConfirming(null)
+    if (decides(action)) onAction(action, answers, own.trim())
+    else onAction(action)
+  }
+  const note = (
+    <>
+      {card.busy === true && <span className="attention-card-detail">{s('backlogWorking')}</span>}
+      {send === 'busy' && <span className="attention-card-detail">{s('cardSending')}</span>}
+      {send === 'failed' && !card.error && <span className="attention-error">{s('backlogRefused')}</span>}
+      {card.error && <span className="attention-error">{card.error}</span>}
+    </>
+  )
+  if (!review && asks) {
+    return (
+      <div className="attention-card-actions">
+        <button type="button" className="button small primary" onClick={onReview}>{s('answerCard')}</button>
+        {card.batch === true && <button type="button" className="button small" disabled={disabled} onClick={() => onAction('approve', recommendedAnswers(card))}>{s('acceptRecommendation')}</button>}
+        {note}
+      </div>
+    )
+  }
+  const confirmation = confirming === card.digest ? card.confirmation : null
+  return (
+    <>
+      {asks && card.questions.map((question, index) => (
+        <fieldset key={index} className="item-question">
+          <legend>{question.question}</legend>
+          {question.options.map((option, value) => (
+            <label key={value} className="item-option">
+              <input type="radio" name={`${name}-${index}`} checked={answers[index] === value} onChange={() => setAnswers((current) => current.map((answer, at) => (at === index ? value : answer)))} />
+              <span className="item-option-number" aria-hidden="true">{value + 1}</span>
+              <span className="item-option-text">{option}{question.recommended === value && <span className="item-option-mark">{s('recommended')}</span>}</span>
+            </label>
+          ))}
+          {question.recommendation && <p className="item-recommendation">{t(`Рекомендация: ${question.recommendation}`, `Recommendation: ${question.recommendation}`)}</p>}
+        </fieldset>
+      ))}
+      {review && actions.some(decides) && (
+        <textarea className="overview-card-input" rows={2} maxLength={1_000} value={own} placeholder={s('ownAnswer')} aria-label={s('ownAnswer')} onChange={(event) => setOwn(event.target.value)} />
+      )}
+      {confirmation && <div className="item-confirm" role="status"><strong>{confirmation.title}</strong><span>{confirmation.message}</span></div>}
+      <div className="attention-card-actions">
+        {(confirmation ? actions.filter((action) => action === 'deliver') : actions).map((action, index) => (
+          <button key={action} type="button" className={'button small' + (index === 0 ? ' primary' : '')} data-answer={(action === 'approve' && review) || undefined}
+            disabled={disabled || (decides(action) && !answered)} onClick={() => press(action)}>
+            {action === 'deliver' && confirmation ? confirmation.button : s(backlogActionTexts[action])}
+          </button>
+        ))}
+        {confirmation && <button type="button" className="button text small" onClick={() => setConfirming(null)}>{s('cancel')}</button>}
+        {!confirmation && children}
+        {note}
+      </div>
+    </>
+  )
+}
+
+export interface CardProps {
+  card: RemoteOverviewCard
+  online: boolean
+  blocked: boolean
+  send: Progress
+  /** The card's last command, once the Mac has taken it. */
+  submittedID: string | null
+  onAction: (digest: string, action: string, input: string | null) => void
+  onUnlock: (digest: string, request: string) => void
+  children: ReactNode
+}
+
+/** The text and the buttons of a project's card. Its text is the project's own data, shown plain. */
+export function ProjectCardForm({ review, ...props }: CardProps & { review: boolean }) {
+  const { card } = props
+  const [bodyChoice, setBodyChoice] = useState<boolean | null>(null)
+  // A button that uses the text without showing it in its own form needs the text on screen.
+  const showingBody = bodyChoice ?? (review || (card.actions ?? []).some((action) => action.usesBody === true && action.input?.prefillsBody !== true))
+  return (
+    <>
+      {card.body && showingBody && <div className="overview-card-body">{card.body}</div>}
+      {card.body && (
+        <button type="button" className="button text overview-more" aria-expanded={showingBody} onClick={() => setBodyChoice(!showingBody)}>
+          {showingBody ? s('hideText') : s('showText')}
+        </button>
+      )}
+      {card.digest ? <CardActions {...props} digest={card.digest} bodyVisible={showingBody} /> : props.children}
+    </>
+  )
+}
+
+const runTexts: Record<string, StringKey> = { waiting: 'cardWaiting', running: 'cardRunning', failed: 'cardFailed' }
+const actionBlockerTexts = { mac: 'cardOnlyMac', noScript: 'cardNoScript', unknown: 'cardUnknownAction', bodyOnMac: 'cardBodyOnMac', bodyHidden: 'cardBodyHidden' } as const
+
+function CardActions({ card, digest, bodyVisible, online, blocked, send, submittedID, onAction, onUnlock, children }: CardProps & { digest: string; bodyVisible: boolean }) {
+  // The same card may be open on the page and in the review at once.
+  const choiceName = useId()
+  // The card as it was when the user opened the form or the question: the Mac refuses the action if the card changed since.
+  // `tried`: this form was sent. After a refusal the user is asked to look again, so the next try is about the card shown now.
+  const [open, setOpen] = useState<{ action: RemoteOverviewAction; digest: string; tried: boolean } | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const [input, setInput] = useState('')
+  const run = card.run
+  const locked = run != null && run.state !== 'failed'
+  const unavailable = !online || blocked || send === 'busy'
+  const close = () => { setOpen(null); setConfirming(false) }
+  // Until the Mac takes the action, the form keeps what the user typed.
+  useEffect(() => { if (submittedID || locked) close() }, [submittedID, locked])
+  const submit = (action: RemoteOverviewAction, seen: string) => {
+    setOpen((current) => current && { ...current, tried: true })
+    onAction(seen, action.id, action.input ? (action.input.type === 'choice' && !input ? null : input) : null)
+  }
+  const start = (action: RemoteOverviewAction) => {
+    setInput(action.input?.prefillsBody === true ? card.body ?? '' : '')
+    if (!action.input && action.confirm !== true) return submit(action, digest)
+    setConfirming(!action.input)
+    setOpen({ action, digest, tried: false })
+  }
+  const missing = open?.action.input?.required === true && input.trim() === ''
+  return (
+    <>
+      {run && (
+        <div className={'overview-card-run' + (run.state === 'failed' ? ' failed' : '')} role="status">
+          {run.state === 'waiting' || run.state === 'running' ? <span className="spinner small" aria-hidden="true" /> : <Icon name="warning" size={14} />}
+          <div>
+            <div>{s(runTexts[run.state] ?? 'cardNotConfirmed')}: {run.label}</div>
+            {run.message && <div className="attention-card-detail">{run.message}</div>}
+          </div>
+        </div>
+      )}
+      {!locked && open?.action.input && (open.action.input.type === 'choice' ? (
+        <fieldset className="overview-card-choice">
+          <legend>{open.action.label}</legend>
+          {(open.action.input.options ?? []).map((option) => (
+            <label key={option.id}><input type="radio" name={choiceName} checked={input === option.id} onChange={() => setInput(option.id)} />{option.label}</label>
+          ))}
+        </fieldset>
+      ) : (
+        <textarea className="overview-card-input" aria-label={open.action.label} rows={6} maxLength={4_000} value={input} onChange={(event) => setInput(event.target.value)} />
+      ))}
+      {!locked && open && confirming && <div className="attention-card-detail">{s('cardConfirm')}</div>}
+      <div className="attention-card-actions">
+        {!locked && open && (
+          <>
+            <button type="button" className="button small primary" disabled={unavailable || missing}
+              onClick={() => (open.action.confirm === true && !confirming ? setConfirming(true) : submit(open.action, open.tried && send === 'failed' ? digest : open.digest))}>
+              <span>{open.action.label}</span>
+            </button>
+            <button type="button" className="button text small" onClick={close}><span>{s('cancel')}</span></button>
+          </>
+        )}
+        {!locked && !open && (card.actions ?? []).map((action) => {
+          const blocker = !online ? s('macOffline') : ((reason) => reason && s(actionBlockerTexts[reason]))(actionBlocker(card, action, bodyVisible))
+          return (
+            <button key={action.id} type="button" className={'button small' + (action.style === 'primary' ? ' primary' : '')} disabled={blocker !== null || unavailable}
+              title={blocker ?? undefined} onClick={() => start(action)}>
+              <span>{action.label}</span>
+            </button>
+          )
+        })}
+        {children}
+        {run && (run.state === 'waiting' || (locked && run.state !== 'running')) && (
+          <button type="button" className="button text small" disabled={unavailable} title={run.state === 'waiting' ? undefined : s('cardUnlockHint')} onClick={() => onUnlock(digest, run.id)}>
+            <span>{s(run.state === 'waiting' ? 'cancel' : 'cardUnlock')}</span>
+          </button>
+        )}
+        {send === 'busy' && !locked && <span className="attention-card-detail">{s('cardSending')}</span>}
+        {send === 'failed' && <span className="attention-error">{s('cardRefused')}</span>}
+      </div>
+      {!locked && !open && (card.actions ?? []).some((action) => actionBlocker(card, action, bodyVisible) === 'mac') && <div className="attention-card-detail">{s('cardOnlyMac')}</div>}
+    </>
+  )
+}
+
+/** The site is part of the link's text, so the user sees where it leads. */
+export function SiteLink({ url }: { url: string | null | undefined }) {
+  const link = safeLink(url)
+  if (!link) return null
+  return (
+    <a className="overview-link" href={link.href} target="_blank" rel="noopener noreferrer" title={link.href}>
+      <Icon name="external" size={12} />{link.hostname}
+    </a>
+  )
+}
+
+/** How a waiting item reads: a label, the main line and the details. */
+export function waitingItemText(item: RemoteWaitingItem): { kind: string | null; title: string | null | undefined; detail: string | null | undefined } {
+  switch (item.kind) {
+    case 'browser': return {
+      kind: item.title, title: item.detail,
+      detail: s(item.state === 'uncertain' ? 'browserCloseUncertain' : item.state === 'done' ? 'browserTabDone' : 'browserOnMac'),
+    }
+    case 'pullRequest': return { kind: 'Pull request', title: item.title, detail: pullRequestText(item.state) }
+    case 'autonomyEvent': return { kind: toneText(item.state), title: item.title, detail: item.detail }
+    case 'notice': return { kind: null, title: item.title, detail: item.detail }
+    default: return { kind: item.title, title: item.title, detail: null }
+  }
+}
+
+const toneTexts: Record<string, StringKey> = { critical: 'autonomyToneCritical', warning: 'autonomyToneWarning', success: 'autonomyToneSuccess' }
+export function toneText(tone: string | null | undefined): string {
+  return s(toneTexts[tone ?? ''] ?? 'autonomyToneInfo')
+}
+
+export const autoReadyStateTexts: Record<string, StringKey> = {
+  queued: 'autoReadyQueued', running: 'autoReadyRunning', finished: 'autoReadyFinished',
+}
+const reasonTexts: Record<string, StringKey> = {
+  approval: 'waitingForApproval', question: 'waitingForAnswer', failed: 'chatFailed', reply: 'waitingForReply',
+  running: 'chatWorking', limit: 'waitingForLimit', restart: 'waitingForRestart', queued: 'chatQueued', background: 'waitingForBackground',
+}
+export function reasonText(reason: string | null | undefined): string {
+  return s(reasonTexts[reason ?? ''] ?? 'actionRequired')
+}
+
+const pullRequestTexts: Record<string, StringKey> = {
+  checksFailed: 'prChecksFailed', checksPassed: 'prChecksPassed', newActivity: 'prNewActivity', conflict: 'prConflict', merged: 'prMerged', closed: 'prClosed',
+}
+function pullRequestText(kind: string | null | undefined): string {
+  return s(pullRequestTexts[kind ?? ''] ?? 'actionRequired')
+}
+
+export function dateText(iso: string | null | undefined): string | null {
+  const value = iso ? Date.parse(iso) : Number.NaN
+  return Number.isFinite(value) ? formatDateTime(new Date(value)) : null
+}
+
+export function kindTitle(kind: string): string {
+  if (kind === 'quotaWait') return s('attentionQuotaWait')
+  if (kind === 'blocker') return s('attentionBlocker')
+  return s('attentionRunProblem')
+}
+
+export function formatMeta(item: RemoteAttentionItem): string {
+  const parts = [item.jobName]
+  const created = dateText(item.created)
+  if (created) parts.push(t(`впервые ${created}`, `first ${created}`))
+  if (item.occurrences > 1) {
+    const last = dateText(item.lastSeen)
+    parts.push(t(
+      `повторялось: ${item.occurrences}${last ? `, последний раз ${last}` : ''}`,
+      `seen ${item.occurrences} times${last ? `, last ${last}` : ''}`,
+    ))
+  }
+  return parts.filter(Boolean).join(' · ')
+}

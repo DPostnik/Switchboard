@@ -562,6 +562,39 @@ private let everyStatus = """
         await fixture.remove()
     }
 
+    @Test func theWebDecidesOnlyWhatItSees() async throws {
+        let fixture = try await Fixture("- [ ] **Decide** [needs_decision] — text\n- [ ] **Other** [needs_decision] — text\n"), model = fixture.model
+        let project = fixture.base.project.id
+        try await fixture.pass()
+        func card(_ title: String) throws -> RemoteBacklogCard { try #require(model.remoteBacklogCards(projectID: project).first { $0.title == title }) }
+        func click(_ card: RemoteBacklogCard, _ action: RemoteBacklogCard.Action, digest: String? = nil, input: String? = nil, in owner: UUID? = nil) async throws -> String {
+            try await model.executeRemote(.backlogAction(owner: "o", device: "d", project: (owner ?? project).uuidString, card: card.id, action: action, digest: digest ?? card.digest, input: input))
+        }
+        let decide = try card("Decide")
+        #expect(decide.category == "decisions" && decide.actions == ["approve", "postpone"] && decide.batch == nil)
+        await #expect(throws: RemoteFailure.self) { try await click(decide, .approve, in: UUID()) }
+        await #expect(throws: RemoteFailure.self) { try await click(decide, .approve, digest: "old") }
+        await #expect(throws: RemoteFailure.self) { try await click(decide, .deliver) }
+        #expect(try await click(decide, .approve, input: "Do\nit") == "submitted")
+        #expect(try await click(card("Other"), .postpone) == "submitted")
+        #expect(try fixture.text() == "- [ ] **Decide** [ready] — text Decision: Do it\n- [ ] **Other** [deferred] — text\n")
+        #expect(try await fixture.row("Decide")?.statusProvenance == .userUI)
+        // The card is gone, so the same click has nothing to act on.
+        await #expect(throws: RemoteFailure.self) { try await click(decide, .approve) }
+        await fixture.remove()
+    }
+
+    @Test func aWebAnswerFillsNothingInForTheUser() throws {
+        let questions = [AutonomyDecisionQuestion(question: "Which?", options: ["A", "B"], recommendation: "A"), .init(question: "Open?")]
+        #expect(try WorkspaceModel.remoteDecisionNote(questions, answers: [1, -1], input: nil) == "Decision: Which? → B")
+        #expect(try WorkspaceModel.remoteDecisionNote(questions, answers: [0], input: " and\nC ") == "Decision: Which? → A; and C")
+        #expect(try WorkspaceModel.remoteDecisionNote(questions, answers: [-1], input: "C") == "Decision: C")
+        #expect(try WorkspaceModel.remoteDecisionNote([questions[1]], answers: nil, input: nil) == nil)
+        for answers in [nil, [], [-1], [2], [0, -1, 0]] as [[Int]?] {
+            #expect(throws: RemoteFailure.self) { try WorkspaceModel.remoteDecisionNote(questions, answers: answers, input: nil) }
+        }
+    }
+
     @Test func untrustedTextGetsNoLinks() {
         let text = AutonomyDecisionsModalView.inlineMarkdown("- **Bold** [here](https://example.com) <b>x</b>\n![i](https://example.com/i.png)")
         #expect(String(text.characters).hasPrefix("• Bold here <b>x</b>"))

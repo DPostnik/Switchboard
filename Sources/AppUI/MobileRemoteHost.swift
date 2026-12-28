@@ -332,7 +332,8 @@ import UniformTypeIdentifiers
                 requestCommands()
             }
             let transcriptChanges = model.transcript.objectWillChange.filter { [weak self] _ in self?.transcriptOnlyExtendsLiveReply != true }
-            modelChanges = model.changes.merge(with: transcriptChanges.map { _ in () }, model.overviewChanges).sink { [weak self] _ in self?.requestPublication() }
+            let backlogChanges = model.autonomyBacklogGrooming.objectWillChange.merge(with: model.autonomyBacklogExecutor.objectWillChange)
+            modelChanges = model.changes.merge(with: transcriptChanges.map { _ in () }, model.overviewChanges, backlogChanges.map { _ in () }).sink { [weak self] _ in self?.requestPublication() }
             observePowerAndSleep()
             updateSleepAssertion()
             updateActivity()

@@ -544,6 +544,7 @@ describe('Renders limited to what changed', () => {
     expect(commits).toBe(0)
 
     act(() => handle.setState({ ...handle.engine.getState(), devices: [withChat({ title: 'Renamed' })] }))
+    act(() => container.querySelector<HTMLButtonElement>('.overview-tile')!.click())
     expect(container.querySelector('.attention-page')!.textContent).toContain('Renamed')
   })
 
@@ -619,6 +620,7 @@ describe('Renders limited to what changed', () => {
         narrow={false} onCloseDrawer={noop} hidden={false} />,
     ))
     render(null)
+    act(() => container.querySelector<HTMLButtonElement>('.section-toggle')!.click())
     expect(container.querySelector('.project-row.selected')!.textContent).toContain('other')
     const emptyText = container.querySelector('.project-empty')!.textContent
     // The open chat belongs to the first project; the selected one is still not highlighted.
