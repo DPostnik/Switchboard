@@ -290,3 +290,36 @@ private struct Sandbox {
     let argsAfterTimeout = await slowEngine.worktreeAddArguments(branch: "switchboard/chat-abcdef", path: "/tmp/wt", base: "main", in: sandbox.repo.path)
     #expect(argsAfterTimeout == baseArgs)
 }
+
+@Test @MainActor func autonomousBacklogAndIncidentChatsSkipManualWorktreeRemovalPrompt() async throws {
+    let sandbox = try await Sandbox.make(name: "autonomy-wt")
+    defer { sandbox.remove() }
+    let data = sandbox.folder.appendingPathComponent("data")
+    let model = WorkspaceModel(store: AppStore(file: data.appendingPathComponent("state.sqlite")),
+                               jobStore: JobStore(file: data.appendingPathComponent("jobs.json")))
+    model.worktrees = sandbox.engine
+    let project = Project(path: sandbox.repo.path)
+    model.state.projects = [project]
+
+    let backlogWorktree = try await sandbox.engine.create(projectPath: project.path)
+    var backlogChat = Chat(id: "backlog-chat", projectID: project.id, title: "Backlog worker", model: "")
+    backlogChat.worktree = backlogWorktree
+    backlogChat.autonomyBacklogItemKey = "item-c19d559e"
+
+    let incidentWorktree = try await sandbox.engine.create(projectPath: project.path)
+    var incidentChat = Chat(id: "incident-chat", projectID: project.id, title: "Incident worker", model: "")
+    incidentChat.worktree = incidentWorktree
+    incidentChat.autonomyIncidentID = UUID()
+
+    let manualWorktree = try await sandbox.engine.create(projectPath: project.path)
+    var manualChat = Chat(id: "manual-chat", projectID: project.id, title: "Manual chat", model: "")
+    manualChat.worktree = manualWorktree
+
+    model.offerWorktreeRemoval(backlogChat)
+    model.offerWorktreeRemoval(incidentChat)
+    #expect(model.worktreeRemovalOffers.isEmpty)
+
+    // Regular user-created worktree chats still offer manual removal.
+    model.offerWorktreeRemoval(manualChat)
+    #expect(model.worktreeRemovalOffers.map(\.worktree) == [manualWorktree])
+}

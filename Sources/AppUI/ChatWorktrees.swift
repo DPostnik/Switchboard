@@ -128,14 +128,34 @@ enum WorktreeText {
     }
 
     /// After archiving or deleting a chat: offers to remove its worktree when the app created it under its own
-    /// folder, it still exists and no other chat uses it.
+    /// folder, it still exists and no other chat uses it. Autonomous backlog/incident clones and worktrees are
+    /// lifecycle-managed by the autonomy engines and never trigger the manual removal prompt.
     func offerWorktreeRemoval(_ chat: Chat) {
-        guard let worktree = chat.worktree, worktrees.contains(worktree.path),
+        guard let worktree = chat.worktree,
+              !isAutonomyManagedWorktree(chat, worktree: worktree),
+              worktrees.contains(worktree.path),
               FileManager.default.fileExists(atPath: worktree.path),
               !state.chats.contains(where: { $0.id != chat.id && $0.worktree?.path == worktree.path }),
               !worktreeRemovalOffers.contains(where: { $0.worktree.path == worktree.path }),
               let project = state.projects.first(where: { $0.id == chat.projectID }) else { return }
         worktreeRemovalOffers.append(WorktreeRemovalOffer(chatTitle: chat.title, worktree: worktree, projectPath: project.path))
+    }
+
+    private func isAutonomyManagedWorktree(_ chat: Chat, worktree: ChatWorktree) -> Bool {
+        if chat.autonomyBacklogItemKey != nil || chat.autonomyIncidentID != nil { return true }
+        if autonomyBacklogExecutor.runs.contains(where: { $0.clonePath == worktree.path }) { return true }
+        if autonomyEngine.ownsWorktree(at: worktree.path) { return true }
+        return false
+    }
+
+    /// Dismisses pending manual worktree removal prompts without deleting any worktree on disk so an unattended
+    /// restart is not blocked by an open alert sheet.
+    @discardableResult func dismissWorktreeRemovalOffersForRestart() -> Bool {
+        guard !worktreeRemovalOffers.isEmpty else { return false }
+        let count = worktreeRemovalOffers.count
+        worktreeRemovalOffers.removeAll()
+        AppLog.lifecycle.notice("Dismissed \(count, privacy: .public) pending worktree removal prompt(s) for restart (keeping worktrees)")
+        return true
     }
 
     func answerWorktreeRemoval(_ offer: WorktreeRemovalOffer, remove: Bool) {

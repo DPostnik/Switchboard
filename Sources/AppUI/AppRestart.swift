@@ -166,6 +166,20 @@ struct PlannedRestartIntent: Codable, Equatable {
     enum InitiatorRecoveryAction: Equatable { case interruptTurn(chatID: String); case stopBackgroundTasks(chatID: String) }
     /// Replaces the stop itself; tests record it.
     var onInitiatorRecovery: ((InitiatorRecoveryAction) -> Void)?
+    /// Dismisses non-destructive system alert sheets before termination; tests can override.
+    var dismissNonDestructiveAlertSheets: @MainActor () -> Bool = { AppRestartController.dismissSystemAlertSheets() }
+    /// True while a modal window or attached sheet would block `NSApplication.terminate`; tests can override.
+    var hasBlockingModal: @MainActor () -> Bool = { AppRestartController.hasOpenModalPresentation() }
+    /// Triggers app termination; tests can override.
+    var performTerminate: @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
+    /// Set when `NSApplication.terminate` returned without entering `applicationShouldTerminate`.
+    private(set) var terminationBlocked = false
+    static var modalBlockerText: String {
+        L10n.text("Открыто модальное окно или диалог", "A modal dialog or sheet is open")
+    }
+    static var terminationBlockedText: String {
+        L10n.text("macOS не даёт завершить приложение (проверьте открытые диалоги)", "macOS blocked app termination (check open dialogs)")
+    }
     /// Chat ID -> its first request; a repeated request does not extend the grace.
     private(set) var continuationRequestedAt: [String: Date] = [:]
     private(set) var initiatorRecoveryAttemptedAt: [String: Date] = [:]
@@ -275,9 +289,11 @@ struct PlannedRestartIntent: Codable, Equatable {
         // terminate() must run from the run loop, not from a main-actor job: with .terminateLater it
         // spins a nested run loop until the delegate's Task replies, and that Task cannot start
         // while the serial main queue is still inside the job that called terminate().
-        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.restartIfIdle() }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     func cancel() {
@@ -286,7 +302,7 @@ struct PlannedRestartIntent: Codable, Equatable {
             AppLog.lifecycle.notice("Restart request cancelled; it waited for: \(self.blockers.joined(separator: "; "), privacy: .public)")
         }
         if case .autonomousWatchdog(let restart) = kind { delegate?.model?.autonomyDeployment.restartWithdrawn(restart) }
-        requested = false; kind = .manual; announced = false; timer?.invalidate(); timer = nil
+        requested = false; kind = .manual; announced = false; terminationBlocked = false; timer?.invalidate(); timer = nil
         continuationChatIDs = []; continuationTitles = [:]; blockers = []
         continuationRequestedAt = [:]; initiatorRecoveryAttemptedAt = [:]; initiatorProtectedAt = [:]
         restartRequestedAt = nil; awakeSince = nil; lastTick = nil
@@ -297,7 +313,7 @@ struct PlannedRestartIntent: Codable, Equatable {
 
     /// Work arrived while the app saved its state: the restart stays requested and is announced again once the app is idle.
     func holdForNewWork() {
-        terminating = false; announced = false
+        terminating = false; announced = false; terminationBlocked = false
         delegate?.model?.mobileRemote.restart = .pending
     }
 
@@ -319,14 +335,14 @@ struct PlannedRestartIntent: Codable, Equatable {
         }
     }
 
-    private func restartIfIdle() {
+    func restartIfIdle(now: Date = Date()) {
         guard requested, !terminating, let model = delegate?.model else { return }
         // A tick far later than planned means the Mac slept; a dark wake posts no wake notification.
-        let now = Date()
         if let lastTick, now.timeIntervalSince(lastTick) > 60 { awakeSince = now }
         lastTick = now
         switch evaluatePendingRestart(now: now) {
         case .wait:
+            announced = false
             model.mobileRemote.restart = .pending
             return
         case .announce:
@@ -338,7 +354,20 @@ struct PlannedRestartIntent: Codable, Equatable {
         // applicationShouldTerminate runs synchronously inside terminate().
         restartingNow = true
         defer { restartingNow = false }
-        NSApplication.shared.terminate(nil)
+        performTerminate()
+        if !terminating {
+            if !terminationBlocked {
+                AppLog.lifecycle.warning("NSApplication.terminate returned without starting shutdown; holding pending restart")
+            }
+            terminationBlocked = true
+            announced = false
+            model.mobileRemote.restart = .pending
+            if !blockers.contains(Self.terminationBlockedText) {
+                blockers = (blockers + [Self.terminationBlockedText]).sorted()
+            }
+        } else {
+            terminationBlocked = false
+        }
     }
 
     /// One look at the pending request: frees a chat that blocks its own restart, then reports what still holds it.
@@ -346,13 +375,51 @@ struct PlannedRestartIntent: Codable, Equatable {
         guard requested, !terminating, let model = delegate?.model else { return .wait }
         for chatID in continuationChatIDs { recoverInitiator(chatID, model: model, now: now) }
         model.autonomyEngine.stopStalledTasksForRestart(now: now)
-        let reasons = model.restartBlockers
+        if model.readyForRestart {
+            _ = model.dismissWorktreeRemovalOffersForRestart()
+            _ = dismissNonDestructiveAlertSheets()
+        } else {
+            terminationBlocked = false
+        }
+        var reasons = model.restartBlockers
+        let modalBlocked = hasBlockingModal()
+        if modalBlocked {
+            reasons.append(Self.modalBlockerText)
+            reasons.sort()
+        } else if terminationBlocked {
+            reasons.append(Self.terminationBlockedText)
+            reasons.sort()
+        }
         if reasons != blockers {
             blockers = reasons
             let waited = Int(now.timeIntervalSince(restartRequestedAt ?? now))
             AppLog.lifecycle.notice("Pending restart after \(waited, privacy: .public) s waits for: \(reasons.isEmpty ? "nothing" : reasons.joined(separator: "; "), privacy: .public)")
         }
-        return Self.nextStep(ready: model.readyForRestart, phonePresent: model.mobileRemote.phonePresent, announced: announced)
+        let ready = model.readyForRestart && !modalBlocked
+        if ready && terminationBlocked { return .restart }
+        return Self.nextStep(ready: ready, phonePresent: model.mobileRemote.phonePresent, announced: announced)
+    }
+
+    static func hasOpenModalPresentation() -> Bool {
+        NSApplication.shared.modalWindow != nil || NSApplication.shared.windows.contains(where: { $0.attachedSheet != nil })
+    }
+
+    /// Cancels attached alert sheets (`NSAlert` / `_NSAlertPanel`) before restart termination; interactive sheets
+    /// (such as settings or editors) are left open and surfaced in `blockers`.
+    static func dismissSystemAlertSheets() -> Bool {
+        var dismissed = false
+        for window in NSApplication.shared.windows {
+            guard let sheet = window.attachedSheet else { continue }
+            let typeName = String(describing: type(of: sheet))
+            if typeName.contains("Alert") {
+                window.endSheet(sheet, returnCode: .cancel)
+                dismissed = true
+            }
+        }
+        if dismissed {
+            AppLog.lifecycle.notice("Dismissed open alert sheet(s) before pending restart")
+        }
+        return dismissed
     }
 
     /// A chat that asked for the restart must end its turn. When it hangs instead, or leaves background work behind, the app

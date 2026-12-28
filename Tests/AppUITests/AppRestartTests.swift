@@ -510,4 +510,65 @@ import AppCore
         #expect(fixture.step(at: 1_000) == .wait)
         await fixture.finish()
     }
+
+    @Test(.tags(.critical)) func pendingRestartDismissesWorktreeOffersAndSurfacesBlockingModals() async throws {
+        let fixture = try await RestartDeadlockFixture(), model = fixture.model
+        let project = try #require(model.state.projects.first)
+        model.worktreeRemovalOffers = [
+            WorktreeRemovalOffer(chatTitle: "Chat", worktree: ChatWorktree(path: fixture.root.path, branch: "switchboard/test"), projectPath: project.path)
+        ]
+
+        var modalOpen = true
+        var alertDismissCalls = 0
+        var terminateCalls = 0
+        fixture.restart.dismissNonDestructiveAlertSheets = { alertDismissCalls += 1; return false }
+        fixture.restart.hasBlockingModal = { modalOpen }
+        fixture.restart.performTerminate = {
+            terminateCalls += 1
+            fixture.restart.terminating = true
+        }
+
+        fixture.restart.enqueueRestart(now: fixture.start)
+        fixture.restart.restartIfIdle(now: fixture.start.addingTimeInterval(2))
+        // Non-destructive worktree offers are dismissed, but the remaining open modal blocks termination
+        // and is surfaced in blockers while mobile Web stays on `.pending` (never `.restarting`).
+        #expect(model.worktreeRemovalOffers.isEmpty)
+        #expect(alertDismissCalls == 1)
+        #expect(fixture.restart.blockers.contains(AppRestartController.modalBlockerText))
+        #expect(model.mobileRemote.restart == .pending)
+        #expect(terminateCalls == 0)
+
+        // Once the modal closes, the pending restart proceeds to termination.
+        modalOpen = false
+        fixture.restart.restartIfIdle(now: fixture.start.addingTimeInterval(4))
+        #expect(fixture.restart.blockers.isEmpty)
+        #expect(terminateCalls == 1)
+        #expect(fixture.restart.terminating)
+        fixture.restart.terminating = false
+        await fixture.finish()
+    }
+
+    @Test(.tags(.critical)) func pendingRestartRecoversIfTerminateReturnsWithoutStartingShutdown() async throws {
+        let fixture = try await RestartDeadlockFixture(), model = fixture.model
+        var terminateCalls = 0
+        fixture.restart.dismissNonDestructiveAlertSheets = { false }
+        fixture.restart.hasBlockingModal = { false }
+        fixture.restart.performTerminate = {
+            // Simulate AppKit silently ignoring terminate(nil) without calling applicationShouldTerminate.
+            terminateCalls += 1
+        }
+
+        fixture.restart.enqueueRestart(now: fixture.start)
+        fixture.restart.announced = true
+        model.mobileRemote.restart = .restarting
+        fixture.restart.restartIfIdle(now: fixture.start.addingTimeInterval(2))
+
+        #expect(terminateCalls == 1)
+        #expect(!fixture.restart.terminating)
+        #expect(fixture.restart.terminationBlocked)
+        #expect(!fixture.restart.announced)
+        #expect(model.mobileRemote.restart == .pending)
+        #expect(fixture.restart.blockers.contains(AppRestartController.terminationBlockedText))
+        await fixture.finish()
+    }
 }
