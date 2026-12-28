@@ -833,7 +833,7 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         await fixture.finish()
     }
 
-    @Test func aBranchChangedAfterItsCheckIsUnverified() async throws {
+    @Test func aBranchChangedAfterItsCheckIsCheckedAgainByItself() async throws {
         let fixture = try await Fixture(), executor = fixture.executor
         fixture.model.state.projects[0].autonomyVerifyCommand = "make test"
         try await fixture.confirm()
@@ -841,12 +841,12 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         let run = try await fixture.reach(.branchReady)
         #expect(executor.readyBranches.map(\.isVerified) == [true])
         try fixture.edit(run, "A.swift", "let value = 9\n")
-        #expect(await failure { try await executor.mergeAndClose(run.runID) } == .branchChanged)
-        let changed = try #require(executor.run(run.runID))
-        #expect(changed.state == .branchReadyUnverified && changed.candidateTree != run.candidateTree)
+        // No question to the user: the new files go through the checks again and come back ready.
+        #expect(await failure { try await executor.mergeAndClose(run.runID) } == .recheckStarted)
         #expect(try await fixture.git(["rev-parse", "main"]) == fixture.base)
-        #expect(await failure { try await executor.mergeAndClose(run.runID) } == .confirmationNeeded)
-        try await executor.mergeAndClose(run.runID, confirmedUnverified: true)
+        let checked = try await fixture.reach(.branchReady)
+        #expect(checked.candidateTree != run.candidateTree)
+        try await executor.mergeAndClose(run.runID)
         #expect(try fixture.text("A.swift") == "let value = 9\n")
         await fixture.finish()
     }
@@ -1197,7 +1197,7 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         #expect(Set(blockers.map { $0.localizedDescription(language: .english) }).count == blockers.count)
         let waits: [Executor.WaitReason] = [.otherWork, .conflict(title: "X"), .slot, .refused(.quotaLow), .backlogUnreadable, .checks, .review, .retry, .needsReconfirmation, .needsConfirmation]
         for wait in waits { check("\(wait)") { wait.localizedDescription(language: $0) } }
-        let failures: [Failure] = [.unavailable, .backlogUnreadable, .itemChanged, .notConfirmed, .branchChanged, .confirmationNeeded, .otherBranch("main"), .uncommittedChanges, .operationInProgress,
+        let failures: [Failure] = [.unavailable, .backlogUnreadable, .itemChanged, .notConfirmed, .recheckStarted, .confirmationNeeded, .otherBranch("main"), .uncommittedChanges, .operationInProgress,
                                    .mergeConflict, .checksFailed, .baseTestsFailing, .baseMoved, .protectedFiles, .noIdentity, .checkRunning, .noGitHub, .uncertainPush, .failed("code")]
         for failure in failures { check("\(failure)") { failure.localizedDescription(language: $0) } }
 

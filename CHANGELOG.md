@@ -5,6 +5,7 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 ## [Unreleased]
 
 - Fixed the app freezing when "Review one by one" opened on an Overview category with autonomous run cards.
+- An autonomous branch whose files changed after its check is now checked and reviewed again by itself instead of asking you to look at the files.
 
 - Redesigned the Mac Overview: category tiles with counts open pages of at most seven cards, longer categories are reviewed one by one in a sheet, and the stacked lists of problems, auto-ready items, duplicate titles, autonomous runs and autonomy events are gone from the home page. Autonomous run cards show one primary action with the rest under "…", and "Branches to merge" can deliver all ready branches at once.
 

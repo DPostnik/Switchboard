@@ -211,7 +211,7 @@ extension WorkspaceModel {
     }
 
     enum ActionFailure: LocalizedError, Equatable {
-        case unavailable, backlogUnreadable, itemChanged, notConfirmed, branchChanged, confirmationNeeded, otherBranch(String), uncommittedChanges, operationInProgress, mergeConflict
+        case unavailable, backlogUnreadable, itemChanged, notConfirmed, recheckStarted, confirmationNeeded, otherBranch(String), uncommittedChanges, operationInProgress, mergeConflict
         case checksFailed, baseTestsFailing, baseMoved, protectedFiles, noIdentity, checkRunning, noGitHub, uncertainPush, noPreviousBuild, failed(String)
         var errorDescription: String? { localizedDescription(language: L10n.language) }
         func localizedDescription(language: AppLanguage) -> String {
@@ -220,7 +220,8 @@ extension WorkspaceModel {
             case .backlogUnreadable: L10n.text("Не удалось прочитать бэклог, поэтому ничего не сделано.", "The backlog could not be read, so nothing was done.", language: language)
             case .itemChanged: L10n.text("Задача в бэклоге изменена или закрыта, поэтому ветка устарела.", "The backlog item was edited or closed, so the branch is out of date.", language: language)
             case .notConfirmed: L10n.text("Сначала подтверди задачу в Обзоре.", "Confirm the item in Overview first.", language: language)
-            case .branchChanged: L10n.text("Файлы ветки изменились после проверки. Посмотри их и подтверди слияние ещё раз.", "The files of the branch changed after the check. Look at them and confirm the merge again.", language: language)
+            case .recheckStarted: L10n.text("Файлы ветки изменились после проверки, поэтому приложение проверяет их заново. Ветка вернётся сюда сама.",
+                                            "The files of the branch changed after the check, so the app checks them again. The branch comes back here by itself.", language: language)
             case .confirmationNeeded: L10n.text("Эта ветка не проверена. Подтверди слияние.", "This branch is not verified. Confirm the merge.", language: language)
             case .otherBranch(let branch): L10n.text("В папке проекта открыта другая ветка. Переключись на \(branch).", "Another branch is checked out in the project folder. Switch to \(branch).", language: language)
             case .uncommittedChanges: L10n.text("В папке проекта есть незакоммиченные изменения.", "The project folder has uncommitted changes.", language: language)
@@ -2712,9 +2713,14 @@ extension WorkspaceModel {
         }
         try await enforceAutoReadyDiffGate(run, base: run.baseSHA, tree: tree, repository: repository, project: project)
         guard tree == run.candidateTree else {
-            // Somebody went on in the checkout, so the old result proves nothing about these files.
-            await move(id, to: .branchReadyUnverified) { $0.candidateTree = tree; $0.actualChangedFiles = found.files; $0.actualTouchedModules = Self.modules(found.files) }
-            throw ActionFailure.branchChanged
+            // Somebody went on in the checkout, so the old result proves nothing about these files. The user does not read code
+            // (Daniil, 2026-12-28): the new files go through the checks and the review again instead of a question to the user.
+            let rechecking = await move(id, to: .queuedForVerify, from: run.state) {
+                $0.candidateTree = tree; $0.actualChangedFiles = found.files; $0.actualTouchedModules = Self.modules(found.files)
+            }
+            guard rechecking else { throw ActionFailure.unavailable }
+            reconcile()
+            throw ActionFailure.recheckStarted
         }
         guard run.state == .branchReady || confirmed else { throw ActionFailure.confirmationNeeded }
         return (run, project, repository)
