@@ -2,11 +2,13 @@ import AppCore
 import AppTranscript
 import SwiftUI
 
-/// The runs of `AutonomyBacklogExecutor` on the Overview page, of all projects or of one: why nothing starts, what works now, which
-/// branches wait for the user and what stopped. Titles come from the backlog, so they are shown as plain text.
+/// One entry of `AutonomyBacklogExecutor` on the Overview page: why nothing starts, what works now, a branch that waits for the user or
+/// what stopped. Titles come from the backlog, so they are shown as plain text.
 struct AutonomyBacklogRunsView: View {
     let model: WorkspaceModel
     @ObservedObject var executor: AutonomyBacklogExecutor
+    let item: Item
+    /// Nil on the common page, where a row names its project.
     var projectID: UUID?
     @State private var errors: [UUID: String] = [:]
     /// The branch whose delivery the user has asked for once.
@@ -14,73 +16,81 @@ struct AutonomyBacklogRunsView: View {
     /// Waiting items by key: the ones being confirmed now, and why the last click failed.
     @State private var confirmingItems: Set<String> = []
     @State private var itemErrors: [String: String] = [:]
-    static var maxHeight: CGFloat { .ui(320) }
 
-    private struct BlockedProject: Identifiable { let id: UUID, name: String, blockers: [AutonomyBacklogExecutor.ProjectBlocker] }
-    /// A run, or an item that waits without one.
-    private struct ActiveEntry: Identifiable { let id: String, projectID: UUID, title: String, run: AutonomyBacklogRun?, reason: AutonomyBacklogExecutor.WaitReason? }
-    private struct StoppedEntry: Identifiable {
-        let run: AutonomyBacklogRun
-        var id: UUID { run.runID }
+    /// `OverviewCategory.init` puts each case into its category.
+    enum Item: Identifiable {
+        case blocked(projectID: UUID, name: String, [AutonomyBacklogExecutor.ProjectBlocker])
+        case notice(projectID: UUID, name: String, AutonomyBacklogExecutor.DeliveryNotice)
+        case active(ActiveEntry), ready(AutonomyBacklogExecutor.ReadyBranch), unpushed(AutonomyBacklogExecutor.UnpushedMerge), stopped(AutonomyBacklogRun)
+
+        var id: String {
+            switch self {
+            case .blocked(let project, _, _): "run-blocked:\(project)"
+            case .notice(let project, _, _): "run-notice:\(project)"
+            case .active(let entry): "run-active:" + entry.id
+            case .ready(let branch): "run-ready:\(branch.id)"
+            case .unpushed(let merge): "run-unpushed:\(merge.id)"
+            case .stopped(let run): "run-stopped:\(run.runID)"
+            }
+        }
+        var projectID: UUID {
+            switch self {
+            case .blocked(let project, _, _), .notice(let project, _, _): project
+            case .active(let entry): entry.projectID
+            case .ready(let branch): branch.run.projectID
+            case .unpushed(let merge): merge.projectID
+            case .stopped(let run): run.projectID
+            }
+        }
     }
+    /// A run, or an item that waits without one.
+    struct ActiveEntry { let id: String, projectID: UUID, title: String, run: AutonomyBacklogRun?, reason: AutonomyBacklogExecutor.WaitReason? }
 
     var body: some View {
-        let blocked = blockedProjects, active = activeEntries, notices = deliveryNotices
-        let ready = executor.readyBranches.filter { shows($0.run.projectID) }
-        let unpushed = executor.unpushedMerges.filter { shows($0.projectID) }
-        let stopped = executor.runs.filter { shows($0.projectID) && Self.needsAttention($0) }.map(StoppedEntry.init)
-        if !blocked.isEmpty || !notices.isEmpty || !active.isEmpty || !ready.isEmpty || !unpushed.isEmpty || !stopped.isEmpty {
-            BoundedVerticalScroll(maxHeight: Self.maxHeight) {
-                VStack(alignment: .leading, spacing: .ui(12)) {
-                    ForEach(blocked) { AutonomyBlockerBanner(projectName: projectID == nil ? $0.name : nil, blockers: $0.blockers) }
-                    ForEach(notices) { entry in warning([projectID == nil ? entry.name : nil, entry.notice.localizedDescription()].compactMap(\.self).joined(separator: " · ")) }
-                    if !active.isEmpty { section(L10n.text("Бэклог в работе и в очереди", "Backlog in progress and queued"), active.count) { rows(active, content: activeRow) } }
-                    if !ready.isEmpty || !unpushed.isEmpty {
-                        section(L10n.text("Готово к слиянию", "Ready to merge"), ready.count + unpushed.count) {
-                            rows(ready, content: readyRow)
-                            if !ready.isEmpty, !unpushed.isEmpty { Divider() }
-                            rows(unpushed, content: unpushedRow)
-                        }
-                    }
-                    if !stopped.isEmpty { section(L10n.text("Остановлено — нужно решение", "Stopped — needs a decision"), stopped.count) { rows(stopped, content: stoppedRow) } }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+        Group {
+            switch item {
+            case .blocked(_, let name, let blockers): AutonomyBlockerBanner(projectName: projectID == nil ? name : nil, blockers: blockers).padding(.vertical, .ui(12))
+            case .notice(_, let name, let notice):
+                warning([projectID == nil ? name : nil, notice.localizedDescription()].compactMap(\.self).joined(separator: " · ")).padding(.vertical, .ui(12))
+            case .active(let entry): activeRow(entry)
+            case .ready(let branch): readyRow(branch)
+            case .unpushed(let merge): unpushedRow(merge)
+            case .stopped(let run): stoppedRow(run)
             }
-            .onAppear { if !executor.runs.isEmpty { executor.reconcile() } }
-            .confirmationDialog(Text(verbatim: confirming.map { Self.confirmTitle($0) } ?? ""), isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
-                                titleVisibility: .visible, presenting: confirming) { branch in
-                Button(Self.confirmButton(branch)) { deliver(branch, confirmed: true) }
-                Button(L10n.text("Отмена", "Cancel"), role: .cancel) {}
-            } message: { Text(verbatim: $0.title + "\n" + Self.confirmMessage($0)) }
         }
+        .confirmationDialog(Text(verbatim: confirming.map { Self.confirmTitle($0) } ?? ""), isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+                            titleVisibility: .visible, presenting: confirming) { branch in
+            Button(Self.confirmButton(branch)) { deliver(branch, confirmed: true) }
+            Button(L10n.text("Отмена", "Cancel"), role: .cancel) {}
+        } message: { Text(verbatim: $0.title + "\n" + Self.confirmMessage($0)) }
     }
 
     // MARK: What to show
 
-    private func shows(_ id: UUID) -> Bool { projectID == nil || projectID == id }
-
-    private var blockedProjects: [BlockedProject] {
-        executor.blockers.compactMap { id, blockers in
-            guard shows(id), !blockers.isEmpty, let project = model.project(id) else { return nil }
-            return BlockedProject(id: id, name: project.name, blockers: blockers)
-        }.sorted { ($0.name, $0.id.uuidString) < ($1.name, $1.id.uuidString) }
+    /// Everything there is to show, of all projects or of one.
+    static func items(model: WorkspaceModel, executor: AutonomyBacklogExecutor, projectID: UUID? = nil) -> [Item] {
+        func shows(_ id: UUID) -> Bool { projectID == nil || projectID == id }
+        func byProject<Value>(_ values: [UUID: Value]) -> [(id: UUID, name: String, value: Value)] {
+            values.compactMap { id, value in shows(id) ? model.project(id).map { (id, $0.name, value) } : nil }
+                .sorted { ($0.name, $0.id.uuidString) < ($1.name, $1.id.uuidString) }
+        }
+        let stopped = executor.runs.filter { shows($0.projectID) && needsAttention($0) }
+        return byProject(executor.blockers.filter { !$0.value.isEmpty }).map { .blocked(projectID: $0.id, name: $0.name, $0.value) }
+            + byProject(executor.deliveryNotices).map { .notice(projectID: $0.id, name: $0.name, $0.value) }
+            + activeEntries(executor).filter { shows($0.projectID) }.map { .active($0) }
+            + executor.readyBranches.filter { shows($0.run.projectID) }.map { .ready($0) }
+            + executor.unpushedMerges.filter { shows($0.projectID) }.map { .unpushed($0) }
+            + stopped.map { .stopped($0) }
     }
 
-    private struct NoticeEntry: Identifiable { let id: UUID, name: String, notice: AutonomyBacklogExecutor.DeliveryNotice }
-    private var deliveryNotices: [NoticeEntry] {
-        executor.deliveryNotices.compactMap { id, notice in
-            guard shows(id), let project = model.project(id) else { return nil }
-            return NoticeEntry(id: id, name: project.name, notice: notice)
-        }.sorted { ($0.name, $0.id.uuidString) < ($1.name, $1.id.uuidString) }
-    }
-
-    private var activeEntries: [ActiveEntry] {
+    private static func activeEntries(_ executor: AutonomyBacklogExecutor) -> [ActiveEntry] {
         let reasons = Dictionary(executor.waiting.map { ($0.itemKey, $0.reason) }) { first, _ in first }
-        let runs = executor.runs.filter { shows($0.projectID) && Self.isActive($0.state) }.map { run in
+        let runs = executor.runs.filter { isActive($0.state) }.map { run in
             // The list of reasons is older than the state of a run that has just started.
-            ActiveEntry(id: run.runID.uuidString, projectID: run.projectID, title: executor.title(of: run), run: run, reason: Self.isQueued(run.state) ? reasons[run.itemKey] : nil)
+            ActiveEntry(id: run.runID.uuidString, projectID: run.projectID, title: executor.title(of: run), run: run, reason: isQueued(run.state) ? reasons[run.itemKey] : nil)
         }
         let known = Set(executor.runs.map(\.itemKey))
-        return runs + executor.waiting.filter { shows($0.projectID) && !known.contains($0.itemKey) }.map {
+        return runs + executor.waiting.filter { !known.contains($0.itemKey) }.map {
             ActiveEntry(id: $0.itemKey, projectID: $0.projectID, title: $0.title, run: nil, reason: $0.reason)
         }
     }
@@ -106,20 +116,6 @@ struct AutonomyBacklogRunsView: View {
     }
 
     // MARK: Rows
-
-    private func section(_ title: String, _ count: Int, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(verbatim: title + " · \(count)").font(.ui(.callout).weight(.semibold)).monospacedDigit().foregroundStyle(AppPalette.muted)
-                .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-            content()
-        }
-    }
-    private func rows<Item: Identifiable>(_ items: [Item], @ViewBuilder content: @escaping (Item) -> some View) -> some View {
-        ForEach(items) { item in
-            content(item)
-            if item.id != items.last?.id { Divider() }
-        }
-    }
 
     private func activeRow(_ entry: ActiveEntry) -> some View {
         let needsConfirmation = entry.run == nil && entry.reason?.waitsForConfirmation == true
@@ -174,7 +170,7 @@ struct AutonomyBacklogRunsView: View {
             .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id) || !branch.canDeliver).fixedSize()
             .help(Self.deliverHelp(isSwitchboard: branch.isSwitchboard))
             chatButton(branch.run)
-            discardButton(id, L10n.text("Удалить ветку", "Discard Branch"))
+            moreMenu { discardButton(id, L10n.text("Удалить ветку", "Discard Branch")) }
         }
         .accessibilityLabel(Text(verbatim: branch.title))
     }
@@ -197,8 +193,8 @@ struct AutonomyBacklogRunsView: View {
         .accessibilityLabel(Text(verbatim: merge.title))
     }
 
-    private func stoppedRow(_ entry: StoppedEntry) -> some View {
-        let run = entry.run, id = run.runID, title = executor.title(of: run)
+    private func stoppedRow(_ run: AutonomyBacklogRun) -> some View {
+        let id = run.runID, title = executor.title(of: run)
         return OverviewActionRow {
             VStack(alignment: .leading, spacing: .ui(4)) {
                 header(Self.stateTitle(run.state), run.state == .quarantined ? .problem : .attention, run.projectID, run)
@@ -222,9 +218,6 @@ struct AutonomyBacklogRunsView: View {
                 Button(L10n.text("Повторить публикацию", "Retry Publish")) { perform(id) { try await executor.retryUnpublishedPublish(id) } }
                     .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id) || run.revertNonce != nil).fixedSize()
                     .help(L10n.text("Сначала проверит, не дошла ли прошлая публикация.", "First checks whether the earlier publication arrived."))
-                Button(L10n.text("Вернуть прежнюю сборку", "Revert to Previous Build")) { perform(id) { try await executor.revertToPreviousBuild(id) } }
-                    .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).disabled(isActing(id) || run.revertNonce != nil).fixedSize()
-                    .help(L10n.text("Перезапустит приложение в сборку, которая работала до этой.", "Restarts the app into the build that ran before this one."))
             }
             if run.state.isRetryable {
                 Button(L10n.text("Повторить", "Retry")) { perform(id) { try await executor.retryRun(id) } }
@@ -232,12 +225,22 @@ struct AutonomyBacklogRunsView: View {
                     .help(L10n.text("Начнёт заново в новой копии от текущей основной ветки.", "Starts again in a new checkout from the current base branch."))
             }
             chatButton(run)
-            if run.state.isRetryable {
-                Button(L10n.text("Запустить вручную (полный доступ)", "Launch Manually (Full Access)")) { perform(id) { try await executor.launchManuallyFullAccess(id) } }
-                    .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).disabled(isActing(id) || !executor.canLaunchManually(run)).fixedSize()
-                    .help(Self.manualHelp(isAllowed: executor.canLaunchManually(run)))
+            // One primary action; the rarer and riskier ones wait behind "…" (Daniil, 2026-12-28).
+            if run.state.isRetryable || run.state == .installedUnpublished {
+                moreMenu {
+                    if run.state == .installedUnpublished {
+                        Button(L10n.text("Вернуть прежнюю сборку", "Revert to Previous Build")) { perform(id) { try await executor.revertToPreviousBuild(id) } }
+                            .disabled(isActing(id) || run.revertNonce != nil)
+                            .help(L10n.text("Перезапустит приложение в сборку, которая работала до этой.", "Restarts the app into the build that ran before this one."))
+                    }
+                    if run.state.isRetryable {
+                        Button(L10n.text("Запустить вручную (полный доступ)", "Launch Manually (Full Access)")) { perform(id) { try await executor.launchManuallyFullAccess(id) } }
+                            .disabled(isActing(id) || !executor.canLaunchManually(run))
+                            .help(Self.manualHelp(isAllowed: executor.canLaunchManually(run)))
+                    }
+                    discardButton(id, L10n.text("Удалить", "Dismiss / Discard"))
+                }
             }
-            if run.state.isRetryable || run.state == .installedUnpublished { discardButton(id, L10n.text("Удалить", "Dismiss / Discard")) }
         }
         .accessibilityLabel(Text(verbatim: title))
     }
@@ -285,9 +288,15 @@ struct AutonomyBacklogRunsView: View {
                 .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).fixedSize()
         }
     }
+    private func moreMenu(@ViewBuilder _ content: () -> some View) -> some View {
+        Menu(content: content) { Image(systemName: "ellipsis").frame(width: .ui(24), height: .ui(24)).contentShape(Rectangle()) }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().pointingHandCursor().foregroundStyle(AppPalette.muted)
+            .accessibilityLabel(L10n.text("Другие действия", "More actions"))
+    }
+    /// Inside `moreMenu`, so it takes the menu's own style.
     private func discardButton(_ id: UUID, _ title: String) -> some View {
-        Button(title) { perform(id) { try await executor.discardRun(id) } }
-            .buttonStyle(AppButtonStyle(kind: .text, compact: true)).disabled(isActing(id)).fixedSize()
+        Button(title, role: .destructive) { perform(id) { try await executor.discardRun(id) } }
+            .disabled(isActing(id))
             .help(L10n.text("Удалит рабочую копию с изменениями. Приложение больше не возьмёт задачу в этой редакции.", "Deletes the checkout with its changes. The app does not take this version of the task again."))
     }
 
@@ -296,11 +305,16 @@ struct AutonomyBacklogRunsView: View {
     private func isActing(_ id: UUID) -> Bool { executor.acting.contains(id) }
 
     private func deliver(_ branch: AutonomyBacklogExecutor.ReadyBranch, confirmed: Bool) {
-        perform(branch.id) {
-            if confirmed, branch.installs { try await executor.installAndPublish(branch.id) }
-            else if branch.isSwitchboard { try await executor.verifyAndPublishSwitchboard(branch.id, confirmedUnverified: confirmed) }
-            else { try await executor.mergeAndClose(branch.id, confirmedUnverified: confirmed) }
-        }
+        perform(branch.id) { try await Self.deliver(branch, confirmed: confirmed, executor: executor) }
+    }
+    static func deliver(_ branch: AutonomyBacklogExecutor.ReadyBranch, confirmed: Bool, executor: AutonomyBacklogExecutor) async throws {
+        if confirmed, branch.installs { try await executor.installAndPublish(branch.id) }
+        else if branch.isSwitchboard { try await executor.verifyAndPublishSwitchboard(branch.id, confirmedUnverified: confirmed) }
+        else { try await executor.mergeAndClose(branch.id, confirmedUnverified: confirmed) }
+    }
+    /// The branches that "Deliver all" takes: those whose own button needs no question first.
+    static func batchDeliverable(_ branches: [AutonomyBacklogExecutor.ReadyBranch], executor: AutonomyBacklogExecutor) -> [AutonomyBacklogExecutor.ReadyBranch] {
+        branches.filter { $0.canDeliver && !$0.needsConfirmation && !executor.acting.contains($0.id) }
     }
     private func perform(_ id: UUID, _ action: @escaping @MainActor () async throws -> Void) {
         guard !isActing(id) else { return }

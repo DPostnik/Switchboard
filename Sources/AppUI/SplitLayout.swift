@@ -104,7 +104,7 @@ struct ChatPaneLayout: Layout {
     }
 }
 
-/// The Overview column: top chrome (tabs and incidents), the scrolling page, and the coordinator panel at the bottom.
+/// The Overview column: top chrome (a category's header), the scrolling page, and the coordinator panel at the bottom.
 /// Whatever stands above or inside the coordinator, the panel stays inside the window and never clips its composer.
 /// Takes exactly three views; an `EmptyView` or a bare `if` would drop out and shift the others.
 struct OverviewPaneLayout: Layout {

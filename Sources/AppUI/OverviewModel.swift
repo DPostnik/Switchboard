@@ -317,7 +317,7 @@ enum OverviewArchivedPlan: Identifiable, Equatable {
     }
 }
 
-/// A project on the "Projects" tab: its chats that wait for the user, work or have an unread answer, and its plans.
+/// A project on the "In progress" page: its chats that wait for the user, work or have an unread answer, and its plans.
 struct OverviewTile: Identifiable, Equatable {
     static let rowLimit = 4
     let project: Project
@@ -403,7 +403,7 @@ struct ProjectPageSnapshot: Equatable {
     let project: Project
     let chats: [ChatRow]
     let notices: [String]
-    /// Something in the project waits for the user; the section reads it itself.
+    /// Something in the project waits for the user; the tiles read it themselves.
     let showsWaiting: Bool
     /// The unfinished plans without the old and the closed ones, which wait in the plan archive.
     let activePlans: [OverviewPlanProgress]
@@ -462,7 +462,7 @@ struct OverviewWaitingGroup: Identifiable {
     }
 }
 
-/// Something the user settled lately, for "Done in the last hour". In memory only.
+/// Something the user settled lately, for the "Done" page. In memory only.
 struct OverviewDoneEntry: Identifiable, Equatable {
     static let lifetime: TimeInterval = 3600
     let id: String
@@ -481,7 +481,7 @@ struct OverviewDoneEntry: Identifiable, Equatable {
 }
 
 extension WorkspaceModel {
-    /// Everything that waits for the user: the "Needs you" tab, the sidebar badge and the Dock badge.
+    /// Everything that waits for the user: the tiles and pages of the categories, the sidebar badge and the Dock badge.
     var overviewWaiting: [(project: UUID?, item: OverviewWaitingItem)] {
         var result: [(project: UUID?, item: OverviewWaitingItem)] = []
         for project in overviewModuleProjects {
@@ -502,8 +502,8 @@ extension WorkspaceModel {
         return autonomyIntake.openOverviewEvents.filter { !listed.contains($0.episodeKey) }
     }
 
-    /// The "Read" part of the "Needs you" tab: finished answers nobody opened. A chat with a notification is already in
-    /// the part above and comes here when that is cleared.
+    /// Finished answers nobody opened, for the "Notifications" page. A chat with a notification is already listed there and
+    /// comes here when that is cleared.
     var overviewUnreadDone: [OverviewChat] {
         let noticed = Set(attentionNotices.map(\.threadID))
         return overviewChats.filter { $0.isUnreadDone && !noticed.contains($0.id) }

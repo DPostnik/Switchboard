@@ -74,8 +74,8 @@ import AppCore
     }
 }
 
-/// The two tabs of the common Overview page: the projects with the coordinator, and what waits for the user.
-enum OverviewTab: Hashable { case projects, needsYou }
+/// What the common Overview page or a project's page shows: its tiles, or the page of one category.
+enum OverviewTab: Hashable { case home, category(OverviewCategory) }
 
 /// UI attention state (important messages ledger, notices, unread response anchors, the window's mode and the Overview page).
 /// Distinct from `AppCore.AttentionStore` (the disk persistence actor).
@@ -104,8 +104,8 @@ enum OverviewTab: Hashable { case projects, needsYou }
     var expandedOverviewPlanIDs: Set<String> = []
     /// What the user settled on the Overview page within the last hour; `WorkspaceModel.overviewRecentDone` adds the important messages.
     private(set) var recentDone: [OverviewDoneEntry] = []
-    /// The tab of the common page; a project's page has none.
-    var overviewTab = OverviewTab.projects
+    /// Of the common page or of the project's page, whichever is shown.
+    var overviewTab = OverviewTab.home
     @ObservationIgnored let changes = PassthroughSubject<Void, Never>()
 
     func replaceAttention(_ value: AttentionLedger) {

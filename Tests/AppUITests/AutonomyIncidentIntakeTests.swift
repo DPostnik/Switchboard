@@ -181,22 +181,24 @@ private func completion(_ status: AgentExecutionOutcome, error: String? = nil, l
         #expect(check(after: 9000) == ["on", "off"])
     }
 
-    @Test func theListStaysLowAndLeavesWhenDismissed() async throws {
+    @Test func incidentsAddNothingToOverviewAndLeaveWhenDismissed() async throws {
         let fixture = IntakeFixture(), intake = fixture.intake; defer { fixture.remove() }
         func height(width: CGFloat = 900, project: UUID? = nil) -> CGFloat {
             _ = NSApplication.shared
-            let host = NSHostingView(rootView: AutonomyIncidentsView(model: fixture.model, intake: intake, projectID: project).frame(width: width))
+            let host = NSHostingView(rootView: OverviewHomeTiles(model: fixture.model, projectID: project).frame(width: width))
             host.layoutSubtreeIfNeeded()
             return host.fittingSize.height
         }
-        #expect(height() == 0)
+        let empty = height()
         for index in 0..<12 {
             intake.collect(.turnFailed, .p2, code: "c\(index)", chatID: "on") { String(repeating: "A long reason of the failure. ", count: 20) }
         }
         let found = await fixture.incidents()
         #expect(found.count == 12)
-        for width: CGFloat in [900, 420, 1] { #expect(height(width: width) <= AutonomyIncidentsView.maxHeight, "\(width)") }
-        #expect(height() > 60 && height(project: fixture.off.id) == 0)
+        // The app works on these by itself; only an incident that waits for the user is a decision.
+        #expect(height() == empty && height(project: fixture.on.id) == height(project: fixture.off.id))
+        #expect(OverviewCategory.allCases.allSatisfy { fixture.model.overviewCategories(projectID: nil).count($0) == 0 })
+        for width: CGFloat in [900, 420] { #expect(height(width: width) <= 190, "\(width)") }
         for incident in found { intake.dismiss(incident.id) }
         #expect(await fixture.incidents().isEmpty)
         #expect(try await intake.ledger.incident(found[0].id)?.state == .ignored)

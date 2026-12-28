@@ -32,67 +32,8 @@ enum AutonomyDecisionItem: Identifiable, Equatable {
     }
 }
 
-/// What waits for the user at the top of the Overview page, for all projects or one: a single banner that opens the review
-/// (`AutonomyDecisionsModalView`), and below it the auto-ready items and duplicate titles. Texts of the backlog are shown as plain text.
-struct AutonomyDecisionsView: View {
-    let model: WorkspaceModel
-    @ObservedObject var grooming: AutonomyBacklogGroomingRuntime
-    @ObservedObject var executor: AutonomyBacklogExecutor
-    let intake: AutonomyIncidentIntake
-    var projectID: UUID?
-    @State private var errors: [String: String] = [:]
-    @State private var busy: Set<String> = []
-    @State private var isReviewing = false
-    static var maxHeight: CGFloat { .ui(320) }
-
-    init(model: WorkspaceModel, grooming: AutonomyBacklogGroomingRuntime, executor: AutonomyBacklogExecutor? = nil, intake: AutonomyIncidentIntake? = nil, projectID: UUID? = nil) {
-        self.model = model; self.grooming = grooming; self.executor = executor ?? model.autonomyBacklogExecutor
-        self.intake = intake ?? model.autonomyIntake; self.projectID = projectID
-    }
-
-    var body: some View {
-        let items = AutonomyDecisionItem.decisionItems(grooming: grooming, intake: intake, projectID: projectID)
-        let autoReady = model.autoReadyOverviewItems(projectID: projectID)
-        let duplicates = grooming.duplicateWarnings.filter { projectID == nil || $0.projectID == projectID }
-        // The sheet belongs to this view, so the view stays while the last decision leaves the list.
-        if !items.isEmpty || !autoReady.isEmpty || !duplicates.isEmpty || isReviewing {
-            BoundedVerticalScroll(maxHeight: Self.maxHeight) {
-                VStack(alignment: .leading, spacing: .ui(12)) {
-                    if !items.isEmpty { trigger(items) }
-                    if !autoReady.isEmpty {
-                        section(Self.autoReadyTitle(), autoReady, content: autoReadyRow)
-                    }
-                    if !duplicates.isEmpty { section(Self.duplicateTitle(), duplicates, content: duplicateRow) }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .sheet(isPresented: $isReviewing) {
-                AutonomyDecisionsModalView(model: model, grooming: grooming, intake: intake, projectID: projectID).appSheetSurface()
-            }
-        }
-    }
-
-    private func trigger(_ items: [AutonomyDecisionItem]) -> some View {
-        let incidents = items.count(where: \.isIncident), title = Self.triggerTitle(items.count)
-        let subtitle = Self.triggerSubtitle(backlog: items.count - incidents, incidents: incidents)
-        return HStack(spacing: .ui(10)) {
-            Image(systemName: incidents > 0 ? "exclamationmark.triangle.fill" : "checklist").font(.ui(.body))
-                .foregroundStyle(incidents > 0 ? AppPalette.problemInk : AppPalette.attentionInk).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: .ui(1)) {
-                Text(verbatim: title).font(.ui(.body).weight(.semibold)).monospacedDigit().foregroundStyle(AppPalette.ink).lineLimit(1)
-                Text(verbatim: subtitle).font(.ui(.caption)).monospacedDigit().foregroundStyle(AppPalette.muted).lineLimit(1).truncationMode(.tail)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            Button(L10n.text("Открыть разбор →", "Start Focus Review →")) { isReviewing = true }
-                .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).lineLimit(1).fixedSize()
-        }
-        .padding(.horizontal, .ui(14)).padding(.vertical, .ui(8))
-        .background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AppPalette.border))
-        .contentShape(RoundedRectangle(cornerRadius: 12))
-        .onTapGesture { isReviewing = true }
-    }
-
+/// Texts of the decisions, the auto-ready items and the duplicate titles for Overview and `AutonomyDecisionsModalView`.
+@MainActor enum AutonomyDecisionsView {
     static func triggerTitle(_ count: Int, language: AppLanguage = L10n.language) -> String {
         L10n.text("Ждут решения: \(count)", count == 1 ? "1 Decision waiting" : "\(count) Decisions waiting", language: language)
     }
@@ -128,73 +69,11 @@ struct AutonomyDecisionsView: View {
         L10n.text("Дубликат заголовка в бэклоге — переименуй для однозначности", "Duplicate backlog title — rename to disambiguate", language: language)
     }
 
-    private func section<Item: Identifiable>(_ title: String, _ items: [Item], @ViewBuilder content: @escaping (Item) -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(verbatim: title + " · \(items.count)").font(.ui(.callout).weight(.semibold)).monospacedDigit().foregroundStyle(AppPalette.muted)
-                .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-            ForEach(items) { item in
-                content(item)
-                if item.id != items.last?.id { Divider() }
-            }
-        }
-    }
-
     static func readyHelp(_ mode: ProjectAutonomyMode, language: AppLanguage = L10n.language) -> String {
         mode >= .branchOnly
             ? L10n.text("Задача получит статус `ready` и встанет в очередь: агент сам выполнит её в отдельной ветке.",
                         "The item gets the status `ready` and joins the queue: an agent does it by itself on an isolated branch.", language: language)
             : L10n.text("Задача получит статус `ready`. Запуска не будет.", "The item gets the status `ready`. Nothing starts.", language: language)
-    }
-
-    private func autoReadyRow(_ entry: AutonomyAutoReadyEntry) -> some View {
-        let isBusy = busy.contains(entry.id)
-        return OverviewActionRow {
-            VStack(alignment: .leading, spacing: .ui(4)) {
-                OverviewRowHeader(
-                    tag: OverviewTag(title: Self.autoReadyPhaseTitle(entry.phase), tone: entry.phase == .running ? .attention : .neutral),
-                    caption: [entry.projectName, entry.branch].compactMap(\.self).joined(separator: " · "),
-                    chat: nil
-                )
-                Text(verbatim: entry.title).font(.ui(.body).weight(.semibold)).foregroundStyle(AppPalette.ink).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let summary = entry.summary, !summary.isEmpty {
-                    Text(verbatim: summary).font(.ui(.callout)).foregroundStyle(AppPalette.inkSoft).textSelection(.enabled).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                }
-                if let error = errors[entry.id] {
-                    Text(verbatim: error).font(.ui(.caption)).foregroundStyle(AppPalette.problemInk).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        } buttons: {
-            if let chatID = entry.chatID, let chat = model.chat(chatID) {
-                Button(L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } }
-                    .buttonStyle(AppButtonStyle(compact: true)).fixedSize()
-            }
-            if entry.canCancel {
-                Button(L10n.text("Отменить", "Cancel")) { cancelAutoReady(entry) }
-                    .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).disabled(isBusy).fixedSize()
-                    .help(Self.autoReadyCancelHelp(entry.phase))
-            }
-        }
-        .accessibilityLabel(Text(verbatim: entry.title))
-    }
-
-    private func cancelAutoReady(_ entry: AutonomyAutoReadyEntry) {
-        guard busy.insert(entry.id).inserted else { return }
-        errors[entry.id] = nil
-        Task {
-            defer { busy.remove(entry.id) }
-            do { try await executor.cancelAutoReady(itemKey: entry.id) } catch {
-                errors[entry.id] = error.localizedDescription
-            }
-        }
-    }
-
-    private func duplicateRow(_ warning: AutonomyBacklogDuplicateWarning) -> some View {
-        VStack(alignment: .leading, spacing: .ui(2)) {
-            Text(verbatim: warning.title + (warning.count > 1 ? " × \(warning.count)" : "")).font(.ui(.body)).foregroundStyle(AppPalette.ink).textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(verbatim: [warning.projectName, warning.place].filter { !$0.isEmpty }.joined(separator: " · ")).font(.ui(.caption)).foregroundStyle(AppPalette.muted).lineLimit(1)
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, .ui(8)).accessibilityElement(children: .combine)
     }
 
     static func reply(_ entry: AutonomyBacklogDecisionEntry, in coordinator: OverviewCoordinator) {
@@ -230,5 +109,68 @@ struct AutonomyDecisionsView: View {
         case "heavy": L10n.text("Большая", "Heavy", language: language)
         default: effort
         }
+    }
+}
+
+/// A light item that the app started or will start by itself.
+struct AutonomyAutoReadyRow: View {
+    let model: WorkspaceModel
+    let executor: AutonomyBacklogExecutor
+    let entry: AutonomyAutoReadyEntry
+    @State private var error: String?
+    @State private var busy = false
+
+    var body: some View {
+        OverviewActionRow {
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                OverviewRowHeader(
+                    tag: OverviewTag(title: AutonomyDecisionsView.autoReadyPhaseTitle(entry.phase), tone: entry.phase == .running ? .attention : .neutral),
+                    caption: [AutonomyDecisionsView.autoReadyTitle(), entry.projectName, entry.branch].compactMap(\.self).joined(separator: " · "),
+                    chat: nil
+                )
+                Text(verbatim: entry.title).font(.ui(.body).weight(.semibold)).foregroundStyle(AppPalette.ink).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let summary = entry.summary, !summary.isEmpty {
+                    Text(verbatim: summary).font(.ui(.callout)).foregroundStyle(AppPalette.inkSoft).textSelection(.enabled).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                }
+                if let error {
+                    Text(verbatim: error).font(.ui(.caption)).foregroundStyle(AppPalette.problemInk).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } buttons: {
+            if let chatID = entry.chatID, let chat = model.chat(chatID) {
+                Button(L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } }
+                    .buttonStyle(AppButtonStyle(compact: true)).fixedSize()
+            }
+            if entry.canCancel {
+                Button(L10n.text("Отменить", "Cancel")) { cancel() }
+                    .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).disabled(busy).fixedSize()
+                    .help(AutonomyDecisionsView.autoReadyCancelHelp(entry.phase))
+            }
+        }
+        .accessibilityLabel(Text(verbatim: entry.title))
+    }
+
+    private func cancel() {
+        guard !busy else { return }
+        busy = true; error = nil
+        Task {
+            defer { busy = false }
+            do { try await executor.cancelAutoReady(itemKey: entry.id) } catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+/// A title that names several backlog items, so the app cannot tell them apart.
+struct AutonomyDuplicateTitleRow: View {
+    let warning: AutonomyBacklogDuplicateWarning
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: .ui(2)) {
+            Text(verbatim: warning.title + (warning.count > 1 ? " × \(warning.count)" : "")).font(.ui(.body)).foregroundStyle(AppPalette.ink).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: AutonomyDecisionsView.duplicateTitle()).font(.ui(.callout)).foregroundStyle(AppPalette.inkSoft).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: [warning.projectName, warning.place].filter { !$0.isEmpty }.joined(separator: " · ")).font(.ui(.caption)).foregroundStyle(AppPalette.muted).lineLimit(1)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, .ui(8)).accessibilityElement(children: .combine)
     }
 }

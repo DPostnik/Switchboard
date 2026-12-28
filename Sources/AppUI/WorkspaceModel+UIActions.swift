@@ -22,10 +22,10 @@ struct UIActionTrackerState {
     /// Canonical screen ID for the window's current location.
     func currentUIActionScreen(for location: WorkspaceLocation? = nil) -> String {
         switch location ?? currentLocation {
-        case .overview(.projects), nil:
-            return UIElementID.screenOverviewProjects
-        case .overview(.needsYou):
+        case .overview(.category(let category)) where category.needsUser:
             return UIElementID.screenOverviewNeedsYou
+        case .overview, nil:
+            return UIElementID.screenOverviewProjects
         case .overviewProject:
             return UIElementID.screenOverviewProject
         case .overviewPlanArchive:
@@ -102,7 +102,7 @@ struct UIActionTrackerState {
         let project: UUID?
         let chat: String?
         switch next {
-        case .overviewProject(let id), .overviewPlanArchive(let id), .newChat(let id, _):
+        case .overviewProject(let id, _), .overviewPlanArchive(let id), .newChat(let id, _):
             project = id; chat = nil
         case .chat(let id, _):
             project = self.chat(id)?.projectID ?? self.projectID; chat = id

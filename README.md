@@ -44,7 +44,7 @@ open 'build/Switchboard.app'         # launch ad-hoc signed app bundle
 
 ## Main Parts
 
-- **Overview & coordinator:** `Overview` (`⌃⌘1`) and `Chats` (`⌃⌘2`) modes; project tiles, `Needs you` queue, and a cross-project Overview coordinator that inspects projects and prepares work without mutating other chats.
+- **Overview & coordinator:** `Overview` (`⌃⌘1`) and `Chats` (`⌃⌘2`) modes; category tiles with one-by-one review, project pages, and a cross-project Overview coordinator that inspects projects and prepares work without mutating other chats.
 - **Handoff cards & plans:** `prepare_handoff` and `create_handoff_plan` launch new chats or multi-step plans with explicit model/effort selection, optional auto-advance, and `replaces` for unlaunched cards.
 - **Archive:** searchable chat archive with auto-archive for finished chats, restore-on-send, and isolated archive summaries.
 - **Roles & permissions:** five roles (`Reader`, `Editor`, `Developer`, `Routine operator`, `Operator`), per-project access sets/folders/Keychain items, `nono` external OS boundary, and user-approved settings proposals ([PERMISSIONS.md](PERMISSIONS.md)).

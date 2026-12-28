@@ -343,15 +343,17 @@ private let everyStatus = """
         let fixture = try await Fixture((1...12).map { "- [ ] **Item \($0)** [needs_decision] — \(long)\n" }.joined()), model = fixture.model
         func height(width: CGFloat = 900, project: UUID? = nil) -> CGFloat {
             _ = NSApplication.shared
-            let host = NSHostingView(rootView: AutonomyDecisionsView(model: model, grooming: fixture.runtime, projectID: project).frame(width: width))
+            let host = NSHostingView(rootView: OverviewHomeTiles(model: model, projectID: project).frame(width: width))
             host.layoutSubtreeIfNeeded()
             return host.fittingSize.height
         }
-        #expect(height() == 0)
+        #expect(model.overviewCategories(projectID: nil).count(.decisions) == 0)
         try await fixture.pass()
-        for width: CGFloat in [900, 420, 1] { #expect(height(width: width) <= AutonomyDecisionsView.maxHeight, "\(width)") }
-        // Twelve decisions are one banner.
-        #expect(height() > 30 && height() < 80 && height(project: UUID()) == 0)
+        for width: CGFloat in [900, 420] { #expect(height(width: width) <= 320, "\(width)") }
+        // Twelve decisions are one tile.
+        let categories = model.overviewCategories(projectID: nil)
+        #expect(categories.count(.decisions) == 12 && categories.shown(needsUser: true) == [.decisions] && height() > 30 && height() < 160)
+        #expect(model.overviewCategories(projectID: UUID()).count(.decisions) == 0)
         for count in [1, 3] {
             #expect(AutonomyDecisionsView.triggerTitle(count, language: .russian) != AutonomyDecisionsView.triggerTitle(count, language: .english))
         }
@@ -520,6 +522,26 @@ private let everyStatus = """
         queue.pass("c", live: ["new", "a"])
         #expect(queue.currentID == "new")
         queue.pass("new", live: ["a"])
+        #expect(queue.currentID == nil)
+    }
+
+    @Test func theDeckMovesBothWaysAndKeepsItsOrder() {
+        var queue = AutonomyDecisionQueue()
+        queue.update(live: ["a", "b", "c"])
+        queue.step(-1, live: ["a", "b", "c"])
+        #expect(queue.currentID == "a")
+        queue.step(1, live: ["a", "b", "c"]); queue.step(1, live: ["a", "b", "c"]); queue.step(1, live: ["a", "b", "c"])
+        #expect(queue.currentID == "c" && queue.passed.isEmpty)
+        queue.step(-1, live: ["a", "b", "c"])
+        // The settled item gives its place to the next one, and a new one waits at the end.
+        queue.update(live: ["new", "a", "c"])
+        #expect(queue.currentID == "c")
+        queue.step(1, live: ["new", "a", "c"])
+        #expect(queue.currentID == "new")
+        // After the last one the deck goes back to what is left.
+        queue.update(live: ["a"])
+        #expect(queue.currentID == "a")
+        queue.update(live: [])
         #expect(queue.currentID == nil)
     }
 

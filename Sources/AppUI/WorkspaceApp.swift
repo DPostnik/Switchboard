@@ -160,7 +160,7 @@ import UserNotifications
            await model?.jobLedger.jobs.contains(where: { $0.id == jobID }) == true {
             await model?.openScheduledJob(jobID); return
         }
-        if attention { await model?.openAttention(tab: .needsYou); return }
+        if attention { await model?.openAttention(tab: .home); return }
         await model?.focusAction(threadID: threadID)
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,

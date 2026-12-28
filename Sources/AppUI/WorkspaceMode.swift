@@ -39,16 +39,21 @@ extension WorkspaceModel {
         }
     }
 
-    /// Nil in Chats and on the page of all projects.
+    /// A category page leads to the tiles it was opened from.
+    private var showsOverviewCategory: Bool { showingAttention && !attentionState.overviewShowingPlanArchive && attentionState.overviewTab != .home }
+
+    /// Nil in Chats and on the tiles of all projects.
     var overviewBack: OverviewBack? {
         guard mode == .overview else { return nil }
         let project = overviewProject, planArchive = attentionState.overviewShowingPlanArchive
+        if showsOverviewCategory { return project.map { .project($0) } ?? .overview }
         if showingAttention { return project.map { planArchive ? .project($0) : .overview } }
         if showingArchive, archiveViewingChat, selectedChatIsArchived { return .archive }
         return project.map { planArchive ? .planArchive($0) : .project($0) } ?? .overview
     }
 
     func goBackInOverview() {
+        if showsOverviewCategory { openAttention(keepingProject: true, tab: .home); return }
         switch overviewBack {
         case .overview: openAttention()
         case .project: openAttention(keepingProject: true, keepingPlanArchive: false)

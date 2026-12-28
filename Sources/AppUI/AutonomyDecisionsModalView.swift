@@ -26,6 +26,12 @@ struct AutonomyDecisionQueue: Equatable {
         passed.insert(id)
         if currentID == id { advance(live) }
     }
+    /// Moves to the live neighbour without deciding anything; stays at both ends.
+    mutating func step(_ offset: Int, live: [String]) {
+        let shown = order.filter(live.contains)
+        guard let index = currentID.flatMap(shown.firstIndex), shown.indices.contains(index + offset) else { return }
+        currentID = shown[index + offset]
+    }
     private mutating func advance(_ live: [String]) {
         let start = currentID.flatMap(order.firstIndex).map { $0 + 1 } ?? 0
         currentID = (order[start...] + order[..<start]).first { live.contains($0) && !passed.contains($0) }

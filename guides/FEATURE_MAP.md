@@ -21,13 +21,14 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | Feature / User Synonyms | Primary Files |
 | --- | --- |
 | Overview home screen (Обзор, главный экран обзора) | `Sources/AppUI/OverviewView.swift`, `Sources/AppUI/OverviewModel.swift` |
+| Overview category tiles, category pages & one-by-one deck (плитки категорий, страница категории, разобрать по одной) | `Sources/AppUI/OverviewCategories.swift`, `Sources/AppUI/OverviewCategoryViews.swift` |
 | Overview coordinator chat (координатор обзора, чат координатора) | `Sources/AppUI/OverviewCoordinatorView.swift`, `Sources/AppUI/OverviewCoordinator.swift`, `Sources/AppUI/CoordinatorEventRouter.swift` |
 | Project overview page & cards (страница проекта в обзоре, карточки) | `Sources/AppUI/ProjectOverviewView.swift`, `Sources/AppUI/ProjectOverviewCenter.swift`, `Sources/AppUI/ProjectOverviewCardActions.swift` |
 | Overview action center & pending questions (вопросы, действия в обзоре) | `Sources/AppUI/OverviewActionCenter.swift`, `Sources/AppUI/OverviewQuestionRow.swift`, `Sources/AppCore/OverviewAction.swift` |
 | Coordinator chat/plan/access control (управление чатами и планами) | `Sources/AppUI/CoordinatorChatControlHandling.swift`, `Sources/AppUI/CoordinatorPlanControlHandling.swift`, `Sources/AppUI/CoordinatorAccessHandling.swift` |
 | Coordinator state file, clean-start context & delivery hold (состояние для координатора, `coordinator_state`, отложенная доставка) | `Sources/AppCore/CoordinatorQueueSnapshot.swift`, `Sources/AppUI/CoordinatorStateHandling.swift`, `Sources/AppCore/CoordinatorDeliveryGuard.swift` |
 | 2-phase failure wakeup & 5-min idle takeover triage, audit chats (фоновый разбор сбоев, авто-ответ при простое, audit-чат) | `Sources/AppCore/CoordinatorWakeupTriage.swift`, `Sources/AppCore/CoordinatorTakeoverTriage.swift`, `Sources/AppUI/CoordinatorWakeupRouter.swift` |
-| Autonomy events & Auto-ready light in Overview and Web (события автономии, «Авто-ready», «ждёт решения») | `Sources/AppUI/OverviewView.swift`, `Sources/AppUI/AutonomyDecisionsView.swift`, `Sources/AppUI/WorkspaceModel+RemoteSnapshot.swift` |
+| Autonomy events & Auto-ready light in Overview and Web (события автономии, «Авто-ready», «ждёт решения») | `Sources/AppUI/OverviewCategoryViews.swift`, `Sources/AppUI/AutonomyDecisionsView.swift`, `Sources/AppUI/WorkspaceModel+RemoteSnapshot.swift` |
 | Backlog & SuperWiki hub settings (бэклог, хаб задач) | `Sources/AppUI/BacklogSettings.swift`, `Sources/AppCore/BacklogConfig.swift`, `ChatDirectoryRuntime/backlog.py` |
 
 ## 3. Chat Screen, Transcript & Composer
@@ -110,12 +111,12 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 
 | Feature / User Synonyms | Primary Files |
 | --- | --- |
-| Autonomy incidents list & intake (инциденты автономности) | `Sources/AppUI/AutonomyIncidentsView.swift`, `Sources/AppUI/AutonomyIncidentIntake.swift`, `Sources/AppCore/AutonomyModels.swift` |
+| Autonomy incident texts & intake (инциденты автономности) | `Sources/AppUI/AutonomyIncidentsView.swift`, `Sources/AppUI/AutonomyIncidentIntake.swift`, `Sources/AppCore/AutonomyModels.swift` |
 | Self-healing engine & fix evaluator (самовосстановление, автофикс) | `Sources/AppUI/AutonomySelfHealingEngine.swift`, `Sources/AppUI/AutonomyVerificationRunner.swift`, `Sources/AppCore/AutonomyFixEvaluator.swift` |
 | Watchdog, idle window & quota router (вотчдог, окно простоя, роутер квот) | `Sources/AppUI/AutonomyWatchdogHandling.swift`, `Sources/AppCore/AutonomyIdleWindow.swift`, `WatchdogRuntime/switchboard-watchdog.sh` |
 | Plan queue "start B after A", waits & alerts (очередь планов, запустить после, план в очереди) | `Sources/AppUI/AutonomyPlanQueueReconciler.swift`, `Sources/AppUI/CoordinatorPlanControlHandling.swift`, `Sources/AppUI/HandoffPlanView.swift` |
 | Backlog grooming & item filter (разбор бэклога, фильтр решений, дайджест решений) | `Sources/AppUI/AutonomyBacklogGroomingHandling.swift`, `Sources/AppCore/AutonomyBacklogGroomer.swift` |
-| Decisions banner & focused review modal: backlog and crash incidents (решения по бэклогу, ждут решения, окно разбора, сбои) | `Sources/AppUI/AutonomyDecisionsView.swift`, `Sources/AppUI/AutonomyDecisionsModalView.swift` |
+| Decisions tile texts & focused review modal: backlog and crash incidents (решения по бэклогу, ждут решения, окно разбора, сбои) | `Sources/AppUI/AutonomyDecisionsView.swift`, `Sources/AppUI/AutonomyDecisionsModalView.swift` |
 | Autonomous backlog execution & Overview runs (автономное выполнение бэклога, готовые ветки, слить и закрыть) | `Sources/AppUI/AutonomyBacklogExecutor.swift`, `Sources/AppUI/AutonomyBacklogRunsView.swift` |
 | Autonomous deployment lane: drain, restart, soak, Retry Publish, Revert (автономная установка и публикация, повторить публикацию, вернуть прошлую сборку) | `Sources/AppUI/AutonomyDeploymentCoordinator.swift`, `Sources/AppUI/AutonomyBacklogExecutor.swift`, `Sources/AppUI/AutonomyBacklogRunsView.swift` |
 

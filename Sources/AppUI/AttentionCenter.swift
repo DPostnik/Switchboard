@@ -80,25 +80,28 @@ import AppCore
     }
 
     /// A notification opens all projects, so the item it is about is on the page.
-    /// Without `tab` the page keeps the tab the user left. The plan archive belongs to the project's page and stays with it by default.
+    /// Without `tab` the page keeps the category the user left, but a project's category does not carry over to the common page. The plan archive belongs to the project's page and stays with it by default.
     func openAttention(keepingProject: Bool = false, keepingPlanArchive: Bool? = nil, tab: OverviewTab? = nil) {
-        if !keepingProject { attentionState.overviewProjectID = nil }
+        if !keepingProject {
+            if attentionState.overviewProjectID != nil { attentionState.overviewTab = .home }
+            attentionState.overviewProjectID = nil
+        }
         if !keepingProject || keepingPlanArchive == false { attentionState.overviewShowingPlanArchive = false }
         showingArchive = false; archiveViewingChat = false; showingJobs = false
         if let tab { attentionState.overviewTab = tab }
         showingAttention = true
     }
-    func openOverviewProject(_ id: UUID) {
+    func openOverviewProject(_ id: UUID, tab: OverviewTab = .home) {
         attentionState.overviewProjectID = id
-        openAttention(keepingProject: true, keepingPlanArchive: false)
+        openAttention(keepingProject: true, keepingPlanArchive: false, tab: tab)
     }
     func openOverviewPlanArchive(for id: UUID) {
         attentionState.overviewProjectID = id; attentionState.overviewShowingPlanArchive = true
-        openAttention(keepingProject: true)
+        openAttention(keepingProject: true, tab: .home)
     }
     /// The coordinator never opens as an ordinary chat: Overview shows its open panel, on the page the user is on.
     func openCoordinator() {
-        openAttention(keepingProject: mode == .overview, tab: mode == .overview ? nil : .projects)
+        openAttention(keepingProject: mode == .overview, tab: mode == .overview ? nil : .home)
         coordinator.open()
     }
     @discardableResult

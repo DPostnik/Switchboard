@@ -130,12 +130,12 @@ import TestSupport
         #expect(model.mode == .overview && model.showingAttention && model.chatID != chat.id && coordinator.openings == openings + 1)
         #expect(model.attentionState.overviewTab == tab && model.attentionState.overviewProjectID == project)
     }
-    model.openAttention(tab: .needsYou)
-    await opens(on: .needsYou, keeping: nil) { await model.openChat(chat) }
+    model.openAttention(tab: .category(.questions))
+    await opens(on: .category(.questions), keeping: nil) { await model.openChat(chat) }
     model.attentionState.overviewProjectID = fixture.project.id
-    await opens(on: .needsYou, keeping: fixture.project.id) { await model.focusAction(threadID: chat.id) }
+    await opens(on: .category(.questions), keeping: fixture.project.id) { await model.focusAction(threadID: chat.id) }
     model.showMode(.chats)
-    await opens(on: .projects, keeping: nil) { model.openChatLink(chat.id) }
+    await opens(on: .home, keeping: nil) { model.openChatLink(chat.id) }
 
     // Even a pinned one is in no list that opens chats.
     let index = try #require(model.chatIndex(chat.id))
@@ -987,10 +987,10 @@ private extension CoordinatorFixture {
     #expect(await fixture.eventually { host.layoutSubtreeIfNeeded(); return height > withQueue })
     #expect(await showsQueue())
 
-    model.attentionState.overviewTab = .needsYou
+    model.attentionState.overviewTab = .category(.questions)
     #expect(await showsQueue())
     #expect(model.queue(for: chat.id).map(\.text) == ["Two", "Three"])
-    model.attentionState.overviewTab = .projects
+    model.attentionState.overviewTab = .home
     #expect(await showsQueue())
 }
 
@@ -1437,7 +1437,7 @@ private extension CoordinatorFixture {
     }
 }
 
-/// Opening the coordinator chat panel in Overview while top chrome (tab bar + autonomy incidents banner) is visible
+/// Opening the coordinator chat panel in Overview while top chrome (a category's header) is visible above its cards
 /// must never shift the panel downward or clip the bottom half of the message composer off-screen (Daniil, 2026-12-27).
 @Test(.serialized, arguments: [900, 720, 620] as [CGFloat]) @MainActor
 func openingCoordinatorWithIncidentsKeepsComposerInsideWindow(height: CGFloat) async throws {
@@ -1446,13 +1446,15 @@ func openingCoordinatorWithIncidentsKeepsComposerInsideWindow(height: CGFloat) a
     try fixture.endTurn()
     fixture.beginUserTurn()
 
-    // Populate open incidents so `AutonomyIncidentsView` claims its full bounded height above the Overview scroll view.
+    // Open incidents have no list on Overview; the messages fill a category page below its header.
     for index in 1...3 {
         let accepted = model.autonomyIntake.collect(.diagnosticError, .p1, code: "overview-clip-\(index)")
         #expect(accepted)
     }
     await model.autonomyIntake.settle()
     #expect(model.autonomyIntake.incidents.count == 3)
+    model.attention.items = (1...3).map { AttentionItem(kind: .blocker, text: "Blocker \($0)", jobID: nil, jobName: "Nightly", runID: nil, threadID: nil, now: Date()) }
+    model.openAttention(tab: .category(.attention))
 
     _ = NSApplication.shared
     var pageHeight: CGFloat = 0

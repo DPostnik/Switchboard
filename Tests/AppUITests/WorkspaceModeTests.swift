@@ -128,12 +128,31 @@ import AppTranscript
     #expect(model.mode == .chats && model.chatID == "a" && !model.showingPage)
     // An important message lives on the Overview page.
     model.openAttention()
-    #expect(model.mode == .overview && model.showingAttention && model.attentionState.overviewTab == .projects)
-    model.openAttention(tab: .needsYou)
-    #expect(model.attentionState.overviewTab == .needsYou)
+    #expect(model.mode == .overview && model.showingAttention && model.attentionState.overviewTab == .home)
+    model.openAttention(tab: .category(.questions))
+    #expect(model.attentionState.overviewTab == .category(.questions))
     // Back from a chat returns to the tab the user left.
     await model.focusAction(threadID: "b"); model.goBackInOverview()
-    #expect(model.showingAttention && model.attentionState.overviewTab == .needsYou)
+    #expect(model.showingAttention && model.attentionState.overviewTab == .category(.questions))
+}
+
+@Test @MainActor func backFromACategoryLeadsToTheTilesItWasOpenedFrom() async {
+    let fixture = ModeFixture(), model = fixture.model; defer { fixture.remove() }
+    model.openAttention(tab: .category(.attention))
+    #expect(model.overviewBack == .overview)
+    model.goBackInOverview()
+    #expect(model.showingAttention && model.attentionState.overviewTab == .home && model.overviewBack == nil)
+    model.openOverviewProject(fixture.first.id, tab: .category(.attention))
+    #expect(model.overviewBack == .project(fixture.first))
+    model.goBackInOverview()
+    #expect(model.overviewProject == fixture.first && model.attentionState.overviewTab == .home && model.overviewBack == .overview)
+    // Neither another project nor the common page takes the category over.
+    model.attentionState.overviewTab = .category(.done)
+    model.openOverviewProject(fixture.first.id)
+    #expect(model.attentionState.overviewTab == .home)
+    model.attentionState.overviewTab = .category(.done)
+    model.openAttention()
+    #expect(model.overviewProject == nil && model.attentionState.overviewTab == .home)
 }
 
 @Test @MainActor func draftsSurviveEveryTransition() async {

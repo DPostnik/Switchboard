@@ -313,9 +313,13 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         // Without this row the item would be blocked with no button to free it.
         #expect(AutonomyBacklogRunsView.needsAttention(run) && run.state.isRetryable)
         _ = NSApplication.shared
-        let host = NSHostingView(rootView: AutonomyBacklogRunsView(model: fixture.model, executor: executor).frame(width: 900))
+        let items = AutonomyBacklogRunsView.items(model: fixture.model, executor: executor).filter { if case .stopped = $0 { true } else { false } }
+        let item = try #require(items.first)
+        #expect(items.count == 1 && OverviewCategory(item) == .attention)
+        #expect(fixture.model.overviewCategories(projectID: nil).items(.attention).contains { $0.id == item.id })
+        let host = NSHostingView(rootView: AutonomyBacklogRunsView(model: fixture.model, executor: executor, item: item).frame(width: 900))
         host.layoutSubtreeIfNeeded()
-        #expect(host.fittingSize.height > 40 && host.fittingSize.height <= AutonomyBacklogRunsView.maxHeight)
+        #expect(host.fittingSize.height > 40 && host.fittingSize.height <= 320)
         for _ in 0..<2 { try await fixture.look() }
         #expect(fixture.worked.count == 1 && executor.runs.map(\.state) == [.cancelled])
 

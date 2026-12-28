@@ -9,7 +9,7 @@ struct OverviewCoordinatorView: View {
     @ObservedObject var model: WorkspaceModel
     @ObservedObject var coordinator: OverviewCoordinator
     let pageHeight: CGFloat
-    /// Height left below Overview's top chrome (tabs and incidents); defaults to `pageHeight` when standalone.
+    /// Height left below Overview's top chrome (a category's header); defaults to `pageHeight` when standalone.
     var availableHeight: CGFloat? = nil
     let contentWidth: CGFloat
     @AppStorage(DictationController.enabledKey) private var dictationEnabled = true

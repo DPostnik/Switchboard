@@ -366,6 +366,12 @@ private actor RunCounter {
     #expect(queue.compactMap(\.item.chatID).sorted() == ["asks", "blocked", "noticed", "review"])
     // The "Read" part repeats no chat of the queue; the tiles list every chat with something to do or read, and count the queue.
     #expect(model.overviewUnreadDone.map(\.id) == ["answer"])
+    // Every row is on exactly one page, and the tiles count what the pages list.
+    let categories = model.overviewCategories(projectID: nil)
+    #expect(OverviewCategory.allCases.filter(\.needsUser).map(categories.count) == [4, 0, 2, 0, 2])
+    #expect(categories.items(.notices).map(\.id) == ["notice:\(model.attentionNotices[0].id)", "unread:answer"])
+    #expect(categories.shares(.notices) == [.init(projectID: fixture.project.id, count: 1), .init(projectID: fixture.other.id, count: 1)])
+    #expect(model.overviewCategories(projectID: fixture.other.id).shown(needsUser: true) == [.notices] && categories.count(.working) == 1)
     let tiles = model.overviewTiles(queue)
     #expect(Set(tiles.flatMap(\.allRows).map(\.id)) == Set(model.state.chats.map(\.id)) && tiles.map(\.waiting) == [7, 0])
     model.clearAttentionNotices()
@@ -396,11 +402,67 @@ private actor RunCounter {
     intake.resolveOverviewEvent(id: stopped.id)
     #expect(await fixture.eventually { model.needsYouCount == 1 })
     #expect(intake.overviewEvents.count == 4 && !model.projectPageSnapshot(fixture.project).showsWaiting)
+    // An open event needs attention; a settled one and a plain report are done.
+    let categories = model.overviewCategories(projectID: nil)
+    #expect(categories.count(.attention) == 1 && categories.items(.done).contains { $0.id == "event:\(stopped.id)" })
+    #expect(model.overviewCategories(projectID: fixture.other.id).items(.done).count == 1)
 
     model.state.autonomyCircuitBreaker = .init()
     model.state.autonomyCircuitBreaker?.trip()
     model.resetAutonomyCircuitBreaker()
     #expect(await fixture.eventually { model.needsYouCount == 0 })
+}
+
+struct OverviewCategoriesTests {
+    @Test func aPageHoldsSevenItemsAndMoreNeedADeck() {
+        #expect(!OverviewCategoryLayout.needsDeck(0) && !OverviewCategoryLayout.needsDeck(7) && OverviewCategoryLayout.needsDeck(8))
+        let items = Array(1...16), first = OverviewCategoryLayout.page(items, 0), last = OverviewCategoryLayout.page(items, 2)
+        #expect(first.items == Array(1...7) && first.count == 3 && last.items == [15, 16])
+        // The items of the last page have left.
+        let left = OverviewCategoryLayout.page(Array(1...7), 2), none = OverviewCategoryLayout.page([Int](), 4)
+        #expect(left.index == 0 && left.count == 1 && left.items.count == 7 && none.items.isEmpty && none.index == 0 && none.count == 1)
+    }
+
+    @Test func aTileNamesTheThreeLargestShares() {
+        let ids = (0..<4).map { _ in UUID() }, names = ["a", "b", "c", "d"]
+        func text(_ projects: [UUID?]) -> String {
+            OverviewCategories.breakdown(OverviewCategories.shares(projects)) { id in id.flatMap(ids.firstIndex).map { names[$0] } ?? "other" }
+        }
+        #expect(text([]) == "" && text([ids[0], ids[1], ids[1]]) == "b 2 · a 1" && text([nil, ids[2]]) == "other 1 · c 1")
+        #expect(text([ids[0], ids[1], ids[2], ids[3], ids[3]]) == "d 2 · a 1 · b 1 · …")
+    }
+
+    @Test func eachCategoryHasItsPlaceAndBothLanguages() {
+        let project = UUID(), now = Date()
+        func event(_ key: String, _ tone: OverviewAutonomyEvent.Tone, needsAttention: Bool, age: TimeInterval) -> OverviewAutonomyEvent {
+            .init(episodeKey: key, kind: .digest, tone: tone, title: key, projectID: project, needsAttention: needsAttention, createdAt: now.addingTimeInterval(-age))
+        }
+        let events = [event("open", .warning, needsAttention: true, age: 1), event("report", .success, needsAttention: false, age: 20), event("late", .warning, needsAttention: false, age: 5)]
+        let entry = OverviewDoneEntry(id: "x", projectID: project, chatID: nil, title: "Read", at: now.addingTimeInterval(-10))
+        let duplicate = AutonomyBacklogDuplicateWarning(projectID: project, projectName: "a", itemKey: "k", title: "Same", place: "", count: 2)
+        let auto = AutonomyAutoReadyEntry(id: "i", projectID: project, projectName: "a", title: "Light", summary: nil, phase: .queued, branch: nil, chatID: nil, canCancel: true, updatedAt: now)
+        let categories = OverviewCategories(duplicates: [duplicate], autoReady: [auto], done: [entry], events: events, workingChatProjects: [project, project],
+                                            backlogDecisions: 2, incidentDecisions: 1)
+        #expect(categories.shown(needsUser: true) == [.decisions, .attention] && categories.shown(needsUser: false) == [.working, .done])
+        #expect(categories.count(.decisions) == 3 && categories.count(.working) == 3 && categories.items(.working).count == 1)
+        #expect(categories.items(.done).map(\.id) == ["event:\(events[2].id)", "done:x", "event:\(events[1].id)"])
+        for category in OverviewCategory.allCases { #expect(category.title(language: .russian) != category.title(language: .english)) }
+    }
+
+    /// More than seven items are one deck card, so the page of twenty is lower than the page of seven.
+    @Test @MainActor func aFullCategoryShowsNoList() throws {
+        let fixture = try OverviewFixture(enabled: false), model = fixture.model
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        _ = NSApplication.shared
+        func height(_ count: Int) -> CGFloat {
+            model.attention.items = (0..<count).map { AttentionItem(kind: .blocker, text: "Blocker \($0)", jobID: nil, jobName: "Nightly", runID: nil, threadID: nil, now: Date()) }
+            let host = NSHostingView(rootView: OverviewCategoryPage(model: model, category: .attention, projectID: nil).frame(width: 900))
+            host.layoutSubtreeIfNeeded()
+            return host.fittingSize.height
+        }
+        let seven = height(7), twenty = height(20)
+        #expect(seven > 300 && twenty > 30 && twenty < 120, "\(seven) \(twenty)")
+    }
 }
 
 @Test @MainActor func aParkedTabStandsForItsChatsNotification() async throws {
@@ -436,14 +498,14 @@ private actor RunCounter {
     defer { try? FileManager.default.removeItem(at: fixture.root); pasteboard.releaseGlobally() }
     let uuid = "8730d1ab-25c4-4835-897b-a22a3cc707a5"
     model.state.chats = [fixture.chat("one") { $0.unreadCompletionID = "c" }, fixture.chat(uuid), fixture.chat("mobile:" + uuid), fixture.chat("web:" + uuid)]
-    model.openAttention(); model.attentionState.overviewTab = .needsYou; model.coordinator.isExpanded = true
+    model.openAttention(); model.attentionState.overviewTab = .category(.questions); model.coordinator.isExpanded = true
     let chats = model.state.chats, open = model.chatID
     for chat in chats {
         feedback.copy(chat, to: pasteboard)
         #expect(pasteboard.string(forType: .string) == "switchboard-chat:\(chat.id)" && feedback.copiedChatID == chat.id)
     }
     #expect(model.state.chats == chats && model.chatID == open && model.showingAttention && model.coordinator.isExpanded)
-    #expect(model.attentionState.overviewTab == .needsYou && model.overviewUnreadDone.map(\.id) == ["one"])
+    #expect(model.attentionState.overviewTab == .category(.questions) && model.overviewUnreadDone.map(\.id) == ["one"])
 }
 
 @Test(arguments: ["", "mobile:", "web:"], [true, false]) @MainActor
@@ -921,11 +983,11 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
     #expect(await fixture.eventually { conversation()?.frame.width == OverviewView.contentWidth })
     let shown = try #require(conversation()), size = shown.frame.size
     model.coordinator.composer.text = "draft"
-    // A project's page has no tabs and keeps the same panel at the same size.
+    // A project's page keeps the same panel at the same size.
     model.attentionState.overviewProjectID = fixture.project.id
     try await Task.sleep(for: .milliseconds(200))
     #expect(conversation() === shown && shown.frame.size == size && model.coordinator.isExpanded)
-    model.attentionState.overviewProjectID = nil; model.attentionState.overviewTab = .needsYou
+    model.attentionState.overviewProjectID = nil; model.attentionState.overviewTab = .category(.questions)
     try await Task.sleep(for: .milliseconds(200))
     #expect(conversation() === shown && shown.frame.size == size && find(ComposerTextView.self, in: host)?.string == "draft")
     model.openOverviewPlanArchive(for: fixture.project.id)
@@ -1101,8 +1163,8 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
     defer { InterfaceZoom.shared.set(1) }
     for (theme, zoom) in [(AppTheme.swissZinc, 1), (.midnightSlate, 1), (.swissZinc, 1.4)] as [(AppTheme, Double)] {
         AppThemeStore.shared.set(theme); InterfaceZoom.shared.set(zoom)
-        for (name, project, tab) in [("tiles", nil, .projects), ("tiles-expanded", nil, .projects), ("needs-you", nil, .needsYou), ("project", projects[0].id, .projects),
-                                     ("plan-archive", projects[0].id, .projects)] as [(String, UUID?, OverviewTab)] {
+        for (name, project, tab) in [("home", nil, .home), ("tiles", nil, .category(.working)), ("tiles-expanded", nil, .category(.working)), ("questions", nil, .category(.questions)),
+                                     ("project", projects[0].id, .home), ("plan-archive", projects[0].id, .home)] as [(String, UUID?, OverviewTab)] {
             model.attentionState.overviewProjectID = project; model.attentionState.overviewTab = tab
             model.attentionState.overviewShowingPlanArchive = name == "plan-archive"
             model.attentionState.expandedOverviewTileIDs = name == "tiles-expanded" ? [projects[0].id] : []
@@ -1111,12 +1173,12 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
                         to: folder.appendingPathComponent("\(name)-\(theme.isDark ? "dark" : "light")-\(zoom)-\(language).png"))
         }
     }
-    // The "Needs you" queue: nothing, only answers to read, and every kind of row, in a narrow and a wide window.
+    // The home page and the pages of its categories: nothing, only answers to read, and every kind of row, in a narrow and a wide window.
     InterfaceZoom.shared.set(1)
     model.state.projects = [fixture.project] + projects.prefix(2)
     model.updateProjectOverview(fixture.project.id, OverviewModule(enabled: true))
     model.handoffPlans = []; model.runs = [:]
-    model.attentionState.overviewProjectID = nil; model.attentionState.overviewTab = .needsYou
+    model.attentionState.overviewProjectID = nil; model.attentionState.overviewTab = .category(.questions)
     let answers = (1...2).map { number in fixture.chat("Finished work \(number)", in: projects[number - 1]) { $0.unreadCompletionID = "c"; $0.recap = "The change is ready. All tests pass." } }
     let question = asks("Applications", projects[1], "Which application should be finished first?", "Both close on 26 December.", ["The first one", "The second one"])
     let busy = answers + [question, fixture.chat("Failed run", in: projects[0]) { $0.lastTurnFailed = true; $0.recap = "Log in again." },
@@ -1141,8 +1203,11 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
         for theme in [AppTheme.swissZinc, .midnightSlate] {
             AppThemeStore.shared.set(theme)
             for width in [580, 1120] {
-                try capture(OverviewView(model: model), size: NSSize(width: width, height: name == "busy" ? 2100 : 500), theme,
-                            to: folder.appendingPathComponent("queue-\(name)-\(width)-\(theme.isDark ? "dark" : "light")-\(language).png"))
+                for (page, tab) in [("home", .home), ("questions", .category(.questions)), ("attention", .category(.attention)), ("notices", .category(.notices))] as [(String, OverviewTab)] {
+                    model.attentionState.overviewTab = tab
+                    try capture(OverviewView(model: model), size: NSSize(width: width, height: name == "busy" ? 1100 : 500), theme,
+                                to: folder.appendingPathComponent("queue-\(name)-\(page)-\(width)-\(theme.isDark ? "dark" : "light")-\(language).png"))
+                }
             }
         }
     }

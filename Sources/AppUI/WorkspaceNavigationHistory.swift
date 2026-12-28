@@ -7,7 +7,7 @@ import SwiftUI
 /// One place the window can show; Back and Forward return to it.
 enum WorkspaceLocation: Hashable {
     case overview(OverviewTab)
-    case overviewProject(UUID)
+    case overviewProject(UUID, OverviewTab = .home)
     case overviewPlanArchive(UUID)
     case schedule(String?)
     case archive
@@ -55,7 +55,7 @@ extension WorkspaceModel {
     var currentLocation: WorkspaceLocation? {
         if showingAttention {
             guard let project = overviewProject else { return .overview(attentionState.overviewTab) }
-            return attentionState.overviewShowingPlanArchive ? .overviewPlanArchive(project.id) : .overviewProject(project.id)
+            return attentionState.overviewShowingPlanArchive ? .overviewPlanArchive(project.id) : .overviewProject(project.id, attentionState.overviewTab)
         }
         if showingArchive, !(archiveViewingChat && selectedChatIsArchived) { return .archive }
         if showingJobs { return .schedule(selectedScheduledJobID) }
@@ -87,7 +87,7 @@ extension WorkspaceModel {
         switch location {
         case .overview, .archive, .schedule(nil): return true
         case .schedule(let job?): return jobLedger.jobs.contains { $0.id.uuidString == job }
-        case .overviewProject(let project), .overviewPlanArchive(let project), .newChat(let project, _): return exists(project)
+        case .overviewProject(let project, _), .overviewPlanArchive(let project), .newChat(let project, _): return exists(project)
         case .chat(let id, _): return chat(id) != nil && !isChangingChat(id)
         }
     }
@@ -95,7 +95,7 @@ extension WorkspaceModel {
     private func restore(_ location: WorkspaceLocation) {
         switch location {
         case .overview(let tab): openAttention(tab: tab)
-        case .overviewProject(let project): openOverviewProject(project)
+        case .overviewProject(let project, let tab): openOverviewProject(project, tab: tab)
         case .overviewPlanArchive(let project): openOverviewPlanArchive(for: project)
         case .schedule(let job): selectedScheduledJobID = job; openSchedule()
         case .archive: openArchive()

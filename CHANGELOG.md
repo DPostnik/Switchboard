@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Redesigned the Mac Overview: category tiles with counts open pages of at most seven cards, longer categories are reviewed one by one in a sheet, and the stacked lists of problems, auto-ready items, duplicate titles, autonomous runs and autonomy events are gone from the home page. Autonomous run cards show one primary action with the rest under "…", and "Branches to merge" can deliver all ready branches at once.
+
 - Automatically reconcile and clear non-active Autonomous Backlog Run cards on app startup, when viewing runs, and during periodic sweeps once their backlog item is closed or their branch/changes have been merged into `main`, safely cleaning up clean/merged checkouts while preserving active runs and open unmerged work.
 
 - Render Mermaid diagram code blocks visually in Mac and Web chat transcripts using bundled Mermaid JS, with source toggle, copy, zoom/expand controls, raw streaming view, and syntax error notices.

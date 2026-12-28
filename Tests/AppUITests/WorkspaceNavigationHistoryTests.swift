@@ -12,16 +12,16 @@ import Testing
     }
 
     @Test func backAndForwardWalkTheVisitedPlacesAndANewPlaceDropsTheRest() {
-        var history = history([.overview(.projects), .chat("a", .overview), .archive])
+        var history = history([.overview(.home), .chat("a", .overview), .archive])
         #expect(history.move(1) { _ in true } == nil)
         #expect(history.move(-1) { _ in true } == .chat("a", .overview))
         history.record(.chat("a", .overview)) // The restored place reports itself.
         #expect(history.entries.count == 3)
-        #expect(history.move(-1) { _ in true } == .overview(.projects))
+        #expect(history.move(-1) { _ in true } == .overview(.home))
         #expect(history.move(-1) { _ in true } == nil)
         #expect(history.move(1) { _ in true } == .chat("a", .overview))
         history.record(.schedule(nil))
-        #expect(history.entries == [.overview(.projects), .chat("a", .overview), .schedule(nil)])
+        #expect(history.entries == [.overview(.home), .chat("a", .overview), .schedule(nil)])
         // The page selects its first job by itself: one place.
         history.record(.schedule("job"))
         #expect(history.entries.count == 3 && history.current == .schedule("job"))
@@ -29,8 +29,8 @@ import Testing
     }
 
     @Test func missingPlacesAndRepeatsAreSkipped() {
-        var history = history([.overview(.projects), .chat("gone", .chats), .overview(.projects), .chat("gone", .chats), .archive])
-        #expect(history.move(-1) { $0 != .chat("gone", .chats) } == .overview(.projects))
+        var history = history([.overview(.home), .chat("gone", .chats), .overview(.home), .chat("gone", .chats), .archive])
+        #expect(history.move(-1) { $0 != .chat("gone", .chats) } == .overview(.home))
         // Behind the deleted chat is the same page again: nothing to go back to.
         #expect(history.target(-1) { $0 != .chat("gone", .chats) } == nil)
     }
@@ -99,8 +99,23 @@ import Testing
             }
             return false
         }
-        #expect(await recorded(.overview(.projects)))
+        #expect(await recorded(.overview(.home)))
         #expect(!model.canGoBack && !model.canGoForward)
+        model.openOverviewProject(project.id)
+        #expect(await recorded(.overviewProject(project.id)))
+        // A category page is a place of its own, on a project's page and on the common one.
+        model.attentionState.overviewTab = .category(.done)
+        #expect(await recorded(.overviewProject(project.id, .category(.done))))
+        model.goBack()
+        #expect(await recorded(.overviewProject(project.id)))
+        model.goForward()
+        #expect(await recorded(.overviewProject(project.id, .category(.done))))
+        model.openAttention()
+        #expect(await recorded(.overview(.home)))
+        model.openAttention(tab: .category(.merge))
+        #expect(await recorded(.overview(.category(.merge))))
+        model.goBack()
+        #expect(await recorded(.overview(.home)))
         model.openOverviewProject(project.id)
         #expect(await recorded(.overviewProject(project.id)))
         await model.openChat(model.state.chats[0])
@@ -119,7 +134,7 @@ import Testing
         #expect(await recorded(.chat("a", .overview)))
         // The deleted chat is stepped over, in both modes.
         model.openAttention()
-        #expect(await recorded(.overview(.projects)))
+        #expect(await recorded(.overview(.home)))
         model.state.chats.removeAll { $0.id == "a" }
         model.goBack()
         #expect(await recorded(.overviewProject(project.id)))

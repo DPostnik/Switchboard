@@ -31,8 +31,8 @@ struct UIActionTrackingTests {
         let model = try await makeModel(root: root, project: project)
 
         let t0 = Date(timeIntervalSince1970: 1_760_000_000)
-        model.recordLocationChangeUIAction(previous: nil, next: .overview(.projects), now: t0)
-        model.recordLocationChangeUIAction(previous: .overview(.projects), next: .overviewProject(project.id), now: t0.addingTimeInterval(2.0))
+        model.recordLocationChangeUIAction(previous: nil, next: .overview(.home), now: t0)
+        model.recordLocationChangeUIAction(previous: .overview(.home), next: .overviewProject(project.id), now: t0.addingTimeInterval(2.0))
         // Back within 5 seconds triggers quick_back_navigation friction.
         model.recordHistoryNavigationUIAction(step: -1, now: t0.addingTimeInterval(4.0))
         // Clicking the same element twice within 2.5 seconds triggers repeated_click friction.
