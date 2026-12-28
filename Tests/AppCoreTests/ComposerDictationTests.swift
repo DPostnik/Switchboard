@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import AppCore
 import Testing
@@ -127,4 +128,20 @@ import Testing
     preview.reset()
     #expect(preview.isEmpty)
     #expect(preview.tail() == .init(committed: "", interim: "", truncated: false))
+}
+
+@Test @MainActor func dictationCaptureRejectsMissingInputDeviceWithoutCrashing() {
+    let capture = DictationCapture(hasInputDevice: { false })
+    #expect(!capture.isInputAvailable)
+    #expect(throws: DictationCapture.Unavailable.self) {
+        try capture.start(onFrame: { _ in }, onInterruption: {})
+    }
+
+    var emptyHardwareDesc = AudioStreamBasicDescription()
+    let emptyHardware = AVAudioFormat(streamDescription: &emptyHardwareDesc)!
+    let syntheticOutput = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
+    let realHardware = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+    #expect(!DictationCapture.isUsableInput(hardwareFormat: emptyHardware, outputFormat: syntheticOutput))
+    #expect(!DictationCapture.isUsableInput(hardwareFormat: realHardware, outputFormat: emptyHardware))
+    #expect(DictationCapture.isUsableInput(hardwareFormat: realHardware, outputFormat: realHardware))
 }

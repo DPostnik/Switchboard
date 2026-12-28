@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed a crash when starting voice dictation after granting microphone access on a Mac without an audio input device (such as a Mac Studio without a connected microphone): Switchboard now verifies that a real input device and non-zero hardware input format exist before installing an `AVAudioEngine` tap and shows the unavailable-microphone notice instead of throwing an uncaught Objective-C exception.
+
 - Added an image gallery: images an agent links to show as previews under the answer, inside Markdown tables and in documents, and open in one viewer with a filmstrip, zoom, 1:1 and copy.
 
 - Added keyboard control of the image viewer: `⌘Y` opens the chat's latest images, arrows, Home and End step, `+`, `−`, `0` and `1` zoom, Shift+arrows pan, `⌘C` copies, Esc or Space closes.

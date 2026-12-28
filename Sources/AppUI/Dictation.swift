@@ -51,6 +51,10 @@ import SwiftUI
                 return finish(L10n.text("Нет доступа к микрофону. Разреши его для Switchboard: Системные настройки → Конфиденциальность и безопасность → Микрофон.",
                                         "No microphone access. Allow it for Switchboard in System Settings → Privacy & Security → Microphone."))
             }
+            guard capture.isInputAvailable else {
+                return finish(L10n.text("Микрофон недоступен. Проверь устройство ввода в настройках звука.",
+                                        "The microphone is unavailable. Check the input device in Sound settings."))
+            }
             let session: any DictationSession
             switch await AgentIntegrationFactory.dictationSession(project: project, branch: branch) {
             case .failure(let failure): return finish(failure.message)
