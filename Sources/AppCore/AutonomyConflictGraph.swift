@@ -102,6 +102,12 @@ public enum AutonomyConflictGraph {
         case .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .published, .publishedClosePending, .mergedByUser, .dismissed, .superseded:
             return nil
         case .cancelled, .quarantined:
+            // Unmergeable runs (protected path, tampered clone, unsafe files) can never merge onto the base branch,
+            // and their inspection stops before `actualChangedFiles` is recorded — holding a project-wide lock would stall the whole queue.
+            if run.state == .quarantined, let reason = run.quarantineReason,
+               [.protectedPathViolation, .cloneTampered, .unsafeFiles].contains(reason) {
+                return nil
+            }
             // Stopped before it had a checkout, or its checkout is gone. An unreadable run may have one.
             return run.clonePath != nil || run.quarantineReason == .unknown ? actual() : nil
         case .branchReady, .branchReadyUnverified, .installedUnpublished:

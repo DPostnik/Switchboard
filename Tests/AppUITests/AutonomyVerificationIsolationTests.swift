@@ -145,6 +145,8 @@ private let realHelper: ExternalSandboxHelper? = {
             let copy = URL(fileURLWithPath: command.directory)
             folder = copy
             #expect(command.stage == .tests && command.arguments.last?.contains("valueIsTwo") == true)
+            #expect(command.arguments.contains("--force-resolved-versions") && command.arguments.contains("--disable-index-store"))
+            #expect(command.arguments.contains("-disable-sandbox") && !command.arguments.contains("--cache-path"))
             #expect((try? String(contentsOf: copy.appendingPathComponent("Sources/App/Value.swift"), encoding: .utf8)) == "let value = 2\n")
             #expect(!FileManager.default.fileExists(atPath: copy.appendingPathComponent(".git").path))
             return .init(status: 0, log: "Test run with 1 test in 1 suite passed")
@@ -158,6 +160,34 @@ private let realHelper: ExternalSandboxHelper? = {
         await #expect(throws: Failure.noTests) { try await fixture.runner.runTests(fixture.candidate) }
         fixture.runner.execute = { _ in .init(status: 1, log: "failed") }
         await #expect(throws: Failure.testsFailed(log: "failed")) { try await fixture.runner.runTests(fixture.candidate) }
+        await fixture.finish()
+    }
+
+    @Test func offlineTestsSeedSwiftPMCacheFromRepositoryWhenSharedCacheMissesDependency() async throws {
+        let fixture = try await RunnerFixture()
+        let emptySharedCache = fixture.repair.automation.root.appendingPathComponent("empty-swiftpm-cache", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptySharedCache, withIntermediateDirectories: true)
+        fixture.runner.swiftPMCache = emptySharedCache
+        try fixture.repair.write(".build/repositories/TOMLDecoder-3f1ebe57/HEAD", "ref: refs/heads/main\n")
+
+        var seenCachePath: String?
+        fixture.runner.execute = { command in
+            if let flag = command.arguments.firstIndex(of: "--cache-path"), command.arguments.indices.contains(flag + 1) {
+                let path = command.arguments[flag + 1]
+                seenCachePath = path
+                #expect(FileManager.default.fileExists(atPath: path + "/repositories/TOMLDecoder-3f1ebe57/HEAD"))
+            }
+            #expect(command.arguments.contains("--force-resolved-versions"))
+            return .init(status: 0, log: "Test run with 1 test in 1 suite passed")
+        }
+        _ = try await fixture.runner.runTests(fixture.candidate)
+        #expect(seenCachePath?.hasSuffix("/.swiftpm-cache") == true)
+
+        // Once the shared cache holds the same dependency, `runTests` reuses it directly without copying.
+        try fixture.repair.write("repositories/TOMLDecoder-3f1ebe57/HEAD", "ref: refs/heads/main\n", in: emptySharedCache)
+        seenCachePath = nil
+        _ = try await fixture.runner.runTests(fixture.candidate)
+        #expect(seenCachePath == nil)
         await fixture.finish()
     }
 

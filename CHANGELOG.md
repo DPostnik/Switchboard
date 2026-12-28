@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed autonomous SwiftPM verification failing offline when cloning `Package.resolved` dependencies (`AutonomyVerificationRunner` now passes `--force-resolved-versions`, `--disable-index-store`, and macro sandbox flags, and seeds a local cache from `.build/repositories` when needed) and stopped unmergeable quarantined backlog runs (`protectedPathViolation`, `cloneTampered`, `unsafeFiles`) from holding a project-wide conflict lock that paused the rest of the project's backlog queue.
+
 - Fixed autonomous backlog execution dropping hub-inbox `[ready]` decisions after the hub applied their appended answers: `backlog.py` now returns the expected post-apply `content_hash` so user confirmations survive exact inbox application, and Overview surfaces stale-hash or unconfirmed `[ready]` backlog items with a one-click Confirm / Confirm Again action.
 
 - Fixed Switchboard UI freezes when inspecting an active Antigravity coding worker and expanding file read/edit rows: replaced nested raw `ScrollView`s with width-cached `BoundedVerticalScroll`, cached coding-worker timeline blocks, removed animated re-layout loops in `SubagentTimelineView`, and avoided transient Quick Look instantiation while code/Markdown previews load asynchronously.

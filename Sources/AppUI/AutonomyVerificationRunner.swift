@@ -210,6 +210,8 @@ enum AutonomyGit {
     /// Prepared copies of base commits, and the hash of each. Every sandbox may write to the app's cache folder, so a copy counts
     /// only while its files are the ones this start of the app prepared.
     var checkCache = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/Switchboard/autonomy-verify-cache", isDirectory: true)
+    /// Shared SwiftPM cache checked before seeding a per-run cache from the repository's `.build/repositories`.
+    var swiftPMCache = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/org.swift.swiftpm", isDirectory: true)
     private var preparedCopies: [String: String] = [:]
 
     init(model: WorkspaceModel, project: @escaping () -> Project?) { self.model = model; self.project = project }
@@ -425,6 +427,38 @@ enum AutonomyGit {
         return "[./](" + tests.sorted().joined(separator: "|") + ")(\\(|$)"
     }
 
+    /// Offline SwiftPM flags for isolated verification checkouts: pinned versions stay on local caches, macro plugins skip nested sandboxes.
+    static func swiftTestArguments(filter: String, cachePath: String? = nil) -> [String] {
+        var arguments = [
+            "swift", "test",
+            "--disable-sandbox",
+            "--force-resolved-versions",
+            "--disable-index-store",
+            "-Xswiftc", "-Xfrontend", "-Xswiftc", "-disable-sandbox",
+        ]
+        if let cachePath { arguments += ["--cache-path", cachePath] }
+        arguments += ["--filter", filter]
+        return arguments
+    }
+
+    /// Seeds a per-run SwiftPM cache inside `folder` from `repository/.build/repositories` when `defaultCache` does not yet hold every dependency.
+    static func prepareOfflineSwiftPMCache(repository: String, in folder: URL, defaultCache: URL) async -> String? {
+        let manager = FileManager.default
+        let sourceRepos = URL(fileURLWithPath: repository).appendingPathComponent(".build/repositories", isDirectory: true)
+        guard let entries = try? manager.contentsOfDirectory(atPath: sourceRepos.path).filter({ !$0.hasPrefix(".") }), !entries.isEmpty else { return nil }
+        let sharedRepos = defaultCache.appendingPathComponent("repositories", isDirectory: true)
+        if entries.allSatisfy({ manager.fileExists(atPath: sharedRepos.appendingPathComponent($0).path) }) { return nil }
+        let cacheRoot = folder.appendingPathComponent(".swiftpm-cache", isDirectory: true)
+        let targetRepos = cacheRoot.appendingPathComponent("repositories", isDirectory: true)
+        guard (try? manager.createDirectory(at: cacheRoot, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])) != nil else { return nil }
+        let copy = GitRunner(executable: "/bin/cp", timeout: 120, passesDirectoryFlag: false)
+        if let result = try? await copy.run(["-cR", sourceRepos.path, targetRepos.path], in: cacheRoot.path), result.succeeded {
+            return cacheRoot.path
+        }
+        guard (try? manager.copyItem(at: sourceRepos, to: targetRepos)) != nil else { return nil }
+        return cacheRoot.path
+    }
+
     func runTests(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String {
         let session = session, repository = try currentProject().path
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("autonomy-test-" + UUID().uuidString.lowercased(), isDirectory: true)
@@ -435,8 +469,9 @@ enum AutonomyGit {
         // Outside a repository `git apply` changes plain files; the ceiling keeps it from finding one above.
         _ = try await AutonomyGit.run(["apply", "--whitespace=nowarn", "-"], in: folder.path, input: patch,
                                       environment: ["GIT_CEILING_DIRECTORIES": folder.deletingLastPathComponent().path])
+        let cachePath = await Self.prepareOfflineSwiftPMCache(repository: repository, in: folder, defaultCache: swiftPMCache)
         let workspace = Workspace(stage: .tests, path: folder.path, reads: [], workerID: Self.workerID())
-        let result = try await run(workspace, "/usr/bin/xcrun", ["swift", "test", "--disable-sandbox", "--filter", filter], timeout: Self.testTimeout, session: session)
+        let result = try await run(workspace, "/usr/bin/xcrun", Self.swiftTestArguments(filter: filter, cachePath: cachePath), timeout: Self.testTimeout, session: session)
         guard result.status == 0 else { throw .testsFailed(log: result.log) }
         guard result.log.firstMatch(of: #/Test run with [1-9]\d* tests?\b/#) != nil else { throw .noTests }
         return result.log

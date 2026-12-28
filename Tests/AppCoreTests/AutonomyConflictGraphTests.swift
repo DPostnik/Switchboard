@@ -94,6 +94,13 @@ struct AutonomyConflictGraphTests {
         }
         var unreadable = run("a", .quarantined, clone: nil); unreadable.quarantineReason = .unknown
         #expect(held(unreadable, predicted) == ["*"])
+        // Unmergeable quarantines (protected path, tampered clone, unsafe files) hold no locks even before actualChangedFiles is recorded.
+        for reason in [AutonomyBacklogQuarantineReason.protectedPathViolation, .cloneTampered, .unsafeFiles] {
+            var blocked = run("p", .quarantined, files: nil, clone: "/tmp/clone")
+            blocked.quarantineReason = reason
+            #expect(held(blocked, predicted) == nil, "\(reason)")
+            #expect(schedule([item("next", spec(["x.ts"]))], claims: [.init(run: blocked, spec: nil)]).launches == ["next"], "\(reason)")
+        }
     }
 
     @Test func itemsWaitForTheirBlockersInAFixedOrder() {
