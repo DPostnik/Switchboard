@@ -99,6 +99,16 @@ test('authority fails closed before touching Chrome', async () => {
   }
   assert.equal(controller.chrome.calls.length, 0);
 });
+test('a chat started on the Web can list, open and upload', async () => {
+  const controller = await paired();
+  const chat = {chatId: 'web:663c4161-5d8d-4f78-8e0a-b5e9d7073e88'};
+  assert.ok((await controller.dispatch(request(controller, 'list', {}, chat))).tabs.length > 0);
+  await controller.dispatch(request(controller, 'open', {url: 'https://example.org/'}, {leaseId: 'lease2', ...chat}));
+  assert.equal(controller.leases.get('lease2').chatId, chat.chatId);
+  controller.stageChunk({...request(controller, 'upload', {}, {leaseId: 'lease2', ...chat}), type: 'upload-chunk', uploadId: 'upload1',
+    fileIndex: 0, totalFiles: 1, chunkIndex: 0, totalChunks: 1, name: 'a.txt', mimeType: 'text/plain', base64: 'YQ=='});
+  await assert.rejects(controller.dispatch(request(controller, 'list', {}, {chatId: 'web 1'})), /invalid_request/);
+});
 test('explicit handoff and one chat lease protect existing tabs', async () => {
   const controller = await paired();
   await assert.rejects(controller.dispatch(request(controller, 'select', {tabId: 10}, {leaseId: 'lease1'})), /explicit_tab_selection_required/);

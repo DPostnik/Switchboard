@@ -30,6 +30,8 @@ const PAGE_HELPERS = [isObscured, editContent, setFieldValue, insertFieldText].m
 const pageCall = (fn, args) => `(() => {${PAGE_HELPERS}\nreturn (${fn.toString()})(${JSON.stringify(args)});})()`;
 const fail = (code, message = code) => Object.assign(new Error(message), {code});
 const identifier = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(value);
+// Chats started on the Web have the ID `web:<UUID>`.
+const chatIdentifier = value => typeof value === 'string' && /^[a-zA-Z0-9_:-]{1,160}$/.test(value);
 const validFileName = name => typeof name === 'string' && name.length > 0 && name.length <= 255 && !/[\/\\\x00]/.test(name);
 const validBase64 = value => typeof value === 'string' && value.length <= 700000 &&
   /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value);
@@ -411,7 +413,7 @@ export class Controller {
   }
   async dispatch(request, live = this.liveToken(request)) {
     if (!this.authenticated(request)) throw fail('unauthorized');
-    if (JSON.stringify(request).length > MAX_FRAME || !identifier(request.id) || !identifier(request.chatId) || !OPERATIONS.has(request.operation)) throw fail('invalid_request');
+    if (JSON.stringify(request).length > MAX_FRAME || !identifier(request.id) || !chatIdentifier(request.chatId) || !OPERATIONS.has(request.operation)) throw fail('invalid_request');
     const mutation = MUTATIONS.has(request.operation);
     if (mutation && this.journal[request.id]) throw fail('outcome_unknown', this.chrome.i18n?.getMessage('outcomeUnknown') || 'outcome_unknown');
     const p = request.params || {};
@@ -634,7 +636,7 @@ export class Controller {
   stageChunk(message, live = this.liveToken(message)) {
     if (!this.authenticated(message)) throw fail('unauthorized');
     if (this.quarantined) throw fail('previous_operation_still_pending');
-    if (!identifier(message.id) || !identifier(message.chatId) || !identifier(message.leaseId) || !identifier(message.uploadId)) {
+    if (!identifier(message.id) || !chatIdentifier(message.chatId) || !identifier(message.leaseId) || !identifier(message.uploadId)) {
       throw fail('invalid_request');
     }
     const lease = this.leases.get(message.leaseId);
