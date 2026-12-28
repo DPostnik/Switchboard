@@ -132,7 +132,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
   }
 
   const dismissEvent = (eventID: string, projectID: string) => void perform((base) => commands.dismissAutonomyEvent(base, eventID), projectID)
-  const dismissButton = (eventID: string, projectID: string, label: StringKey, onDismiss = () => dismissEvent(eventID, projectID)) => {
+  const dismissButton = (eventID: string, projectID: string, label: StringKey, onDismiss: () => void = () => dismissEvent(eventID, projectID)) => {
     const sentID = sent[autonomyEventChatPrefix + eventID]
     // The Mac took "Clear all"; events that come later can be cleared again.
     const cleared = eventID === allDeliverables && state.commands.some((command) => command.id === sentID && command.status === 'submitted')

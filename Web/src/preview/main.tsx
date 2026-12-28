@@ -8,6 +8,7 @@ import { SignIn } from '../components/SignIn'
 import { parseThemePreference, useTheme } from '../components/theme'
 import { WorkspaceShell } from '../components/Workspace'
 import { language, setLanguage, t, type Language } from '../i18n'
+import { startRemarq } from '../remarq'
 import '../styles.css'
 import { PreviewEngine } from './PreviewEngine'
 
@@ -39,6 +40,7 @@ function PreviewApp() {
 }
 
 installPhotoDropGuard()
+void startRemarq()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

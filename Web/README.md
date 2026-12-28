@@ -71,6 +71,10 @@ Mac's and the iPhone's sessions, because all clients share the owner account.
   `&screen=signin`, `&mac=offline`, `&restart=pending|restarting`, `&server=offline`). It uses an in-memory engine, never creates a Supabase client and sends nothing; the dev server
   swaps the entry (`vite.config.ts`, `apply: 'serve'`), so production builds do not contain it.
 
+- `src/remarq.ts` – design feedback with [web-remarq](https://www.npmjs.com/package/web-remarq): open the site with `?remarq=1` to mark elements
+  by click or voice, then copy the report and paste it into an agent chat. The browser remembers the choice; `?remarq=0` turns it off. Without
+  it the package is never downloaded. Also works with `/?preview=1&remarq=1`.
+
 ### Original files and PsyWiki
 
 Apply the five `20261206` migrations in timestamp order to the same Supabase

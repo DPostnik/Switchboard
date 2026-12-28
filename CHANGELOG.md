@@ -4,6 +4,7 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Web: opening the site with `?remarq=1` adds a WebRemarq toolbar to mark interface elements by click or Russian voice comments and copy the report for an agent; `?remarq=0` turns it off.
 - Fixed `Plan deliverables` flooding Waiting for you / Decisions: deliverables are now informational only (never `needsAttention`), legacy backfilled rows are cleaned up on launch, extraction is restricted to genuine user-facing media/documents and explicitly declared reports without backfilling historical plans, and both Mac and Web provide Dismiss / Clear all controls.
 - Fixed the app freezing when "Review one by one" opened on an Overview category with autonomous run cards.
 - An autonomous branch whose files changed after its check is now checked and reviewed again by itself instead of asking you to look at the files.

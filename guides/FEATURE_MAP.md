@@ -144,6 +144,7 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | Web app shell, sidebar, settings & overview (веб-версия, мобильный веб, обзор, настройки) | `Web/src/App.tsx`, `Web/src/components/Workspace.tsx`, `Web/src/components/OverviewPage.tsx`, `Web/src/components/DecisionsModal.tsx`, `Web/src/components/SettingsPage.tsx` |
 | Web chat view, composer, sheets & handoff cards (чат и поле ввода в вебе) | `Web/src/components/ChatView.tsx`, `Web/src/components/Composer.tsx`, `Web/src/components/HandoffCard.tsx`, `Web/src/components/HandoffPlanCard.tsx`, `Web/src/components/SheetModal.tsx` |
 | Web Mermaid diagrams & zoom lightbox (диаграммы Mermaid в вебе) | `Web/src/components/MermaidBlock.tsx`, `Web/src/components/mermaid.ts` |
+| Web design feedback overlay, `?remarq=1` (WebRemarq, разметка элементов, голосовой фидбэк) | `Web/src/remarq.ts` |
 | Web sync engine, reachability & PWA (синхронизация, офлайн, PWA) | `Web/src/sync/engine.ts`, `Web/src/components/useReachability.ts`, `Web/src/pwa.ts` |
 
 ## 12. MCP Runtimes & Repo Tooling
