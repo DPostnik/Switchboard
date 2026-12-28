@@ -349,6 +349,8 @@ struct ChatRunState: Equatable {
         }
     }
     @Published var showingArchive = false
+    /// Where the Settings window goes next; `SettingsView` takes it and clears it.
+    @Published var pendingSettingsTarget: AppSettingsTarget?
     @Published var archiveViewingChat = false
     /// Scheduled-jobs UI state (`JobLedger`, readiness, selection, page toggle); observed per property.
     let jobsStore = JobsStore()

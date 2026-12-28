@@ -7,6 +7,9 @@ private final class RemoteAuthFixture: @unchecked Sendable {
     var saved: Data?
     var refreshes = 0
     var failRefresh = false
+    /// The transport fails the refresh with this error instead of an answer, then signals `refreshErrorSent`.
+    var refreshError: URLError?
+    let refreshErrorSent = DispatchSemaphore(value: 0)
     var failStorage = false
     var writes: [Data?] = []
     var submitStatus = 201
@@ -64,6 +67,10 @@ private final class AuthURLProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.cancelled)); return
         }
         let (code, data) = fixture.respond(request)
+        if request.url!.query?.contains("grant_type=refresh_token") == true, let error = fixture.lock.withLock({ fixture.refreshError }) {
+            client?.urlProtocol(self, didFailWithError: error)
+            fixture.refreshErrorSent.signal(); return
+        }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
@@ -125,6 +132,70 @@ private func fixtureAPI(_ fixture: RemoteAuthFixture, host: String) throws -> Re
         try await Task.sleep(for: .milliseconds(2))
     }
     try await api.signOut()
+    do { _ = try await task.value; Issue.record("A signed-out refresh completed") }
+    catch RemoteFailure.signedOut {}
+    #expect(fixture.lock.withLock { fixture.saved } == nil)
+    do { _ = try await api.owner(); Issue.record("Signed out API has an owner") }
+    catch RemoteFailure.signedOut {}
+}
+
+private func accessToken(_ data: Data?) throws -> String? {
+    try (JSONSerialization.jsonObject(with: #require(data)) as? [String: Any])?["access_token"] as? String
+}
+
+@Test(arguments: [URLError.Code.notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost])
+func remoteRefreshThatNeverLeftTheMacKeepsTheSession(code: URLError.Code) async throws {
+    let fixture = RemoteAuthFixture(); fixture.refreshError = URLError(code)
+    let host = UUID().uuidString.lowercased() + ".invalid"
+    let api = try fixtureAPI(fixture, host: host)
+    defer { AuthURLProtocol.registry.set(host, nil) }
+    try await api.signIn(email: "fixture", password: "fixture")
+    do { _ = try await api.realtimeCredentials(); Issue.record("Expected a network error") }
+    catch let error as URLError { #expect(error.code == code) }
+    let writes = fixture.lock.withLock { fixture.writes }
+    #expect(writes.count == 3 && writes[1] == Data())
+    #expect(try accessToken(writes[2]) == "old")
+    #expect(try await api.owner() == "11111111-1111-1111-1111-111111111111")
+
+    fixture.lock.withLock { fixture.refreshError = nil }
+    #expect(try await api.realtimeCredentials().token == "new")
+    #expect(fixture.lock.withLock { fixture.refreshes } == 2)
+    #expect(try accessToken(fixture.lock.withLock { fixture.saved }) == "new")
+}
+
+@Test(arguments: [URLError.Code.timedOut, .networkConnectionLost])
+func remoteRefreshThatMayHaveBeenSentStaysSignedOut(code: URLError.Code) async throws {
+    let fixture = RemoteAuthFixture(); fixture.refreshError = URLError(code)
+    let host = UUID().uuidString.lowercased() + ".invalid"
+    let api = try fixtureAPI(fixture, host: host)
+    defer { AuthURLProtocol.registry.set(host, nil) }
+    try await api.signIn(email: "fixture", password: "fixture")
+    do { _ = try await api.realtimeCredentials(); Issue.record("Expected signed out") }
+    catch RemoteFailure.signedOut {}
+    #expect(fixture.lock.withLock { fixture.saved } == Data())
+}
+
+private extension RemoteAPI {
+    /// Holds the actor until the transport has failed the refresh, so the sign-out runs before the refresh handles that error.
+    func signOut(afterErrorOf fixture: RemoteAuthFixture) throws {
+        _ = fixture.refreshErrorSent.wait(timeout: .now() + 5)
+        Thread.sleep(forTimeInterval: 0.1)
+        try signOut()
+    }
+}
+
+@Test func remoteSignOutDuringUnsentRefreshCannotRestoreSession() async throws {
+    let fixture = RemoteAuthFixture(); fixture.refreshError = URLError(.notConnectedToInternet)
+    let host = UUID().uuidString.lowercased() + ".invalid"
+    let api = try fixtureAPI(fixture, host: host)
+    defer { AuthURLProtocol.registry.set(host, nil) }
+    try await api.signIn(email: "fixture", password: "fixture")
+    let task = Task { try await api.realtimeCredentials() }
+    for _ in 0..<500 {
+        if fixture.lock.withLock({ fixture.refreshes > 0 }) { break }
+        try await Task.sleep(for: .milliseconds(2))
+    }
+    try await api.signOut(afterErrorOf: fixture)
     do { _ = try await task.value; Issue.record("A signed-out refresh completed") }
     catch RemoteFailure.signedOut {}
     #expect(fixture.lock.withLock { fixture.saved } == nil)

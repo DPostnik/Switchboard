@@ -20,6 +20,7 @@ struct WorkspaceView: View {
     @State private var newProjectName = ""
     @State private var permissionsProject: Project?
     @State private var deleting: Chat?
+    @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @State private var dropTargetProjectID: UUID?
@@ -316,6 +317,10 @@ struct WorkspaceView: View {
         .accessibilityLabel(L10n.text("Usage и лимиты", "Usage and limits"))
         .popover(isPresented: $showingLimits, arrowEdge: limitsPlacement.edge) {
             AccountLimitsView(model: model, maxListHeight: limitsPlacement.listHeight)
+        }
+        MobileRemoteProblemButton(host: model.mobileRemote) {
+            model.pendingSettingsTarget = AppSettingsTarget(tab: .advanced, advancedPanel: .mobile, anchor: "advanced.mobile")
+            openSettings()
         }
         SettingsLink { Image(systemName: "gearshape") }
             .buttonStyle(SidebarIconButtonStyle())
@@ -1015,5 +1020,25 @@ private struct SidebarDisclosureLayout: Layout {
         // Always lay out at natural height; only the enclosing viewport shrinks.
         subviews.first?.place(at: bounds.origin, anchor: .topLeading,
                               proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+}
+
+/// Observes the host itself, so its frequent status changes do not render the whole workspace.
+private struct MobileRemoteProblemButton: View {
+    @ObservedObject var host: MobileRemoteHost
+    let onOpenSettings: () -> Void
+
+    var body: some View {
+        if host.showsProblemIndicator {
+            let title = host.needsReauth
+                ? L10n.text("Телефон и веб отключены: войди в Supabase заново", "Phone & web disconnected: sign in to Supabase again")
+                : L10n.text("Телефон и веб отключены: открой настройки", "Phone & web disconnected: open settings")
+            Button(action: onOpenSettings) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(AppPalette.problem)
+            }
+            .buttonStyle(SidebarIconButtonStyle())
+            .help(title)
+            .accessibilityLabel(title)
+        }
     }
 }

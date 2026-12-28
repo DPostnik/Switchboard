@@ -2388,6 +2388,12 @@ public actor RemoteAPI {
         authGeneration = UUID(); refreshTask?.cancel(); refreshTask = nil
         session = nil; try storage.write(nil, account)
     }
+    /// The request provably never left this Mac, so the server cannot have consumed the refresh token.
+    private static func isLocalPreSendError(_ error: Error) -> Bool {
+        guard let code = (error as? URLError)?.code else { return false }
+        return [.notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost,
+                .dataNotAllowed, .internationalRoamingOff, .callIsActive].contains(code)
+    }
     private func validSession() async throws -> Session {
         if let refreshTask {
             let generation = authGeneration
@@ -2398,7 +2404,8 @@ public actor RemoteAPI {
         guard let current = session else { throw RemoteFailure.signedOut }
         guard (current.expires_at ?? 0) < Date().timeIntervalSince1970 + 120 else { return current }
         // One refresh for concurrent REST and socket requests. Never retry an
-        // uncertain refresh, and never restore a session after sign-out.
+        // uncertain refresh, and never restore a session after sign-out. Only a
+        // refresh that was never sent gives the old session back.
         let generation = authGeneration
         session = nil
         // Invalidate the old refresh token before sending, but preserve the
@@ -2417,7 +2424,10 @@ public actor RemoteAPI {
                 return value
             } catch {
                 if case RemoteFailure.keychain = error { throw error }
-                throw RemoteFailure.signedOut
+                guard Self.isLocalPreSendError(error), self.authGeneration == generation else { throw RemoteFailure.signedOut }
+                try self.storage.write(JSONEncoder().encode(current), self.account)
+                self.session = current
+                throw error
             }
         }
         refreshTask = task

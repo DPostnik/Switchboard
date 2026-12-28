@@ -35,6 +35,15 @@ import UniformTypeIdentifiers
     /// The status text reports an error rather than progress.
     @Published private(set) var statusFailed = false
     @Published private(set) var connectionState: RemoteConnectionState = .stopped
+    /// The Supabase session is gone; only the user's email and password bring access back.
+    @Published private(set) var needsReauth = false
+    /// The last attempt to enable access failed before the channel started.
+    @Published private(set) var startupFailed = false
+    /// Access should be on but will not come back by itself. Reconnects and a lost network are not problems.
+    var showsProblemIndicator: Bool {
+        guard active else { return false }
+        return needsReauth || startupFailed || connectionState == .authenticationRequired || connectionState == .failed
+    }
     private var realtime: RemoteRealtime?
     private var voiceID: String?
     private var voiceSession: (any DictationSession)?
@@ -211,7 +220,7 @@ import UniformTypeIdentifiers
     private let journal = RemoteJournal(file: Locations.root.appendingPathComponent("mobile-remote-journal.json"))
     private var device = UUID().uuidString.lowercased()
     /// Whether access should come back on the next launch: set by enabling, cleared only when the user turns it off.
-    private var active = false
+    @Published private(set) var active = false
     /// A phone is tracked in the channel right now.
     private(set) var phonePresent = false
     /// End of the active window opened by the last phone presence or command; nil when none was seen.
@@ -292,6 +301,7 @@ import UniformTypeIdentifiers
             try FileManager.default.createDirectory(at: configFile.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(currentConfig()).write(to: configFile, options: .atomic)
             api = client; self.model = model; enabled = true
+            clearProblem()
             invalidatePublishState()
             let channel = RemoteRealtime(role: "mac", device: device, credentials: { try await client.realtimeCredentials() }) { [weak self] in
                 try await client.checkRealtimeSchema()
@@ -314,24 +324,8 @@ import UniformTypeIdentifiers
             channel.restart = restart
             attach(channel)
             channel.onVoice = { [weak self] in self?.receiveVoice($0) }
-            channel.onState = { [weak self] value in
-                guard let self else { return }
-                if value != .connected { endVoice() }
-                connectionState = value; status = value.text
-                if value == .connected { statusFailed = false }
-                else if value == .failed || value == .authenticationRequired { statusFailed = true }
-                AppLog.remote.notice("Remote connection: \(String(describing: value), privacy: .public)")
-                if value == .connecting { publication.cancel() }
-                if value == .connected {
-                    requestPublication(immediate: true); requestCommands()
-                    // Phones may name their chats while this connection still synchronizes.
-                    for chat in Set(phoneChats.values) { restartLive(chat) }
-                }
-            }
-            channel.onError = { [weak self] error in
-                AppLog.remote.error("Remote channel error: \(error.localizedDescription, privacy: .public)")
-                self?.fail(error.localizedDescription)
-            }
+            channel.onState = { [weak self] in self?.connectionChanged($0) }
+            channel.onError = { [weak self] in self?.connectionFailed($0) }
             channel.onChange = { [weak self] event in
                 guard let self, event.device.lowercased() == device.lowercased(), event.entity == "command" else { return }
                 // Finishing/rejecting an earlier command can unblock a queued send.
@@ -344,7 +338,38 @@ import UniformTypeIdentifiers
             updateActivity()
             channel.start()
             configurePush()
-        } catch { password = ""; fail(error.localizedDescription) }
+        } catch {
+            password = ""
+            AppLog.remote.error("Remote access not enabled: \(Self.logSummary(error), privacy: .public)")
+            startupFailed = true
+            if case RemoteFailure.signedOut = error { needsReauth = true }
+            fail(error.localizedDescription)
+        }
+    }
+    private func clearProblem() { needsReauth = false; startupFailed = false }
+    /// Codes and type names only: error descriptions can carry addresses or account data.
+    static func logSummary(_ error: Error) -> String {
+        if let failure = error as? RemoteFailure { return "RemoteFailure.\(failure)" }
+        if let error = error as? URLError { return "URLError \(error.code.rawValue)" }
+        return String(describing: type(of: error))
+    }
+    func connectionChanged(_ value: RemoteConnectionState) {
+        if value != .connected { endVoice() }
+        connectionState = value; status = value.text
+        if value == .connected { statusFailed = false; clearProblem() }
+        else if value == .failed || value == .authenticationRequired { statusFailed = true }
+        if value == .authenticationRequired { needsReauth = true }
+        AppLog.remote.notice("Remote connection: \(String(describing: value), privacy: .public)")
+        if value == .connecting { publication.cancel() }
+        if value == .connected {
+            requestPublication(immediate: true); requestCommands()
+            // Phones may name their chats while this connection still synchronizes.
+            for chat in Set(phoneChats.values) { restartLive(chat) }
+        }
+    }
+    func connectionFailed(_ error: Error) {
+        AppLog.remote.error("Remote channel error: \(error.localizedDescription, privacy: .public)")
+        fail(error.localizedDescription)
     }
     private func attach(_ channel: RemoteRealtime) {
         realtime = channel
@@ -954,13 +979,14 @@ import UniformTypeIdentifiers
     }
     /// User-initiated off: unlike quitting, it also stops access from returning on the next launch.
     func turnOff() async {
-        active = false; saveConfig()
+        active = false; clearProblem(); saveConfig()
         await disable()
     }
     func disable() async {
         pushSetup?.cancel(); pushSetup = nil; push.reset()
         enabled = false; sleeping = false
         realtime?.stop(); realtime = nil
+        connectionState = .stopped
         publication.cancel(); commandWork.cancel(); liveWork.cancel(); modelChanges = nil
         workspaceObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         workspaceObservers = []
@@ -1054,6 +1080,16 @@ struct MobileRemoteSettings: View {
             TextField(L10n.text("Почта Supabase", "Supabase email"), text: $host.email).textFieldStyle(.roundedBorder)
             SecureField(L10n.text("Пароль Supabase", "Supabase password"), text: $host.password).textFieldStyle(.roundedBorder)
             }.disabled(host.enabled || host.transitioning)
+            if host.needsReauth {
+                // The fields above are locked while access is on.
+                Label(host.enabled
+                      ? L10n.text("Сессия Supabase истекла. Нажми «Выключить доступ», введи выше почту и пароль Supabase, затем нажми «Включить и обработать очередь».",
+                                  "Your Supabase session expired. Click “Disable access”, enter your Supabase email and password above, then click “Enable and process queue”.")
+                      : L10n.text("Сессия Supabase истекла. Введи выше почту и пароль Supabase, затем нажми «Включить и обработать очередь».",
+                                  "Your Supabase session expired. Enter your Supabase email and password above, then click “Enable and process queue”."),
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.ui(.caption)).foregroundStyle(AppPalette.problem).fixedSize(horizontal: false, vertical: true)
+            }
             Text(L10n.text("В вебе видны все проекты, скрытые - отдельным списком.", "The web shows every project; hidden ones are in a separate list."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             Toggle(L10n.text("Включать доступ при запуске приложения", "Enable access when the app launches"), isOn: $host.autoEnable)

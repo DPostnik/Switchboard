@@ -1531,3 +1531,90 @@ private final class BlockingPublishProtocol: URLProtocol, @unchecked Sendable {
     #expect(try await skip("ordinary", true) == "submitted")
     #expect(model.state.chats[1].keepActive == nil && model.state.chats[1].skipVerifyBuild == true)
 }
+
+/// A host whose saved configuration has access turned on (or off), with a scripted client.
+@MainActor private func problemHost(_ folder: URL, active: Bool = true,
+                                    makeClient: @escaping (String, String) throws -> RemoteAPI) throws -> MobileRemoteHost {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let config = folder.appendingPathComponent("remote.json")
+    try JSONSerialization.data(withJSONObject: ["url": "https://example.invalid", "key": "sb_publishable_fixture",
+                                                "device": UUID().uuidString.lowercased(), "active": active] as [String: Any]).write(to: config)
+    return MobileRemoteHost(setupFile: folder.appendingPathComponent("setup.json"), configFile: config, makeClient: makeClient)
+}
+private func storedClient(_ session: Data?) throws -> RemoteAPI {
+    try RemoteAPI(url: "https://example.invalid", key: "sb_publishable_fixture",
+                  storage: RemoteSessionStorage(read: { _ in session }, write: { _, _ in }))
+}
+
+@Test @MainActor func remoteProblemIndicatorIgnoresTransientStatesAndShowsTerminalOnes() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let host = try problemHost(folder) { _, _ in try storedClient(nil) }
+    #expect(host.active && !host.showsProblemIndicator)
+    for state in [RemoteConnectionState.connecting, .subscribing, .syncing, .connected, .offline, .retrying, .stopped] {
+        host.connectionChanged(state)
+        #expect(!host.showsProblemIndicator && !host.needsReauth, "\(state)")
+        host.connectionFailed(URLError(.notConnectedToInternet))
+        #expect(host.statusFailed && !host.showsProblemIndicator, "\(state) with an error")
+    }
+    host.connectionChanged(.failed)
+    #expect(host.showsProblemIndicator && !host.needsReauth)
+    host.connectionChanged(.connected)
+    #expect(!host.showsProblemIndicator)
+
+    host.connectionChanged(.authenticationRequired)
+    #expect(host.showsProblemIndicator && host.needsReauth)
+    // A new attempt does not prove that the session works; a connection does.
+    host.connectionChanged(.connecting)
+    #expect(host.showsProblemIndicator && host.needsReauth)
+    host.connectionChanged(.connected)
+    #expect(!host.showsProblemIndicator && !host.needsReauth)
+
+    host.connectionChanged(.authenticationRequired)
+    await host.turnOff()
+    #expect(!host.active && !host.needsReauth && !host.showsProblemIndicator && host.connectionState == .stopped)
+}
+
+@Test @MainActor func remoteStartupFailureShowsTheIndicatorUntilAccessIsEnabledOrTurnedOff() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let model = WorkspaceModel(store: AppStore(file: folder.appendingPathComponent("metadata.sqlite")), summaryResources: nil)
+    let session = try JSONSerialization.data(withJSONObject: ["access_token": "a", "refresh_token": "r",
+        "expires_at": Date().timeIntervalSince1970 + 3600, "user": ["id": "11111111-1111-1111-1111-111111111111"]])
+    var failure: (any Error)? = RemoteFailure.keychain(-25293)
+    let host = try problemHost(folder) { _, _ in
+        if let failure { throw failure }
+        return try storedClient(session)
+    }
+    await host.restoreOnLaunch(model: model)
+    #expect(host.startupFailed && !host.needsReauth && host.showsProblemIndicator && !host.enabled)
+    failure = RemoteFailure.signedOut
+    await host.enable(model: model)
+    #expect(host.startupFailed && host.needsReauth && host.showsProblemIndicator)
+
+    failure = nil
+    await host.enable(model: model)
+    #expect(host.enabled && !host.startupFailed && !host.needsReauth && !host.showsProblemIndicator)
+    await host.disable()
+    #expect(host.active && host.connectionState == .stopped && !host.showsProblemIndicator)
+
+    let signedOut = try problemHost(folder.appendingPathComponent("signed-out")) { _, _ in try storedClient(nil) }
+    await signedOut.restoreOnLaunch(model: model)
+    #expect(signedOut.startupFailed && signedOut.needsReauth && signedOut.showsProblemIndicator)
+    await signedOut.turnOff()
+    #expect(!signedOut.startupFailed && !signedOut.needsReauth && !signedOut.showsProblemIndicator)
+
+    // Access the user never turned on fails in Settings only.
+    let off = try problemHost(folder.appendingPathComponent("off"), active: false) { _, _ in try storedClient(nil) }
+    await off.enable(model: model)
+    #expect(off.startupFailed && off.needsReauth && !off.showsProblemIndicator)
+}
+
+@Test @MainActor func remoteFailureLogSummaryCarriesOnlyCodesAndTypes() {
+    let secret = "owner@example.invalid https://example.invalid"
+    #expect(MobileRemoteHost.logSummary(RemoteFailure.signedOut) == "RemoteFailure.signedOut")
+    #expect(MobileRemoteHost.logSummary(RemoteFailure.request(503)) == "RemoteFailure.request(503)")
+    #expect(MobileRemoteHost.logSummary(RemoteFailure.keychain(-25293)) == "RemoteFailure.keychain(-25293)")
+    #expect(MobileRemoteHost.logSummary(URLError(.timedOut, userInfo: [NSLocalizedDescriptionKey: secret])) == "URLError -1001")
+    #expect(MobileRemoteHost.logSummary(NSError(domain: secret, code: 1, userInfo: [NSLocalizedDescriptionKey: secret])) == "NSError")
+}

@@ -112,7 +112,15 @@ struct SettingsView: View {
         }
         .background(AppPalette.canvas)
         .disclosureGroupStyle(PointerDisclosureStyle())
+        .onAppear(perform: openPendingTarget)
+        .onChange(of: model.pendingSettingsTarget) { openPendingTarget() }
         .onDisappear { highlightTask?.cancel() }
+    }
+
+    private func openPendingTarget() {
+        guard let target = model.pendingSettingsTarget else { return }
+        model.pendingSettingsTarget = nil
+        jump(to: target)
     }
 
     private func jump(to target: AppSettingsTarget) {
