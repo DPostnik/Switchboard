@@ -345,8 +345,11 @@ public struct AutonomyBacklogUserDecision: Codable, Hashable, Sendable {
     public var note: String?
     public var decidedAt: Date
     public var provenance: AutonomyBacklogProvenance
-    public init(status: AutonomyBacklogStatus, note: String? = nil, decidedAt: Date, provenance: AutonomyBacklogProvenance) {
+    /// The content once the hub has applied this very decision from its inbox; nil when nothing waits there.
+    public var pendingAppliedContentHash: String?
+    public init(status: AutonomyBacklogStatus, note: String? = nil, decidedAt: Date, provenance: AutonomyBacklogProvenance, pendingAppliedContentHash: String? = nil) {
         self.status = status; self.note = note; self.decidedAt = decidedAt; self.provenance = provenance
+        self.pendingAppliedContentHash = pendingAppliedContentHash
     }
 }
 
@@ -376,13 +379,18 @@ public struct AutonomyBacklogWorkItem: Codable, Hashable, Sendable {
         self.attemptCount = attemptCount; self.spec = spec; self.userDecision = userDecision; self.groomedAt = groomedAt; self.updatedAt = updatedAt
     }
 
+    /// Whether the status was decided for this content, or for the content that the hub makes of the user's own decision.
+    public func covers(_ hash: String) -> Bool {
+        contentHash == hash || (statusProvenance.isUserConfirmed && userDecision?.pendingAppliedContentHash == hash)
+    }
+
     /// The status that counts. Everyone who can edit the file can write `[ready]`, so that tag needs a decision of the user about
     /// this very content; `[deferred]` and `[waiting_external]` only stop work and win at once. Nil: closed, or without a status.
     public static func effectiveStatus(fileTag: AutonomyBacklogStatus?, fileChecked: Bool, currentContentHash: String?,
                                        ledgerItem: AutonomyBacklogWorkItem?) -> AutonomyBacklogStatus? {
         guard !fileChecked else { return nil }
         // What the ledger knows about older content no longer counts.
-        let known = ledgerItem.flatMap { currentContentHash == nil || $0.contentHash == currentContentHash ? $0 : nil }
+        let known = ledgerItem.flatMap { currentContentHash.map($0.covers) ?? true ? $0 : nil }
         let confirmed = known.flatMap { $0.statusProvenance.isUserConfirmed ? $0.backlogStatus : nil }
         let authorized = known.flatMap { $0.statusProvenance.authorizesExecution ? $0.backlogStatus : nil }
         switch fileTag {

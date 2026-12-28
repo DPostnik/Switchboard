@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed autonomous backlog execution dropping hub-inbox `[ready]` decisions after the hub applied their appended answers: `backlog.py` now returns the expected post-apply `content_hash` so user confirmations survive exact inbox application, and Overview surfaces stale-hash or unconfirmed `[ready]` backlog items with a one-click Confirm / Confirm Again action.
+
 - Fixed Switchboard UI freezes when inspecting an active Antigravity coding worker and expanding file read/edit rows: replaced nested raw `ScrollView`s with width-cached `BoundedVerticalScroll`, cached coding-worker timeline blocks, removed animated re-layout loops in `SubagentTimelineView`, and avoided transient Quick Look instantiation while code/Markdown previews load asynchronously.
 
 - Overview decisions now open in a focused review: one compact banner replaces the stacked cards, and a sheet shows one decision at a time with formatted text, selectable answers, and questions to the coordinator. Plans paused by a crash and incidents that need you join the same queue with resume, retry and revert actions, and backlog items that need no decision (`[ready]` without questions, unresearched `[raw]`, or already in progress) no longer appear.

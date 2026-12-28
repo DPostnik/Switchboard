@@ -134,6 +134,10 @@ extension WorkspaceModel {
     /// Why one item waits.
     enum WaitReason: Equatable, Sendable {
         case otherWork, conflict(title: String), slot, refused(AutonomyLaunchGate.Refusal), backlogUnreadable, checks, review, retry, restart
+        case needsReconfirmation, needsConfirmation
+
+        /// Only the user's confirmation lets the item start.
+        var waitsForConfirmation: Bool { self == .needsReconfirmation || self == .needsConfirmation }
 
         func localizedDescription(language: AppLanguage = L10n.language) -> String {
             switch self {
@@ -146,11 +150,15 @@ extension WorkspaceModel {
             case .review: L10n.text("Ждёт независимой проверки.", "Waits for the independent review.", language: language)
             case .retry: L10n.text("Повторит попытку позже.", "Will try again later.", language: language)
             case .restart: L10n.text("Ждёт перезапуска в новую сборку.", "Waits for the restart into a new build.", language: language)
+            case .needsReconfirmation: L10n.text("Задача изменилась после подтверждения — нужно повторно подтвердить.", "The item changed after confirmation — confirm it again.", language: language)
+            case .needsConfirmation: L10n.text("Помечено ready в файле — подтверди в Switchboard для автозапуска.", "Marked ready in the file — confirm in Switchboard to run autonomously.", language: language)
             }
         }
     }
     struct WaitingItem: Identifiable, Equatable, Sendable {
         let itemKey: String, projectID: UUID, title: String, reason: WaitReason
+        /// The content that the user would confirm.
+        var contentHash: String?
         var id: String { itemKey }
     }
     /// Why a project with `fullCycle` still leaves its finished branches to the user.
@@ -555,7 +563,7 @@ extension WorkspaceModel {
         )
         guard authorized else { return nil }
         let items = snapshot.items.filter { $0.itemKey == row.itemKey }
-        guard items.count == 1, let item = items.first, !item.duplicateTitle, !item.pendingClose, item.contentHash == row.contentHash,
+        guard items.count == 1, let item = items.first, !item.duplicateTitle, !item.pendingClose, row.covers(item.contentHash),
               AutonomyBacklogWorkItem.effectiveStatus(fileTag: item.fileTag, fileChecked: false, currentContentHash: item.contentHash, ledgerItem: row) == .ready else { return nil }
         return item
     }
@@ -573,9 +581,18 @@ extension WorkspaceModel {
         let snapshot: BacklogHostSnapshot
         do { snapshot = try await list(project) } catch { throw Halt.wait(.backlogUnreadable, .queued, until: Date().addingTimeInterval(retryInterval)) }
         let allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
-        guard let row = await workItem(run), row.contentHash == run.contentHash,
-              let item = Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) else { throw Halt.dropped }
+        guard let row = await workItem(run), let item = Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt),
+              item.contentHash == run.contentHash else { throw Halt.dropped }
         return EligibleItem(row: row, item: item)
+    }
+
+    /// Why an open item without a run needs the user's click; nil when it does not.
+    private static func confirmationReason(_ item: BacklogHostItem, _ row: AutonomyBacklogWorkItem?, in snapshot: BacklogHostSnapshot) -> WaitReason? {
+        guard !item.duplicateTitle, !item.pendingClose, snapshot.items.count(where: { $0.itemKey == item.itemKey }) == 1 else { return nil }
+        if let row, row.statusProvenance.isUserConfirmed {
+            return row.backlogStatus == .ready && !row.covers(item.contentHash) && (item.fileTag == .ready || item.fileTag == .needsDecision) ? .needsReconfirmation : nil
+        }
+        return item.fileTag == .ready && (row == nil || row?.statusProvenance == .fileTag) ? .needsConfirmation : nil
     }
 
     /// The table of reactions to an edit: work that nobody saw yet ends, a finished branch stays but counts as out of date.
@@ -637,7 +654,7 @@ extension WorkspaceModel {
     private func pass() async {
         await reload()
         var queues: [AutonomyConflictGraph.ProjectQueue] = [], blockers: [UUID: [ProjectBlocker]] = [:], folders: Set<String> = []
-        var candidates: [String: (row: AutonomyBacklogWorkItem, run: Run?)] = [:], reasons: [WaitingItem] = [], notices: [UUID: DeliveryNotice] = [:]
+        var candidates: [String: (row: AutonomyBacklogWorkItem, contentHash: String, run: Run?)] = [:], reasons: [WaitingItem] = [], notices: [UUID: DeliveryNotice] = [:]
         for project in model.state.projects where !project.isRemoved {
             let isActive = project.resolvedAutonomyMode >= .branchOnly, hasRuns = runs.contains { $0.projectID == project.id }
             guard isActive || hasRuns, let rows = try? await intake.ledger.backlogWorkItems(projectID: project.id) else { continue }
@@ -648,7 +665,7 @@ extension WorkspaceModel {
                 return allowAutoReady && row.statusProvenance == .groomerReadyLight
                     && row.groomedAt.map { groomedAt in enabledAt.map { groomedAt >= $0 } ?? true } == true
             }
-            guard hasRuns || !confirmed.isEmpty else { continue }
+            guard hasRuns || rows.contains(where: { $0.backlogStatus == .ready }) else { continue }
             let byKey = Dictionary(rows.map { ($0.itemKey, $0) }) { first, _ in first }
             for row in rows where titles[row.itemKey] != row.title { titles[row.itemKey] = row.title }
             let snapshot = try? await list(project)
@@ -662,22 +679,31 @@ extension WorkspaceModel {
                 if let hub = model.backlogHub { folders.insert(((hub.hubPath + "/" + hub.backlogFile) as NSString).deletingLastPathComponent) }
             }
             let found = await currentBlockers(project)
-            if isActive, !found.isEmpty { blockers[project.id] = found }
-            if let notice = deliveryNotice(project) { notices[project.id] = notice }
+            // Nothing is held up while no item may start anyway.
+            if hasRuns || !confirmed.isEmpty {
+                if isActive, !found.isEmpty { blockers[project.id] = found }
+                if let notice = deliveryNotice(project) { notices[project.id] = notice }
+            }
             guard !Task.isCancelled, isActive, let snapshot else { continue }
 
             var ready: [AutonomyConflictGraph.Candidate] = []
-            for row in confirmed where Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) != nil {
+            for row in confirmed {
+                guard let item = Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) else { continue }
                 let own = runs.first { $0.itemKey == row.itemKey }
                 guard own.map({ [.queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait].contains($0.state) && tasks[$0.runID] == nil }) ?? true,
-                      (try? await intake.ledger.completedBacklogOutcome(itemKey: row.itemKey, contentHash: row.contentHash)) == .some(nil) else { continue }
-                candidates[row.itemKey] = (row, own)
+                      (try? await intake.ledger.completedBacklogOutcome(itemKey: row.itemKey, contentHash: item.contentHash)) == .some(nil) else { continue }
+                candidates[row.itemKey] = (row, item.contentHash, own)
                 if let date = notBefore[row.itemKey], date > Date() {
                     reasons.append(.init(itemKey: row.itemKey, projectID: project.id, title: row.title, reason: refusals[row.itemKey].map(WaitReason.refused) ?? .retry))
                     lookAgain(after: date.timeIntervalSinceNow)
                     continue
                 }
                 ready.append(.init(itemKey: row.itemKey, spec: row.spec, queuedAt: row.userDecision?.decidedAt ?? row.groomedAt ?? row.updatedAt))
+            }
+            for item in snapshot.items {
+                guard let reason = Self.confirmationReason(item, byKey[item.itemKey], in: snapshot), !runs.contains(where: { $0.itemKey == item.itemKey }),
+                      (try? await intake.ledger.completedBacklogOutcome(itemKey: item.itemKey, contentHash: item.contentHash)) == .some(nil) else { continue }
+                reasons.append(.init(itemKey: item.itemKey, projectID: project.id, title: item.title, reason: reason, contentHash: item.contentHash))
             }
             // A run has its own clone, so only the user's own work in the project folder holds it, and a self-repair.
             let userHoldEnd = model.userHoldEnd(projectID: project.id, now: Date())
@@ -706,7 +732,7 @@ extension WorkspaceModel {
         for key in plan.launches where !isDraining {
             // Read again: an event during the checks may have started or ended something.
             guard let candidate = candidates[key], !runs.contains(where: { $0.itemKey == key && $0.runID != candidate.run?.runID }), freeSlots > 0 else { continue }
-            launch(candidate.row, candidate.run)
+            launch(candidate.row, contentHash: candidate.contentHash, candidate.run)
         }
         func wait(_ key: String, _ reason: WaitReason) {
             guard let row = candidates[key]?.row else { return }
@@ -739,8 +765,8 @@ extension WorkspaceModel {
 
     // MARK: - Launch
 
-    private func launch(_ row: AutonomyBacklogWorkItem, _ known: Run?) {
-        var run = known ?? Run(itemKey: row.itemKey, projectID: row.projectID, contentHash: row.contentHash, baseBranch: "", baseSHA: "", createdAt: Date())
+    private func launch(_ row: AutonomyBacklogWorkItem, contentHash: String, _ known: Run?) {
+        var run = known ?? Run(itemKey: row.itemKey, projectID: row.projectID, contentHash: contentHash, baseBranch: "", baseSHA: "", createdAt: Date())
         if known == nil && row.statusProvenance == .groomerReadyLight { run.isAutoReadyLight = true }
         // Both before the first wait, so no other launch can take the slot or the item.
         launching.insert(run.runID)
@@ -1988,6 +2014,16 @@ extension WorkspaceModel {
         } catch let failure as AutonomyVerificationFailure { throw ActionFailure.failed(failure.code) } catch { throw ActionFailure.failed("unknown") }
     }
 
+    /// The user's click on an item that waits only for a confirmation. It counts for the content that was listed.
+    func confirmWaitingItem(_ itemKey: String) async throws {
+        guard let entry = waiting.first(where: { $0.itemKey == itemKey && $0.reason.waitsForConfirmation }), let project = model.project(entry.projectID) else { throw ActionFailure.unavailable }
+        defer { reconcile() }
+        guard let snapshot = try? await list(project) else { throw ActionFailure.backlogUnreadable }
+        guard let item = snapshot.items.first(where: { $0.itemKey == itemKey }), item.contentHash == entry.contentHash else { throw BacklogHostWriter.message(code: "conflict", detail: "") }
+        try await model.updateBacklogItem(.init(projectID: project.id, item: item.title, status: .ready, detailsAppend: nil, expectedContentHash: item.contentHash, source: item.source),
+                                          origin: .userUI, script: model.autonomyBacklogGrooming.script)
+    }
+
     /// A finished branch whose item is unchanged and whose files are the ones that were checked.
     private func requireDeliverable(_ id: UUID, confirmed: Bool) async throws -> (run: Run, project: Project, repository: String) {
         guard let run = run(id), run.state == .branchReady || run.state == .branchReadyUnverified, let project = model.project(run.projectID), !project.isRemoved else { throw ActionFailure.unavailable }
@@ -2160,8 +2196,8 @@ extension WorkspaceModel {
             guard let snapshot = try? await list(project) else { throw ActionFailure.backlogUnreadable }
             // Edited content counts only after the user confirmed it again.
             let allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
-            guard let row = await workItem(old), Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) != nil else { throw ActionFailure.notConfirmed }
-            var next = Run(itemKey: old.itemKey, projectID: old.projectID, contentHash: row.contentHash, baseBranch: old.baseBranch, baseSHA: old.workerBaseSHA, createdAt: Date())
+            guard let row = await workItem(old), let item = Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) else { throw ActionFailure.notConfirmed }
+            var next = Run(itemKey: old.itemKey, projectID: old.projectID, contentHash: item.contentHash, baseBranch: old.baseBranch, baseSHA: old.workerBaseSHA, createdAt: Date())
             next.isAutoReadyLight = row.statusProvenance == .groomerReadyLight ? true : nil
             let new = next
             switch await intake.commit({ try await $0.replaceBacklogRun(id, with: new, allowAutoReadyLight: allowAutoReady, autoReadyLightEnabledAt: enabledAt) }) {

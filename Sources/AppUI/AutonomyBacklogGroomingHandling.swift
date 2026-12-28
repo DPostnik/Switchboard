@@ -256,7 +256,7 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
                 }
                 // A note already asks to close it.
                 guard !item.pendingClose else { continue }
-                let row = rows[key].flatMap { $0.contentHash == item.contentHash ? $0 : nil }
+                let row = rows[key].flatMap { $0.covers(item.contentHash) ? $0 : nil }
                 let titleKey = Self.backlogTitleKey(item.title)
                 let isBeingResolved = resolvingKeys.contains(key) || (titleKey.count >= Self.minimumMatchedTitleLength && chatTitles.contains(titleKey))
                 let hasQuestions = !(row?.spec?.decisionQuestions.isEmpty ?? true)

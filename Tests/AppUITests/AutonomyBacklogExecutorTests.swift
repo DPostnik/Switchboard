@@ -238,6 +238,39 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         await fixture.finish()
     }
 
+    @Test func anItemThatTheHubUpdatedAsDecidedStarts() async throws {
+        let fixture = try await Fixture()
+        var row = try await fixture.confirm(hash: String(repeating: "0", count: 64))
+        let applied = try #require(try await fixture.list().items.first).contentHash
+        row.userDecision = .init(status: .ready, decidedAt: Date(), provenance: .userUI, pendingAppliedContentHash: applied)
+        try await fixture.ledger.upsertBacklogWorkItem(row)
+        try await fixture.start()
+        let run = try await fixture.reach(.branchReadyUnverified)
+        #expect(run.contentHash == applied && fixture.worked.count == 1 && fixture.executor.waiting.isEmpty)
+        await fixture.finish()
+    }
+
+    @Test(arguments: [true, false]) func anUnconfirmedReadyItemWaitsForOneClick(isStale: Bool) async throws {
+        let fixture = try await Fixture(), executor = fixture.executor
+        if isStale { try await fixture.confirm(hash: String(repeating: "0", count: 64)) } else { try await fixture.confirm(by: .fileTag) }
+        try await fixture.start()
+        try await fixture.look()
+        let waiting = try #require(executor.waiting.first)
+        #expect(executor.waiting.count == 1 && waiting.reason == (isStale ? .needsReconfirmation : .needsConfirmation) && fixture.worked.isEmpty)
+
+        // The click counts only for the content that was listed.
+        try fixture.write("BACKLOG.md", Fixture.backlog(["Fix"], details: "other text"))
+        await #expect(throws: ClientFailure.self) { try await executor.confirmWaitingItem(waiting.itemKey) }
+        try await fixture.settle()
+        try await fixture.look()
+        #expect(fixture.worked.isEmpty && executor.waiting.first?.contentHash != waiting.contentHash)
+
+        try await executor.confirmWaitingItem(waiting.itemKey)
+        let run = try await fixture.reach(.branchReadyUnverified)
+        #expect(run.contentHash == AutonomyBacklogKey.contentHash(title: "Fix", details: "other text") && fixture.worked.count == 1 && executor.waiting.isEmpty)
+        await fixture.finish()
+    }
+
     @Test func aRunStoppedBeforeAnyEditStaysVisibleAndNeverStartsAgainByItself() async throws {
         let fixture = try await Fixture(), executor = fixture.executor, gate = Gate()
         try await fixture.confirm()
@@ -905,7 +938,7 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
                                                    .baseTestsFailing, .tooManyUnreviewed, .lowDisk]
         for blocker in blockers { check("\(blocker)") { blocker.localizedDescription(language: $0) } }
         #expect(Set(blockers.map { $0.localizedDescription(language: .english) }).count == blockers.count)
-        let waits: [Executor.WaitReason] = [.otherWork, .conflict(title: "X"), .slot, .refused(.quotaLow), .backlogUnreadable, .checks, .review, .retry]
+        let waits: [Executor.WaitReason] = [.otherWork, .conflict(title: "X"), .slot, .refused(.quotaLow), .backlogUnreadable, .checks, .review, .retry, .needsReconfirmation, .needsConfirmation]
         for wait in waits { check("\(wait)") { wait.localizedDescription(language: $0) } }
         let failures: [Failure] = [.unavailable, .backlogUnreadable, .itemChanged, .notConfirmed, .branchChanged, .confirmationNeeded, .otherBranch("main"), .uncommittedChanges, .operationInProgress,
                                    .mergeConflict, .checksFailed, .baseTestsFailing, .baseMoved, .protectedFiles, .noIdentity, .checkRunning, .noGitHub, .uncertainPush, .failed("code")]

@@ -38,9 +38,11 @@ struct BacklogUpdateResult: Codable, Hashable, Sendable {
     var itemKey: String?
     var contentHash: String?
     var previousContentHash: String?
+    /// The content after the hub applies the note; nil when that does not change it.
+    var expectedAppliedContentHash: String?
     enum CodingKeys: String, CodingKey {
         case source, mode, title, section, status, file, noteFile = "note_file", itemKey = "item_key"
-        case contentHash = "content_hash", previousContentHash = "previous_content_hash"
+        case contentHash = "content_hash", previousContentHash = "previous_content_hash", expectedAppliedContentHash = "expected_applied_content_hash"
     }
 
     /// The ledger row after this update; nil when there is nothing to store.
@@ -53,9 +55,10 @@ struct BacklogUpdateResult: Codable, Hashable, Sendable {
         item.projectID = projectID; item.section = section; item.title = title; item.updatedAt = now
         if let newStatus {
             item.backlogStatus = newStatus; item.statusProvenance = provenance
-            if provenance.isUserConfirmed { item.userDecision = .init(status: newStatus, note: note, decidedAt: now, provenance: provenance) }
+            if provenance.isUserConfirmed { item.userDecision = .init(status: newStatus, note: note, decidedAt: now, provenance: provenance, pendingAppliedContentHash: expectedAppliedContentHash) }
         } else if let existing, existing.contentHash == contentHash || (provenance.isUserConfirmed && existing.contentHash == previousContentHash) {
             // The decision is still about this content.
+            if provenance.isUserConfirmed { item.userDecision?.pendingAppliedContentHash = expectedAppliedContentHash }
         } else {
             guard let status else { return nil }
             item.backlogStatus = status; item.statusProvenance = .fileTag

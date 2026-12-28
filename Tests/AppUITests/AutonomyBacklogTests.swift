@@ -108,6 +108,37 @@ import Testing
         await fixture.base.remove()
     }
 
+    @Test func aDecisionSurvivesTheHubApplyingItsNoteButNoOtherEdit() async throws {
+        let fixture = try await Fixture(""), hub = fixture.base.root.appendingPathComponent("hub"), ledger = fixture.model.autonomyIntake.ledger
+        try FileManager.default.createDirectory(at: hub.appendingPathComponent("inbox"), withIntermediateDirectories: true)
+        let hubFile = hub.appendingPathComponent("BACKLOG.md"), content = "### Shop\n- [ ] **Fix** [needs_decision] [light] — text _(added 2026-12-01)_\n"
+        try Data(content.utf8).write(to: hubFile)
+        #expect(fixture.model.updateBacklogHub(.init(hubPath: hub.path, backlogFile: "BACKLOG.md", inboxFolder: "inbox")) == nil)
+        let statusOnly = try await fixture.update(.ready, origin: .userUI) { $0.source = "hub" }
+        #expect(statusOnly.expectedAppliedContentHash == nil)
+
+        let result = try await fixture.update(.ready, origin: .userUI) { $0.source = "hub"; $0.detailsAppend = "Use A" }
+        let applied = AutonomyBacklogKey.contentHash(title: "Fix", details: "text Use A")
+        #expect(result.expectedAppliedContentHash == applied && result.contentHash == AutonomyBacklogKey.contentHash(title: "Fix", details: "text"))
+        #expect(try String(contentsOf: hubFile, encoding: .utf8) == content)
+        #expect(try String(contentsOf: hub.appendingPathComponent(#require(result.noteFile)), encoding: .utf8).contains("verbatim"))
+        let decided = try #require(try await fixture.item(result))
+        #expect(decided.contentHash == result.contentHash && decided.userDecision?.pendingAppliedContentHash == applied)
+
+        func reconcile(_ details: String) async throws -> AutonomyBacklogWorkItem? {
+            let entry = AutonomyBacklogSnapshotEntry(itemKey: decided.itemKey, section: result.section, title: "Fix", contentHash: AutonomyBacklogKey.contentHash(title: "Fix", details: details), fileTag: .ready)
+            try await ledger.reconcileBacklogSnapshot(projectID: fixture.base.project.id, source: "hub", items: [entry])
+            return try await fixture.item(result)
+        }
+        #expect(try await reconcile("text Use A and B") == decided)
+        #expect(await fixture.effective(.ready, result, hash: AutonomyBacklogKey.contentHash(title: "Fix", details: "text Use A and B")) == .needsDecision)
+        #expect(await fixture.effective(.ready, result, hash: applied) == .ready)
+        let advanced = try #require(try await reconcile("text Use A"))
+        #expect(advanced.contentHash == applied && advanced.statusProvenance == .userUI && advanced.backlogStatus == .ready)
+        #expect(advanced.userDecision != nil && advanced.userDecision?.pendingAppliedContentHash == nil)
+        await fixture.base.remove()
+    }
+
     @Test func aRefusedUpdateChangesNothing() async throws {
         let backlog = "- [ ] **Fix** [raw]\n- [ ] **Twin** [raw]\n- [ ] **Twin** [raw]\n", fixture = try await Fixture(backlog)
         await #expect(throws: ClientFailure.self) { try await fixture.update(.ready, origin: .userUI) { $0.expectedContentHash = String(repeating: "0", count: 64) } }

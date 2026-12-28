@@ -11,6 +11,9 @@ struct AutonomyBacklogRunsView: View {
     @State private var errors: [UUID: String] = [:]
     /// Unverified branches whose merge the user has asked for once.
     @State private var confirmingUnverified: Set<UUID> = []
+    /// Waiting items by key: the ones being confirmed now, and why the last click failed.
+    @State private var confirmingItems: Set<String> = []
+    @State private var itemErrors: [String: String] = [:]
     static var maxHeight: CGFloat { .ui(320) }
 
     private struct BlockedProject: Identifiable { let id: UUID, name: String, blockers: [AutonomyBacklogExecutor.ProjectBlocker] }
@@ -113,16 +116,22 @@ struct AutonomyBacklogRunsView: View {
     }
 
     private func activeRow(_ entry: ActiveEntry) -> some View {
-        OverviewActionRow {
+        let needsConfirmation = entry.run == nil && entry.reason?.waitsForConfirmation == true
+        return OverviewActionRow {
             VStack(alignment: .leading, spacing: .ui(4)) {
-                header(entry.run.map { Self.stateTitle($0.state) } ?? Self.stateTitle(.queued), .neutral, entry.projectID, entry.run)
+                header(needsConfirmation ? L10n.text("Ждёт подтверждения", "Needs confirmation") : Self.stateTitle(entry.run?.state ?? .queued), needsConfirmation ? .attention : .neutral,
+                       entry.projectID, entry.run)
                 titleText(entry.title)
                 if let reason = entry.reason { note(reason.localizedDescription()) }
                 if entry.run?.state == .awaitingWindow { note(Self.drainNote()) }
                 if entry.run?.suppressHostClose == true { note(Self.keepsItemNote()) }
-                if let id = entry.run?.runID { errorText(id) }
+                if let id = entry.run?.runID { errorText(id) } else { errorText(itemErrors[entry.id]) }
             }
         } buttons: {
+            if needsConfirmation {
+                Button(entry.reason == .needsReconfirmation ? L10n.text("Подтвердить снова", "Confirm Again") : L10n.text("Подтвердить", "Confirm")) { confirmItem(entry.id) }
+                    .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(confirmingItems.contains(entry.id)).fixedSize()
+            }
             if let run = entry.run {
                 chatButton(run)
                 if !run.state.isPastPointOfNoReturn {
@@ -266,8 +275,9 @@ struct AutonomyBacklogRunsView: View {
         Text(verbatim: text).font(.ui(.caption).weight(.medium)).foregroundStyle(AppPalette.attentionInk).lineLimit(1).truncationMode(.middle)
             .padding(.horizontal, .ui(8)).padding(.vertical, .ui(1)).background(AppPalette.attentionWash, in: Capsule()).help(Text(verbatim: text))
     }
-    @ViewBuilder private func errorText(_ id: UUID) -> some View {
-        if let error = errors[id] {
+    private func errorText(_ id: UUID) -> some View { errorText(errors[id]) }
+    @ViewBuilder private func errorText(_ error: String?) -> some View {
+        if let error {
             Text(verbatim: error).font(.ui(.caption)).foregroundStyle(AppPalette.problemInk).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -297,6 +307,15 @@ struct AutonomyBacklogRunsView: View {
         guard !isActing(id) else { return }
         errors[id] = nil
         Task { do { try await action() } catch { errors[id] = error.localizedDescription } }
+    }
+
+    private func confirmItem(_ key: String) {
+        guard confirmingItems.insert(key).inserted else { return }
+        itemErrors[key] = nil
+        Task {
+            do { try await executor.confirmWaitingItem(key) } catch { itemErrors[key] = error.localizedDescription }
+            confirmingItems.remove(key)
+        }
     }
 
     // MARK: Texts

@@ -417,10 +417,21 @@ public actor AutonomyLedger {
             }
             for (key, entries) in live {
                 try Self.run(db, "UPDATE backlog_work_items SET orphaned_at = NULL WHERE item_key = ?", [.text(key)])
-                // Two items with one title share a key, so neither can be told apart. An item without a tag has no status to store.
-                guard entries.count == 1, let entry = entries.first, let tag = entry.fileTag else { continue }
+                // Two items with one title share a key, so neither can be told apart.
+                guard entries.count == 1, let entry = entries.first else { continue }
+                if let row = rows[key], row.statusProvenance.isUserConfirmed {
+                    // The hub applied exactly what the user decided. Any other edit still needs the user.
+                    if var decision = row.userDecision, let pending = decision.pendingAppliedContentHash, entry.contentHash == pending,
+                       entry.fileTag == nil || entry.fileTag == row.backlogStatus {
+                        decision.pendingAppliedContentHash = nil
+                        try Self.run(db, "UPDATE backlog_work_items SET content_hash = ?, user_decision_json = ?, updated_at = ? WHERE item_key = ?",
+                                     [.text(pending), .text(String(decoding: try JSONEncoder().encode(decision), as: UTF8.self)), .real(now), .text(key)])
+                    }
+                    continue
+                }
+                // An item without a tag has no status to store.
+                guard let tag = entry.fileTag else { continue }
                 if let row = rows[key] {
-                    guard !row.statusProvenance.isUserConfirmed else { continue }
                     if row.contentHash != entry.contentHash {
                         try Self.run(db, """
                             UPDATE backlog_work_items SET backlog_status = ?, status_provenance = ?, content_hash = ?, phase = ?, attempt_count = 0,
@@ -656,9 +667,8 @@ public actor AutonomyLedger {
         let active = try backlogRuns(db, where: "item_key = ? AND state NOT IN (\(releasedStates))", [.text(run.itemKey)])
         guard active.allSatisfy({ $0.runID == oldID }) else { return .alreadyActive }
         guard try completedOutcome(db, itemKey: run.itemKey, contentHash: run.contentHash) == nil else { return .alreadyCompleted }
-        let item = try backlogItems(db, where: "item_key = ? AND project_id = ? AND content_hash = ? AND orphaned_at IS NULL",
-                                    [.text(run.itemKey), .text(run.projectID.uuidString), .text(run.contentHash)]).first
-        guard let item, item.backlogStatus == .ready else { return .notConfirmed }
+        let item = try backlogItems(db, where: "item_key = ? AND project_id = ? AND orphaned_at IS NULL", [.text(run.itemKey), .text(run.projectID.uuidString)]).first
+        guard let item, item.covers(run.contentHash), item.backlogStatus == .ready else { return .notConfirmed }
         if item.statusProvenance.isUserConfirmed { return nil }
         if item.statusProvenance == .groomerReadyLight, allowAutoReadyLight,
            let groomedAt = item.groomedAt, autoReadyLightEnabledAt.map({ groomedAt >= $0 }) ?? true {

@@ -486,6 +486,32 @@ struct AutonomyLedgerTests {
         }
     }
 
+    @Test func onlyTheExactContentThatTheHubWasAskedForKeepsAConfirmation() async throws {
+        let old = entry("Fix", .needsDecision), applied = entry("Fix", .ready, details: "text Use A"), drifted = entry("Fix", .ready, details: "other")
+        func decided(_ provenance: AutonomyBacklogProvenance) -> AutonomyBacklogWorkItem {
+            var row = item(old, .ready, provenance)
+            row.userDecision = .init(status: .ready, decidedAt: now, provenance: .userUI, pendingAppliedContentHash: applied.contentHash)
+            return row
+        }
+        try await withLedger { ledger, _ in
+            try await ledger.upsertBacklogWorkItem(decided(.fileTag))
+            #expect(try await ledger.claimBacklogRun(run(applied)) == .notConfirmed)
+            try await ledger.upsertBacklogWorkItem(decided(.userUI))
+            #expect(try await ledger.claimBacklogRun(run(drifted)) == .notConfirmed)
+            // Before the next look at the file.
+            #expect(try await ledger.claimBacklogRun(run(applied)) == .claimed)
+        }
+        // The tag of the file must agree with the decision, or be missing.
+        for (tag, advances) in [(AutonomyBacklogStatus?.none, true), (.ready, true), (.needsDecision, false), (.deferred, false)] {
+            try await withLedger { ledger, _ in
+                try await ledger.upsertBacklogWorkItem(decided(.userUI))
+                try await ledger.reconcileBacklogSnapshot(projectID: project, source: "local", items: [entry("Fix", tag, details: "text Use A")], now: now)
+                let row = try #require(try await ledger.backlogWorkItem(key: old.itemKey))
+                #expect(row.contentHash == (advances ? applied : old).contentHash && (row.userDecision?.pendingAppliedContentHash == nil) == advances, "\(String(describing: tag))")
+            }
+        }
+    }
+
     @Test func anItemHasOneRunWhateverItsContent() async throws {
         try await withLedger { ledger, file in
             let fix = entry("Fix", .ready), edited = entry("Fix", .ready, details: "new")

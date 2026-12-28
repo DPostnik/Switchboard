@@ -1173,13 +1173,15 @@ def update_backlog_item(options, arguments, allow_promotion=False):
 
     # `(source, file name, path, section keys, item)`
     matches = []
+    hub_text = ""
     if source in ("auto", "local"):
         for rel, path in _discover_local_backlogs(project_dir):
             parsed, _ = _parse_backlog_markdown(_read_text_bounded(path) or "")
             matches += [("local", rel, path, None, item) for item in _find_matching_open_items(parsed, query)]
     if source in ("auto", "hub") and hub_available and hub_info["backlog_path"].is_file():
         path = hub_info["backlog_path"]
-        parsed, _ = _parse_backlog_markdown(_read_text_bounded(path) or "")
+        hub_text = _read_text_bounded(path) or ""
+        parsed, _ = _parse_backlog_markdown(hub_text)
         matches += [("hub", hub_info["backlog_file"], path, project_keys, item)
                     for item in _find_matching_open_items(parsed, query, section_keys=project_keys)]
     if len({match[0] for match in matches}) > 1:
@@ -1213,7 +1215,15 @@ def update_backlog_item(options, arguments, allow_promotion=False):
         today = datetime.now().strftime("%Y-%m-%d")
         chat_ref = f"switchboard-chat:{options.chat}" if options.chat else "Switchboard"
         changes = (f"- **Новый статус:** `[{status}]`\n" if status else "") + (f"- **Добавить в описание:** {details_append}\n" if details_append else "")
+        if details_append:
+            changes += "- **Hub processor:** append the details text verbatim at the end of the description, before the date tag, so that Switchboard's `content_hash` matches.\n"
+        applied = {}
         if matched:
+            entry = _updated_line(hub_text.splitlines()[matched["line"] - 1], status, details_append)
+            updated = _parse_backlog_markdown(entry)[0][0]
+            applied_hash = compute_content_hash(updated["title"], updated["details"])
+            if applied_hash != compute_content_hash(matched["title"], matched["details"]):
+                applied["expected_applied_content_hash"] = applied_hash
             changes += f"- **Проверка (`content_hash` на момент записи):** `{compute_content_hash(matched['title'], matched['details'])}`\n"
         note_body = (
             f"---\n"
@@ -1232,7 +1242,7 @@ def update_backlog_item(options, arguments, allow_promotion=False):
         note_path = _write_unique_inbox_note(hub_info["inbox_path"] / hub_info["name"], "backlog-update", _backlog_slug(title), note_body)
         # The hub file is unchanged, so the hash stays that of the file until the note is applied.
         return {"updated": True, "source": "hub", "mode": "inbox", "note_file": f"{hub_info['inbox_rel']}/{hub_info['name']}/{note_path.name}",
-                **(described(matched) if matched else {"title": title, "section": section_name, "status": status})}
+                **(described(matched) if matched else {"title": title, "section": section_name, "status": status}), **applied}
 
     _, rel, path, section_keys, matched = matches[0]
     with _exclusive_file_lock(_backlog_lock_path(path)):
