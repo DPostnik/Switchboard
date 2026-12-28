@@ -45,7 +45,9 @@ public enum AutonomyConflictGraph {
     public struct Claim: Sendable {
         public let run: AutonomyBacklogRun
         public let spec: AutonomyTaskSpec?
-        public init(run: AutonomyBacklogRun, spec: AutonomyTaskSpec?) { self.run = run; self.spec = spec }
+        /// The worker of a stopped run may still write to its checkout.
+        public let isWorkerAlive: Bool
+        public init(run: AutonomyBacklogRun, spec: AutonomyTaskSpec?, isWorkerAlive: Bool = false) { self.run = run; self.spec = spec; self.isWorkerAlive = isWorkerAlive }
     }
     /// An item that waits for its launch.
     public struct Candidate: Sendable {
@@ -102,14 +104,9 @@ public enum AutonomyConflictGraph {
         case .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .published, .publishedClosePending, .mergedByUser, .dismissed, .superseded:
             return nil
         case .cancelled, .quarantined:
-            // Unmergeable runs (protected path, tampered clone, unsafe files) can never merge onto the base branch,
-            // and their inspection stops before `actualChangedFiles` is recorded — holding a project-wide lock would stall the whole queue.
-            if run.state == .quarantined, let reason = run.quarantineReason,
-               [.protectedPathViolation, .cloneTampered, .unsafeFiles].contains(reason) {
-                return nil
-            }
-            // Stopped before it had a checkout, or its checkout is gone. An unreadable run may have one.
-            return run.clonePath != nil || run.quarantineReason == .unknown ? actual() : nil
+            // A stopped branch may wait for the user for days, so it holds nothing once its worker has ended.
+            // Without a checkout there is nothing to hold either; an unreadable run may have one.
+            return claim.isWorkerAlive && (run.clonePath != nil || run.quarantineReason == .unknown) ? actual() : nil
         case .branchReady, .branchReadyUnverified, .installedUnpublished:
             return actual()
         case .preparing, .running, .queuedForVerify, .verifying, .queuedForEvaluation, .evaluating, .awaitingWindow, .installing, .restartIssued, .postRestartSoak, .publishing:

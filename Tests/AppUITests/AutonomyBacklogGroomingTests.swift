@@ -362,7 +362,14 @@ private let everyStatus = """
         #expect(AutonomyDecisionsView.duplicateTitle(language: .russian) == "Дубликат заголовка в бэклоге — переименуй для однозначности")
         #expect(AutonomyDecisionsView.duplicateTitle(language: .english) == "Duplicate backlog title — rename to disambiguate")
         let spec = AutonomyTaskSpec(summary: "s", keychainHints: [.init(service: "shop-token")], requiresDevEnvFiles: true, touchesProtectedPaths: true)
-        let entry = AutonomyBacklogDecisionEntry(projectID: UUID(), projectName: "Shop", item: try #require(fixture.runtime.decisions.first).item, spec: spec, isUnconfirmedReady: true)
+        var entry = AutonomyBacklogDecisionEntry(projectID: UUID(), projectName: "Shop", item: try #require(fixture.runtime.decisions.first).item, spec: spec, isUnconfirmedReady: true)
+        // The tag is only for Switchboard itself.
+        #expect(!AutonomyDecisionsView.badges(entry, language: .english).contains("Protected files"))
+        entry.protection = .confirmedProtected
+        for isQueued in [true, false] {
+            #expect(AutonomyDecisionsModalView.handoverNotice(isQueued: isQueued, language: .russian) != AutonomyDecisionsModalView.handoverNotice(isQueued: isQueued, language: .english))
+        }
+        #expect(OverviewCoordinator.protectedItemText(entry, note: nil, language: .russian) != OverviewCoordinator.protectedItemText(entry, note: nil, language: .english))
         let russian = AutonomyDecisionsView.badges(entry, language: .russian), english = AutonomyDecisionsView.badges(entry, language: .english)
         #expect(russian.count == 4 && english.count == 4 && Set(russian).intersection(english) == ["Keychain: shop-token"])
         let question = AutonomyDecisionQuestion(question: "Which?", options: ["A", "B"], recommendation: "A")
@@ -416,6 +423,68 @@ private let everyStatus = """
         if link == "key" { model.state.chats[index].autonomyBacklogItemKey = entry.item.itemKey } else { model.state.chats[index].title = " \(title.uppercased()) " }
         await model.refreshBacklogDecisions()
         #expect(fixture.runtime.decisions.isEmpty == (link == "key" || link == "title"))
+        await fixture.remove()
+    }
+
+    @Test(arguments: [false, true]) func anItemWithProtectedFilesGoesToTheCoordinatorOnce(isBusy: Bool) async throws {
+        let fixture = try await Fixture("- [ ] **Raw** [raw] — text\n"), model = fixture.model
+        model.autonomyBacklogExecutor.hostProjectID = { [id = fixture.base.project.id] in id }
+        fixture.answer { _ in Outcome(action: .groomed, summary: "Pin\nit", predictedFiles: ["Package.swift"], effort: "light") }
+        try await fixture.enable()
+        let entry = try #require(fixture.runtime.decisions.first)
+        #expect(entry.protection == .confirmedProtected && AutonomyDecisionsView.badges(entry, language: .english) == ["Protected files"] && fixture.runtime.groomerReady.isEmpty)
+
+        // Nothing is lost while the coordinator cannot take it.
+        let boss = try #require(model.state.chats.firstIndex { $0.isCoordinator }), session = model.state.chats[boss].nativeSession
+        model.state.chats[boss].nativeSession = nil
+        await #expect(throws: ClientFailure.self) { _ = try await model.runBacklogItemViaCoordinator(entry) }
+        #expect(try await fixture.row("Raw")?.routedToCoordinatorAt == nil && fixture.runtime.decisions.count == 1)
+        model.state.chats[boss].nativeSession = session
+
+        if isBusy { model.runs["boss"] = ChatRunState(running: true, turnID: "t", queuePaused: false) }
+        #expect(try await model.runBacklogItemViaCoordinator(entry, note: "Decision: A") == isBusy)
+        #expect(fixture.runtime.decisions.isEmpty)
+        let submitted = await fixture.base.agent.submitted.map(\.prompt), text = try #require(isBusy ? model.queuedMessages.first?.text : submitted.first)
+        #expect(submitted.count == (isBusy ? 0 : 1) && text.contains("Raw") && text.contains("Pin it") && text.contains("Package.swift") && text.contains("> Decision: A"))
+        #expect(try await fixture.row("Raw")?.routedToCoordinatorAt != nil)
+        await #expect(throws: ClientFailure.self) { _ = try await model.runBacklogItemViaCoordinator(entry) }
+
+        // Other content is another item.
+        try fixture.write("- [ ] **Raw** [raw] — new\n")
+        try await fixture.pass()
+        #expect(try await fixture.row("Raw")?.routedToCoordinatorAt == nil && fixture.runtime.decisions.count == 1)
+        await fixture.remove()
+    }
+
+    @Test func anOutdatedSpecIsRepairedWithoutTokensOrPreparedAgainOnce() async throws {
+        let fixture = try await Fixture("- [ ] **Known** [raw]\n" + (1...3).map { "- [ ] **Empty \($0)** [raw]\n" }.joined()), model = fixture.model
+        model.autonomyBacklogExecutor.hostProjectID = { [id = fixture.base.project.id] in id }
+        model.state.autonomySelfHealingMode = .off
+        try await fixture.pass()
+        for title in ["Known", "Empty 1", "Empty 2", "Empty 3"] {
+            var row = try #require(try await fixture.row(title))
+            row.phase = .groomed; row.groomedAt = Date()
+            row.backlogStatus = title == "Known" ? .ready : .needsDecision; row.statusProvenance = title == "Known" ? .groomerReady : .fileTag
+            row.spec = title == "Known" ? .init(summary: "S", predictedFiles: ["Package.swift"]) : .init(summary: "S", decisionQuestions: [.init(question: "Which?")])
+            try await fixture.ledger.upsertBacklogWorkItem(row)
+        }
+        await model.refreshBacklogDecisions()
+        let known = try #require(try await fixture.row("Known"))
+        #expect(known.spec?.touchesProtectedPaths == true && known.spec?.specVersion == 2 && known.backlogStatus == .needsDecision && fixture.asked.isEmpty)
+        #expect(fixture.runtime.decisions.count == 4 && fixture.runtime.groomerReady.isEmpty)
+
+        // A failure keeps what was known, and nobody asks again.
+        fixture.answer { input in
+            if input.contains("Empty 1") { throw ClientFailure("down") }
+            return Outcome(action: .needsDecision, summary: "New", decisionQuestions: [.init(question: "Which?", options: [], recommendation: nil)])
+        }
+        try await fixture.enable()
+        #expect(fixture.asked.count == AutonomyBacklogGroomingRuntime.maximumRegroomsPerPass && fixture.runtime.decisions.count == 4)
+        for _ in 0..<2 { try await fixture.pass() }
+        #expect(fixture.asked.count == 3 && fixture.runtime.decisions.count == 4)
+        let failed = try #require(try await fixture.row("Empty 1"))
+        #expect(failed.spec?.summary == "S" && failed.phase == .groomed)
+        #expect(try await fixture.row("Empty 3")?.spec?.specVersion == 2)
         await fixture.remove()
     }
 

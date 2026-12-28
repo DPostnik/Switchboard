@@ -78,8 +78,8 @@ struct AutonomyConflictGraphTests {
 
     @Test func everyStateHoldsWhatThePlanSays() {
         let predicted = spec(["predicted.ts"])
-        func held(_ run: AutonomyBacklogRun, _ spec: AutonomyTaskSpec?) -> Set<String>? {
-            AutonomyConflictGraph.locks(of: .init(run: run, spec: spec), policy: other).map { $0.projectWide ? ["*"] : $0.files }
+        func held(_ run: AutonomyBacklogRun, _ spec: AutonomyTaskSpec?, alive: Bool = true) -> Set<String>? {
+            AutonomyConflictGraph.locks(of: .init(run: run, spec: spec, isWorkerAlive: alive), policy: other).map { $0.projectWide ? ["*"] : $0.files }
         }
         let free: Set<AutonomyBacklogExecutionState> = [.queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .published, .publishedClosePending, .mergedByUser, .dismissed, .superseded]
         let waiting: Set<AutonomyBacklogExecutionState> = [.branchReady, .branchReadyUnverified, .installedUnpublished, .quarantined, .cancelled]
@@ -94,13 +94,18 @@ struct AutonomyConflictGraphTests {
         }
         var unreadable = run("a", .quarantined, clone: nil); unreadable.quarantineReason = .unknown
         #expect(held(unreadable, predicted) == ["*"])
-        // Unmergeable quarantines (protected path, tampered clone, unsafe files) hold no locks even before actualChangedFiles is recorded.
-        for reason in [AutonomyBacklogQuarantineReason.protectedPathViolation, .cloneTampered, .unsafeFiles] {
-            var blocked = run("p", .quarantined, files: nil, clone: "/tmp/clone")
-            blocked.quarantineReason = reason
-            #expect(held(blocked, predicted) == nil, "\(reason)")
-            #expect(schedule([item("next", spec(["x.ts"]))], claims: [.init(run: blocked, spec: nil)]).launches == ["next"], "\(reason)")
+        // Whatever stopped a run, it holds its files only while its worker may still write.
+        for reason in [AutonomyBacklogQuarantineReason.testsFailed, .uncertainOutcome, .pendingAction, .userTookOver, .protectedPathViolation, .cloneTampered, .unsafeFiles] {
+            for files in [["x.ts"], nil] {
+                var stopped = run("p", .quarantined, files: files)
+                stopped.quarantineReason = reason
+                #expect(held(stopped, predicted) == (files == nil ? ["*"] : ["X.TS"]) && held(stopped, predicted, alive: false) == nil, "\(reason)")
+                #expect(schedule([item("next", spec(["x.ts"]))], claims: [.init(run: stopped, spec: nil, isWorkerAlive: true)]).blocked == ["next": .run(stopped.runID)], "\(reason)")
+                #expect(schedule([item("next", spec(["x.ts"]))], claims: [.init(run: stopped, spec: nil)]).launches == ["next"], "\(reason)")
+            }
         }
+        #expect(held(run("a", .cancelled, files: ["real.ts"]), predicted, alive: false) == nil)
+        #expect(held(run("a", .branchReady, files: ["real.ts"]), predicted, alive: false) == ["REAL.TS"])
     }
 
     @Test func itemsWaitForTheirBlockersInAFixedOrder() {

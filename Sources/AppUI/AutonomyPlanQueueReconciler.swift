@@ -17,6 +17,8 @@ import Foundation
     static let questionNoticeDelay: TimeInterval = 2 * 3600
     /// A wait for quota or a slot is told to the user after this long.
     nonisolated static let waitAlertDelay: TimeInterval = 45 * 60
+    /// How long a slot is kept free for one plan that could start.
+    static let slotReservation: TimeInterval = 90
     static let tool = "autonomy_plan_queue"
 
     private unowned let model: WorkspaceModel
@@ -37,6 +39,8 @@ import Foundation
     private var needsAnotherPass = false
     /// Alerts of this launch by plan, predecessor and reason, with the start of the trouble they told about.
     private var alerted: [String: Date] = [:]
+    /// Since when each plan could start at once.
+    private var launchableSince: [String: Date] = [:]
     private var enrichment: Task<Void, Never>?
     private var runner: AgentGenerationRunner?
 
@@ -156,6 +160,22 @@ import Foundation
                 && control.pausedReason?.isAutoResumableByQueue == true
         }
         .sorted { ($0.value.transientWaitSince ?? .distantPast, $0.key) < ($1.value.transientWaitSince ?? .distantPast, $1.key) }.map(\.key)
+    }
+
+    /// Slots that the backlog leaves to plans which the next pass would start: one per project, and none for a plan that did not start
+    /// within `slotReservation`. Only reads; it starts no pass, so the backlog executor may ask during its own.
+    func readyLaunchablePlanDemand(now: Date) -> Int {
+        guard isReady, mayWork else { launchableSince = [:]; return 0 }
+        var ready: [String: UUID] = [:]
+        for planKey in queuedPlans() { if let project = launchableProject(planKey, now: now) { ready[planKey] = project } }
+        launchableSince = ready.reduce(into: [:]) { $0[$1.key] = launchableSince[$1.key] ?? now }
+        return Set(ready.filter { now.timeIntervalSince(launchableSince[$0.key] ?? now) < Self.slotReservation }.values).count
+    }
+    private func launchableProject(_ planKey: String, now: Date) -> UUID? {
+        let control = model.handoffPlanControl(for: planKey)
+        guard let project = control.queuedForProjectID, control.pausedReason != .queuedQuotaWait || control.resumeAfter.map({ $0 > now }) != true,
+              predecessor(of: planKey) == .ended, !isProjectTaken(project, by: planKey), !mustYield(planKey, in: project) else { return nil }
+        return project
     }
 
     private func load(_ planKey: String) -> HandoffPlan? {
@@ -749,13 +769,6 @@ extension HandoffPlanControl {
         let control = handoffPlanControl(for: planID)
         return control.userPriority ?? (control.coordinatorManagedAutoAdvance != true)
     }
-    /// When the user's own chats leave the project folder to a run without the user; nil when none works there or did so lately.
-    func userHoldEnd(projectID: UUID, now: Date) -> Date? {
-        state.chats.filter { $0.projectID == projectID && $0.worktree == nil && isUserWork($0) }
-            .map { (isChatIdleForAutoAdvance($0.id) && !isSending(threadID: $0.id) ? $0.updated : now).addingTimeInterval(Self.userChatHold) }
-            .filter { $0 > now }.max()
-    }
-    private static let userChatHold: TimeInterval = 5 * 60
 
     /// Plans that wait for the user because the queue cannot go on.
     var queueBlockedHandoffPlans: [HandoffPlan] {

@@ -40,6 +40,8 @@ struct AutonomyDecisionsModalView: View {
     /// The option picked for each question, by `answerKey`; without one, the recommendation counts.
     @State private var answers: [String: [Int: Int]] = [:]
     @State private var errors: [String: String] = [:]
+    /// What happened to the item that was just handed to the coordinator; it has left the review.
+    @State private var notice: String?
     @State private var busy: Set<String> = []
     @State private var questions: [String: String] = [:]
     /// Messages sent to the coordinator from here, by entry.
@@ -71,6 +73,7 @@ struct AutonomyDecisionsModalView: View {
                 .id(item.id)
                 Divider()
                 VStack(alignment: .leading, spacing: .ui(10)) {
+                    noticeBanner
                     if let error = errors[item.id] {
                         Text(verbatim: error).font(.ui(.caption)).foregroundStyle(AppPalette.problemInk).lineLimit(3).fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
@@ -82,11 +85,20 @@ struct AutonomyDecisionsModalView: View {
             } else {
                 topBar { EmptyView() }
                 Divider()
+                noticeBanner.padding(.horizontal, .ui(20)).padding(.top, .ui(14))
                 finished(remaining: items.count)
             }
         }
         .frame(minWidth: 560, idealWidth: 680, maxWidth: .infinity, minHeight: 460, idealHeight: 580, maxHeight: .infinity)
         .onChange(of: live, initial: true) { _, live in queue.update(live: live) }
+    }
+
+    @ViewBuilder private var noticeBanner: some View {
+        if let notice {
+            Text(verbatim: notice).font(.ui(.caption)).foregroundStyle(AppPalette.attentionInk).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, .ui(12)).padding(.vertical, .ui(8))
+                .background(AppPalette.attentionWash, in: RoundedRectangle(cornerRadius: 8))
+        }
     }
 
     // MARK: Top bar
@@ -371,6 +383,10 @@ struct AutonomyDecisionsModalView: View {
 
     @ViewBuilder private func primaryActions(_ item: AutonomyDecisionItem) -> some View {
         switch item {
+        case .backlog(let entry, _) where entry.protection == .confirmedProtected:
+            primary(L10n.text("Запустить через координатора", "Run via Coordinator")) { runViaCoordinator(entry, item) }
+                .help(L10n.text("Задача меняет защищённые файлы, поэтому сама она не запустится. Координатор получит её и подготовит запуск.",
+                                "The item changes protected files, so it does not start by itself. The coordinator gets it and prepares the launch."))
         case .backlog(let entry, _):
             primary(L10n.text("Одобрить и дальше →", "Approve & Next →")) { decide(entry, .ready, item) }
                 .help(AutonomyDecisionsView.readyHelp(model.project(entry.projectID)?.resolvedAutonomyMode ?? .off))
@@ -394,6 +410,15 @@ struct AutonomyDecisionsModalView: View {
         Button(title, action: action).buttonStyle(AppButtonStyle(kind: .primary, compact: true)).keyboardShortcut(.return, modifiers: .command)
     }
 
+    private func runViaCoordinator(_ entry: AutonomyBacklogDecisionEntry, _ item: AutonomyDecisionItem) {
+        let note = Self.decisionNote(entry.spec?.decisionQuestions ?? [], answers: answers[Self.answerKey(entry)] ?? [:])
+        run(item) { notice = Self.handoverNotice(isQueued: try await model.runBacklogItemViaCoordinator(entry, note: note)) }
+    }
+    static func handoverNotice(isQueued: Bool, language: AppLanguage = L10n.language) -> String {
+        isQueued ? L10n.text("Координатор занят. Задача в очереди и уйдёт к нему после текущего ответа.", "The coordinator is busy. The item is queued and goes out after the current reply.", language: language)
+            : L10n.text("Задача передана координатору.", "The item was handed to the coordinator.", language: language)
+    }
+
     private func decide(_ entry: AutonomyBacklogDecisionEntry, _ status: AutonomyBacklogStatus, _ item: AutonomyDecisionItem) {
         let note = status == .ready ? Self.decisionNote(entry.spec?.decisionQuestions ?? [], answers: answers[Self.answerKey(entry)] ?? [:]) : nil
         run(item) {
@@ -407,7 +432,7 @@ struct AutonomyDecisionsModalView: View {
 
     private func run(_ item: AutonomyDecisionItem, _ action: @escaping () async throws -> Void) {
         guard busy.insert(item.id).inserted else { return }
-        errors[item.id] = nil
+        errors[item.id] = nil; notice = nil
         Task {
             defer { busy.remove(item.id) }
             do {

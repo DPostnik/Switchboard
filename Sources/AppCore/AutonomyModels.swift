@@ -332,11 +332,17 @@ public struct AutonomyTaskSpec: Codable, Hashable, Sendable {
     public var requiresDevEnvFiles: Bool
     public var touchesProtectedPaths: Bool
     public var effort: String?
+    /// The rules that judged the spec. Nil: before version 2, when Switchboard's own list of protected files could be missing.
+    public var specVersion: Int?
+    public static let currentSpecVersion = 2
+    public var isOutdated: Bool { (specVersion ?? 1) < Self.currentSpecVersion }
     public init(summary: String, predictedFiles: [String] = [], touchedModules: [String] = [], decisionQuestions: [AutonomyDecisionQuestion] = [],
-                keychainHints: [AutonomyKeychainHint] = [], requiresDevEnvFiles: Bool = false, touchesProtectedPaths: Bool = false, effort: String? = nil) {
+                keychainHints: [AutonomyKeychainHint] = [], requiresDevEnvFiles: Bool = false, touchesProtectedPaths: Bool = false, effort: String? = nil,
+                specVersion: Int? = nil) {
         self.summary = summary; self.predictedFiles = predictedFiles; self.touchedModules = touchedModules
         self.decisionQuestions = decisionQuestions; self.keychainHints = keychainHints
         self.requiresDevEnvFiles = requiresDevEnvFiles; self.touchesProtectedPaths = touchesProtectedPaths; self.effort = effort
+        self.specVersion = specVersion
     }
 }
 
@@ -371,12 +377,16 @@ public struct AutonomyBacklogWorkItem: Codable, Hashable, Sendable {
     public var userDecision: AutonomyBacklogUserDecision?
     public var groomedAt: Date?
     public var updatedAt: Date
+    /// The user gave this content to the coordinator, so the executor never starts it.
+    public var routedToCoordinatorAt: Date?
     public init(itemKey: String, projectID: UUID, source: String, section: String?, title: String, contentHash: String,
                 backlogStatus: AutonomyBacklogStatus, statusProvenance: AutonomyBacklogProvenance, phase: AutonomyBacklogPhase = .pending,
-                attemptCount: Int = 0, spec: AutonomyTaskSpec? = nil, userDecision: AutonomyBacklogUserDecision? = nil, groomedAt: Date? = nil, updatedAt: Date) {
+                attemptCount: Int = 0, spec: AutonomyTaskSpec? = nil, userDecision: AutonomyBacklogUserDecision? = nil, groomedAt: Date? = nil, updatedAt: Date,
+                routedToCoordinatorAt: Date? = nil) {
         self.itemKey = itemKey; self.projectID = projectID; self.source = source; self.section = section; self.title = title
         self.contentHash = contentHash; self.backlogStatus = backlogStatus; self.statusProvenance = statusProvenance; self.phase = phase
         self.attemptCount = attemptCount; self.spec = spec; self.userDecision = userDecision; self.groomedAt = groomedAt; self.updatedAt = updatedAt
+        self.routedToCoordinatorAt = routedToCoordinatorAt
     }
 
     /// Whether the status was decided for this content, or for the content that the hub makes of the user's own decision.
@@ -437,6 +447,8 @@ public enum AutonomyBacklogExecutionState: String, Codable, Hashable, Sendable, 
         default: false
         }
     }
+    /// The independent review still needs the output of the tests.
+    public var keepsTestLog: Bool { self == .queuedForEvaluation || self == .evaluating }
     /// The run is over and its item may get another one. The partial unique index of `backlog_executions` names the same states.
     public var releasesItem: Bool {
         switch self {
@@ -581,6 +593,14 @@ public struct AutonomyBacklogRun: Codable, Hashable, Sendable {
     public var unpublishedReason: String?
     /// The restart back to the previous build.
     public var revertNonce: String?
+    /// The redacted end of the last test run, for the independent review; only while `AutonomyBacklogExecutionState.keepsTestLog`.
+    public var lastTestLog: String?
+    /// The checks passed, but no other provider judged the change.
+    public var skippedReview: Bool?
+    /// What the last independent review said.
+    public var evaluationSummary: String?
+    /// Since when no independent reviewer has been available.
+    public var reviewQuotaWaitSince: Date?
     public let createdAt: Date
     public var updatedAt: Date
     public init(runID: UUID = UUID(), itemKey: String, projectID: UUID, contentHash: String, epoch: Int = 0, state: AutonomyBacklogExecutionState = .queued,

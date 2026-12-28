@@ -2083,7 +2083,7 @@ public actor ACPIntegration: AgentIntegration {
         case .turnProgress: (instructions, defaultEffort) = (TurnProgress.instructions(language: language), AntigravityProfile.progressSummaryEffort)
         case .planReview: (instructions, defaultEffort) = (PlanReview.plainTextInstructions(language: language), "high")
         case .autonomyIncidentTriage: (instructions, defaultEffort) = (AutonomyIncidentTriage.instructions(language: language), AntigravityProfile.defaultEffort)
-        case .autonomyFixEvaluate: (instructions, defaultEffort) = (AutonomyFixEvaluator.instructions(language: language), AntigravityProfile.defaultEffort)
+        case .autonomyFixEvaluate: (instructions, defaultEffort) = (AutonomyFixEvaluator.instructions(for: request.historicalInput, language: language), AntigravityProfile.defaultEffort)
         case .autonomyBacklogGroom: (instructions, defaultEffort) = (AutonomyBacklogGroomer.instructions(language: language), AntigravityProfile.defaultEffort)
         case .coordinatorWakeupTriage: (instructions, defaultEffort) = (CoordinatorWakeupTriage.instructions(language: language), "low")
         case .coordinatorTakeoverTriage: (instructions, defaultEffort) = (CoordinatorTakeoverTriage.instructions(language: language), "low")

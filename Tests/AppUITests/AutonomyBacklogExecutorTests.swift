@@ -154,10 +154,10 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
     }
     /// What the ledger knows about an item: by default, that the user confirmed its content as `ready`.
     @discardableResult func confirm(_ title: String = "Fix", files: [String] = ["A.swift"], status: AutonomyBacklogStatus = .ready, by provenance: AutonomyBacklogProvenance = .userUI,
-                                    hash: String? = nil) async throws -> AutonomyBacklogWorkItem {
+                                    hash: String? = nil, effort: String? = nil) async throws -> AutonomyBacklogWorkItem {
         let item = try #require(try await list().items.first { $0.title == title })
         let row = AutonomyBacklogWorkItem(itemKey: item.itemKey, projectID: project.id, source: item.source, section: item.section, title: title, contentHash: hash ?? item.contentHash,
-                                          backlogStatus: status, statusProvenance: provenance, spec: .init(summary: "Do it", predictedFiles: files), updatedAt: Date())
+                                          backlogStatus: status, statusProvenance: provenance, spec: .init(summary: "Do it", predictedFiles: files, effort: effort), updatedAt: Date())
         try await ledger.upsertBacklogWorkItem(row)
         return row
     }
@@ -333,6 +333,94 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         try await executor.retryRun(old.runID)
         try await fixture.eventually { executor.runs.first?.runID != old.runID && executor.runs.first?.state == .branchReadyUnverified }
         #expect(executor.runs.first?.contentHash == edited.contentHash && executor.runs.first?.isSupersededContent == false && fixture.worked.count == 2)
+        await fixture.finish()
+    }
+
+    @Test func anItemWithProtectedFilesOrGivenToTheCoordinatorNeverStarts() async throws {
+        let fixture = try await Fixture(["Protected", "Routed"]), executor = fixture.executor
+        // The spec was judged without this list.
+        try await fixture.confirm("Protected", files: ["AGENTS.md"])
+        let routed = try await fixture.confirm("Routed", files: ["B.swift"])
+        #expect(try await fixture.ledger.routeBacklogItemToCoordinator(itemKey: routed.itemKey, expectedContentHash: routed.contentHash))
+        #expect(try await !fixture.ledger.routeBacklogItemToCoordinator(itemKey: routed.itemKey, expectedContentHash: routed.contentHash))
+        try await fixture.start()
+        let run = try await fixture.reach(.quarantined)
+        try await fixture.look()
+        #expect(run.quarantineReason == .protectedPathsPredicted && executor.runs.count == 1 && fixture.worked.isEmpty)
+        #expect(!executor.waiting.contains { $0.itemKey == routed.itemKey })
+        let own = Run(itemKey: routed.itemKey, projectID: fixture.project.id, contentHash: routed.contentHash, baseBranch: "main", baseSHA: fixture.base, createdAt: Date())
+        #expect(try await fixture.ledger.claimBacklogRun(own) == .notConfirmed)
+        await fixture.finish()
+    }
+
+    @Test func aStoppedRunFreesTheQueueOnceItsWorkerHasEnded() async throws {
+        let fixture = try await Fixture(["One", "Two"]), executor = fixture.executor, model = fixture.model
+        let stopped = try await fixture.store(.quarantined, title: "One") { $0.clonePath = fixture.root.path; $0.quarantineReason = .uncertainOutcome; $0.chatID = "w"; $0.updatedAt = Date().addingTimeInterval(-61) }
+        try await fixture.confirm("Two", files: ["B.swift"])
+        model.runs["w"] = ChatRunState(running: true, turnID: "t", queuePaused: false)
+        try await fixture.start()
+        try await fixture.look()
+        #expect(fixture.worked.isEmpty && executor.waiting.map(\.reason) == [.conflict(title: "One")])
+        model.runs["w"] = nil
+        executor.workerStopGrace = 3600
+        try await fixture.look()
+        #expect(fixture.worked.isEmpty)
+        executor.workerStopGrace = 60
+        executor.reconcile()
+        try await fixture.eventually { executor.runs.contains { $0.runID != stopped.runID && $0.state == .branchReadyUnverified } }
+        await fixture.finish()
+    }
+
+    @Test func theUsersOwnChatInTheProjectHoldsNoItem() async throws {
+        let fixture = try await Fixture(), model = fixture.model
+        try await fixture.confirm()
+        var chat = Chat(session: .init(connection: fixture.connection, nativeID: "own"), projectID: fixture.project.id, title: "Mine", model: "m")
+        chat.id = "own"; chat.updated = Date()
+        model.state.chats.append(chat)
+        model.runs["own"] = ChatRunState(running: true, turnID: "t", queuePaused: false)
+        try await fixture.start()
+        try await fixture.reach(.branchReadyUnverified)
+        #expect(fixture.worked.count == 1)
+        await fixture.finish()
+    }
+
+    @Test(arguments: [(Provider.claude, "light", "low"), (.claude, "medium", "medium"), (.claude, "heavy", "high"), (.acp, "light", "low"), (.acp, "heavy", "medium")])
+    func theSizeOfTheTaskReachesTheAgentAsAnEffort(_ provider: Provider, _ size: String, _ effort: String) async throws {
+        let fixture = try await Fixture(profile: provider.profile), model = fixture.model
+        // An effort that the model does not list gives way to the default.
+        model.state.projects[0].setChatModel(ModelChoice(effort: "medium"), agent: fixture.connection.agent.rawValue)
+        try await fixture.confirm(effort: size)
+        var sent: [String] = []
+        fixture.work = { [weak fixture] run in
+            guard let fixture, let id = run.chatID, let index = model.chatIndex(id) else { return .uncertain }
+            sent.append(model.dispatchEffort(model.state.chats[index]))
+            // The first turn changes nothing, so a second one follows in the same chat, as an older build stored it.
+            guard sent.count > 1 else { model.state.chats[index].effort = size; return .finished }
+            try fixture.edit(run)
+            return .finished
+        }
+        try await fixture.start()
+        let run = try await fixture.reach(.branchReadyUnverified)
+        #expect(sent.first == effort && sent.count == 2 && fixture.worked.map(\.chatID) == [run.chatID, run.chatID])
+        // What the model does not list is never sent.
+        #expect(sent.last == (provider == .acp && size == "heavy" ? "" : effort))
+
+        // After a restart the stored chat gives the same.
+        try await model.store.save(model.state)
+        let restored = try #require(try await model.store.load().chats.first { $0.id == run.chatID })
+        #expect(restored.effort == size && model.dispatchEffort(restored) == sent.last)
+        await fixture.finish()
+    }
+
+    @Test func theEffortOfAnOrdinaryChatIsSentAsPicked() async throws {
+        let fixture = try await Fixture(), model = fixture.model
+        var chat = Chat(session: .init(connection: fixture.connection, nativeID: "own"), projectID: fixture.project.id, title: "Mine", model: "")
+        chat.id = "own"
+        model.state.chats = [chat]
+        for effort in ["low", "medium", "high", "max"] {
+            model.setEffort(effort, chatAt: 0)
+            #expect(model.state.chats[0].effort == effort && model.dispatchEffort(model.state.chats[0]) == effort, "\(effort)")
+        }
         await fixture.finish()
     }
 
@@ -952,6 +1040,43 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         await fixture.finish()
     }
 
+    // MARK: Checks and review
+
+    @Test func theCompilerProcessesOfOneBuildAreNoHeavyTasks() {
+        #expect(Executor.countHeavyTasks(["/usr/bin/swiftc a.swift", "swiftc", "codex swift build", "/usr/bin/swift-frontend -c"]) == 0)
+        #expect(Executor.countHeavyTasks(["/usr/bin/swift test --filter A", "xcodebuild -scheme A", "/usr/bin/python3 scripts/swift-task.py test"]) == 3)
+    }
+
+    @Test func onlyAnotherProviderMayGiveTheNextOpinion() async throws {
+        let worker = AgentConnectionID.appClaude, codex = AgentConnectionID.originalCodex, gemini = AgentConnectionID(agent: .antigravity, id: UUID()), second = AgentConnectionID(agent: worker.agent, id: UUID())
+        let candidates = [worker, codex, second, gemini].map { AutonomyQuotaRouter.Candidate(connection: $0, model: "m", quota: .allowed) }
+        // An unreadable answer is `confirmed`, and a timeout is `uncertain`.
+        for delivery in [AgentFailure.Delivery.confirmed, .uncertain] {
+            var asked: [AgentConnectionID] = []
+            let answer = try await Executor.firstOpinion(candidates, worker: worker) { target -> String? in
+                asked.append(target.connection)
+                if target.connection == codex { throw AgentOperationFailure(rejection: nil, failure: .init(delivery: delivery, diagnostic: "x")) }
+                return "ok"
+            }
+            #expect(answer == "ok" && asked == [codex, gemini])
+        }
+        var asked = 0
+        await #expect(throws: (any Error).self) { try await Executor.firstOpinion(Array(candidates.prefix(1)), worker: worker) { _ -> String? in asked += 1; return "ok" } }
+        #expect(asked == 0)
+    }
+
+    @Test func aBranchThatWaitsForADayIsMentionedOnce() async throws {
+        let fixture = try await Fixture(["Old", "New"]), executor = fixture.executor
+        let old = try await fixture.store(.branchReady, title: "Old") { $0.updatedAt = Date().addingTimeInterval(-90_000) }
+        _ = try await fixture.store(.branchReady, title: "New")
+        try await fixture.start()
+        for _ in 0..<2 { try await fixture.look() }
+        let events = try await fixture.ledger.recentOverviewEvents().filter { $0.episodeKey.hasPrefix("backlog-branch-waits:") }
+        #expect(events.map(\.episodeKey) == ["backlog-branch-waits:" + old.runID.uuidString] && events.first?.kind == .digest && events.first?.needsAttention == false && events.first?.occurrences == 1)
+        #expect(executor.readyBranches.count == 2)
+        await fixture.finish()
+    }
+
     // MARK: Texts
 
     @Test func everyTextSpeaksBothLanguages() {
@@ -991,6 +1116,20 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         }
         check("stale base") { RunsView.staleBaseTitle(language: $0) }
         check("skipped review") { RunsView.skippedReviewTitle(language: $0) }
+        check("review note") { RunsView.reviewNote("1", language: $0) }
+        run.state = .branchReady
+        for isSwitchboard in [true, false] {
+            for installs in [true, false] {
+                for summary in ["ok", nil] {
+                    run.evaluationSummary = summary
+                    let branch = Executor.ReadyBranch(run: run, title: "", isVerified: summary != nil, isStaleBase: false, isSwitchboard: isSwitchboard, installs: installs)
+                    check("confirm title") { RunsView.confirmTitle(branch, language: $0) }
+                    check("confirm button") { RunsView.confirmButton(branch, language: $0) }
+                    check("confirm message") { RunsView.confirmMessage(branch, language: $0) }
+                    #expect(branch.needsConfirmation && RunsView.confirmTitle(branch, language: .english).hasPrefix("Not independently reviewed") == (summary == nil))
+                }
+            }
+        }
         check("banner") { AutonomyBlockerBanner.title(language: $0) }
         #expect(RunsView.supersededTitle(language: .russian) == "Бэклог изменён — устаревшая ветка" && RunsView.supersededTitle(language: .english) == "Backlog edited — outdated branch")
 

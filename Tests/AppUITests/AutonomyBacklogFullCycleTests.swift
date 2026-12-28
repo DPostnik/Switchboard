@@ -45,6 +45,9 @@ private typealias State = AutonomyBacklogExecutionState
     private static var failed: [Fixture] = []
     let root: URL, model: WorkspaceModel, agent: PlanModelTestAgent
     let stages = FakeStages()
+    /// Another provider than the worker's, with quota.
+    var reviewers = Executor.Reviewers(connected: [.codex], targets: [.init(connection: .originalCodex, model: "m", route: .direct)])
+    var reviewInputs: [String] = [], verdict = AgentFixEvaluation(verdict: .approve, fixesRootCause: true, testCoversFix: true, summary: "ok")
     var base = "", restarts: [AutonomousRestart] = [], worked = 0, watchdogStatus = AutonomyWatchdogStatus.current, remote: String?
 
     var executor: Executor { model.autonomyBacklogExecutor }
@@ -101,14 +104,17 @@ private typealias State = AutonomyBacklogExecutionState
     }
     private func configure(_ executor: Executor) {
         let id = project.id, list = Self.sources.appendingPathComponent("guides/permissions/protected-paths.json")
+        executor.hostFullCycleCap = false
         executor.bootSettleDelay = .zero; executor.safetyInterval = .seconds(3600); executor.watchDebounce = .milliseconds(20); executor.retryInterval = 0.25; executor.soak = 0
         executor.hostProjectID = { id }; executor.freeDisk = { _ in 1 << 40 }; executor.heavyTasks = { 0 }; executor.remoteMain = { [weak self] _ in self?.remote }
         executor.protectedPaths = { try AutonomyProtectedPaths(url: list) }
         executor.idleWindow = AutonomyRepairFixture.window(night: true); executor.readyForRestart = { true }
         executor.verification = stages
-        executor.evaluationOverride = { [weak self] _ in
-            self?.stages.log.append("review")
-            return .init(verdict: .approve, fixesRootCause: true, testCoversFix: true, summary: "ok")
+        executor.reviewers = { [weak self] _ in self?.reviewers ?? .init(connected: [], targets: []) }
+        executor.evaluationOverride = { [weak self] input in
+            guard let self else { throw CancellationError() }
+            self.stages.log.append("review"); self.reviewInputs.append(input)
+            return self.verdict
         }
         executor.workerOverride = { [weak self] run, _ in
             guard let self, let clone = run.clonePath else { return .uncertain }
@@ -269,6 +275,20 @@ private typealias State = AutonomyBacklogExecutionState
         await fixture.finish()
     }
 
+    @Test(arguments: [nil, State.branchReady, .awaitingWindow]) fileprivate func theCapKeepsTheAppsOwnBranchForTheUser(_ stored: State?) async throws {
+        let fixture = try await Fixture()
+        #expect(Executor(model: fixture.model).hostFullCycleCap)
+        fixture.executor.hostFullCycleCap = true
+        if let stored { try await fixture.store(stored) } else { try await fixture.confirm() }
+        try await fixture.start()
+        try await fixture.eventually { fixture.executor.runs.first.map { $0.state == .branchReady && $0.deliveryMode == .branchOnly } == true }
+        try await fixture.look()
+        let run = try #require(fixture.executor.runs.first)
+        #expect(run.state == .branchReady && fixture.stages.builds == 0 && fixture.restarts.isEmpty && !fixture.isStaged("nonce"))
+        #expect(fixture.executor.deliveryNotices == [fixture.project.id: .hostCapped])
+        await fixture.finish()
+    }
+
     @Test func aBuildThatFailsNeverReachesTheRestart() async throws {
         for (failure, expected) in [(AutonomyVerificationFailure.commandFailed(status: 1, log: ""), State.quarantined), (.notAllowed("apple-signing"), .branchReady)] {
             let fixture = try await Fixture(), id = try await fixture.store(.branchReady)
@@ -280,6 +300,108 @@ private typealias State = AutonomyBacklogExecutionState
             #expect(fixture.stages.builds == 1 && fixture.restarts.isEmpty && fixture.deployment.holder == nil)
             await fixture.finish()
         }
+    }
+
+    // MARK: Independent review
+
+    @Test func aStoredLogReachesTheReviewAfterARestart() async throws {
+        let fixture = try await Fixture(), id = try await fixture.store(.queuedForEvaluation) { $0.lastTestLog = "Test run with 7 tests passed" }
+        try await fixture.start()
+        try await fixture.reach(.restartIssued, id)
+        #expect(fixture.stages.log == ["review", "build"] && fixture.reviewInputs.first?.hasPrefix("<backlog-task-") == true && fixture.reviewInputs.first?.contains("with 7 tests passed") == true)
+        let run = try #require(try await fixture.ledger.backlogRun(id))
+        #expect(run.lastTestLog == nil && run.evaluationSummary == "ok" && run.skippedReview == nil)
+        await fixture.finish()
+    }
+
+    enum NoReviewer: CaseIterable { case onlyTheWorkersOwn, ownHasQuota, waitedForADay }
+
+    @Test(arguments: NoReviewer.allCases) fileprivate func withoutAnotherProviderTheUserDecides(_ reason: NoReviewer) async throws {
+        let fixture = try await Fixture(), own = fixture.agent.connection
+        let target = WorkspaceModel.TurnTriageTarget(connection: own, model: "m", route: .direct)
+        fixture.reviewers = switch reason {
+        case .onlyTheWorkersOwn: .init(connected: [own.agent], targets: [target])
+        case .ownHasQuota: .init(connected: [own.agent, .codex], targets: [target])
+        case .waitedForADay: .init(connected: [.codex], targets: [])
+        }
+        let id = try await fixture.store(.queuedForEvaluation) { if reason == .waitedForADay { $0.reviewQuotaWaitSince = Date().addingTimeInterval(-90_000) } }
+        try await fixture.start()
+        let run = try await fixture.reach(.branchReady, id)
+        try await fixture.look()
+        #expect(run.skippedReview == true && run.deliveryMode == .branchOnly && run.reviewQuotaWaitSince == nil && fixture.stages.log.isEmpty && fixture.restarts.isEmpty)
+        let branch = try #require(fixture.executor.readyBranches.first)
+        #expect(branch.skippedReview && branch.needsConfirmation && branch.installs && !branch.isReviewed)
+
+        // The confirmed click takes the same way as any other build.
+        try await fixture.executor.installAndPublish(id)
+        try await fixture.reach(.restartIssued, id)
+        #expect(fixture.stages.log == ["build"] && fixture.restarts.count == 1)
+        await fixture.finish()
+    }
+
+    @Test func aReviewWaitsForQuotaAndTheCapHoldsTheInstallation() async throws {
+        let fixture = try await Fixture()
+        fixture.reviewers = .init(connected: [.codex], targets: [])
+        let id = try await fixture.store(.queuedForEvaluation)
+        try await fixture.start()
+        try await fixture.eventually { fixture.executor.run(id)?.reviewQuotaWaitSince != nil }
+        #expect(fixture.executor.run(id)?.state == .queuedForEvaluation && fixture.stages.log.isEmpty)
+        await fixture.finish()
+
+        let capped = try await Fixture(), ready = try await capped.store(.branchReady) { $0.deliveryMode = .branchOnly }
+        capped.executor.hostFullCycleCap = true
+        try await capped.start()
+        #expect(capped.executor.readyBranches.map(\.installs) == [false])
+        await #expect(throws: Executor.ActionFailure.unavailable) { try await capped.executor.installAndPublish(ready) }
+        #expect(capped.executor.run(ready)?.deliveryMode == .branchOnly && capped.stages.builds == 0)
+        await capped.finish()
+    }
+
+    @Test func aFullHourDoesNotUseUpTheDay() async throws {
+        let fixture = try await Fixture(), hour = Int(Date().timeIntervalSince1970 / 3600), id = try await fixture.store(.queuedForEvaluation)
+        for next in [hour, hour + 1] { for _ in 0..<Executor.evaluationsPerHour { _ = try await fixture.ledger.consumeAttempt("backlog-review-hour", fingerprint: "\(next)", limit: Executor.evaluationsPerHour) } }
+        try await fixture.start()
+        try await fixture.eventually { fixture.executor.run(id)?.reviewQuotaWaitSince != nil }
+        // With a limit of one, only an unused day still has a place.
+        #expect(try await fixture.ledger.consumeAttempt("backlog-review-day", fingerprint: "\(hour / 24)", limit: 1) && fixture.stages.log.isEmpty)
+        await fixture.finish()
+    }
+
+    @Test func aRefusedChangeKeepsTheReasonOfTheReview() async throws {
+        let fixture = try await Fixture(), id = try await fixture.store(.queuedForEvaluation) { $0.lastTestLog = "log" }
+        fixture.verdict = .init(verdict: .quarantine, fixesRootCause: false, testCoversFix: false, summary: "Deletes data", findings: ["Value.swift: no backup"])
+        try await fixture.start()
+        let run = try await fixture.reach(.quarantined, id)
+        #expect(run.quarantineReason == .evaluationRejected && run.evaluationSummary == "Deletes data\nValue.swift: no backup" && run.lastTestLog == nil)
+        await fixture.finish()
+    }
+
+    @Test func aDifferingListHoldsTheChecksUntilTheBaseMoves() async throws {
+        let fixture = try await Fixture(), id = try await fixture.store(.queuedForVerify), list = "guides/permissions/protected-paths.json"
+        let original = try String(contentsOf: fixture.repository.appendingPathComponent(list), encoding: .utf8), key = "protected-list-differs:" + fixture.project.id.uuidString
+        try fixture.write(list, original + "\n")
+        try await fixture.commit("list")
+        var checks = 0
+        fixture.executor.heavyTasks = { checks += 1; return 0 }
+        try await fixture.start()
+        try await fixture.eventually { fixture.executor.blockers[fixture.project.id]?.contains(.protectedListDiffers) == true }
+        try await fixture.look()
+        let before = checks
+        for _ in 0..<3 { try await Task.sleep(for: .milliseconds(300)); try await fixture.look() }
+        #expect(checks == before && fixture.executor.run(id)?.state == .queuedForVerify && fixture.stages.log.isEmpty)
+        #expect(!fixture.model.autonomyIntake.openOverviewEvents.contains { $0.episodeKey == key })
+
+        fixture.executor.differingListLimit = 0
+        for _ in 0..<2 { try await fixture.look() }
+        let event = try #require(try await fixture.ledger.overviewEvent(episodeKey: key))
+        #expect(event.kind == .queueBlocked && event.isOpen && event.occurrences == 1)
+
+        try fixture.write(list, original)
+        try await fixture.commit("list again")
+        fixture.executor.reconcile()
+        try await fixture.reach(.restartIssued, id)
+        try await fixture.eventually { try await fixture.ledger.overviewEvent(episodeKey: key)?.isOpen == false }
+        await fixture.finish()
     }
 
     // MARK: Lane
@@ -590,8 +712,10 @@ private typealias State = AutonomyBacklogExecutionState
         // What this build adds are optional keys, and a reason that an older build reads as unknown.
         let before = try #require(JSONSerialization.jsonObject(with: Data(old.utf8)) as? [String: Any]).keys
         run.awaitingWindowSince = Date(); run.unpublishedReason = "x"; run.revertNonce = "n"; run.gitIntegrity = "g"
+        #expect(run.lastTestLog == nil && run.skippedReview == nil && run.evaluationSummary == nil && run.reviewQuotaWaitSince == nil)
+        run.lastTestLog = "l"; run.skippedReview = true; run.evaluationSummary = "e"; run.reviewQuotaWaitSince = Date()
         let after = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(run)) as? [String: Any]).keys
-        #expect(Set(after).subtracting(before) == ["awaitingWindowSince", "unpublishedReason", "revertNonce", "gitIntegrity"] && Set(before).isSubset(of: after))
+        #expect(Set(after).subtracting(before) == ["awaitingWindowSince", "unpublishedReason", "revertNonce", "gitIntegrity", "lastTestLog", "skippedReview", "evaluationSummary", "reviewQuotaWaitSince"] && Set(before).isSubset(of: after))
         #expect(try JSONDecoder().decode([AutonomyBacklogQuarantineReason].self, from: Data(#"["reason of a newer build"]"#.utf8)) == [.unknown])
         let fix = #"{"incidentID":"\#(id)","fingerprint":"f","workerBaseSHA":"s","baseSHA":"s"}"#
         #expect(try JSONDecoder().decode(AutonomyFixRun.self, from: Data(fix.utf8)).awaitingWindowSince == nil)

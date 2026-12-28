@@ -435,7 +435,7 @@ public actor AutonomyLedger {
                     if row.contentHash != entry.contentHash {
                         try Self.run(db, """
                             UPDATE backlog_work_items SET backlog_status = ?, status_provenance = ?, content_hash = ?, phase = ?, attempt_count = 0,
-                                spec_json = NULL, groomed_at = NULL, updated_at = ? WHERE item_key = ?
+                                spec_json = NULL, groomed_at = NULL, routed_to_coordinator_at = NULL, updated_at = ? WHERE item_key = ?
                             """, [.text(tag.rawValue), .text(AutonomyBacklogProvenance.fileTag.rawValue), .text(entry.contentHash),
                                   .text(AutonomyBacklogPhase.pending.rawValue), .real(now), .text(key)])
                     } else if row.statusProvenance == .fileTag, row.backlogStatus != tag, row.phase == .pending || tag != .raw {
@@ -459,13 +459,14 @@ public actor AutonomyLedger {
     public static let maximumGroomingAttempts = 2
 
     /// Claims an item for one grooming pass. False: another pass has it, its content changed, or it is not a raw item any more.
-    public func beginBacklogGrooming(itemKey: String, expectedContentHash: String, now: Date = Date()) throws -> Bool {
+    /// `again` claims an item that is already prepared; it keeps its status and spec until a new result replaces them.
+    public func beginBacklogGrooming(itemKey: String, expectedContentHash: String, again: Bool = false, now: Date = Date()) throws -> Bool {
         try transaction { db in
             try Self.run(db, """
                 UPDATE backlog_work_items SET phase = ?, updated_at = ? WHERE item_key = ? AND content_hash = ? AND phase = ? AND attempt_count < ?
-                    AND backlog_status = ? AND status_provenance = ? AND orphaned_at IS NULL
+                    AND backlog_status \(again ? "!=" : "=") ? AND status_provenance = ? AND orphaned_at IS NULL AND routed_to_coordinator_at IS NULL
                 """, [.text(AutonomyBacklogPhase.grooming.rawValue), .real(now), .text(itemKey), .text(expectedContentHash),
-                      .text(AutonomyBacklogPhase.pending.rawValue), .int(Self.maximumGroomingAttempts),
+                      .text((again ? AutonomyBacklogPhase.groomed : .pending).rawValue), .int(Self.maximumGroomingAttempts),
                       .text(AutonomyBacklogStatus.raw.rawValue), .text(AutonomyBacklogProvenance.fileTag.rawValue)])
             return sqlite3_changes(db) > 0
         }
@@ -497,10 +498,12 @@ public actor AutonomyLedger {
                 }
             }
             try Self.run(db, """
-                UPDATE backlog_work_items SET backlog_status = ?, status_provenance = ?, phase = ?, spec_json = ?, groomed_at = ?, updated_at = ?
+                UPDATE backlog_work_items SET backlog_status = ?, status_provenance = ?, phase = ?, spec_json = ?, groomed_at = ?, updated_at = ?,
+                    attempt_count = CASE WHEN backlog_status = ? THEN attempt_count ELSE ? END
                 WHERE item_key = ? AND content_hash = ? AND phase = ? AND status_provenance = ?
                 """, [.text(evaluation.status.rawValue), .text(provenance.rawValue), .text(AutonomyBacklogPhase.groomed.rawValue),
-                      .text(spec), .real(now), .real(now), .text(itemKey), .text(expectedContentHash),
+                      .text(spec), .real(now), .real(now), .text(AutonomyBacklogStatus.raw.rawValue), .int(Self.maximumGroomingAttempts),
+                      .text(itemKey), .text(expectedContentHash),
                       .text(AutonomyBacklogPhase.grooming.rawValue), .text(AutonomyBacklogProvenance.fileTag.rawValue)])
             guard sqlite3_changes(db) > 0 else { return nil }
             if provenance == .groomerReadyLight {
@@ -549,6 +552,37 @@ public actor AutonomyLedger {
             return sqlite3_changes(db) > 0
         }
     }
+    /// Stores a spec that was judged again without a model. One that now touches protected files loses the `ready` that only the app gave it.
+    /// False and unchanged when the item changed meanwhile.
+    public func updateBacklogSpec(itemKey: String, expectedContentHash: String, from old: AutonomyTaskSpec, to spec: AutonomyTaskSpec, now: Date = Date()) throws -> Bool {
+        try transaction { db in
+            guard var item = try Self.backlogItems(db, where: "item_key = ? AND orphaned_at IS NULL", [.text(itemKey)]).first,
+                  item.contentHash == expectedContentHash, item.spec == old else { return false }
+            item.spec = spec; item.updatedAt = now
+            if spec.touchesProtectedPaths, item.statusProvenance == .groomerReady || item.statusProvenance == .groomerReadyLight {
+                item.backlogStatus = .needsDecision; item.statusProvenance = .fileTag
+            }
+            try Self.upsert(db, item)
+            return true
+        }
+    }
+    /// Gives an item to the coordinator, once per content. False: it changed, was given already, or a run has it.
+    public func routeBacklogItemToCoordinator(itemKey: String, expectedContentHash: String, now: Date = Date()) throws -> Bool {
+        try transaction { db in
+            guard var item = try Self.backlogItems(db, where: "item_key = ? AND orphaned_at IS NULL", [.text(itemKey)]).first,
+                  item.covers(expectedContentHash), item.routedToCoordinatorAt == nil,
+                  try Self.backlogRuns(db, where: "item_key = ? AND state NOT IN (\(Self.releasedStates))", [.text(itemKey)]).isEmpty else { return false }
+            item.routedToCoordinatorAt = now; item.updatedAt = now
+            try Self.upsert(db, item)
+            return true
+        }
+    }
+    /// The coordinator did not get the item after all.
+    public func returnBacklogItemFromCoordinator(itemKey: String, now: Date = Date()) throws {
+        try transaction { db in
+            try Self.run(db, "UPDATE backlog_work_items SET routed_to_coordinator_at = NULL, updated_at = ? WHERE item_key = ?", [.real(now), .text(itemKey)])
+        }
+    }
     private static func utcDayKey(_ date: Date) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
@@ -564,10 +598,15 @@ public actor AutonomyLedger {
         default: throw failure
         }
     }
-    /// Counts a failed pass; the last one leaves the item `failed` until its content changes.
+    /// Counts a failed pass; the last one leaves the item `failed` until its content changes. An item that was prepared before keeps that
+    /// result and is not prepared again.
     public func failBacklogGrooming(itemKey: String, expectedContentHash: String, now: Date = Date()) throws -> Bool {
-        try finishGrooming(itemKey, expectedContentHash, "phase = CASE WHEN attempt_count + 1 >= ? THEN ? ELSE ? END, attempt_count = attempt_count + 1, updated_at = ?",
-                           [.int(Self.maximumGroomingAttempts), .text(AutonomyBacklogPhase.failed.rawValue), .text(AutonomyBacklogPhase.pending.rawValue), .real(now)])
+        let raw = Value.text(AutonomyBacklogStatus.raw.rawValue), limit = Value.int(Self.maximumGroomingAttempts)
+        return try finishGrooming(itemKey, expectedContentHash, """
+            phase = CASE WHEN backlog_status != ? THEN ? WHEN attempt_count + 1 >= ? THEN ? ELSE ? END,
+            attempt_count = CASE WHEN backlog_status != ? THEN ? ELSE attempt_count + 1 END, updated_at = ?
+            """, [raw, .text(AutonomyBacklogPhase.groomed.rawValue), limit, .text(AutonomyBacklogPhase.failed.rawValue),
+                  .text(AutonomyBacklogPhase.pending.rawValue), raw, limit, .real(now)])
     }
     private func finishGrooming(_ itemKey: String, _ contentHash: String, _ assignments: String, _ values: [Value]) throws -> Bool {
         try transaction { db in
@@ -579,8 +618,9 @@ public actor AutonomyLedger {
     /// Gives back items whose grooming was cancelled, or ended with the app. It counts as no attempt.
     public func returnGrooming(now: Date = Date()) throws {
         try transaction { db in
-            try Self.run(db, "UPDATE backlog_work_items SET phase = ?, updated_at = ? WHERE phase = ?",
-                         [.text(AutonomyBacklogPhase.pending.rawValue), .real(now), .text(AutonomyBacklogPhase.grooming.rawValue)])
+            try Self.run(db, "UPDATE backlog_work_items SET phase = CASE WHEN backlog_status = ? THEN ? ELSE ? END, updated_at = ? WHERE phase = ?",
+                         [.text(AutonomyBacklogStatus.raw.rawValue), .text(AutonomyBacklogPhase.pending.rawValue), .text(AutonomyBacklogPhase.groomed.rawValue),
+                          .real(now), .text(AutonomyBacklogPhase.grooming.rawValue)])
         }
     }
 
@@ -668,7 +708,7 @@ public actor AutonomyLedger {
         guard active.allSatisfy({ $0.runID == oldID }) else { return .alreadyActive }
         guard try completedOutcome(db, itemKey: run.itemKey, contentHash: run.contentHash) == nil else { return .alreadyCompleted }
         let item = try backlogItems(db, where: "item_key = ? AND project_id = ? AND orphaned_at IS NULL", [.text(run.itemKey), .text(run.projectID.uuidString)]).first
-        guard let item, item.covers(run.contentHash), item.backlogStatus == .ready else { return .notConfirmed }
+        guard let item, item.covers(run.contentHash), item.backlogStatus == .ready, item.routedToCoordinatorAt == nil else { return .notConfirmed }
         if item.statusProvenance.isUserConfirmed { return nil }
         if item.statusProvenance == .groomerReadyLight, allowAutoReadyLight,
            let groomedAt = item.groomedAt, autoReadyLightEnabledAt.map({ groomedAt >= $0 }) ?? true {
@@ -721,20 +761,21 @@ public actor AutonomyLedger {
         func json(_ value: (some Encodable)?) throws -> String? { try value.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) } }
         try run(db, """
             INSERT INTO backlog_work_items (item_key, project_id, source, section, title, content_hash, backlog_status, status_provenance, phase,
-                attempt_count, spec_json, user_decision_json, groomed_at, updated_at, orphaned_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)
+                attempt_count, spec_json, user_decision_json, groomed_at, updated_at, routed_to_coordinator_at, orphaned_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)
             ON CONFLICT(item_key) DO UPDATE SET project_id = excluded.project_id, source = excluded.source, section = excluded.section,
                 title = excluded.title, content_hash = excluded.content_hash, backlog_status = excluded.backlog_status,
                 status_provenance = excluded.status_provenance, phase = excluded.phase, attempt_count = excluded.attempt_count,
                 spec_json = excluded.spec_json, user_decision_json = excluded.user_decision_json, groomed_at = excluded.groomed_at,
-                updated_at = excluded.updated_at, orphaned_at = NULL
+                updated_at = excluded.updated_at, routed_to_coordinator_at = excluded.routed_to_coordinator_at, orphaned_at = NULL
             """, [.text(item.itemKey), .text(item.projectID.uuidString), .text(item.source), .text(item.section), .text(item.title), .text(item.contentHash),
                   .text(item.backlogStatus.rawValue), .text(item.statusProvenance.rawValue), .text(item.phase.rawValue), .int(item.attemptCount),
-                  .text(try json(item.spec)), .text(try json(item.userDecision)), item.groomedAt.map(Value.real) ?? .text(nil), .real(item.updatedAt)])
+                  .text(try json(item.spec)), .text(try json(item.userDecision)), item.groomedAt.map(Value.real) ?? .text(nil), .real(item.updatedAt),
+                  item.routedToCoordinatorAt.map(Value.real) ?? .text(nil)])
     }
     private static func backlogItems(_ db: OpaquePointer, where condition: String, _ values: [Value]) throws -> [AutonomyBacklogWorkItem] {
         let statement = try prepare(db, """
             SELECT item_key, project_id, source, section, title, content_hash, backlog_status, status_provenance, phase, attempt_count,
-                spec_json, user_decision_json, groomed_at, updated_at FROM backlog_work_items WHERE \(condition)
+                spec_json, user_decision_json, groomed_at, updated_at, routed_to_coordinator_at FROM backlog_work_items WHERE \(condition)
             """, values)
         defer { sqlite3_finalize(statement) }
         func text(_ index: Int32) -> String? { sqlite3_column_text(statement, index).map { String(cString: $0) } }
@@ -752,7 +793,7 @@ public actor AutonomyLedger {
             result.append(AutonomyBacklogWorkItem(itemKey: key, projectID: project, source: text(2) ?? "", section: text(3), title: text(4) ?? "",
                                                    contentHash: text(5) ?? "", backlogStatus: known(6), statusProvenance: known(7), phase: known(8),
                                                    attemptCount: Int(sqlite3_column_int64(statement, 9)), spec: json(10), userDecision: json(11),
-                                                   groomedAt: date(12), updatedAt: date(13) ?? .distantPast))
+                                                   groomedAt: date(12), updatedAt: date(13) ?? .distantPast, routedToCoordinatorAt: date(14)))
         }
     }
 
@@ -1043,15 +1084,16 @@ public actor AutonomyLedger {
             CREATE TABLE IF NOT EXISTS takeover_triages (chat_id TEXT NOT NULL, turn_id TEXT NOT NULL, status TEXT NOT NULL, verdict TEXT,
                 decided_at REAL NOT NULL, attempt_count INTEGER NOT NULL DEFAULT 1, audit_chat_id TEXT, PRIMARY KEY (chat_id, turn_id));
             """)
-        try Self.addBacklogItemToDeployments(db)
+        try Self.addColumn(db, "deployments", "backlog_item_key", "TEXT")
+        try Self.addColumn(db, "backlog_work_items", "routed_to_coordinator_at", "REAL")
         connection = opened
         return db
     }
 
-    /// Builds before backlog runs name every column they read and write, so they keep working with the new one.
-    private static func addBacklogItemToDeployments(_ db: OpaquePointer) throws {
+    /// Older builds name every column they read and write, so they keep working with a new one.
+    private static func addColumn(_ db: OpaquePointer, _ table: String, _ column: String, _ type: String) throws {
         func exists() throws -> Bool {
-            let statement = try prepare(db, "SELECT 1 FROM pragma_table_info('deployments') WHERE name = 'backlog_item_key'", [])
+            let statement = try prepare(db, "SELECT 1 FROM pragma_table_info(?) WHERE name = ?", [.text(table), .text(column)])
             defer { sqlite3_finalize(statement) }
             let step = sqlite3_step(statement)
             guard step == SQLITE_ROW || step == SQLITE_DONE else { throw failure }
@@ -1061,7 +1103,7 @@ public actor AutonomyLedger {
         try exec(db, "BEGIN IMMEDIATE")
         do {
             // Another process may have added it before the lock.
-            if try !exists() { try exec(db, "ALTER TABLE deployments ADD COLUMN backlog_item_key TEXT") }
+            if try !exists() { try exec(db, "ALTER TABLE \(table) ADD COLUMN \(column) \(type)") }
             try exec(db, "COMMIT")
         } catch { sqlite3_exec(db, "ROLLBACK", nil, nil, nil); throw error }
     }

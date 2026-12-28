@@ -163,6 +163,35 @@ private let realHelper: ExternalSandboxHelper? = {
         await fixture.finish()
     }
 
+    @Test func onlyAPassedRunWithTestsIsAProof() {
+        let passed = ["Test run with 12 tests in 2 suites passed", "Test Suite 'All tests' passed at 2026-12-28 10:00:00.000.\n\t Executed 3 tests, with 0 failures (0 unexpected) in 0.1 (0.2) seconds",
+                      "Test Suite 'Selected tests' passed at 10:00.\n\t Executed 1 test, with 0 failures (0 unexpected)"]
+        // The end that is kept for people no longer holds the summary.
+        for output in passed { #expect(Runner.provesTests("Building\n" + output + "\n" + String(repeating: "warning: noise\n", count: 2000)), "\(output)") }
+        for output in ["", "Test run with 0 tests passed", "Test Suite 'All tests' passed at 10:00.\n\t Executed 0 tests, with 0 failures", "Test Suite 'All tests' failed at 10:00.\n\t Executed 3 tests, with 1 failure",
+                       "Test Suite 'ATests' passed at 10:00.\n\t Executed 3 tests, with 0 failures"] { #expect(!Runner.provesTests(output), "\(output)") }
+    }
+
+    @Test func aChangeWithoutTestFilesRunsTheTestsOfItsModules() async throws {
+        let fixture = try await RunnerFixture(), repair = fixture.repair
+        for path in ["Tests/AppCoreTests/ATests.swift", "Tests/AppCoreTests/AgentContractTests.swift", "Tests/AppUITests/BTests.swift"] { try repair.write(path, "import Testing\n") }
+        let base = try await repair.commit("tests")
+        func filter(_ paths: [String]) async throws -> String? {
+            for path in paths { try repair.write(path, "let x = 1\n") }
+            let tree = try await AutonomyGit.snapshot(of: repair.repository.path, base: base)
+            for path in paths { try FileManager.default.removeItem(at: repair.repository.appendingPathComponent(path)) }
+            return try await Runner.testFilter(.init(incidentID: UUID(), baseSHA: base, tree: tree, title: ""), in: repair.repository.path)
+        }
+        #expect(try await filter(["Sources/AppCore/A.swift"]) == "(^|[./])(AppCoreTests)[./]")
+        #expect(try await filter(["Sources/AppUI/A.swift", "Sources/AppTranscript/B.swift", "Sources/AgentContract/C.swift"]) == "(^|[./])(AgentContractTests|AppUITests)[./]")
+        // No target of that name, and a module that nothing names.
+        #expect(try await filter(["Sources/AppCore/A.swift", "Sources/ClaudeAdapter/A.swift"]) == nil)
+        #expect(try await filter(["Sources/Other/A.swift"]) == nil)
+        await #expect(throws: Failure.noTests) { try await filter(["docs/a.md"]) }
+        #expect(!Runner.swiftTestArguments(filter: nil).contains("--filter"))
+        await fixture.finish()
+    }
+
     @Test func offlineTestsSeedSwiftPMCacheFromRepositoryWhenSharedCacheMissesDependency() async throws {
         let fixture = try await RunnerFixture()
         let emptySharedCache = fixture.repair.automation.root.appendingPathComponent("empty-swiftpm-cache", isDirectory: true)

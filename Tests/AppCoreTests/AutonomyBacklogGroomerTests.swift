@@ -166,7 +166,7 @@ private typealias Groomer = AutonomyBacklogGroomer
                 .init(action: action, summary: "S", predictedFiles: files, decisionQuestions: questions, requiresDevEnvFiles: env)
             }
             let ready = evaluate(outcome())
-            #expect(ready == .init(spec: .init(summary: "S", predictedFiles: ["Sources/A.swift"]), status: .ready, provenance: .groomerReady, isAutoReadyLightEligible: false))
+            #expect(ready == .init(spec: .init(summary: "S", predictedFiles: ["Sources/A.swift"], specVersion: 2), status: .ready, provenance: .groomerReady, isAutoReadyLightEligible: false))
             // Ready is a proposal: the item still waits for the user.
             let item = AutonomyBacklogWorkItem(itemKey: "k", projectID: project.id, source: "local", section: nil, title: "Fix", contentHash: "h", backlogStatus: ready.status,
                                                statusProvenance: ready.provenance, phase: .groomed, updatedAt: now)
@@ -183,6 +183,36 @@ private typealias Groomer = AutonomyBacklogGroomer
                             evaluate(outcome(files: ["Sources/A.swift", "../x"])), evaluate(outcome(env: true))]
             for (index, evaluation) in doubtful.enumerated() { #expect(evaluation.status == .needsDecision && evaluation.provenance == .fileTag && !evaluation.isAutoReadyLightEligible, "\(index)") }
         }
+    }
+
+    @Test func theSizeOfATaskBecomesAnEffort() {
+        #expect(["light", "medium", "heavy", "xhigh", "", nil].map(Groomer.reasoningEffort) == ["low", "medium", "high", nil, nil, nil])
+    }
+
+    @Test func onlyTheSpecConfirmsProtectedFiles() throws {
+        let paths = try protectedPaths()
+        func assess(_ spec: AutonomyTaskSpec?, title: String = "Fix", details: String? = nil, list: AutonomyProtectedPaths? = paths, isHost: Bool = true) -> Groomer.ProtectedPathAssessment {
+            Groomer.protectedPathAssessment(item: (title, details), spec: spec, protectedPaths: list, isHost: isHost)
+        }
+        #expect(assess(.init(summary: "S", predictedFiles: ["./Package.swift"])) == .confirmedProtected)
+        #expect(assess(.init(summary: "S", touchesProtectedPaths: true), list: nil, isHost: false) == .confirmedProtected)
+        // Known files decide over the text.
+        #expect(assess(.init(summary: "S", predictedFiles: ["Sources/A.swift"]), details: "see AGENTS.md") == .clear)
+        for text in ["edit `scripts/build-app.sh`", "(see AGENTS.md)", "crash in Sources/AppCore/AutonomyLedger.swift:42.", "**Package.swift**"] {
+            #expect(assess(nil, details: text) == .suspectedFromText && assess(.init(summary: "S"), title: text) == .suspectedFromText, "\(text)")
+            #expect(assess(nil, details: text, isHost: false) == .clear && assess(nil, details: text, list: nil) == .clear)
+        }
+        #expect(assess(nil, details: "Autonomy scripts and agents, e.g. 1.5 and/or A.swift") == .clear)
+    }
+
+    @Test func anOutdatedSpecIsJudgedAgainWithoutAModel() throws {
+        let paths = try protectedPaths()
+        let again = try #require(Groomer.reassessed(.init(summary: "S", predictedFiles: ["Package.swift"]), protectedPaths: paths))
+        #expect(again.touchesProtectedPaths && !again.isOutdated && Groomer.reassessed(again, protectedPaths: paths) == nil)
+        #expect(Groomer.reassessed(.init(summary: "S", predictedFiles: ["Sources/A.swift"]), protectedPaths: paths)?.touchesProtectedPaths == false)
+        #expect(Groomer.reassessed(.init(summary: "S"), protectedPaths: paths) == nil)
+        let old = try JSONDecoder().decode(AutonomyTaskSpec.self, from: Data(#"{"summary":"S","predictedFiles":[],"touchedModules":[],"decisionQuestions":[],"keychainHints":[],"requiresDevEnvFiles":false,"touchesProtectedPaths":false}"#.utf8))
+        #expect(old.specVersion == nil && old.isOutdated)
     }
 
     @Test func autoReadyLightCheckEnforcesDeterministicRulesAndBackwardDecoding() throws {

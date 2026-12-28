@@ -212,8 +212,12 @@ struct AutonomyDecisionsView: View {
     static func badges(_ entry: AutonomyBacklogDecisionEntry, language: AppLanguage = L10n.language) -> [String] {
         var badges: [String] = []
         if entry.isUnconfirmedReady { badges.append(L10n.text("[ready] в файле не подтверждён тобой", "[ready] in the file, not confirmed by you", language: language)) }
+        switch entry.protection {
+        case .confirmedProtected: badges.append(L10n.text("Защищённые файлы", "Protected files", language: language))
+        case .suspectedFromText: badges.append(L10n.text("Возможно, защищённые файлы", "Possibly protected files", language: language))
+        case .clear: break
+        }
         guard let spec = entry.spec else { return badges }
-        if spec.touchesProtectedPaths { badges.append(L10n.text("Защищённые файлы", "Protected files", language: language)) }
         badges += spec.keychainHints.map { "Keychain: " + $0.service }
         if spec.requiresDevEnvFiles { badges.append(L10n.text("Нужны файлы .env*", "Needs .env* files", language: language)) }
         return badges

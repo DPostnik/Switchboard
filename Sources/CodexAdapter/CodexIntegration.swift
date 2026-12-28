@@ -765,7 +765,7 @@ public actor CodexIntegration: AgentIntegration {
                     } catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
                 case .autonomyFixEvaluateV1:
                     let answer = try await runner.structured(input: request.historicalInput,
-                        instructions: AutonomyFixEvaluator.instructions(language: AppLanguage(rawValue: request.language) ?? .english),
+                        instructions: AutonomyFixEvaluator.instructions(for: request.historicalInput, language: AppLanguage(rawValue: request.language) ?? .english),
                         schema: AutonomyFixEvaluator.schema, model: request.model.model, route: route,
                         responseTimeout: Self.generationTimeout(for: request.recipe),
                         executable: executable, home: environment.home, workspace: environment.workspace,
@@ -843,9 +843,9 @@ public actor CodexIntegration: AgentIntegration {
         switch recipe {
         case .chatTitleV1, .turnTriageV1, .turnProgressV1, .coordinatorDigestV1: .seconds(30)
         case .coordinatorAccessTriageV1: .seconds(25)
-        case .autonomyIncidentTriageV1, .autonomyFixEvaluateV1, .autonomyBacklogGroomV1, .coordinatorWakeupTriageV1, .coordinatorTakeoverTriageV1: .seconds(90)
+        case .autonomyIncidentTriageV1, .autonomyBacklogGroomV1, .coordinatorWakeupTriageV1, .coordinatorTakeoverTriageV1: .seconds(90)
         case .planReviewV1: .seconds(600)
-        case .archiveSummaryV1: .seconds(180)
+        case .archiveSummaryV1, .autonomyFixEvaluateV1: .seconds(180)
         }
     }
 }

@@ -163,7 +163,7 @@ extension WorkspaceModel {
     }
     /// Why a project with `fullCycle` still leaves its finished branches to the user.
     enum DeliveryNotice: Hashable, CaseIterable, Sendable {
-        case watchdogMissing, watchdogOutdated, otherProject
+        case watchdogMissing, watchdogOutdated, otherProject, hostCapped
 
         func localizedDescription(language: AppLanguage = L10n.language) -> String {
             switch self {
@@ -173,6 +173,8 @@ extension WorkspaceModel {
                                               "The Watchdog is outdated or modified, so finished branches wait for you. Update it in Settings.", language: language)
             case .otherProject: L10n.text("Полный цикл работает только в проекте, из которого собрано это приложение. Здесь готовые ветки ждут тебя.",
                                           "The full cycle works only in the project this app is built from. Finished branches here wait for you.", language: language)
+            case .hostCapped: L10n.text("Автоматическая установка и публикация Switchboard временно выключены, поэтому готовые ветки ждут тебя.",
+                                        "Automatic installation and publication of Switchboard are off for now, so finished branches wait for you.", language: language)
             }
         }
     }
@@ -186,8 +188,15 @@ extension WorkspaceModel {
     /// A finished branch with what the user needs for the decision.
     struct ReadyBranch: Identifiable, Equatable, Sendable {
         let run: Run, title: String
-        let isVerified: Bool, isStaleBase: Bool, isSwitchboard: Bool, skippedReview: Bool
+        let isVerified: Bool, isStaleBase: Bool, isSwitchboard: Bool
+        /// The app can install and watch this build before it publishes it.
+        let installs: Bool
         var canDeliver: Bool { !run.isSupersededContent }
+        var skippedReview: Bool { run.skippedReview == true }
+        /// Another provider approved these very files.
+        var isReviewed: Bool { isVerified && !skippedReview && run.evaluationSummary != nil }
+        /// Only a branch that the app would deliver by itself needs no second question.
+        var needsConfirmation: Bool { !isVerified || skippedReview || run.deliveryMode == .branchOnly }
         var id: UUID { run.runID }
     }
     /// A merged branch that is only on this Mac.
@@ -260,15 +269,25 @@ extension WorkspaceModel {
     @Published private var titles: [String: String] = [:]
     /// The tip of the base branch at the last look, by project.
     @Published private var tips: [UUID: String] = [:]
-    @Published private var unreviewed: Set<UUID> = []
+
+    /// shortcut: Switchboard's own branches stop at `branchReady`; removed in Step 2 of the Autonomy E2E plan, which repairs the install and publish stages.
+    var hostFullCycleCap = true
 
     // MARK: Seams for tests
 
+    /// A stopped worker still counts as alive this long, because a chat may look idle between two turns.
+    var workerStopGrace: TimeInterval = 60
     var bootSettleDelay: Duration = .seconds(15)
     var safetyInterval: Duration = .seconds(60)
     var watchDebounce: Duration = .seconds(2)
     var workerTimeout: TimeInterval = 45 * 60
     var retryInterval: TimeInterval = 60
+    /// How long the list of protected files may differ before the user is told.
+    var differingListLimit: TimeInterval = 600
+    /// How long a change waits for a reviewer of another provider.
+    static let maximumReviewWait: TimeInterval = 86_400
+    /// A branch that waits longer for the user is mentioned once.
+    static let branchReminderAge: TimeInterval = 86_400
     var hostProjectID: (() -> UUID?)?
     var protectedPaths: () throws -> AutonomyProtectedPaths = { try AutonomyProtectedPaths() }
     var freeDisk: (URL) -> Int64? = { url in
@@ -279,6 +298,14 @@ extension WorkspaceModel {
     var heavyTasks: () async -> Int = { await Task.detached(priority: .utility) { AutonomyBacklogExecutor.countHeavyTasks(ProcessTable.current().map(\.command)) }.value }
     var workerOverride: (@MainActor (Run, String) async -> TurnResult)?
     var evaluationOverride: (@MainActor (String) async throws -> AutonomyFixEvaluator.Outcome)?
+    /// The providers that are connected and allowed for a project, and those of them with quota.
+    struct Reviewers { let connected: Set<AgentID>, targets: [WorkspaceModel.TurnTriageTarget] }
+    lazy var reviewers: @MainActor (Project) async -> Reviewers = { [unowned model] project in
+        let used = Set(model.state.chats.filter { $0.projectID == project.id && !$0.isCoordinator && !$0.isWakeupAudit }.compactMap { $0.nativeSession?.connection.agent })
+        let allowed = AutonomyBacklogGroomer.allowedProviders(for: project, chatAgents: used)
+        let connected = Set(model.agentIDs.filter { model.agentState($0).connected && model.agentState($0).authenticated && allowed.contains($0.agent) }.map(\.agent))
+        return Reviewers(connected: connected, targets: await model.autonomyTargets(now: Date()).filter { allowed.contains($0.connection.agent) })
+    }
     var closeOverride: (@MainActor (BacklogCloseRequest, Project) async throws -> BacklogCloseResult)?
     var remoteMain: (String) async -> String? = { await AutonomyGit.remoteMain(in: $0) }
     var soak: TimeInterval = AutonomyFixRun.soak
@@ -313,7 +340,6 @@ extension WorkspaceModel {
     private var launching: Set<UUID> = [], provisional: Set<UUID> = []
     private var stops: [UUID: StopReason] = [:]
     private var feedbacks: [UUID: Feedback] = [:]
-    private var testLogs: [UUID: String] = [:]
     /// Items and runs that wait for a time.
     private var notBefore: [String: Date] = [:]
     /// Since when the limits for an item have been unknown.
@@ -325,6 +351,9 @@ extension WorkspaceModel {
     private var redBases: [UUID: String] = [:]
     private var baselines: [String: Bool] = [:]
     private var differingLists: [UUID: String] = [:]
+    /// Since when the list of a project has differed, and the branches that the user was reminded of.
+    private var differingSince: [UUID: Date] = [:]
+    private var reminded: Set<UUID> = []
 
     init(model: WorkspaceModel) { self.model = model }
     deinit {
@@ -353,7 +382,7 @@ extension WorkspaceModel {
     var readyBranches: [ReadyBranch] {
         runs.filter { $0.state == .branchReady || $0.state == .branchReadyUnverified }.map { run in
             ReadyBranch(run: run, title: title(of: run), isVerified: run.state == .branchReady, isStaleBase: tips[run.projectID].map { $0 != run.baseSHA } ?? false,
-                        isSwitchboard: model.project(run.projectID).map(isSwitchboard) ?? false, skippedReview: unreviewed.contains(run.runID))
+                        isSwitchboard: model.project(run.projectID).map(isSwitchboard) ?? false, installs: run.state == .branchReady && deliversFullCycle(run.projectID))
         }
     }
     /// Full access may open the checkout unless its files or git's own files were attacked.
@@ -459,6 +488,7 @@ extension WorkspaceModel {
         var new = old
         change(&new)
         if let state { new.state = state }
+        if !new.state.keepsTestLog { new.lastTestLog = nil }
         guard new != old else { return true }
         let changed = new, expected = old.state
         guard await intake.commit({ try await $0.updateBacklogRun(changed, from: expected) }) == true else { await reload(); return false }
@@ -496,10 +526,11 @@ extension WorkspaceModel {
     private func isHost(_ project: Project) -> Bool { (hostProjectID.map { $0() } ?? model.verificationObserver.runningBuild.hostProject(in: model)?.id) == project.id }
     /// The user lets the app install and publish the work on this project.
     func wantsFullCycle(_ id: UUID) -> Bool { activeProject(id).map { $0.resolvedAutonomyMode == .fullCycle && isHost($0) } ?? false }
-    private func deliversFullCycle(_ id: UUID) -> Bool { wantsFullCycle(id) && deployment.watchdogStatus() == .current }
+    private func deliversFullCycle(_ id: UUID) -> Bool { !hostFullCycleCap && wantsFullCycle(id) && deployment.watchdogStatus() == .current }
     private func deliveryNotice(_ project: Project) -> DeliveryNotice? {
         guard project.resolvedAutonomyMode == .fullCycle else { return nil }
         guard isHost(project) else { return .otherProject }
+        guard !hostFullCycleCap else { return .hostCapped }
         return switch deployment.watchdogStatus() {
         case .current: nil
         case .notInstalled: .watchdogMissing
@@ -546,6 +577,38 @@ extension WorkspaceModel {
         return found
     }
 
+    /// A list that stays different holds every check of the project, which the user could not see otherwise.
+    private func tellDifferingList(_ project: Project) async {
+        let key = "protected-list-differs:" + project.id.uuidString, open = intake.openOverviewEvents.contains { $0.episodeKey == key }
+        guard let base = differingLists[project.id], base == tips[project.id] else {
+            differingSince[project.id] = nil
+            if open { intake.resolveOverviewEvent(episodeKey: key) }
+            return
+        }
+        let since = differingSince[project.id] ?? Date()
+        differingSince[project.id] = since
+        guard !open, Date().timeIntervalSince(since) >= differingListLimit else { return }
+        _ = await intake.recordOverviewEvent(.init(
+            episodeKey: key, kind: .queueBlocked, tone: .warning, title: L10n.text("Проверки бэклога «\(project.name)» остановлены", "Backlog checks of \"\(project.name)\" are on hold"),
+            detail: ProjectBlocker.protectedListDiffers.localizedDescription() + " " + L10n.text("Установи сборку из текущей основной ветки, и проверки продолжатся.", "Install a build of the current base branch, and the checks go on."),
+            projectID: project.id, needsAttention: true))
+        model.refreshDockBadge()
+        model.mobileRemote.requestPublication(immediate: true)
+    }
+    /// One quiet line for a finished branch that has waited for the user for a day.
+    private func remindOfBranches() async {
+        for run in runs where run.state == .branchReady && run.deliveryMode == .branchOnly && !run.isSupersededContent && Date().timeIntervalSince(run.updatedAt) > Self.branchReminderAge
+            && reminded.insert(run.runID).inserted {
+            let key = "backlog-branch-waits:" + run.runID.uuidString
+            // Told before a restart.
+            guard (try? await intake.ledger.overviewEvent(episodeKey: key)) == .some(nil) else { continue }
+            let title = title(of: run)
+            _ = await intake.recordOverviewEvent(.init(
+                episodeKey: key, kind: .digest, tone: .info, title: L10n.text("Готовая ветка «\(title)» ждёт больше суток", "The finished branch \"\(title)\" has waited for more than a day"),
+                detail: L10n.text("Прими или удали её в Обзоре.", "Merge or discard it in Overview."), projectID: run.projectID, chatID: run.chatID))
+        }
+    }
+
     // MARK: - Backlog
 
     private func list(_ project: Project) async throws -> BacklogHostSnapshot {
@@ -556,7 +619,7 @@ extension WorkspaceModel {
     /// The item in its file, when the user confirmed it or rollout-safe auto-ready `light` promoted it after `enabledAt`; nil in every other case.
     private static func eligible(_ row: AutonomyBacklogWorkItem?, in snapshot: BacklogHostSnapshot,
                                  allowAutoReadyLight: Bool = true, enabledAt: Date? = nil) -> BacklogHostItem? {
-        guard let row, row.backlogStatus == .ready else { return nil }
+        guard let row, row.backlogStatus == .ready, row.routedToCoordinatorAt == nil else { return nil }
         let authorized = row.statusProvenance.isUserConfirmed || (
             allowAutoReadyLight && row.statusProvenance == .groomerReadyLight
                 && row.groomedAt.map { groomedAt in enabledAt.map { groomedAt >= $0 } ?? true } == true
@@ -588,7 +651,7 @@ extension WorkspaceModel {
 
     /// Why an open item without a run needs the user's click; nil when it does not.
     private static func confirmationReason(_ item: BacklogHostItem, _ row: AutonomyBacklogWorkItem?, in snapshot: BacklogHostSnapshot) -> WaitReason? {
-        guard !item.duplicateTitle, !item.pendingClose, snapshot.items.count(where: { $0.itemKey == item.itemKey }) == 1 else { return nil }
+        guard row.map({ $0.routedToCoordinatorAt != nil && $0.covers(item.contentHash) }) != true, !item.duplicateTitle, !item.pendingClose, snapshot.items.count(where: { $0.itemKey == item.itemKey }) == 1 else { return nil }
         if let row, row.statusProvenance.isUserConfirmed {
             return row.backlogStatus == .ready && !row.covers(item.contentHash) && (item.fileTag == .ready || item.fileTag == .needsDecision) ? .needsReconfirmation : nil
         }
@@ -679,6 +742,7 @@ extension WorkspaceModel {
                 if let hub = model.backlogHub { folders.insert(((hub.hubPath + "/" + hub.backlogFile) as NSString).deletingLastPathComponent) }
             }
             let found = await currentBlockers(project)
+            await tellDifferingList(project)
             // Nothing is held up while no item may start anyway.
             if hasRuns || !confirmed.isEmpty {
                 if isActive, !found.isEmpty { blockers[project.id] = found }
@@ -705,17 +769,16 @@ extension WorkspaceModel {
                       (try? await intake.ledger.completedBacklogOutcome(itemKey: item.itemKey, contentHash: item.contentHash)) == .some(nil) else { continue }
                 reasons.append(.init(itemKey: item.itemKey, projectID: project.id, title: item.title, reason: reason, contentHash: item.contentHash))
             }
-            // A run has its own clone, so only the user's own work in the project folder holds it, and a self-repair.
-            let userHoldEnd = model.userHoldEnd(projectID: project.id, now: Date())
-            if let userHoldEnd, !ready.isEmpty { lookAgain(after: max(1, userHoldEnd.timeIntervalSinceNow)) }
             guard found.isEmpty, let policy = try? AutonomyHotspotPolicy(isSwitchboard: isSwitchboard(project), protectedPaths: protectedList(project), extraPatterns: project.autonomyHotspots ?? []) else { continue }
-            queues.append(.init(projectID: project.id, policy: policy, candidates: ready, claims: slotRuns.filter { $0.projectID == project.id }.map { .init(run: $0, spec: byKey[$0.itemKey]?.spec) },
-                                hasOtherWork: userHoldEnd != nil || model.autonomyEngine.isFixWorkerActive && model.autonomyEngine.project?.id == project.id))
+            queues.append(.init(projectID: project.id, policy: policy, candidates: ready, claims: slotRuns.filter { $0.projectID == project.id }.map { .init(run: $0, spec: byKey[$0.itemKey]?.spec, isWorkerAlive: isWorkerAlive($0)) },
+                                // A run has its own clone, so the user's work in the project folder does not hold it.
+                                hasOtherWork: model.autonomyEngine.isFixWorkerActive && model.autonomyEngine.project?.id == project.id))
         }
         watch(folders)
         if self.blockers != blockers { self.blockers = blockers }
         if deliveryNotices != notices { deliveryNotices = notices }
         await settleSwitches()
+        await remindOfBranches()
         guard !Task.isCancelled, !model.restartRequested, !model.shuttingDown else { return }
         await openWindow()
         guard !Task.isCancelled, !model.restartRequested, !model.shuttingDown else { return }
@@ -759,8 +822,16 @@ extension WorkspaceModel {
         !model.autonomyEngine.isFixWorkerActive && model.autonomyEngine.project != nil
             && intake.incidents.contains { $0.state == .detected && $0.diagnosis != nil && ($0.severity == .p0 || $0.severity == .p1) }
     }
+    /// A plan that is about to start goes before the backlog.
     private var freeSlots: Int {
         AutonomyConcurrencyPolicy.limit(model.state.resolvedMaxConcurrentAutonomousWorkers, for: .backlogExecutor, reserveSlotForSeriousIncident: reservesSlot) - model.autonomousSlotsInUse()
+            - model.planQueue.readyLaunchablePlanDemand(now: model.coordinatorAutomation.clock())
+    }
+    /// The worker of a cancelled or quarantined run may still change its checkout.
+    private func isWorkerAlive(_ run: Run) -> Bool {
+        guard run.state == .cancelled || run.state == .quarantined else { return false }
+        if let id = run.chatID, model.isBusy(threadID: id) || model.isSending(threadID: id) || model.backgroundWorkChatIDs.contains(id) { return true }
+        return Date().timeIntervalSince(run.updatedAt) < workerStopGrace
     }
 
     // MARK: - Launch
@@ -780,7 +851,10 @@ extension WorkspaceModel {
             guard let self else { return }
             self.launching.remove(id); self.tasks[id] = nil
             if self.provisional.remove(id) != nil { self.runs.removeAll { $0.runID == id } }
-            if !self.isStopping { self.reconcile() }
+            guard !self.isStopping else { return }
+            // Plans see the free slot first.
+            self.model.planQueue.reconcile()
+            self.reconcile()
         }
     }
 
@@ -816,7 +890,9 @@ extension WorkspaceModel {
         let found = try await requireEligible(first, project), spec = found.row.spec
         try requireGoing(id)
         if first.clonePath == nil {
-            if spec?.touchesProtectedPaths == true { throw Halt.quarantine(.protectedPathsPredicted) }
+            let assessment = AutonomyBacklogGroomer.protectedPathAssessment(item: (found.item.title, found.item.details), spec: spec, protectedPaths: try? protectedList(project),
+                                                                            isHost: isSwitchboard(project))
+            if assessment == .confirmedProtected { throw Halt.quarantine(.protectedPathsPredicted) }
             let hasSecrets = project.keychainItems?.isEmpty == false || project.proxyCredentials?.isEmpty == false
             if let spec, hasSecrets, !spec.keychainHints.isEmpty || spec.requiresDevEnvFiles {
                 await record(first, first.itemKey, .denied, "autonomyNarrowAccessBlocked")
@@ -915,13 +991,21 @@ extension WorkspaceModel {
         launching.remove(id)
     }
 
+    /// The size of the task as an effort that the agent takes; nil leaves the default.
+    private func reasoningEffort(_ taskEffort: String?, _ agent: AgentConnectionID, _ project: Project) -> String? {
+        let effort = AutonomyBacklogGroomer.reasoningEffort(for: taskEffort)
+        guard model.traits(agent).contains(.sessionModels) else { return effort }
+        let listed = model.sessionEffort(effort, model: model.resolvedDefaultModel(agent, project: project.id), agent: agent)
+        return listed.isEmpty ? nil : listed
+    }
+
     /// `AutonomyLaunchGate` with what the app knows now. A new refusal leaves one row in the ledger.
     private func decide(_ run: Run, _ project: Project, effort: String?) async -> AutonomyLaunchGate.Decision {
         let used = Set(model.state.chats.filter { $0.projectID == project.id && !$0.isCoordinator && !$0.isWakeupAudit }.compactMap { $0.nativeSession?.connection.agent })
         let routes = model.agentIDs.compactMap { agent -> AutonomyLaunchGate.BacklogRoute? in
             let status = model.agentState(agent)
             guard status.connected, status.authenticated, model.client(agent) != nil else { return nil }
-            let choice = model.resolveValidatedHandoffModelAndEffort(agent: agent, model: nil, effort: effort, project: project.id)
+            let choice = model.resolveValidatedHandoffModelAndEffort(agent: agent, model: nil, effort: reasoningEffort(effort, agent, project), project: project.id)
             return .init(agent: agent, model: choice.model, effort: choice.effort)
         }
         let attempts = await attempts(run), unknownLaunches = try? await intake.ledger.unknownQuotaLaunches()
@@ -1309,7 +1393,7 @@ extension WorkspaceModel {
 
     /// The kinds of `project_diagnostics`: builds, test runs and probes of any chat.
     nonisolated static func countHeavyTasks(_ commands: [String]) -> Int {
-        let heavy = #/^(?:\S*\/)?(?:[Pp]ython[0-9.]*(?: -I)? \S*(?:swift-task\.py(?: |$)|scripts\/perf\/\S+)|xcodebuild(?: |$)|swift (?:build|test|run|package)(?: |$)|swiftc(?: |$))/#
+        let heavy = #/^(?:\S*\/)?(?:[Pp]ython[0-9.]*(?: -I)? \S*(?:swift-task\.py(?: |$)|scripts\/perf\/\S+)|xcodebuild(?: |$)|swift (?:build|test|run|package)(?: |$))/#
         return commands.count { $0.firstMatch(of: heavy) != nil }
     }
 
@@ -1320,6 +1404,7 @@ extension WorkspaceModel {
             runs.first { run in
                 run.state == .queuedForVerify && notBefore[run.runID.uuidString].map { $0 <= Date() } != false && activeProject(run.projectID) != nil
                     && !(redBases[run.projectID] != nil && redBases[run.projectID] == tips[run.projectID])
+                    && !(differingLists[run.projectID] != nil && differingLists[run.projectID] == tips[run.projectID])
             }
         }
         guard next() != nil else { return }
@@ -1335,7 +1420,7 @@ extension WorkspaceModel {
     }
 
     private func check(_ id: UUID) async {
-        guard await move(id, to: .verifying) else { return }
+        guard await move(id, to: .verifying, { $0.skippedReview = nil; $0.evaluationSummary = nil; $0.reviewQuotaWaitSince = nil }) else { return }
         do {
             guard let run = run(id), let project = activeProject(run.projectID) else { throw AutonomyVerificationFailure.revoked }
             let place = try await AutonomyBacklogClone.locate(project)
@@ -1353,15 +1438,16 @@ extension WorkspaceModel {
             if case .quarantined(let refusals) = result, let feedback = try await judge(refusals, run, strict: isHost) { return await tryAgain(id, feedback, spent: .testsFailed) }
 
             if isHost {
+                let log: String
                 do {
-                    testLogs[id] = try await verification.runTests(.init(incidentID: id, baseSHA: run.baseSHA, tree: tree, title: title(of: run)))
+                    log = try await verification.runTests(.init(incidentID: id, baseSHA: run.baseSHA, tree: tree, title: title(of: run)))
                 } catch AutonomyVerificationFailure.noTests {
                     // A change without a Swift test, such as a text or a script, was not proved by a run.
                     return await finish(id, verified: false)
                 }
                 if case .passed(let diff) = result, diff.bytes > AutonomyFixEvaluator.backlogMaxEvaluatorDiffBytes, deliversFullCycle(project.id) { throw Halt.quarantine(.diffTooLargeForAutoPublish) }
                 guard case .passed(let diff) = result, diff.bytes <= AutonomyFixEvaluator.backlogMaxEvaluatorDiffBytes else { return await finish(id, verified: true, skippedReview: true) }
-                await move(id, to: .queuedForEvaluation)
+                await move(id, to: .queuedForEvaluation) { $0.lastTestLog = AutonomyFixEvaluator.log(log) }
             } else if let command = project.autonomyVerifyCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty {
                 try await checkProject(run, project, place, tree: tree, command)
                 await finish(id, verified: true)
@@ -1378,8 +1464,16 @@ extension WorkspaceModel {
         guard base != run.baseSHA else { return }
         let moved: String
         do { moved = try await AutonomyGit.rebase(tree, from: run.baseSHA, onto: base, in: repository) } catch { throw Halt.quarantine(.mergeConflict) }
-        try await refuse(protectedList(project).violations(from: base, to: moved, in: repository), run)
+        try await refuse(violations(project, from: base, to: moved, in: repository), run)
         await move(id) { $0.candidateTree = moved; $0.baseSHA = base }
+    }
+
+    /// A list that differs from the commit is no fault of the change: the check waits until the base branch or the app changes.
+    private func violations(_ project: Project, from base: String, to tree: String, in repository: String) async throws -> [AutonomyProtectedPaths.Violation] {
+        do { return try await protectedList(project).violations(from: base, to: tree, in: repository) } catch AutonomyProtectedPaths.Failure.listDiffersFromCommit {
+            differingLists[project.id] = base
+            throw AutonomyVerificationFailure.revoked
+        }
     }
 
     /// Nil when nothing speaks against the change; else what the worker should correct. Tests and texts of a foreign project follow its own rules.
@@ -1431,7 +1525,11 @@ extension WorkspaceModel {
         switch error {
         case Halt.quarantine(let reason): await quarantine(id, reason)
         // The item is not to blame, so it keeps its place and its attempts.
-        case ActionFailure.baseTestsFailing, AutonomyVerificationFailure.revoked: await move(id, to: .queuedForVerify)
+        case ActionFailure.baseTestsFailing: await move(id, to: .queuedForVerify)
+        case AutonomyVerificationFailure.revoked:
+            notBefore[id.uuidString] = Date().addingTimeInterval(retryInterval)
+            await move(id, to: .queuedForVerify)
+            lookAgain(after: retryInterval)
         case AutonomyVerificationFailure.testsFailed(let log): await tryAgain(id, .init(reason: "tests_failed", text: log), spent: .testsFailed)
         case AutonomyVerificationFailure.timedOut: await tryAgain(id, .init(reason: "checks_timed_out"), spent: .verifyTimedOut)
         default:
@@ -1455,13 +1553,13 @@ extension WorkspaceModel {
         begin(id)
     }
     private func finish(_ id: UUID, verified: Bool, skippedReview: Bool = false) async {
-        testLogs[id] = nil
         if let reason = stops.removeValue(forKey: id) { return await finishStopped(id, reason) }
         // Only a change that another model judged goes on without the user.
         guard let run = run(id) else { return }
         let mode: AutonomyBacklogDeliveryMode = verified && !skippedReview && run.autoReadyManualReview != true && deliversFullCycle(run.projectID) ? .fullCycle : .branchOnly
-        guard await move(id, to: verified ? .branchReady : .branchReadyUnverified, { $0.deliveryMode = mode }) else { return }
-        if skippedReview { unreviewed.insert(id) }
+        guard await move(id, to: verified ? .branchReady : .branchReadyUnverified, {
+            $0.deliveryMode = mode; $0.skippedReview = skippedReview ? true : nil; $0.reviewQuotaWaitSince = nil
+        }) else { return }
         await record(run, verified ? "verified" : "unverified", .allowed, AgentCapabilityRecord.Reason.autonomyBacklogExecBranchReady)
         model.overviewChanges.send()
     }
@@ -1469,7 +1567,7 @@ extension WorkspaceModel {
     /// Re-verifies real git diff (`protectedPaths` + `<= 5` changed files) for `.groomerReadyLight` runs before verify/merge/deploy.
     private func enforceAutoReadyDiffGate(_ run: Run, base: String, tree: String, repository: String, project: Project) async throws {
         guard run.isAutoReadyLight == true else { return }
-        try await refuse(protectedList(project).violations(from: base, to: tree, in: repository), run)
+        try await refuse(violations(project, from: base, to: tree, in: repository), run)
         let files = try await AutonomyGit.changedFiles(from: base, to: tree, in: repository)
         if files.count > AutonomyBacklogGroomer.autoReadyLightMaxFiles {
             throw Halt.quarantine(.autoReadyScopeExceeded)
@@ -1491,31 +1589,39 @@ extension WorkspaceModel {
     private func review(_ id: UUID) async {
         guard let run = run(id), let project = activeProject(run.projectID), let tree = run.candidateTree, let worker = run.connection else { return }
         func later(_ seconds: TimeInterval) { notBefore[id.uuidString] = Date().addingTimeInterval(seconds); lookAgain(after: seconds) }
+        /// After a day without a reviewer the user decides about the branch.
+        func waitForReviewer() async {
+            let since = run.reviewQuotaWaitSince ?? Date()
+            guard Date().timeIntervalSince(since) < Self.maximumReviewWait else { return await finish(id, verified: true, skippedReview: true) }
+            await move(id) { $0.reviewQuotaWaitSince = since }
+            later(AutonomyLaunchGate.quotaRetry)
+        }
         do {
             let repository = try await AutonomyBacklogClone.locate(project).repository
             guard case .passed(let diff) = try await AutonomyFixEvaluator.check(from: run.baseSHA, to: tree, in: repository, protectedPaths: protectedList(project),
                                                                                maxDiffBytes: AutonomyFixEvaluator.backlogMaxEvaluatorDiffBytes) else { return await finish(id, verified: true, skippedReview: true) }
-            let used = Set(model.state.chats.filter { $0.projectID == project.id && !$0.isCoordinator && !$0.isWakeupAudit }.compactMap { $0.nativeSession?.connection.agent })
-            let allowed = AutonomyBacklogGroomer.allowedProviders(for: project, chatAgents: used)
-            let connected = Set(model.agentIDs.filter { model.agentState($0).connected && model.agentState($0).authenticated && allowed.contains($0.agent) }.map(\.agent))
-            let fitsOwn = diff.bytes <= AutonomyFixEvaluator.backlogMaxSameProviderDiffBytes
-            // Nobody may judge it, now or later. The user looks at the branch anyway.
-            guard !connected.subtracting([worker.agent]).isEmpty || fitsOwn && connected.contains(worker.agent) else { return await finish(id, verified: true, skippedReview: true) }
-            let targets = await model.autonomyTargets(now: Date()).filter { allowed.contains($0.connection.agent) }
-            let selection = AutonomyFixEvaluator.select(targets.map { .init(connection: $0.connection, model: $0.model, quota: .allowed) }, order: AutonomyQuotaRouter.order(model.state.autonomyProviderOrder),
+            let reviewers = await reviewers(project)
+            // Nobody else may judge it, now or later. The user looks at the branch anyway.
+            guard !reviewers.connected.subtracting([worker.agent]).isEmpty else { return await finish(id, verified: true, skippedReview: true) }
+            let selection = AutonomyFixEvaluator.select(reviewers.targets.map { .init(connection: $0.connection, model: $0.model, quota: .allowed) }, order: AutonomyQuotaRouter.order(model.state.autonomyProviderOrder),
                                                         worker: worker, diffBytes: diff.bytes, maxSameProviderDiffBytes: AutonomyFixEvaluator.backlogMaxSameProviderDiffBytes)
-            guard !selection.candidates.isEmpty else { return later(AutonomyLaunchGate.quotaRetry) }
+            // The provider that wrote the change is no independent judge of it.
+            guard !selection.sameProviderFallback else { return await finish(id, verified: true, skippedReview: true) }
+            guard !selection.candidates.isEmpty else { return await waitForReviewer() }
             let hour = Int(Date().timeIntervalSince1970 / 3600)
             let taken = await intake.commit { ledger in
-                guard try await ledger.consumeAttempt("backlog-review-day", fingerprint: "\(hour / 24)", limit: Self.evaluationsPerDay) else { return false }
-                return try await ledger.consumeAttempt("backlog-review-hour", fingerprint: "\(hour)", limit: Self.evaluationsPerHour)
+                // The hour first: a look that it refuses must not use up the day.
+                guard try await ledger.consumeAttempt("backlog-review-hour", fingerprint: "\(hour)", limit: Self.evaluationsPerHour) else { return false }
+                return try await ledger.consumeAttempt("backlog-review-day", fingerprint: "\(hour / 24)", limit: Self.evaluationsPerDay)
             }
-            guard taken == true else { return later(AutonomyLaunchGate.quotaRetry) }
-            guard !Task.isCancelled, await move(id, to: .evaluating) else { return }
+            guard taken == true else { return await waitForReviewer() }
+            guard !Task.isCancelled, await move(id, to: .evaluating, { $0.reviewQuotaWaitSince = nil }) else { return }
             let row = await workItem(run)
-            let task = AgentIncidentDiagnosis(action: .fix, rootCause: [title(of: run), row?.spec?.summary].compactMap(\.self).joined(separator: "\n"), targetFiles: row?.spec?.predictedFiles ?? [])
-            let outcome = try await evaluate(AutonomyFixEvaluator.encode(diff, diagnosis: task, testLog: testLogs[id] ?? ""), selection.candidates)
+            let task = [title(of: run), row?.spec?.summary].compactMap(\.self).joined(separator: "\n")
+            let outcome = try await evaluate(AutonomyFixEvaluator.encode(diff, task: task, likelyFiles: row?.spec?.predictedFiles ?? [], testLog: run.lastTestLog ?? ""), selection.candidates, worker: worker)
             guard !isStopping else { return }
+            let summary = CodingWorkerRedaction.redact(([outcome.summary] + outcome.findings).joined(separator: "\n"))
+            await move(id) { $0.evaluationSummary = summary }
             switch outcome.verdict {
             case .approve: await finish(id, verified: true)
             case .reject: await tryAgain(id, .init(reason: "review_rejected", text: ([outcome.summary] + outcome.findings).joined(separator: "\n")), spent: .evaluationRejected)
@@ -1534,10 +1640,21 @@ extension WorkspaceModel {
             await move(id, to: .queuedForEvaluation)
         }
     }
-    private func evaluate(_ input: String, _ candidates: [AutonomyQuotaRouter.Candidate]) async throws -> AutonomyFixEvaluator.Outcome {
-        if let evaluationOverride { return try await evaluationOverride(input) }
-        return try await model.runCoordinatorGeneration(candidates.map { .init(connection: $0.connection, model: $0.model, route: .direct) }) { target in
+    /// The first readable opinion of another provider than the worker's. A review has no effect, so after an unreadable answer or a timeout
+    /// the next provider may give its own.
+    static func firstOpinion<Output>(_ candidates: [AutonomyQuotaRouter.Candidate], worker: AgentConnectionID, _ ask: (WorkspaceModel.TurnTriageTarget) async throws -> Output?) async throws -> Output {
+        var failure: any Error = ActionFailure.unavailable
+        for candidate in candidates where candidate.connection.agent != worker.agent {
             try Task.checkCancellation()
+            do { if let output = try await ask(.init(connection: candidate.connection, model: candidate.model, route: .direct)) { return output } } catch { failure = error }
+        }
+        try Task.checkCancellation()
+        throw failure
+    }
+    private func evaluate(_ input: String, _ candidates: [AutonomyQuotaRouter.Candidate], worker: AgentConnectionID) async throws -> AutonomyFixEvaluator.Outcome {
+        if let evaluationOverride { return try await evaluationOverride(input) }
+        return try await Self.firstOpinion(candidates, worker: worker) { target in
+            guard !isStopping else { throw CancellationError() }
             guard let client = model.client(target.connection) else { return nil }
             let runner = AgentGenerationRunner(integration: client.integration)
             evaluator = runner
@@ -1724,6 +1841,12 @@ extension WorkspaceModel {
 
     /// What the switches forbid now: a staged build goes back, and an observed one stays installed without a publication.
     private func settleSwitches() async {
+        if hostFullCycleCap {
+            for run in runs where run.deliveryMode == .fullCycle {
+                if run.state == .awaitingWindow { _ = await returnFromWindow(run, "host_capped") }
+                if run.state == .branchReady { await move(run.runID, from: .branchReady) { $0.deliveryMode = .branchOnly } }
+            }
+        }
         for run in runs where !wantsFullCycle(run.projectID) {
             if run.state == .awaitingWindow { _ = await returnFromWindow(run, "autonomy_off") }
             if run.state == .postRestartSoak, soaking.contains(run.runID) { await leaveUnpublished(run.runID, "autonomy_off", from: .postRestartSoak) }
@@ -2172,6 +2295,16 @@ extension WorkspaceModel {
                 await move(id, to: state) { $0.batchID = nil }
                 throw error
             }
+        }
+    }
+
+    /// The user lets the app install and publish a verified branch that it would not deliver by itself. It takes the same way as any other build:
+    /// drain, watchdog, observation, publication.
+    func installAndPublish(_ id: UUID) async throws {
+        try await act(id) {
+            let (run, project, _) = try await requireDeliverable(id, confirmed: false)
+            guard deliversFullCycle(project.id) else { throw ActionFailure.unavailable }
+            guard await move(run.runID, from: .branchReady, { $0.deliveryMode = .fullCycle; $0.autoReadyManualReview = nil }) else { throw ActionFailure.unavailable }
         }
     }
 

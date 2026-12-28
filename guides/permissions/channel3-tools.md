@@ -427,6 +427,10 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   - The app decides, not the model: predicted files must exist or have an existing folder inside the project. An outside or
     protected file, a question, `.env*` or a Keychain service named in the item gives `needs_decision`. The Keychain check
     is local; service names are never added to the request. Without `protected-paths.json` nothing is asked.
+  - Switchboard always uses `protected-paths.json`, also with self-repair off. Its specs before `specVersion` 2 are judged again
+    locally; one without predicted files is prepared again once, at most 2 per look and within the budget.
+  - An item of Switchboard with protected files cannot be confirmed in Decisions. "Run via Coordinator" sends it to the coordinator as the
+    user's message, and `routed_to_coordinator_at` keeps the executor from starting the same content.
   - The result is only in `backlog_work_items` (`spec_json`): no repository file changes. `groomerReady` is not `ready`:
     the user confirms it in `AutonomyDecisionsView`, whose clicks go through `backlog.py --host-update` as `userUI`.
     **Rollout-safe auto-ready `light` (2026-12-27):** with `SavedState.backlogAutoReadyLightEnabled` (default true, storing
@@ -456,8 +460,11 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     another project stays unverified.
   - **Delivery is the user's click (`branchOnly`):** Switchboard goes through `verify-project.py`; another project gets a local merge, and a push is a
     separate click that needs the `github` set (D3). An unverified branch needs a second confirmation, and an edited item blocks the merge.
+  - **Temporary cap (2026-12-28):** `AutonomyBacklogExecutor.hostFullCycleCap` keeps Switchboard's own branches at `branchOnly`.
   - **`fullCycle` (E4.4):** only for the project this app is built from, and only while `autonomyWatchdogStatus()` is `current`.
     Otherwise the branch waits for the user, and Overview says why. The security gate, the checks and the independent review pass before the build.
+    - **Independent review:** only a provider other than the worker's judges a change. Without one, or after 24 hours without its quota, the branch
+      stays `branchOnly` with `skippedReview`. The user's confirmed click (`installAndPublish`) sends it the same way: drain, watchdog, observation.
     - **One lane (`AutonomyDeploymentCoordinator`):** self-repair and backlog work share it. A P0 or P1 repair goes first and takes the lane
       from a staged backlog build. At least 30 minutes lie between two restarts for backlog work.
     - **Drain:** while a staged build waits for an idle moment, no new autonomous work starts: 45 minutes at most for backlog work, 30 for a
@@ -491,8 +498,9 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     `preparing`, `running`, `verifying` and `evaluating` hold a slot.
   - **`AutonomyConflictGraph`:** items of one project run together only with disjoint files, modules and hotspots (shared
     manifests, lock files, `Project.autonomyHotspots` and every protected path). Without a prediction, or beside a self-repair or a
-    handoff plan, an item runs alone. A branch that waits for the user keeps the locks of its real changes. If two runs change one
-    file, the earlier claim stays. Projects take turns.
+    handoff plan, an item runs alone. A finished branch keeps the locks of its real changes; a cancelled or quarantined run keeps them
+    only while its worker runs and for 60 seconds after. If two runs change one file, the earlier claim stays. Projects take turns.
+    The user's own chats do not hold the backlog. A queued plan that could start at once keeps one slot free for at most 90 seconds.
   - **Protected files:** Switchboard uses `protected-paths.json`; other projects use `AutonomyProtectedPaths.universal` with
     `Project.autonomyProtectedPaths`. An empty or impossible pattern stops the check.
   - Capability ledger, `source: autonomy`, tool `autonomy_backlog_exec`: `autonomyBacklogExecLaunched`,

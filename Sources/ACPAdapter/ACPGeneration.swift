@@ -26,7 +26,8 @@ actor ACPGenerationRunner {
             switch self {
             case .turnProgress: .seconds(45)
             case .planReview: .seconds(600)
-            case .autonomyIncidentTriage, .autonomyFixEvaluate, .autonomyBacklogGroom, .coordinatorWakeupTriage, .coordinatorTakeoverTriage: .seconds(90)
+            case .autonomyFixEvaluate: .seconds(180)
+            case .autonomyIncidentTriage, .autonomyBacklogGroom, .coordinatorWakeupTriage, .coordinatorTakeoverTriage: .seconds(90)
             }
         }
         var maxOutputBytes: Int {

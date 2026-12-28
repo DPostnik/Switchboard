@@ -13,6 +13,16 @@ public enum AutonomyBacklogGroomer {
     static let maximumDetailsLength = 8_000
     static let efforts = ["light", "medium", "heavy"]
 
+    /// The reasoning effort of an agent for the size of a task; nil leaves the agent's default.
+    public static func reasoningEffort(for taskEffort: String?) -> String? {
+        switch taskEffort {
+        case "light": "low"
+        case "medium": "medium"
+        case "heavy": "high"
+        default: nil
+        }
+    }
+
     // MARK: Request
 
     /// What one request shows of an item. All of it is data. Keychain items and proxy credentials of the project are never part of it.
@@ -160,6 +170,48 @@ public enum AutonomyBacklogGroomer {
         return false
     }
 
+    public enum ProtectedPathAssessment: Equatable, Sendable {
+        /// The prepared spec names protected files, so the item needs a person.
+        case confirmedProtected
+        /// Only the text of the item names one: worth another look and a warning, never a stop.
+        case suspectedFromText
+        case clear
+    }
+
+    /// Whether an item will change protected files. `protectedPaths` is nil when the list cannot be read; the stored verdict still counts.
+    /// `isHost`: the project is Switchboard. The text of another project's items is not searched.
+    public static func protectedPathAssessment(item: (title: String, details: String?), spec: AutonomyTaskSpec?, protectedPaths: AutonomyProtectedPaths?,
+                                               isHost: Bool) -> ProtectedPathAssessment {
+        if let spec {
+            if spec.touchesProtectedPaths || touchesProtectedPaths(spec.predictedFiles, protectedPaths) { return .confirmedProtected }
+            if !spec.predictedFiles.isEmpty { return .clear }
+        }
+        guard isHost else { return .clear }
+        return touchesProtectedPaths(pathsNamed(in: [item.title, item.details ?? ""].joined(separator: "\n")), protectedPaths) ? .suspectedFromText : .clear
+    }
+
+    /// Judges the files of an outdated spec again, without a model. Nil when nothing is outdated, or when only a new preparation can name the files.
+    public static func reassessed(_ spec: AutonomyTaskSpec, protectedPaths: AutonomyProtectedPaths) -> AutonomyTaskSpec? {
+        guard spec.isOutdated, !spec.predictedFiles.isEmpty else { return nil }
+        var spec = spec
+        // The old verdict may rest on a file that was refused and is not in the spec, so it is never taken back.
+        spec.touchesProtectedPaths = spec.touchesProtectedPaths || touchesProtectedPaths(spec.predictedFiles, protectedPaths)
+        spec.specVersion = AutonomyTaskSpec.currentSpecVersion
+        return spec
+    }
+
+    private static func touchesProtectedPaths(_ paths: [String], _ list: AutonomyProtectedPaths?) -> Bool {
+        guard let list else { return false }
+        return paths.contains { list.pattern(covering: OverviewModule.components($0)?.joined(separator: "/") ?? $0) != nil }
+    }
+    /// Words with a dot or a slash, without the punctuation around them and a line number behind them.
+    private static func pathsNamed(in text: String) -> [String] {
+        text.split { $0.isWhitespace || "`\"'()[]<>«»“”,;".contains($0) }.compactMap { word in
+            let path = (word.split(separator: ":").first ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "*!?")).replacing(/\.+$/, with: "")
+            return path.contains(".") || path.contains("/") ? path : nil
+        }
+    }
+
     public struct PredictedFileCheck: Equatable, Sendable {
         /// Normalized paths of files that exist, or whose folder does.
         public var valid: [String] = []
@@ -227,12 +279,11 @@ public enum AutonomyBacklogGroomer {
                                 protectedPaths: AutonomyProtectedPaths) -> Evaluation {
         let check = verifyPredictedFiles(outcome.predictedFiles, projectRoot: project.path)
         let hints = detectKeychainHints(project: project, title: title, details: details, files: files)
-        let isProtected = outcome.predictedFiles.contains { path in
-            protectedPaths.pattern(covering: OverviewModule.components(path)?.joined(separator: "/") ?? path) != nil
-        }
+        let isProtected = touchesProtectedPaths(outcome.predictedFiles, protectedPaths)
         let spec = AutonomyTaskSpec(summary: outcome.summary, predictedFiles: check.valid, touchedModules: outcome.touchedModules,
                                     decisionQuestions: outcome.decisionQuestions.map { .init(question: $0.question, options: $0.options, recommendation: $0.recommendation) },
-                                    keychainHints: hints, requiresDevEnvFiles: outcome.requiresDevEnvFiles, touchesProtectedPaths: isProtected, effort: outcome.effort)
+                                    keychainHints: hints, requiresDevEnvFiles: outcome.requiresDevEnvFiles, touchesProtectedPaths: isProtected, effort: outcome.effort,
+                                    specVersion: AutonomyTaskSpec.currentSpecVersion)
         let isReady = outcome.action == .groomed && !check.valid.isEmpty && check.rejected.isEmpty && !isProtected && hints.isEmpty
             && !outcome.requiresDevEnvFiles && outcome.decisionQuestions.isEmpty
         let isAutoReadyLightEligible = isReady && outcome.effort == "light" && (1...Self.autoReadyLightMaxFiles).contains(check.valid.count)

@@ -195,7 +195,10 @@ enum AutonomyGit {
     }
     struct Completion: Equatable, Sendable {
         let status: Int32
+        /// Only the end of the output.
         let log: String
+        /// Whether the whole output proves tests that ran and passed; nil reads it from `log`.
+        var provesTests: Bool?
     }
 
     static let testTimeout: TimeInterval = 2700, buildTimeout: TimeInterval = 3600, publishTimeout: TimeInterval = 300, projectCheckTimeout: TimeInterval = 900
@@ -354,7 +357,18 @@ enum AutonomyGit {
         }
         guard await Self.confirmExit(of: child, group: group, label: label) else { throw .processesAlive }
         if let failure { throw failure }
-        return Completion(status: child.terminationReason == .exit ? child.terminationStatus : 128 + child.terminationStatus, log: Self.tail(log))
+        return Completion(status: child.terminationReason == .exit ? child.terminationStatus : 128 + child.terminationStatus, log: Self.tail(log),
+                          provesTests: command.stage == .tests ? await Task.detached { (try? Data(contentsOf: log)).map { Self.provesTests(String(decoding: $0, as: UTF8.self)) } ?? false }.value : nil)
+    }
+    /// The summary of a test run with at least one test. XCTest calls the whole run `Selected tests` when it has a filter.
+    nonisolated static func provesTests(_ output: String) -> Bool {
+        var followsAggregate = false
+        for line in output.split(whereSeparator: \.isNewline) {
+            if line.contains("Test run with "), line.firstMatch(of: #/Test run with [1-9]\d* tests?\b/#) != nil { return true }
+            if followsAggregate, line.firstMatch(of: #/Executed [1-9]\d* tests?, with 0 failures/#) != nil { return true }
+            followsAggregate = line.contains("Test Suite 'All tests' passed") || line.contains("Test Suite 'Selected tests' passed")
+        }
+        return false
     }
 
     /// Ends what is left of the stage and returns true once nothing of it runs any more.
@@ -412,8 +426,26 @@ enum AutonomyGit {
 
     // MARK: - V1: tests
 
-    /// Names of the tests in the test files that the candidate changes.
-    static func testFilter(_ candidate: AutonomyCandidate, in repository: String) async throws(AutonomyVerificationFailure) -> String {
+    /// The test targets or suites that cover a module. Any other module runs every test.
+    private static let testsOfModule = ["AppCore": "AppCoreTests", "AppUI": "AppUITests", "AppTranscript": "AppUITests", "AgentContract": "AgentContractTests",
+                                        "ClaudeAdapter": "ClaudeAdapterTests", "CodexAdapter": "CodexAdapterTests", "ACPAdapter": "ACPAdapterTests"]
+    /// Names of the tests in the test files that the candidate changes; without such a file, the tests of the changed modules. Nil runs every test.
+    static func testFilter(_ candidate: AutonomyCandidate, in repository: String) async throws(AutonomyVerificationFailure) -> String? {
+        let changed = try await AutonomyGit.changedFiles(from: candidate.baseSHA, to: candidate.tree, in: repository)
+        if !changed.contains(where: { $0.hasPrefix("Tests/") && $0.hasSuffix(".swift") }) {
+            let modules = Set(changed.compactMap { path in
+                let parts = path.split(separator: "/")
+                return parts.count > 2 && parts[0] == "Sources" ? String(parts[1]) : nil
+            })
+            guard !modules.isEmpty else { throw .noTests }
+            let tests = Set(modules.map { testsOfModule[$0] })
+            let known = Set(String(decoding: try await AutonomyGit.run(["ls-tree", "-r", "--name-only", "-z", candidate.tree, "--", "Tests"], in: repository), as: UTF8.self)
+                .split(separator: "\0").flatMap { $0.split(separator: "/").map { $0.hasSuffix(".swift") ? String($0.dropLast(6)) : String($0) } })
+            // A filter without a match would run nothing.
+            let names = tests.compactMap(\.self).filter(known.contains).sorted()
+            guard names.count == tests.count else { return nil }
+            return "(^|[./])(" + names.joined(separator: "|") + ")[./]"
+        }
         let names = String(decoding: try await AutonomyGit.run(["diff", "--name-only", "--no-renames", "--no-ext-diff", "--diff-filter=AM", "-z", candidate.baseSHA, candidate.tree,
                                                                "--", "Tests"], in: repository), as: UTF8.self)
         var tests: Set<String> = []
@@ -428,7 +460,7 @@ enum AutonomyGit {
     }
 
     /// Offline SwiftPM flags for isolated verification checkouts: pinned versions stay on local caches, macro plugins skip nested sandboxes.
-    static func swiftTestArguments(filter: String, cachePath: String? = nil) -> [String] {
+    static func swiftTestArguments(filter: String?, cachePath: String? = nil) -> [String] {
         var arguments = [
             "swift", "test",
             "--disable-sandbox",
@@ -437,7 +469,7 @@ enum AutonomyGit {
             "-Xswiftc", "-Xfrontend", "-Xswiftc", "-disable-sandbox",
         ]
         if let cachePath { arguments += ["--cache-path", cachePath] }
-        arguments += ["--filter", filter]
+        if let filter { arguments += ["--filter", filter] }
         return arguments
     }
 
@@ -473,7 +505,7 @@ enum AutonomyGit {
         let workspace = Workspace(stage: .tests, path: folder.path, reads: [], workerID: Self.workerID())
         let result = try await run(workspace, "/usr/bin/xcrun", Self.swiftTestArguments(filter: filter, cachePath: cachePath), timeout: Self.testTimeout, session: session)
         guard result.status == 0 else { throw .testsFailed(log: result.log) }
-        guard result.log.firstMatch(of: #/Test run with [1-9]\d* tests?\b/#) != nil else { throw .noTests }
+        guard result.provesTests ?? Self.provesTests(result.log) else { throw .noTests }
         return result.log
     }
 

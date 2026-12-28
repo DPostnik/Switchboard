@@ -121,8 +121,10 @@ extension WorkspaceModel {
     }
     func dispatchEffort(_ chat: Chat) -> String {
         let agent = chat.nativeSession?.connection
-        if traits(agent).contains(.sessionModels) { return sessionEffort(chat.effort, model: chat.model, agent: agent) }
-        return modelCatalog(agent)?.resolveEffort(chat.effort ?? state.claudeEffort) ?? chat.effort ?? "medium"
+        // Backlog chats of older builds stored the size of the task, which no agent takes as an effort.
+        let effort = chat.effort == "light" || chat.effort == "heavy" ? AutonomyBacklogGroomer.reasoningEffort(for: chat.effort) : chat.effort
+        if traits(agent).contains(.sessionModels) { return sessionEffort(effort, model: chat.model, agent: agent) }
+        return modelCatalog(agent)?.resolveEffort(effort ?? state.claudeEffort) ?? effort ?? "medium"
     }
     var currentModel: String {
         let setting = selectedChat?.model ?? newChatChoice(currentAgent, project: projectID).model ?? defaultModelSetting(currentAgent)

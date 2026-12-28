@@ -1901,7 +1901,7 @@ public actor ClaudeIntegration: AgentIntegration {
                 schema = AutonomyIncidentTriage.schema
             case .autonomyFixEvaluateV1:
                 input = request.historicalInput
-                instructions = AutonomyFixEvaluator.instructions(language: language)
+                instructions = AutonomyFixEvaluator.instructions(for: request.historicalInput, language: language)
                 schema = AutonomyFixEvaluator.schema
             case .autonomyBacklogGroomV1:
                 input = request.historicalInput
@@ -2015,9 +2015,9 @@ public actor ClaudeIntegration: AgentIntegration {
         switch recipe {
         case .chatTitleV1, .turnTriageV1, .turnProgressV1, .coordinatorDigestV1: 30
         case .coordinatorAccessTriageV1: 25
-        case .autonomyIncidentTriageV1, .autonomyFixEvaluateV1, .autonomyBacklogGroomV1, .coordinatorWakeupTriageV1, .coordinatorTakeoverTriageV1: 90
+        case .autonomyIncidentTriageV1, .autonomyBacklogGroomV1, .coordinatorWakeupTriageV1, .coordinatorTakeoverTriageV1: 90
         case .planReviewV1: 600
-        case .archiveSummaryV1: 180
+        case .archiveSummaryV1, .autonomyFixEvaluateV1: 180
         }
     }
     private func failed<T: Sendable>(_ error: any Error, uncertain: Bool = false) -> AgentResult<T> { .failed(.init(delivery: uncertain ? .uncertain : .notSent, diagnostic: error.localizedDescription)) }

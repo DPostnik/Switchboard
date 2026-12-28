@@ -173,6 +173,35 @@ import Testing
         await fixture.base.remove()
     }
 
+    @Test func onlyAPlanThatCouldStartKeepsASlotFreeAndNotForLong() async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, queue = fixture.queue, a = try fixture.previous(done: false)
+        let b = try fixture.plan("Plan B"), c = try fixture.plan("Plan C"), now = Date()
+        #expect(await fixture.enqueue(b, after: a).status == .done)
+        #expect(await fixture.enqueue(c, after: a).status == .done)
+        // Every slot is taken, so nothing starts by itself.
+        model.state.maxConcurrentAutonomousWorkers = 1
+        model.coordinatorAutomation.launchingCards.insert("other")
+        #expect(queue.readyLaunchablePlanDemand(now: now) == 0)
+        try await fixture.start()
+        #expect(queue.readyLaunchablePlanDemand(now: now) == 0)
+        try fixture.finish(a)
+        await fixture.reconcile()
+        // One project runs one plan at a time.
+        #expect(fixture.isFree(b) && fixture.isFree(c) && queue.readyLaunchablePlanDemand(now: now) == 1)
+        #expect(queue.readyLaunchablePlanDemand(now: now.addingTimeInterval(89)) == 1 && queue.readyLaunchablePlanDemand(now: now.addingTimeInterval(90)) == 0)
+        #expect(!queue.isReconciling)
+
+        // A plan that could not start for a while gets a new reservation.
+        let other = try fixture.plan("Other")
+        model.mutateHandoffPlanControl(for: other.id) { $0.stepLaunchStates[other.steps[0].id] = .preparing }
+        #expect(queue.readyLaunchablePlanDemand(now: now) == 0)
+        model.mutateHandoffPlanControl(for: other.id) { $0.stepLaunchStates = [:] }
+        #expect(queue.readyLaunchablePlanDemand(now: now.addingTimeInterval(100)) == 1)
+        for plan in [b, c] { model.pauseHandoffPlanAutoAdvance(planID: plan.id, reason: .queuedQuotaWait, resumeAfter: now.addingTimeInterval(200)) }
+        #expect(queue.readyLaunchablePlanDemand(now: now.addingTimeInterval(100)) == 0 && queue.readyLaunchablePlanDemand(now: now.addingTimeInterval(201)) == 1)
+        await fixture.base.remove()
+    }
+
     // MARK: Claim
 
     enum Drift: CaseIterable { case dequeued, userPaused, cancelled, switchOff, edited, predecessorChanged, projectTaken }

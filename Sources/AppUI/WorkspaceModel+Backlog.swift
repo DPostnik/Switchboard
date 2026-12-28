@@ -53,6 +53,8 @@ struct BacklogUpdateResult: Codable, Hashable, Sendable {
         var item = existing ?? AutonomyBacklogWorkItem(itemKey: itemKey, projectID: projectID, source: source, section: section, title: title, contentHash: contentHash,
                                                        backlogStatus: .raw, statusProvenance: .fileTag, updatedAt: now)
         item.projectID = projectID; item.section = section; item.title = title; item.updatedAt = now
+        // Text that somebody else changed since then is not what the coordinator got.
+        if item.contentHash != contentHash, item.contentHash != previousContentHash { item.routedToCoordinatorAt = nil }
         if let newStatus {
             item.backlogStatus = newStatus; item.statusProvenance = provenance
             if provenance.isUserConfirmed { item.userDecision = .init(status: newStatus, note: note, decidedAt: now, provenance: provenance, pendingAppliedContentHash: expectedAppliedContentHash) }

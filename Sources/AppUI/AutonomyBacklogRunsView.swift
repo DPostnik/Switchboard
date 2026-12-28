@@ -9,8 +9,8 @@ struct AutonomyBacklogRunsView: View {
     @ObservedObject var executor: AutonomyBacklogExecutor
     var projectID: UUID?
     @State private var errors: [UUID: String] = [:]
-    /// Unverified branches whose merge the user has asked for once.
-    @State private var confirmingUnverified: Set<UUID> = []
+    /// The branch whose delivery the user has asked for once.
+    @State private var confirming: AutonomyBacklogExecutor.ReadyBranch?
     /// Waiting items by key: the ones being confirmed now, and why the last click failed.
     @State private var confirmingItems: Set<String> = []
     @State private var itemErrors: [String: String] = [:]
@@ -45,6 +45,11 @@ struct AutonomyBacklogRunsView: View {
                     if !stopped.isEmpty { section(L10n.text("Остановлено — нужно решение", "Stopped — needs a decision"), stopped.count) { rows(stopped, content: stoppedRow) } }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
+            .confirmationDialog(Text(verbatim: confirming.map { Self.confirmTitle($0) } ?? ""), isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+                                titleVisibility: .visible, presenting: confirming) { branch in
+                Button(Self.confirmButton(branch)) { deliver(branch, confirmed: true) }
+                Button(L10n.text("Отмена", "Cancel"), role: .cancel) {}
+            } message: { Text(verbatim: $0.title + "\n" + Self.confirmMessage($0)) }
         }
     }
 
@@ -145,7 +150,7 @@ struct AutonomyBacklogRunsView: View {
     }
 
     private func readyRow(_ branch: AutonomyBacklogExecutor.ReadyBranch) -> some View {
-        let id = branch.id, isConfirming = confirmingUnverified.contains(id) && !branch.isVerified && branch.canDeliver
+        let id = branch.id
         return OverviewActionRow {
             VStack(alignment: .leading, spacing: .ui(4)) {
                 header(Self.verificationTitle(branch.isVerified), branch.isVerified ? .neutral : .attention, branch.run.projectID, branch.run)
@@ -161,21 +166,11 @@ struct AutonomyBacklogRunsView: View {
                 errorText(id)
             }
         } buttons: {
-            if isConfirming {
-                Button(L10n.text("Подтвердить слияние без проверки", "Confirm unverified merge")) {
-                    confirmingUnverified.remove(id)
-                    deliver(branch, confirmed: true)
-                }
-                .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id)).fixedSize()
-                Button(L10n.text("Отмена", "Cancel")) { confirmingUnverified.remove(id) }
-                    .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).fixedSize()
-            } else {
-                Button(Self.deliverTitle(isSwitchboard: branch.isSwitchboard)) {
-                    if branch.isVerified { deliver(branch, confirmed: false) } else { confirmingUnverified.insert(id) }
-                }
-                .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id) || !branch.canDeliver).fixedSize()
-                .help(Self.deliverHelp(isSwitchboard: branch.isSwitchboard))
+            Button(Self.deliverTitle(isSwitchboard: branch.isSwitchboard)) {
+                if branch.needsConfirmation { confirming = branch } else { deliver(branch, confirmed: false) }
             }
+            .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id) || !branch.canDeliver).fixedSize()
+            .help(Self.deliverHelp(isSwitchboard: branch.isSwitchboard))
             chatButton(branch.run)
             discardButton(id, L10n.text("Удалить ветку", "Discard Branch"))
         }
@@ -207,6 +202,7 @@ struct AutonomyBacklogRunsView: View {
                 header(Self.stateTitle(run.state), run.state == .quarantined ? .problem : .attention, run.projectID, run)
                 titleText(title)
                 note(Self.stopReason(run))
+                if run.state == .quarantined, let summary = run.evaluationSummary { note(Self.reviewNote(summary)).textSelection(.enabled) }
                 if run.isSupersededContent { warning(Self.supersededTitle()) }
                 if run.state == .installedUnpublished, run.suppressHostClose { note(Self.keepsItemNote()) }
                 if let path = run.clonePath {
@@ -299,7 +295,8 @@ struct AutonomyBacklogRunsView: View {
 
     private func deliver(_ branch: AutonomyBacklogExecutor.ReadyBranch, confirmed: Bool) {
         perform(branch.id) {
-            if branch.isSwitchboard { try await executor.verifyAndPublishSwitchboard(branch.id, confirmedUnverified: confirmed) }
+            if confirmed, branch.installs { try await executor.installAndPublish(branch.id) }
+            else if branch.isSwitchboard { try await executor.verifyAndPublishSwitchboard(branch.id, confirmedUnverified: confirmed) }
             else { try await executor.mergeAndClose(branch.id, confirmedUnverified: confirmed) }
         }
     }
@@ -355,7 +352,35 @@ struct AutonomyBacklogRunsView: View {
         L10n.text("Основная ветка ушла вперёд", "Base branch has moved", language: language)
     }
     static func skippedReviewTitle(language: AppLanguage = L10n.language) -> String {
-        L10n.text("Большой diff (>64 КБ) — тесты прошли, оценка моделью пропущена", "Large diff (>64 KB) — tests passed, skipped LLM review", language: language)
+        L10n.text("Тесты прошли, независимой проверки не было", "Tests passed, not independently reviewed", language: language)
+    }
+    static func reviewNote(_ summary: String, language: AppLanguage = L10n.language) -> String {
+        L10n.text("Независимая проверка: \(summary)", "Independent review: \(summary)", language: language)
+    }
+    /// The question before the user's own delivery says what nobody checked.
+    static func confirmTitle(_ branch: AutonomyBacklogExecutor.ReadyBranch, language: AppLanguage = L10n.language) -> String {
+        let isReviewed = branch.isReviewed
+        guard branch.isSwitchboard else {
+            return isReviewed ? L10n.text("Слить ветку?", "Merge the branch?", language: language)
+                : L10n.text("Независимой проверки не было — слить ветку?", "Not independently reviewed — merge the branch?", language: language)
+        }
+        guard branch.installs else {
+            return isReviewed ? L10n.text("Собрать и опубликовать?", "Build and publish?", language: language)
+                : L10n.text("Независимой проверки не было — собрать и опубликовать?", "Not independently reviewed — build and publish?", language: language)
+        }
+        return isReviewed ? L10n.text("Установить и опубликовать?", "Install and publish?", language: language)
+            : L10n.text("Независимой проверки не было — установить и опубликовать?", "Not independently reviewed — install and publish?", language: language)
+    }
+    static func confirmButton(_ branch: AutonomyBacklogExecutor.ReadyBranch, language: AppLanguage = L10n.language) -> String {
+        !branch.isSwitchboard ? L10n.text("Слить ветку", "Merge branch", language: language)
+            : branch.installs ? L10n.text("Установить и опубликовать", "Install and publish", language: language)
+            : L10n.text("Собрать и опубликовать", "Build and publish", language: language)
+    }
+    static func confirmMessage(_ branch: AutonomyBacklogExecutor.ReadyBranch, language: AppLanguage = L10n.language) -> String {
+        let effect = branch.installs
+            ? L10n.text("Приложение соберёт ветку, перезапустится, когда ты отойдёшь, и опубликует её после наблюдения.", "The app builds the branch, restarts when you are away and publishes it after a time of observation.", language: language)
+            : deliverHelp(isSwitchboard: branch.isSwitchboard, language: language)
+        return branch.isVerified ? effect : L10n.text("Проверки этой ветки не выполнялись или не закончились.", "The checks of this branch did not run or did not finish.", language: language) + " " + effect
     }
     static func supersededTitle(language: AppLanguage = L10n.language) -> String {
         L10n.text("Бэклог изменён — устаревшая ветка", "Backlog edited — outdated branch", language: language)
