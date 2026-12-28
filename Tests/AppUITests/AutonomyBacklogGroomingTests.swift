@@ -554,10 +554,109 @@ private let everyStatus = """
         let id = try #require(await coordinator.sendDecisionQuestion("Why?", subject: "Raw", projectName: "Shop", context: ["Two\nways", ""]))
         #expect(coordinator.composer.text == "Mine" && !coordinator.isExpanded)
         let prompt = try #require(await fixture.base.agent.submitted.first?.prompt)
+        #expect(prompt.contains("Вопрос о решении «Raw» (проект Shop).") && prompt.contains("Отвечай на русском") && prompt.contains("wiki/backlog.md"))
         #expect(prompt.contains("> Two ways\n\nWhy?") && prompt.contains("Raw") && !prompt.contains("Mine"))
+        let englishPrompt = OverviewCoordinator.decisionQuestionText("Why?", subject: "Raw", projectName: "Shop", context: ["Two ways"], language: .english)
+        #expect(englishPrompt.contains("A question about the decision") && englishPrompt.contains("Reply in English") && englishPrompt.contains("wiki/backlog.md"))
         let items = [TranscriptItem(id: id, kind: "user", text: "Why?"), .init(id: "1", kind: "assistant", text: "Because"), .init(id: "2", kind: "user", text: "Next"),
                      .init(id: "3", kind: "assistant", text: "Other")]
         #expect(AutonomyDecisionDiscussion.reply(to: id, in: items) == "Because" && AutonomyDecisionDiscussion.reply(to: "none", in: items) == nil)
         await fixture.remove()
+    }
+
+    @Test func staleDecisionCardsAreRemovedOnModalOpenAndPeriodicSweep() async throws {
+        let backlog = """
+        - [ ] **Resolve me in chat** [needs_decision]
+        - [ ] **Defer me later** [needs_decision]
+        - [ ] **Keep me waiting** [needs_decision]
+        """
+        let fixture = try await Fixture(backlog), id = fixture.base.project.id
+        try await fixture.pass()
+        #expect(fixture.runtime.decisions.map(\.item.title) == ["Resolve me in chat", "Defer me later", "Keep me waiting"])
+
+        // Closed in a separate chat -> modal-open reconciliation removes it immediately without waiting for the 5m poll.
+        try fixture.write("""
+        - [x] **Resolve me in chat** [needs_decision]
+        - [ ] **Defer me later** [needs_decision]
+        - [ ] **Keep me waiting** [needs_decision]
+        """)
+        await fixture.model.reconcileBacklogDecisionCards(projectID: id)
+        #expect(fixture.runtime.decisions.map(\.item.title) == ["Defer me later", "Keep me waiting"])
+
+        // Deferred externally -> periodic coordinator sweep removes it automatically.
+        try fixture.write("""
+        - [x] **Resolve me in chat** [needs_decision]
+        - [ ] **Defer me later** [deferred]
+        - [ ] **Keep me waiting** [needs_decision]
+        """)
+        fixture.model.planQueue.runPeriodicSweep()
+        try await fixture.settle()
+        #expect(fixture.runtime.decisions.map(\.item.title) == ["Keep me waiting"])
+
+        // Separate chat started for the remaining item -> modal-open reconciliation removes it too.
+        let index = try #require(fixture.model.state.chats.firstIndex { !$0.isCoordinator })
+        fixture.model.state.chats[index].title = "Keep me waiting"
+        await fixture.model.reconcileBacklogDecisionCards(projectID: id)
+        #expect(fixture.runtime.decisions.isEmpty)
+        await fixture.remove()
+    }
+
+    @Test func staleCardsLeaveTheQueueOrder() {
+        var queue = AutonomyDecisionQueue()
+        queue.update(live: ["a", "b", "c"])
+        #expect(queue.currentID == "a" && queue.order == ["a", "b", "c"] && queue.position == 1)
+        // "c" was resolved elsewhere: neither passed nor current, so it leaves the order and count.
+        queue.update(live: ["a", "b"])
+        #expect(queue.currentID == "a" && queue.order == ["a", "b"] && queue.position == 1)
+        // All remaining cards become stale: queue finishes.
+        queue.update(live: [])
+        #expect(queue.currentID == nil)
+    }
+
+    @Test func modalDismissHandlesEscapeAndBackdropClick() {
+        let content = CGRect(x: 0, y: 0, width: 1200, height: 760)
+        // Escape without modifiers in modal or parent window closes the modal.
+        #expect(AutonomyDecisionsModalDismiss.shouldDismissOnKeyDown(
+            keyCode: AutonomyDecisionsModalDismiss.escapeKeyCode, isRepeat: false, modifiers: [],
+            inModalOrParent: true, covered: false, hasMarkedText: false
+        ))
+        // Non-Escape, repeats, modifiers, child popovers, IME composition, or unrelated windows do not close it.
+        #expect(!AutonomyDecisionsModalDismiss.shouldDismissOnKeyDown(
+            keyCode: 36, isRepeat: false, modifiers: [], inModalOrParent: true, covered: false, hasMarkedText: false
+        ))
+        #expect(!AutonomyDecisionsModalDismiss.shouldDismissOnKeyDown(
+            keyCode: AutonomyDecisionsModalDismiss.escapeKeyCode, isRepeat: true, modifiers: [],
+            inModalOrParent: true, covered: false, hasMarkedText: false
+        ))
+        #expect(!AutonomyDecisionsModalDismiss.shouldDismissOnKeyDown(
+            keyCode: AutonomyDecisionsModalDismiss.escapeKeyCode, isRepeat: false, modifiers: [.command],
+            inModalOrParent: true, covered: false, hasMarkedText: false
+        ))
+        #expect(!AutonomyDecisionsModalDismiss.shouldDismissOnKeyDown(
+            keyCode: AutonomyDecisionsModalDismiss.escapeKeyCode, isRepeat: false, modifiers: [],
+            inModalOrParent: false, covered: false, hasMarkedText: false
+        ))
+        #expect(!AutonomyDecisionsModalDismiss.shouldDismissOnKeyDown(
+            keyCode: AutonomyDecisionsModalDismiss.escapeKeyCode, isRepeat: false, modifiers: [],
+            inModalOrParent: true, covered: true, hasMarkedText: false
+        ))
+        #expect(!AutonomyDecisionsModalDismiss.shouldDismissOnKeyDown(
+            keyCode: AutonomyDecisionsModalDismiss.escapeKeyCode, isRepeat: false, modifiers: [],
+            inModalOrParent: true, covered: false, hasMarkedText: true
+        ))
+
+        // Left-click on the dimmed parent content area closes the modal; clicks inside the sheet, titlebar, or when covered do not.
+        #expect(AutonomyDecisionsModalDismiss.shouldDismissOnBackdropClick(
+            isParentWindow: true, locationInParent: CGPoint(x: 40, y: 120), parentContentRect: content, covered: false
+        ))
+        #expect(!AutonomyDecisionsModalDismiss.shouldDismissOnBackdropClick(
+            isParentWindow: false, locationInParent: CGPoint(x: 40, y: 120), parentContentRect: content, covered: false
+        ))
+        #expect(!AutonomyDecisionsModalDismiss.shouldDismissOnBackdropClick(
+            isParentWindow: true, locationInParent: CGPoint(x: 40, y: 780), parentContentRect: content, covered: false
+        ))
+        #expect(!AutonomyDecisionsModalDismiss.shouldDismissOnBackdropClick(
+            isParentWindow: true, locationInParent: CGPoint(x: 40, y: 120), parentContentRect: content, covered: true
+        ))
     }
 }

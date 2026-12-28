@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Autonomy backlog grooming and inline Decisions modal discussions now always generate summaries, questions, options, and coordinator replies in Russian while keeping technical identifiers and `wiki/backlog.md` entries in English.
+
+- Decisions modal: automatically clean up stale backlog decision cards on modal open and during periodic coordinator sweeps, and dismiss the modal with Escape or by clicking outside on the dimmed backdrop.
+
+- Surface user-facing media and document deliverables (videos, images, audio, and reports) from completed handoff plan steps directly in Overview and plan summaries with inline previews and quick-open actions while still auto-archiving completed step chats.
+
 - Fixed a crash when starting voice dictation after granting microphone access on a Mac without an audio input device (such as a Mac Studio without a connected microphone): Switchboard now verifies that a real input device and non-zero hardware input format exist before installing an `AVAudioEngine` tap and shows the unavailable-microphone notice instead of throwing an uncaught Objective-C exception.
 
 - Added an image gallery: images an agent links to show as previews under the answer, inside Markdown tables and in documents, and open in one viewer with a filmstrip, zoom, 1:1 and copy.

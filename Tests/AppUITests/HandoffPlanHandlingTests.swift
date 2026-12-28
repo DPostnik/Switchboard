@@ -2424,3 +2424,94 @@ func coordinatorHandoffsStartWithTheTargetProjectsDefault(coordinatorAgent: Agen
         await fixture.plans.base.remove()
     }
 }
+
+@MainActor
+@Test func completedHandoffPlanSurfacesDeliverablesInOverviewAndPlanSummaryWhileAutoArchiving() async throws {
+    var profile = AgentIntegrationFactory.claudeProfile
+    profile.installation = nil
+    let connection = profile.connection, home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let agent = PlanModelTestAgent(connection: connection, models: [AgentModelInfo(id: "m", displayName: "M")])
+    let fixture = try PlanFixture(statuses: [.completed, .completed], agents: [
+        AgentRegistration(profile: profile, integration: agent, home: home, generationHome: home, generationExecutable: nil)])
+    defer { fixture.remove(); try? FileManager.default.removeItem(at: home) }
+    let model = fixture.model
+    await model.connect(connection)
+    model.showingAttention = true
+    model.turnTriageOverride = { _ in TurnTriage.Outcome(decision: .done, summary: "Done", question: nil) }
+
+    let projectRoot = URL(fileURLWithPath: fixture.project.path, isDirectory: true)
+    let video = projectRoot.appendingPathComponent("docs/research/guide/tour.mp4")
+    let sheet = projectRoot.appendingPathComponent("docs/research/guide/contact-sheet.png")
+    let report = projectRoot.appendingPathComponent("docs/research/guide/report.pdf")
+    let source = projectRoot.appendingPathComponent("Sources/Helper.swift")
+    for file in [video, sheet, report, source] {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("fixture".utf8).write(to: file)
+    }
+
+    var plan = fixture.plan
+    plan.steps[0].result = .done
+    plan.steps[0].summary = "Recorded feature guide."
+    plan.steps[0].nextStepNotes = "Video saved at docs/research/guide/tour.mp4 and contact sheet at docs/research/guide/contact-sheet.png."
+    plan.steps[1].result = .done
+    plan.steps[1].summary = "Published final report."
+    let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: model.handoffPlansDirectory))
+    model.refreshHandoffPlans()
+
+    func makeStepChat(_ index: Int) -> Chat {
+        var chat = Chat(session: .init(connection: connection, nativeID: "deliv-\(index)"), projectID: fixture.project.id, title: "Step \(index + 1)", model: "m")
+        chat.handoffPlanRef = HandoffPlanRef(planID: plan.id, stepID: plan.steps[index].id)
+        chat.unreadCompletionID = "turn:deliv-\(index):1"
+        chat.lastTurnOutcome = .completed
+        return chat
+    }
+    let step1Chat = makeStepChat(0)
+    let step2Chat = makeStepChat(1)
+    model.state.chats.append(contentsOf: [step1Chat, step2Chat])
+    model.mutateHandoffPlanControl(for: plan.id) {
+        $0.stepChatIDs[plan.steps[0].id] = step1Chat.id
+        $0.stepChatIDs[plan.steps[1].id] = step2Chat.id
+    }
+    model.persist()
+    await model.flushPersist()
+    // Persist the PDF deliverable only in Step 2's assistant transcript so transcript extraction is verified too.
+    try await model.store.saveTranscript(
+        AgentTranscriptSnapshot(
+            conversation: ConversationID(step2Chat.id),
+            source: try #require(step2Chat.nativeSession),
+            revision: "1",
+            capturedAt: Date(),
+            completeness: .complete,
+            items: [AgentTranscriptItem(id: "a1", kind: .assistant, text: "Report ready: [report.pdf](file://\(report.path)) (code in `Sources/Helper.swift`).")]
+        )
+    )
+
+    let archived = await model.autoArchiveCompletedPlanChats(planID: plan.id)
+    await model.autonomyIntake.settle()
+
+    // Both step chats are still auto-archived.
+    #expect(Set(archived) == Set([step1Chat.id, step2Chat.id]))
+    #expect(model.chat(step1Chat.id)?.isArchived == true && model.chat(step2Chat.id)?.isArchived == true)
+
+    // Deliverables are persisted on the plan summary and exposed in Overview completed plans.
+    let deliverables = model.handoffPlanDeliverables(for: plan)
+    #expect(deliverables.map(\.path) == [video.path, sheet.path, report.path])
+    #expect(deliverables.map(\.kind) == [.video, .image, .document])
+    let completedOverview = try #require(model.overviewCompletedPlans.first { $0.id == plan.id })
+    #expect(completedOverview.deliverables.map(\.path) == [video.path, sheet.path, report.path])
+    #expect(completedOverview.steps[0].deliverables.map(\.path) == [video.path, sheet.path])
+    #expect(completedOverview.steps[1].deliverables.map(\.path) == [report.path])
+
+    // Deliverables are surfaced in Overview ("Needs you") until the user marks them done.
+    let event = try #require(model.autonomyIntake.openOverviewEvents.first { $0.kind == .deliverables && $0.planID == plan.id })
+    #expect(event.needsAttention && event.detail?.contains("tour.mp4") == true)
+    #expect(model.overviewWaiting.contains { if case .autonomyEvent(let item) = $0.item { item.id == event.id } else { false } })
+
+    // Resolving the Overview event does not re-surface it on subsequent passes.
+    model.autonomyIntake.resolveOverviewEvent(id: event.id)
+    await model.autonomyIntake.settle()
+    #expect(await model.autoArchiveCompletedPlanChats(planID: plan.id).isEmpty)
+    await model.autonomyIntake.settle()
+    #expect(!model.autonomyIntake.openOverviewEvents.contains { $0.id == event.id })
+}

@@ -1,5 +1,6 @@
 import AgentContract
 import AppCore
+import AppKit
 import AppTranscript
 import SwiftUI
 
@@ -13,9 +14,12 @@ struct AutonomyDecisionQueue: Equatable {
     var position: Int { currentID.flatMap(order.firstIndex).map { $0 + 1 } ?? order.count }
 
     /// New entries join at the end, so nothing jumps in front of what the user reads.
+    /// Obsolete entries that were neither decided nor skipped here leave `order` so the progress stays accurate.
     mutating func update(live: [String]) {
+        let liveSet = Set(live)
+        order.removeAll { !liveSet.contains($0) && !passed.contains($0) && $0 != currentID }
         order += live.filter { !order.contains($0) }
-        if currentID.map({ !live.contains($0) }) ?? true { advance(live) }
+        if currentID.map({ !liveSet.contains($0) }) ?? true { advance(live) }
     }
     /// Does nothing when the review has already moved on.
     mutating func pass(_ id: String, live: [String]) {
@@ -90,7 +94,9 @@ struct AutonomyDecisionsModalView: View {
             }
         }
         .frame(minWidth: 560, idealWidth: 680, maxWidth: .infinity, minHeight: 460, idealHeight: 580, maxHeight: .infinity)
+        .background(DecisionsModalDismissMonitor { dismiss() })
         .onChange(of: live, initial: true) { _, live in queue.update(live: live) }
+        .task(id: projectID) { await model.reconcileBacklogDecisionCards(projectID: projectID) }
     }
 
     @ViewBuilder private var noticeBanner: some View {
@@ -331,7 +337,8 @@ struct AutonomyDecisionsModalView: View {
         switch item {
         case .backlog(let entry, _):
             subject = entry.item.title; project = entry.projectName
-            context = [entry.spec?.summary ?? entry.item.details ?? ""] + (entry.spec?.decisionQuestions ?? []).map { AutonomyDecisionsView.questionText($0) }
+            context = [entry.spec?.summary ?? entry.item.details ?? ""]
+                + (entry.spec?.decisionQuestions ?? []).map { AutonomyDecisionsView.questionText($0, language: AutonomyBacklogGroomer.decisionLanguage) }
         case .incident(let incident):
             subject = AutonomyIncidentsView.title(incident.kind); project = projectName(incident)
             context = [incident.code, incident.detail ?? "", incident.diagnosis.map { AutonomyIncidentsView.diagnosisText($0.outcome) } ?? ""]
@@ -400,7 +407,8 @@ struct AutonomyDecisionsModalView: View {
             } else {
                 primary(L10n.text("Спросить координатора", "Ask Coordinator")) {
                     let typed = (questions[item.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    ask(typed.isEmpty ? L10n.text("Что произошло и что мне сделать?", "What happened, and what should I do?") : typed, item)
+                    let fallback = L10n.text("Что произошло и что мне сделать?", "What happened, and what should I do?", language: AutonomyBacklogGroomer.decisionLanguage)
+                    ask(typed.isEmpty ? fallback : typed, item)
                 }.disabled(sending)
             }
         }
@@ -420,7 +428,8 @@ struct AutonomyDecisionsModalView: View {
     }
 
     private func decide(_ entry: AutonomyBacklogDecisionEntry, _ status: AutonomyBacklogStatus, _ item: AutonomyDecisionItem) {
-        let note = status == .ready ? Self.decisionNote(entry.spec?.decisionQuestions ?? [], answers: answers[Self.answerKey(entry)] ?? [:]) : nil
+        // Keep the wiki/backlog.md decision marker in English.
+        let note = status == .ready ? Self.decisionNote(entry.spec?.decisionQuestions ?? [], answers: answers[Self.answerKey(entry)] ?? [:], language: .english) : nil
         run(item) {
             do { try await model.decideBacklogItem(entry, status, detailsAppend: note) } catch {
                 // Most likely the file has changed, so the review shows an old state.
@@ -489,5 +498,90 @@ struct AutonomyDecisionDiscussion: View {
     static func reply(to id: String, in items: [TranscriptItem]) -> String? {
         guard let start = items.lastIndex(where: { $0.id == id }) else { return nil }
         return items[(start + 1)...].prefix { $0.kind != "user" }.last { $0.kind == "assistant" && !$0.text.isEmpty }?.text
+    }
+}
+
+/// Dismissal rules for `AutonomyDecisionsModalView`: Escape and clicking on the dimmed parent window backdrop.
+enum AutonomyDecisionsModalDismiss {
+    static let escapeKeyCode: UInt16 = 53
+
+    /// Escape closes the modal unless a child sheet/popover or active IME composition owns it.
+    static func shouldDismissOnKeyDown(keyCode: UInt16, isRepeat: Bool, modifiers: NSEvent.ModifierFlags,
+                                       inModalOrParent: Bool, covered: Bool, hasMarkedText: Bool) -> Bool {
+        keyCode == escapeKeyCode && !isRepeat && modifiers.intersection([.command, .option, .control, .shift]).isEmpty
+            && inModalOrParent && !covered && !hasMarkedText
+    }
+
+    /// A left-click on the dimmed parent window outside the modal sheet dismisses it,
+    /// unless a child sheet or popover is open on top of the modal.
+    static func shouldDismissOnBackdropClick(isParentWindow: Bool, locationInParent: CGPoint,
+                                             parentContentRect: CGRect, covered: Bool) -> Bool {
+        isParentWindow && !covered && parentContentRect.contains(locationInParent)
+    }
+}
+
+/// Watches Escape and clicks on the parent window backdrop while the Decisions sheet is open.
+private struct DecisionsModalDismissMonitor: NSViewRepresentable {
+    let onDismiss: () -> Void
+
+    final class MonitorView: NSView {
+        var onDismiss: (() -> Void)?
+        /// Only the main thread changes it; `deinit` reads it when nobody else can.
+        private nonisolated(unsafe) var monitor: Any?
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
+                guard let self, let window = self.window else { return event }
+                if self.shouldDismiss(event, modalWindow: window) {
+                    self.onDismiss?()
+                    return nil
+                }
+                return event
+            }
+        }
+
+        private func isCovered(_ window: NSWindow) -> Bool {
+            window.attachedSheet != nil
+                || window.childWindows?.contains { $0.isVisible && $0.className.contains("Popover") } == true
+        }
+
+        private func shouldDismiss(_ event: NSEvent, modalWindow: NSWindow) -> Bool {
+            let parent = modalWindow.sheetParent
+            let covered = isCovered(modalWindow)
+            switch event.type {
+            case .keyDown:
+                let inModalOrParent = event.window === modalWindow || (parent != nil && event.window === parent)
+                let hasMarkedText = (modalWindow.firstResponder as? NSTextView)?.hasMarkedText() == true
+                return AutonomyDecisionsModalDismiss.shouldDismissOnKeyDown(
+                    keyCode: event.keyCode, isRepeat: event.isARepeat, modifiers: event.modifierFlags,
+                    inModalOrParent: inModalOrParent, covered: covered, hasMarkedText: hasMarkedText
+                )
+            case .leftMouseDown:
+                guard let parent else { return false }
+                return AutonomyDecisionsModalDismiss.shouldDismissOnBackdropClick(
+                    isParentWindow: event.window === parent, locationInParent: event.locationInWindow,
+                    parentContentRect: parent.contentLayoutRect, covered: covered
+                )
+            default:
+                return false
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> MonitorView {
+        let view = MonitorView()
+        view.onDismiss = onDismiss
+        return view
+    }
+
+    func updateNSView(_ view: MonitorView, context: Context) {
+        view.onDismiss = onDismiss
     }
 }

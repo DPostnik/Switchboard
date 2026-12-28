@@ -349,6 +349,8 @@ struct HandoffPlanPopover: View {
         let parentIDs = plan.parentChatIDs(for: chat)
         let children = HandoffNavigationBar.links(model: model, chat: chat).children
         let currentIndex = plan.highlightedStepIndex(chat: chat, control: control, activeChatIDs: activeChatIDs)
+        let planDeliverables = model.handoffPlanDeliverables(for: plan)
+        let planProjectPath = plan.steps.first.flatMap { model.project($0.targetProjectID)?.path }
 
         VStack(alignment: .leading, spacing: .ui(10)) {
             HStack(alignment: .firstTextBaseline) {
@@ -553,6 +555,13 @@ struct HandoffPlanPopover: View {
                 .background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: 8))
             }
 
+            if !planDeliverables.isEmpty {
+                VStack(alignment: .leading, spacing: .ui(6)) {
+                    sectionTitle(L10n.text("Материалы плана", "Plan deliverables"))
+                    PlanDeliverablesStrip(deliverables: planDeliverables, projectPath: planProjectPath)
+                }
+            }
+
             if !parentIDs.isEmpty || !children.isEmpty {
                 VStack(alignment: .leading, spacing: .ui(6)) {
                     sectionTitle(L10n.text("Связанные чаты", "Related chats"))
@@ -662,6 +671,14 @@ struct HandoffPlanPopover: View {
                                     .foregroundStyle(AppPalette.inkSoft)
                                     .lineLimit(3)
                                     .fixedSize(horizontal: false, vertical: true)
+                            }
+                            let stepDeliverables = model.handoffPlanStepDeliverables(for: step, in: plan)
+                            if !stepDeliverables.isEmpty {
+                                PlanDeliverablesStrip(
+                                    deliverables: stepDeliverables,
+                                    projectPath: model.project(step.targetProjectID)?.path,
+                                    compact: true
+                                )
                             }
 
                             WrapLayout(spacing: .ui(6)) {

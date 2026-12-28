@@ -54,7 +54,14 @@ private typealias Groomer = AutonomyBacklogGroomer
         #expect(input.lowercased().components(separatedBy: "backlog-item").count == 3 && input.components(separatedBy: nonce).count == 3)
         #expect(!input.contains("sk-abc") && input.contains(CodingWorkerRedaction.placeholder) && !input.lowercased().contains("hidden"))
         #expect(try Groomer.encode(evidence) != Groomer.encode(evidence))
-        #expect(Groomer.instructions(language: .russian).contains("in Russian") && Groomer.instructions(language: .russian).allSatisfy(\.isASCII))
+        #expect(Groomer.decisionLanguage == .russian)
+        let russianInstructions = Groomer.instructions()
+        #expect(russianInstructions == Groomer.instructions(language: .russian))
+        #expect(russianInstructions.contains("in Russian") && russianInstructions.allSatisfy(\.isASCII))
+        #expect(russianInstructions.contains(#""question", "options" entry, and "recommendation""#))
+        #expect(russianInstructions.contains("even when the backlog item or code is in another language"))
+        #expect(russianInstructions.contains("Keep technical identifiers (file paths, symbols, flags"))
+        #expect(Groomer.instructions(language: .english).contains("in English"))
     }
 
     private func answer(_ changes: [String: Any] = [:], without key: String? = nil) throws -> String {

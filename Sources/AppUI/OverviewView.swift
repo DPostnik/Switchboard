@@ -296,6 +296,8 @@ struct OverviewView: View {
     /// Something the app could not do without the user.
     private func autonomyEventRow(_ event: OverviewAutonomyEvent, showsProjectName: Bool) -> some View {
         let chat = event.chatID.flatMap(model.chat)
+        let deliverables = model.handoffPlanDeliverables(forPlanID: event.planID)
+        let projectPath = event.projectID.flatMap(model.project)?.path
         return OverviewActionRow {
             VStack(alignment: .leading, spacing: .ui(4)) {
                 OverviewRowHeader(tag: event.tag, caption: event.caption(project: showsProjectName ? event.projectID.flatMap(model.project)?.name : nil), chat: chat)
@@ -305,9 +307,13 @@ struct OverviewView: View {
                     Text(verbatim: detail).font(.ui(.callout)).foregroundStyle(AppPalette.inkSoft).textSelection(.enabled).lineLimit(4)
                         .frame(maxWidth: .ui(680), alignment: .leading).fixedSize(horizontal: false, vertical: true).help(Text(verbatim: detail))
                 }
+                if !deliverables.isEmpty {
+                    PlanDeliverablesStrip(deliverables: deliverables, projectPath: projectPath)
+                        .padding(.top, .ui(2))
+                }
             }
         } buttons: {
-            Button(L10n.text("Решено", "Resolved")) { model.autonomyIntake.resolveOverviewEvent(id: event.id) }
+            Button(event.kind == .deliverables ? L10n.text("Готово", "Done") : L10n.text("Решено", "Resolved")) { model.autonomyIntake.resolveOverviewEvent(id: event.id) }
                 .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).fixedSize()
             if let chat {
                 Button(L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } }
@@ -460,6 +466,8 @@ private struct OverviewAutonomyEventsSection: View {
 
     @ViewBuilder private func row(_ event: OverviewAutonomyEvent) -> some View {
         let chat = event.chatID.flatMap(model.chat)
+        let deliverables = model.handoffPlanDeliverables(forPlanID: event.planID)
+        let projectPath = event.projectID.flatMap(model.project)?.path
         let content = VStack(alignment: .leading, spacing: .ui(2)) {
             HStack(spacing: .ui(6)) {
                 event.tag
@@ -469,22 +477,30 @@ private struct OverviewAutonomyEventsSection: View {
             Text(verbatim: event.title).font(.ui(.callout)).foregroundStyle(AppPalette.ink).lineLimit(2).multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        Group {
-            if let chat {
-                Button { Task { await model.openChat(chat) } } label: { content }
-                    .buttonStyle(OverviewCardStyle(wash: .clear, compact: true)).accessibilityHint(L10n.text("Открыть чат", "Open chat"))
-            } else {
-                content.padding(.horizontal, .ui(8)).padding(.vertical, .ui(5))
+        VStack(alignment: .leading, spacing: .ui(4)) {
+            Group {
+                if let chat {
+                    Button { Task { await model.openChat(chat) } } label: { content }
+                        .buttonStyle(OverviewCardStyle(wash: .clear, compact: true)).accessibilityHint(L10n.text("Открыть чат", "Open chat"))
+                } else {
+                    content.padding(.horizontal, .ui(8)).padding(.vertical, .ui(5))
+                }
+            }
+            .help(Text(verbatim: event.detail ?? event.title))
+            .overviewChatMenu(chat)
+            if !deliverables.isEmpty {
+                PlanDeliverablesStrip(deliverables: deliverables, projectPath: projectPath, compact: true)
+                    .padding(.leading, .ui(8))
+                    .padding(.bottom, .ui(4))
             }
         }
-        .help(Text(verbatim: event.detail ?? event.title))
-        .overviewChatMenu(chat)
     }
 }
 
 extension OverviewAutonomyEvent {
     var tag: OverviewTag {
         if resolvedAt != nil { return OverviewTag(title: L10n.text("Решено", "Resolved"), tone: .neutral) }
+        if kind == .deliverables { return OverviewTag(title: L10n.text("Материалы", "Deliverables"), tone: .attention) }
         return switch tone {
         case .critical: OverviewTag(title: L10n.text("Критично", "Critical"), tone: .problem)
         case .warning: OverviewTag(title: isOpen ? L10n.text("Ждёт решения", "Needs a decision") : L10n.text("Внимание", "Warning"), tone: .attention)
@@ -910,15 +926,23 @@ private struct OverviewPlanStepRow: View {
     let model: WorkspaceModel
 
     var body: some View {
-        if let chat = step.chatID.flatMap(model.chat) {
-            OverviewChatRowButton(chat: chat, style: OverviewCardStyle(wash: .clear, compact: true),
-                                  help: "\(step.title)\n\(L10n.text("Открыть чат шага", "Open the step's chat"))") { Task { await model.openChat(chat) } }
-                content: { title; if chat.isLaunchedByCoordinator { CoordinatorOriginBadge(compact: true) } } status: { project }
-                .accessibilityValue(step.status.title).overviewChatMenu(chat)
-        } else {
-            HStack(spacing: .ui(8)) { title; Spacer(minLength: 0); project }
-                .accessibilityElement(children: .combine).accessibilityValue(step.status.title)
-                .padding(.horizontal, .ui(8)).padding(.vertical, .ui(5)).help(step.title)
+        VStack(alignment: .leading, spacing: .ui(2)) {
+            if let chat = step.chatID.flatMap(model.chat) {
+                OverviewChatRowButton(chat: chat, style: OverviewCardStyle(wash: .clear, compact: true),
+                                      help: "\(step.title)\n\(L10n.text("Открыть чат шага", "Open the step's chat"))") { Task { await model.openChat(chat) } }
+                    content: { title; if chat.isLaunchedByCoordinator { CoordinatorOriginBadge(compact: true) } } status: { project }
+                    .accessibilityValue(step.status.title).overviewChatMenu(chat)
+            } else {
+                HStack(spacing: .ui(8)) { title; Spacer(minLength: 0); project }
+                    .accessibilityElement(children: .combine).accessibilityValue(step.status.title)
+                    .padding(.horizontal, .ui(8)).padding(.vertical, .ui(5)).help(step.title)
+            }
+            if !step.deliverables.isEmpty {
+                let projectPath = step.chatID.flatMap(model.chat).flatMap { model.project($0.projectID)?.path }
+                PlanDeliverablesStrip(deliverables: step.deliverables, projectPath: projectPath, compact: true)
+                    .padding(.leading, .ui(30))
+                    .padding(.bottom, .ui(4))
+            }
         }
     }
 
@@ -970,6 +994,8 @@ private struct OverviewPlanLine: View, Equatable {
     let summary: String
     let symbol: String
     let steps: [OverviewPlanStep]
+    let deliverables: [HandoffPlanDeliverable]
+    let projectPath: String?
     let projectName: String?
     let action: Action
     let isExpanded: Bool
@@ -978,12 +1004,14 @@ private struct OverviewPlanLine: View, Equatable {
 
     init(completed plan: OverviewCompletedPlan, projectName: String?, isExpanded: Bool, model: WorkspaceModel) {
         id = plan.id; title = plan.title; summary = plan.summary(); steps = plan.steps
+        deliverables = plan.deliverables; projectPath = model.project(plan.projectID)?.path
         symbol = plan.hasIssues ? "exclamationmark.circle" : "checkmark.circle"
         action = .none
         self.projectName = projectName; self.isExpanded = isExpanded; self.model = model
     }
     init(old plan: OverviewPlanProgress, projectName: String?, isExpanded: Bool, model: WorkspaceModel) {
         id = plan.id; title = plan.title; summary = plan.summary(project: nil); steps = plan.steps
+        deliverables = []; projectPath = model.project(plan.targetProjectID)?.path
         symbol = plan.closedAt == nil ? "clock" : "archivebox"
         action = plan.closedAt != nil ? .restore : plan.canClose ? .close : .none
         self.projectName = projectName; self.isExpanded = isExpanded; self.model = model
@@ -991,6 +1019,7 @@ private struct OverviewPlanLine: View, Equatable {
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.title == rhs.title && lhs.summary == rhs.summary && lhs.symbol == rhs.symbol && lhs.steps == rhs.steps
+            && lhs.deliverables == rhs.deliverables && lhs.projectPath == rhs.projectPath
             && lhs.projectName == rhs.projectName && lhs.action == rhs.action && lhs.isExpanded == rhs.isExpanded && lhs.model === rhs.model
     }
 
@@ -1001,7 +1030,13 @@ private struct OverviewPlanLine: View, Equatable {
                     HStack(alignment: .firstTextBaseline, spacing: .ui(6)) {
                         Image(systemName: "chevron.right").font(.ui(size: 9, weight: .semibold)).rotationEffect(.degrees(isExpanded ? 90 : 0)).frame(width: .ui(10)).accessibilityHidden(true)
                         Image(systemName: symbol).font(.ui(size: 11)).accessibilityHidden(true)
-                        HStack(alignment: .firstTextBaseline, spacing: .ui(8)) { titleText; summaryText }
+                        HStack(alignment: .firstTextBaseline, spacing: .ui(8)) {
+                            titleText
+                            summaryText
+                            if !deliverables.isEmpty {
+                                OverviewChip(text: L10n.text("материалы: \(deliverables.count)", "deliverables: \(deliverables.count)"))
+                            }
+                        }
                         Spacer(minLength: 0)
                     }.foregroundStyle(AppPalette.muted).contentShape(Rectangle()).accessibilityElement(children: .combine)
                 }
@@ -1015,8 +1050,15 @@ private struct OverviewPlanLine: View, Equatable {
                 }
             }
             OverviewDisclosureBody(isExpanded: isExpanded) {
-                VStack(alignment: .leading, spacing: 0) { ForEach(steps) { OverviewPlanStepRow(step: $0, projectName: projectName, model: model) } }
-                    .padding(.top, .ui(2)).padding(.leading, .ui(16))
+                VStack(alignment: .leading, spacing: .ui(4)) {
+                    if !deliverables.isEmpty {
+                        PlanDeliverablesStrip(deliverables: deliverables, projectPath: projectPath)
+                            .padding(.horizontal, .ui(8))
+                            .padding(.vertical, .ui(4))
+                    }
+                    VStack(alignment: .leading, spacing: 0) { ForEach(steps) { OverviewPlanStepRow(step: $0, projectName: projectName, model: model) } }
+                }
+                .padding(.top, .ui(2)).padding(.leading, .ui(16))
             }
         }
         .animation(AppMotion.standard(reduceMotion), value: isExpanded)

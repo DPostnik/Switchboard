@@ -66,7 +66,7 @@ import Foundation
             self?.reconcile()
             while let interval = self?.safetyInterval {
                 do { try await Task.sleep(for: interval) } catch { return }
-                self?.reconcile()
+                self?.runPeriodicSweep()
             }
         }
     }
@@ -76,6 +76,12 @@ import Foundation
         reconcile()
     }
     private var isLoaded: Bool { model.handoffPlansLoaded && model.handoffProposalsLoaded }
+
+    /// Periodic coordinator sweep: reconciles queued plans and cleans up stale backlog decision cards.
+    func runPeriodicSweep() {
+        reconcile()
+        model.reconcileAutonomyBacklogGrooming()
+    }
 
     /// Safe to call at any event. A call during a pass starts another one after it.
     func reconcile() {

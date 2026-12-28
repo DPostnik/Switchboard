@@ -194,6 +194,24 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
         await refreshBacklogDecisions()
     }
 
+    /// Reconciles backlog decision cards against the latest files, ledger, active chats, and runs,
+    /// removing any card whose backlog item is no longer waiting for a decision.
+    func reconcileBacklogDecisionCards(projectID: UUID? = nil) async {
+        guard !shuttingDown, !restartRequested else { return }
+        if let projectID {
+            if groomableProject(projectID) != nil {
+                await readBacklog(projectID)
+                guard !Task.isCancelled else { return }
+            }
+        } else {
+            for project in state.projects where groomableProject(project.id) != nil {
+                await readBacklog(project.id)
+                guard !Task.isCancelled else { return }
+            }
+        }
+        await refreshBacklogDecisions()
+    }
+
     /// Sets the rollout cutoff once on first run with auto-ready light enabled so pre-existing groomed items never auto-promote.
     func ensureAutoReadyLightEnabledAt(now: Date? = nil) {
         guard state.isBacklogAutoReadyLightEnabled, state.autoReadyLightEnabledAt == nil else { return }
@@ -491,7 +509,8 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
             let runner = AgentGenerationRunner(integration: client.integration)
             runtime.runs[run]?.runner = runner
             return try await runner.autonomyBacklogGroom(input: input, model: target.model, route: target.route,
-                                                         environment: generationEnvironment(connection: target.connection, workspace: ".backlog-groom-workspace")).outcome
+                                                         environment: generationEnvironment(connection: target.connection, workspace: ".backlog-groom-workspace"),
+                                                         language: AutonomyBacklogGroomer.decisionLanguage).outcome
         }
     }
 

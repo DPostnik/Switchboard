@@ -99,7 +99,7 @@ public struct AutonomyIncident: Identifiable, Hashable, Sendable {
 /// One line of what the app did or could not do without the user, for Overview. Repeats of one episode share a row.
 public struct OverviewAutonomyEvent: Identifiable, Codable, Hashable, Sendable {
     public enum Kind: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
-        case digest, queueBlocked, queueWaiting, dailyLimit, routineFailed, breakerOpened, unknown
+        case digest, deliverables, queueBlocked, queueWaiting, dailyLimit, routineFailed, breakerOpened, unknown
         public static var unknownFallback: Self { .unknown }
     }
     public enum Tone: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {

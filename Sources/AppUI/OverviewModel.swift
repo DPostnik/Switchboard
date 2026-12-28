@@ -103,6 +103,8 @@ struct OverviewPlanStep: Identifiable, Equatable {
     var status: Status
     /// The step's chat, when it still exists.
     let chatID: String?
+    /// User-facing media and document deliverables produced by this step.
+    var deliverables: [HandoffPlanDeliverable] = []
 }
 
 /// Why an unfinished plan is in the plan archive.
@@ -174,7 +176,7 @@ struct OverviewPlanProgress: Identifiable, Equatable {
     /// Every step with the reason it does not move. `chatStates` has the active chats only; `chat` also knows the archived ones.
     /// `activeChatIDs` are the keys of `chatStates`, which a caller with many plans collects once.
     fileprivate static func steps(of plan: HandoffPlan, control: HandoffPlanControl, chatStates: [String: ChatState], activeChatIDs: Set<String>?,
-                                  chat: (String) -> Chat?) -> [(step: OverviewPlanStep, detail: String?)] {
+                                  chat: (String) -> Chat?, projectPath: (UUID) -> String? = { _ in nil }) -> [(step: OverviewPlanStep, detail: String?)] {
         let active = activeChatIDs ?? Set(chatStates.keys)
         return plan.steps.enumerated().map { index, step in
             let chatID = chatID(of: step, control), stepChat = chatID.flatMap(chat)
@@ -182,8 +184,9 @@ struct OverviewPlanProgress: Identifiable, Equatable {
             if status == .completed, step.result == .notDone || stepChat?.lastTurnFailed == true {
                 status = .completedNotDone
             }
+            let deliverables = HandoffPlanDeliverables.stepDeliverables(for: step, in: plan, control: control, projectPath: projectPath(step.targetProjectID))
             return (OverviewPlanStep(id: step.id, number: index + 1, title: step.title, projectName: step.targetProjectName,
-                                     status: status, chatID: stepChat?.id), detail)
+                                     status: status, chatID: stepChat?.id, deliverables: deliverables), detail)
         }
     }
     private static func chatID(of step: HandoffPlanStep, _ control: HandoffPlanControl) -> String? {
@@ -203,10 +206,10 @@ struct OverviewPlanProgress: Identifiable, Equatable {
 
     /// Nil for a finished or cancelled plan; a closed one stays, so that it can be restored.
     static func make(_ plan: HandoffPlan, control: HandoffPlanControl, chatStates: [String: ChatState], activeChatIDs: Set<String>? = nil,
-                     chat: (String) -> Chat?, now: Date = Date()) -> OverviewPlanProgress? {
+                     chat: (String) -> Chat?, projectPath: (UUID) -> String? = { _ in nil }, now: Date = Date()) -> OverviewPlanProgress? {
         let closedAt = control.closedAt ?? plan.unhandledReplacement(control: control)
         guard control.cancelledAt == nil, closedAt != nil || (control.finishedAt == nil && !plan.isFinished(control: control)) else { return nil }
-        let entries = Self.steps(of: plan, control: control, chatStates: chatStates, activeChatIDs: activeChatIDs, chat: chat), details = entries.map(\.detail)
+        let entries = Self.steps(of: plan, control: control, chatStates: chatStates, activeChatIDs: activeChatIDs, chat: chat, projectPath: projectPath), details = entries.map(\.detail)
         var steps = entries.map(\.step)
         // A step that has started wins over an earlier one that has not.
         let started = steps.firstIndex { if case .open(let health) = $0.status { health != .waiting } else { false } }
@@ -264,6 +267,7 @@ struct OverviewCompletedPlan: Identifiable, Equatable {
     let projectID: UUID
     let finishedAt: Date
     let steps: [OverviewPlanStep]
+    var deliverables: [HandoffPlanDeliverable] = []
     var doneSteps: Int { steps.count { $0.status == .completed } }
     /// A step was skipped, reported as not done or left open, so the plan is not a plain success.
     var hasIssues: Bool { doneSteps < steps.count }
@@ -276,14 +280,16 @@ struct OverviewCompletedPlan: Identifiable, Equatable {
 
     /// Nil for an unfinished, cancelled or closed plan.
     static func make(_ plan: HandoffPlan, control: HandoffPlanControl, chatStates: [String: ChatState], activeChatIDs: Set<String>? = nil,
-                     chat: (String) -> Chat?, hasProject: (UUID) -> Bool) -> OverviewCompletedPlan? {
+                     chat: (String) -> Chat?, projectPath: (UUID) -> String? = { _ in nil }, hasProject: (UUID) -> Bool) -> OverviewCompletedPlan? {
         guard !control.isWithdrawn, control.finishedAt != nil || plan.isFinished(control: control), let first = plan.steps.first else { return nil }
         let projects = plan.steps.map(\.targetProjectID).filter(hasProject)
         let counts = Dictionary(projects.map { ($0, 1) }, uniquingKeysWith: +), most = counts.values.max()
         let dates = plan.steps.compactMap { $0.completedAt ?? OverviewPlanProgress.manualCompletion(of: $0, control)?.completedAt }
+        let steps = OverviewPlanProgress.steps(of: plan, control: control, chatStates: chatStates, activeChatIDs: activeChatIDs, chat: chat, projectPath: projectPath).map(\.step)
+        let deliverables = HandoffPlanDeliverables.planDeliverables(for: plan, control: control, projectPath: projectPath)
         return OverviewCompletedPlan(id: plan.id, title: plan.title, projectID: projects.last { counts[$0] == most } ?? first.targetProjectID,
                                      finishedAt: control.finishedAt ?? dates.max() ?? plan.updatedAt,
-                                     steps: OverviewPlanProgress.steps(of: plan, control: control, chatStates: chatStates, activeChatIDs: activeChatIDs, chat: chat).map(\.step))
+                                     steps: steps, deliverables: deliverables)
     }
 }
 
@@ -563,7 +569,7 @@ extension WorkspaceModel {
         guard !handoffPlans.isEmpty else { return [] }
         let states = overviewPlanChatStates, active = Set(states.keys)
         return handoffPlans.compactMap { plan in
-            var progress = OverviewPlanProgress.make(plan, control: handoffPlanControl(for: plan.id), chatStates: states, activeChatIDs: active, chat: chat, now: now)
+            var progress = OverviewPlanProgress.make(plan, control: handoffPlanControl(for: plan.id), chatStates: states, activeChatIDs: active, chat: chat, projectPath: { self.project($0)?.path }, now: now)
             if let target = progress?.targetProjectID, project(target) == nil, let first = plan.steps.first { progress?.targetProjectID = first.targetProjectID }
             return progress
         }
@@ -576,7 +582,7 @@ extension WorkspaceModel {
         if let cached = overviewCompletedPlansCache, cached.key == key { return cached.value }
         let states = overviewPlanChatStates, active = Set(states.keys)
         let computed = handoffPlans.compactMap { plan in
-            OverviewCompletedPlan.make(plan, control: handoffPlanControl(for: plan.id), chatStates: states, activeChatIDs: active, chat: chat) { project($0)?.isRemoved == false }
+            OverviewCompletedPlan.make(plan, control: handoffPlanControl(for: plan.id), chatStates: states, activeChatIDs: active, chat: chat, projectPath: { self.project($0)?.path }) { project($0)?.isRemoved == false }
         }.sorted { $0.finishedAt > $1.finishedAt }
         overviewCompletedPlansCache = (key, computed)
         return computed

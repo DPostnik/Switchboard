@@ -479,13 +479,18 @@ import Foundation
         // Quiet by the user's decision (2026-12-25), and outside the coordinator's conversation (2026-12-27): a line in Overview.
         // It is stored first: a quit before the outbox is saved only renews the same line.
         let chats = record.chatIDs.compactMap(chat), hasFailure = chats.contains { $0.lastTurnFailed == true }
+        let planID = record.kind == .plan ? String(groupID.dropFirst("plan:".count)) : nil
+        let deliverables = handoffPlanDeliverables(forPlanID: planID)
+        let primaryProjectPath = chats.first.flatMap { project($0.projectID)?.path }
+        let deliverableLine = HandoffPlanDeliverables.summaryLine(for: deliverables, projectPath: primaryProjectPath)
+        let deliveredText = deliverableLine.map { text + "\n" + $0 } ?? text
         guard await autonomyIntake.recordOverviewEvent(.init(
             episodeKey: "digest:" + groupID, kind: .digest, tone: hasFailure ? .warning : .success,
-            title: L10n.text("Готово: \(record.title)", "Finished: \(record.title)"), detail: text, projectID: chats.first?.projectID, chatID: chats.last?.id,
-            planID: record.kind == .plan ? String(groupID.dropFirst("plan:".count)) : nil)) != nil else { return delay(.failed) }
+            title: L10n.text("Готово: \(record.title)", "Finished: \(record.title)"), detail: deliveredText, projectID: chats.first?.projectID, chatID: chats.last?.id,
+            planID: planID)) != nil else { return delay(.failed) }
         guard !Task.isCancelled else { return nil }
         // The coordinator's agent gets the text with the next message of the user (`CoordinatorDigestContext`).
-        let digest = AnchoredCoordinatorDigest(groupID: groupID, text: text, deliveredAt: Date(), after: nil)
+        let digest = AnchoredCoordinatorDigest(groupID: groupID, text: deliveredText, deliveredAt: Date(), after: nil)
         updateDigestOutbox { _ = $0.markDelivered(groupID, digest: digest, coordinatorChatID: target.id, now: digest.deliveredAt) }
         await flushPersist()
         mobileRemote.requestPublication(immediate: true)

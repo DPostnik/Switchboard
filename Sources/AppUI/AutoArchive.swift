@@ -142,8 +142,8 @@ extension WorkspaceModel {
             || isSummarizingArchiveChat(stepChat.id) {
             return .deferForLater
         }
-        // Overview still asks the user to look at this chat; an event without a question links to an archived chat just as well.
-        if autonomyIntake.openOverviewEvents.contains(where: { $0.chatID == stepChat.id }) { return .deferForLater }
+        // Overview still asks the user to look at this chat; deliverable notices and events without a question link to an archived chat just as well.
+        if autonomyIntake.openOverviewEvents.contains(where: { $0.chatID == stepChat.id && $0.kind != .deliverables }) { return .deferForLater }
         // Keep step chats with unresolved errors or open questions unread and unarchived.
         if step.result == .notDone || stepChat.lastTurnFailed == true {
             return .keepAndMarkEvaluated
@@ -188,6 +188,7 @@ extension WorkspaceModel {
             let initialContext = chatStateContext()
 
             for plan in plans {
+                await collectAndSurfacePlanDeliverables(for: plan, now: now)
                 let planKey = plan.id.lowercased()
                 let control = handoffPlanControl(for: planKey)
                 for step in plan.steps {

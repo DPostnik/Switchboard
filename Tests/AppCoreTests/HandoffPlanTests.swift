@@ -451,3 +451,51 @@ import Testing
                    digest { $0.requiredDevEnvFiles = true }, digest { $0.requiredDevEnvFiles = false }]
     #expect(Set(digests).count == digests.count)
 }
+
+@Test func handoffPlanDeliverablesExtractsMediaAndDocumentsAndExcludesCodeAndMetadata() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("deliverables-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    func touch(_ rel: String) throws -> URL {
+        let url = root.appendingPathComponent(rel)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: url)
+        return url
+    }
+
+    let video = try touch("docs/research/tour/focused-decisions-tour.mp4")
+    let sheet = try touch("docs/research/tour/contact-sheet.png")
+    let report = try touch("docs/research/tour/storyboard.md")
+    let pdf = try touch("reports/quarterly-summary.pdf")
+    _ = try touch("docs/spec.md")
+    _ = try touch("AGENTS.md")
+    _ = try touch("CHANGELOG.md")
+    _ = try touch("Sources/AppUI/OverviewView.swift")
+    _ = try touch("Tests/Fixtures/sample.png")
+
+    let message = """
+    Finished recording.
+    - Report: `docs/research/tour/storyboard.md`
+    - Contact sheet: [contact-sheet.png](file://\(sheet.path))
+    - Video: docs/research/tour/focused-decisions-tour.mp4
+    - Spec: `docs/spec.md`, meta: `AGENTS.md`, `CHANGELOG.md`, code: `Sources/AppUI/OverviewView.swift`, fixture: `Tests/Fixtures/sample.png`
+    """
+
+    let extracted = HandoffPlanDeliverables.extract(
+        texts: [message],
+        changedFiles: ["reports/quarterly-summary.pdf", "Sources/AppUI/OverviewView.swift"],
+        baseDirectories: [root],
+        planDocumentPath: "docs/spec.md",
+        stepID: "step-1",
+        stepTitle: "Record guide"
+    )
+
+    // Media sort ahead of documents: video -> image -> documents, with code/meta/spec/tests excluded.
+    #expect(extracted.map(\.path) == [video.path, sheet.path, report.path, pdf.path])
+    #expect(extracted.map(\.kind) == [.video, .image, .document, .document])
+    #expect(extracted.first?.displayPath(relativeTo: root.path) == "docs/research/tour/focused-decisions-tour.mp4")
+
+    let summary = try #require(HandoffPlanDeliverables.summaryLine(for: extracted, projectPath: root.path, language: .english))
+    #expect(summary.contains("focused-decisions-tour.mp4") && summary.contains("contact-sheet.png"))
+}

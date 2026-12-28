@@ -294,7 +294,7 @@ public actor AgentGenerationRunner {
     }
     /// One isolated proposal for a raw backlog item; `input` comes from `AutonomyBacklogGroomer.encode`. Cancelling the calling task stops it.
     public func autonomyBacklogGroom(input: String, model: String, route: RequestRoute, environment: AgentGenerationEnvironment,
-                                     language: AppLanguage = L10n.language) async throws -> (outcome: AutonomyBacklogGroomer.Outcome, usage: AgentUsage?) {
+                                     language: AppLanguage = AutonomyBacklogGroomer.decisionLanguage) async throws -> (outcome: AutonomyBacklogGroomer.Outcome, usage: AgentUsage?) {
         let context = try await integration.descriptor().value().context
         let request = AgentGenerationRequest(source: nil, recipe: .autonomyBacklogGroomV1, historicalInput: input,
             model: .init(context: context, model: model), route: route.agentRoute, language: language.rawValue)
