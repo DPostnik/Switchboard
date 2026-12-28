@@ -4,6 +4,7 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Web: a page opened while a new version is being deployed no longer stays without styles; it reloads itself once.
 - Web Overview: the labels of backlog cards follow the language of the site instead of the language of the Mac app, and an unverified branch has a warning label instead of a green one.
 - Fixed My Chrome refusing every tab command with `invalid_request` in chats started on the Web: the extension now accepts their chat IDs. Update the extension files in Settings > Browser > My Chrome and reload the extension in Chrome.
 - Redesigned the Web Overview: category tiles open pages of cards that show the question and its answers, longer categories are reviewed one by one beside the chat of the card, backlog decisions and branches to merge can be handled from the Web, the coordinator panel can be hidden, finished handoff plans leave the chat, and the sidebar lists active projects first.

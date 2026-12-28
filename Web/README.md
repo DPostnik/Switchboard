@@ -50,7 +50,8 @@ Both are baked into the static build, so they must be set in the Vercel project 
   version="$(python3 -B scripts/app-version.py)"
   (cd "$export_dir" && npx vercel deploy -p switchboard-web --build-env SWITCHBOARD_APP_VERSION="$version")
   ```
-- `vercel.json` rewrites every path to `index.html` (single-page app) and adds basic security headers.
+- `vercel.json` rewrites every path except `/assets/` to `index.html` (single-page app) and adds basic security headers.
+  A missing asset is a 404; `index.html` then reloads the page once, because a deployment may still be spreading.
 - Domain: `switchboard.daniilpostnik.com` (DNS on Vercel).
 - Password sign-in needs no redirect URLs in Supabase Auth.
 

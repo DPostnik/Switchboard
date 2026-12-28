@@ -31,6 +31,20 @@
         } catch (e) {}
       })();
     </script>
+    <script id="asset-recovery">
+      // A page opened during a deployment may ask for a file that its server does not have yet: load it again, at most once a minute.
+      window.addEventListener('error', function (event) {
+        var url = event.target && (event.target.href || event.target.src);
+        // After loading, a reload would interrupt the user.
+        if (document.readyState === 'complete' || typeof url !== 'string' || url.indexOf(location.origin + '/assets/') !== 0) return;
+        try {
+          var key = 'switchboard.assetReload';
+          if (Date.now() - Number(sessionStorage.getItem(key)) < 60000) return;
+          sessionStorage.setItem(key, String(Date.now()));
+        } catch (e) { return; }
+        setTimeout(function () { location.reload(); }, 2000);
+      }, true);
+    </script>
   </head>
   <body>
     <div id="root"></div>

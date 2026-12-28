@@ -99,6 +99,31 @@ describe('pwa', () => {
     expect(sw).toContain(`payload.title.trim() ? payload.title : '${APP_NAME}'`)
   })
 
+  it('answers a missing asset with a 404 and reloads the page once when one is missing', () => {
+    const { rewrites } = JSON.parse(readFileSync(resolve(webRoot, 'vercel.json'), 'utf8')) as { rewrites: Array<{ source: string }> }
+    const rewritten = (path: string) => rewrites.some(({ source }) => new RegExp(`^${source}$`).test(path))
+    expect(['/', '/chat/1', '/assets'].map(rewritten)).toEqual([true, true, true])
+    expect(rewritten('/assets/index-old.css')).toBe(false)
+
+    const script = /<script id="asset-recovery">([\s\S]*?)<\/script>/.exec(readFileSync(resolve(webRoot, 'index.html'), 'utf8'))![1]!
+    vi.useFakeTimers()
+    const reload = vi.fn(), stored = new Map<string, string>(), page = { readyState: 'interactive' }
+    let fail: (event: unknown) => void = () => {}
+    new Function('window', 'location', 'sessionStorage', 'document', script)(
+      { addEventListener: (_: string, listener: typeof fail) => { fail = listener } }, { origin: 'https://site', reload },
+      { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => stored.set(key, value) }, page)
+    const missing = { target: { href: 'https://site/assets/index-old.css' } }
+    const after = (event: unknown) => { fail(event); vi.runAllTimers(); return reload.mock.calls.length }
+    expect(after({ target: { src: 'https://other/assets/a.js' } })).toBe(0)
+    expect(after({ target: {} })).toBe(0)
+    expect(after(missing)).toBe(1)
+    expect(after(missing)).toBe(1)
+    stored.clear()
+    page.readyState = 'complete'
+    expect(after(missing)).toBe(1)
+    vi.useRealTimers()
+  })
+
   it('registers /sw.js immediately when loaded, defers on load, and ignores failures', async () => {
     const register = vi.fn().mockResolvedValue(undefined)
     registerServiceWorker({ register }, undefined, 'complete')
