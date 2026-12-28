@@ -343,7 +343,9 @@ def prepare_handoff(options, arguments):
         "parent_chat_reference": "switchboard-chat:" + options.chat,
         **_replacement_result(inbox, options.chat, replaced),
         "status": "awaiting_user_confirmation",
-        "message": "Handoff card added to this chat. Nothing has been launched yet; wait for the user to confirm.",
+        "message": "Handoff card added to this chat. Nothing has been launched yet; " + (
+            "if the user asked to do this work, call launch_handoff now with this proposal_id; if the user asked only to prepare it, leave the card."
+            if getattr(options, "coordinator", False) else "wait for the user to confirm."),
     }
 
 
@@ -957,7 +959,9 @@ def create_handoff_plan(options, arguments):
         "steps": [{"step_id": step["id"], "title": step["title"], **selection} for step, selection in zip(steps, selections)],
         **_replacement_result(inbox, options.chat, replaced),
         "status": "awaiting_user_confirmation",
-        "message": "Handoff plan created and Step 1 card staged. Nothing has been launched yet; wait for the user to confirm.",
+        "message": "Handoff plan created and Step 1 card staged. Nothing has been launched yet; " + (
+            "if the user asked to do this work, call launch_plan now with this plan_id; if the user asked only to prepare it, leave the plan."
+            if getattr(options, "coordinator", False) else "wait for the user to confirm."),
     }
 
 

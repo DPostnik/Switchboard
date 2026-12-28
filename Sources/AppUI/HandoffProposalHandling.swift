@@ -169,6 +169,7 @@ import AppCore
         recordUIAction(elementID: UIElementID.handoffDismiss, action: .dismiss, category: .handoff,
                        frictionSignal: .handoffDismissed, targetID: id)
         HandoffProposalInbox.remove(id, directory: handoffProposalDirectory)
+        if clearDeferredCoordinatorCardLaunch(id) { persist() }
         refreshHandoffProposals()
     }
 
@@ -201,7 +202,8 @@ import AppCore
     /// Start of the event in the source chat's log; `TurnTriage.Excerpt.launchedHandoff` reads it.
     nonisolated static let handoffLaunchedEvent = "Launched handoff chat"
 
-    /// `queueClaimID` names a launch of the plan queue, which has already marked the step `.preparing`; losing the claim stops it.
+    /// `queueClaimID` names a launch of the plan queue, which has already marked the step `.preparing` or claimed the card that
+    /// waited for a restart; losing the claim stops it.
     func launchHandoffProposalOutcome(_ id: String, projectID: UUID, agent: AgentConnectionID, roleID: String? = nil,
                                       model requestedModel: String?, effort requestedEffort: String?,
                                       roleAddOns requestedRoleAddOns: [String]? = nil,
@@ -452,7 +454,7 @@ import AppCore
             let control = handoffPlanControl(for: snap.plan.id)
             return control.isWithdrawn || queueClaimID.map { !holdsQueueClaim($0, planID: snap.plan.id) } == true
                 || HandoffPlanStore.load(id: snap.plan.id, directory: handoffPlansDirectory)?.unhandledReplacement(control: control) != nil
-        } ?? !handoffProposals.contains { $0.id == id }
+        } ?? (!handoffProposals.contains { $0.id == id } || queueClaimID.map { holdsDeferredCardClaim($0, proposalID: id) } == false)
         guard !withdrawnMeanwhile else {
             await rollbackPreparing()
             if reportUIError {
@@ -555,6 +557,9 @@ import AppCore
                     $0.leaveQueue()
                 }
                 try await store.save(state)
+            } else if let queueClaimID, !holdsDeferredCardClaim(queueClaimID, proposalID: id) {
+                if let worktree { _ = await worktrees.remove(worktree, projectPath: targetProject.path) }
+                return .rejected
             }
 
             let session = try await client.createSession(projectPath: workingDirectory, permissions: permissions,
@@ -641,6 +646,8 @@ import AppCore
                 state.projects[projectIndex].hidden = nil
             }
             state.chats.append(chat)
+            // In the same write as the chat, so a launch that waited for a restart never runs twice.
+            clearDeferredCoordinatorCardLaunch(id)
             tokenTotals[reservedID] = .zero
             try await store.save(state)
             loadedThreads.insert(reservedID)

@@ -534,6 +534,67 @@ private typealias PlanFixture = CoordinatorPlanFixture
         await fixture.base.remove()
     }
 
+    // MARK: Pending restart
+
+    @Test func aPendingRestartHoldsBackOnlyTheNextStepAndAutoAdvance() async throws {
+        let fixture = try await PlanFixture(), model = fixture.model, started = try fixture.startedPlan(), card = try fixture.card()
+        model.restartWaitingChatIDs = ["boss"]
+        #expect(await fixture.ask(.advancePlanStep, plan: started).status == .refused)
+        #expect(await fixture.ask(.setPlanAutoAdvance, plan: started) { $0.enabled = true }.status == .refused)
+        #expect(!fixture.control(started).autoAdvanceEnabled)
+
+        let first = await fixture.ask(.launchHandoff) { $0.proposalID = card.id }
+        #expect(first.status == .queued && first.launchedChatID == nil, "\(first.message)")
+        #expect(await fixture.ask(.launchHandoff) { $0.proposalID = card.id }.status == .unchanged)
+        #expect(model.state.deferredCoordinatorCardLaunches?.map(\.proposalID) == [card.id] && fixture.launched.isEmpty && fixture.launchesLeft() == 10)
+        #expect(fixture.actions.map(\.kind) == [.launchHandoff] && fixture.actions.first?.outcome == .queued)
+        #expect(try JSONDecoder().decode(SavedState.self, from: JSONEncoder().encode(model.state)).deferredCoordinatorCardLaunches?.first?.proposalID == card.id)
+
+        // A closed card is not launched later, and neither is any card once the user turns the switch off.
+        model.dismissHandoffProposal(card.id)
+        #expect(model.state.deferredCoordinatorCardLaunches == nil)
+        let other = try fixture.card()
+        #expect(await fixture.ask(.launchHandoff) { $0.proposalID = other.id }.status == .queued)
+        model.setCoordinatorLaunchMandateEnabled(false)
+        #expect(model.state.deferredCoordinatorCardLaunches == nil && model.handoffProposals.contains { $0.id == other.id })
+        await fixture.base.remove()
+    }
+
+    @Test(arguments: [Unsafe.operatorRole, .userChrome, .mail, .noSandbox, .noBoundary, .removed, .unknownModel])
+    func anUnsafeTargetIsRefusedAtOnceWhileARestartIsPending(_ unsafe: Unsafe) async throws {
+        let fixture = try await PlanFixture(), model = fixture.model, card = try fixture.card(), plan = try fixture.newPlan()
+        model.restartRequested = true
+        switch unsafe {
+        case .operatorRole: model.state.projects[0].chatRoleID = AgentRoleID.fullOperator
+        case .userChrome: model.state.projects[0].chatRoleAddOns = [RoleAddOn.userChrome.rawValue]
+        case .mail: model.state.projects[0].chatRoleAddOns = [RoleAddOn.mail.rawValue]
+        case .noSandbox: model.state.projects[0].commandSandbox = false
+        case .noBoundary: model.coordinatorAutomation.boundaryOverride = { _ in false }
+        case .removed: model.state.projects[0].removed = true
+        default: break
+        }
+        #expect(await fixture.ask(.launchHandoff) { $0.proposalID = card.id; $0.model = unsafe == .unknownModel ? "no-such-model" : nil }.status == .refused)
+        if unsafe != .unknownModel { #expect(await fixture.ask(.launchPlan, plan: plan).status == .refused) }
+        #expect(model.state.deferredCoordinatorCardLaunches == nil && fixture.control(plan).queueState == nil && fixture.actions.isEmpty)
+        await fixture.base.remove()
+    }
+
+    @Test func aPendingRestartNeedsTheUsersTurnAndTheSwitch() async throws {
+        let fixture = try await PlanFixture(), model = fixture.model, card = try fixture.card(), plan = try fixture.newPlan()
+        model.restartRequested = true
+        func allRefused() async {
+            #expect(await fixture.ask(.launchHandoff) { $0.proposalID = card.id }.status == .refused)
+            #expect(await fixture.ask(.launchPlan, plan: plan).status == .refused)
+        }
+        fixture.turn(.appInitiated)
+        await allRefused()
+        fixture.turn(.user)
+        model.state.coordinatorLaunchMandateEnabled = nil
+        await allRefused()
+        #expect(model.state.deferredCoordinatorCardLaunches == nil && fixture.control(plan).queueState == nil)
+        await fixture.base.remove()
+    }
+
     // MARK: Gate
 
     @Test func theGateLimitsOnlyLaunchesWithoutTheUser() async throws {
@@ -570,10 +631,10 @@ private typealias PlanFixture = CoordinatorPlanFixture
                 calls[file.lastPathComponent, default: []].append(String(part.prefix(1100)))
             }
         }
-        #expect(calls.mapValues(\.count) == ["AutonomyPlanQueueReconciler.swift": 1, "CoordinatorPlanControlHandling.swift": 2, "HandoffPlanHandling.swift": 1, "HandoffProposalHandling.swift": 1, "WorkspaceModel+RemoteCommands.swift": 1],
+        #expect(calls.mapValues(\.count) == ["AutonomyPlanQueueReconciler.swift": 2, "CoordinatorPlanControlHandling.swift": 2, "HandoffPlanHandling.swift": 1, "HandoffProposalHandling.swift": 1, "WorkspaceModel+RemoteCommands.swift": 1],
                 "A new launch path: the user's own, or with launchedByCoordinator?")
         for call in ["CoordinatorPlanControlHandling.swift", "AutonomyPlanQueueReconciler.swift"].flatMap({ calls[$0] ?? [] }) { #expect(call.contains("launchedByCoordinator: true")) }
-        #expect(calls["AutonomyPlanQueueReconciler.swift"]?.first?.contains("queueClaimID: claim") == true)
+        #expect(calls["AutonomyPlanQueueReconciler.swift"]?.allSatisfy { $0.contains("queueClaimID: claim") } == true)
         #expect(calls["HandoffPlanHandling.swift"]?.first?.contains("launchedByCoordinator: managed") == true)
         let launch = try String(contentsOf: sources.appendingPathComponent("HandoffProposalHandling.swift"), encoding: .utf8)
         let gate = try #require(launch.range(of: "await admitAutonomousLaunch(")), create = try #require(launch.range(of: "client.createSession("))

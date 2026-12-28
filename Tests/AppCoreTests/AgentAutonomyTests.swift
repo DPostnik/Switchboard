@@ -228,3 +228,18 @@ private func section(_ heading: String, in text: String) -> String {
     #expect(!instructions(coordinator: false).contains("Coordinator role in Switchboard"))
     #expect(!ChatDirectory.Capabilities.all.coordinator)
 }
+
+@Test func onlyTheCoordinatorIsToldToLaunchRequestedWork() {
+    func handoff(coordinator: Bool) -> String {
+        var capabilities = ChatDirectory.Capabilities.all
+        capabilities.coordinator = coordinator
+        return section("Handoff to a new chat", in: AgentAutonomy.instructions(.init(chatDirectory: capabilities)))
+    }
+    #expect(handoff(coordinator: true).contains("launch requested work yourself with `launch_handoff` or `launch_plan`"))
+    #expect(!handoff(coordinator: false).contains("launch_handoff") && handoff(coordinator: false).contains("launch nothing on their own"))
+    let prompt = CoordinatorNote.systemPrompt
+    for rule in ["launch it yourself in the same turn", "only to prepare or to see it first, do not launch", "is never a request to launch", "restart is pending",
+                 "leave the card for the user", "record in the backlog only"] {
+        #expect(prompt.contains(rule), "missing \(rule)")
+    }
+}

@@ -292,6 +292,105 @@ import Testing
         await fixture.base.remove()
     }
 
+    // MARK: Launches that waited for a restart
+
+    @Test func aCardStartsOnceAfterTheRestart() async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, card = try fixture.plans.card()
+        model.restartRequested = true
+        #expect(await fixture.plans.ask(.launchHandoff) { $0.proposalID = card.id }.status == .queued)
+        try await fixture.start()
+        #expect(fixture.plans.launched.isEmpty && model.state.deferredCoordinatorCardLaunches?.count == 1)
+
+        model.restartRequested = false
+        await fixture.reconcile()
+        await fixture.reconcile()
+        let chat = try #require(fixture.plans.launched.first)
+        #expect(fixture.plans.launched.count == 1 && chat.title == card.title && chat.handoffParentChatID == "boss")
+        #expect(model.state.deferredCoordinatorCardLaunches == nil && !model.handoffProposals.contains { $0.id == card.id })
+        #expect(try await model.store.load().deferredCoordinatorCardLaunches == nil)
+        #expect(fixture.plans.autoLaunchesLeft() == 29 && fixture.plans.launchesLeft() == 10)
+        #expect(fixture.plans.actions.map(\.outcome) == [.queued, .done] && fixture.plans.actions.last?.chatID == chat.id)
+        #expect(try await fixture.plans.ledger("autonomyPlanQueueLaunched").map(\.target) == [card.id])
+        await fixture.base.remove()
+    }
+
+    @Test func anInterruptedLaunchOfACardIsNeverRepeated() async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, card = try fixture.plans.card()
+        model.restartRequested = true
+        #expect(await fixture.plans.ask(.launchHandoff) { $0.proposalID = card.id }.status == .queued)
+        model.mutateDeferredCoordinatorCardLaunch(card.id) { $0.claimID = "old" }
+        model.restartRequested = false
+        try await fixture.start()
+        #expect(fixture.plans.launched.isEmpty && model.state.deferredCoordinatorCardLaunches == nil)
+        #expect(model.handoffProposals.contains { $0.id == card.id } && fixture.plans.actions.last?.outcome == .uncertain)
+        await fixture.base.remove()
+    }
+
+    enum CardChange: CaseIterable { case edited, roleChanged, lowQuota }
+
+    @Test(arguments: CardChange.allCases) func aCardIsCheckedAgainAfterTheRestart(_ change: CardChange) async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, card = try fixture.plans.card()
+        model.restartRequested = true
+        #expect(await fixture.plans.ask(.launchHandoff) { $0.proposalID = card.id }.status == .queued)
+        switch change {
+        case .edited:
+            var edited = card
+            edited.prompt = "Something else"
+            try HandoffProposalInbox.write(edited, directory: model.handoffProposalDirectory)
+        case .roleChanged: model.state.projects[0].chatRoleID = AgentRoleID.editor
+        case .lowQuota: await fixture.base.setQuota(5)
+        }
+        model.restartRequested = false
+        try await fixture.start()
+        #expect(fixture.plans.launched.isEmpty && model.handoffProposals.contains { $0.id == card.id })
+        guard change == .lowQuota else {
+            #expect(model.state.deferredCoordinatorCardLaunches == nil && fixture.plans.actions.last?.outcome == .failed)
+            return await fixture.base.remove()
+        }
+        // Low quota only delays the launch.
+        let waiting = try #require(model.deferredCoordinatorCardLaunch(card.id))
+        #expect(waiting.claimID == nil && waiting.resumeAfter != nil)
+        await fixture.base.setQuota(80)
+        model.mutateDeferredCoordinatorCardLaunch(card.id) { $0.resumeAfter = nil }
+        await fixture.reconcile()
+        #expect(fixture.plans.launched.count == 1 && model.state.deferredCoordinatorCardLaunches == nil)
+        await fixture.base.remove()
+    }
+
+    @Test func aPlanStartsOnceAfterTheRestart() async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, b = try fixture.plan("Plan B", steps: 2)
+        model.restartWaitingChatIDs = ["boss"]
+        let reply = await fixture.plans.ask(.launchPlan, plan: b)
+        #expect(reply.status == .queued && reply.autoAdvanceEnabled == true, "\(reply.message)")
+        #expect(await fixture.plans.ask(.launchPlan, plan: b).status == .unchanged)
+        let before = fixture.control(b)
+        #expect(before.waitsForNothing && before.isUserPriority && before.pausedReason == .queuedWaiting && before.queuePlace != nil)
+        model.recoverHandoffPlanLaunchStatesOnLaunch(plannedRestartChatIDs: [])
+        #expect(fixture.control(b) == before)
+        try await fixture.start()
+        #expect(fixture.isFree(b))
+
+        model.restartWaitingChatIDs = []
+        await fixture.reconcile()
+        await fixture.reconcile()
+        #expect(fixture.chat(of: b) != nil && fixture.plans.launched.count == 1)
+        #expect(fixture.control(b).queueState == nil && fixture.control(b).autoAdvanceEnabled && fixture.control(b).pausedReason == nil)
+        #expect(await fixture.alerts().isEmpty)
+        await fixture.base.remove()
+    }
+
+    @Test func aPlanIsQueuedBehindAnotherWhileARestartIsPending() async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, a = try fixture.previous(done: true), b = try fixture.plan("Plan B")
+        model.restartRequested = true
+        #expect(await fixture.enqueue(b, after: a).status == .done)
+        try await fixture.start()
+        #expect(fixture.isFree(b))
+        model.restartRequested = false
+        await fixture.reconcile()
+        #expect(fixture.chat(of: b) != nil && fixture.plans.launched.count == 1)
+        await fixture.base.remove()
+    }
+
     // MARK: Predecessor
 
     enum Trouble: CaseIterable { case missing, foreign, cancelled, notDone, turnFailed, paused }

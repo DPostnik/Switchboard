@@ -602,6 +602,8 @@ public struct SavedState: Codable, Sendable {
     public var coordinatorAccessTrialStats: CoordinatorAccessTrialStats?
     /// App-owned control state for multi-step `/handoff-plan` workflows, keyed by lowercase `planID`.
     public var handoffPlanControls: [String: HandoffPlanControl]?
+    /// Cards that the coordinator launched while a restart of Switchboard was pending, oldest first; one per card.
+    public var deferredCoordinatorCardLaunches: [DeferredCoordinatorCardLaunch]?
     /// Global default for delegating Antigravity (Gemini) coding tasks to a Claude CLI worker (`run_coding_worker`).
     public var codingWorker: CodingWorkerSettings?
     public var resolvedCodingWorker: CodingWorkerSettings { (codingWorker ?? .default).clamped }
@@ -693,6 +695,29 @@ public struct SavedState: Codable, Sendable {
         guard let index = chats.firstIndex(where: { $0.id == id }) else { return false }
         chats[index].keepActive = chats[index].isProtectedFromAutoArchive ? nil : true
         return true
+    }
+}
+
+/// A handoff card that the coordinator launched at the user's request while a restart of Switchboard was pending. The app
+/// launches it once after the restart (`AutonomyPlanQueueReconciler`).
+public struct DeferredCoordinatorCardLaunch: Codable, Equatable, Sendable {
+    public var proposalID: String
+    /// The agent, model, effort and role that passed the checks at the request.
+    public var approved: HandoffPlanApprovedStep
+    public var cardDigest: String
+    public var queuedAt: Date
+    /// The next try after a refusal that passes by itself, such as low quota.
+    public var resumeAfter: Date?
+    /// Saved before the launch begins. A claim found when the app starts belongs to an interrupted launch, which is never repeated.
+    public var claimID: String?
+
+    public init(card: HandoffProposal, approved: HandoffPlanApprovedStep, queuedAt: Date) {
+        proposalID = card.id; self.approved = approved; cardDigest = Self.digest(of: card); self.queuedAt = queuedAt
+    }
+    /// SHA-256 of what the user asked to launch. The app itself adds `coordinatorWaveID` later, so it does not count.
+    public static func digest(of card: HandoffProposal) -> String {
+        AutonomyBacklogKey.lengthPrefixedSHA256([card.id, card.sourceChatID, card.targetProjectID.uuidString, card.title, card.prompt,
+                                                 card.wantsWorktree ? "worktree" : "", card.model ?? "", card.effort ?? ""])
     }
 }
 

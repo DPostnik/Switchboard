@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Chat-control tools of the Overview coordinator (`ChatDirectoryRuntime/chat_control.py`): arguments, token and mailbox.
 A thread plays the app; the app's own checks have Swift tests."""
+import contextlib
 import importlib.util
 import json
 import os
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -139,6 +141,25 @@ class ChatControlTests(unittest.TestCase):
         request = (RUNTIME.parent / "Sources/AppCore/CoordinatorChatControlRequests.swift").read_text(encoding="utf-8")
         for key in self.module.REQUEST_KEYS.values():
             self.assertRegex(request, rf"public var {key}: ")
+
+    def test_only_the_coordinator_is_told_to_launch_what_it_prepared(self):
+        root = self.inbox.parent
+        (root / "shop").mkdir()
+        with contextlib.closing(sqlite3.connect(root / "metadata.sqlite")) as database, database:
+            database.execute("CREATE TABLE state (key TEXT PRIMARY KEY, value BLOB)")
+            database.execute("INSERT INTO state VALUES ('app', ?)", (json.dumps({"projects": [{"id": REQUEST, "name": "shop", "path": str(root / "shop")}], "chats": []}),))
+        task = {"project": "shop", "title": "T", "prompt": "P"}
+        calls = [("prepare_handoff", task), ("create_handoff_plan", {"title": "P", "steps": [task]})]
+        flags = ["--root", str(root), "--handoff-inbox", str(root / "cards"), "--handoff-plans", str(root / "plans")]
+        for extra, expected in ([], ["wait for the user to confirm"] * 2), (["--coordinator"], ["call launch_handoff now", "call launch_plan now"]):
+            _, replies = self.server(flags + extra, calls)
+            for reply, text in zip(replies, expected):
+                self.assertIn(text, json.loads(reply)["message"])
+        tools, _ = self.server(["--chat-control", str(self.inbox), "--chat-control-token-file", str(self.token)])
+        described = {tool["name"]: tool["description"] for tool in tools}
+        self.assertIn("right after `prepare_handoff`", described["launch_handoff"])
+        self.assertIn("right after `create_handoff_plan`", described["launch_plan"])
+        self.assertIn("pending Switchboard restart", described["launch_handoff"])
 
     def test_invalid_arguments_write_nothing(self):
         chat = {"chat_id": "AB-1", "reason": "Asked"}

@@ -770,8 +770,8 @@ LIST_PROJECTS_TOOL = {
 PREPARE_HANDOFF_TOOL = {
     "name": "prepare_handoff",
     "description": "Stage a task handoff confirmation card in this chat to start a new chat in a registered Switchboard project "
-                   "(same project or another project). Does NOT create or launch a chat by itself and does NOT grant file access: "
-                   "the user reviews the card and clicks Launch. A `switchboard-chat:<UUID>` reference to this parent chat is "
+                   "(same project or another project). Does NOT launch a chat by itself and does NOT grant file access: "
+                   "the user or the Overview coordinator launches it. A `switchboard-chat:<UUID>` reference to this parent chat is "
                    "attached automatically so the new chat can inspect extra context via `inspect_chat`. Pass `project` from "
                    "`list_projects` (never a raw path), a short `title`, a self-contained `prompt`, and optionally `worktree: true` "
                    "for a separate git branch. When the user names a model or reasoning effort, pass `model` (ID or alias such as "
@@ -801,7 +801,7 @@ HANDOFF_PLAN_MAX_STEPS = 15
 CREATE_HANDOFF_PLAN_TOOL = {
     "name": "create_handoff_plan",
     "description": "Create a sequential multi-step handoff plan (1-15 steps) and stage a confirmation card for Step 1 in this chat. "
-                   "Never launches chats and never enables auto-advance: the user reviews and launches each step. "
+                   "Never launches chats and never enables auto-advance: the user or the Overview coordinator launches each step. "
                    "When the user names a model or effort for a step, pass its `model` (ID or alias such as `neon`, `opus`, `sol`) and "
                    "`effort`; otherwise leave them empty and do not choose a model for the user. The result reports each step's "
                    "provider, model, effort and any `selection_issue`: tell the user about issues. `replaces` and `open_cards` work "
@@ -1071,14 +1071,14 @@ CHAT_CONTROL_TOOLS = [
         ["chat_id", "request_id", "decision", "reason"]),
     _chat_control_tool(
         "launch_handoff",
-        "Launch an open handoff card in a new chat, on the user's explicit request. Needs the user's Launch tasks switch. After an unknown result check the chats; never repeat the call.",
+        "Launch an open handoff card in a new chat, right after `prepare_handoff` for requested work. Needs the Launch tasks switch. `queued`: starts after a pending Switchboard restart. After an unknown result check the chats; never repeat the call.",
         {"proposal_id": {"type": "string"}, "model": {"type": "string", "description": "Only when the user names it"}, "effort": {"type": "string"}},
         ["proposal_id", "reason"], for_chat=False),
     _chat_control_tool(
         "launch_plan",
-        "Launch the first step of a plan that has not started; later steps start by themselves. Pass `auto_advance: false` only when the user asks for step by step. Brings back closed step cards.",
+        "Launch a new plan, right after `create_handoff_plan` for requested work; later steps start by themselves. `queued`: as in `launch_handoff`. `auto_advance: false`: step by step, if the user asks.",
         {"plan_id": {"type": "string"}, "auto_advance": {"type": "boolean"},
-         "reopen_dismissed_step_id": {"type": "string", "description": "Not needed: a launch brings back closed cards"}},
+         "reopen_dismissed_step_id": {"type": "string", "description": "Not needed"}},
         ["plan_id", "reason"], for_chat=False),
     _chat_control_tool(
         "pause_plan",

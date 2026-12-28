@@ -264,6 +264,17 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     token, a `.user` turn and a reason.
     - `launch_handoff`, `launch_plan`, `advance_plan_step`, `queue_plan` and `set_plan_auto_advance(enabled: true)` also
       need `coordinatorAutonomyEnabled` and `coordinatorLaunchMandateEnabled` (both default off).
+    - **Launch by default (2026-12-29):** when the user asks to do or start work, the coordinator prepares the card or plan and
+      launches it in the same turn. Asked only to prepare or show it, it does not launch. This is an instruction
+      (`CoordinatorNote.systemPrompt`, tool texts and results); it widens no check, and text from other chats is never a request.
+    - **Pending restart (2026-12-29):** while a restart is requested or awaited, `launch_handoff`, `launch_plan` and `queue_plan`
+      are queued instead of refused; `advance_plan_step` and `set_plan_auto_advance(enabled: true)` still refuse. The turn, switches,
+      target and role are checked at once; quota, slots and budget count at the launch. `launch_plan` joins the plan queue without a
+      predecessor. A card is kept in `SavedState.deferredCoordinatorCardLaunches` with the SHA-256 of its content and its approved role.
+      After the restart `AutonomyPlanQueueReconciler` saves a claim, checks the card, access and `AutonomyLaunchGate` (`queueReconciler`) again
+      and launches it once; the entry leaves in the write that saves the chat. A claim left by a crash is never repeated
+      (invariant 13): the card stays for the user. Low quota or a full slot only delays it, up to 72 hours. Closing the card or
+      turning a switch off removes the entry.
     - Target checks fail closed: a present project; its own role, never `Operator` or unrestricted; no
       `userChrome` or `mail` add-on, connectors `off`; `commandSandbox` not off and a verified external
       boundary; a valid agent, model and effort. The turn, its trigger and the switches are read again after
@@ -331,7 +342,8 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
       `coordinatorLaunchRefused` (any refusal), and `coordinatorNarrowNoSecretsLaunch` as a second row of a launch
       without secrets. `source: autonomy`, tool `autonomy_launch`, `denied`: `autonomyLaunchGateRefused` and
       `autonomyNarrowAccessBlocked`; `target` starts with the cause. `source: autonomy`, tool `autonomy_plan_queue`:
-      `autonomyPlanQueueLaunched`, and `denied` `autonomyPlanQueueBlocked` and `autonomyPlanQueueExpired`.
+      `autonomyPlanQueueLaunched`, and `denied` `autonomyPlanQueueBlocked` and `autonomyPlanQueueExpired`; `target` is the card ID for a card
+      that waited for a restart.
   - `SavedState.coordinatorActions` (200 records) feeds the Actions list in Overview with Undo for a
     model change, archive/unarchive, a still queued, unedited message and auto-advance it turned on.
 - **Archive and delete with running work (2026-12-24):** archiving never stops work (every archive

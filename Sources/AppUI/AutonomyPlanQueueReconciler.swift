@@ -3,7 +3,7 @@ import AppCore
 import Foundation
 
 /// Starts queued plans after the plans before them, one plan at a time in a project, and resumes plans that wait for quota
-/// or a free slot. It uses no tokens; only the optional second part of an alert asks a model.
+/// or a free slot. It also launches the cards that waited for a restart. It uses no tokens; only the optional second part of an alert asks a model.
 ///
 /// The place in the queue and the claim of a launch are in `HandoffPlanControl`, so both survive a restart. A launch takes
 /// its claim before the first wait, and everything is checked again after each wait.
@@ -120,9 +120,10 @@ import Foundation
     }
 
     private var controls: [String: HandoffPlanControl] { model.state.handoffPlanControls ?? [:] }
-    private var hasWork: Bool { !restarted.isEmpty || controls.values.contains { $0.queueState == .waiting || $0.pausedReason?.isAutoResumableByQueue == true } }
+    private var deferredCards: [DeferredCoordinatorCardLaunch] { model.state.deferredCoordinatorCardLaunches ?? [] }
+    private var hasWork: Bool { !restarted.isEmpty || !deferredCards.isEmpty || controls.values.contains { $0.queueState == .waiting || $0.pausedReason?.isAutoResumableByQueue == true } }
     private var mayWork: Bool {
-        !model.shuttingDown && model.state.coordinatorMayLaunch && !model.restartRequested && model.restartWaitingChatIDs.isEmpty
+        !model.shuttingDown && model.state.coordinatorMayLaunch && !model.isRestartPending
             && model.state.autonomyCircuitBreaker?.isOpen != true && !model.autonomyDeployment.isDrainingForAutonomousRestart
     }
 
@@ -152,6 +153,7 @@ import Foundation
         for planKey in queuedPlans() where mayWork { await checkPredecessor(planKey) }
         for planKey in waitingActivePlans() where mayWork { await resumeActive(planKey) }
         for planKey in restarted.sorted() where mayWork { await goOnAfterRestart(planKey) }
+        for entry in deferredCards where mayWork { await launchDeferredCard(entry.proposalID) }
         for planKey in queuedPlans() where mayWork { await launch(planKey) }
         guard mayWork else { return }
         for (planKey, control) in controls where control.isLongQueueWait(now: model.coordinatorAutomation.clock()) && !control.isWithdrawn && control.finishedAt == nil {
@@ -267,6 +269,8 @@ import Foundation
     }
     private func predecessor(of planKey: String) -> Predecessor {
         let control = model.handoffPlanControl(for: planKey)
+        // The plan waited only for a restart.
+        if control.waitsForNothing { return .ended }
         guard let chatID = control.queuedAfterChatID else { return predecessor(id: control.queuedAfterPlanID, projectID: control.queuedForProjectID) }
         return predecessor(chatID: chatID, projectID: control.queuedForProjectID, queuedAt: control.queuedAt ?? .distantPast, by: planKey)
     }
@@ -313,6 +317,7 @@ import Foundation
     /// Every commit that the predecessor made in a worktree is in the project. An unknown answer counts as unmerged.
     private func isPredecessorMerged(_ planKey: String) async -> Bool {
         let control = model.handoffPlanControl(for: planKey)
+        if control.waitsForNothing { return true }
         guard let project = control.queuedForProjectID.flatMap({ model.project($0) }) else { return false }
         var plan = control.queuedAfterPlanID.flatMap(load)
         if let chatID = control.queuedAfterChatID {
@@ -496,6 +501,94 @@ import Foundation
         model.mobileRemote.requestPublication(immediate: true)
     }
 
+    // MARK: - Cards that waited for a restart
+
+    /// Claim before wait, as for a plan. A card that the user closed or launched meanwhile only leaves the list.
+    private func launchDeferredCard(_ id: String) async {
+        let now = model.coordinatorAutomation.clock()
+        guard let entry = model.deferredCoordinatorCardLaunch(id), entry.claimID == nil, !model.launchingHandoffProposalIDs.contains(id),
+              entry.resumeAfter.map({ now >= $0 }) != false else { return }
+        func currentCard() -> HandoffProposal? { model.handoffProposals.first { $0.id == id } }
+        guard let card = currentCard() else {
+            model.clearDeferredCoordinatorCardLaunch(id)
+            return model.persist()
+        }
+        guard DeferredCoordinatorCardLaunch.digest(of: card) == entry.cardDigest else {
+            return dropDeferredCard(card, cause: L10n.text("Карточка изменилась после запроса.", "The card changed after the request."))
+        }
+        guard now.timeIntervalSince(entry.queuedAt) < Self.eligibleLimit else {
+            return dropDeferredCard(card, cause: L10n.text("Карточка ждала запуска больше 72 часов.", "The card waited for its launch for more than 72 hours."))
+        }
+        guard model.autonomousSlotsInUse() < model.state.resolvedMaxConcurrentAutonomousWorkers else { return }
+
+        let claim = UUID().uuidString, approved = entry.approved
+        model.mutateDeferredCoordinatorCardLaunch(id) { $0.claimID = claim }
+        func release(resumeAfter: Date? = nil) {
+            model.mutateDeferredCoordinatorCardLaunch(id) { if $0.claimID == claim { $0.claimID = nil; $0.resumeAfter = resumeAfter } }
+            model.persist()
+        }
+        func holds() -> Bool {
+            mayWork && model.holdsDeferredCardClaim(claim, proposalID: id) && !model.launchingHandoffProposalIDs.contains(id)
+                && currentCard().map(DeferredCoordinatorCardLaunch.digest) == entry.cardDigest
+        }
+        func drift() {
+            release()
+            needsAnotherPass = true
+        }
+        do { try await model.store.save(model.state) } catch {
+            AppLog.lifecycle.error("Card \(id, privacy: .public) keeps waiting, its claim was not saved: \(error.localizedDescription, privacy: .public)")
+            return release()
+        }
+        guard holds() else { return drift() }
+        let decision = await model.autonomyLaunchDecision(.queueReconciler, approved: approved, projectID: card.targetProjectID, cardID: id, plan: nil, step: nil, reserved: true)
+        guard holds() else { return drift() }
+        guard let route = decision.route else {
+            let refusal = decision.refusal ?? .noApprovedRoute
+            // Quota, a slot and the budget come back by themselves.
+            guard refusal.backlogWaitState == nil else { return release(resumeAfter: decision.resumeAfter ?? AutonomyUnknownQuotaPolicy.retry(since: entry.queuedAt, now: now)) }
+            return dropDeferredCard(card, cause: refusal.localizedDescription())
+        }
+        let outcome = await model.launchHandoffProposalOutcome(
+            id, projectID: card.targetProjectID, agent: route.agent, roleID: approved.roleID, model: route.model, effort: route.effort, roleAddOns: approved.roleAddOns,
+            title: card.title, prompt: card.prompt, useWorktree: card.wantsWorktree, openAfterLaunch: false, markWebVisible: false, reportUIError: false,
+            launchedByCoordinator: true, queueClaimID: claim)
+        switch outcome {
+        case .launched(let chat): recordDeferredCard(card, approved: approved, chatID: chat.id)
+        case .uncertain:
+            model.clearDeferredCoordinatorCardLaunch(id)
+            recordDeferredCard(card, approved: approved, chatID: nil)
+        case .rejected:
+            // Nothing was created. Without the claim the user closed or launched the card, or turned launches off.
+            guard model.deferredCoordinatorCardLaunch(id)?.claimID == claim else { return }
+            guard mayWork else { return release() }
+            dropDeferredCard(card, cause: L10n.text("Агент, доступ или лимиты изменились, чат не создан.", "The agent, the access or the limits changed; no chat was created."))
+        }
+    }
+
+    /// The card stays open for the user, and the Actions list says why it did not start.
+    private func dropDeferredCard(_ card: HandoffProposal, cause: String, outcome: CoordinatorActionRecord.Outcome = .failed) {
+        model.clearDeferredCoordinatorCardLaunch(card.id)
+        let id = UUID().uuidString
+        model.recordPlanDecision(tool: Self.tool, reason: AgentCapabilityRecord.Reason.autonomyPlanQueueBlocked, target: card.id, allowed: false,
+                                 projectID: card.targetProjectID, requestID: id, turnID: nil, source: "autonomy")
+        model.logPlanAction(id: id, kind: .launchHandoff, mode: .autonomous, outcome: outcome, planID: nil, chatID: nil, title: card.title, projectID: card.targetProjectID,
+                            summary: card.title, reason: cause + L10n.text(" Запусти карточку вручную.", " Launch the card yourself."), undo: nil)
+        model.mobileRemote.requestPublication(immediate: true)
+    }
+
+    private func recordDeferredCard(_ card: HandoffProposal, approved: HandoffPlanApprovedStep, chatID: String?) {
+        let id = UUID().uuidString, outcome: AgentCapabilityRecord.Outcome = chatID == nil ? .unknown : .succeeded
+        let reasons = [(AgentCapabilityRecord.Reason.autonomyPlanQueueLaunched, "autonomy")]
+            + (approved.roleID == AgentRoleID.autonomyNoSecrets ? [(AgentCapabilityRecord.Reason.coordinatorNarrowNoSecretsLaunch, "coordinator")] : [])
+        for (reason, source) in reasons {
+            model.recordPlanDecision(tool: Self.tool, reason: reason, target: card.id, allowed: true, outcome: outcome, projectID: card.targetProjectID, requestID: id,
+                                     turnID: nil, source: source)
+        }
+        model.logPlanAction(id: id, kind: .launchHandoff, mode: .autonomous, outcome: chatID == nil ? .uncertain : .done, planID: nil, chatID: chatID, title: card.title,
+                            projectID: card.targetProjectID, summary: card.title, reason: L10n.text("Запуск после перезапуска Switchboard", "Launch after the restart of Switchboard"), undo: nil)
+        model.mobileRemote.requestPublication(immediate: true)
+    }
+
     // MARK: - Waits
 
     /// One approved route may launch again. Otherwise the next try is set: at the reset of the limit, or, without a known one,
@@ -571,6 +664,17 @@ import Foundation
     /// The app ended between a claim and the launch: the step has no chat. It costs one attempt, so a launch that crashes the app
     /// is not repeated forever.
     private func recoverClaims() async {
+        for entry in deferredCards where entry.claimID != nil {
+            // A chat may exist in the agent without a trace here, so only the user may launch the card again.
+            guard let card = model.handoffProposals.first(where: { $0.id == entry.proposalID }) else {
+                model.clearDeferredCoordinatorCardLaunch(entry.proposalID)
+                model.persist()
+                continue
+            }
+            AppLog.lifecycle.notice("Card \(card.id, privacy: .public) is not launched again after an interrupted launch")
+            dropDeferredCard(card, cause: L10n.text("Запуск прервался, его результат неизвестен. Проверь список чатов.", "The launch was interrupted and its result is unknown. Check the chat list."),
+                             outcome: .uncertain)
+        }
         for (planKey, control) in controls where control.queuedLaunchClaimID != nil {
             let plan = load(planKey)
             let hasStarted = plan.map { plan in
@@ -724,7 +828,7 @@ import Foundation
 
 /// What a queued plan waits for; kept over a new approval, which clears the queue fields.
 struct HandoffPlanQueuePlace: Equatable {
-    /// Exactly one of the two is set.
+    /// At most one of the two is set; neither for a plan that waited only for a restart.
     var afterPlanID: String?
     var afterChatID: String?
     var projectID: UUID
@@ -736,10 +840,12 @@ struct HandoffPlanQueuePlace: Equatable {
 
 extension HandoffPlanControl {
     var queuePlace: HandoffPlanQueuePlace? {
-        guard queueState != nil, queuedAfterPlanID != nil || queuedAfterChatID != nil, let queuedForProjectID else { return nil }
+        guard queueState != nil, let queuedForProjectID else { return nil }
         return .init(afterPlanID: queuedAfterPlanID, afterChatID: queuedAfterChatID, projectID: queuedForProjectID, queuedAt: queuedAt ?? .distantPast, autoAdvance: queuedAutoAdvance == true,
                      coordinatorChatID: queuedByCoordinatorChatID, userPriority: isUserPriority)
     }
+    /// In the queue without work in front of it: the plan waited only for a restart.
+    var waitsForNothing: Bool { queueState != nil && queuedAfterPlanID == nil && queuedAfterChatID == nil }
     mutating func joinQueue(_ place: HandoffPlanQueuePlace) {
         queueState = .waiting
         queuedAfterPlanID = place.afterPlanID; queuedAfterChatID = place.afterChatID; userPriority = place.userPriority; queuedForProjectID = place.projectID; queuedAt = place.queuedAt
@@ -778,6 +884,28 @@ extension HandoffPlanControl {
 }
 
 @MainActor extension WorkspaceModel {
+    /// A new launch would be cut off by the restart.
+    var isRestartPending: Bool { restartRequested || !restartWaitingChatIDs.isEmpty }
+
+    func deferredCoordinatorCardLaunch(_ proposalID: String) -> DeferredCoordinatorCardLaunch? {
+        state.deferredCoordinatorCardLaunches?.first { $0.proposalID == proposalID }
+    }
+    func mutateDeferredCoordinatorCardLaunch(_ proposalID: String, _ body: (inout DeferredCoordinatorCardLaunch) -> Void) {
+        guard let index = state.deferredCoordinatorCardLaunches?.firstIndex(where: { $0.proposalID == proposalID }) else { return }
+        body(&state.deferredCoordinatorCardLaunches![index])
+    }
+    /// Returns whether the card waited; the caller saves the state.
+    @discardableResult func clearDeferredCoordinatorCardLaunch(_ proposalID: String) -> Bool {
+        guard deferredCoordinatorCardLaunch(proposalID) != nil else { return false }
+        let left = (state.deferredCoordinatorCardLaunches ?? []).filter { $0.proposalID != proposalID }
+        state.deferredCoordinatorCardLaunches = left.isEmpty ? nil : left
+        return true
+    }
+    /// The app still owns the launch of this card: the user neither closed nor launched it, nor turned launches off, since the claim.
+    func holdsDeferredCardClaim(_ claim: String, proposalID: String) -> Bool {
+        deferredCoordinatorCardLaunch(proposalID)?.claimID == claim && state.coordinatorMayLaunch && !shuttingDown && !restartRequested
+    }
+
     /// The queue still owns this launch: nobody took the plan out, paused it or turned launches off since the claim.
     func holdsQueueClaim(_ claim: String, planID: String) -> Bool {
         let control = handoffPlanControl(for: planID)
