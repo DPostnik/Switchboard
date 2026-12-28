@@ -899,7 +899,8 @@ public enum ExternalSandboxPlanner {
                     // `git -C <root> push` is accepted for the project and its folders: nono matches whole tokens only.
                     var roots = [project]
                     for root in effective.extraRoots { let path = canonical(expand(root.path, home: input.home)); if !roots.contains(path) { roots.append(path) } }
-                    commands.append(Self.gitCommand(git, trees: sorted, home: canonical(input.home.path), roots: roots, proxyActive: resolvedAllowedDomains != nil))
+                    commands.append(Self.gitCommand(git, trees: sorted, home: canonical(input.home.path), roots: roots, proxyActive: resolvedAllowedDomains != nil,
+                                                    credentialHelper: Self.gitCredentialHelper()))
                 } else {
                     commands.append(.init(name: "git", executable: git,
                                           sandbox: .init(keychain: true, network: true, executableTrees: sorted,
@@ -984,9 +985,21 @@ public enum ExternalSandboxPlanner {
     /// credential helper (an empty value resets the helper list, also URL-scoped ones: git's `select_all`), and that helper
     /// only for `gitCredentialHost`, signing only through `gpg`, which the sandbox cannot run. Command-line config is read
     /// last, so it overrides every config file.
-    public static let gitKeychainPrepend = ["--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.askPass=",
-                                            "-c", "core.alternateRefsCommand=exit 0", "-c", "credential.helper=", "-c", "credential.https://\(gitCredentialHost).helper=osxkeychain",
-                                            "-c", "gpg.format=openpgp", "-c", "gpg.program=gpg"]
+    public static func gitKeychainPrepend(helper: String) -> [String] {
+        ["--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.askPass=",
+         "-c", "core.alternateRefsCommand=exit 0", "-c", "credential.helper=", "-c", "credential.https://\(gitCredentialHost).helper=\(helper)",
+         "-c", "gpg.format=openpgp", "-c", "gpg.program=gpg"]
+    }
+    /// Apple's signed copies of the credential helper, in root-owned folders.
+    static let appleGitCredentialHelpers = ["/Library/Developer/CommandLineTools", "/Applications/Xcode.app/Contents/Developer"]
+        .map { $0 + "/usr/libexec/git-core/git-credential-osxkeychain" }
+    /// The credential helper mediated git runs. macOS checks the caller's code signature against the Keychain item's partition
+    /// list, also for an item every app may read. Apple's helper is always `apple:`; Homebrew's is ad-hoc signed, so its
+    /// partition is its own hash: every Homebrew update asks again, and "Always Allow" cannot save the answer because the
+    /// sandbox only reads the Keychain. Without Apple's tools: git's own helper by name.
+    static func gitCredentialHelper(candidates: [String] = appleGitCredentialHelpers) -> String {
+        candidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? "osxkeychain"
+    }
     public static let gitPullRefusal = "git pull does not run with the Keychain under the external boundary: it would run the repository's merge drivers and filters with it. Run `git fetch`, then `git merge --ff-only` or `git rebase`. / git pull под внешней границей не получает Связку ключей: он запустил бы с ней драйверы слияния и фильтры репозитория. Выполни `git fetch`, затем `git merge --ff-only` или `git rebase`."
     public static let gitCredentialRefusal = "git credential is not available under the external boundary: credentials stay in the Keychain. `git push`, `git fetch` and `git ls-remote` use them themselves. / git credential под внешней границей недоступен: учётные данные остаются в Связке ключей, их сами берут `git push`, `git fetch` и `git ls-remote`."
     /// nono does not mark the stdio descriptors it receives from a shim close-on-exec, so every mediated child started
@@ -1010,7 +1023,8 @@ public enum ExternalSandboxPlanner {
     /// with Keychain read and network, https only, the caller's `GIT_*` dropped and `gitKeychainPrepend` in front; any other
     /// shape (`-c`, `--git-dir`, `--exec-path`, an alias, another `-C` path) stays in the local sandbox. `clone` gets network
     /// without the Keychain (its own options can install filters); `pull` and `credential` are refused with the route.
-    public static func gitCommand(_ executable: String, trees: [String], home: String, roots: [String], proxyActive: Bool = false) -> ExternalSandboxCommand {
+    public static func gitCommand(_ executable: String, trees: [String], home: String, roots: [String], proxyActive: Bool = false,
+                                  credentialHelper: String = "osxkeychain") -> ExternalSandboxCommand {
         let leads: [[String]] = [[]] + roots.map { ["-C", $0] }
         // `/usr/bin/true` and `false` as editors: git runs them by name, outside the helper trees.
         let local = ExternalSandboxCommand.Sandbox(keychain: false, network: false, executableTrees: trees, executableFiles: ["/usr/bin/false", "/usr/bin/true"],
@@ -1022,11 +1036,12 @@ public enum ExternalSandboxPlanner {
         clone.setEnvironment["GIT_ALLOW_PROTOCOL"] = "https:file"
         let keychain = ExternalSandboxCommand.Sandbox(keychain: true, network: true,
                                                       allowDomains: proxyActive ? [gitCredentialHost] : nil,
-                                                      executableTrees: trees, environment: plainEnvironment,
+                                                      executableTrees: trees, executableFiles: credentialHelper.hasPrefix("/") ? [credentialHelper] : [],
+                                                      environment: plainEnvironment,
                                                       setEnvironment: ["GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https", "HOME": home,
                                                                        "GIT_EDITOR": ":", "GIT_SEQUENCE_EDITOR": ":",
                                                                        "GIT_PAGER": "cat", "PAGER": "cat"],
-                                                      prependArguments: gitKeychainPrepend)
+                                                      prependArguments: gitKeychainPrepend(helper: credentialHelper))
         let refusals = leads.map { ExternalSandboxCommand.Refusal(.prefix($0 + ["pull"]), reason: gitPullRefusal) }
             + leads.map { ExternalSandboxCommand.Refusal(.prefix($0 + ["credential"]), reason: gitCredentialRefusal) }
             + leads.flatMap { lead in

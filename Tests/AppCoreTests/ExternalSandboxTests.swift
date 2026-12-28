@@ -677,7 +677,7 @@ private let gitFixture = ExternalSandboxPlanner.gitCommand("/opt/homebrew/bin/gi
     #expect(keychain.environment == ExternalSandboxPlanner.plainEnvironment)
     #expect(keychain.setEnvironment == ["GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https", "HOME": "/Users/u",
                                         "GIT_EDITOR": ":", "GIT_SEQUENCE_EDITOR": ":", "GIT_PAGER": "cat", "PAGER": "cat"])
-    #expect(keychain.prependArguments == ExternalSandboxPlanner.gitKeychainPrepend)
+    #expect(keychain.prependArguments == ExternalSandboxPlanner.gitKeychainPrepend(helper: "osxkeychain"))
     let prepend = keychain.prependArguments
     #expect(prepend.first == "--no-pager" && prepend.contains("core.hooksPath=/dev/null") && prepend.contains("core.fsmonitor=false") && prepend.contains("core.askPass="))
     // The helper list is reset, then one helper is added for github.com only: no helper answers for another host.
@@ -695,6 +695,18 @@ private let gitFixture = ExternalSandboxPlanner.gitCommand("/opt/homebrew/bin/gi
         // The user's global config stays the one git reads: neither replaced nor switched off.
         #expect(sandbox.setEnvironment["GIT_CONFIG_GLOBAL"] == nil && sandbox.setEnvironment["GIT_CONFIG_NOSYSTEM"] == nil && sandbox.setEnvironment["HOME"] == "/Users/u")
     }
+}
+
+@Test(.tags(.critical)) func mediatedGitRunsApplesSignedCredentialHelperOnlyWithTheKeychain() {
+    // Any existing executable stands in for Apple's helper; the first one present wins, git's own name is the fallback.
+    #expect(ExternalSandboxPlanner.gitCredentialHelper(candidates: ["/nonexistent/helper", "/usr/bin/true"]) == "/usr/bin/true")
+    #expect(ExternalSandboxPlanner.gitCredentialHelper(candidates: ["/nonexistent/helper"]) == "osxkeychain")
+    let helper = "/Library/Developer/CommandLineTools/usr/libexec/git-core/git-credential-osxkeychain"
+    let git = ExternalSandboxPlanner.gitCommand("/opt/homebrew/bin/git", trees: ["/bin"], home: "/Users/u", roots: ["/x"], credentialHelper: helper)
+    let keychain = git.routes[0].sandbox
+    #expect(keychain.prependArguments.filter { $0.contains("helper=") } == ["credential.helper=", "credential.https://github.com.helper=" + helper])
+    #expect(keychain.executableFiles == [helper])
+    #expect(!git.sandbox.executableFiles.contains(helper) && git.routes[1].sandbox.executableFiles == git.sandbox.executableFiles)
 }
 
 @Test(.tags(.critical)) func narrowedGitGivesTheKeychainOnlyToTheAcceptedShapes() {
@@ -835,7 +847,7 @@ private let gitFixture = ExternalSandboxPlanner.gitCommand("/opt/homebrew/bin/gi
     #expect(first["action"] as? [String: String] == ["type": "passthrough"])
     let sandbox = first["sandbox"] as! [String: Any]
     #expect(sandbox["keychain_access"] as? String == "read" && (sandbox["network"] as! [String: Bool])["allow_all"] == true)
-    #expect(sandbox["argv_prepend"] as? [String] == ExternalSandboxPlanner.gitKeychainPrepend)
+    #expect(sandbox["argv_prepend"] as? [String] == ExternalSandboxPlanner.gitKeychainPrepend(helper: ExternalSandboxPlanner.gitCredentialHelper()))
     #expect((sandbox["fs_write"] as! [String]) == (base["fs_write"] as! [String]))
     #expect(((sandbox["environment"] as! [String: Any])["set_vars"] as! [String: String])["GIT_ALLOW_PROTOCOL"] == "https")
     let clone = intercept.first { ($0["match"] as! [String: Any])["argv"] as? [String: [String]] == ["prefix": ["clone"]] }!["sandbox"] as! [String: Any]

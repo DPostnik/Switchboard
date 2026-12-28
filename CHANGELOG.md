@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed repeated macOS Keychain prompts when an agent runs `git push`, `git fetch` or `git ls-remote` on `github.com` with Homebrew git: Switchboard now uses the Apple-signed credential helper, which macOS trusts without asking.
+
 - Prevented archiving autonomous backlog and incident chats from triggering the manual "Remove the chat's worktree?" alert, and hardened pending app restarts (`AppRestartController`) to dismiss non-destructive worktree/alert sheets before termination, surface any remaining open modal dialog in restart blockers, and keep mobile Web restart status accurate instead of stalling on `waits for: nothing` when `NSApplication.terminate` is blocked.
 
 - Increased the per-project autonomous backlog unreviewed-branch cap (`maximumUnreviewed` / `tooManyUnreviewed`) from `5` to `15` so autonomous queues can continue running while quarantined or finished branches await review.
