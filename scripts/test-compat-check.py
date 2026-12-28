@@ -45,8 +45,8 @@ class CompatCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             calls = Path(root) / 'calls'
             app = Path(root) / 'Switchboard'
-            app.write_text(f'#!/bin/sh\necho "$@" >> \'{calls}\'\nexit ${{CODE:-0}}\n')
-            app.chmod(0o755)
+            (Path(root) / 'Switchboard.fixture').write_text(f'#!/bin/sh\necho "$@" >> \'{calls}\'\nexit ${{CODE:-0}}\n')
+            app.symlink_to(compat.ROOT / 'Tests/Fixtures/fixture-launcher')
             self.assertEqual(compat.request_restart(str(app)), 'restart requested')
             self.assertEqual(calls.read_text(), '--request-restart\n')
             self.assertEqual(compat.request_restart(str(Path(root) / 'missing')), 'restart not requested: app not found')

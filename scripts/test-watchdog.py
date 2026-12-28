@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs WatchdogRuntime/switchboard-watchdog.sh against small compiled apps in a temporary folder."""
+"""Runs WatchdogRuntime/switchboard-watchdog.sh against script fixture apps in a temporary folder."""
 import hashlib
 import json
 import os
@@ -13,50 +13,66 @@ import tempfile
 import time
 import unittest
 
-SCRIPT = Path(__file__).resolve().parent.parent / 'WatchdogRuntime/switchboard-watchdog.sh'
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / 'WatchdogRuntime/switchboard-watchdog.sh'
+LAUNCHER = ROOT / 'Tests/Fixtures/fixture-launcher'
+PYTHON = sys.executable if sys.executable and ' ' not in sys.executable and os.access(sys.executable, os.X_OK) else '/usr/bin/python3'
 NONCE = '0A1B2C3D-0000-4000-8000-000000000001'
 # The same tree and value are in AutonomyWatchdogTests.swift: the script and the app must agree on the hash.
 VECTOR = '916b4c72002496355134cd51046aa038905b9432e489eef56ab2714dfb431bfa'
 
-# A real executable, because libproc reports the interpreter for a script. `mode` next to it decides what it does.
+# Run through Tests/Fixtures/fixture-launcher so no temporary Mach-O is ever launched, moved, or deleted
+# (deleting or moving a freshly launched Mach-O races with macOS syspolicyd and crashes it). `mode` next to it decides what it does.
 APP = r'''
-#include <fcntl.h>
-#include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
-static void put(const char *dir, const char *name, const char *text) {
-    char path[4096]; snprintf(path, sizeof path, "%s/%s", dir, name);
-    FILE *file = fopen(path, "a"); if (file) { fputs(text, file); fclose(file); }
-}
-int main(int argc, char **argv) {
-    const char *nonce = "", *attempt = "", *dir = getenv("TEST_WATCHDOG_DIR");
-    for (int i = 1; i + 1 < argc; i++) {
-        if (!strcmp(argv[i], "--watchdog-boot-nonce")) nonce = argv[i + 1];
-        if (!strcmp(argv[i], "--watchdog-attempt")) attempt = argv[i + 1];
-    }
-    char path[4096], mode[64] = "", line[256], name[256];
-    snprintf(path, sizeof path, "%s", argv[0]);
-    *strrchr(path, '/') = 0; strcat(path, "/mode");
-    FILE *file = fopen(path, "r"); if (file) { fgets(mode, sizeof mode, file); fclose(file); }
-    mode_t mask = umask(0); umask(mask);
-    snprintf(line, sizeof line, "%s|%s|%s|%d|%03o|%d\n", mode, nonce, attempt, getpgrp() == getpid(), mask, fcntl(9, F_GETFD) >= 0);
-    put(dir, "launches", line);
-    snprintf(line, sizeof line, "%d", getpid());
-    snprintf(name, sizeof name, "boot-pid-%s-attempt-%s", nonce, attempt); put(dir, name, line);
-    if (!strcmp(mode, "crash")) return 3;
-    if (!strcmp(mode, "stubborn")) signal(SIGTERM, SIG_IGN);
-    if (!strcmp(mode, "quit")) { snprintf(name, sizeof name, "clean-quit-%s", nonce); put(dir, name, ""); return 0; }
-    if (!strcmp(mode, "healthy") || (!strcmp(mode, "second") && !strcmp(attempt, "2"))) {
-        snprintf(name, sizeof name, "health-%s-attempt-%s.json", nonce, attempt); put(dir, name, "{}");
-    }
-    if (!strcmp(mode, "second") && !strcmp(attempt, "1")) return 3;
-    if (!strcmp(mode, "old")) return 0;
-    alarm(60);
-    for (;;) pause();
-}
+import fcntl, os, signal, sys
+
+def put(folder, name, text):
+    if not folder:
+        return
+    try:
+        with open(os.path.join(folder, name), 'a', encoding='utf-8') as file:
+            file.write(text)
+    except FileNotFoundError:
+        pass
+
+nonce = attempt = ''
+argv = sys.argv
+for i in range(1, len(argv) - 1):
+    if argv[i] == '--watchdog-boot-nonce':
+        nonce = argv[i + 1]
+    elif argv[i] == '--watchdog-attempt':
+        attempt = argv[i + 1]
+
+mode_path = os.path.join(os.path.dirname(argv[0]), 'mode')
+mode = open(mode_path, encoding='utf-8').readline() if os.path.exists(mode_path) else ''
+mask = os.umask(0)
+os.umask(mask)
+try:
+    fcntl.fcntl(9, fcntl.F_GETFD)
+    has_lock = 1
+except OSError:
+    has_lock = 0
+
+folder = os.environ.get('TEST_WATCHDOG_DIR', '')
+put(folder, 'launches', f'{mode}|{nonce}|{attempt}|{int(os.getpgrp() == os.getpid())}|{mask:03o}|{has_lock}\n')
+put(folder, f'boot-pid-{nonce}-attempt-{attempt}', str(os.getpid()))
+
+if mode == 'crash':
+    sys.exit(3)
+if mode == 'stubborn':
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if mode == 'quit':
+    put(folder, f'clean-quit-{nonce}', '')
+    sys.exit(0)
+if mode == 'healthy' or (mode == 'second' and attempt == '2'):
+    put(folder, f'health-{nonce}-attempt-{attempt}.json', '{}')
+if mode == 'second' and attempt == '1':
+    sys.exit(3)
+if mode == 'old':
+    sys.exit(0)
+signal.alarm(60)
+while True:
+    signal.pause()
 '''
 
 
@@ -87,18 +103,6 @@ def write_vector(root):
 
 
 class WatchdogTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.tools = tempfile.TemporaryDirectory()
-        source = Path(cls.tools.name) / 'app.c'
-        source.write_text(APP)
-        cls.binary = Path(cls.tools.name) / 'app'
-        subprocess.run(['/usr/bin/cc', '-o', cls.binary, source], check=True)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tools.cleanup()
-
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -127,16 +131,28 @@ class WatchdogTests(unittest.TestCase):
     def app(self, path, mode):
         folder = path / 'Contents/MacOS'
         folder.mkdir(parents=True)
-        shutil.copy(self.binary, folder / 'Switchboard')
+        executable = folder / 'Switchboard'
+        (folder / 'Switchboard.fixture').write_text(f'#!{PYTHON} -I\n' + APP)
+        executable.symlink_to(LAUNCHER)
         (folder / 'mode').write_text(mode)
 
     def stop_apps(self):
+        pids = []
         for path in self.watchdog.glob('boot-pid-*'):
             for pid in path.read_text().split():
+                pids.append(int(pid))
                 try:
                     os.kill(int(pid), signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+        deadline = time.monotonic() + 2.0
+        for pid in pids:
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.02)
 
     def command(self, *extra, old_pid=None, sha=None, skip_codesign=True):
         if old_pid is None:

@@ -71,8 +71,8 @@ class FunesRuntimeTests(unittest.TestCase):
             hf = tmp_path / "hf"
             (home / "memory" / "chunks.lance").mkdir(parents=True)
             mock_bin = tmp_path / "mock_funes.py"
-            mock_bin.write_text(
-                "#!/usr/bin/env python3\n"
+            (tmp_path / "mock_funes.py.fixture").write_text(
+                f"#!{sys.executable}\n"
                 "import json, os, sys\n"
                 "for line in sys.stdin:\n"
                 "    msg = json.loads(line)\n"
@@ -84,7 +84,7 @@ class FunesRuntimeTests(unittest.TestCase):
                 "        print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':{'content':[{'type':'text','text':json.dumps(info)}],'isError':False}}), flush=True)\n",
                 encoding="utf-8",
             )
-            os.chmod(mock_bin, 0o755)
+            mock_bin.symlink_to(Path(__file__).resolve().parent.parent / "Tests/Fixtures/fixture-launcher")
             replies = self._rpc(
                 [
                     "--bin", str(mock_bin),
