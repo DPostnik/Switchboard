@@ -17,6 +17,7 @@ import { EmptyState } from './EmptyState'
 import type { EngineLike } from './engineLike'
 import { Icon } from './Icon'
 import { autoReadyStateTexts, BacklogActions, categoryTitles, CategoryTile, dateText, formatMeta, ItemCard, kindTitle, ProjectCardForm, reasonText, recommendationText, recommendedAnswers, SiteLink, toneText, waitingItemText, type CardProps, type OverviewItem, type Progress } from './OverviewCards'
+import { findCoordinatorHome, NewConversationButton, NewCoordinatorView, useCoordinatorStart } from './NewCoordinatorView'
 import { QuickMessage } from './QuickMessage'
 import { store, stored } from './storage'
 import { PanelContext, Toolbar } from './Toolbar'
@@ -63,6 +64,8 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
   const narrow = useMediaQuery(narrowQuery)
   const [tab, setTab] = useState<'summary' | 'coordinator'>('summary')
   const coordinator = device.snapshot.chats.find((chat) => chat.coordinator === true)
+  const canStartCoordinator = findCoordinatorHome(device) !== undefined
+  const start = useCoordinatorStart({ engine, state, device, current: coordinator, adopts: true })
 
   const projects = useMemo(() => device.snapshot.projects.filter((project) => project.hidden !== true), [device])
   const now = useNow(60_000, true)
@@ -412,8 +415,11 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
   }
 
   const projectLabel = (name: string, count: number) => (count > 0 ? `${name} (${count})` : name)
-  const coordinatorChat = coordinator
-    ? <ChatView key={coordinator.id} engine={engine} device={device} chatID={coordinator.id} covered={covered || (narrow && review !== null)} onOpen={onOpen} />
+  const coordinatorChat = start.composing || (!coordinator && (canStartCoordinator || start.attempt))
+    ? <NewCoordinatorView engine={engine} state={state} start={start} existingChat={coordinator} />
+    : coordinator
+    ? <ChatView key={coordinator.id} engine={engine} device={device} chatID={coordinator.id} covered={covered || (narrow && review !== null)} onOpen={onOpen}
+        onNewCoordinator={canStartCoordinator ? start.open : undefined} />
     : <><Toolbar title={s('coordinator')} /><EmptyState icon="sparkle" title={s('coordinatorMissing')} text={s('coordinatorMissingHint')} /></>
   const showsSummary = !narrow || tab === 'summary'
   const besideChat = listedChat(review ? reviewChat : besideID)
@@ -434,6 +440,10 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
                 options={[{ id: '', label: projectLabel(s('allProjects'), waitingCounts.total) },
                   ...projects.map((value) => ({ id: value.id, label: projectLabel(value.name, waitingCounts.counts.get(value.id) ?? 0) }))]} />
             )}
+            {/* The coordinator's own toolbar is hidden in a narrow window. */}
+            {!showsSummary && coordinator && (start.composing
+              ? <button type="button" className="button text" onClick={start.cancel}>{s('cancel')}</button>
+              : canStartCoordinator && <NewConversationButton chat={coordinator} onClick={start.open} />)}
             {!narrow && !showsPanel && <button type="button" className="button small" onClick={() => hideCoordinator(false)}>{s('coordinator')}</button>}
           </Toolbar>
           {narrow && (

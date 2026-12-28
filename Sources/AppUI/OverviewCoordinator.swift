@@ -422,4 +422,41 @@ import Foundation
         if model.isArchived(chat.id) { needsFreshStateContext = true }
         await load()
     }
+
+    /// A new conversation from the web with its first message. `expectedChatID` is the coordinator chat the web showed, nil
+    /// for none: a repeated or late request no longer matches and changes nothing. Throws `RemoteFailure.invalidCommand`
+    /// while the current conversation is still in place.
+    func startFromRemote(text: String, expectedChatID: String?, chatID newChatID: String, localID: String) async throws -> DeliveryOutcome {
+        guard !starting, !changingAgent, !model.shuttingDown, !model.hasChat(newChatID), chat?.id == expectedChatID,
+              let home, let agent, model.state.remoteProjectIDs.contains(home.id.uuidString), agentChangeRefusal == nil else { throw RemoteFailure.invalidCommand }
+        starting = true; defer { starting = false }
+        do { try await model.requireReadyAgent(agent) } catch { throw RemoteFailure.invalidCommand }
+        // Connecting takes a while: the conversation may have changed, and the agent has reported what it can enforce.
+        guard agents.contains(agent), !model.shuttingDown, chat?.id == expectedChatID else { throw RemoteFailure.invalidCommand }
+        let choice = newSelection(agent)
+        if let current = chat {
+            guard agentChangeRefusal == nil else { throw RemoteFailure.invalidCommand }
+            await model.archiveChats([current.id])
+            guard model.isArchived(current.id) else { throw RemoteFailure.invalidCommand }
+            needsFreshStateContext = true
+            // `load` waits for `starting`, so a failure below must not leave the archived messages in the panel.
+            loadedChatID = nil
+            transcript.cancelPending(); transcript.replace([])
+        }
+        let created = try await model.createBackgroundChat(in: home, id: newChatID, agent: agent, model: choice.model, effort: choice.effort,
+                                                           title: L10n.text("Координатор", "Coordinator"), coordinator: true) {
+            // Auto-archive would end the conversation.
+            $0.keepActive = true
+            $0.webSince = Date()
+        }.chat
+        loadedChatID = created.id
+        transcript.cancelPending()
+        transcript.replace([TranscriptItem(id: localID, kind: "user", text: text, phase: L10n.text("Отправляется…", "Sending…"))])
+        // The token of the previous conversation stops working at once.
+        if model.chatControlToken != nil { _ = model.chatControlAccess() }
+        model.reconcileCoordinatorDigests()
+        registerTrigger(.user, for: localID, chatID: created.id)
+        return await model.deliver(text: text, project: home, threadID: created.id, localID: localID,
+                                   selectedModel: model.dispatchModel(created), selectedEffort: model.dispatchEffort(created))
+    }
 }

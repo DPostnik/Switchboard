@@ -7,6 +7,7 @@ import { setLanguage } from '../i18n'
 import { s } from '../i18n/strings'
 import type { RemoteBacklogCard, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard } from '../protocol/types'
 import { Engine } from '../sync/engine'
+import { ChatView } from './ChatView'
 import { armDelay } from './DecisionsModal'
 import { OverviewPage } from './OverviewPage'
 
@@ -433,5 +434,133 @@ describe('decisions and the coordinator', () => {
     expect(container.textContent).toContain('Pushes nothing.')
     await act(async () => button(container, 'Merge branch').click())
     expect(controls()).toEqual([{ action: 'backlog_action', card: 'branch', cardAction: 'deliver', digest: 'v1' }])
+  })
+})
+
+describe('a new coordinator conversation', () => {
+  let root: Root, container: HTMLElement, engine: Engine, stored: Map<string, RemoteCommand>, chats: RemoteChat[], online: boolean, opened: string[]
+  const setViewport = (width: number) => (window as unknown as { happyDOM: { setViewport(size: { width: number; height: number }): void } }).happyDOM.setViewport({ width, height: 800 })
+  const chat = (id: string, title: string, extra: Partial<RemoteChat> = {}): RemoteChat => ({ id, project, title, coordinator: true, running: false, messages: [], approvals: [], state: { section: 'done' }, ...extra })
+  const render = (chatID?: string) => act(async () => {
+    const device: RemoteDevice = { id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project],
+      snapshot: { version: 1, chats, projects: [{ id: project, name: 'Shop', canStartCoordinator: true }] } }
+    const state = { ...engine.getState(), macs: new Map(online ? [[deviceID, null]] : []), commands: [...stored.values()] }
+    root.render(chatID
+      ? <ChatView engine={engine} state={state} device={device} chatID={chatID} onOpen={(id) => opened.push(id)} />
+      : <OverviewPage engine={engine} state={state} device={device} onOpen={(id) => opened.push(id)} />)
+  })
+  const settle = (status: string) => stored.forEach((command, id) => stored.set(id, { ...command, status }))
+  const button = (label: string) => [...container.querySelectorAll('button')].find((item) => item.textContent === label || item.getAttribute('aria-label') === label)
+  const click = (label: string) => act(async () => button(label)!.click())
+  const field = () => container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${s('firstMessage')}"]`)
+  const type = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(), text)
+    field()!.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const payloads = () => [...stored.values()].map((command) => [command.kind, command.chat, JSON.parse(command.text)])
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    localStorage.clear()
+    setLanguage('en')
+    setViewport(1280)
+    stored = new Map()
+    chats = []
+    online = true
+    opened = []
+    engine = new Engine({} as SupabaseClient, owner)
+    Object.assign(engine, { stopped: false, requestUpdates() {}, loadWeb() {}, watch() {} })
+    Object.assign(engine.api, { submit: async (command: RemoteCommand) => { stored.set(command.id, command) }, command: async (id: string) => stored.get(id) ?? null })
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove(); setViewport(1024) })
+
+  it('starts the first conversation once and shows its chat when the Mac publishes it', async () => {
+    online = false
+    await render()
+    await type('What is next?')
+    expect(container.textContent).toContain(s('coordinatorStartOffline'))
+    expect(button(s('send'))!.disabled).toBe(true)
+    online = true
+    await render()
+    expect(document.activeElement).not.toBe(field())
+    await act(async () => { const send = button(s('send'))!; send.click(); send.click() })
+    await render()
+    expect(payloads()).toEqual([['control', 'coordinator:new', { action: 'start_coordinator', input: 'What is next?' }]])
+    expect(container.querySelector('.bubble')?.textContent).toBe('What is next?')
+    expect(container.textContent).toContain(s('chatStarting'))
+    expect(field()).toBeNull()
+
+    // A page opened again follows the start that is on its way.
+    act(() => root.unmount())
+    root = createRoot(container)
+    await render()
+    expect(container.textContent).toContain(s('chatStarting'))
+    settle('submitted')
+    await render()
+    expect(field()).toBeNull()
+    chats = [chat('web:' + [...stored.keys()][0], 'First talk')]
+    await render()
+    expect(container.querySelector('aside .toolbar-title')?.textContent).toBe('First talk')
+    await click(s('newConversation'))
+    expect(field()!.value).toBe('')
+  })
+
+  it('replaces a conversation, keeps the text after a refusal and tries again', async () => {
+    chats = [chat('old', 'Old talk', { running: true })]
+    await render()
+    expect(button(s('newConversation'))!.disabled).toBe(true)
+    chats = [chat('old', 'Old talk')]
+    await render()
+    await click(s('newConversation'))
+    expect(stored.size).toBe(0)
+    await click(s('cancel'))
+    expect(container.querySelector('aside .toolbar-title')?.textContent).toBe('Old talk')
+    await click(s('newConversation'))
+    await type('Start fresh')
+    await click(s('send'))
+    settle('rejected')
+    await render()
+    expect(container.textContent).toContain(s('coordinatorStartFailed'))
+    expect(field()!.value).toBe('Start fresh')
+
+    await click(s('send'))
+    await render()
+    expect(payloads()).toEqual(Array(2).fill(['control', 'coordinator:new', { action: 'start_coordinator', input: 'Start fresh', chat: 'old' }]))
+    // The old chat leaves the list before the new one is on it.
+    chats = []
+    await render()
+    expect(container.textContent).toContain(s('chatStarting'))
+    chats = [chat('web:' + [...stored.keys()].at(-1), 'New talk')]
+    await render()
+    expect(container.querySelector('aside .toolbar-title')?.textContent).toBe('New talk')
+    expect(field()).toBeNull()
+  })
+
+  it('starts from the page toolbar on a phone', async () => {
+    setViewport(390)
+    chats = [chat('old', 'Old talk')]
+    await render()
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>('.overview-tabs button')].at(-1)!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>(`.overview-content > .toolbar [aria-label="${s('newConversation')}"]`)!.click())
+    expect(field()).not.toBeNull()
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>('.overview-content > .toolbar button')].find((item) => item.textContent === s('cancel'))!.click())
+    expect(field()).toBeNull()
+  })
+
+  it('opens the new chat from the full-screen chat', async () => {
+    chats = [chat('old', 'Old talk')]
+    await render('old')
+    await click(s('newConversation'))
+    await type('From the chat')
+    await click(s('send'))
+    chats = []
+    await render('old')
+    expect(container.textContent).toContain(s('chatStarting'))
+    const created = 'web:' + [...stored.keys()][0]
+    chats = [chat(created, 'New talk')]
+    await render('old')
+    expect(opened).toEqual([created])
   })
 })

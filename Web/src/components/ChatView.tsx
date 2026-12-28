@@ -32,6 +32,7 @@ import {
 } from './chatScroll'
 import { mobileSheetQuery } from './ComposerMenus'
 import { MessageImages } from './MessageImages'
+import { findCoordinatorHome, NewConversationButton, NewCoordinatorView, useCoordinatorStart } from './NewCoordinatorView'
 import { MermaidBlock } from './MermaidBlock'
 import { hasMermaidFence, splitMarkdownMermaid } from './mermaid'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
@@ -66,6 +67,8 @@ interface Props {
   chatID: string
   covered?: boolean
   onOpen: (id: string) => void
+  /** Starts a new coordinator conversation in the page around this chat; without it the chat shows the form itself. */
+  onNewCoordinator?: () => void
 }
 
 function sameChatViewState(key: string) {
@@ -91,14 +94,17 @@ function sameChatViewState(key: string) {
     )
 }
 
-export function ChatView({ engine, state: stateProp, device, chatID, covered = false, onOpen }: Props) {
+export function ChatView({ engine, state: stateProp, device, chatID, covered = false, onOpen, onNewCoordinator }: Props) {
   const key = chatKey(device.id, chatID)
   const selectedState = useEngineSelector(engine, (s) => s, sameChatViewState(key))
   const state = stateProp ?? selectedState
   const published = device.snapshot.chats.find((value) => value.id === chatID)
   const activity = state.live[key]?.activity
   const chat = useMemo(() => published && withLiveActivity(published, activity), [published, activity])
+  const coordinator = chat?.coordinator === true ? chat : undefined
+  const start = useCoordinatorStart({ engine, state, device, current: coordinator, adopts: coordinator !== undefined && !onNewCoordinator, onCreated: onOpen })
 
+  if (start.composing) return <NewCoordinatorView engine={engine} state={state} start={start} existingChat={coordinator} />
   if (!chat) {
     const creation = pendingCreations(state, device).find((command) => command.chat === chatID)
       ?? state.commands.find((command) => command.chat === chatID && state.own.has(command.id))
@@ -128,7 +134,8 @@ export function ChatView({ engine, state: stateProp, device, chatID, covered = f
       </section>
     )
   }
-  return <OpenChat engine={engine} state={state} device={device} chat={chat} covered={covered} onOpen={onOpen} />
+  const newCoordinator = coordinator && (onNewCoordinator ?? (findCoordinatorHome(device) ? start.open : undefined))
+  return <OpenChat engine={engine} state={state} device={device} chat={chat} covered={covered} onOpen={onOpen} onNewCoordinator={newCoordinator} />
 }
 
 /** The agent's display name and provider mark from the chat's model, as the author line of the Mac transcript. */
@@ -143,7 +150,7 @@ function agentIdentity(device: RemoteDevice, chat: RemoteChat): { name: string; 
   return { name: model ? agentTitle(model) : s('agent'), provider }
 }
 
-function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; covered: boolean; onOpen: (id: string) => void }) {
+function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinator }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; covered: boolean; onOpen: (id: string) => void; onNewCoordinator?: () => void }) {
   // Only a published chat: the Mac does not answer for any other.
   useEffect(() => {
     engine.watch(device.id, chat.id)
@@ -547,6 +554,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
             <Icon name="document" size={16} />
           </button>
         )}
+        {onNewCoordinator && <NewConversationButton chat={chat} onClick={onNewCoordinator} />}
         {chat.launchedByCoordinator && <span className="handoff-plan-pill" title={s('launchedByCoordinator')}>{s('coordinator')}</span>}
         {phone ? (
           <button type="button" className="icon-button" onClick={() => setMenuOpen(true)} aria-haspopup="menu" aria-expanded={menuOpen}

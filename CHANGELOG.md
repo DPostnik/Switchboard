@@ -4,6 +4,7 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Web: you can now start a new Coordinator conversation and send its first message from Overview or the Coordinator chat header, on phone and desktop.
 - Fixed `Verify & Publish` failing with `command_failed`; in full-cycle mode, changes to texts and media in Switchboard and verified branches of other projects are now delivered by themselves, an agent gets the remaining attempts to repair merge conflicts and failed builds, and errors are told in plain words.
 - Web: a page opened while a new version is being deployed no longer stays without styles; it reloads itself once.
 - Web Overview: the labels of backlog cards follow the language of the site instead of the language of the Mac app, and an unverified branch has a warning label instead of a green one.

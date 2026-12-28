@@ -20,7 +20,7 @@ extension WorkspaceModel {
 
     /// The chat follows the project's chat role and add-ons like any new chat of the project; it gets nothing more. The
     /// Overview coordinator is a strict Reader instead (`AgentRole.profile(for:addOns:sharedRoots:coordinator:)`).
-    func createBackgroundChat(in project: Project, agent: AgentConnectionID, model: String, effort: String, browserProfile: AgentBrowserProfile? = nil,
+    func createBackgroundChat(in project: Project, id: String = UUID().uuidString, agent: AgentConnectionID, model: String, effort: String, browserProfile: AgentBrowserProfile? = nil,
                               title: String, coordinator: Bool = false, _ mark: (inout Chat) -> Void) async throws -> (chat: Chat, session: AgentSessionReference) {
         guard let client = client(agent) else { throw ConversationIdentity.unavailable }
         let role = coordinator ? AgentRoleCatalog.preset(AgentRoleID.reader) : project.chatRole(roleCatalog)
@@ -31,7 +31,6 @@ extension WorkspaceModel {
                             "\(agentName(agent)) cannot run read-only right now, as the coordinator requires. No chat was created.")
                 : L10n.text("Агент \(agentName(agent)) не поддерживает роль чатов проекта.", "\(agentName(agent)) does not support the project's chat role."))
         }
-        let id = UUID().uuidString
         let chrome = try await UserChromeControl.shared.grant(chat: id, projectRoot: project.path,
             allowed: state.userChromeEnabled != false && permissions.effective.browser == .appAndUserChrome)
         let mail = try await MailBroker.shared.grant(chat: id, connectors: permissions.effective.connectors, scheduled: false)

@@ -542,6 +542,8 @@ import UniformTypeIdentifiers
             if !webReady { snapshot.projects[index].canSearchChats = nil }
             // Without that schema every update would carry it again.
             if !overviewReady { snapshot.projects[index].overview = nil }
+            // The command that starts it is a `control` command, which that schema brings.
+            if !overviewReady { snapshot.projects[index].canStartCoordinator = nil }
         }
         Self.applyInteractionSchema(interactionsReady, to: &snapshot)
         for index in snapshot.chats.indices where snapshot.chats[index].running {

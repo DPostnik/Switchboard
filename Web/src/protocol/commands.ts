@@ -121,6 +121,10 @@ export const presenceChatPrefix = 'presence:'
 export const takeoverOptOutChatPrefix = 'takeover-opt-out:'
 /** Synthetic chat prefix for batched privacy-safe Web UI interaction events (`ui-actions:<sessionID>`). */
 export const uiActionsChatPrefix = 'ui-actions:'
+/** Synthetic chat column of the `control` command that starts a new coordinator conversation. */
+export const coordinatorChatPrefix = 'coordinator:'
+export const newCoordinatorChat = 'new'
+export const coordinatorStartChat = coordinatorChatPrefix + newCoordinatorChat
 export const progressRefreshPrefix = 'progress-refresh:'
 export const crossReviewDismissPrefix = 'cross-review-dismiss:'
 export const handoffDismissPrefix = 'handoff-dismiss:'
@@ -228,6 +232,11 @@ export function isQueueControlText(text: string): boolean {
     || isCrossReviewDismissControlText(text) || isHandoffControlText(text)
 }
 
+/** Payload of `commands.startCoordinator`; its size is limited by `limits.controlBytes`. */
+export function coordinatorStartText(text: string, expectedChatID?: string | null): string {
+  return JSON.stringify({ action: 'start_coordinator', input: text, ...(expectedChatID ? { chat: expectedChatID } : {}) })
+}
+
 export const commands = {
   /** A message to an idle chat. Carries the observed turn, as the phone does. */
   send(base: Base, chat: string, text: string, turn?: string | null): RemoteCommand {
@@ -329,6 +338,11 @@ export const commands = {
     return make(base, uiActionsChatPrefix + session, 'control', {
       text: JSON.stringify({ action: 'ui_actions', events }),
     })
+  },
+  /** Starts a new conversation with the Overview coordinator; its chat is `webChatID(command.id)`. `expectedChatID` is the
+   *  coordinator chat on screen, which the Mac archives; the Mac refuses the command when it has another one. */
+  startCoordinator(base: Base, text: string, expectedChatID?: string | null): RemoteCommand {
+    return make(base, coordinatorStartChat, 'control', { text: coordinatorStartText(text, expectedChatID) })
   },
   /** Requests an immediate live progress digest refresh on the Mac for the observed running turn. */
   refreshProgress(base: Base, chat: string, turnID: string): RemoteCommand {
@@ -522,14 +536,16 @@ export function validateCommand(command: RemoteCommand): void {
     if (total > limits.answersTotalBytes) fail('answers size')
   } else if (answers != null) fail('answers')
   if (kind === 'control') {
-    let action: unknown
+    let action: unknown, input: unknown, chat: unknown
     try {
-      action = (JSON.parse(text) as { action?: unknown } | null)?.action
+      ({ action, input, chat } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
     } catch {
       fail('control json')
     }
     if (typeof action !== 'string' || !/^[a-z][a-z0-9_]{0,39}$/.test(action) || utf8Length(text) > limits.controlBytes
       || approval != null || turn != null || settings != null || (command.attachment_ids?.length ?? 0) > 0) fail('control')
+    if (action === 'start_coordinator' && (command.chat !== coordinatorStartChat || typeof input !== 'string' || input.trim() === ''
+      || (chat !== undefined && (typeof chat !== 'string' || chat === '')))) fail('coordinator start')
   }
   if (kind === 'interrupt' && !turn) fail('interrupt turn')
   if ((kind === 'queue' || kind === 'interrupt') && approval != null) fail('approval')

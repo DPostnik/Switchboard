@@ -168,6 +168,14 @@ import AgentContract
             guard !mapped.isEmpty else { throw RemoteFailure.invalidCommand }
             await uiActionLedger.recordBatch(mapped)
             return "submitted"
+        case RemoteControl.startCoordinator:
+            guard command.chat == RemoteControl.coordinatorChatPrefix + RemoteControl.newCoordinatorChat,
+                  state.remoteProjectIDs.contains(command.project),
+                  state.projects.contains(where: { $0.id.uuidString == command.project && !$0.isRemoved }),
+                  let text = control.input, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw RemoteFailure.invalidCommand }
+            let outcome = try await coordinator.startFromRemote(text: text, expectedChatID: control.chat, chatID: WebChats.prefix + command.id.lowercased(),
+                                                                localID: "local-user:remote:" + command.id)
+            return outcome.isAcceptedOrQueued ? "submitted" : "uncertain"
         default: throw RemoteFailure.invalidCommand
         }
     }

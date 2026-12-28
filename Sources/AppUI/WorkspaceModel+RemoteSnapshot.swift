@@ -67,6 +67,7 @@ struct RemoteChatCacheKey: Equatable {
         let additionalChats = enabled.filter { !phoneIDs.contains($0.id) }.sorted(by: {
             let lhsWaits = waitingIDs.contains($0.id), rhsWaits = waitingIDs.contains($1.id)
             if lhsWaits != rhsWaits { return lhsWaits }
+            if $0.isCoordinator != $1.isCoordinator { return $0.isCoordinator }
             if $0.isPinned != $1.isPinned { return $0.isPinned }
             let lhsBusy = isChatWorking($0.id), rhsBusy = isChatWorking($1.id)
             if lhsBusy != rhsBusy { return lhsBusy }
@@ -291,6 +292,9 @@ struct RemoteChatCacheKey: Equatable {
         }
         let appVersion = AppVersion.current.remote
         let waitingByProject = remoteWaiting(projects), eventsByProject = remoteAutonomyEvents(projects), autoReadyByProject = remoteAutoReadyItems(projects), runIndex = RoutineRunIndex(runs: jobLedger.runs, selectedJobID: nil)
+        // The web replaces only a coordinator chat it can see, so one in a project that is not shared holds the offer back.
+        let coordinatorHome = coordinator.agent != nil && !shuttingDown && coordinator.chat.map { projects.contains($0.projectID.uuidString) } != false
+            ? coordinator.home?.id : nil
         return RemoteSnapshot(projects: selected.map {
             let defaultModel = defaultModel($0.id)
             var project = RemoteProject(id: $0.id.uuidString, name: $0.name, canCreateChat: canCreateRemoteChat)
@@ -312,6 +316,7 @@ struct RemoteChatCacheKey: Equatable {
             if backlog.count > RemoteBacklogCard.projectLimit { project.backlogCardsOmitted = backlog.count - RemoteBacklogCard.projectLimit }
             if $0.hasOverviewModule, !$0.isHidden { project.overview = remoteOverview($0, runIndex) }
             if $0.isHidden { project.hidden = true }
+            if $0.id == coordinatorHome { project.canStartCoordinator = true }
             if ChatDirectory.supportsVerifyBuild(projectPath: $0.path) { project.supportsVerifyBuild = true }
             return project
         }, chats: chats)

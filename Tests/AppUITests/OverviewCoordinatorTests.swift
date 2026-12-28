@@ -205,6 +205,83 @@ import TestSupport
     #expect(coordinator.transcript.items.filter { $0.kind == "user" }.map(\.text) == ["Two"])
 }
 
+extension CoordinatorFixture {
+    func startFromWeb(_ text: String, replacing chat: String? = nil) throws -> RemoteCommand {
+        let control = RemoteControl(action: RemoteControl.startCoordinator, input: text, chat: chat)
+        return RemoteCommand(owner: "owner", device: UUID().uuidString, project: project.id.uuidString,
+                             chat: RemoteControl.coordinatorChatPrefix + RemoteControl.newCoordinatorChat, kind: RemoteCommand.controlKind,
+                             text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
+    }
+    func isRefused(_ command: RemoteCommand) async -> Bool {
+        do { _ = try await model.executeRemote(command); return false }
+        catch RemoteFailure.invalidCommand { return true } catch { return false }
+    }
+    var coordinators: [Chat] { model.state.chats.filter(\.isCoordinator) }
+}
+
+@Test(.tags(.critical)) @MainActor func theWebStartsTheFirstCoordinatorConversationOnce() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    let shared: Set<String> = [fixture.project.id.uuidString]
+    let command = try fixture.startFromWeb("Fix the login")
+    #expect(await model.remoteSnapshot(projects: shared, useCache: false).projects.first?.canStartCoordinator == true)
+    #expect(await fixture.isRefused(try fixture.startFromWeb(" \n")) && fixture.coordinators.isEmpty)
+
+    #expect(try await model.executeRemote(command) == "submitted")
+    let chat = try #require(coordinator.chat)
+    #expect(chat.id == "web:" + command.id && chat.keepActive == true && chat.webSince != nil && chat.isStrictReader)
+    #expect(await fixture.agent.submitted.map(\.prompt) == ["Fix the login"])
+    #expect(coordinator.activeTurn?.trigger == .user && !coordinator.starting)
+    #expect(coordinator.transcript.items.filter { $0.kind == "user" }.map(\.text) == ["Fix the login"])
+    let published = await model.remoteSnapshot(projects: shared, useCache: false).chats.first { $0.id == chat.id }
+    #expect(published?.coordinator == true)
+
+    // The same command again, and a second tap that also saw no coordinator.
+    try fixture.endTurn()
+    #expect(await fixture.isRefused(command))
+    #expect(await fixture.isRefused(try fixture.startFromWeb("Fix the login")))
+    #expect(fixture.coordinators.map(\.id) == [chat.id] && !model.isArchived(chat.id))
+    #expect(await fixture.agent.submitted.count == 1)
+}
+
+@Test(.tags(.critical)) @MainActor func theWebReplacesTheCoordinatorConversationItSaw() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    await fixture.say("One")
+    let old = try #require(coordinator.chat)
+    // It still works on its turn.
+    #expect(await fixture.isRefused(try fixture.startFromWeb("Two", replacing: old.id)))
+    try fixture.endTurn()
+    #expect(await fixture.isRefused(try fixture.startFromWeb("Two")))
+    #expect(coordinator.chat?.id == old.id && fixture.coordinators.count == 1)
+
+    let command = try fixture.startFromWeb("Two", replacing: old.id)
+    #expect(try await model.executeRemote(command) == "submitted")
+    #expect(model.isArchived(old.id) && coordinator.chat?.id == "web:" + command.id)
+    #expect(coordinator.transcript.items.filter { $0.kind == "user" }.map(\.text) == ["Two"])
+    // The first message carries the state of the app, once.
+    let sent = try #require(await fixture.agent.submitted.last)
+    #expect(sent.prompt.contains("Two") && sent.prompt != "Two" && !coordinator.needsFreshStateContext)
+
+    try fixture.endTurn()
+    #expect(await fixture.isRefused(try fixture.startFromWeb("Two", replacing: old.id)))
+    #expect(fixture.coordinators.count == 2 && coordinator.chat?.id == "web:" + command.id)
+}
+
+@Test @MainActor func aWebStartThatCannotFinishKeepsTheConversation() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    await fixture.say("One")
+    try fixture.endTurn()
+    let old = try #require(coordinator.chat)
+    let command = try fixture.startFromWeb("Two", replacing: old.id)
+    model.activity.replaceBackgroundWaits([old.id: 1])
+    #expect(await fixture.isRefused(command))
+    model.activity.replaceBackgroundWaits([:])
+    await fixture.agent.setArchive { _ in .unavailable }
+    #expect(await fixture.isRefused(command))
+    #expect(coordinator.chat?.id == old.id && !coordinator.starting && !coordinator.needsFreshStateContext && fixture.coordinators.count == 1)
+    #expect(coordinator.transcript.items.contains { $0.text == "One" })
+    #expect(await fixture.agent.submitted.count == 1)
+}
+
 @Test @MainActor func aConversationWithOpenWorkIsNotStartedOver() async throws {
     let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
     await fixture.say("One")
@@ -1136,7 +1213,8 @@ private extension CoordinatorFixture {
     let field = try #require(find(host))
     // The panel's edge beside the field, then the page. There is no chat yet, so the panel has no header.
     try click(5, 5)
-    #expect(await fixture.eventually { coordinator.isExpanded })
+    // The next click closes the panel, and SwiftUI gives up the focus only for a panel it has rendered open.
+    #expect(await fixture.eventually { host.layoutSubtreeIfNeeded(); return coordinator.isExpanded && rendered == true })
     window.makeFirstResponder(field)
     try click(400, 600)
     #expect(await fixture.eventually { !coordinator.isExpanded && window.firstResponder !== field })

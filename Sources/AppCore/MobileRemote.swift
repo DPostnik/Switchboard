@@ -237,6 +237,9 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     /// The Overview module of a visible project that has it on. The host publishes it only to a cloud schema with
     /// `remote_overview_version`, so its presence also means that the Mac accepts `RemoteCommand.controlKind`.
     public var overview: RemoteOverview?
+    /// The Overview coordinator starts its chat in this project, and the web may start a new conversation with it
+    /// (`RemoteControl.startCoordinator`). Absent when it cannot, and on older hosts.
+    public var canStartCoordinator: Bool?
     public init(id: String, name: String, canCreateChat: Bool? = nil) {
         self.id = id; self.name = name; self.canCreateChat = canCreateChat
     }
@@ -2397,6 +2400,12 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let uiActions = "ui_actions"
     /// Synthetic chat column prefix for Web UI action batches (`ui-actions:<sessionID>`).
     public static let uiActionsChatPrefix = "ui-actions:"
+    /// Starts a new conversation with the Overview coordinator: `input` is its first message, `chat` the coordinator chat
+    /// that the user saw and replaces, absent when there was none.
+    public static let startCoordinator = "start_coordinator"
+    /// Synthetic chat column prefix, followed by `newCoordinatorChat`.
+    public static let coordinatorChatPrefix = "coordinator:"
+    public static let newCoordinatorChat = "new"
     public var action: String
     public var job: String?
     public var card: String?
@@ -2407,7 +2416,7 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var request: String?
     /// `AutonomyBacklogWorkItem.itemKey`.
     public var itemKey: String?
-    /// Target chat ID for `presence_heartbeat` or `set_idle_takeover_opt_out`.
+    /// Target chat ID for `presence_heartbeat` or `set_idle_takeover_opt_out`; the replaced chat for `start_coordinator`.
     public var chat: String?
     /// True when the remote user is actively typing in `chat`.
     public var typing: Bool?

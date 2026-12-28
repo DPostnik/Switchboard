@@ -1,4 +1,4 @@
-import { memo, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { language } from '../i18n'
 import { s } from '../i18n/strings'
 import { commands, limits, utf8Length } from '../protocol/commands'
@@ -33,6 +33,22 @@ export function returnToDraft(key: string, sent: string): void {
   const typed = drafts.get(key) ?? ''
   drafts.set(key, typed.trim() ? typed + '\n\n' + text : text)
   for (const listener of draftListeners) listener(key)
+}
+
+/** The draft of a chat key, shared with `returnToDraft`. */
+export function useDraft(key: string): [string, (next: string | ((previous: string) => string)) => void] {
+  const [draft, setDraftState] = useState(() => drafts.get(key) ?? '')
+  const setDraft = useCallback((next: string | ((previous: string) => string)) => {
+    const value = typeof next === 'function' ? next(drafts.get(key) ?? '') : next
+    drafts.set(key, value)
+    setDraftState(value)
+  }, [key])
+  useEffect(() => {
+    const listener = (changed: string) => { if (changed === key) setDraftState(drafts.get(key) ?? '') }
+    draftListeners.add(listener)
+    return () => { draftListeners.delete(listener) }
+  }, [key])
+  return [draft, setDraft]
 }
 
 type Action = 'send' | 'queue' | 'interrupt'
@@ -97,7 +113,7 @@ export function VoiceButton({
 
 export function Composer({ engine, state, device, chat }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat }) {
   const key = chatKey(device.id, chat.id)
-  const [draft, setDraftState] = useState(() => drafts.get(key) ?? '')
+  const [draft, storeDraft] = useDraft(key)
   const project = findProject(device, chat.project)
   const lastTypingHeartbeat = useRef<number>(0)
   const sendTypingHeartbeat = () => {
@@ -109,22 +125,10 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
     void engine.perform((owner) => commands.presenceHeartbeat({ owner, device: device.id, project: chat.project }, chat.id, true))
   }
   const setDraft = (value: string) => {
-    drafts.set(key, value)
-    setDraftState(value)
+    storeDraft(value)
     if (value.trim() !== '') sendTypingHeartbeat()
   }
-  const appendDraft = (words: string) => {
-    setDraftState((previous) => {
-      const next = appendDictatedText(previous, words)
-      drafts.set(key, next)
-      return next
-    })
-  }
-  useEffect(() => {
-    const listener = (changed: string) => { if (changed === key) setDraftState(drafts.get(key) ?? '') }
-    draftListeners.add(listener)
-    return () => { draftListeners.delete(listener) }
-  }, [key])
+  const appendDraft = (words: string) => storeDraft((previous) => appendDictatedText(previous, words))
   useEffect(() => () => engine.cancelVoice(key), [engine, key])
   const capable = findProject(device, chat.project)?.attachmentVersion === 1
   const [delivery, setDelivery] = useState<string | null>(null)

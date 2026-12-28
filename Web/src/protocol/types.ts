@@ -90,6 +90,8 @@ export interface RemoteProject {
   backlogCards?: RemoteBacklogCard[] | null
   /** How many of them did not fit. */
   backlogCardsOmitted?: number | null
+  /** The coordinator lives in this project and the Mac can start a new conversation with it; absent otherwise and on older hosts. */
+  canStartCoordinator?: boolean | null
   /** The Overview module. Its presence also means that the Mac and the cloud accept `control` commands. */
   overview?: RemoteOverview | null
 }
