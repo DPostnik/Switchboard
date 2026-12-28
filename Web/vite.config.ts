@@ -77,6 +77,8 @@ const stampServiceWorker: Plugin = {
 
 export default defineConfig(({ command }) => ({
   plugins: [react(), preview, stampBuild(command), stampServiceWorker],
+  // For a checkout whose node_modules is read-only.
+  cacheDir: process.env.VITE_CACHE_DIR || undefined,
   // One bundle (React, supabase-js, marked, DOMPurify) of about 170 KB gzipped.
   build: { sourcemap: false, target: 'es2022', chunkSizeWarningLimit: 800 },
 }))

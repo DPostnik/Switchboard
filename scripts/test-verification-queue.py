@@ -15,6 +15,9 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location('verification_queue', Path(__file__).with_name('verification_queue.py'))
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+project_spec = importlib.util.spec_from_file_location('verify_project', Path(__file__).with_name('verify-project.py'))
+project = importlib.util.module_from_spec(project_spec)
+project_spec.loader.exec_module(project)
 
 
 class QueueTests(unittest.TestCase):
@@ -44,6 +47,20 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(result['status'], 'verified')
         self.assertEqual(len(set(logs)), 2)
         self.assertTrue(all(p.exists() for p in logs))
+
+    def test_all_web_tests(self):
+        def command(*filters):
+            return project.command_for({'kind': 'web-tests', 'filters': list(filters)})
+        self.assertEqual(command('all'), (['npm', 'test'], 'Web'))
+        self.assertEqual(command('src/a.test.ts'), (['npm', 'test', '--', 'src/a.test.ts'], 'Web'))
+        for filters in ([], ['every'], ['src/../a.test.ts'], ['all', '../a.test.ts'], ['all', '--run']):
+            with self.subTest(filters=filters), self.assertRaises(ValueError):
+                command(*filters)
+        # Two tasks of one batch: the whole suite covers the single file.
+        for name, filters in (('a', ['all']), ('b', ['src/a.test.ts'])):
+            self.task(name, checks=[{'kind': 'web-tests', 'filters': filters}])
+        check, = self.queue.plan_batch()['spec']['checks']
+        self.assertEqual(project.command_for(check), (['npm', 'test'], 'Web'))
 
     def test_dependency_failure_and_cancel(self):
         self.task('a')

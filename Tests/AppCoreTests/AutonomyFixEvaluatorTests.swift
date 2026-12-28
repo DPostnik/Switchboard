@@ -65,6 +65,26 @@ private func checked(_ diff: String = source + test) throws -> Evaluator.Checked
         #expect(refusals(file(path, ["-    #expect(a == 1)"])) == [.testsWeakened])
     }
 
+    @Test func weakerWebTestsAreRefused() {
+        for path in ["Web/src/sync/a.test.ts", "Web/src/a.test.tsx", "Web/src/a.spec.ts"] {
+            for lines in [["-  it('a', () => {", "+  it.skip('a', () => {"], ["-test('a', () => {", "+test.skip('a', () => {"], ["-describe('a', () => {", "+describe.skip('a', () => {"],
+                          ["-  it('a', () => {", "+  it.only('a', () => {"], ["-describe('a', () => {", "+describe.only('a', () => {"], ["-  it('a', () => {", "+  xit('a', () => {"],
+                          ["-  it('a', () => {", "+  fit('a', () => {"], ["+xdescribe('a', () => {"], ["+  it.concurrent.skip('a', () => {"], ["-    expect(a).toBe(1)"],
+                          ["-    expect(a).toBe(1)", "+    // expect(a).toBe(1)"], ["-    expect(a).toBe(1)", "+    expect(true).toBe(true)"], ["-  it('a', () => {})"],
+                          ["-  it.each([1])('a %i', () => {})"]] {
+                #expect(refusals(file(path, lines)) == [.testsWeakened], "\(path) \(lines)")
+            }
+            for lines in [["+  it('b', () => {", "+    expect(b).toBe(2)", "+  })"], ["-    expect(a).toBe(1)", "+    expect(a).toBe(2)"], ["-  it('a', () => {", "+  it.each([1, 2])('a %i', () => {"],
+                          ["-  it.skip('a', () => {", "+  it('a', () => {"], ["+    await submit(form)", "+    layout.fit(box)"]] {
+                #expect(refusals(file(path, lines)).isEmpty, "\(path) \(lines)")
+            }
+        }
+        // A Web change needs no test, and a Web test proves nothing about Swift.
+        #expect(refusals(file("Web/src/styles.css", ["+a { color: red }"])).isEmpty)
+        #expect(refusals(source + file("Web/src/a.test.ts", ["+it('a', () => { expect(b).toBe(2) })"])) == [.testMissing])
+        #expect(refusals(file("Web/src/a.ts", ["-expect(a)"])).isEmpty)
+    }
+
     @Test func ordinaryTestEditsAreNotWeakerTests() {
         let path = "Tests/AppUITests/OtherTests.swift"
         for lines in [["-@Test", "-func testA() {", "+@Test func testA() {"], ["-@Test(arguments: [1, 2])", "-func a(_ value: Int) {", "+@Test(arguments: [1, 2]) func a(_ value: Int) {"],

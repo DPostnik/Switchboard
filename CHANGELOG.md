@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Autonomous backlog pipeline: verify and publish Web-only changes via `verify-project.py` (`needs_live: false`, no macOS restart) with read-only `Web/node_modules` lockfile validation, TS test-weakening checks, clone ancestor exclusion in `accessProject`, 30s startup connect timeout, debounced limit-refresh reconcile, full circuit-breaker wakeups, and `AutoArchive` backlog chat shielding.
+
 - Stopped repeated macOS Keychain prompts for the mail password and the browser sign-in import key: Switchboard now checks that these items exist without reading them at launch or when a chat starts, and reads them only for mail work or a sign-in import.
 
 - Preserved the Mobile Remote Supabase session when token refresh fails with a proven local pre-send network error (such as offline or DNS failure) so reconnection resumes automatically when network returns, logged sanitized enable failures, added a re-auth hint in Phone & web settings, and surfaced a sidebar footer warning button that opens Mobile Remote settings when remote access is stuck or signed out.

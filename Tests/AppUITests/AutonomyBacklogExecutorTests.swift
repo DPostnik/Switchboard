@@ -27,6 +27,8 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
     func build(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> AutonomyStagedBuild { throw .queueBusy }
     func publish(_ candidate: AutonomyCandidate, batchID: String, bundleSHA256: String, gitIntegrity: String) async throws(AutonomyVerificationFailure) -> String { throw .queueBusy }
     func buildBranch(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String { throw .queueBusy }
+    func runWebChecks(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String { throw .noTests }
+    func buildWebOnly(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String { throw .queueBusy }
     func publishBranch(_ candidate: AutonomyCandidate, batchID: String, gitIntegrity: String) async throws(AutonomyVerificationFailure) -> String { throw .queueBusy }
     func pushCommit(_ commit: String, to branch: String, repository: String) async throws(AutonomyVerificationFailure) { pushed.append(branch + " " + commit) }
     func stop() {}
@@ -1101,6 +1103,79 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         let events = try await fixture.ledger.recentOverviewEvents().filter { $0.episodeKey.hasPrefix("backlog-branch-waits:") }
         #expect(events.map(\.episodeKey) == ["backlog-branch-waits:" + old.runID.uuidString] && events.first?.kind == .digest && events.first?.needsAttention == false && events.first?.occurrences == 1)
         #expect(executor.readyBranches.count == 2)
+        await fixture.finish()
+    }
+
+    // MARK: Rights, waits and wake-ups
+
+    @Test func aWorkerGetsNoFolderThatHoldsItsCheckoutOrTheRepository() throws {
+        let manager = FileManager.default, root = manager.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("backlog-access-\(UUID().uuidString)")
+        defer { try? manager.removeItem(at: root) }
+        func path(_ name: String) -> String { root.appendingPathComponent(name).path }
+        for name in ["work/Shop/docs", "work/Shop-2", "trees/shop/backlog-1/.git", "trees/shop/backlog-10", "wiki"] { try manager.createDirectory(atPath: path(name), withIntermediateDirectories: true) }
+        try manager.createSymbolicLink(atPath: path("link"), withDestinationPath: path("trees"))
+        let clone = path("trees/shop/backlog-1"), kept = ["work/Shop-2", "trees/shop/backlog-10", "wiki"].map(path)
+        var project = Project(path: path("work/Shop"))
+        project.extraRoots = (["/", root.path, clone] + ["work", "work/Shop", "work/Shop/docs", "trees", "trees/shop", "link"].map(path) + kept).map { .init(path: $0, writable: true) }
+        for checkout in [clone, path("link/shop/backlog-1")] {
+            let own = WorkspaceModel.accessProject(project, clone: checkout)
+            #expect(own.path == checkout && own.extraRoots?.map(\.path) == kept)
+        }
+    }
+
+    @Test func aConnectionThatHangsHoldsTheStartOnlyForItsTimeout() async throws {
+        let fixture = try await Fixture(), gate = Gate(), executor = fixture.executor
+        let hanging = Task { await gate.pass() }
+        fixture.model.launchConnectTask = hanging
+        executor.launchConnectTimeout = .milliseconds(300)
+        executor.start()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!executor.isReady)
+        try await fixture.eventually { executor.isReady }
+        #expect(!gate.isOpen)
+        hanging.cancel(); fixture.model.launchConnectTask = nil
+        await fixture.finish()
+    }
+
+    @Test func newLimitsEndTheWaitForQuota() async throws {
+        let fixture = try await Fixture(), executor = fixture.executor
+        try await fixture.confirm()
+        executor.retryInterval = 3600; executor.limitsReconcileDebounce = .milliseconds(20)
+        fixture.model.coordinatorAutomation.quotaOverride = { _, _ in .low(until: Date().addingTimeInterval(3600)) }
+        try await fixture.start()
+        try await fixture.eventually { executor.waiting.first?.reason == .refused(.quotaLow) }
+        fixture.model.coordinatorAutomation.quotaOverride = { _, _ in .allowed }
+        try await fixture.look()
+        #expect(fixture.worked.isEmpty)
+        await fixture.model.refreshLimits(fixture.connection)
+        try await fixture.reach(.branchReadyUnverified)
+        #expect(fixture.worked.count == 1)
+        await fixture.finish()
+    }
+
+    @Test func aResetBreakerWakesTheBacklog() async throws {
+        let fixture = try await Fixture()
+        try await fixture.confirm()
+        fixture.model.state.autonomyCircuitBreaker = .init()
+        fixture.model.state.autonomyCircuitBreaker?.trip()
+        try await fixture.start()
+        try await fixture.look()
+        #expect(fixture.worked.isEmpty)
+        fixture.model.resetAutonomyCircuitBreaker()
+        try await fixture.reach(.branchReadyUnverified)
+        await fixture.finish()
+    }
+
+    @Test(arguments: [(State.queuedForEvaluation, true, true), (.branchReady, true, true), (.publishedClosePending, true, true), (.quarantined, true, false), (.cancelled, false, false)])
+    private func aBacklogRunKeepsItsChatFromAutoArchive(_ state: State, afterSixDays: Bool, afterEightDays: Bool) async throws {
+        let fixture = try await Fixture(), model = fixture.model, now = Date()
+        let chat = Chat(session: .init(connection: fixture.connection, nativeID: UUID().uuidString), projectID: fixture.project.id, title: "Fix", model: "m")
+        model.state.chats.append(chat)
+        _ = try await fixture.store(state) { $0.chatID = chat.id; $0.updatedAt = now }
+        #expect(model.autoArchiveCandidates(now: now.addingTimeInterval(6 * 86_400)) == [chat.id])
+        await fixture.executor.recover()
+        #expect(model.autoArchiveCandidates(now: now.addingTimeInterval(6 * 86_400)).isEmpty == afterSixDays)
+        #expect(model.autoArchiveCandidates(now: now.addingTimeInterval(8 * 86_400)).isEmpty == afterEightDays)
         await fixture.finish()
     }
 

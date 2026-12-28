@@ -158,11 +158,12 @@ struct AutonomyBacklogRunsView: View {
                 if !branch.canDeliver { warning(Self.supersededTitle()) }
                 if branch.isStaleBase || branch.skippedReview || branch.run.deliveryMode == .fullCycle {
                     WrapLayout(spacing: .ui(6)) {
-                        if branch.run.deliveryMode == .fullCycle { OverviewChip(text: Self.automaticDeliveryTitle()) }
+                        if branch.run.deliveryMode == .fullCycle { OverviewChip(text: Self.automaticDeliveryTitle(isWebOnly: branch.isWebOnly)) }
                         if branch.isStaleBase { OverviewChip(text: Self.staleBaseTitle()) }
                         if branch.skippedReview { chip(Self.skippedReviewTitle()) }
                     }
                 }
+                if let reason = branch.run.unpublishedReason { note(Self.unpublishedReason(reason)) }
                 errorText(id)
             }
         } buttons: {
@@ -410,7 +411,7 @@ struct AutonomyBacklogRunsView: View {
         }
     }
     static let unpublishedReasons = ["autonomy_off", "crashed_during_soak", "quit_during_soak", "serious_incident", "remote_main_moved", "stale_base", "push_uncertain", "push_not_confirmed",
-                                     "slot_displaced", "remote_unreachable", "bundle_not_running", "not_working"]
+                                     "slot_displaced", "remote_unreachable", "bundle_not_running", "not_working", "node_modules_mismatch", "watchdog_timed_out"]
     static func unpublishedReason(_ code: String?, language: AppLanguage = L10n.language) -> String {
         switch code {
         case "autonomy_off": L10n.text("Автономию выключили во время наблюдения за новой сборкой, поэтому она не опубликована.", "Autonomy was switched off while the new build was watched, so it was not published.", language: language)
@@ -423,12 +424,17 @@ struct AutonomyBacklogRunsView: View {
         case "slot_displaced": L10n.text("Очередь выпуска заняла другая сборка, поэтому публикация не выполнена. Приложение повторит её до трёх раз.", "Another build took the release slot, so this one was not published. The app tries again up to three times.", language: language)
         case "remote_unreachable": L10n.text("Удалённый репозиторий не ответил, поэтому публикация не выполнена. Приложение повторит её до трёх раз.", "The remote repository did not answer, so the build was not published. The app tries again up to three times.", language: language)
         case "bundle_not_running": L10n.text("Сейчас установлена другая сборка, поэтому публикация не выполнена.", "Another build is installed now, so this one was not published.", language: language)
+        case "node_modules_mismatch": L10n.text("Зависимости Web не совпадают с установленными в Web/node_modules, поэтому проверки Web не выполнялись. Установи зависимости и прими ветку вручную.",
+                                                "The Web dependencies differ from the ones installed in Web/node_modules, so the Web checks did not run. Install the dependencies and deliver the branch yourself.", language: language)
+        case "watchdog_timed_out": L10n.text("Перезапуск для установки сборки не начался вовремя. Установленное приложение не изменилось, публикация не выполнена.",
+                                             "The restart that installs the build did not begin in time. The installed app did not change, and nothing was published.", language: language)
         case "not_working": L10n.text("За время наблюдения не было ни одного хода, а проверка работы новой сборки не прошла, поэтому она не опубликована.", "No turn ran while the new build was watched, and the check that it works failed, so it was not published.", language: language)
         default: L10n.text("Сборка установлена, но публикация не выполнена (\(code ?? "unknown")).", "The build is installed, but its publication failed (\(code ?? "unknown")).", language: language)
         }
     }
-    static func automaticDeliveryTitle(language: AppLanguage = L10n.language) -> String {
-        L10n.text("Установится и опубликуется сама", "Installs and publishes by itself", language: language)
+    static func automaticDeliveryTitle(isWebOnly: Bool = false, language: AppLanguage = L10n.language) -> String {
+        isWebOnly ? L10n.text("Опубликуется сама", "Publishes by itself", language: language)
+            : L10n.text("Установится и опубликуется сама", "Installs and publishes by itself", language: language)
     }
     static func drainNote(language: AppLanguage = L10n.language) -> String {
         L10n.text("Приложение перезапустится, когда ты отойдёшь. До этого новые автономные задачи не начинаются, но не дольше 45 минут.",

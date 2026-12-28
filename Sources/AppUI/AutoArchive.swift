@@ -29,7 +29,7 @@ extension WorkspaceModel {
     }
 
     /// Active chats eligible for auto-archiving: done (`ChatState`), inactive longer than `autoArchiveInactivityThreshold`,
-    /// not pinned, protected, unread, open or running an active job, and not needed by an unfinished handoff plan or by an event in Overview. Never the coordinator.
+    /// not pinned, protected, unread, open or running an active job, and not needed by an unfinished handoff plan, a backlog run or an event in Overview. Never the coordinator.
     func autoArchiveCandidates(now: Date = Date()) -> [String] {
         guard state.isAutoArchiveEnabled, !shuttingDown else { return [] }
         let context = chatStateContext()
@@ -45,6 +45,7 @@ extension WorkspaceModel {
             }
             if waitUntilRead { waitUntilReadRecords.insert(run.id) }
         }
+        let backlogChats = Set(autonomyBacklogExecutor.runs.lazy.filter { Self.keepsChatFromAutoArchive($0, now: now) }.compactMap(\.chatID))
         let threshold = autoArchiveInactivityThreshold
         return state.chats.compactMap { chat in
             let isScheduledChat = chat.isScheduledRecord || chat.scheduledJobID != nil || scheduledRunChats.contains(chat.id)
@@ -63,10 +64,23 @@ extension WorkspaceModel {
                   canArchiveChat(chat.id),
                   chatState(chat, context) == .done,
                   !isChatProtectedByActiveHandoffPlan(chat),
+                  !backlogChats.contains(chat.id),
+                  // The runs are not loaded yet.
+                  chat.autonomyBacklogItemKey == nil || autonomyBacklogExecutor.isReady,
                   !autonomyIntake.overviewEventChatIDs.contains(chat.id),
                   !(chat.id == chatID && !showingPage),
                   !(chat.id == chatID && composer.hasMessage) else { return nil }
             return chat.id
+        }
+    }
+
+    /// A backlog run that goes on or waits for its delivery keeps its chat; a quarantined one gives the user a week to look at it.
+    private static func keepsChatFromAutoArchive(_ run: AutonomyBacklogRun, now: Date) -> Bool {
+        switch run.state {
+        case .quarantined: now.timeIntervalSince(run.updatedAt) < 7 * 86_400
+        case .cancelled, .published, .mergedByUser, .dismissed, .superseded: false
+        case .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .preparing, .running, .queuedForVerify, .verifying, .queuedForEvaluation, .evaluating,
+             .branchReady, .branchReadyUnverified, .awaitingWindow, .installing, .restartIssued, .postRestartSoak, .publishing, .publishedClosePending, .installedUnpublished: true
         }
     }
 

@@ -115,11 +115,12 @@ public enum AutonomyFixEvaluator {
 
     // MARK: Tests
 
-    private enum Language { case swift, python }
+    private enum Language { case swift, python, typescript }
     /// The language of a test file. APFS may ignore case, so names are compared without it.
     private static func testLanguage(_ path: String) -> Language? {
         let path = path.lowercased()
         if path.hasPrefix("tests/"), path.hasSuffix(".swift") { return .swift }
+        if path.hasPrefix("web/src/"), [".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx"].contains(where: path.hasSuffix) { return .typescript }
         return path.hasPrefix("scripts/test-") && path.hasSuffix(".py") && !path.dropFirst("scripts/".count).contains("/") ? .python : nil
     }
     private static func expression(_ pattern: String) -> NSRegularExpression { try! NSRegularExpression(pattern: pattern) }
@@ -132,14 +133,27 @@ public enum AutonomyFixEvaluator {
     private static let disabling = expression(#"\.disabled\(\s*(?:#*"|\)|if:)|\.enabled\(if:|\bwithKnownIssue\b|\bXCTSkip|\bXCTExpectFailure\b|\bskip(?:Test|If|Unless)?\(|@unittest\.|^\s*#if\s+(?:false|0)\b"#)
     /// Any other `.disabled(` counts only inside the attribute of a test or a suite.
     private static let disablingTrait = expression(#"@(?:Test|Suite)\b(?:(?!\b(?:func|struct|class|enum|actor|extension)\b)[\s\S]){0,2000}?\.disabled\("#)
+    private static let typescriptDeclarations = expression(#"(?<![\w.$])(?:it|test)(?:\.\w+)*\s*[(`]"#), typescriptAssertions = expression(#"(?<![\w.$])expect(?:\.(?:soft|poll|fail|unreachable))?\s*\("#)
+    private static let typescriptEmptyAssertion = expression(#"\bexpect\(\s*(?:true|1)\s*\)\.to\w+\(\s*(?:true|1)?\s*\)"#)
+    /// `only` switches off every other test of the file.
+    private static let typescriptDisabling = expression(#"(?<![\w.$])(?:it|test|describe|suite)(?:\.\w+)*\.(?:skip|skipIf|runIf|only|fails)\b|\.only\(|(?<![\w.$])[xf](?:it|test|describe)\s*[(.]"#)
 
+    private struct Patterns { let declarations, assertions, empty, disabling: NSRegularExpression }
+    private static func patterns(_ language: Language) -> Patterns {
+        switch language {
+        case .swift: .init(declarations: swiftDeclarations, assertions: swiftAssertions, empty: emptyAssertion, disabling: disabling)
+        case .python: .init(declarations: pythonDeclarations, assertions: pythonAssertions, empty: emptyAssertion, disabling: disabling)
+        case .typescript: .init(declarations: typescriptDeclarations, assertions: typescriptAssertions, empty: typescriptEmptyAssertion, disabling: typescriptDisabling)
+        }
+    }
     private struct Tally { var declarations = 0, assertions = 0, disabled = 0 }
     /// Counts what stands in lines of `kind`. The unchanged lines around them show which attribute belongs to which function.
     private static func tally(_ file: FileChange, _ language: Language, _ kind: Line.Kind) -> Tally {
         func count(_ expression: NSRegularExpression, _ text: String) -> Int { expression.numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text)) }
+        let patterns = patterns(language)
         return file.hunks.reduce(into: Tally()) { tally, hunk in
             // A commented-out test is a removed one.
-            let lines = hunk.filter { ($0.kind == kind || $0.kind == .context) && !$0.text.trimmingCharacters(in: .whitespaces).hasPrefix(language == .swift ? "//" : "#") }
+            let lines = hunk.filter { ($0.kind == kind || $0.kind == .context) && !$0.text.trimmingCharacters(in: .whitespaces).hasPrefix(language == .python ? "#" : "//") }
             var text = "", ends: [Int] = []
             for line in lines { text += line.text + "\n"; ends.append(text.utf16.count) }
             /// The lines of `kind` that hold the first or the last character of a match.
@@ -149,11 +163,11 @@ public enum AutonomyFixEvaluator {
                     return ends.firstIndex { position < $0 }.flatMap { lines[$0].kind == kind ? $0 : nil }
                 }
             }
-            tally.declarations += matches(language == .swift ? swiftDeclarations : pythonDeclarations).count
+            tally.declarations += matches(patterns.declarations).count
             let traits = Set(language == .swift ? matches(disablingTrait, atEnd: true) : [])
             for (index, line) in lines.enumerated() where line.kind == kind {
-                if count(emptyAssertion, line.text) == 0 { tally.assertions += count(language == .swift ? swiftAssertions : pythonAssertions, line.text) }
-                tally.disabled += max(count(disabling, line.text), traits.contains(index) ? 1 : 0)
+                if count(patterns.empty, line.text) == 0 { tally.assertions += count(patterns.assertions, line.text) }
+                tally.disabled += max(count(patterns.disabling, line.text), traits.contains(index) ? 1 : 0)
             }
         }
     }

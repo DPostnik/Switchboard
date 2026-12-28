@@ -91,6 +91,11 @@ private let realHelper: ExternalSandboxHelper? = {
         #expect(commands(build).contains("codesign") && commands(build).isDisjoint(with: ["git", "gh"]))
         #expect(commands(publish).contains("git") && commands(publish).isDisjoint(with: ["codesign", "security"]))
         for sandbox in [build, publish] { #expect(!sandbox.command("/usr/bin/env", []).arguments.contains("--block-net")) }
+        // The queue's Web checks run code of the candidate.
+        #expect(throws: Failure.notAllowed("node")) { try fixture.sandbox(.webBuild) }
+        fixture.model.state.projects[0].accessPresets?.append("node")
+        let web = try fixture.sandbox(.webBuild)
+        #expect(commands(web).isDisjoint(with: ["git", "gh", "codesign", "security"]) && web.command("/usr/bin/env", []).arguments.contains("--block-net"))
         // Tests that could write into the repository are refused as a whole.
         #expect(throws: Failure.notAllowed("folder")) { try fixture.sandbox(.tests, closed: [fixture.repair.repository.appendingPathComponent("build").path]) }
         await fixture.finish()
@@ -165,10 +170,12 @@ private let realHelper: ExternalSandboxHelper? = {
 
     @Test func onlyAPassedRunWithTestsIsAProof() {
         let passed = ["Test run with 12 tests in 2 suites passed", "Test Suite 'All tests' passed at 2026-12-28 10:00:00.000.\n\t Executed 3 tests, with 0 failures (0 unexpected) in 0.1 (0.2) seconds",
+                      "      Tests  12 passed (12)", "\u{1B}[2m      Tests \u{1B}[22m \u{1B}[1m\u{1B}[32m3 passed\u{1B}[39m\u{1B}[22m | 1 skipped (4)",
                       "Test Suite 'Selected tests' passed at 10:00.\n\t Executed 1 test, with 0 failures (0 unexpected)"]
         // The end that is kept for people no longer holds the summary.
         for output in passed { #expect(Runner.provesTests("Building\n" + output + "\n" + String(repeating: "warning: noise\n", count: 2000)), "\(output)") }
         for output in ["", "Test run with 0 tests passed", "Test Suite 'All tests' passed at 10:00.\n\t Executed 0 tests, with 0 failures", "Test Suite 'All tests' failed at 10:00.\n\t Executed 3 tests, with 1 failure",
+                       " Tests  no tests", " Tests  1 failed | 2 passed (3)", " Test Files  1 passed (1)", " Tests  0 passed (0)",
                        "Test Suite 'ATests' passed at 10:00.\n\t Executed 3 tests, with 0 failures"] { #expect(!Runner.provesTests(output), "\(output)") }
     }
 
@@ -217,6 +224,115 @@ private let realHelper: ExternalSandboxHelper? = {
         seenCachePath = nil
         _ = try await fixture.runner.runTests(fixture.candidate)
         #expect(seenCachePath == nil)
+        await fixture.finish()
+    }
+
+    // MARK: Web
+
+    @Test func theKindOfAChangeFollowsFromItsFiles() {
+        func isWebOnly(_ files: [String]) -> Bool { Runner.isWebOnlyDiff(files, changelogFragment: "changelog.d/e4-1.md") }
+        #expect(isWebOnly(["Web/src/a.ts"]) && isWebOnly(["Web/src/a.ts", "changelog.d/e4-1.md", "guides/FEATURE_MAP.md"]))
+        for files in [[], ["guides/FEATURE_MAP.md"], ["Web/src/a.ts", "Sources/A.swift"], ["Web/src/a.ts", "changelog.d/other.md"], ["Website/a.ts"], ["Web/src/a.ts", "web/b.ts"]] { #expect(!isWebOnly(files), "\(files)") }
+        #expect(Runner.editsWebDependencies(["Web/package.json"]) && Runner.editsWebDependencies(["Web/package-lock.json"]) && !Runner.editsWebDependencies(["Web/src/package.json"]))
+    }
+
+    @Test func onlyPackagesForAnotherSystemMayBeMissing() {
+        func lock(_ packages: String) -> Data { Data(#"{"packages":{"":{"version":"1"}\#(packages)}}"#.utf8) }
+        func matches(_ wanted: String, _ installed: String) -> Bool { Runner.webLockMatches(lock(wanted), installed: Data(#"{"packages":{\#(installed)}}"#.utf8), os: "darwin", cpu: "arm64") }
+        let a = #""a":{"version":"1","integrity":"i","resolved":"r"}"#
+        #expect(matches("," + a, a) && !matches("," + a, "") && !matches("", a) && !matches("," + a, a.replacingOccurrences(of: "\"i\"", with: "\"x\"")))
+        for other in [#""optional":true,"os":["linux"]"#, #""optional":true,"os":"linux""#, #""optional":true,"cpu":["x64"]"#, #""optional":true,"os":["!darwin"]"#] { #expect(matches("," + a + #","b":{\#(other)}"#, a), "\(other)") }
+        for needed in [#""os":["linux"]"#, #""optional":true"#, #""optional":true,"os":["darwin"],"cpu":["arm64"]"#, #""optional":true,"os":["any"]"#] { #expect(!matches("," + a + #","b":{\#(needed)}"#, a), "\(needed)") }
+        #expect(!Runner.webLockMatches(Data("{}".utf8), installed: Data("{}".utf8)))
+    }
+
+    /// A repository with a Web app and its installed dependencies; returns its commit.
+    private func addWeb(_ fixture: RunnerFixture) async throws -> String {
+        let repair = fixture.repair, lock = #"{"packages":{"":{},"node_modules/a":{"version":"1"}}}"#
+        try repair.write(".gitignore", ".build/\nbuild/\nnode_modules\n")
+        try repair.write("Web/package.json", "{}"); try repair.write("Web/package-lock.json", lock); try repair.write("Web/src/a.ts", "1\n")
+        try repair.write("Web/node_modules/.package-lock.json", #"{"packages":{"node_modules/a":{"version":"1"}}}"#)
+        fixture.model.state.projects[0].accessPresets?.append("node")
+        return try await repair.commit("web")
+    }
+    private func change(_ fixture: RunnerFixture, _ base: String, _ files: [String: String]) async throws -> AutonomyCandidate {
+        for (path, text) in files { try fixture.repair.write(path, text) }
+        let tree = try await AutonomyGit.snapshot(of: fixture.repair.repository.path, base: base)
+        try await fixture.repair.git(["clean", "-q", "-f", "-d"]); try await fixture.repair.git(["checkout", "-q", "--", "."])
+        return .init(incidentID: UUID(), baseSHA: base, tree: tree, title: "Web")
+    }
+
+    @Test func theWebChecksRunInACopyWithTheInstalledDependencies() async throws {
+        let fixture = try await RunnerFixture(), base = try await addWeb(fixture), modules = fixture.repair.repository.path + "/Web/node_modules"
+        let candidate = try await change(fixture, base, ["Web/src/a.ts": "2\n", "Web/src/a.test.ts": "it\n"])
+        var commands: [[String]] = [], folder = ""
+        fixture.runner.execute = { command in
+            commands.append(command.arguments); folder = (command.directory as NSString).deletingLastPathComponent
+            #expect(command.stage == .tests && command.sandbox.blocksNetwork && command.directory.hasSuffix("/Web"))
+            #expect((try? String(contentsOfFile: command.directory + "/src/a.ts", encoding: .utf8)) == "2\n")
+            #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: command.directory + "/node_modules")) == modules)
+            for name in ["TMPDIR", "VITE_CACHE_DIR", "npm_config_cache"] { #expect(command.extraEnvironment[name]?.hasPrefix(folder + "/.vite-cache/") == true) }
+            let repository = fixture.repair.repository.resolvingSymlinksInPath().path
+            let grants = command.sandbox.launch.plan.grants.filter { $0.path == repository || $0.path.hasPrefix(repository + "/") }
+            #expect(!grants.isEmpty && grants.allSatisfy { $0.mode == .read && $0.path == repository + "/Web/node_modules" })
+            return .init(status: 0, log: " Tests  1 passed (1)")
+        }
+        #expect(try await fixture.runner.runWebChecks(candidate).contains("1 passed"))
+        #expect(commands == [["npm", "test", "--", "--configLoader", "runner", "src/a.test.ts"], ["npm", "run", "build", "--", "--configLoader", "runner"]])
+        #expect(!FileManager.default.fileExists(atPath: folder) && FileManager.default.fileExists(atPath: modules + "/.package-lock.json"))
+
+        // Without a changed test all of them run, and none that ran is no proof.
+        let plain = try await change(fixture, base, ["Web/src/a.ts": "3\n"])
+        commands = []
+        fixture.runner.execute = { command in commands.append(command.arguments); return .init(status: 0, log: "") }
+        await #expect(throws: Failure.noTests) { try await fixture.runner.runWebChecks(plain) }
+        #expect(commands == [["npm", "test", "--", "--configLoader", "runner"]])
+        fixture.runner.execute = { command in .init(status: command.arguments.contains("build") ? 2 : 0, log: " Tests  1 passed (1)") }
+        await #expect(throws: Failure.testsFailed(log: " Tests  1 passed (1)")) { try await fixture.runner.runWebChecks(plain) }
+        fixture.model.state.projects[0].accessPresets?.removeAll { $0 == "node" }
+        await #expect(throws: Failure.notAllowed("node")) { try await fixture.runner.runWebChecks(plain) }
+        await fixture.finish()
+    }
+
+    @Test func otherDependenciesStopTheWebChecks() async throws {
+        let fixture = try await RunnerFixture(), base = try await addWeb(fixture), repair = fixture.repair, web = repair.repository.appendingPathComponent("Web")
+        fixture.runner.execute = { _ in Issue.record("Started"); return .init(status: 0, log: "") }
+        func isRefused(_ candidate: AutonomyCandidate) async -> Bool {
+            do { _ = try await fixture.runner.runWebChecks(candidate); return false } catch { return error == .nodeModulesMismatch }
+        }
+        for file in ["Web/package.json", "Web/package-lock.json"] { #expect(await isRefused(try await change(fixture, base, [file: "{ }"])), "\(file)") }
+        let candidate = try await change(fixture, base, ["Web/src/a.ts": "2\n"]), record = "Web/node_modules/.package-lock.json", installed = #"{"packages":{"node_modules/a":{"version":"1"}}}"#
+        _ = try await Runner.verifyWebNodeModules(candidate, in: repair.repository.path)
+        try repair.write(record, #"{"packages":{"node_modules/a":{"version":"2"}}}"#)
+        #expect(await isRefused(candidate))
+        try repair.write(record, installed)
+        // The user has another lockfile in the project folder than the commit.
+        try repair.write("Web/package-lock.json", "{}")
+        #expect(await isRefused(candidate))
+        try await repair.git(["checkout", "-q", "--", "."])
+        let manager = FileManager.default
+        try manager.moveItem(at: web.appendingPathComponent("node_modules"), to: web.appendingPathComponent("real"))
+        try manager.createSymbolicLink(at: web.appendingPathComponent("node_modules"), withDestinationURL: web.appendingPathComponent("real"))
+        #expect(await isRefused(candidate))
+        await fixture.finish()
+    }
+
+    @Test func aWebOnlyBuildRunsOnlyTheWebChecks() async throws {
+        let fixture = try await RunnerFixture(), base = try await addWeb(fixture)
+        struct Manifest: Decodable { struct Check: Decodable { let kind: String, filters: [String] }; let id: String, checks: [Check], needs_live: Bool, restrictions: [String: Bool] }
+        var manifests: [Manifest] = []
+        fixture.runner.execute = { command in
+            #expect(command.stage == .webBuild && command.sandbox.blocksNetwork)
+            if command.arguments.contains("submit"), let file = command.arguments.last, let data = FileManager.default.contents(atPath: file), let manifest = try? JSONDecoder().decode(Manifest.self, from: data) {
+                manifests.append(manifest)
+                try? fixture.repair.write("status.json", #"{"schemaVersion":1,"tasks":[{"id":"\#(manifest.id)","status":"verified","batch_id":"b1"}]}"#, in: fixture.state)
+            }
+            return .init(status: 0, log: "")
+        }
+        #expect(try await fixture.runner.buildWebOnly(change(fixture, base, ["Web/src/a.ts": "2\n"])) == "b1")
+        #expect(try await fixture.runner.buildWebOnly(change(fixture, base, ["Web/src/b.test.tsx": "it\n"])) == "b1")
+        #expect(manifests.map { $0.checks.map(\.kind) } == [["web-build", "web-tests"], ["web-build", "web-tests"]] && manifests.map { $0.checks[1].filters } == [["all"], ["src/b.test.tsx"]])
+        #expect(manifests.allSatisfy { !$0.needs_live && $0.restrictions.isEmpty })
         await fixture.finish()
     }
 

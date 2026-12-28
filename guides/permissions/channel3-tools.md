@@ -449,6 +449,8 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   that waits in Overview; only `fullCycle` of Switchboard itself also installs and publishes it (below).
   - **Standalone clone (`AutonomyBacklogClone`):** a repository of its own with the last 50 commits and no remote, under the worktrees
     folder. `accessProject` makes it the project folder of the chat, so the worker reaches neither the user's repository nor its `.git`.
+    It also drops every extra folder that is the repository, lies in it or holds it, and every one that is the clone or holds it (such as
+    the worktrees folder with the other clones), by real path. The clone with its `.git` stays writable; other extra folders stay.
   - **`ChatDirectory` guard:** `chatDirectoryArguments` and `initialChatDirectoryArguments` both derive `autonomousBacklog` (the role or
     `Chat.autonomyBacklogItemKey`): `--no-restart`, no chat control and no backlog writes.
   - **Approvals:** `CoordinatorAccessHandling.swift` gives no yellow triage to a chat with `autonomyBacklogItemKey` or

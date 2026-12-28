@@ -46,7 +46,11 @@ import Foundation
         persist()
         AppLog.lifecycle.notice("Autonomy circuit breaker reset by user")
         autonomyIntake.resolveOverviewEvent(episodeKey: Self.breakerEpisodeKey)
+        reconcileAutonomyTriage()
         autonomyEngine.reconcile()
+        planQueue.reconcile()
+        reconcileAutonomyBacklogGrooming()
+        autonomyBacklogExecutor.reconcile()
     }
 
     /// Moves a provider one place up (`-1`) or down (`1`) in the order of autonomous work.

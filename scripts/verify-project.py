@@ -99,9 +99,11 @@ def command_for(check, scope_reason=None):
         return ['zsh', 'scripts/test.sh', *[v for f in filters for v in ('--filter', f)]], '.'
     if kind == 'web-build':
         return ['npm', 'run', 'build'], 'Web'
-    if not filters or any(not re.fullmatch(r'src/[A-Za-z0-9_./-]+\.(test|spec)\.[jt]sx?', f) or '..' in Path(f).parts for f in filters):
-        raise ValueError('web-tests requires explicit src/...test.ts(x) file filters')
-    return ['npm', 'test', '--', *filters], 'Web'
+    # A batch joins the filters of its tasks, so `all` may stand beside files and covers them.
+    files = [f for f in filters if f != 'all']
+    if not filters or any(not re.fullmatch(r'src/[A-Za-z0-9_./-]+\.(test|spec)\.[jt]sx?', f) or '..' in Path(f).parts for f in files):
+        raise ValueError('web-tests requires explicit src/...test.ts(x) file filters, or `all`')
+    return ['npm', 'test'] if 'all' in filters else ['npm', 'test', '--', *files], 'Web'
 
 
 def is_full_native(check):
@@ -763,7 +765,7 @@ def main():
     sf.add_argument('--allow-full-native-tests', action='store_true',
                     help='permit --full-native-tests for other files; requires --scope-reason')
     sf.add_argument('--web-build', action='store_true')
-    sf.add_argument('--web-tests', nargs='+', action='extend', default=[])
+    sf.add_argument('--web-tests', nargs='+', action='extend', default=[], metavar='FILE', help='src/...test.ts(x) files, or `all`')
     sf.add_argument('--verification-tests', action='store_true')
     sf.add_argument('--scope-reason', default=None)
     sf.add_argument('--override-failure-cap', action='store_true',

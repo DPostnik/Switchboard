@@ -24,6 +24,8 @@ enum AutonomyVerificationFailure: Error, Equatable, Sendable {
     case revoked
     case boundary(String), git(String), files(String)
     case staleBase, tampered, queueBusy, noTests
+    /// The installed Web/node_modules are not the ones of the change, and nothing may install others here.
+    case nodeModulesMismatch
     /// Another batch took the release slot, or the remote could not be read. Both may pass.
     case slotDisplaced, remoteUnreachable
     case testsFailed(log: String), commandFailed(status: Int32, log: String)
@@ -44,6 +46,7 @@ enum AutonomyVerificationFailure: Error, Equatable, Sendable {
         case .tampered: "git_folder_changed"
         case .queueBusy: "verification_queue_busy"
         case .noTests: "no_tests_selected"
+        case .nodeModulesMismatch: "node_modules_mismatch"
         case .slotDisplaced: "slot_displaced"
         case .remoteUnreachable: "remote_unreachable"
         case .testsFailed: "tests_failed"
@@ -120,6 +123,10 @@ struct AutonomyProjectCheck: Equatable, Sendable {
     func runProjectCheck(_ check: AutonomyProjectCheck) async throws(AutonomyVerificationFailure) -> String
     /// Builds through the project's own queue and returns the batch, which waits for its publication.
     func buildBranch(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String
+    /// The tests and the production build of the Web app on the change.
+    func runWebChecks(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String
+    /// Like `buildBranch` for a change of the Web app alone: only its own checks run, and no app is built.
+    func buildWebOnly(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String
     func publishBranch(_ candidate: AutonomyCandidate, batchID: String, gitIntegrity: String) async throws(AutonomyVerificationFailure) -> String
     func pushCommit(_ commit: String, to branch: String, repository: String) async throws(AutonomyVerificationFailure)
 }
@@ -213,7 +220,7 @@ enum AutonomyGit {
     }
 }
 
-/// Verifies, builds and publishes a candidate in three separate sandboxes, without any model. Each one is planned from the
+/// Verifies, builds and publishes a candidate in separate sandboxes, without any model. Each one is planned from the
 /// project's settings at that moment, and a stage whose rights change while it runs is ended at once.
 @MainActor final class AutonomyVerificationRunner: AutonomyBacklogVerifying {
     enum Stage: String, CaseIterable, Sendable {
@@ -221,6 +228,8 @@ enum AutonomyGit {
         case tests
         /// Trusted build scripts with the signing identity; no candidate code runs.
         case build
+        /// The Web checks of the queue. They run code of the candidate beside the repository, so without signing, GitHub or network.
+        case webBuild
         /// The only stage with GitHub.
         case publish
     }
@@ -243,6 +252,7 @@ enum AutonomyGit {
         let arguments: [String]
         let directory: String
         let timeout: TimeInterval
+        var extraEnvironment: [String: String] = [:]
         /// False only for the push.
         var interruptible = true
     }
@@ -281,7 +291,12 @@ enum AutonomyGit {
     /// The rights of a stage out of the project's current settings; never more than the Developer role has there.
     static func profile(_ stage: Stage, for project: Project) throws(AutonomyVerificationFailure) -> AgentPermissionProfile {
         guard project.commandSandbox != false else { throw .notAllowed("command_sandbox") }
-        let needed = stage == .build ? "apple-signing" : "github", other = stage == .build ? "github" : "apple-signing"
+        let needed: String, others: Set<String>
+        switch stage {
+        case .build: needed = "apple-signing"; others = ["github"]
+        case .webBuild: needed = "node"; others = ["apple-signing", "github"]
+        case .tests, .publish: needed = "github"; others = ["apple-signing"]
+        }
         var own = project
         own.keychainItems = nil; own.proxyCredentials = nil
         guard stage != .tests else {
@@ -292,14 +307,14 @@ enum AutonomyGit {
             return result
         }
         guard own.accessPresets?.contains(needed) == true else { throw .notAllowed(needed) }
-        own.accessPresets = own.accessPresets?.filter { $0 != other }
+        own.accessPresets = own.accessPresets?.filter { !others.contains($0) }
         var result = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: own)
         guard case .project = result.filesystem, result.shell == .on, result.commandSandbox != nil else { throw .notAllowed("role") }
         result.filesystem = .project(extraRoots: [])
         result.mcpServers = nil; result.developmentEnvFiles = nil; result.audit = false
         result.commandSandbox?.unixSockets = nil
         // The user may also trust these commands one by one, outside the access sets.
-        let refused: Set<String> = stage == .build ? ["git", "gh"] : ["codesign", "security"]
+        let refused = forbiddenCommands(stage)
         result.commandSandbox?.unsandboxed.removeAll { command in
             command.split(whereSeparator: \.isWhitespace).first.map { refused.contains(($0 as NSString).lastPathComponent) } ?? true
         }
@@ -330,20 +345,25 @@ enum AutonomyGit {
             guard !closed.contains(where: { $0 == grant.path || $0.hasPrefix(grant.path + "/") || grant.path.hasPrefix($0 + "/") }) else { throw .notAllowed("folder") }
         }
         let mediated = Set(plan.commands.map(\.name))
-        let forbidden: Set<String> = switch stage {
-        case .tests: ["codesign", "security", "git", "gh"]
+        guard mediated.isDisjoint(with: forbiddenCommands(stage)) else { throw .notAllowed("command") }
+        if stage == .build, !mediated.contains("codesign") { throw .notAllowed("apple-signing") }
+        if stage == .publish, !mediated.contains("git") { throw .notAllowed("github") }
+        return Sandbox(launch: .init(plan: plan, helper: verified), blocksNetwork: stage == .webBuild || stage == .tests && !opensNetwork)
+    }
+    private static func forbiddenCommands(_ stage: Stage) -> Set<String> {
+        switch stage {
+        case .tests, .webBuild: ["codesign", "security", "git", "gh"]
         case .build: ["git", "gh"]
         case .publish: ["codesign", "security"]
         }
-        guard mediated.isDisjoint(with: forbidden) else { throw .notAllowed("command") }
-        if stage == .build, !mediated.contains("codesign") { throw .notAllowed("apple-signing") }
-        if stage == .publish, !mediated.contains("git") { throw .notAllowed("github") }
-        return Sandbox(launch: .init(plan: plan, helper: verified), blocksNetwork: stage == .tests && !opensNetwork)
     }
 
     private struct Workspace { let stage: Stage; let path: String; let reads: [String]; let workerID: String
         /// Only for the user's own preparation of an unchanged commit.
         var opensNetwork = false
+        /// Where the command starts, when not in `path`.
+        var directory: String?
+        var extraEnvironment: [String: String] = [:]
     }
     private func currentProject() throws(AutonomyVerificationFailure) -> Project {
         guard let project = project() else { throw .notAllowed("project") }
@@ -364,7 +384,7 @@ enum AutonomyGit {
                      interruptible: Bool = true) async throws(AutonomyVerificationFailure) -> Completion {
         guard session == self.session, !Task.isCancelled else { throw .revoked }
         let command = Command(stage: workspace.stage, sandbox: try sandbox(workspace), executable: executable, arguments: arguments,
-                              directory: workspace.path, timeout: timeout, interruptible: interruptible)
+                              directory: workspace.directory ?? workspace.path, timeout: timeout, extraEnvironment: workspace.extraEnvironment, interruptible: interruptible)
         let completion = if let execute { try await execute(command) } else { try await start(command, workspace, session: session) }
         guard !interruptible || (session == self.session && !Task.isCancelled) else { throw .revoked }
         return completion
@@ -389,6 +409,7 @@ enum AutonomyGit {
         var environment = ProcessInfo.processInfo.environment.filter { ["HOME", "USER", "LOGNAME", "LANG", "SHELL"].contains($0.key) }
         environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         environment.merge(plan.environment) { _, new in new }
+        environment.merge(command.extraEnvironment) { _, new in new }
         environment.merge(ProcessLabels.environment(chat: label)) { _, new in new }
         child.environment = environment
         ProcessSweeper.shared.begin(chat: label)
@@ -413,12 +434,14 @@ enum AutonomyGit {
         return Completion(status: child.terminationReason == .exit ? child.terminationStatus : 128 + child.terminationStatus, log: Self.tail(log),
                           provesTests: command.stage == .tests ? await Task.detached { (try? Data(contentsOf: log)).map { Self.provesTests(String(decoding: $0, as: UTF8.self)) } ?? false }.value : nil)
     }
-    /// The summary of a test run with at least one test. XCTest calls the whole run `Selected tests` when it has a filter.
+    /// The summary of a test run with at least one test, from Swift Testing, XCTest or Vitest. XCTest calls the whole run `Selected tests` when it has a filter.
     nonisolated static func provesTests(_ output: String) -> Bool {
         var followsAggregate = false
         for line in output.split(whereSeparator: \.isNewline) {
             if line.contains("Test run with "), line.firstMatch(of: #/Test run with [1-9]\d* tests?\b/#) != nil { return true }
             if followsAggregate, line.firstMatch(of: #/Executed [1-9]\d* tests?, with 0 failures/#) != nil { return true }
+            // A run with a failure names it first: "Tests  1 failed | 2 passed (3)".
+            if line.contains("Tests"), line.replacing(#/\u{1B}\[[0-9;]*m/#, with: "").firstMatch(of: #/^\s*Tests\s+[1-9]\d* passed\b/#) != nil { return true }
             followsAggregate = line.contains("Test Suite 'All tests' passed") || line.contains("Test Suite 'Selected tests' passed")
         }
         return false
@@ -544,22 +567,132 @@ enum AutonomyGit {
         return cacheRoot.path
     }
 
+    /// The files of the base commit with the change, without a repository.
+    private static func copy(_ candidate: AutonomyCandidate, from repository: String, to folder: URL) async throws(AutonomyVerificationFailure) {
+        try await extract([], of: candidate.baseSHA, from: repository, to: folder)
+        let patch = try await AutonomyGit.patch(from: candidate.baseSHA, to: candidate.tree, in: repository)
+        // Outside a repository `git apply` changes plain files; the ceiling keeps it from finding one above.
+        _ = try await AutonomyGit.run(["apply", "--whitespace=nowarn", "-"], in: folder.path, input: patch,
+                                      environment: ["GIT_CEILING_DIRECTORIES": folder.deletingLastPathComponent().path])
+    }
+
     func runTests(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String {
         let session = session, repository = try currentProject().path
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("autonomy-test-" + UUID().uuidString.lowercased(), isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let filter = try await Self.testFilter(candidate, in: repository)
-        try await Self.extract([], of: candidate.baseSHA, from: repository, to: folder)
-        let patch = try await AutonomyGit.patch(from: candidate.baseSHA, to: candidate.tree, in: repository)
-        // Outside a repository `git apply` changes plain files; the ceiling keeps it from finding one above.
-        _ = try await AutonomyGit.run(["apply", "--whitespace=nowarn", "-"], in: folder.path, input: patch,
-                                      environment: ["GIT_CEILING_DIRECTORIES": folder.deletingLastPathComponent().path])
+        try await Self.copy(candidate, from: repository, to: folder)
         let cachePath = await Self.prepareOfflineSwiftPMCache(repository: repository, in: folder, defaultCache: swiftPMCache)
         let workspace = Workspace(stage: .tests, path: folder.path, reads: [], workerID: Self.workerID())
         let result = try await run(workspace, "/usr/bin/xcrun", Self.swiftTestArguments(filter: filter, cachePath: cachePath), timeout: Self.testTimeout, session: session)
         guard result.status == 0 else { throw .testsFailed(log: result.log) }
         guard result.provesTests ?? Self.provesTests(result.log) else { throw .noTests }
         return result.log
+    }
+
+    // MARK: - V1: the Web app
+
+    nonisolated static func hasWebFiles(_ files: [String]) -> Bool { files.contains { $0.hasPrefix("Web/") } }
+    /// Whether anything needs more than the Web checks. The change's own changelog fragment and the feature map need none.
+    nonisolated static func hasNonWebCode(_ files: [String], changelogFragment: String?) -> Bool {
+        files.contains { !$0.hasPrefix("Web/") && $0 != changelogFragment && $0 != "guides/FEATURE_MAP.md" }
+    }
+    /// Such a change reaches its users without a new build of this app.
+    nonisolated static func isWebOnlyDiff(_ files: [String], changelogFragment: String?) -> Bool {
+        hasWebFiles(files) && !hasNonWebCode(files, changelogFragment: changelogFragment)
+    }
+    nonisolated static func editsWebDependencies(_ files: [String]) -> Bool { files.contains("Web/package.json") || files.contains(webLock) }
+    private nonisolated static let webLock = "Web/package-lock.json"
+
+    /// The folder of the installed dependencies, when they are exactly the ones that the change needs.
+    static func verifyWebNodeModules(_ candidate: AutonomyCandidate, in repository: String) async throws(AutonomyVerificationFailure) -> String {
+        guard !editsWebDependencies(try await AutonomyGit.changedFiles(from: candidate.baseSHA, to: candidate.tree, in: repository)) else { throw .nodeModulesMismatch }
+        let modules = repository + "/Web/node_modules", record = modules + "/.package-lock.json", manager = FileManager.default
+        guard isKind(S_IFDIR, repository + "/Web"), isKind(S_IFDIR, modules), isKind(S_IFREG, record), isKind(S_IFREG, repository + "/" + webLock),
+              let lock = manager.contents(atPath: repository + "/" + webLock), let installed = manager.contents(atPath: record),
+              let wanted = try? await AutonomyGit.run(["show", candidate.tree + ":" + webLock], in: repository), SHA256.hash(data: wanted) == SHA256.hash(data: lock),
+              SHA256.hash(data: installed) == SHA256.hash(data: lock) || webLockMatches(lock, installed: installed) else { throw .nodeModulesMismatch }
+        return modules
+    }
+    /// The type of the entry itself; a link is no folder.
+    private static func isKind(_ kind: mode_t, _ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0 && info.st_mode & S_IFMT == kind
+    }
+
+    private struct WebLock: Decodable {
+        struct Package: Decodable {
+            let version: String?, resolved: String?, integrity: String?, optional: Bool?, os: Names?, cpu: Names?
+            func isSame(as other: Package) -> Bool { version == other.version && resolved == other.resolved && integrity == other.integrity }
+        }
+        /// npm writes one name or a list of names.
+        struct Names: Decodable {
+            let values: [String]
+            init(from decoder: any Decoder) throws {
+                let container = try decoder.singleValueContainer()
+                values = try (try? container.decode(String.self)).map { [$0] } ?? container.decode([String].self)
+            }
+            /// `!name` excludes; otherwise one of the plain names must match, if there is any.
+            func allow(_ name: String) -> Bool {
+                let plain = values.filter { !$0.hasPrefix("!") }
+                return !values.contains("!" + name) && (plain.isEmpty || plain.contains(name) || plain.contains("any"))
+            }
+        }
+        let packages: [String: Package]
+    }
+    #if arch(arm64)
+    nonisolated static let npmCPU = "arm64"
+    #else
+    nonisolated static let npmCPU = "x64"
+    #endif
+    /// The rule of `web_lockfile_matches_installed` in `scripts/verify-project.py`: only optional packages for another system may be missing.
+    static func webLockMatches(_ lock: Data, installed: Data, os: String = "darwin", cpu: String = npmCPU) -> Bool {
+        let decoder = JSONDecoder()
+        guard let wanted = try? decoder.decode(WebLock.self, from: lock).packages.filter({ !$0.key.isEmpty }),
+              let found = try? decoder.decode(WebLock.self, from: installed).packages.filter({ !$0.key.isEmpty }) else { return false }
+        return found.allSatisfy { key, package in wanted[key]?.isSame(as: package) == true }
+            && wanted.allSatisfy { key, package in
+                found[key] != nil || package.optional == true && !(package.os?.allow(os) != false && package.cpu?.allow(cpu) != false)
+            }
+    }
+
+    /// The changed test files relative to `Web`; empty when every test must run.
+    static func webTestFilters(_ candidate: AutonomyCandidate, in repository: String) async throws(AutonomyVerificationFailure) -> [String] {
+        let names = String(decoding: try await AutonomyGit.run(["diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-relative", "--diff-filter=AM", "-z", candidate.baseSHA, candidate.tree,
+                                                               "--", "Web/src"], in: repository), as: UTF8.self)
+        let tests = names.split(separator: "\0").filter { $0.firstMatch(of: #/\.(?:test|spec)\.tsx?$/#) != nil }.map { String($0.dropFirst("Web/".count)) }
+        // A name that the queue would refuse as a filter.
+        return tests.allSatisfy { $0.wholeMatch(of: #/[A-Za-z0-9_.\/\-]+/#) != nil } ? tests : []
+    }
+
+    func runWebChecks(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String {
+        let session = session, project = try currentProject(), repository = project.path
+        guard project.accessPresets?.contains("node") == true else { throw .notAllowed("node") }
+        let modules = try await Self.verifyWebNodeModules(candidate, in: repository), filters = try await Self.webTestFilters(candidate, in: repository)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("autonomy-test-" + UUID().uuidString.lowercased(), isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try await Self.copy(candidate, from: repository, to: folder)
+        let web = folder.appendingPathComponent("Web", isDirectory: true), cache = folder.appendingPathComponent(".vite-cache", isDirectory: true)
+        // Through a link in its place the host would write somewhere else.
+        guard Self.isKind(S_IFDIR, web.path) else { throw .files("Web") }
+        let temporary = cache.appendingPathComponent("tmp", isDirectory: true)
+        try Self.createFolder(temporary)
+        do { try FileManager.default.createSymbolicLink(atPath: web.path + "/node_modules", withDestinationPath: modules) } catch { throw .files(error.localizedDescription) }
+        var environment = ["TMPDIR": temporary.path, "VITE_CACHE_DIR": cache.appendingPathComponent("vite").path, "npm_config_cache": cache.appendingPathComponent("npm").path]
+        func npm(_ arguments: [String]) async throws(AutonomyVerificationFailure) -> Completion {
+            let workspace = Workspace(stage: .tests, path: folder.path, reads: [modules], workerID: Self.workerID(), directory: web.path, extraEnvironment: environment)
+            // The default loader writes the bundled configuration into node_modules, which is read-only here.
+            let result = try await run(workspace, "/usr/bin/env", ["npm"] + arguments + ["--", "--configLoader", "runner"] + (arguments == ["test"] ? filters : []),
+                                       timeout: Self.projectCheckTimeout, session: session)
+            guard result.status == 0 else { throw .testsFailed(log: result.log) }
+            return result
+        }
+        let tests = try await npm(["test"])
+        guard tests.provesTests ?? Self.provesTests(tests.log) else { throw .noTests }
+        // The copy has no history to count the version from, and nobody uses this build.
+        environment["SWITCHBOARD_APP_VERSION"] = "0.0.0"
+        _ = try await npm(["run", "build"])
+        return tests.log
     }
 
     // MARK: - V1: the project's own command
@@ -633,8 +766,17 @@ enum AutonomyGit {
     }
     /// The user decided about this branch, so the batch waits for no live check.
     func buildBranch(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String { try await submit(candidate, needsLive: false) }
+    func buildWebOnly(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String {
+        let project = try currentProject()
+        guard project.accessPresets?.contains("node") == true else { throw .notAllowed("node") }
+        _ = try await Self.verifyWebNodeModules(candidate, in: project.path)
+        let filters = try await Self.webTestFilters(candidate, in: project.path)
+        return try await submit(candidate, needsLive: false, stage: .webBuild, checks: [.init(kind: "web-build", filters: []), .init(kind: "web-tests", filters: filters.isEmpty ? ["all"] : filters)],
+                                restrictions: [:])
+    }
 
-    private func submit(_ candidate: AutonomyCandidate, needsLive: Bool) async throws(AutonomyVerificationFailure) -> String {
+    private func submit(_ candidate: AutonomyCandidate, needsLive: Bool, stage: Stage = .build, checks: [Manifest.Check] = [.init(kind: "build", filters: [])],
+                        restrictions: [String: Bool] = ["allow_tests": false]) async throws(AutonomyVerificationFailure) -> String {
         let session = session, repository = try currentProject().path
         guard try await AutonomyGit.main(in: repository) == candidate.baseSHA else { throw .staleBase }
         // The queue runs its oldest task first; another chat's tests must never run with these rights. A batch that awaits its live
@@ -650,10 +792,10 @@ enum AutonomyGit {
             let bytes = try await AutonomyGit.patch(from: candidate.baseSHA, to: candidate.tree, in: repository)
             do {
                 try bytes.write(to: patch)
-                try JSONEncoder().encode(Manifest(id: task, title: candidate.title, base: candidate.baseSHA, patch: patch.path, checks: [.init(kind: "build", filters: [])],
-                                                  needs_live: needsLive, restrictions: ["allow_tests": false])).write(to: manifest)
+                try JSONEncoder().encode(Manifest(id: task, title: candidate.title, base: candidate.baseSHA, patch: patch.path, checks: checks,
+                                                  needs_live: needsLive, restrictions: restrictions)).write(to: manifest)
             } catch { throw .files(error.localizedDescription) }
-            let workspace = Workspace(stage: .build, path: repository, reads: [scripts.path, folder.path], workerID: Self.workerID())
+            let workspace = Workspace(stage: stage, path: repository, reads: [scripts.path, folder.path], workerID: Self.workerID())
             let queue = Self.queueArguments(scripts, repository)
             for arguments in [["submit", manifest.path], ["run"]] {
                 let result = try await run(workspace, "/usr/bin/env", queue + arguments, timeout: Self.buildTimeout, session: session)

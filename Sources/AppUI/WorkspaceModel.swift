@@ -1440,6 +1440,7 @@ struct ChatRunState: Equatable {
             reconcileCoordinatorDigests()
             planQueue.reconcile()
             reconcileAutonomyBacklogGrooming()
+            autonomyBacklogExecutor.scheduleLimitsReconcile()
         } catch let failure as AgentOperationFailure where failure.rejection == .staleContext {
             return
         } catch let failure as AgentOperationFailure where failure.rejection == .unsupported(.accountLimits) && slot.profile.noLimitsNotice != nil {

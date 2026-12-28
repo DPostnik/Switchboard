@@ -15,7 +15,7 @@ private typealias State = AutonomyBacklogExecutionState
     var log: [String] = []
     var candidates: [AutonomyCandidate] = []
     var staged: (String) throws -> Void = { _ in }
-    var buildFailure: AutonomyVerificationFailure?
+    var buildFailure: AutonomyVerificationFailure?, webFailure: AutonomyVerificationFailure?, webBuildFailure: AutonomyVerificationFailure?
     var publication: Result<String, AutonomyVerificationFailure> = .success(String(repeating: "c", count: 40))
     var builds: Int { log.count { $0 == "build" } }
     var publications: Int { log.count { $0 == "publish" } }
@@ -33,7 +33,20 @@ private typealias State = AutonomyBacklogExecutionState
     }
     func runProjectCheck(_ check: AutonomyProjectCheck) async throws(AutonomyVerificationFailure) -> String { throw .noTests }
     func buildBranch(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String { throw .queueBusy }
-    func publishBranch(_ candidate: AutonomyCandidate, batchID: String, gitIntegrity: String) async throws(AutonomyVerificationFailure) -> String { throw .queueBusy }
+    func runWebChecks(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String {
+        log.append("web")
+        if let webFailure { throw webFailure }
+        return "Tests  1 passed (1)"
+    }
+    func buildWebOnly(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String {
+        log.append("web-build")
+        if let webBuildFailure { throw webBuildFailure }
+        return "web-batch"
+    }
+    func publishBranch(_ candidate: AutonomyCandidate, batchID: String, gitIntegrity: String) async throws(AutonomyVerificationFailure) -> String {
+        log.append("publish-branch " + batchID)
+        return try publication.get()
+    }
     func pushCommit(_ commit: String, to branch: String, repository: String) async throws(AutonomyVerificationFailure) { throw .queueBusy }
     func stop() {}
 }
@@ -45,6 +58,10 @@ private typealias State = AutonomyBacklogExecutionState
     private static var failed: [Fixture] = []
     let root: URL, model: WorkspaceModel, agent: PlanModelTestAgent
     let stages = FakeStages()
+    static let swiftEdits = ["Sources/App/Value.swift": "let value = 2\n", "Tests/AppTests/ValueTests.swift": "import Testing\n\n@Test func valueIsTwo() {\n    #expect(value == 2)\n}\n"]
+    static let webEdits = ["Web/src/value.ts": "export const value = 2\n"]
+    /// What a worker writes.
+    var edits = swiftEdits
     /// Another provider than the worker's, with quota.
     var reviewers = Executor.Reviewers(connected: [.codex], targets: [.init(connection: .originalCodex, model: "m", route: .direct)])
     var reviewInputs: [String] = [], verdict = AgentFixEvaluation(verdict: .approve, fixesRootCause: true, testCoversFix: true, summary: "ok")
@@ -161,8 +178,7 @@ private typealias State = AutonomyBacklogExecutionState
     }
     private func edit(_ clone: String, fragment: String?) throws {
         let folder = URL(fileURLWithPath: clone)
-        try write("Sources/App/Value.swift", "let value = 2\n", in: folder)
-        try write("Tests/AppTests/ValueTests.swift", "import Testing\n\n@Test func valueIsTwo() {\n    #expect(value == 2)\n}\n", in: folder)
+        for (path, text) in edits { try write(path, text, in: folder) }
         if let fragment { try write(fragment, "- The value is two.\n", in: folder) }
     }
 
@@ -305,6 +321,96 @@ private typealias State = AutonomyBacklogExecutionState
         fixture.executor.reconcile()
         try await fixture.reach(.restartIssued, id)
         #expect(fixture.executor.deliveryNotices.isEmpty)
+        await fixture.finish()
+    }
+
+    // MARK: Web
+
+    @Test func aWebChangeIsPublishedWithoutARestart() async throws {
+        let fixture = try await Fixture()
+        fixture.edits = Fixture.webEdits
+        fixture.model.state.projects[0].accessPresets = ["github", "node"]
+        // Nothing here would let a build of the app be installed.
+        fixture.watchdogStatus = .notInstalled; fixture.executor.readyForRestart = { false }; fixture.runningCommit = String(repeating: "0", count: 40)
+        try await fixture.confirm(files: ["Web/src/value.ts"])
+        try await fixture.start()
+        try await fixture.eventually { try await fixture.ledger.recentOverviewEvents().contains { $0.episodeKey.hasPrefix("backlog-web-published:") } }
+        #expect(fixture.stages.log == ["web", "review", "web-build", "publish-branch web-batch"] && fixture.restarts.isEmpty && fixture.slotSteps.isEmpty)
+        let event = try #require(try await fixture.ledger.recentOverviewEvents().first { $0.episodeKey.hasPrefix("backlog-web-published:") })
+        let id = try #require(UUID(uuidString: String(event.episodeKey.dropFirst("backlog-web-published:".count))))
+        let run = try #require(try await fixture.ledger.backlogRun(id))
+        #expect(event.kind == .digest && !event.needsAttention && run.state == .published && run.publishedCommit == String(repeating: "c", count: 40) && run.bundleSHA256 == nil)
+        #expect(try await fixture.reasons().contains("autonomyAutoPublishAllowed"))
+        await fixture.finish()
+    }
+
+    @Test func aMixedChangeNeedsBothChecksAndTheApp() async throws {
+        let fixture = try await Fixture()
+        fixture.edits.merge(Fixture.webEdits) { first, _ in first }
+        fixture.model.state.projects[0].accessPresets = ["apple-signing", "github", "node"]
+        try await fixture.confirm()
+        try await fixture.start()
+        try await fixture.reach(.restartIssued)
+        #expect(fixture.stages.log == ["tests", "web", "review", "build"])
+        await fixture.finish()
+    }
+
+    @Test(arguments: [AutonomyVerificationFailure.nodeModulesMismatch, .notAllowed("node")]) func withoutTheWebChecksTheUserDecides(_ failure: AutonomyVerificationFailure) async throws {
+        let fixture = try await Fixture()
+        fixture.edits = Fixture.webEdits; fixture.stages.webFailure = failure
+        fixture.model.state.projects[0].accessPresets = ["github", "node"]
+        try await fixture.confirm(files: ["Web/src/value.ts"])
+        try await fixture.start()
+        let run = try await fixture.reach(.branchReadyUnverified)
+        try await fixture.look()
+        #expect(run.deliveryMode == .branchOnly && run.unpublishedReason == (failure == .nodeModulesMismatch ? "node_modules_mismatch" : nil) && fixture.stages.log == ["web"])
+        await fixture.finish()
+    }
+
+    @Test func dependenciesThatChangedBeforeThePublicationStopIt() async throws {
+        let fixture = try await Fixture()
+        fixture.edits = Fixture.webEdits; fixture.stages.webBuildFailure = .nodeModulesMismatch
+        fixture.model.state.projects[0].accessPresets = ["github", "node"]
+        let id = try await fixture.store(.branchReady)
+        try await fixture.start()
+        try await fixture.eventually { fixture.executor.run(id)?.deliveryMode == .branchOnly }
+        #expect(fixture.executor.run(id)?.state == .branchReady && fixture.executor.run(id)?.unpublishedReason == "node_modules_mismatch" && fixture.stages.log == ["web-build"])
+        await fixture.finish()
+    }
+
+    @Test func aWebPublicationThatNeverBeganStartsAgainAfterARestart() async throws {
+        let fixture = try await Fixture()
+        fixture.edits = Fixture.webEdits
+        fixture.model.state.projects[0].accessPresets = ["github", "node"]
+        let id = try await fixture.store(.publishing) { $0.bootNonce = nil; $0.bundleSHA256 = nil; $0.batchID = "web-batch" }
+        try await fixture.start()
+        let run = try await fixture.reach(.published, id)
+        #expect(run.unpublishedReason == nil && fixture.stages.log == ["web-build", "publish-branch web-batch"] && fixture.restarts.isEmpty)
+        await fixture.finish()
+    }
+
+    @Test func anUncertainWebPushIsNotRepeated() async throws {
+        let fixture = try await Fixture()
+        fixture.edits = Fixture.webEdits; fixture.stages.publication = .failure(.uncertain("test"))
+        fixture.model.state.projects[0].accessPresets = ["github", "node"]
+        let id = try await fixture.store(.branchReady)
+        try await fixture.start()
+        let run = try await fixture.reach(.quarantined, id)
+        #expect(run.quarantineReason == .uncertainOutcome && fixture.stages.log == ["web-build", "publish-branch web-batch"])
+        await fixture.finish()
+    }
+
+    @Test func theUsersOwnPublicationOfAWebChangeBuildsNoApp() async throws {
+        let fixture = try await Fixture()
+        fixture.edits = Fixture.webEdits
+        fixture.model.state.projects[0].accessPresets = ["apple-signing", "github", "node"]
+        let id = try await fixture.store(.branchReady) { $0.deliveryMode = .branchOnly }
+        try await fixture.start()
+        try await fixture.look()
+        #expect(fixture.executor.readyBranches.first.map { $0.isWebOnly && !$0.installs } == true)
+        try await fixture.executor.verifyAndPublishSwitchboard(id)
+        try await fixture.reach(.published, id)
+        #expect(fixture.stages.log == ["web-build", "publish-branch web-batch"] && fixture.restarts.isEmpty)
         await fixture.finish()
     }
 
@@ -538,6 +644,12 @@ private typealias State = AutonomyBacklogExecutionState
         try await fixture.start()
         try await fixture.eventually { fixture.executor.run(id)?.reviewQuotaWaitSince != nil }
         #expect(fixture.executor.run(id)?.state == .queuedForEvaluation && fixture.stages.log.isEmpty)
+        // A reviewer has quota again, and new limits end the wait early.
+        fixture.reviewers = .init(connected: [.codex], targets: [.init(connection: .originalCodex, model: "m", route: .direct)])
+        fixture.executor.limitsReconcileDebounce = .milliseconds(20)
+        await fixture.model.refreshLimits(fixture.agent.connection)
+        try await fixture.reach(.restartIssued, id)
+        #expect(fixture.stages.log == ["review", "build"])
         await fixture.finish()
 
         let capped = try await Fixture(), ready = try await capped.store(.branchReady) { $0.deliveryMode = .branchOnly }
@@ -934,6 +1046,9 @@ private typealias State = AutonomyBacklogExecutionState
         check("missed window detail") { Executor.missedWindowDetail(language: $0) }
         check("no previous build") { Executor.ActionFailure.noPreviousBuild.localizedDescription(language: $0) }
         check("delivery") { RunsView.automaticDeliveryTitle(language: $0) }
+        check("web delivery") { RunsView.automaticDeliveryTitle(isWebOnly: true, language: $0) }
+        check("web published") { Executor.webPublishedTitle("1", language: $0) }
+        check("web published detail") { Executor.webPublishedDetail(language: $0) }
         check("drain") { RunsView.drainNote(language: $0) }
         check("item") { RunsView.keepsItemNote(language: $0) }
         var run = Run(itemKey: "k", projectID: UUID(), contentHash: "h", state: .installedUnpublished, baseBranch: "main", baseSHA: "s", createdAt: Date())
