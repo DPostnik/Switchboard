@@ -11,6 +11,7 @@ import { ChatView } from './ChatView'
 import type { EngineLike } from './engineLike'
 import { EmptyState } from './EmptyState'
 import { Icon } from './Icon'
+import { LimitsPage } from './LimitsPage'
 import { OverviewPage } from './OverviewPage'
 import { NewChatForm } from './NewChatForm'
 import { ensureRootHistoryEntry, navigateToView, parseHash, type View } from './routing'
@@ -212,7 +213,9 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
         ? UIElementID.screenNewChat
         : view.kind === 'search'
           ? UIElementID.screenSearch
-          : UIElementID.screenOverviewProjects
+          : view.kind === 'limits'
+            ? UIElementID.screenLimits
+            : UIElementID.screenOverviewProjects
     uiActions.record({
       screen,
       element: UIElementID.navScreenView,
@@ -256,6 +259,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   else if (!device) main = <Page title={s('appName')}><EmptyState icon="desktop" title={s('noMacs')} /></Page>
   else if (view.kind === 'new') main = <WithEngineState key="new" engine={engine} isEqual={sameFormState}>{(full) => <NewChatForm key={device.id + '|' + draftStart} engine={engine} state={full} device={device} projects={newChatProjects} project={draftProject} onSelectProject={chooseProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>
   else if (view.kind === 'search') main = <WithEngineState key="search" engine={engine} isEqual={sameFormState}>{(full) => <SearchForm engine={engine} state={full} device={device} initialProject={selectedProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>
+  else if (view.kind === 'limits') main = <LimitsPage engine={engine} device={device} online={state.macs.has(device.id.toLowerCase())} />
   else if (view.kind === 'chat') main = <ChatView key={device.id + '|' + view.id} engine={engine} device={device} chatID={view.id} covered={narrow && drawerOpen} onOpen={openChat} />
   else main = <WithEngineState key="overview" engine={engine} isEqual={sameOverviewState}>{(full) => <OverviewPage key={device.id} engine={engine} state={full} device={device} covered={narrow && drawerOpen} onOpen={openChat} />}</WithEngineState>
 

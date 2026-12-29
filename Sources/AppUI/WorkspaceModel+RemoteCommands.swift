@@ -226,6 +226,35 @@ import AgentContract
             case .unknown: return "uncertain"
             case .rejected: throw RemoteFailure.invalidCommand
             }
+        case RemoteControl.refreshAccountLimits:
+            let trimmed = control.input?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let requestedProvider = (trimmed?.isEmpty == false) ? trimmed : nil
+            let expectedChat = RemoteControl.accountLimitsChatPrefix + (requestedProvider ?? RemoteControl.allAccountLimits)
+            guard command.chat == expectedChat,
+                  state.remoteProjectIDs.contains(command.project),
+                  state.projects.contains(where: { $0.id.uuidString == command.project && !$0.isRemoved }) else {
+                throw RemoteFailure.invalidCommand
+            }
+            let targets: [AgentConnectionID]
+            if let requestedProvider {
+                guard let id = selectableAgentIDs.first(where: {
+                    (profile($0)?.remoteAgent ?? AccountLimitsSnapshot.providerKind($0.agent)) == requestedProvider
+                }) else { throw RemoteFailure.invalidCommand }
+                targets = [id]
+            } else {
+                targets = selectableAgentIDs
+            }
+            guard !targets.isEmpty else { throw RemoteFailure.invalidCommand }
+            AppLog.remote.notice("Remote client refreshes account limits for \(requestedProvider ?? RemoteControl.allAccountLimits, privacy: .public)")
+            Task {
+                for id in targets {
+                    if !traits(id).contains(.sharedEngine) && !agentState(id).connected {
+                        await connect(id)
+                    }
+                    await refreshLimits(id)
+                }
+            }
+            return "submitted"
         default: throw RemoteFailure.invalidCommand
         }
     }

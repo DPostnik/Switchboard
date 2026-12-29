@@ -2071,6 +2071,54 @@ button:disabled { cursor: default; }
 .settings-card .version-toggle { min-height: 44px; padding: 4px 16px; border-radius: 0 0 14px 14px; }
 .settings-card .version-details { padding: 2px 16px 12px; }
 .settings-sign-out { border-color: transparent; background: var(--problem-wash); color: var(--problem-ink); }
+
+/* Account limits */
+.limits-page {
+  align-self: flex-start; width: 100%; max-width: 720px; display: flex; flex-direction: column; gap: 18px;
+  padding: 20px calc(24px + env(safe-area-inset-right)) calc(28px + var(--mobile-bottom-space)) calc(24px + env(safe-area-inset-left));
+}
+.limits-refresh-button { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 10px; font-size: 13px; }
+.limits-segmented { overflow-x: auto; max-width: 100%; scrollbar-width: none; }
+.limits-segmented::-webkit-scrollbar { display: none; }
+.limits-segmented button { flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 12px; white-space: nowrap; }
+.limits-providers { display: flex; flex-direction: column; gap: 16px; }
+.limits-provider-card {
+  display: flex; flex-direction: column; gap: 14px; padding: 16px;
+  border: 1px solid var(--border); border-radius: 14px; background: var(--surface);
+}
+.limits-provider-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.limits-provider-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.limits-provider-title h2 { margin: 0; font-size: 16px; font-weight: 600; color: var(--ink); }
+.limits-status-pill { padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 500; }
+.limits-status-pill.muted { background: var(--subtle); color: var(--muted); }
+.limits-status-pill.attention { background: var(--attention-wash); color: var(--attention-ink); }
+.limits-scope { margin: 0; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.limits-muted { margin: 0; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.limits-state { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-soft); }
+.limits-notice {
+  display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: 10px; font-size: 13px; line-height: 1.4;
+}
+.limits-notice .icon { flex: none; margin-top: 2px; }
+.limits-notice.attention { background: var(--attention-wash); color: var(--attention-ink); }
+.limits-notice.problem { background: var(--problem-wash); color: var(--problem-ink); }
+.limits-buckets { display: flex; flex-direction: column; gap: 12px; }
+.limits-bucket {
+  display: flex; flex-direction: column; gap: 12px; padding: 14px;
+  border-radius: 12px; background: var(--subtle);
+}
+.limits-bucket h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--ink); }
+.limits-windows { display: flex; flex-direction: column; gap: 12px; }
+.limits-window { display: flex; flex-direction: column; gap: 6px; }
+.limits-window-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 13px; }
+.limits-window-title { color: var(--ink); font-weight: 500; }
+.limits-window-pct { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink); white-space: nowrap; }
+.limits-window-pct.low { color: var(--attention-ink); }
+.limits-bar { height: 7px; width: 100%; border-radius: 999px; background: var(--selection); overflow: hidden; }
+.limits-bar-fill { height: 100%; border-radius: 999px; background: var(--primary); transition: width 0.2s ease; }
+.limits-bar-fill.low { background: var(--attention); }
+.limits-window-reset { font-size: 12px; color: var(--muted); }
+.limits-checked { margin: 0; font-size: 12px; color: var(--muted); }
+.limits-timezone { margin: 0; font-size: 12px; color: var(--muted); }
 .theme-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 /* Each card shows its own theme, so its text does not follow the current one. */
 .theme-card {
@@ -2207,6 +2255,7 @@ button:disabled { cursor: default; }
   .work-bar-main { flex-basis: 100%; }
   .work-detail { padding: 12px; }
   .settings-page { padding: 14px calc(12px + env(safe-area-inset-right)) calc(20px + var(--mobile-bottom-space)) calc(12px + env(safe-area-inset-left)); }
+  .limits-page { padding: 14px calc(12px + env(safe-area-inset-right)) calc(20px + var(--mobile-bottom-space)) calc(12px + env(safe-area-inset-left)); }
   .decision-title { font-size: 20px; }
   .overview-tiles { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   .overview-hero, .overview-batch { flex-wrap: wrap; gap: 14px; }

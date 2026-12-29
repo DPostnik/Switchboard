@@ -129,6 +129,9 @@ export const coordinatorStartChat = coordinatorChatPrefix + newCoordinatorChat
 export const chatWaitingPrefix = 'chat-waiting:'
 /** Synthetic chat column of a `control` command answering a waiting chat question option. */
 export const chatAnswerPrefix = 'chat-answer:'
+/** Synthetic chat column of a `control` command refreshing account limits (`account-limits:<provider|all>`). */
+export const accountLimitsChatPrefix = 'account-limits:'
+export const allAccountLimits = 'all'
 export const progressRefreshPrefix = 'progress-refresh:'
 export const crossReviewDismissPrefix = 'cross-review-dismiss:'
 export const handoffDismissPrefix = 'handoff-dismiss:'
@@ -357,6 +360,12 @@ export const commands = {
   answerChatQuestion(base: Base, chat: string, option: string, checkedAt: string): RemoteCommand {
     return make(base, chatAnswerPrefix + chat, 'control', { text: JSON.stringify({ action: 'answer_chat_question', chat, input: option, digest: checkedAt }) })
   },
+  /** Refreshes account limits on the Mac for one provider (`codex`, `claude`, `antigravity`) or all installed providers when omitted. */
+  refreshAccountLimits(base: Base, provider?: string | null): RemoteCommand {
+    const target = provider?.trim() || ''
+    const payload = target ? { action: 'refresh_account_limits', input: target } : { action: 'refresh_account_limits' }
+    return make(base, accountLimitsChatPrefix + (target || allAccountLimits), 'control', { text: JSON.stringify(payload) })
+  },
   /** Requests an immediate live progress digest refresh on the Mac for the observed running turn. */
   refreshProgress(base: Base, chat: string, turnID: string): RemoteCommand {
     return make(base, chat, 'queue', { text: progressRefreshPrefix + turnID })
@@ -569,6 +578,11 @@ export function validateCommand(command: RemoteCommand): void {
       || command.chat !== handoffHiddenChatPrefix + proposalID
       || typeof chat !== 'string' || chat === ''
       || typeof hidden !== 'boolean')) fail('handoff hidden')
+    if (action === 'refresh_account_limits') {
+      const validTarget = input === undefined || (typeof input === 'string' && /^[a-z0-9._-]{1,64}$/i.test(input))
+      const expectedChat = accountLimitsChatPrefix + (typeof input === 'string' ? input : allAccountLimits)
+      if (!validTarget || command.chat !== expectedChat) fail('refresh account limits')
+    }
   }
   if (kind === 'interrupt' && !turn) fail('interrupt turn')
   if ((kind === 'queue' || kind === 'interrupt') && approval != null) fail('approval')

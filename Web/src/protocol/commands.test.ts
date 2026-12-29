@@ -497,5 +497,20 @@ describe('handoff plan commands', () => {
     expect(uiBatch.chat).toBe('ui-actions:web-sess-1')
     expect(JSON.parse(uiBatch.text).action).toBe('ui_actions')
     validateCommand(uiBatch)
+
+    const refreshAll = commands.refreshAccountLimits(base)
+    expect(refreshAll.kind).toBe('control')
+    expect(refreshAll.chat).toBe('account-limits:all')
+    expect(JSON.parse(refreshAll.text)).toEqual({ action: 'refresh_account_limits' })
+    validateCommand(refreshAll)
+
+    const refreshClaude = commands.refreshAccountLimits(base, 'claude')
+    expect(refreshClaude.kind).toBe('control')
+    expect(refreshClaude.chat).toBe('account-limits:claude')
+    expect(JSON.parse(refreshClaude.text)).toEqual({ action: 'refresh_account_limits', input: 'claude' })
+    validateCommand(refreshClaude)
+
+    invalid({ ...refreshClaude, chat: 'account-limits:codex' })
+    invalid(commands.refreshAccountLimits(base, '../bad'))
   })
 })

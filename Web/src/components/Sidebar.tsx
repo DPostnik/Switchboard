@@ -323,6 +323,11 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
         <ChatContextMenu engine={engine} device={device} chat={menuChat} point={menuTarget} onClose={() => setMenuTarget(null)} />
       )}
       <div className="sidebar-footer">
+        <button type="button" className={'nav-row' + (view.kind === 'limits' ? ' selected' : '')} disabled={!device}
+          aria-current={view.kind === 'limits' ? 'page' : undefined} onClick={() => onView({ kind: 'limits' })}>
+          <Icon name="chart" />
+          <span>{s('limitsNav')}</span>
+        </button>
         <button type="button" className={'nav-row' + (view.kind === 'settings' ? ' selected' : '')}
           aria-current={view.kind === 'settings' ? 'page' : undefined} onClick={() => onView({ kind: 'settings' })}>
           <Icon name="gear" />

@@ -313,35 +313,73 @@ struct RemoteChatCacheKey: Equatable {
             attentionByProject[projectID] = list
         }
         let appVersion = AppVersion.current.remote
+        let accountLimits = remoteAccountLimits()
         let waitingByProject = remoteWaiting(projects), eventsByProject = remoteAutonomyEvents(projects), autoReadyByProject = remoteAutoReadyItems(projects), runIndex = RoutineRunIndex(runs: jobLedger.runs, selectedJobID: nil)
         // The web replaces only a coordinator chat it can see, so one in a project that is not shared holds the offer back.
         let coordinatorHome = coordinator.agent != nil && !shuttingDown && coordinator.chat.map { projects.contains($0.projectID.uuidString) } != false
             ? coordinator.home?.id : nil
-        return RemoteSnapshot(projects: selected.map {
-            let defaultModel = defaultModel($0.id)
-            var project = RemoteProject(id: $0.id.uuidString, name: $0.name, canCreateChat: canCreateRemoteChat)
+        return RemoteSnapshot(projects: selected.enumerated().map { index, selectedProject in
+            let defaultModel = defaultModel(selectedProject.id)
+            var project = RemoteProject(id: selectedProject.id.uuidString, name: selectedProject.name, canCreateChat: canCreateRemoteChat)
             project.canSearchChats = canStartChatSearch ? true : nil
             project.appVersion = appVersion
+            if index == 0 { project.accountLimits = accountLimits }
             project.models = settingsOptions
             project.newChatModels = newChatModels
-            let projectRole = $0.chatRole(roleCatalog)
-            project.settings = RemoteChatSettings(options: RemoteChatOptions(model: defaultModel, effort: defaultEffort($0.id, model: defaultModel)),
+            let projectRole = selectedProject.chatRole(roleCatalog)
+            project.settings = RemoteChatSettings(options: RemoteChatOptions(model: defaultModel, effort: defaultEffort(selectedProject.id, model: defaultModel)),
                 projectAccess: RemoteAccessMode(rawValue: projectRole.legacyAccessMode.rawValue)!, canEdit: !newChatModels.isEmpty,
                 projectRole: projectRole.id, roles: roles,
-                addOns: Self.remoteAddOnOptions(allowedAddOnsByProject[$0.id] ?? []), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns($0)))
-            project.attention = attentionByProject[$0.id]
-            project.waiting = waitingByProject[$0.id]
-            project.autonomyEvents = eventsByProject[$0.id]
-            project.autoReadyItems = autoReadyByProject[$0.id]
-            let backlog = remoteBacklogCards(projectID: $0.id)
+                addOns: Self.remoteAddOnOptions(allowedAddOnsByProject[selectedProject.id] ?? []), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns(selectedProject)))
+            project.attention = attentionByProject[selectedProject.id]
+            project.waiting = waitingByProject[selectedProject.id]
+            project.autonomyEvents = eventsByProject[selectedProject.id]
+            project.autoReadyItems = autoReadyByProject[selectedProject.id]
+            let backlog = remoteBacklogCards(projectID: selectedProject.id)
             if !backlog.isEmpty { project.backlogCards = Array(backlog.prefix(RemoteBacklogCard.projectLimit)) }
             if backlog.count > RemoteBacklogCard.projectLimit { project.backlogCardsOmitted = backlog.count - RemoteBacklogCard.projectLimit }
-            if $0.hasOverviewModule, !$0.isHidden { project.overview = remoteOverview($0, runIndex) }
-            if $0.isHidden { project.hidden = true }
-            if $0.id == coordinatorHome { project.canStartCoordinator = true }
-            if ChatDirectory.supportsVerifyBuild(projectPath: $0.path) { project.supportsVerifyBuild = true }
+            if selectedProject.hasOverviewModule, !selectedProject.isHidden { project.overview = remoteOverview(selectedProject, runIndex) }
+            if selectedProject.isHidden { project.hidden = true }
+            if selectedProject.id == coordinatorHome { project.canStartCoordinator = true }
+            if ChatDirectory.supportsVerifyBuild(projectPath: selectedProject.path) { project.supportsVerifyBuild = true }
             return project
         }, chats: chats)
+    }
+    /// Account usage limits of every installed provider, matching `AccountLimitsView`.
+    func remoteAccountLimits() -> RemoteAccountLimits {
+        let providers = selectableAgentIDs.map { id -> RemoteAccountLimitProvider in
+            let agent = agentState(id)
+            let providerID = profile(id)?.remoteAgent ?? AccountLimitsSnapshot.providerKind(id.agent)
+            let productName = profile(id)?.productName ?? agentName(id)
+            let buckets = (agent.limits?.buckets ?? []).map { bucket in
+                RemoteLimitBucket(
+                    id: bucket.id,
+                    name: bucket.name,
+                    windows: bucket.windows.map { window in
+                        RemoteLimitWindow(
+                            id: window.id,
+                            remainingPercent: window.remainingPercent,
+                            durationMinutes: window.durationMinutes,
+                            resetsAt: window.resetsAt.map { Self.remoteTimestampFormatter.string(from: $0) }
+                        )
+                    }
+                )
+            }
+            return RemoteAccountLimitProvider(
+                id: providerID,
+                name: productName,
+                connected: agent.connected,
+                authenticated: agent.authenticated,
+                connecting: agent.connecting ? true : nil,
+                connectsOnDemand: !traits(id).contains(.sharedEngine) ? true : nil,
+                refreshing: agent.refreshingLimits ? true : nil,
+                error: agent.limitsError,
+                ordinaryUsageAllowed: agent.limits?.ordinaryUsageAllowed,
+                fetchedAt: agent.limits.map { Self.remoteTimestampFormatter.string(from: $0.fetchedAt) },
+                buckets: buckets
+            )
+        }
+        return RemoteAccountLimits(providers: providers, canRefresh: true)
     }
     private static func crossReviewTitles(for state: CrossReviewState?, resolve: (String) -> String) -> [String: String] {
         guard let state else { return [:] }

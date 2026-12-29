@@ -72,6 +72,7 @@ export const UIElementID = {
   screenChat: 'chat',
   screenNewChat: 'new_chat',
   screenSearch: 'search',
+  screenLimits: 'limits',
 
   // Navigation
   navScreenView: 'nav.screen_view',

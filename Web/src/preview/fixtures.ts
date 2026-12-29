@@ -27,6 +27,67 @@ const settings = (model = 'gemini-4-neon', role = 'developer', effort = 'medium'
 })
 const project = (id: string, name: string, search: boolean, attachmentVersion?: number): RemoteProject => ({
   id, name, canCreateChat: true, models, newChatModels: models, settings: settings(), canUseWeb: true, canSearchChats: search, attachmentVersion,
+  ...(id === switchboard ? {
+    accountLimits: {
+      canRefresh: true,
+      providers: [
+        {
+          id: 'codex',
+          name: 'Codex',
+          connected: true,
+          authenticated: true,
+          fetchedAt: ago(180),
+          buckets: [{
+            id: 'codex',
+            name: 'Codex',
+            windows: [
+              { id: 'primary', remainingPercent: 84, durationMinutes: 300, resetsAt: new Date(Date.now() + 2 * 3600_000).toISOString() },
+              { id: 'secondary', remainingPercent: 62, durationMinutes: 10080, resetsAt: new Date(Date.now() + 4 * 86400_000).toISOString() },
+            ],
+          }],
+        },
+        {
+          id: 'claude',
+          name: 'Claude Code',
+          connected: true,
+          authenticated: true,
+          connectsOnDemand: true,
+          fetchedAt: ago(600),
+          buckets: [{
+            id: 'claude',
+            name: 'Claude',
+            windows: [
+              { id: 'primary', remainingPercent: 8, durationMinutes: 300, resetsAt: new Date(Date.now() + 45 * 60_000).toISOString() },
+              { id: 'secondary', remainingPercent: 41, durationMinutes: 10080, resetsAt: new Date(Date.now() + 3 * 86400_000).toISOString() },
+            ],
+          }],
+        },
+        {
+          id: 'antigravity',
+          name: 'Antigravity',
+          connected: true,
+          authenticated: true,
+          fetchedAt: ago(90),
+          buckets: [
+            {
+              id: 'gemini',
+              name: 'Gemini',
+              windows: [
+                { id: 'primary', remainingPercent: 95, durationMinutes: 300, resetsAt: new Date(Date.now() + 4 * 3600_000).toISOString() },
+              ],
+            },
+            {
+              id: 'claude-gpt',
+              name: 'Claude & GPT',
+              windows: [
+                { id: 'primary', remainingPercent: 72, durationMinutes: 300, resetsAt: new Date(Date.now() + 3 * 3600_000).toISOString() },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  } : {}),
 })
 
 // Small 64x40 PNG gradient placeholder so preview mode renders a real message image card.

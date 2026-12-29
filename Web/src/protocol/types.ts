@@ -94,6 +94,45 @@ export interface RemoteProject {
   canStartCoordinator?: boolean | null
   /** The Overview module. Its presence also means that the Mac and the cloud accept `control` commands. */
   overview?: RemoteOverview | null
+  /** Account usage limits of every installed provider on the Mac, carried on the first shared project; absent on older hosts. */
+  accountLimits?: RemoteAccountLimits | null
+}
+
+export interface RemoteLimitWindow {
+  id: string
+  remainingPercent?: number | null
+  durationMinutes?: number | null
+  /** ISO 8601. */
+  resetsAt?: string | null
+}
+
+export interface RemoteLimitBucket {
+  id: string
+  name: string
+  windows: RemoteLimitWindow[]
+}
+
+export interface RemoteAccountLimitProvider {
+  /** `codex`, `claude`, `antigravity`, or raw AgentID. */
+  id: string
+  /** Product display name as on Mac (e.g. "Codex", "Claude Code", "Antigravity"). */
+  name: string
+  connected: boolean
+  authenticated: boolean
+  connecting?: boolean | null
+  connectsOnDemand?: boolean | null
+  refreshing?: boolean | null
+  error?: string | null
+  ordinaryUsageAllowed?: boolean | null
+  /** ISO 8601 timestamp when limits were last fetched on the Mac. */
+  fetchedAt?: string | null
+  buckets: RemoteLimitBucket[]
+}
+
+export interface RemoteAccountLimits {
+  providers: RemoteAccountLimitProvider[]
+  /** True when the Mac and cloud schema accept `refresh_account_limits`. */
+  canRefresh?: boolean | null
 }
 
 export type RemoteBacklogActionID =

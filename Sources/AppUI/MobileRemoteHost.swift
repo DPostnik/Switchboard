@@ -588,6 +588,7 @@ import UniformTypeIdentifiers
             if !overviewReady { snapshot.projects[index].overview = nil }
             // The command that starts it is a `control` command, which that schema brings.
             if !overviewReady { snapshot.projects[index].canStartCoordinator = nil }
+            if !overviewReady { snapshot.projects[index].accountLimits?.canRefresh = nil }
         }
         Self.applyInteractionSchema(interactionsReady, to: &snapshot)
         for index in snapshot.chats.indices where snapshot.chats[index].running {

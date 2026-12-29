@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Web: added a read-only Usage & limits page (`#/limits`) showing Mac account limits for all installed providers (Codex, Claude Code, Antigravity) with per-provider and refresh-all controls on desktop and mobile.
+
 - Agents now close their browser when done: they can quit their own chat's Chrome for Testing with leftover or parked tabs, close a parked tab nobody needs, and blank browsers waiting to quit no longer block a new one at the browser limit.
 - Show live sub-agents and running background tasks in Switchboard Web chats with on-demand transcripts and output.
 - Web: render inline local Markdown images (`![alt](/path)` and `file://`) and clickable local image file links safely from the Mac host (scoped to the chat's allowed project roots), and upgrade the in-page image gallery lightbox to macOS parity.

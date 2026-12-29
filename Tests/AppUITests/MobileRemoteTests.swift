@@ -1640,3 +1640,78 @@ private func storedClient(_ session: Data?) throws -> RemoteAPI {
     #expect(MobileRemoteHost.logSummary(URLError(.timedOut, userInfo: [NSLocalizedDescriptionKey: secret])) == "URLError -1001")
     #expect(MobileRemoteHost.logSummary(NSError(domain: secret, code: 1, userInfo: [NSLocalizedDescriptionKey: secret])) == "NSError")
 }
+
+@Test @MainActor func remoteSnapshotPublishesAccountLimitsOnceOnFirstSharedProject() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let model = WorkspaceModel(store: AppStore(file: folder.appendingPathComponent("metadata.sqlite")), summaryResources: nil)
+    let first = Project(path: folder.appendingPathComponent("One").path)
+    let second = Project(path: folder.appendingPathComponent("Two").path)
+    model.state.projects = [first, second]
+    let shared: Set<String> = [first.id.uuidString, second.id.uuidString]
+
+    let fetched = Date(timeIntervalSince1970: 1_767_000_000)
+    let resets = Date(timeIntervalSince1970: 1_767_018_000)
+    let codexID = try #require(model.agentIDs.first(where: { $0.agent == .codex }))
+    model.agentStates[codexID]?.connected = true
+    model.agentStates[codexID]?.authenticated = true
+    model.agentStates[codexID]?.limits = AccountLimits(
+        buckets: [LimitBucket(id: "codex", name: "Codex", windows: [
+            LimitWindow(id: "primary", remainingPercent: 77, durationMinutes: 300, resetsAt: resets)
+        ])],
+        ordinaryUsageAllowed: true,
+        fetchedAt: fetched
+    )
+
+    let snapshot = await model.remoteSnapshot(projects: shared, useCache: false)
+    #expect(snapshot.projects.count == 2)
+    let limits = try #require(snapshot.projects[0].accountLimits)
+    #expect(snapshot.projects[1].accountLimits == nil)
+    #expect(limits.canRefresh == true)
+    let codex = try #require(limits.providers.first(where: { $0.id == RemoteModelOption.codexAgent }))
+    #expect(codex.connected && codex.authenticated)
+    #expect(codex.ordinaryUsageAllowed == true)
+    #expect(codex.fetchedAt != nil)
+    #expect(codex.buckets.count == 1)
+    #expect(codex.buckets[0].windows.first?.remainingPercent == 77)
+    #expect(codex.buckets[0].windows.first?.durationMinutes == 300)
+    #expect(codex.buckets[0].windows.first?.resetsAt != nil)
+}
+
+@Test @MainActor func remoteControlValidatesAndAcceptsAccountLimitsRefresh() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let model = WorkspaceModel(store: AppStore(file: folder.appendingPathComponent("metadata.sqlite")), summaryResources: nil)
+    let project = Project(path: folder.appendingPathComponent("One").path)
+    model.state.projects = [project]
+
+    func makeCommand(chat: String, input: String? = nil) throws -> RemoteCommand {
+        let data = try JSONEncoder().encode(RemoteControl(action: RemoteControl.refreshAccountLimits, input: input))
+        return RemoteCommand(
+            owner: UUID().uuidString.lowercased(),
+            device: UUID().uuidString.lowercased(),
+            project: project.id.uuidString,
+            chat: chat,
+            kind: RemoteCommand.controlKind,
+            text: String(decoding: data, as: UTF8.self)
+        )
+    }
+
+    // Valid refresh-all command succeeds
+    let allStatus = try await model.executeRemote(makeCommand(chat: RemoteControl.accountLimitsChatPrefix + RemoteControl.allAccountLimits))
+    #expect(allStatus == "submitted")
+
+    // Valid single-provider refresh succeeds
+    let codexStatus = try await model.executeRemote(makeCommand(chat: RemoteControl.accountLimitsChatPrefix + "codex", input: "codex"))
+    #expect(codexStatus == "submitted")
+
+    // Mismatched chat column or unknown provider fails closed
+    await #expect(throws: RemoteFailure.self) {
+        _ = try await model.executeRemote(makeCommand(chat: RemoteControl.accountLimitsChatPrefix + "all", input: "codex"))
+    }
+    await #expect(throws: RemoteFailure.self) {
+        _ = try await model.executeRemote(makeCommand(chat: RemoteControl.accountLimitsChatPrefix + "unknown", input: "unknown"))
+    }
+}

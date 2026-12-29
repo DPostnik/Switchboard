@@ -240,8 +240,65 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     /// The Overview coordinator starts its chat in this project, and the web may start a new conversation with it
     /// (`RemoteControl.startCoordinator`). Absent when it cannot, and on older hosts.
     public var canStartCoordinator: Bool?
+    /// Account usage limits of every installed provider on the Mac, carried on the first shared project so
+    /// `patch_remote_snapshot` syncs it once per snapshot. Absent on older hosts.
+    public var accountLimits: RemoteAccountLimits?
     public init(id: String, name: String, canCreateChat: Bool? = nil) {
         self.id = id; self.name = name; self.canCreateChat = canCreateChat
+    }
+}
+public struct RemoteLimitWindow: Codable, Identifiable, Sendable, Equatable {
+    public var id: String
+    public var remainingPercent: Int?
+    public var durationMinutes: Int?
+    /// ISO 8601.
+    public var resetsAt: String?
+    public init(id: String, remainingPercent: Int? = nil, durationMinutes: Int? = nil, resetsAt: String? = nil) {
+        self.id = id; self.remainingPercent = remainingPercent; self.durationMinutes = durationMinutes; self.resetsAt = resetsAt
+    }
+}
+public struct RemoteLimitBucket: Codable, Identifiable, Sendable, Equatable {
+    public static let nameLimit = 200
+    public var id: String
+    public var name: String
+    public var windows: [RemoteLimitWindow]
+    public init(id: String, name: String, windows: [RemoteLimitWindow]) {
+        self.id = id; self.name = String(name.prefix(Self.nameLimit)); self.windows = windows
+    }
+}
+/// One installed provider's account limits as shown in Mac's `AccountLimitsView`. Never holds email, account ID, or tokens.
+public struct RemoteAccountLimitProvider: Codable, Identifiable, Sendable, Equatable {
+    public static let errorLimit = 500
+    /// `codex`, `claude`, `antigravity`, or raw `AgentID` for any future provider.
+    public var id: String
+    /// Product display name as on Mac (e.g. "Codex", "Claude Code", "Antigravity").
+    public var name: String
+    public var connected: Bool
+    public var authenticated: Bool
+    public var connecting: Bool?
+    /// Per-chat engines connect on demand to read limits.
+    public var connectsOnDemand: Bool?
+    public var refreshing: Bool?
+    public var error: String?
+    public var ordinaryUsageAllowed: Bool?
+    /// ISO 8601 timestamp when limits were last fetched on the Mac.
+    public var fetchedAt: String?
+    public var buckets: [RemoteLimitBucket]
+    public init(id: String, name: String, connected: Bool, authenticated: Bool, connecting: Bool? = nil,
+                connectsOnDemand: Bool? = nil, refreshing: Bool? = nil, error: String? = nil,
+                ordinaryUsageAllowed: Bool? = nil, fetchedAt: String? = nil, buckets: [RemoteLimitBucket] = []) {
+        self.id = id; self.name = name; self.connected = connected; self.authenticated = authenticated
+        self.connecting = connecting; self.connectsOnDemand = connectsOnDemand; self.refreshing = refreshing
+        self.error = error.map { String($0.prefix(Self.errorLimit)) }
+        self.ordinaryUsageAllowed = ordinaryUsageAllowed; self.fetchedAt = fetchedAt; self.buckets = buckets
+    }
+}
+public struct RemoteAccountLimits: Codable, Sendable, Equatable {
+    public var providers: [RemoteAccountLimitProvider]
+    /// True when the Mac and cloud schema accept `RemoteControl.refreshAccountLimits`.
+    public var canRefresh: Bool?
+    public init(providers: [RemoteAccountLimitProvider], canRefresh: Bool? = nil) {
+        self.providers = providers; self.canRefresh = canRefresh
     }
 }
 public struct RemoteAppVersion: Codable, Sendable, Equatable {
@@ -2491,6 +2548,11 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let answerChatQuestion = "answer_chat_question"
     /// Synthetic chat column prefix for answering a waiting chat question (`chat-answer:<chatID>`).
     public static let chatAnswerPrefix = "chat-answer:"
+    /// Refreshes account limits on the Mac; `input` optionally names a provider (`codex`, `claude`, `antigravity`), nil refreshes all installed providers.
+    public static let refreshAccountLimits = "refresh_account_limits"
+    /// Synthetic chat column prefix for account limit refresh commands (`account-limits:<provider|all>`).
+    public static let accountLimitsChatPrefix = "account-limits:"
+    public static let allAccountLimits = "all"
     public var action: String
     public var job: String?
     public var card: String?
