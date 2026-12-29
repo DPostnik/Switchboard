@@ -20,6 +20,7 @@ struct RemoteChatCacheKey: Equatable {
     var activityStatus: String?
     var runningSince: Date?
     var turnProgress: TurnProgressState?
+    var plan: RemoteChatPlan?
     var crossReviewTitles: [String: String]
     var agent: String?
     var settings: RemoteChatSettings?
@@ -83,15 +84,21 @@ struct RemoteChatCacheKey: Equatable {
         for chat in listedChats {
             activeSnapshotIDs.insert(chat.id)
             let messages: [TranscriptItem]
-            if chat.id == chatID { messages = items }
-            else {
+            let plan: RemoteChatPlan?
+            if chat.id == chatID {
+                messages = items
+                plan = AgentPlan.latest(in: items).flatMap { RemoteChatPlan(plan: $0.plan, turnID: $0.turnID) }
+            } else {
                 // Publication runs on every model change; decode stored transcripts only when they changed.
                 let revision = await store.transcriptRevision(conversationID: chat.id)
                 if let cached = remoteHistoryCache[chat.id], cached.revision == revision, cached.session == chat.nativeSession {
                     messages = cached.messages
+                    plan = cached.plan
                 } else {
-                    messages = (try? await store.recentMessages(conversationID: chat.id, limit: 20)) ?? []
-                    remoteHistoryCache[chat.id] = (revision, chat.nativeSession, messages)
+                    let stored = try? await store.recentMessagesAndPlan(conversationID: chat.id, limit: 20)
+                    messages = stored?.messages ?? []
+                    plan = stored?.plan.flatMap { RemoteChatPlan(plan: $0.plan, turnID: $0.turnID) }
+                    remoteHistoryCache[chat.id] = (revision, chat.nativeSession, messages, plan)
                 }
             }
             let chatPending = pendingByChat[chat.id] ?? []
@@ -194,6 +201,7 @@ struct RemoteChatCacheKey: Equatable {
                 activityStatus: activityStatus,
                 runningSince: runningSince,
                 turnProgress: turnProgress,
+                plan: plan,
                 crossReviewTitles: crossReviewTitles,
                 agent: agent,
                 settings: settings,
@@ -250,6 +258,7 @@ struct RemoteChatCacheKey: Equatable {
                 )
             }
             if chat.isScheduledRecord { remote.readOnly = true; remote.supportsPhotos = false }
+            remote.plan = plan
             remote.agent = agent
             remote.settings = settings
             if !chatHandoffs.isEmpty { remote.handoffs = chatHandoffs }
@@ -575,16 +584,11 @@ struct RemoteChatCacheKey: Equatable {
     static func remoteAddOnOptions(_ addOns: Set<RoleAddOn>) -> [RemoteAddOnOption] {
         RoleAddOn.allCases.filter(addOns.contains).map { RemoteAddOnOption(id: $0.rawValue, name: $0.title, summary: $0.summary, symbol: $0.symbol) }
     }
-    /// Add-ons the phone may turn on: only those the project's chat default (role and project add-ons) already grants,
-    /// so a phone's add-on never widens a chat beyond the project default (audit M3). The chat's role is the phone's own
-    /// choice (`remoteRoles`).
+    /// Add-ons the authenticated owner may assign from Switchboard Web: all `RoleAddOn` cases (`mail`, `userChrome`),
+    /// mirroring the desktop composer's "Add to the role" section (user decision 2026-12-29).
+    /// Strict Reader chats (coordinator, wakeup audit) still receive none; unknown IDs fail closed.
     func remoteAllowedAddOns(project: Project) -> Set<RoleAddOn> {
-        let base = project.chatRole(roleCatalog).profile(for: project, addOns: Self.projectAddOns(project), sharedRoots: sharedRoots, catalog: roleCatalog)
-        return Set(RoleAddOn.allCases.filter { addOn in
-            var widened = base
-            addOn.apply(to: &widened)
-            return widened == base
-        })
+        Set(RoleAddOn.allCases)
     }
     /// The add-ons a phone command asks for, or nil when it names none. Unknown ids and add-ons outside `allowed` fail closed.
     func remoteAddOns(_ options: RemoteChatOptions?, allowed: Set<RoleAddOn>) throws -> Set<RoleAddOn>? {
@@ -628,8 +632,8 @@ struct RemoteChatCacheKey: Equatable {
                 && !anyPending && !anyQueued,
             // One role leaves the phone nothing to choose: the role of a strict Reader is fixed.
             projectRole: projectRole.id, roles: chat.isStrictReader ? [RemoteRoleOption(id: role.id, name: role.title)] : roles ?? remoteRoles(),
-            // Turning off is always allowed; turning on only within the project default.
-            addOns: Self.remoteAddOnOptions(chat.isWakeupAudit ? [] : (allowedAddOns ?? remoteAllowedAddOns(project: project)).union(addOns)), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns(project)))
+            // Strict Reader chats (coordinator, wakeup audit) receive no add-ons; all other chats offer every RoleAddOn.
+            addOns: Self.remoteAddOnOptions(chat.isStrictReader ? [] : (allowedAddOns ?? remoteAllowedAddOns(project: project)).union(addOns)), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns(project)))
     }
     func remoteModel(_ options: RemoteChatOptions, agent: AgentConnectionID?) throws -> AgentModelInfo {
         guard let model = agentState(agent).models.first(where: { $0.id == options.model }) else { throw RemoteFailure.invalidCommand }

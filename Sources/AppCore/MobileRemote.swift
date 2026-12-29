@@ -681,6 +681,8 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var unreadCompletionID: String?
     /// Live turn progress digest and checklist while running; absent on older hosts or idle chats.
     public var progress: RemoteTurnProgress?
+    /// The chat's latest agent plan, also while idle; nil on older hosts or without a plan.
+    public var plan: RemoteChatPlan?
     /// Persistent `/cross-review` stage tracker; stays present across stops and restarts until dismissed.
     public var crossReview: RemoteCrossReview?
     /// Pending handoff confirmation cards staged by `prepare_handoff`; nil on older hosts or when empty.
@@ -810,6 +812,34 @@ public struct RemoteTurnProgress: Codable, Sendable, Equatable {
         )
     }
 }
+/// The bounded latest agent plan of a `RemoteChat` (optional; ignored by older clients).
+public struct RemoteChatPlan: Codable, Sendable, Equatable {
+    public struct Step: Codable, Sendable, Equatable {
+        public var title: String
+        /// `AgentPlan.Entry.Status.remoteStatus`; a string, so a future status never breaks snapshot decoding.
+        public var status: String
+        public init(title: String, status: String) { self.title = title; self.status = status }
+    }
+    public static let maxSteps = 30
+    public static let maxTitleChars = 200
+    public static let maxExplanationChars = 400
+    public var turnID: String?
+    public var explanation: String?
+    public var steps: [Step]
+
+    /// Nil when the plan has no titled step, so a cleared plan disappears.
+    public init?(plan: AgentPlan, turnID: String? = nil) {
+        let titled = plan.entries.lazy.compactMap { entry -> Step? in
+            let title = entry.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            return title.isEmpty ? nil : Step(title: String(title.prefix(Self.maxTitleChars)), status: entry.status.remoteStatus)
+        }
+        steps = Array(titled.prefix(Self.maxSteps))
+        guard !steps.isEmpty else { return nil }
+        self.turnID = turnID
+        let note = plan.explanation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        explanation = note.isEmpty ? nil : String(note.prefix(Self.maxExplanationChars))
+    }
+}
 /// A bounded cross-review progress snapshot published inside `RemoteChat` (optional; ignored by older clients).
 public struct RemoteCrossReview: Codable, Sendable, Equatable {
     public struct Stage: Codable, Sendable, Equatable {
@@ -922,8 +952,10 @@ public struct RemoteMessageImage: Codable, Sendable, Hashable, Identifiable {
     /// Opaque 64-bit FNV-1a hex digests of normalized Markdown targets (`![alt](href)` or `[label](href)`)
     /// that resolved to this image, so Web can render inline local images without exposing host paths.
     public var refs: [String]?
-    public init(id: String, name: String, mimeType: String, data: String, refs: [String]? = nil) {
-        self.id = id; self.name = name; self.mimeType = mimeType; self.data = data; self.refs = refs
+    /// `data` is the poster frame of a video; its bytes travel only as an `original:` answer.
+    public var video: Bool?
+    public init(id: String, name: String, mimeType: String, data: String, refs: [String]? = nil, video: Bool? = nil) {
+        self.id = id; self.name = name; self.mimeType = mimeType; self.data = data; self.refs = refs; self.video = video
     }
     /// Opaque 16-char lowercase hex FNV-1a 64-bit hash of a normalized Markdown target.
     public static func refHash(_ source: String) -> String {

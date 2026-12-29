@@ -7,11 +7,11 @@ import { appendDictatedText } from '../protocol/dictation'
 import { expandPastedTexts, withPastedTexts } from '../protocol/pastedText'
 import { chatKey } from '../protocol/receipts'
 import { deliveryPhase, isMessageCommand } from '../protocol/outgoing'
-import { chatModels, chatRoles, findProject } from '../protocol/snapshot'
+import { chatModels, chatRoles, findProject, toggleAddOn } from '../protocol/snapshot'
 import type { RemoteChat, RemoteChatOptions, RemoteCommand, RemoteDevice } from '../protocol/types'
 import type { EngineState, VoiceState } from '../sync/engine'
 import { AttachmentBar } from './AttachmentBar'
-import { ModelMenu, RoleMenu, effortLabel } from './ComposerMenus'
+import { ModelMenu, RoleMenu, addOnIcon, addOnTitle, effortLabel } from './ComposerMenus'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, statusTone } from './format'
 import { Icon } from './Icon'
@@ -412,21 +412,41 @@ const ChatChips = memo(function ChatChips({ engine, device, chat, disabled }: { 
   }
 
   const hint = chat.running ? s('chipBusy') : s('chipReadOnly')
-  const editableRole = canEdit && roles.length > 1 && roleID !== null
+  const addOns = settings.addOns ?? []
+  const activeAddOns = settings.options.addOns ?? settings.projectAddOns ?? []
+  const activeAddOnOptions = addOns.filter((item) => activeAddOns.includes(item.id))
+  const onToggleAddOn = (id: string) => {
+    configure({ addOns: toggleAddOn(addOns, activeAddOns, id) })
+  }
+  const editableRole = canEdit && (roles.length > 1 || addOns.length > 0) && roleID !== null
   const hasEfforts = (model?.efforts?.length ?? 0) > 0
   const editableModel = canEdit && (models.length > 1 || hasEfforts) && models.some((item) => item.id === modelID)
   const readOnlyModelLabel = modelID
     ? (currentEffort ? `${model?.name ?? modelID} · ${effortLabel(currentEffort)}` : (model?.name ?? modelID))
     : ''
+  const readOnlyRoleTitle = (full ? s('accessFull') : s('accessStandard'))
+    + (activeAddOnOptions.length > 0 ? ' · ' + activeAddOnOptions.map(addOnTitle).join(', ') : '')
+    + ' · ' + hint
 
   return (
     <>
       {editableRole ? (
-        <RoleMenu roles={roles} value={roleID} onChange={onRoleChange} disabled={disabled} />
+        <RoleMenu
+          roles={roles}
+          value={roleID}
+          onChange={onRoleChange}
+          addOns={addOns}
+          selectedAddOns={activeAddOns}
+          onToggleAddOn={onToggleAddOn}
+          disabled={disabled}
+        />
       ) : role ? (
-        <span className={'chip' + (full ? ' is-elevated' : '')} title={(full ? s('accessFull') : s('accessStandard')) + ' · ' + hint}>
+        <span className={'chip' + (full ? ' is-elevated' : '')} title={readOnlyRoleTitle}>
           <Icon name={full ? 'lockOpen' : 'lock'} size={13} label={full ? s('accessFull') : s('accessStandard')} />
           <span className="ellipsis">{role.name}</span>
+          {activeAddOnOptions.map((item) => (
+            <Icon key={item.id} name={addOnIcon(item)} size={12} />
+          ))}
         </span>
       ) : null}
       {editableModel ? (

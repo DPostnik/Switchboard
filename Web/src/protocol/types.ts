@@ -356,6 +356,8 @@ export interface RemoteImage {
   data: string
   /** Opaque FNV-1a hashes of Markdown targets (`![alt](href)` or `[label](href)`) that resolved to this image. */
   refs?: string[] | null
+  /** `data` is the poster frame of a video; the video itself comes as an original by `id`. */
+  video?: boolean | null
 }
 
 /** Who wrote a user message; absent means the user or an older Mac app. */
@@ -421,7 +423,18 @@ export interface RemoteQueuedMessage {
 
 export interface RemoteTurnProgressStep {
   title: string
-  status: 'pending' | 'in_progress' | 'completed' | string
+  status: 'pending' | 'in_progress' | 'completed' | 'skipped' | 'failed' | string
+}
+
+export interface RemoteChatPlanStep {
+  title: string
+  status: 'pending' | 'in_progress' | 'completed' | 'skipped' | 'failed' | string
+}
+
+export interface RemoteChatPlan {
+  turnID?: string | null
+  explanation?: string | null
+  steps: RemoteChatPlanStep[]
 }
 
 export interface RemoteTurnProgressCheckpoint {
@@ -749,6 +762,8 @@ export interface RemoteChat {
   unread?: boolean | null
   unreadCompletionID?: string | null
   progress?: RemoteTurnProgress | null
+  /** The latest agent plan, also while the chat is idle; absent on older hosts or without a plan. */
+  plan?: RemoteChatPlan | null
   crossReview?: RemoteCrossReview | null
   handoffs?: RemoteHandoffProposal[] | null
   handoffPlan?: RemoteHandoffPlan | null

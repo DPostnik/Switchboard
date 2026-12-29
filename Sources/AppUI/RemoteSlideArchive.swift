@@ -20,6 +20,8 @@ actor RemoteSlideArchive {
     private(set) var revision: UInt64 = 0
     private var running: [String: String] = [:]
     private var starts: [String: Start] = [:]
+    /// Scope and path -> the kept copy, so an unchanged video is hashed once.
+    private var videos: [String: (stamp: Stamp, slide: Slide)] = [:]
     private static let types = Set(["png", "jpg", "jpeg", "webp"])
     static func key(_ value: String) -> String {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -135,6 +137,43 @@ actor RemoteSlideArchive {
         }
         return Slide(id: id, name: name)
     }
+    /// Keeps the video a message links to, so an `original:` request gets it by content ID, never by path.
+    /// nil: the file is not a video of a known type or is too large to send.
+    func rememberVideo(_ source: URL, scope: String) -> Slide? {
+        let ext = source.pathExtension.lowercased()
+        let limit = RemoteAttachmentManifest.maximumOriginalBytes
+        guard let type = RemoteAttachmentManifest.videoTypes[ext], let stamp = Self.stamp(source), (1...limit).contains(stamp.size) else { return nil }
+        let folder = archive(scope)
+        let key = scope + "\n" + source.path
+        if let known = videos[key], known.stamp == stamp,
+           FileManager.default.fileExists(atPath: folder.appendingPathComponent(known.slide.id).path) { return known.slide }
+        let staged = folder.appendingPathComponent(".video-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: staged) }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            // An APFS clone takes no extra space; the hash then covers the bytes that are kept.
+            try FileManager.default.copyItem(at: source, to: staged)
+            guard let copy = Self.stamp(staged), (1...limit).contains(copy.size) else { return nil }
+            let bytes = try Data(contentsOf: staged, options: .mappedIfSafe)
+            guard RemoteAttachmentManifest.matches(bytes, type: type) else { return nil }
+            let slide = Slide(id: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() + "." + ext, name: source.lastPathComponent)
+            let file = folder.appendingPathComponent(slide.id)
+            if !FileManager.default.fileExists(atPath: file.path) { try FileManager.default.moveItem(at: staged, to: file) }
+            if videos.count >= 128 { videos.removeAll(keepingCapacity: true) }
+            videos[key] = (stamp, slide)
+            return slide
+        } catch {
+            AppLog.remote.error("Could not keep a chat video: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+    /// Size, date and inode of a regular file; nil for a symlink or anything else.
+    private static func stamp(_ file: URL) -> Stamp? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+              attrs[.type] as? FileAttributeType == .typeRegular, let size = attrs[.size] as? Int,
+              let date = attrs[.modificationDate] as? Date, let inode = attrs[.systemFileNumber] as? UInt64 else { return nil }
+        return Stamp(size: size, modified: date, inode: inode)
+    }
     func slides(scope: String, turn: String) async -> [Slide] {
         let cacheKey = SlideCacheKey(scope: scope, turn: turn)
         if let cached = slidesCache[cacheKey] { return cached }
@@ -161,7 +200,7 @@ actor RemoteSlideArchive {
         revision &+= 1
     }
     func original(scope: String, id: String) -> URL? {
-        guard id.range(of: #"^[a-f0-9]{64}\.(png|jpe?g|webp)$"#, options: .regularExpression) != nil else { return nil }
+        guard id.range(of: #"^[a-f0-9]{64}\.(png|jpe?g|webp|mp4|m4v|mov|webm)$"#, options: .regularExpression) != nil else { return nil }
         let file = archive(scope).appendingPathComponent(id)
         return FileManager.default.fileExists(atPath: file.path) ? file : nil
     }

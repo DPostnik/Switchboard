@@ -298,6 +298,91 @@ describe('clean chat and explicit project of a new chat', () => {
   })
 })
 
+describe('agent plan checklist', () => {
+  let root: Root, container: HTMLElement, engine: Engine, chats: RemoteChat[]
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    localStorage.clear()
+    setLanguage('en')
+    engine = testEngine(() => chats, new Map())
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove(); setLanguage('en') })
+
+  const planned = (id: string, steps: [string, string][], extra: Partial<RemoteChat> = {}): RemoteChat =>
+    ({ ...chat(id, 'Working'), plan: { turnID: 't', steps: steps.map(([title, status]) => ({ title, status })) }, ...extra })
+  const show = async (value: RemoteChat) => {
+    chats = [value]
+    await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+    await act(async () => root.render(<ChatView engine={engine} device={{ ...engine.getState().devices[0], snapshot: { ...engine.getState().devices[0].snapshot, chats } }} chatID={value.id} onOpen={() => {}} />))
+  }
+  const card = () => container.querySelector('.agent-plan')
+  const toggle = () => card()!.querySelector('button')!
+  const rows = () => [...card()!.querySelectorAll('li')].map((row) => [row.querySelector('[role="img"]')!.getAttribute('aria-label'), row.textContent])
+
+  it('shows every step status and the explanation in both languages', async () => {
+    const value = planned('plan-all', [['A', 'completed'], ['B', 'in_progress'], ['C', 'pending'], ['D', 'skipped'], ['E', 'failed'], ['F', 'from-the-future']])
+    value.plan!.explanation = 'Small steps'
+    await show(value)
+    expect(toggle().textContent).toBe('Plan · 1 of 6')
+    expect(card()!.querySelector('.agent-plan-explanation')!.textContent).toBe('Small steps')
+    expect(rows()).toEqual([['done', 'A'], ['in progress', 'B'], ['to do', 'C'], ['skipped', 'D'], ['failed', 'E'], ['to do', 'F']])
+    setLanguage('ru')
+    await show(value)
+    expect(toggle().textContent).toBe('План · 1 из 6')
+    expect(rows().map(([label]) => label)).toEqual(['выполнено', 'в работе', 'впереди', 'пропущено', 'ошибка', 'впереди'])
+  })
+
+  it('follows live steps, stays after the turn and collapses when nothing is left', async () => {
+    await show(planned('plan-live', [['A', 'in_progress'], ['B', 'pending']], { running: true }))
+    expect(rows()).toEqual([['in progress', 'A'], ['to do', 'B']])
+    await show(planned('plan-live', [['A', 'completed'], ['B', 'in_progress']], { running: true }))
+    expect(rows()).toEqual([['done', 'A'], ['in progress', 'B']])
+    await show(planned('plan-live', [['A', 'completed'], ['B', 'in_progress']]))
+    expect(toggle().getAttribute('aria-expanded')).toBe('true')
+    await show(planned('plan-live', [['A', 'completed'], ['B', 'skipped']]))
+    expect(toggle().getAttribute('aria-expanded')).toBe('false')
+    expect(toggle().textContent).toBe('Plan · 1 of 2')
+    await show(planned('plan-live', []))
+    expect(card()).toBeNull()
+  })
+
+  it('previews the active step when collapsed and keeps the choice of each chat', async () => {
+    const one = planned('plan-one', [['A', 'completed'], ['B', 'in_progress']])
+    await show(one)
+    await act(async () => toggle().click())
+    expect(toggle().getAttribute('aria-expanded')).toBe('false')
+    expect(toggle().title).toBe('Expand plan')
+    expect(card()!.querySelector('.agent-plan-active')!.textContent).toBe('B')
+    expect(rows()).toEqual([])
+    await show(planned('plan-two', [['C', 'pending']]))
+    expect(toggle().getAttribute('aria-expanded')).toBe('true')
+    await show(chat('plan-none', 'No plan'))
+    expect(card()).toBeNull()
+    await show(one)
+    expect(toggle().getAttribute('aria-expanded')).toBe('false')
+    await act(async () => toggle().click())
+    expect(rows()).toHaveLength(2)
+  })
+
+  it('leaves the steps to the progress card only when the host sends no plan', async () => {
+    const steps = [{ title: 'A', status: 'completed' }, { title: 'B', status: 'failed' }]
+    const progress = { turnID: 't', current: 'Checking', done: [], steps }
+    const value = planned('plan-progress', [['A', 'completed'], ['B', 'failed']], { running: true, progress })
+    await show(value)
+    await act(async () => container.querySelector<HTMLButtonElement>('.turn-progress .turn-progress-toggle')!.click())
+    expect(container.querySelectorAll('.turn-progress-step')).toHaveLength(0)
+    expect(container.querySelector('.turn-progress .turn-progress-badge')).toBeNull()
+    expect(rows()).toHaveLength(2)
+    await show({ ...value, plan: undefined })
+    expect(card()).toBeNull()
+    expect(container.querySelector('.turn-progress .turn-progress-badge')!.textContent).toBe('1/2')
+    expect([...container.querySelectorAll('.turn-progress-step')].map((step) => step.className)).toEqual(['turn-progress-step completed', 'turn-progress-step failed'])
+  })
+})
+
 describe('inline local markdown images and gallery parity', () => {
   it('renders inline local markdown images and opens the gallery lightbox across message and chat', async () => {
     ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true

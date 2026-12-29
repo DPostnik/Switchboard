@@ -227,10 +227,14 @@ struct AutonomyBacklogRunsView: View {
                     .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id)).fixedSize()
                     .help(L10n.text("Задача меняет защищённые файлы, поэтому сама она не запустится. Координатор получит её и подготовит запуск.",
                                     "The item changes protected files, so it does not start by itself. The coordinator gets it and prepares the launch."))
+            } else if Self.isFixAndMerge(run) {
+                Button(Self.retryTitle(run)) { perform(id) { _ = try await executor.fixAndMergeWithAgent(id) } }
+                    .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id)).fixedSize()
+                    .help(Self.retryHelp(run))
             } else if run.state.isRetryable {
                 Button(Self.retryTitle(run)) { perform(id) { try await executor.retryRun(id) } }
                     .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id)).fixedSize()
-                    .help(L10n.text("Начнёт заново в новой копии от текущей основной ветки.", "Starts again in a new checkout from the current base branch."))
+                    .help(Self.retryHelp(run))
             }
             chatButton(run)
             // One primary action; the rarer and riskier ones wait behind "…" (Daniil, 2026-12-28).
@@ -284,7 +288,7 @@ struct AutonomyBacklogRunsView: View {
         Text(verbatim: text).font(.ui(.caption).weight(.medium)).foregroundStyle(AppPalette.attentionInk).lineLimit(1).truncationMode(.middle)
             .padding(.horizontal, .ui(8)).padding(.vertical, .ui(1)).background(AppPalette.attentionWash, in: Capsule()).help(Text(verbatim: text))
     }
-    private func errorText(_ id: UUID) -> some View { errorText(errors[id]) }
+    private func errorText(_ id: UUID) -> some View { errorText(errors[id] ?? executor.actionErrors[id]) }
     @ViewBuilder private func errorText(_ error: String?) -> some View {
         if let error {
             Text(verbatim: error).font(.ui(.caption)).foregroundStyle(AppPalette.problemInk).fixedSize(horizontal: false, vertical: true)
@@ -457,10 +461,20 @@ struct AutonomyBacklogRunsView: View {
         }
     }
     /// An agent may repair whatever stopped the run, unless it touched files that only the user may change.
-    static func retryTitle(_ run: AutonomyBacklogRun, language: AppLanguage = L10n.language) -> String {
+    static func isFixAndMerge(_ run: AutonomyBacklogRun) -> Bool {
         let blocked: [AutonomyBacklogQuarantineReason] = [.protectedPathsPredicted, .protectedPathViolation, .cloneTampered, .unsafeFiles]
         return run.state == .quarantined && !(run.quarantineReason.map(blocked.contains) ?? false)
-            ? L10n.text("Починить и слить агентом", "Fix & Merge with Agent", language: language) : L10n.text("Повторить", "Retry", language: language)
+    }
+    static func retryTitle(_ run: AutonomyBacklogRun, language: AppLanguage = L10n.language) -> String {
+        isFixAndMerge(run)
+            ? L10n.text("Починить и слить агентом", "Fix & Merge with Agent", language: language)
+            : L10n.text("Повторить", "Retry", language: language)
+    }
+    static func retryHelp(_ run: AutonomyBacklogRun, language: AppLanguage = L10n.language) -> String {
+        isFixAndMerge(run)
+            ? L10n.text("Откроет новый чат агента в рабочей копии с инструкциями для исправления, проверки и слияния ветки.",
+                        "Opens a new agent chat in the checkout with instructions to fix, verify, and merge the branch.", language: language)
+            : L10n.text("Начнёт заново в новой копии от текущей основной ветки.", "Starts again in a new checkout from the current base branch.", language: language)
     }
     static func failureNote(_ detail: String, language: AppLanguage = L10n.language) -> String {
         L10n.text("Ошибка: \(detail)", "Error: \(detail)", language: language)

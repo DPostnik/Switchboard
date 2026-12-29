@@ -201,6 +201,7 @@ private func interaction(_ kind: AgentInteraction.Kind) -> AgentInteraction {
     def recorded():
         return [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
     turns = 0
+    threads = 0
     refusal = pathlib.Path(os.environ['CODEX_HOME']) / 'refuse-interrupt'
     for line in sys.stdin:
         m = json.loads(line)
@@ -214,6 +215,9 @@ private func interaction(_ kind: AgentInteraction.Kind) -> AgentInteraction {
             record(m)
             print(json.dumps({'id': m['id'], 'error': {'code': -32603, 'message': 'fixture refuses'}}), flush=True)
             continue
+        if method == 'thread/start':
+            threads += 1
+            result = {'thread': {'id': 'thread-' + str(threads)}}
         if method == 'turn/start':
             turns += 1
             result = {'turn': {'id': 'v' + str(turns)}}
@@ -390,46 +394,52 @@ private func interaction(_ kind: AgentInteraction.Kind) -> AgentInteraction {
     }
 }
 
-@Test @MainActor func phoneAddOnsStayWithinTheProjectDefaultAndOlderPhonesKeepThem() async throws {
+@Test @MainActor func phoneAddOnsMirrorDesktopComposerAndFailClosedOnUnknownOrStrictReader() async throws {
     try await withWorkingChat { model, _, store, project in
         let owner = UUID().uuidString, device = UUID().uuidString
-        // Editor projects grant neither connectors nor the user's Chrome: the phone may not turn them on.
+        // Even on an Editor project without default add-ons, the web owner can assign Mail and My Chrome,
+        // mirroring the Mac composer's "Add to the role" menu.
         var settings = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.settings)
-        #expect(settings.addOns == [] && settings.options.addOns == [] && settings.projectAddOns == [])
-        #expect(await model.remoteSnapshot(projects: [project.id.uuidString]).projects.first?.settings?.addOns == [])
-        var change = settings.options; change.addOns = [RoleAddOn.mail.rawValue]
+        #expect(settings.addOns?.map(\.id) == [RoleAddOn.mail.rawValue, RoleAddOn.userChrome.rawValue])
+        #expect(settings.addOns?.first?.name == RoleAddOn.mail.title)
+        #expect(settings.options.addOns == [] && settings.projectAddOns == [])
+        #expect(await model.remoteSnapshot(projects: [project.id.uuidString]).projects.first?.settings?.addOns?.map(\.id) == [RoleAddOn.mail.rawValue, RoleAddOn.userChrome.rawValue])
+        // Unknown add-on IDs still fail closed.
+        var change = settings.options; change.addOns = [RoleAddOn.userChrome.rawValue, "future-add-on"]
         await #expect(throws: RemoteFailure.self) { try await model.executeRemote(.configure(owner: owner, device: device, project: project.id.uuidString, chat: "t", options: change, expected: settings)) }
-        // An Operator project already allows everything an add-on adds.
-        model.state.projects[0].chatRoleID = AgentRoleID.fullOperator
-        model.state.projects[0].chatRoleAddOns = [RoleAddOn.mail.rawValue]
-        settings = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.settings)
-        #expect(settings.addOns?.map(\.id) == [RoleAddOn.mail.rawValue, RoleAddOn.userChrome.rawValue] && settings.projectAddOns == [RoleAddOn.mail.rawValue])
-        #expect(settings.addOns?.first?.name == RoleAddOn.mail.title && settings.options.addOns == [RoleAddOn.mail.rawValue])
-        change = settings.options; change.addOns = [RoleAddOn.userChrome.rawValue, "future-add-on"]
-        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(.configure(owner: owner, device: device, project: project.id.uuidString, chat: "t", options: change, expected: settings)) }
-        change.addOns = [RoleAddOn.userChrome.rawValue]
-        var stale = settings; stale.options.addOns = []
+        // Stale expected add-ons fail closed.
+        change.addOns = [RoleAddOn.mail.rawValue, RoleAddOn.userChrome.rawValue]
+        var stale = settings; stale.options.addOns = [RoleAddOn.mail.rawValue]
         await #expect(throws: RemoteFailure.self) { try await model.executeRemote(.configure(owner: owner, device: device, project: project.id.uuidString, chat: "t", options: change, expected: stale)) }
+        // Turning on Mail and My Chrome persists to the chat.
         #expect(try await model.executeRemote(.configure(owner: owner, device: device, project: project.id.uuidString, chat: "t", options: change, expected: settings)) == "submitted")
-        #expect(try await store.load().chats.first?.roleAddOns == [RoleAddOn.userChrome.rawValue])
+        #expect(try await store.load().chats.first?.roleAddOns == [RoleAddOn.mail.rawValue, RoleAddOn.userChrome.rawValue])
         // A phone that knows nothing about add-ons changes the model or role and leaves the add-ons as they are.
         settings = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.settings)
         var older = settings; older.options.addOns = nil
         #expect(try await model.executeRemote(.configure(owner: owner, device: device, project: project.id.uuidString, chat: "t",
                                                          options: RemoteChatOptions(model: "fixture-model", role: AgentRoleID.reader), expected: older)) == "submitted")
-        #expect(model.state.chats.first?.roleID == AgentRoleID.reader && model.state.chats.first?.roleAddOns == [RoleAddOn.userChrome.rawValue])
-        // Back on an Editor project the add-on already on stays selectable (to turn it off), nothing else is offered.
-        model.state.projects[0].chatRoleID = AgentRoleID.editor; model.state.projects[0].chatRoleAddOns = nil
+        #expect(model.state.chats.first?.roleID == AgentRoleID.reader && model.state.chats.first?.roleAddOns == [RoleAddOn.mail.rawValue, RoleAddOn.userChrome.rawValue])
+        // Turning add-ons off persists an empty explicit list.
         settings = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.settings)
-        #expect(settings.addOns?.map(\.id) == [RoleAddOn.userChrome.rawValue])
         change = settings.options; change.addOns = []
         #expect(try await model.executeRemote(.configure(owner: owner, device: device, project: project.id.uuidString, chat: "t", options: change, expected: settings)) == "submitted")
         #expect(model.state.chats.first?.roleAddOns == [])
-        // A new chat may name add-ons within the project default only.
-        let raised = RemoteCommand.newChat(owner: owner, device: device, project: project.id.uuidString, text: "New",
-                                           options: RemoteChatOptions(model: "fixture-model", addOns: [RoleAddOn.mail.rawValue]))
-        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(raised) }
+        // A new chat may assign Mail and My Chrome directly, while unknown IDs fail closed.
+        let badNewChat = RemoteCommand.newChat(owner: owner, device: device, project: project.id.uuidString, text: "Bad",
+                                               options: RemoteChatOptions(model: "fixture-model", addOns: ["future-add-on"]))
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(badNewChat) }
         #expect(model.state.chats.count == 1)
+        let goodNewChat = RemoteCommand.newChat(owner: owner, device: device, project: project.id.uuidString, text: "With connectors",
+                                                options: RemoteChatOptions(model: "fixture-model", addOns: [RoleAddOn.mail.rawValue, RoleAddOn.userChrome.rawValue]))
+        #expect(try await model.executeRemote(goodNewChat) == "submitted")
+        #expect(model.state.chats.first(where: { $0.id == goodNewChat.chat })?.roleAddOns == [RoleAddOn.mail.rawValue, RoleAddOn.userChrome.rawValue])
+        // Strict Reader chats (coordinator / wakeup audit) still advertise no add-ons and refuse add-on changes.
+        model.state.chats[0].coordinator = true
+        let strictSettings = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first(where: { $0.id == "t" })?.settings)
+        #expect(strictSettings.addOns == [] && strictSettings.options.addOns == [])
+        var strictChange = strictSettings.options; strictChange.addOns = [RoleAddOn.mail.rawValue]
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(.configure(owner: owner, device: device, project: project.id.uuidString, chat: "t", options: strictChange, expected: strictSettings)) }
     }
 }
 

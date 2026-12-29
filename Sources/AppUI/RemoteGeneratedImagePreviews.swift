@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import os
 import ImageIO
@@ -22,18 +23,20 @@ actor RemoteGeneratedImagePreviews {
         let id: String
         let name: String
         var refs: [String] = []
+        var video = false
     }
     /// Raw JPEG byte budget shared across all previews in a single message so base64 + JSON metadata stays safely
     /// under Supabase's 530,000-byte `remote_web_images_bounded` constraint even with 16 images.
     static let messageRawBudget = 360_000
     static let maxEncodedImagesJSONBytes = 520_000
     static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "tiff", "tif", "bmp", "webp"]
+    static func isVideo(_ url: URL) -> Bool { RemoteAttachmentManifest.videoTypes[url.pathExtension.lowercased()] != nil }
     private static let markdownRefRegex = try? NSRegularExpression(
         pattern: #"(!)?\[([^\]\n]*)\]\((<[^>\n]+>|[^)\s]+)(?:\s+"[^"\n]*")?\)"#)
     private static let pathStartRegex = try? NSRegularExpression(
         pattern: #"(?:^|(?<=[\s"'(<\[]))(?:file://|~/|/)"#, options: [.anchorsMatchLines])
     private static let pathEndRegex = try? NSRegularExpression(
-        pattern: #"\.(?:png|jpe?g|gif|heic|tiff?|bmp|webp)(?![\w.])"#, options: [.caseInsensitive])
+        pattern: #"\.(?:png|jpe?g|gif|heic|tiff?|bmp|webp|mp4|m4v|mov|webm)(?![\w.])"#, options: [.caseInsensitive])
     private var cache: [String: Entry] = [:]
 
     nonisolated static func generatedImagesRoot(for session: AgentSessionReference) -> URL? {
@@ -42,7 +45,7 @@ actor RemoteGeneratedImagePreviews {
 
     func previews(text: String, session: AgentSessionReference?, scope: String? = nil, turn: String? = nil,
                   allowedRoots: [URL] = [], baseDirectory: URL? = nil,
-                  maxCount: Int? = nil, maxPerImageBytes: Int = 160 * 1024) async -> Result {
+                  maxCount: Int? = nil, maxPerImageBytes: Int = 160 * 1024, videos: Bool = false) async -> Result {
         // Every published message passes here on every publication; only slides or local image references are worth parsing.
         var result = Result()
         let limit = max(1, maxCount ?? (scope == nil ? 4 : 16))
@@ -68,6 +71,8 @@ actor RemoteGeneratedImagePreviews {
                 let resolved = sessionRoot.flatMap { Self.allowedFile(source: item.source, root: $0) }
                     ?? Self.allowedLocalFile(source: item.source, roots: allowedRoots, baseDirectory: baseDirectory)
                 guard let resolved else { continue }
+                let video = Self.isVideo(resolved)
+                if video && !videos { continue }
                 let ref = item.isMarkdown ? RemoteMessageImage.refHash(item.source) : nil
                 if let existing = indexByPath[resolved.path] {
                     if let ref, !candidates[existing].refs.contains(ref) { candidates[existing].refs.append(ref) }
@@ -75,7 +80,9 @@ actor RemoteGeneratedImagePreviews {
                 }
                 var id = RemoteSlideArchive.key(resolved.path)
                 var name = resolved.lastPathComponent
-                if let scope, let bytes = try? Data(contentsOf: resolved),
+                if video {
+                    id = await videoID(resolved, scope: scope)
+                } else if let scope, let bytes = try? Data(contentsOf: resolved),
                    let slide = try? await RemoteSlideArchive.shared.remember(bytes, name: resolved.lastPathComponent, scope: scope) {
                     id = slide.id; name = slide.name
                 }
@@ -88,13 +95,14 @@ actor RemoteGeneratedImagePreviews {
                 let pos = candidates.count
                 indexByID[id] = pos
                 indexByPath[resolved.path] = pos
-                candidates.append(Candidate(url: resolved, id: id, name: name, refs: ref.map { [$0] } ?? []))
+                candidates.append(Candidate(url: resolved, id: id, name: name, refs: ref.map { [$0] } ?? [], video: video))
             }
         }
         guard !candidates.isEmpty else { return result }
         let perImageMaxBytes = max(16 * 1024, min(maxPerImageBytes, Self.messageRawBudget / candidates.count))
         for candidate in candidates {
-            guard var image = preview(candidate.url, maxBytes: perImageMaxBytes) else {
+            guard var image = candidate.video ? await poster(candidate.url, maxBytes: perImageMaxBytes)
+                    : preview(candidate.url, maxBytes: perImageMaxBytes) else {
                 result.failed = true; continue
             }
             image.id = candidate.id
@@ -116,7 +124,7 @@ actor RemoteGeneratedImagePreviews {
     /// The history copy contains bounded JPEGs only. Transfer files expire independently.
     func received(text: String, project: UUID, chat: String, originals: Bool,
                   allowedRoots: [URL] = [], baseDirectory: URL? = nil,
-                  maxCount: Int = RemotePhoto.maximumCount, maxPerImageBytes: Int = 64 * 1024) -> Result {
+                  maxCount: Int = RemotePhoto.maximumCount, maxPerImageBytes: Int = 64 * 1024, videos: Bool = false) async -> Result {
         let hasRemotePhotos = text.contains("/remote-inbox/") || text.contains("/mobile-photos/")
         let hasLocalCandidates = !allowedRoots.isEmpty && Self.mayHaveImagePath(text)
         guard hasRemotePhotos || hasLocalCandidates else { return Result() }
@@ -178,21 +186,24 @@ actor RemoteGeneratedImagePreviews {
             for item in extracted {
                 guard let resolved = Self.allowedLocalFile(source: item.source, roots: allowedRoots, baseDirectory: baseDirectory) else { continue }
                 if resolved.path.contains("/remote-inbox/") || resolved.path.contains("/mobile-photos/") { continue }
+                let video = Self.isVideo(resolved)
+                if video && !videos { continue }
                 let ref = item.isMarkdown ? RemoteMessageImage.refHash(item.source) : nil
                 if let existing = indexByPath[resolved.path] {
                     if let ref, !localCandidates[existing].refs.contains(ref) { localCandidates[existing].refs.append(ref) }
                     continue
                 }
-                let id = "local-" + RemoteSlideArchive.key(resolved.path)
-                if images.contains(where: { $0.id == id }) { continue }
+                let id = video ? await videoID(resolved, scope: project.uuidString + "/" + chat) : "local-" + RemoteSlideArchive.key(resolved.path)
+                if images.contains(where: { $0.id == id }) || localCandidates.contains(where: { $0.id == id }) { continue }
                 guard images.count + localCandidates.count < limit else { failed = true; break }
                 indexByPath[resolved.path] = localCandidates.count
-                localCandidates.append(Candidate(url: resolved, id: id, name: resolved.lastPathComponent, refs: ref.map { [$0] } ?? []))
+                localCandidates.append(Candidate(url: resolved, id: id, name: resolved.lastPathComponent, refs: ref.map { [$0] } ?? [], video: video))
             }
             if !localCandidates.isEmpty {
                 let perImageMaxBytes = max(16 * 1024, min(maxPerImageBytes, Self.messageRawBudget / max(1, images.count + localCandidates.count)))
                 for candidate in localCandidates {
-                    guard var photo = preview(candidate.url, maxBytes: perImageMaxBytes) else { failed = true; continue }
+                    guard var photo = candidate.video ? await poster(candidate.url, maxBytes: perImageMaxBytes)
+                            : preview(candidate.url, maxBytes: perImageMaxBytes) else { failed = true; continue }
                     photo.id = candidate.id
                     photo.name = candidate.name
                     photo.refs = candidate.refs.isEmpty ? nil : candidate.refs
@@ -212,7 +223,7 @@ actor RemoteGeneratedImagePreviews {
         return pathEndRegex.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) != nil
     }
 
-    /// Extracts Markdown image/link targets and bare/bracketed local image paths in text order, skipping fenced and inline code.
+    /// Extracts Markdown image/link targets and bare/bracketed local image or video paths in text order, skipping fenced and inline code.
     nonisolated static func extractImageReferences(in text: String) -> [(source: String, isMarkdown: Bool)] {
         guard mayHaveImagePath(text) else { return [] }
         var fence: Substring?
@@ -261,8 +272,8 @@ actor RemoteGeneratedImagePreviews {
         return found.sorted { $0.range.location < $1.range.location }.map { ($0.source, $0.isMarkdown) }
     }
 
-    /// Resolves a local image target (absolute, `~/`, `file://`, or relative to `baseDirectory`) if and only if
-    /// it is a regular image file strictly inside one of `roots` with no symlink escape.
+    /// Resolves a local image or video target (absolute, `~/`, `file://`, or relative to `baseDirectory`) if and only if
+    /// it is a regular image or video file strictly inside one of `roots` with no symlink escape.
     nonisolated static func allowedLocalFile(source: String, roots: [URL], baseDirectory: URL? = nil) -> URL? {
         guard !roots.isEmpty else { return nil }
         var raw = source.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -292,7 +303,7 @@ actor RemoteGeneratedImagePreviews {
             }
         }
         let lexical = url.standardizedFileURL
-        guard imageExtensions.contains(lexical.pathExtension.lowercased()) else { return nil }
+        guard imageExtensions.contains(lexical.pathExtension.lowercased()) || isVideo(lexical) else { return nil }
         guard let values = try? lexical.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
               values.isSymbolicLink != true, values.isRegularFile == true else { return nil }
         let resolved = lexical.resolvingSymlinksInPath()
@@ -331,7 +342,9 @@ actor RemoteGeneratedImagePreviews {
         return resolved
     }
     nonisolated static func encodePreview(at url: URL, maxBytes: Int) -> Data? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { encodePreview($0, maxBytes: maxBytes) }
+    }
+    private nonisolated static func encodePreview(_ source: CGImageSource, maxBytes: Int) -> Data? {
         let attempts: [(Int, [Double])] = maxBytes <= 32 * 1024
             ? [(768, [0.8, 0.6, 0.4]), (512, [0.6, 0.4, 0.25]), (384, [0.5, 0.35, 0.2]), (256, [0.4, 0.2, 0.12]), (192, [0.25, 0.12])]
             : [(1024, [0.8, 0.6, 0.45]), (768, [0.7, 0.55, 0.4]), (512, [0.6, 0.4, 0.25]), (384, [0.4, 0.25, 0.15]), (256, [0.25, 0.12])]
@@ -352,6 +365,48 @@ actor RemoteGeneratedImagePreviews {
         }
         return nil
     }
+    /// The archive ID a browser can request, or an ID that no request accepts when the video cannot be sent.
+    private func videoID(_ url: URL, scope: String?) async -> String {
+        if let scope, let kept = await RemoteSlideArchive.shared.rememberVideo(url, scope: scope) { return kept.id }
+        return "video-" + RemoteSlideArchive.key(url.path)
+    }
+    /// An early frame of the video, or a plain dark frame when AVFoundation cannot read the format (WebM).
+    private func poster(_ url: URL, maxBytes: Int) async -> RemoteMessageImage? {
+        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+              let size = values.fileSize, let modified = values.contentModificationDate else { return nil }
+        let cacheKey = "\(url.path)#\(maxBytes)"
+        if let entry = cache[cacheKey], entry.modified == modified, entry.size == size { return entry.image }
+        guard let frame = await Self.frame(of: url) ?? Self.plainFrame() else { return nil }
+        let full = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(full, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, frame, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+        guard CGImageDestinationFinalize(destination), let source = CGImageSourceCreateWithData(full, nil),
+              let encoded = Self.encodePreview(source, maxBytes: maxBytes) else { return nil }
+        return remember(RemoteMessageImage(id: "", name: "", mimeType: "image/jpeg", data: encoded.base64EncodedString(), video: true),
+                        key: cacheKey, modified: modified, size: size)
+    }
+    private nonisolated static func frame(of url: URL) async -> CGImage? {
+        // A movie file can name other files and URLs as its media; only its own bytes may be read.
+        let asset = AVURLAsset(url: url, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
+        guard let duration = try? await asset.load(.duration), duration.seconds.isFinite else { return nil }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 1024, height: 1024)
+        // The first frame is often blank.
+        return try? await generator.image(at: CMTime(seconds: min(1, duration.seconds / 2), preferredTimescale: 600)).image
+    }
+    private nonisolated static func plainFrame() -> CGImage? {
+        let context = CGContext(data: nil, width: 640, height: 360, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        context?.setFillColor(red: 0.12, green: 0.12, blue: 0.13, alpha: 1)
+        context?.fill(CGRect(x: 0, y: 0, width: 640, height: 360))
+        return context?.makeImage()
+    }
+    private func remember(_ image: RemoteMessageImage, key: String, modified: Date, size: Int) -> RemoteMessageImage {
+        if cache.count >= 128 { cache.removeAll(keepingCapacity: true) }
+        cache[key] = Entry(modified: modified, size: size, image: image)
+        return image
+    }
     private func preview(_ url: URL, maxBytes: Int) -> RemoteMessageImage? {
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
               values.isRegularFile == true, let size = values.fileSize, size <= 40 * 1024 * 1024,
@@ -361,8 +416,6 @@ actor RemoteGeneratedImagePreviews {
         guard let encoded = Self.encodePreview(at: url, maxBytes: maxBytes) else { return nil }
         let attachment = RemoteMessageImage(id: url.lastPathComponent, name: url.deletingPathExtension().lastPathComponent + ".jpg",
                                             mimeType: "image/jpeg", data: encoded.base64EncodedString())
-        if cache.count >= 128 { cache.removeAll(keepingCapacity: true) }
-        cache[cacheKey] = Entry(modified: modified, size: size, image: attachment)
-        return attachment
+        return remember(attachment, key: cacheKey, modified: modified, size: size)
     }
 }

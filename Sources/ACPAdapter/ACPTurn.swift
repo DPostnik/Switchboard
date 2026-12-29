@@ -366,6 +366,8 @@ struct ACPTurn {
             let status: AgentPlan.Entry.Status = switch entry["status"].string {
             case "done", "completed": .completed
             case "in_progress": .inProgress
+            case "skipped": .skipped
+            case "failed": .failed
             default: .pending
             }
             return AgentPlan.Entry(content: title, status: status, priority: .medium)
@@ -417,7 +419,13 @@ struct ACPTurn {
     static func plan(_ update: JSONValue) -> AgentPlan {
         let entries = update["entries"].array.compactMap(ACPPlanEntry.init(json:))
         return AgentPlan(entries: entries.map { entry in
-            let status: AgentPlan.Entry.Status = switch entry.status { case "completed": .completed; case "in_progress": .inProgress; default: .pending }
+            let status: AgentPlan.Entry.Status = switch entry.status {
+            case "completed": .completed
+            case "in_progress": .inProgress
+            case "skipped": .skipped
+            case "failed": .failed
+            default: .pending
+            }
             let priority = entry.priority.flatMap(AgentPlan.Entry.Priority.init(rawValue:)) ?? .medium
             return AgentPlan.Entry(content: entry.content, status: status, priority: priority)
         })

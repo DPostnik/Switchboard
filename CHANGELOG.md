@@ -4,6 +4,17 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed Needs Attention quarantined run actions: **Fix & Merge with Agent** now launches a takeover chat in the checkout with an auto-sent prompt, logs UI actions, and surfaces errors clearly, and **Launch Manually (Full Access)** prefills the composer with full branch, worktree, commit, and quarantine context.
+- Prevent `AutonomyBacklogExecutor` from starving queued and active plans waiting in `queuedCapacityWait` by resetting expired slot reservations while no slot is free and waking the plan queue whenever a backlog run, check, or review frees a slot.
+- Switchboard Web: assign and toggle Mail and connectors (Gmail) and My Chrome directly from the role menu in existing and new chat composers, mirroring Mac settings.
+- Web: links to local videos (MP4, M4V, MOV, WebM up to 40 MB) in a chat, including the Coordinator, open in the same in-page viewer as images, with a poster, player controls and a download button; close it with the button, Escape or a click on the backdrop. Requires the `202612290001_remote_video.sql` cloud migration.
+- Web: the image and video viewer now blurs the page behind it.
+- Web chat: ordered list numbers with two or more digits are no longer cut off at the left edge.
+- Web: the agent's plan is now shown in the chat as a collapsible checklist with its progress and the current step, live while the agent works and after it stops, on phone and desktop.
+- Block archiving chats that hold a verification release slot or waitlist entry and clean up orphaned waitlist entries immediately.
+- Surface conflicting dirty files, already-published files, and stale `changelog.d/` fragments when `verify-project.py publish` cannot fast-forward local `main`, and add `verify-project.py sync-local` for safe recovery.
+- Web: persist per-project new-chat composer drafts in `localStorage` across sidebar navigation, tab switches, and page reloads until cleared or sent.
+
 - Add hardware-tiered dynamic host resource configuration (`~/Library/Caches/Switchboard/host-resources.json`, `SavedState` mirror, atomic `host_resources.py` CLI) and unified build slot-pool locking (`host_locks.py`) so high-RAM Macs scale up to 6 autonomous workers and 3 concurrent heavy builds without new Settings UI controls.
 
 - Replace hardcoded 16 GB / 2-job limits across `project_diagnostics`, `verify-project.py`, `swift-task.py`, `AutonomyLaunchGate`, backlog grooming, and parallel per-project backlog checks with slot-pool, external-CPU, memory-pressure, and free-disk gating; isolate `UserDefaults.standard` in tests and use neutral primary/built-in display wording in Main Window settings.

@@ -285,6 +285,10 @@ struct TurnProgressPanel: View {
             Image(systemName: "circle.lefthalf.filled").font(.system(size: 11)).foregroundStyle(AppPalette.attention)
         case .pending:
             Image(systemName: "circle").font(.system(size: 11)).foregroundStyle(.secondary)
+        case .skipped:
+            Image(systemName: "minus.circle").font(.system(size: 11)).foregroundStyle(.secondary)
+        case .failed:
+            Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(AppPalette.problem)
         }
     }
 }

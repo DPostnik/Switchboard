@@ -205,6 +205,16 @@ const chats: RemoteChat[] = [
         images: [...'abcdef01'].map((digit, i) => ({ id: digit.repeat(64) + '.png', name: `composer-preview-${i + 1}.png`, mimeType: 'image/png', data: sampleImageData })),
       },
     ],
+    plan: {
+      turnID: 'turn-1', explanation: 'Сначала палитра и размеры, затем экраны. Предпросмотр проверяю на тестовых данных.',
+      steps: [
+        { title: 'Изучить палитру AppPalette и боковую панель', status: 'completed' },
+        { title: 'Перенести цвета и шрифты в CSS', status: 'completed' },
+        { title: 'Сверить ленту сообщений с macOS-приложением в светлой и тёмной темах', status: 'in_progress' },
+        { title: 'Добавить режим предпросмотра', status: 'pending' },
+        { title: 'Запустить тесты и сборку', status: 'pending' },
+      ],
+    },
     audioJobs: [{ id: 'job-preview-1', stage: 'request-started', path: 'notes/2026-12-12-voice-memo.m4a' }],
     subagents: [
       { id: 'sub-1', title: 'Audit AppPalette color tokens', type: 'research', status: 'running', startedAt: ago(45), activity: 'Grep prefers-color-scheme in Web/src/styles.css', toolUses: 4, tokens: 12_400, pendingTools: ['grep_search'] },
@@ -271,6 +281,16 @@ const chats: RemoteChat[] = [
   {
     id: 'web:99999999-9999-4999-8999-999999999999', project: wiki, title: 'Sync layer: deltas, receipts and retention', running: false, supportsPhotos: true, agent: 'antigravity',
     state: { section: 'progress', reason: 'background' },
+    plan: {
+      turnID: 'turn-5',
+      steps: [
+        { title: 'Read the sync engine and the delta merge', status: 'completed' },
+        { title: 'Compare the cloud tables with the schema', status: 'completed' },
+        { title: 'Measure delta size on a large snapshot', status: 'failed' },
+        { title: 'Change the retention period', status: 'skipped' },
+        { title: 'Watch the nightly cleanup run', status: 'in_progress' },
+      ],
+    },
     messages: [
       { id: 'l1', role: 'user', text: 'Explain how the web client keeps in sync with the Mac, with the code and a table of the cloud tables.' },
       { id: 'l2', role: 'assistant', text: longAnswer },

@@ -125,14 +125,14 @@ another worktree. Nothing answers a request from this verdict yet.
 - **Legacy `AccessMode` adapter overloads removed (Wave 4A-3, 2026-12-19):** `AgentClient`,
   `CodexClient`, and `ClaudeIntegration` accept only resolved `AgentPermissionProfile`; `AccessMode`
   remains decode-only in `Models.swift`/`AgentRoles.swift`.
-- **Remote role choice & approval scopes (2026-12-01, extended 2026-12-20):** from Switchboard Web
+- **Remote role choice & approval scopes (2026-12-01, extended 2026-12-20, 2026-12-29):** from Switchboard Web
   (single authenticated owner), the user may assign any desktop composer role (Operator included) to
   a chat from its next message, and may choose desktop approval scopes (`Allow for this turn`,
-  `Allow in this chat`) only when the provider offered them (re-verified on the Mac). Regular chat
-  composer add-ons stay within project defaults; for `/handoff-plan` steps and staged handoff cards,
-  the authenticated owner on Switchboard Web may freely toggle `My Chrome` (`userChrome`) and
-  `Mail and connectors` (`mail`) just like on macOS (validated against `RoleAddOn.allCases`, unknown
-  IDs fail closed). Scheduled jobs stay within the project's job role; unknown role IDs fail closed.
+  `Allow in this chat`) only when the provider offered them (re-verified on the Mac). In regular chat
+  composers, new chats, `/handoff-plan` steps, and staged handoff cards, the authenticated owner on
+  Switchboard Web may freely toggle `My Chrome` (`userChrome`) and `Mail and connectors` (`mail`)
+  just like on macOS (validated against `RoleAddOn.allCases`; strict Reader chats receive none;
+  unknown IDs fail closed). Scheduled jobs stay within the project's job role; unknown role IDs fail closed.
 - **All projects on the web (2026-12-22):** the Mac publishes active chats of every project except
   deleted ones to the owner's Supabase and accepts the owner's web commands for them
   (`SavedState.remoteProjectIDs`); no per-project opt-in. Projects hidden in the Mac sidebar are

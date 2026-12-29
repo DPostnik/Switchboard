@@ -202,6 +202,36 @@ import Testing
         await fixture.base.remove()
     }
 
+    @Test func queuedCapacityWaitGetsAFreshSlotReservationAfterCapacityClears() async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, queue = fixture.queue, a = try fixture.previous(done: true)
+        let b = try fixture.plan("Plan B"), now = Date()
+        #expect(await fixture.enqueue(b, after: a).status == .done)
+        model.state.maxConcurrentAutonomousWorkers = 1
+        model.coordinatorAutomation.launchingCards.insert("other")
+        try await fixture.start()
+        #expect(fixture.control(b).pausedReason == .queuedCapacityWait)
+
+        // Expire the reservation window, then reset it as the backlog executor does while no slot is free.
+        #expect(queue.readyLaunchablePlanDemand(now: now) == 1)
+        #expect(queue.readyLaunchablePlanDemand(now: now.addingTimeInterval(95)) == 0)
+        queue.resetSlotReservations()
+        #expect(queue.readyLaunchablePlanDemand(now: now.addingTimeInterval(120)) == 1)
+
+        // Reconciling while all slots are still occupied also clears a stale reservation for the waiting plan.
+        #expect(queue.readyLaunchablePlanDemand(now: now.addingTimeInterval(220)) == 0)
+        await fixture.reconcile()
+        #expect(queue.readyLaunchablePlanDemand(now: now.addingTimeInterval(220)) == 1)
+
+        // An already-started plan waiting on capacity also reserves a slot.
+        let otherProject = try fixture.addProject("Other"), active = try fixture.plan("Active", project: otherProject)
+        model.mutateHandoffPlanControl(for: active.id) {
+            $0.autoAdvanceEnabled = true
+            $0.pausedReason = .queuedCapacityWait
+        }
+        #expect(queue.readyLaunchablePlanDemand(now: now.addingTimeInterval(220)) == 2)
+        await fixture.base.remove()
+    }
+
     // MARK: Claim
 
     enum Drift: CaseIterable { case dequeued, userPaused, cancelled, switchOff, edited, predecessorChanged, projectTaken }

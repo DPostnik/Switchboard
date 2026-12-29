@@ -18,7 +18,7 @@ import { ensureRootHistoryEntry, navigateToView, parseHash, type View } from './
 import { SearchForm } from './SearchForm'
 import { SettingsPage } from './SettingsPage'
 import { Sidebar } from './Sidebar'
-import { store, stored } from './storage'
+import { clearNewChatDrafts, store, stored } from './storage'
 import type { ThemeController } from './theme'
 import { ShellContext, Toolbar } from './Toolbar'
 import { formatRelative } from './format'
@@ -55,6 +55,7 @@ export function Workspace({ client, owner, lang, theme, onToggleLanguage }: Prop
     } catch {
       // Nothing was stored in private mode.
     }
+    clearNewChatDrafts()
     syncAppBadge(0)
     await purgeTranscriptCache('sign-out')
     await push.unsubscribeOnSignOut()

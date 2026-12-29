@@ -48,6 +48,17 @@ describe('snapshot delta merge', () => {
     expect(result.snapshot.chats[1].title).toBe('new a')
   })
 
+  it('takes a new plan from a delta, keeps it for unchanged chats and drops a cleared one', () => {
+    const plan = (status: string) => ({ turnID: 't', explanation: 'Why', steps: [{ title: 'Build', status }] })
+    const first = applyDelta(JSON.parse(JSON.stringify(delta(1, [chat('a', { plan: plan('in_progress') }), chat('b')], ['a', 'b']))), undefined)
+    expect(first.snapshot.chats[0].plan).toEqual(plan('in_progress'))
+    const kept = applyDelta(delta(2, [chat('b', { running: true })], ['a', 'b']), first)
+    expect(kept.snapshot.chats[0].plan).toEqual(plan('in_progress'))
+    const advanced = applyDelta(delta(3, [chat('a', { plan: plan('failed') })], ['a', 'b']), kept)
+    expect(advanced.snapshot.chats[0].plan).toEqual(plan('failed'))
+    expect(applyDelta(delta(4, [chat('a')], ['a', 'b']), advanced).snapshot.chats[0].plan).toBeUndefined()
+  })
+
   it('drops chats missing from the order and ignores order IDs without a payload', () => {
     const previous = device(5, [chat('a'), chat('b')])
     const result = applyDelta(delta(6, [], ['b', 'ghost']), previous)

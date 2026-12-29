@@ -149,6 +149,8 @@ enum CodexToolCalls {
             let status: AgentPlan.Entry.Status = switch step["status"].string {
             case "completed": .completed
             case "inProgress": .inProgress
+            case "skipped": .skipped
+            case "failed": .failed
             default: .pending
             }
             return AgentPlan.Entry(content: text, status: status)

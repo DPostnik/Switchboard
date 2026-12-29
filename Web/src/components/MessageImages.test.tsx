@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { s } from '../i18n/strings'
 import type { RemoteImage } from '../protocol/types'
 import { lightboxKey, MessageImages } from './MessageImages'
 
@@ -94,5 +95,50 @@ describe('message images', () => {
     act(() => host.querySelector<HTMLButtonElement>('.message-image-frame')!.click())
     expect(onOpen).toHaveBeenCalledWith(1)
     expect(document.querySelector('.lightbox')).toBeNull()
+  })
+})
+
+describe('videos in the lightbox', () => {
+  const id = 'a'.repeat(64) + '.mp4'
+  const video = (value = id) => ({ id: value, name: 'demo.mp4', mimeType: 'image/jpeg', data: btoa('poster'), video: true }) as RemoteImage
+  const open = async (image: RemoteImage, original?: (id: string) => Promise<Blob>) => {
+    await act(async () => root.render(<MessageImages images={[image]} original={original} />))
+    const tile = host.querySelector<HTMLButtonElement>('.message-image-frame.is-video')!
+    expect(tile.getAttribute('aria-label')).toBe(s('playVideo'))
+    await act(async () => tile.click())
+  }
+
+  it('asks the Mac for the video by its opaque ID only after a click, plays it and frees it on Escape', async () => {
+    const original = vi.fn(async () => new Blob(['video'], { type: 'video/mp4' }))
+    await act(async () => root.render(<MessageImages images={[video()]} original={original} />))
+    expect(original).not.toHaveBeenCalled()
+    await open(video(), original)
+    expect(original.mock.calls).toEqual([[id]])
+    const player = document.querySelector<HTMLVideoElement>('.lightbox video')!
+    expect(player.controls).toBe(true)
+    // Zoom does not apply, and the player keeps its own keys.
+    expect(document.querySelector('.lightbox-zoom')).toBeNull()
+    act(() => player.focus())
+    press('Space')
+    expect(document.querySelector('.lightbox')).not.toBeNull()
+    press('Escape')
+    expect(document.querySelector('.lightbox')).toBeNull()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith(player.getAttribute('src'))
+  })
+
+  it('offers another try after a failed transfer', async () => {
+    const original = vi.fn(async () => new Blob(['video'])).mockRejectedValueOnce(new Error('offline'))
+    await open(video(), original)
+    expect(document.querySelector('.lightbox-status')?.textContent).toContain(s('videoFailed'))
+    await act(async () => document.querySelector<HTMLButtonElement>('.lightbox-status button')!.click())
+    expect(document.querySelector('.lightbox video')).not.toBeNull()
+    expect(original).toHaveBeenCalledTimes(2)
+  })
+
+  it('explains a video the Mac does not send and requests nothing', async () => {
+    const original = vi.fn(async () => new Blob())
+    await open(video('video-' + 'b'.repeat(64)), original)
+    expect(document.querySelector('.lightbox-status')?.textContent).toBe(s('videoNotSent'))
+    expect(original).not.toHaveBeenCalled()
   })
 })

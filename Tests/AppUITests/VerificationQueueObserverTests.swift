@@ -650,3 +650,128 @@ private func decodeStatus(_ json: String) throws -> VerificationStatus {
     )
     #expect(d6.incidents.isEmpty)
 }
+
+@Test func verificationPolicyPrunesArchivedWaitlistEntryEvenWhileReleaseSlotIsBusy() throws {
+    let slotID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    let archivedEntry = "11111111-1111-1111-1111-111111111111"
+    let activeEntry = "22222222-2222-2222-2222-222222222222"
+    let status = try decodeStatus("""
+    {
+      "schemaVersion": 1,
+      "tasks": [],
+      "slot_generation": 4,
+      "release_slot": {
+        "slot_id": "\(slotID)",
+        "generation": 4,
+        "holder_requester": {"antigravityConversation": "holder"},
+        "holder_title": "Active Build",
+        "batch_id": "b1",
+        "reserved_entry_id": null,
+        "stage": "building",
+        "acquired_at": 900,
+        "stage_updated_at": 900,
+        "expires_at": null,
+        "expired": false
+      },
+      "waitlist": [
+        {"id": "\(archivedEntry)", "kind": "live", "requester": {"claudeSession": "archived-sess"}, "title": "Archived Task", "queued_at": 910, "attempts": 0, "status": "waiting"},
+        {"id": "\(activeEntry)", "kind": "live", "requester": {"antigravityConversation": "active-conv"}, "title": "Active Task", "queued_at": 920, "attempts": 0, "status": "waiting"}
+      ]
+    }
+    """)
+    let decision = VerificationQueuePolicy.evaluate(
+        projectID: "proj-1",
+        status: status,
+        hostState: VerificationHostProjectState(),
+        now: 1000,
+        restartRequested: false,
+        executorLocked: true,
+        buildingFreeSince: nil,
+        resolveChat: { req in
+            if req["antigravityConversation"] == "active-conv" { return ("chat-active", false, true) }
+            return nil
+        },
+        hasQueuedLocalID: { _ in false }
+    )
+    #expect(decision.wakes.isEmpty)
+    #expect(decision.directivesChanged == true)
+    #expect(decision.updatedState.removedWaitlistIds == [archivedEntry])
+    #expect(decision.orphanedWaitlistCleanups == [.init(entryID: archivedEntry, title: "Archived Task", kind: "live")])
+}
+
+@Test @MainActor func verificationObserverBlocksArchivingQueuedChatAndCleansUpOrphanedWaitlist() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("verif-archive-\(UUID().uuidString)")
+    let verifDir = root.appendingPathComponent(".build/verification", isDirectory: true)
+    try FileManager.default.createDirectory(at: verifDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let profile = try #require(AgentIntegrationFactory.profiles.first(where: { $0.restartRequester != nil }))
+    let reqKey = try #require(profile.restartRequester?.key)
+
+    let slotID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    let waitEntryID = "22222222-2222-2222-2222-222222222222"
+    let statusURL = verifDir.appendingPathComponent("status.json")
+    try Data("""
+    {
+      "schemaVersion": 1,
+      "tasks": [],
+      "slot_generation": 2,
+      "release_slot": {
+        "slot_id": "\(slotID)",
+        "generation": 2,
+        "holder_requester": {"\(reqKey)": "holder-sess"},
+        "holder_title": "Holder Task",
+        "batch_id": "b1",
+        "reserved_entry_id": null,
+        "stage": "preparing",
+        "acquired_at": 100,
+        "stage_updated_at": 100,
+        "expires_at": 9999999999,
+        "expired": false
+      },
+      "waitlist": [
+        {"id": "\(waitEntryID)", "kind": "live", "requester": {"\(reqKey)": "waiter-sess"}, "title": "Waiter Task", "queued_at": 110, "attempts": 0, "status": "waiting"}
+      ]
+    }
+    """.utf8).write(to: statusURL)
+
+    let model = WorkspaceModel(
+        agents: [],
+        store: AppStore(file: root.appendingPathComponent("metadata.sqlite")),
+        capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+        summaryResources: nil,
+        summaryHome: root.appendingPathComponent("claude"),
+        jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
+    )
+    let project = Project(path: root.path)
+    var holderChat = Chat(id: "chat-holder", projectID: project.id, title: "Holder", model: "fixture")
+    holderChat.nativeSession = AgentSessionReference(connection: profile.connection, nativeID: "holder-sess")
+    var waiterChat = Chat(id: "chat-waiter", projectID: project.id, title: "Waiter", model: "fixture")
+    waiterChat.nativeSession = AgentSessionReference(connection: profile.connection, nativeID: "waiter-sess")
+    var idleChat = Chat(id: "chat-idle", projectID: project.id, title: "Idle", model: "fixture")
+    idleChat.nativeSession = AgentSessionReference(connection: profile.connection, nativeID: "idle-sess")
+    model.state.projects = [project]
+    model.state.chats = [holderChat, waiterChat, idleChat]
+
+    model.verificationObserver.start(model: model)
+    defer { model.verificationObserver.stop() }
+    await model.verificationObserver.reconcileAllAsync()
+
+    let holderReasonEN = model.archiveBlockReason(holderChat.id, language: .english)
+    let holderReasonRU = model.archiveBlockReason(holderChat.id, language: .russian)
+    #expect(holderReasonEN?.contains("release slot") == true)
+    #expect(holderReasonRU?.contains("слот релиза") == true)
+
+    let waiterReasonEN = model.archiveBlockReason(waiterChat.id, language: .english)
+    let waiterReasonRU = model.archiveBlockReason(waiterChat.id, language: .russian)
+    #expect(waiterReasonEN?.contains("position 1") == true)
+    #expect(waiterReasonRU?.contains("позиции 1") == true)
+    #expect(model.archiveBlockReason(idleChat.id, language: .english) == nil)
+
+    // Explicit cleanup (as called on deleteChat/archive fallback) writes removedWaitlistIds and clears the hold.
+    await model.verificationObserver.cleanupOrphanedWaitlistAsync(for: waiterChat, projectPath: root.path)
+    let directives = try JSONDecoder().decode(VerificationHostDirectives.self,
+                                              from: Data(contentsOf: verifDir.appendingPathComponent("host-directives.json")))
+    #expect(directives.removedWaitlistIds.contains(waitEntryID))
+    #expect(model.archiveBlockReason(waiterChat.id, language: .english) == nil)
+}

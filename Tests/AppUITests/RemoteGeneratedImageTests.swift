@@ -207,3 +207,75 @@ import AppCore
     #expect(RemoteMessageImage.refHash("") == "cbf29ce484222325")
     #expect(RemoteMessageImage.refHash("  </a/b%20c.png> ") == RemoteMessageImage.refHash("/a/b c.png"))
 }
+
+/// Bytes with a real MP4 header but no playable track, so the poster is the plain frame.
+private let videoBytes = Data([0, 0, 0, 24]) + Data("ftypisom".utf8) + Data(repeating: 7, count: 64)
+
+@Test func chatVideosGetAPosterAndAnOpaqueIDThatOnlyTheirChatResolves() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+    let project = root.appendingPathComponent("project")
+    try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let video = project.appendingPathComponent("demo clip.mp4")
+    try videoBytes.write(to: video)
+    let outside = root.appendingPathComponent("outside.mp4")
+    try videoBytes.write(to: outside)
+    let link = project.appendingPathComponent("escaped.mp4")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+    let projectID = UUID(), scope = projectID.uuidString + "/c1"
+    let text = "[Demo](<\(video.path)>) [Outside](\(outside.path)) [Escaped](\(link.path))"
+
+    let actor = RemoteGeneratedImagePreviews()
+    let result = await actor.previews(text: text, session: nil, scope: scope, allowedRoots: [project], baseDirectory: project, videos: true)
+    #expect(!result.failed)
+    let item = try #require(result.images.first)
+    #expect(result.images.count == 1)
+    #expect(item.video == true)
+    #expect(item.name == "demo clip.mp4")
+    #expect(item.mimeType == "image/jpeg")
+    #expect(item.refs == [RemoteMessageImage.refHash(video.path)])
+    let kept = try #require(await RemoteSlideArchive.shared.original(scope: scope, id: item.id))
+    defer { try? FileManager.default.removeItem(at: kept.deletingLastPathComponent()) }
+    #expect(try Data(contentsOf: kept) == videoBytes)
+    #expect(await RemoteSlideArchive.shared.original(scope: projectID.uuidString + "/c2", id: item.id) == nil)
+    #expect(await RemoteSlideArchive.shared.original(scope: scope, id: video.path) == nil)
+    #expect(await RemoteSlideArchive.shared.original(scope: scope, id: "../" + item.id) == nil)
+
+    // The same file in a user message is the same video.
+    let sent = await actor.received(text: "Look at \(video.path)", project: projectID, chat: "c1", originals: true,
+                                    allowedRoots: [project], baseDirectory: project, videos: true)
+    #expect(sent.images.map(\.id) == [item.id])
+
+    // Until the cloud schema takes videos, the link stays text and is not an error.
+    let old = await actor.previews(text: text, session: nil, scope: scope, allowedRoots: [project], baseDirectory: project)
+    #expect(old.images.isEmpty && !old.failed)
+}
+
+@Test func videosThatCannotBeSentGetAnIDNoRequestAccepts() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let scope = UUID().uuidString + "/c1"
+    let fake = root.appendingPathComponent("fake.mp4")
+    try Data("not a video at all".utf8).write(to: fake)
+    let large = root.appendingPathComponent("large.mp4")
+    try videoBytes.write(to: large)
+    let handle = try FileHandle(forWritingTo: large)
+    try handle.truncate(atOffset: UInt64(RemoteAttachmentManifest.maximumOriginalBytes + 1))
+    try handle.close()
+    let result = await RemoteGeneratedImagePreviews().previews(text: "[a](\(fake.path)) [b](\(large.path))", session: nil, scope: scope,
+                                                               allowedRoots: [root], baseDirectory: root, videos: true)
+    #expect(result.images.count == 2)
+    for item in result.images {
+        #expect(item.id.hasPrefix("video-"))
+        #expect(await RemoteSlideArchive.shared.original(scope: scope, id: item.id) == nil)
+    }
+}
+
+@Test func videoContainersAreCheckedByTheirFirstBytes() {
+    #expect(RemoteAttachmentManifest.matches(videoBytes, type: "video/mp4"))
+    #expect(RemoteAttachmentManifest.matches(Data([0, 0, 0, 8]) + Data("wide".utf8) + Data(count: 8), type: "video/quicktime"))
+    #expect(RemoteAttachmentManifest.matches(Data([0x1A, 0x45, 0xDF, 0xA3]) + Data(count: 8), type: "video/webm"))
+    #expect(!RemoteAttachmentManifest.matches(Data("<html></html>".utf8), type: "video/mp4"))
+    #expect(!RemoteAttachmentManifest.matches(Data("<html></html>".utf8), type: "video/webm"))
+}

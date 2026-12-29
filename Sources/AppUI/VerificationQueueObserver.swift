@@ -286,6 +286,12 @@ enum VerificationQueueIO {
     }
 }
 
+/// Whether a chat currently owns a verification queue resource that would become orphaned if archived.
+enum VerificationQueueChatHold: Equatable, Sendable {
+    case releaseSlot(stage: String)
+    case waitlist(position: Int, entryID: String)
+}
+
 /// Pure, unit-testable wake and dead-executor decision engine for one project.
 struct VerificationWakeDecision: Equatable, Sendable {
     struct Action: Equatable, Sendable {
@@ -302,9 +308,15 @@ struct VerificationWakeDecision: Equatable, Sendable {
         let generation: Int
         let waitedSeconds: Int
     }
+    struct OrphanedWaitlistCleanup: Equatable, Sendable {
+        let entryID: String
+        let title: String
+        let kind: String
+    }
     var updatedState: VerificationHostProjectState
     var wakes: [Action] = []
     var incidents: [Incident] = []
+    var orphanedWaitlistCleanups: [OrphanedWaitlistCleanup] = []
     var directivesChanged: Bool = false
 }
 
@@ -410,6 +422,7 @@ enum VerificationQueuePolicy {
                     if !state.removedWaitlistIds.contains(entry.id) {
                         state.removedWaitlistIds.append(entry.id)
                         decision.directivesChanged = true
+                        decision.orphanedWaitlistCleanups.append(.init(entryID: entry.id, title: entry.title, kind: entry.kind))
                     }
                     continue
                 }
@@ -426,6 +439,17 @@ enum VerificationQueuePolicy {
                     ))
                 }
             }
+        }
+
+        // Prune live waitlist entries whose chat was archived or deleted even while the release slot is busy,
+        // so orphaned entries are cleaned up immediately and surfaced in logs rather than dropped silently later.
+        for entry in waitlist where entry.kind == "live" && entry.status == "waiting" {
+            guard !state.removedWaitlistIds.contains(entry.id) else { continue }
+            if let resolved = resolveChat(entry.requester), resolved.isAvailable { continue }
+            state.removedWaitlistIds.append(entry.id)
+            if state.reservedWaitlist?.entry_id == entry.id { state.reservedWaitlist = nil }
+            decision.directivesChanged = true
+            decision.orphanedWaitlistCleanups.append(.init(entryID: entry.id, title: entry.title, kind: entry.kind))
         }
 
         // 2. Check whether the live release slot is open (free, reserved, expired, or force-released).
@@ -839,6 +863,7 @@ enum VerificationQueuePolicy {
             var directivesChanged = forceWritePaths.contains(path) || (now - (lastHeartbeatAt[path] ?? 0)) >= 30
             var wakesToDeliver: [VerificationWakeDecision.Action] = []
             var incidentsToReport: [VerificationWakeDecision.Incident] = []
+            var orphanedCleanups: [VerificationWakeDecision.OrphanedWaitlistCleanup] = []
 
             if let status {
                 let decision = VerificationQueuePolicy.evaluate(
@@ -868,6 +893,7 @@ enum VerificationQueuePolicy {
                 if decision.directivesChanged { directivesChanged = true }
                 wakesToDeliver = decision.wakes
                 incidentsToReport = decision.incidents
+                orphanedCleanups = decision.orphanedWaitlistCleanups
             }
 
             if stateDirty {
@@ -904,6 +930,9 @@ enum VerificationQueuePolicy {
                 lastHeartbeatAt[path] = now
             }
 
+            for cleanup in orphanedCleanups {
+                AppLog.lifecycle.notice("Removed orphaned verification waitlist entry \(cleanup.entryID, privacy: .public) (\(cleanup.kind, privacy: .public), title: \(cleanup.title, privacy: .public)) for unavailable/archived chat")
+            }
             for wake in wakesToDeliver {
                 deliverWake(wake, in: model)
             }
@@ -965,6 +994,72 @@ enum VerificationQueuePolicy {
                 .append(.init(batch_id: batchID, reason: reason, at: Date().timeIntervalSince1970))
             hostStateRevision &+= 1
             await persistHostState(hostState, revision: hostStateRevision)
+        }
+        await reconcileAllAsync(forceWritePaths: [projectPath])
+    }
+
+    // MARK: - Archive guard & orphaned waitlist cleanup
+
+    static func requester(_ info: [String: String]?, matches chat: Chat) -> Bool {
+        guard let info, !info.isEmpty else { return false }
+        if let id = info[RestartContinuation.chatKey], !id.isEmpty, id == chat.id { return true }
+        guard let session = chat.nativeSession else { return false }
+        for profile in AgentIntegrationFactory.profiles where profile.connection == session.connection {
+            if let key = profile.restartRequester?.key, info[key] == session.nativeID { return true }
+        }
+        return false
+    }
+
+    static func activeQueueHold(for chat: Chat, in snapshot: ProjectVerificationSnapshot?) -> VerificationQueueChatHold? {
+        guard let snapshot, let status = snapshot.status else { return nil }
+        if let slot = status.release_slot,
+           !snapshot.forceReleasedSlotIDs.contains(slot.slot_id),
+           requester(slot.holder_requester, matches: chat) {
+            return .releaseSlot(stage: slot.stage)
+        }
+        let activeEntries = (status.waitlist ?? []).filter {
+            VerificationStatus.isValidUUID($0.id) && !snapshot.removedWaitlistIDs.contains($0.id) && $0.status == "waiting"
+        }
+        for (index, entry) in activeEntries.enumerated() where requester(entry.requester, matches: chat) {
+            return .waitlist(position: index + 1, entryID: entry.id)
+        }
+        return nil
+    }
+
+    func activeQueueHold(chatID: String, in model: WorkspaceModel) -> VerificationQueueChatHold? {
+        guard let chat = model.chat(chatID),
+              let project = model.project(chat.projectID) else { return nil }
+        return Self.activeQueueHold(for: chat, in: snapshots[project.path])
+    }
+
+    func cleanupOrphanedWaitlist(for chat: Chat, projectPath: String) {
+        Task { [weak self] in await self?.cleanupOrphanedWaitlistAsync(for: chat, projectPath: projectPath) }
+    }
+
+    func cleanupOrphanedWaitlistAsync(for chat: Chat, projectPath: String) async {
+        await ensureHostStateLoaded()
+        guard let model, let project = model.state.projects.first(where: { $0.path == projectPath }),
+              let waitlist = snapshots[projectPath]?.status?.waitlist else { return }
+        let matching = waitlist.filter {
+            VerificationStatus.isValidUUID($0.id) && Self.requester($0.requester, matches: chat)
+        }
+        guard !matching.isEmpty else { return }
+        let projectKey = project.id.uuidString
+        var projectState = hostState.projects[projectKey] ?? VerificationHostProjectState()
+        var added: [VerificationStatus.WaitlistEntry] = []
+        for entry in matching where !projectState.removedWaitlistIds.contains(entry.id) {
+            projectState.removedWaitlistIds.append(entry.id)
+            if projectState.reservedWaitlist?.entry_id == entry.id {
+                projectState.reservedWaitlist = nil
+            }
+            added.append(entry)
+        }
+        guard !added.isEmpty else { return }
+        hostState.projects[projectKey] = projectState
+        hostStateRevision &+= 1
+        await persistHostState(hostState, revision: hostStateRevision)
+        for entry in added {
+            AppLog.lifecycle.notice("Cleaned up verification waitlist entry \(entry.id, privacy: .public) (title: \(entry.title, privacy: .public)) after archiving/deleting chat \(chat.id, privacy: .public)")
         }
         await reconcileAllAsync(forceWritePaths: [projectPath])
     }

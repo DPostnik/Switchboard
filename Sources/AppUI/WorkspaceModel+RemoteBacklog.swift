@@ -291,7 +291,8 @@ extension WorkspaceModel {
             return { await executor.stopRun(run.runID) }
         case (.ready(let branch)?, .deliver): return { try await AutonomyBacklogRunsView.deliver(branch, confirmed: true, executor: executor) }
         case (.ready(let branch)?, .discard): return { try await executor.discardRun(branch.id) }
-        case (.stopped(let run)?, .retry), (.stopped(let run)?, .fixMerge): return { try await executor.retryRun(run.runID) }
+        case (.stopped(let run)?, .retry): return { try await executor.retryRun(run.runID) }
+        case (.stopped(let run)?, .fixMerge): return { _ = try await executor.fixAndMergeWithAgent(run.runID, openChat: false) }
         case (.stopped(let run)?, .coordinator): return { _ = try await executor.routeQuarantinedRunToCoordinator(run.runID) }
         case (.stopped(let run)?, .closePending): return { try await executor.closeBacklogItemPending(run.runID) }
         case (.stopped(let run)?, .retryPublish): return { try await executor.retryUnpublishedPublish(run.runID) }

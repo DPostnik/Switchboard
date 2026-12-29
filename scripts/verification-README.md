@@ -213,7 +213,7 @@ unrelated staged, unstaged, and untracked work stays in place. The result report
 divergent history, or conflicting local edits can block synchronization.
 An exclusive durable publication attempt prevents blind push retries. `reconcile` reads
 the remote tip and can finish local synchronization for that exact published commit
-without repeating the push. Existing permissions and project restart rules still apply.
+without repeating the push. When `local_sync` is blocked by an orphaned dirty file (for example an uncommitted `CHANGELOG.md` edit from another chat), the result lists `behind_commits`, `conflicting_files`, `already_published_files`, and `stale_changelog_fragments`; run `python3 scripts/verify-project.py sync-local [--dry-run] [--prune-stale-fragments]` to inspect blockers and safely fast-forward local `main` once the conflicting file(s) are resolved without touching unrelated edits. Existing permissions and project restart rules still apply.
 
 ### Emergency slot recovery and DB backup rollback
 

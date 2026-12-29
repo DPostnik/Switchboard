@@ -352,6 +352,22 @@ with tempfile.TemporaryDirectory(prefix='context-remote-db-', dir='/tmp') as dir
         assert sql('select public.cleanup_remote_web();') == '1'
         assert sql('select count(*) from public.remote_web_messages;') == '0'
         assert sql(owner + 'select public.remote_web_version();').endswith('1')
+        # Videos travel only from the Mac; clients keep uploading audio and images. Storage itself is stubbed.
+        sql('''create schema storage; create table storage.buckets(id text, name text, public boolean, file_size_limit bigint);
+            create table storage.objects(bucket_id text, name text, metadata jsonb); alter table storage.objects enable row level security;''')
+        sql((root/'supabase/migrations/202612060001_remote_attachments.sql').read_text())
+        def attachment(direction, media, size=1000):
+            return ("insert into public.remote_attachments(id,device,project,chat,command_id,ordinal,direction,media_type,byte_count,sha256) values "
+                    f"('{uuid.uuid4()}','{device}','project','web:a','{uuid.uuid4()}',0,'{direction}','{media}',{size},'{'a' * 64}');")
+        rejects(owner + attachment('download', 'video/mp4'))
+        sql((root/'supabase/migrations/202612290001_remote_video.sql').read_text())
+        for media in ['video/mp4', 'video/quicktime', 'video/webm', 'image/png']: sql(owner + attachment('download', media))
+        sql(owner + attachment('upload', 'audio/mp4', 1073741824))
+        rejects(owner + attachment('upload', 'video/mp4'))
+        rejects(owner + attachment('download', 'video/mp4', 41943041))
+        rejects(owner + attachment('download', 'text/html'))
+        assert sql(owner + 'select public.remote_video_version();').endswith('1')
+        rejects('set role anon; select public.remote_video_version();')
         sql(owner + 'delete from public.remote_devices;')
         # Overview: `control` commands and a project list that travels only when it changed. Rows written before the
         # migration, an older Mac (always sends the list) and an older web client (reads the whole list) keep working.

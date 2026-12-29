@@ -2,6 +2,7 @@
 """Lightweight Git fixtures; no app build or shared Swift cache."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -421,6 +422,81 @@ class ChangelogFoldingTests(SnapshotFixture):
         result = snapshot.publish_plan(self.repo, plan, Path(self.temp.name) / 'attempt.json', runner=lambda args, **kwargs: subprocess.CompletedProcess(args, 0))
         self.assertEqual((result['state'], result['local_sync']['state']), ('published', 'blocked'))
         self.assertEqual(self.git('status', '--porcelain', '-uall'), ' M file\n?? changelog.d/ab.md\n')
+
+    def test_blocked_local_sync_diagnoses_orphaned_changelog_and_safe_sync_recovers(self):
+        # Simulate an archived chat leaving an uncommitted CHANGELOG.md edit in the main checkout,
+        # while two subsequent tasks publish via changelog.d fragments.
+        _, plan1 = self.plan(self.task('one', {'file': 'v1\n', 'changelog.d/e4-one.md': '- One.\n'}))
+        (self.repo / 'CHANGELOG.md').write_text(self.CHANGELOG.replace('- Old.', '- Archived chat edit.\n\n- Old.'))
+        (self.repo / 'file').write_text('v1\n')
+        (self.repo / 'changelog.d').mkdir()
+        (self.repo / 'changelog.d/e4-one.md').write_text('- One.\n')
+        (self.repo / 'unrelated.txt').write_text('keep me\n')
+        (self.repo / 'staged.txt').write_text('staged unrelated\n')
+        self.git('add', 'staged.txt')
+
+        res1 = snapshot.publish_plan(self.repo, plan1, Path(self.temp.name) / 'attempt1.json',
+                                     runner=lambda args, **kwargs: subprocess.CompletedProcess(args, 0))
+        self.assertEqual(res1['state'], 'published')
+        self.assertEqual(res1['local_sync']['state'], 'blocked')
+        self.assertEqual(res1['local_sync']['behind_commits'], 1)
+        self.assertEqual(res1['local_sync']['conflicting_files'], ['CHANGELOG.md'])
+        self.assertEqual(res1['local_sync']['already_published_files'], ['file'])
+        self.assertEqual(res1['local_sync']['stale_changelog_fragments'], ['changelog.d/e4-one.md'])
+
+        # Second publish built on plan1['head'] while local main is still at self.base.
+        t2_manifest = Path(self.temp.name) / 'm2'
+        patch2 = Path(self.temp.name) / 'p2.patch'
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / 'index'))
+            snapshot.git(self.repo, 'read-tree', plan1['head'], env=env)
+            blob = snapshot.git(self.repo, 'hash-object', '-w', '--stdin', input=b'v2\n').decode().strip()
+            frag = snapshot.git(self.repo, 'hash-object', '-w', '--stdin', input=b'- Two.\n').decode().strip()
+            snapshot.git(self.repo, 'update-index', '--add', '--cacheinfo', '100644', blob, 'file', env=env)
+            snapshot.git(self.repo, 'update-index', '--add', '--cacheinfo', '100644', frag, 'changelog.d/e4-two.md', env=env)
+            patch2.write_bytes(snapshot.git(self.repo, 'diff', '--cached', '--binary', plan1['head'], env=env))
+        snapshot.create_snapshot(self.repo, plan1['head'], [{'id': 'two', 'patch': str(patch2)}], t2_manifest)
+        snapshot.prepare_checkout(self.repo, t2_manifest / 'manifest.json')
+        plan2 = snapshot.publication_plan(self.repo, t2_manifest / 'manifest.json', {'two': 'Second'}, plan1['head'])
+        (self.repo / 'file').write_text('v2\n')
+        (self.repo / 'changelog.d/e4-two.md').write_text('- Two.\n')
+
+        res2 = snapshot.publish_plan(self.repo, plan2, Path(self.temp.name) / 'attempt2.json',
+                                     runner=lambda args, **kwargs: subprocess.CompletedProcess(args, 0))
+        self.assertEqual(res2['state'], 'published')
+        self.assertEqual(res2['local_sync']['state'], 'blocked')
+        self.assertIn('2 commit(s) behind', res2['local_sync']['reason'])
+        self.assertEqual(res2['local_sync']['behind_commits'], 2)
+        self.assertEqual(res2['local_sync']['conflicting_files'], ['CHANGELOG.md'])
+        self.assertEqual(res2['local_sync']['already_published_files'], ['file'])
+        self.assertEqual(res2['local_sync']['stale_changelog_fragments'], ['changelog.d/e4-one.md', 'changelog.d/e4-two.md'])
+
+        # sync_local_branch_safe refuses while CHANGELOG.md still has the orphaned edit.
+        blocked = snapshot.sync_local_branch_safe(self.repo, target_ref=plan2['head'], branch='main')
+        self.assertEqual(blocked['state'], 'blocked')
+        self.assertEqual(blocked['conflicting_files'], ['CHANGELOG.md'])
+        self.assertIn('CHANGELOG.md', blocked['reason'])
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+
+        # Once the orphaned CHANGELOG.md edit is restored to base, dry-run reports would_sync and sync-local fast-forwards safely.
+        (self.repo / 'CHANGELOG.md').write_text(self.CHANGELOG)
+        dry = snapshot.sync_local_branch_safe(self.repo, target_ref=plan2['head'], branch='main', dry_run=True)
+        self.assertEqual(dry['state'], 'would_sync')
+        self.assertEqual(dry['already_published_files'], ['file'])
+        self.assertEqual(dry['clean_to_update_files'], ['CHANGELOG.md'])
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+
+        synced = snapshot.sync_local_branch_safe(self.repo, target_ref=plan2['head'], branch='main', prune_stale_fragments=True)
+        self.assertEqual(synced['state'], 'synced')
+        self.assertEqual(synced['head'], plan2['head'])
+        self.assertEqual(synced['fast_forwarded_commits'], 2)
+        self.assertEqual(synced['pruned_fragments'], ['changelog.d/e4-one.md', 'changelog.d/e4-two.md'])
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), plan2['head'])
+        self.assertIn('- One.', (self.repo / 'CHANGELOG.md').read_text())
+        self.assertIn('- Two.', (self.repo / 'CHANGELOG.md').read_text())
+        self.assertEqual((self.repo / 'unrelated.txt').read_text(), 'keep me\n')
+        self.assertEqual(self.git('show', ':staged.txt'), 'staged unrelated\n')
+        self.assertEqual(self.git('status', '--porcelain', '-uall'), 'A  staged.txt\n?? unrelated.txt\n')
 
 
 if __name__ == '__main__':

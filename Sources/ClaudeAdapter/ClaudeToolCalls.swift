@@ -77,6 +77,8 @@ enum ClaudeToolCalls {
             let status: AgentPlan.Entry.Status = switch todo["status"].string {
             case "completed": .completed
             case "in_progress": .inProgress
+            case "skipped": .skipped
+            case "failed": .failed
             default: .pending
             }
             return .init(content: content, status: status)

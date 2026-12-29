@@ -249,6 +249,9 @@ export const strings = {
   role: ['Роль', 'Role'],
   roleDeveloperSummary: ['Работа в границах проекта', 'Project sandbox boundaries'],
   roleOperatorSummary: ['Полный доступ на Mac', 'Full access on Mac'],
+  addToRole: ['Добавить к роли', 'Add to the role'],
+  addOnMailSummary: ['Gmail, Календарь и другие коннекторы: чтение без вопросов, отправка и изменения с подтверждением.', 'Gmail, Calendar and other connectors: reads without prompts, sends and changes ask first.'],
+  addOnUserChromeSummary: ['Агент может работать в вашем Chrome, где вы уже вошли на сайты.', 'The agent can work in your Chrome, where you are already signed in to sites.'],
   firstMessage: ['Первое сообщение', 'First message'],
   firstMessagePlaceholder: ['Что нужно сделать?', 'What should the agent do?'],
   startChat: ['Начать чат', 'Start chat'],
@@ -272,6 +275,12 @@ export const strings = {
   openImage: ['Открыть изображение', 'Open image'],
   zoomImage: ['Увеличить изображение', 'Zoom image'],
   images: ['Изображения', 'Images'],
+  playVideo: ['Смотреть видео', 'Play video'],
+  loadingVideo: ['Загружаем видео с Mac…', 'Loading the video from the Mac…'],
+  videoFailed: ['Не удалось загрузить видео. Проверь, что Mac в сети.', 'Could not load the video. Check that the Mac is online.'],
+  videoUnplayable: ['Браузер не может воспроизвести это видео. Скачай его или открой на Mac.', 'The browser cannot play this video. Download it or open it on the Mac.'],
+  videoNotSent: ['Это видео нельзя показать здесь: оно больше 40 МБ или файл повреждён. Открой его на Mac.', 'This video cannot be shown here: it is larger than 40 MB or the file is damaged. Open it on the Mac.'],
+  tryAgain: ['Повторить', 'Try again'],
   previousImage: ['Предыдущее изображение', 'Previous image'],
   nextImage: ['Следующее изображение', 'Next image'],
   zoomIn: ['Увеличить', 'Zoom in'],
@@ -471,6 +480,16 @@ export const strings = {
   progressWaiting: ['Ход выполняется · нажми ↻ для AI-сводки', 'Turn in progress · click ↻ for AI summary'],
   progressRefresh: ['Обновить AI-сводку хода', 'Refresh AI turn summary'],
   statusProgressRefreshed: ['AI-сводка запрошена', 'AI summary requested'],
+
+  // Agent plan checklist
+  planTitle: ['План', 'Plan'],
+  planExpand: ['Развернуть план', 'Expand plan'],
+  planCollapse: ['Свернуть план', 'Collapse plan'],
+  planStepCompleted: ['выполнено', 'done'],
+  planStepInProgress: ['в работе', 'in progress'],
+  planStepPending: ['впереди', 'to do'],
+  planStepSkipped: ['пропущено', 'skipped'],
+  planStepFailed: ['ошибка', 'failed'],
 
   // Cross-review tracker
   crossReviewTitle: ['Кросс-ревью плана', 'Plan cross-review'],
@@ -721,4 +740,9 @@ export type StringKey = keyof typeof strings
 export function s(key: StringKey): string {
   const [ru, en] = strings[key]
   return t(ru, en)
+}
+
+/** The header of a plan checklist, worded as on the Mac. */
+export function agentPlanProgress(done: number, total: number): string {
+  return t(`План · ${done} из ${total}`, `Plan · ${done} of ${total}`)
 }

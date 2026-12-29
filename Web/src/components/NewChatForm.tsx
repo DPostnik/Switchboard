@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { t } from '../i18n'
 import { s } from '../i18n/strings'
 import { commands, limits, utf8Length } from '../protocol/commands'
 import { appendDictatedText } from '../protocol/dictation'
 import { withPastedTexts } from '../protocol/pastedText'
 import { creationKey } from '../protocol/receipts'
-import { newChatModels, newChatRoles } from '../protocol/snapshot'
+import { newChatModels, newChatRoles, sameAddOnSet, toggleAddOn } from '../protocol/snapshot'
 import type { RemoteDevice, RemoteProject } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { AttachmentBar } from './AttachmentBar'
@@ -16,6 +16,7 @@ import { EmptyState } from './EmptyState'
 import type { EngineLike } from './engineLike'
 import { Icon } from './Icon'
 import { submitOnEnter } from './keys'
+import { readNewChatDraft, writeNewChatDraft } from './storage'
 import { Toolbar } from './Toolbar'
 import { useAttachments } from './useAttachments'
 import { isCoarsePointer } from './useMediaQuery'
@@ -35,12 +36,26 @@ interface Props {
 export function NewChatForm({ engine, state, device, projects, project, onSelectProject, onOpen, onCancel }: Props) {
   const models = newChatModels(project)
   const { roles, defaultRole } = newChatRoles(project)
+  const key = project ? creationKey(device.id, project.id) : ''
+  const keyRef = useRef(key)
+  keyRef.current = key
   const [modelChoice, setModelChoice] = useState<{ id: string; agent: string | null } | null>(null)
   const [effortChoice, setEffortChoice] = useState<string | null>(null)
   const [roleChoice, setRole] = useState('')
-  const [text, setText] = useState('')
+  const [addOnsChoice, setAddOnsChoice] = useState<string[] | null>(null)
+  const [draftState, setDraftState] = useState(() => ({ key, text: readNewChatDraft(key) }))
+  const text = draftState.key === key ? draftState.text : readNewChatDraft(key)
+  if (draftState.key !== key) setDraftState({ key, text })
+  const setText = useCallback((next: string | ((previous: string) => string)) => {
+    const value = typeof next === 'function' ? next(readNewChatDraft(key)) : next
+    writeNewChatDraft(key, value)
+    if (key === keyRef.current) setDraftState({ key, text: value })
+  }, [key])
   const field = useRef<HTMLTextAreaElement>(null)
   useAutosize(field, text)
+  const addOns = project?.settings?.addOns ?? []
+  const projectAddOns = project?.settings?.projectAddOns ?? []
+  const selectedAddOns = addOnsChoice ?? projectAddOns
   const selectedModel =
     (modelChoice
       ? models.find((value) => value.id === modelChoice.id && (!modelChoice.agent || modelGroupKey(value) === modelChoice.agent.toLowerCase()))
@@ -58,13 +73,22 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
   const effort = (effortChoice && modelEfforts.includes(effortChoice) ? effortChoice : null) ?? defaultEffort
   const role = roles.some((value) => value.id === roleChoice) ? roleChoice : defaultRole ?? ''
   const selectProject = (id: string) => {
-    // The text stays; the role must not carry its access over to another project.
+    const nextKey = creationKey(device.id, id)
+    if (nextKey !== key) {
+      const targetDraft = readNewChatDraft(nextKey)
+      if (text !== '' && targetDraft === '') {
+        // Carry the typed message over when switching to a project without its own draft.
+        writeNewChatDraft(nextKey, text)
+        writeNewChatDraft(key, '')
+      }
+    }
+    // The role and add-ons must not carry their access over to another project.
     setModelChoice(null)
     setEffortChoice(null)
     setRole('')
+    setAddOnsChoice(null)
     onSelectProject(id)
   }
-  const key = project ? creationKey(device.id, project.id) : ''
   const voiceChatID = project ? 'create:' + project.id.toLowerCase() : ''
   const blocked = key ? engine.isBlocked(key) : true
   const macOnline = state.macs.has(device.id.toLowerCase())
@@ -86,18 +110,26 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (!project || !model || !hasContent || blocked || attachments.loading || tooLong || voiceActiveHere) return
+    const submitKey = key
     const sentPhotos = attachments.photos
     const sentOriginal = attachments.original
     const sentTexts = attachments.pastedTexts
     const command = await engine.perform((owner) => {
       const explicitEffort = effort && effort !== selectedModel?.defaultEffort ? effort : null
-      const value = commands.create({ owner, device: device.id, project: project.id }, body, { model, effort: explicitEffort, role: role || null })
+      const explicitAddOns = addOnsChoice != null && !sameAddOnSet(addOnsChoice, projectAddOns) ? addOnsChoice : null
+      const value = commands.create({ owner, device: device.id, project: project.id }, body, {
+        model,
+        effort: explicitEffort,
+        role: role || null,
+        addOns: explicitAddOns,
+      })
       if (sentPhotos.length) value.photos = sentPhotos
       return value
     }, attachments.upload)
     if (command) {
       attachments.clearSent(sentPhotos, sentOriginal, sentTexts)
-      setText('')
+      writeNewChatDraft(submitKey, '')
+      if (submitKey === keyRef.current) setDraftState({ key: submitKey, text: '' })
       onOpen(command.chat)
     }
   }
@@ -205,7 +237,16 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
             )}
             <div className="composer-chips">
               {roles.length > 0 && (
-                <RoleMenu roles={roles} value={role} onChange={setRole} disabled={blocked} />
+                <RoleMenu
+                  roles={roles}
+                  value={role}
+                  onChange={setRole}
+                  addOns={addOns}
+                  selectedAddOns={selectedAddOns}
+                  onToggleAddOn={(id) => setAddOnsChoice((previous) => toggleAddOn(addOns, previous ?? projectAddOns, id))}
+                  closeOnToggleAddOn={false}
+                  disabled={blocked}
+                />
               )}
               <ModelMenu
                 models={models}

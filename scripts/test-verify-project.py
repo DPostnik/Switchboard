@@ -641,6 +641,21 @@ class LocalSyncNoteTests(unittest.TestCase):
         self.assertNotIn('already fast-forwarded', note)
         self.assertEqual(printed.strip(), note)
 
+    def test_blocked_sync_with_diagnostics_surfaces_conflicting_files_and_sync_local(self):
+        note, printed = self.note({'local_sync': {
+            'state': 'blocked',
+            'reason': 'Local branch main is 3 commit(s) behind abcdef123456',
+            'behind_commits': 3,
+            'conflicting_files': ['CHANGELOG.md'],
+            'already_published_files': ['a.swift', 'b.swift'],
+            'stale_changelog_fragments': ['changelog.d/e4-abc.md'],
+        }})
+        for expected in ('3 commit(s) behind', 'conflicting dirty file(s): CHANGELOG.md',
+                         '2 dirty file(s) already match published commits', '1 stale changelog.d/ fragment(s)',
+                         'verify-project.py sync-local --branch main', 'do NOT run git reset --hard'):
+            self.assertIn(expected, note)
+        self.assertEqual(printed.strip(), note)
+
 
 class SlotReclaimTests(unittest.TestCase):
     def setUp(self):

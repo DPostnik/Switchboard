@@ -14,6 +14,7 @@ import type { RemoteChat, RemoteCommand, RemoteCrossReview, RemoteCrossReviewSta
 import { dismissChatTurnNotifications } from '../pwa'
 import type { EngineState } from '../sync/engine'
 import { Composer, returnToDraft } from './Composer'
+import { AgentPlanCard } from './AgentPlanCard'
 import { DeliveryNotice, Dock, isActivePlan } from './Dock'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, formatDate, formatElapsed, formatRelative, statusTone } from './format'
@@ -484,6 +485,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
     chat.audioJobs?.length,
     chat.handoffPlan,
     chat.crossReview,
+    chat.plan,
     chat.progress?.updatedAt,
     chat.progress?.current,
     chat.progress?.steps?.length,
@@ -696,8 +698,11 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
             {chat.crossReview && (
               <CrossReviewCard engine={engine} device={device} chat={chat} review={chat.crossReview} lang={currentLang} />
             )}
+            {chat.plan && chat.plan.steps.length > 0 && (
+              <AgentPlanCard plan={chat.plan} chatID={chat.id} lang={currentLang} />
+            )}
             {chat.running && chat.progress && (
-              <TurnProgressCard engine={engine} device={device} chat={chat} progress={chat.progress} lang={currentLang} />
+              <TurnProgressCard engine={engine} device={device} chat={chat} progress={chat.progress} hideSteps={Boolean(chat.plan?.steps.length)} lang={currentLang} />
             )}
             {chat.running && <WorkingRow chat={chat} />}
           </div>
@@ -956,11 +961,12 @@ const CrossReviewCard = memo(function CrossReviewCard({ engine, device, chat, re
   )
 })
 
-/** Collapsible live turn progress card synced from the Mac during long Antigravity turns. */
-const TurnProgressCard = memo(function TurnProgressCard({ engine, device, chat, progress }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; progress: RemoteTurnProgress; lang: string }) {
+/** Collapsible live turn progress card synced from the Mac during long Antigravity turns.
+ *  `hideSteps`: the plan card above already shows them. */
+const TurnProgressCard = memo(function TurnProgressCard({ engine, device, chat, progress, hideSteps }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; progress: RemoteTurnProgress; hideSteps: boolean; lang: string }) {
   const [open, setOpen] = useState(false)
   const [requesting, setRequesting] = useState(false)
-  const steps = progress.steps ?? []
+  const steps = hideSteps ? [] : progress.steps ?? []
   const completedSteps = steps.filter((step) => step.status === 'completed').length
   const history = progress.history ?? []
   const activeStep = steps.find((step) => step.status === 'in_progress')
@@ -1176,10 +1182,10 @@ const Message = memo(function Message({ message, links: allLinks = null, author 
   const resolvedImages = useMessageImageURLs(message.images, message.imageError)
   const inlineImages = useMemo<InlineImageLookup | null>(() => {
     if (user || resolvedImages.shown.length === 0) return null
-    const byHash = new Map<string, { index: number; name: string }>()
+    const byHash = new Map<string, { index: number; name: string; video?: boolean }>()
     resolvedImages.shown.forEach((item, index) => {
       for (const ref of item.image.refs ?? []) {
-        if (!byHash.has(ref)) byHash.set(ref, { index, name: item.image.name })
+        if (!byHash.has(ref)) byHash.set(ref, { index, name: item.image.name, ...(item.image.video ? { video: true } : {}) })
       }
     })
     if (byHash.size === 0) return null

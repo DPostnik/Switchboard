@@ -658,13 +658,18 @@ button:disabled { cursor: default; }
 }
 .message-gallery img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
 .message-gallery button:focus-visible { outline: 2.5px solid var(--ring); outline-offset: 2px; }
-.message-gallery-more { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgb(0 0 0 / 0.6); color: #fff; font-size: 20px; font-weight: 600; }
+.message-gallery-more { position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center; background: rgb(0 0 0 / 0.6); color: #fff; font-size: 20px; font-weight: 600; }
 
-/* Image lightbox: dark in every theme, so the image is the brightest thing */
+/* A video poster carries a play mark; the "+N" tile covers it. */
+.is-video { position: relative; }
+.is-video::before { content: ''; position: absolute; top: 50%; left: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%; background: rgb(0 0 0 / 0.6); }
+.is-video::after { content: ''; position: absolute; top: 50%; left: 50%; margin: -9px 0 0 -6px; border-style: solid; border-width: 9px 0 9px 15px; border-color: transparent transparent transparent #fff; }
+
+/* Image and video lightbox: dark in every theme, so the media is the brightest thing */
 .lightbox {
   position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
-  background: rgb(13 13 15 / 0.95); color: #fff; outline: none; animation: fade-in 0.16s ease-out;
+  background: rgb(13 13 15 / 0.82); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); color: #fff; outline: none; animation: fade-in 0.16s ease-out;
 }
 .lightbox-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; }
 .lightbox-title { min-width: 0; font-size: 13px; font-weight: 600; }
@@ -678,6 +683,9 @@ button:disabled { cursor: default; }
 .lightbox :is(a, button):focus-visible { outline: 2.5px solid #fff; outline-offset: 2px; }
 .lightbox-canvas { position: relative; flex: 1; min-height: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; touch-action: none; user-select: none; }
 .lightbox-canvas > img { display: block; max-width: 100%; max-height: 100%; border-radius: 6px; cursor: zoom-in; }
+.lightbox-canvas > .lightbox-poster { cursor: default; }
+.lightbox-canvas > video { display: block; max-width: 100%; max-height: 100%; border-radius: 6px; background: #000; outline: none; }
+.lightbox-status { position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; max-width: calc(100% - 32px); padding: 8px 14px; border-radius: 10px; background: rgb(0 0 0 / 0.75); font-size: 13px; }
 .lightbox-canvas.zoomed > img { cursor: grab; }
 .lightbox-canvas.zoomed.dragging > img { cursor: grabbing; }
 .lightbox-arrow {
@@ -756,9 +764,35 @@ button:disabled { cursor: default; }
 .turn-progress-step.in_progress .turn-progress-step-dot { background: var(--accent-deep); opacity: 1; }
 .turn-progress-step.completed { color: var(--muted); text-decoration: line-through; }
 .turn-progress-step.completed .turn-progress-step-dot { background: var(--accent-deep); opacity: 0.7; }
+.turn-progress-step.skipped { color: var(--muted); }
+.turn-progress-step.skipped .turn-progress-step-dot { height: 2px; border-radius: 1px; margin-top: 8px; }
+.turn-progress-step.failed { color: var(--problem-ink); }
+.turn-progress-step.failed .turn-progress-step-dot { background: var(--problem); opacity: 1; }
 .turn-progress-history-item { display: flex; align-items: baseline; gap: 8px; font-size: 12px; line-height: 1.4; color: var(--ink-soft); }
 .turn-progress-elapsed { flex: none; min-width: 44px; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--muted); }
 .turn-progress-history-text { min-width: 0; }
+
+/* Agent plan checklist */
+.agent-plan {
+  margin: 4px 0 6px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border);
+  overflow: hidden;
+}
+.agent-plan-title { flex: none; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ink); }
+.agent-plan-active { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.agent-plan-bar { flex: none; width: 48px; height: 4px; margin-left: auto; border-radius: 999px; overflow: hidden; background: var(--selection); }
+.agent-plan-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--accent-deep); transition: width 160ms ease; }
+.agent-plan-explanation { margin: 0; font-size: 12px; line-height: 1.45; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-plan-step { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.4; color: var(--ink-soft); }
+.agent-plan-step .icon { flex: none; margin-top: 2px; color: var(--muted); }
+.agent-plan-step-title { min-width: 0; overflow-wrap: anywhere; }
+.agent-plan-step.completed, .agent-plan-step.skipped { color: var(--muted); }
+.agent-plan-step.completed .agent-plan-step-title { text-decoration: line-through; }
+.agent-plan-step.completed .icon { color: var(--accent-deep); }
+.agent-plan-step.in_progress { font-weight: 500; color: var(--ink); }
+.agent-plan-step.in_progress .icon { color: var(--attention); }
+.agent-plan-step.failed { color: var(--problem-ink); }
+.agent-plan-step.failed .icon { color: var(--problem); }
+@media (max-width: 640px), (pointer: coarse) { .agent-plan .turn-progress-toggle { min-height: 40px; } }
 
 /* Persistent cross-review stage tracker */
 .cross-review {
@@ -940,6 +974,8 @@ button:disabled { cursor: default; }
 .markdown h3 { font-size: 16px; font-weight: 600; margin: 14px 0 6px; }
 .markdown h4, .markdown h5, .markdown h6 { font-size: var(--fs-text); font-weight: 600; margin: 12px 0 6px; color: var(--muted); }
 .markdown ul, .markdown ol { margin: 0 0 10px; padding-left: 22px; }
+/* Reset on every list: a nested list must not inherit the width of its parent. */
+.markdown ol { --marker-digits: 1; padding-left: max(22px, calc(var(--marker-digits) * 1ch + 12px)); }
 .markdown li { margin: 4px 0; padding-left: 2px; }
 .markdown li > ul, .markdown li > ol { margin: 4px 0 0; }
 .markdown ul > li::marker { color: var(--muted-icon); }

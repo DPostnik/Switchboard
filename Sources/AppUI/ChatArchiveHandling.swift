@@ -70,6 +70,7 @@ enum ArchiveActionSource: String {
     /// Why the coordinator must leave the chat alone, or nil. It never stops a chat to archive it.
     private func archiveRefusal(_ chat: Chat, allowUnfinishedPlanStep: Bool) -> String? {
         let id = chat.id, cards = handoffProposalsByChat[id] ?? []
+        if let reason = archiveBlockReason(id) { return reason }
         if chatHasBlockingCard(id) || cards.contains(where: { !$0.isPlanStep }) {
             return L10n.text("Чат ждёт пользователя: разрешения, ответа, действия во вкладке или решения по карточке.",
                              "The chat waits for the user: an approval, an answer, an action in a tab or a decision on a card.")

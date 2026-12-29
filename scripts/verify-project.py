@@ -925,6 +925,12 @@ def main():
     publish.add_argument('--claim-expired', action='store_true', help=claim_help)
     reconcile = subs.add_parser('reconcile')
     reconcile.add_argument('batch_id')
+    sync_local = subs.add_parser('sync-local', help='diagnose or safely fast-forward local branch after a blocked local sync')
+    sync_local.add_argument('--branch', default='main')
+    sync_local.add_argument('--target', default=None, help='target commit or ref (default: origin/<branch>)')
+    sync_local.add_argument('--dry-run', action='store_true', help='report what would sync or block without changing the checkout')
+    sync_local.add_argument('--prune-stale-fragments', action='store_true',
+                            help='remove untracked changelog.d/*.md files whose bullets are already in target CHANGELOG.md')
     subs.add_parser('recover', help='mark interrupted work uncertain; never retry')
     prune_cmd = subs.add_parser('prune', help='prune old terminal batch artifacts and logs')
     prune_cmd.add_argument('--keep', type=int, default=20, help='keep up to N newest terminal batches (default: 20)')
@@ -1025,6 +1031,21 @@ def main():
                 else:
                     queue.advance_slot_stage(args.batch_id, 'publishing', now=time.time(), requester=requester)
                 emit(result)
+        elif args.action == 'sync-local':
+            from verification_snapshot import sync_local_branch_safe
+            result = sync_local_branch_safe(
+                args.repo,
+                target_ref=args.target,
+                branch=args.branch,
+                dry_run=args.dry_run,
+                prune_stale_fragments=args.prune_stale_fragments,
+            )
+            emit(result)
+            if result.get('state') == 'blocked':
+                print(f"verify-project: {result.get('reason') or 'local sync blocked'}", file=sys.stderr)
+                if result.get('next'):
+                    print(result['next'], file=sys.stderr)
+                sys.exit(1)
         elif args.action == 'fail-live':
             emit(fail_live(queue, args.batch_id, args.reason, requester=requester, directives=directives))
         elif args.action == 'confirm-live':
@@ -1743,9 +1764,31 @@ def _apply_local_sync_note(result, branch):
     if sync.get('state') in ('synced', 'fast_forwarded'):
         result['note'] = 'Local branch already fast-forwarded; do NOT run git reset --hard.'
     elif sync.get('state') == 'blocked':
-        result['note'] = (f"Published, but local branch {branch} was NOT fast-forwarded: {sync.get('reason') or 'unknown reason'}. "
-                          f'Resolve that, then run `git fetch origin {branch}` and `git merge --ff-only origin/{branch}` on {branch}; '
-                          'do NOT run git reset --hard.')
+        conflicting = sync.get('conflicting_files') or []
+        already = sync.get('already_published_files') or []
+        stale = sync.get('stale_changelog_fragments') or []
+        behind = sync.get('behind_commits')
+        details = []
+        if isinstance(behind, int) and behind > 0:
+            details.append(f'local {branch} is {behind} commit(s) behind')
+        if conflicting:
+            shown = ', '.join(conflicting[:5]) + ('…' if len(conflicting) > 5 else '')
+            details.append(f'conflicting dirty file(s): {shown}')
+        if already:
+            details.append(f'{len(already)} dirty file(s) already match published commits')
+        if stale:
+            details.append(f'{len(stale)} stale changelog.d/ fragment(s)')
+        detail_suffix = (' [' + '; '.join(details) + ']') if details else ''
+        recovery = (
+            f'Resolve the conflicting file(s), then run `python3 scripts/verify-project.py sync-local --branch {branch}` '
+            f'(or `git fetch origin {branch}` and `git merge --ff-only origin/{branch}` on {branch}); '
+            'do NOT run git reset --hard.'
+            if (conflicting or already or stale)
+            else f'Resolve that, then run `git fetch origin {branch}` and `git merge --ff-only origin/{branch}` on {branch}; '
+                 'do NOT run git reset --hard.'
+        )
+        result['note'] = (f"Published, but local branch {branch} was NOT fast-forwarded: {sync.get('reason') or 'unknown reason'}"
+                          f'{detail_suffix}. {recovery}')
         print(result['note'], file=sys.stderr, flush=True)
     else:
         result['note'] = (f'Published, but the local sync status of branch {branch} is unknown; check it with `git status` '

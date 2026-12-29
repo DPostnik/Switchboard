@@ -127,9 +127,9 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
     @discardableResult func git(_ arguments: [String], in folder: String? = nil) async throws -> String {
         try await AutonomyGit.text(["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"] + arguments, in: folder ?? repository.path)
     }
-    @discardableResult func commit(_ message: String) async throws -> String {
-        try await git(["add", "-A"]); try await git(["commit", "-q", "-m", message])
-        return try await git(["rev-parse", "HEAD"])
+    @discardableResult func commit(_ message: String, in folder: String? = nil) async throws -> String {
+        try await git(["add", "-A"], in: folder); try await git(["commit", "-q", "-m", message], in: folder)
+        return try await git(["rev-parse", "HEAD"], in: folder)
     }
     func write(_ path: String, _ text: String, in folder: String? = nil) throws {
         let target = (folder.map { URL(fileURLWithPath: $0) } ?? repository).appendingPathComponent(path)
@@ -1742,6 +1742,220 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         try await Task.sleep(for: .milliseconds(50))
         #expect(executor.run(running.runID)?.state == .running)
         gate.isOpen = true
+        await fixture.finish()
+    }
+
+    @Test func fixAndMergeWithAgentLaunchesChatWithPromptAndLogsUIAction() async throws {
+        let fixture = try await Fixture(["Web: show Mac account limits for all models"]), executor = fixture.executor, model = fixture.model
+        let run = try await fixture.store(.quarantined, title: "Web: show Mac account limits for all models", clone: true) {
+            $0.quarantineReason = .diffTooLargeForAutoPublish
+            $0.branch = "switchboard/backlog-92556ca7"
+            $0.chatID = "6FF12DA1-3E79-4DD8-8ABC-E77574D1FBFF"
+            $0.lastFailureDetail = "Diff exceeded 64 KiB auto-publish cap"
+            $0.actualChangedFiles = ["Web/src/App.tsx", "Sources/AppUI/AccountLimitsView.swift"]
+        }
+        let clone = try #require(run.clonePath)
+        try fixture.write("A.swift", "let value = 42\n", in: clone)
+        let commitSHA = try await fixture.commit("implement web account limits", in: clone)
+        try await fixture.start()
+        // Explicit user click still launches Fix & Merge even when background coordinator autonomy is off.
+        model.setCoordinatorAutonomyEnabled(false)
+
+        let chat = try #require(try await executor.fixAndMergeWithAgent(run.runID))
+        #expect(chat.worktree?.path == clone)
+        #expect(chat.worktree?.branch == "switchboard/backlog-92556ca7")
+        #expect(chat.inheritsProjectAccess == true)
+        #expect(model.chatID == chat.id)
+        #expect(executor.run(run.runID)?.quarantineReason == .userTookOver)
+        #expect(executor.actionErrors[run.runID] == nil)
+
+        let submitted = await fixture.agent.submitted.map(\.prompt)
+        #expect(submitted.count == 1)
+        let prompt = try #require(submitted.first)
+        #expect(prompt.contains("Web: show Mac account limits for all models"))
+        #expect(prompt.contains("switchboard/backlog-92556ca7"))
+        #expect(prompt.contains(clone))
+        #expect(prompt.contains(commitSHA))
+        #expect(prompt.contains("diffTooLargeForAutoPublish"))
+        #expect(prompt.contains("switchboard-chat:6FF12DA1-3E79-4DD8-8ABC-E77574D1FBFF"))
+        #expect(prompt.contains("Diff exceeded 64 KiB auto-publish cap"))
+        #expect(prompt.contains("Next steps:"))
+
+        try await fixture.eventually {
+            await model.uiActionLedger.flush()
+            let events = (try? await model.uiActionLedger.recent(days: 1)) ?? []
+            return events.contains { $0.elementID == UIElementID.autonomyRunFixMerge && $0.targetID == run.runID.uuidString && $0.outcome == "launched" }
+        }
+        await fixture.finish()
+    }
+
+    @Test func fixAndMergeWithAgentSurfacesExplicitErrorAndLogsUIActionWhenBlocked() async throws {
+        let fixture = try await Fixture(["BlockedItem"]), executor = fixture.executor, model = fixture.model
+        let run = try await fixture.store(.quarantined, title: "BlockedItem", clone: true) {
+            $0.quarantineReason = .diffTooLargeForAutoPublish
+            $0.branch = "switchboard/backlog-blocked"
+        }
+        let clone = try #require(run.clonePath)
+        // Tamper with git config so takeover must refuse and surface an explicit error instead of failing silently.
+        try Data("[core]\n\tfsmonitor = /bin/true\n".utf8).write(to: URL(fileURLWithPath: clone).appendingPathComponent(".git/config"))
+        try await fixture.start()
+
+        #expect(await failure { _ = try await executor.fixAndMergeWithAgent(run.runID) } == .protectedFiles)
+        #expect(executor.actionErrors[run.runID] == Failure.protectedFiles.localizedDescription)
+        #expect(await fixture.agent.submitted.isEmpty)
+
+        try await fixture.eventually {
+            await model.uiActionLedger.flush()
+            let events = (try? await model.uiActionLedger.recent(days: 1)) ?? []
+            return events.contains { $0.elementID == UIElementID.autonomyRunFixMerge && $0.targetID == run.runID.uuidString && $0.outcome == "error" }
+        }
+        await fixture.finish()
+    }
+
+    @Test func launchManuallyFullAccessPrefillsComposerWithFullContextAndLogsUIAction() async throws {
+        let fixture = try await Fixture(["Web: show Mac account limits for all models"]), executor = fixture.executor, model = fixture.model
+        let run = try await fixture.store(.quarantined, title: "Web: show Mac account limits for all models", clone: true) {
+            $0.quarantineReason = .diffTooLargeForAutoPublish
+            $0.branch = "switchboard/backlog-92556ca7"
+            $0.chatID = "6FF12DA1-3E79-4DD8-8ABC-E77574D1FBFF"
+            $0.evaluationSummary = "Needs manual review due to size"
+            $0.actualChangedFiles = ["Web/src/App.tsx"]
+        }
+        let clone = try #require(run.clonePath)
+        try fixture.write("A.swift", "let value = 99\n", in: clone)
+        let commitSHA = try await fixture.commit("manual takeover commit", in: clone)
+        try await fixture.start()
+
+        let chat = try await executor.launchManuallyFullAccess(run.runID)
+        #expect(chat.worktree?.path == clone)
+        #expect(chat.worktree?.branch == "switchboard/backlog-92556ca7")
+        #expect(chat.inheritsProjectAccess == true)
+        #expect(model.chatID == chat.id)
+        #expect(model.composerFocusRequest != nil)
+        #expect(await fixture.agent.submitted.isEmpty)
+
+        let draft = model.draft(chatID: chat.id)
+        #expect(draft == model.composer.text)
+        #expect(draft.contains("Web: show Mac account limits for all models"))
+        #expect(draft.contains("switchboard/backlog-92556ca7"))
+        #expect(draft.contains(clone))
+        #expect(draft.contains(commitSHA))
+        #expect(draft.contains("diffTooLargeForAutoPublish"))
+        #expect(draft.contains("Needs manual review due to size"))
+        #expect(draft.contains("Next steps:"))
+
+        try await fixture.eventually {
+            await model.uiActionLedger.flush()
+            let events = (try? await model.uiActionLedger.recent(days: 1)) ?? []
+            return events.contains { $0.elementID == UIElementID.autonomyRunLaunchManual && $0.targetID == run.runID.uuidString && $0.outcome == "launched" }
+        }
+        await fixture.finish()
+    }
+
+    @Test func quarantinedRunPromptCoversReasonsAndModes() {
+        var run = Run(itemKey: "k", projectID: UUID(), contentHash: "h", state: .quarantined, baseBranch: "main", baseSHA: "1234567890abcdef", createdAt: Date())
+        run.branch = "switchboard/backlog-92556ca7"
+        run.quarantineReason = .diffTooLargeForAutoPublish
+        run.chatID = "6FF12DA1-3E79-4DD8-8ABC-E77574D1FBFF"
+
+        let fixPrompt = Executor.quarantinedRunPrompt(run: run, title: "Web limits", projectName: "switchboard", clonePath: "/tmp/wt",
+                                                      headSHA: "65e8076abcdef", isSwitchboard: true, mode: .fixAndMerge)
+        #expect(fixPrompt.contains("Fix, verify, and merge"))
+        #expect(fixPrompt.contains("65e8076abcdef"))
+        #expect(fixPrompt.contains("diffTooLargeForAutoPublish"))
+        #expect(fixPrompt.contains("verification workflow"))
+
+        run.quarantineReason = .mergeConflict
+        let manualPrompt = Executor.quarantinedRunPrompt(run: run, title: "Web limits", projectName: "shop", clonePath: "/tmp/wt",
+                                                         headSHA: "65e8076abcdef", isSwitchboard: false, mode: .manualFullAccess)
+        #expect(manualPrompt.contains("manually with full project access"))
+        #expect(manualPrompt.contains("mergeConflict"))
+        #expect(manualPrompt.contains("Rebase or merge against the latest `main`"))
+    }
+
+    @Test func priorityQueuedPlanInCapacityWaitClaimsFreedSlotAheadOfBacklogExecutor() async throws {
+        let titles = ["One", "Two", "Three"], files = ["A.swift", "B.swift", "C.swift"]
+        let fixture = try await Fixture(titles), model = fixture.model, executor = fixture.executor
+        let gateOne = Gate(), gateTwo = Gate()
+        var now = Date()
+        model.coordinatorAutomation.clock = { now }
+        model.state.maxConcurrentAutonomousWorkers = 2
+
+        var fileOfItem: [String: String] = [:], keyOfTitle: [String: String] = [:]
+        for (title, file) in zip(titles, files) {
+            let item = try await fixture.confirm(title, files: [file])
+            fileOfItem[item.itemKey] = file
+            keyOfTitle[title] = item.itemKey
+        }
+        fixture.work = { [weak fixture] run in
+            if run.itemKey == keyOfTitle["One"] { await gateOne.pass() }
+            if run.itemKey == keyOfTitle["Two"] { await gateTwo.pass() }
+            try fixture?.edit(run, try #require(fileOfItem[run.itemKey]), "let value = 2\n")
+            return .finished
+        }
+        try await fixture.start()
+        try await fixture.eventually { fixture.worked.count == 2 }
+        #expect(model.autonomousSlotsInUse() == 2)
+
+        // Enqueue a priority plan whose predecessor chat has already finished, while both slots are full.
+        let predecessor = Chat(session: .init(connection: fixture.connection, nativeID: "pred"), projectID: fixture.project.id, title: "Done", model: "")
+        var doneChat = predecessor
+        doneChat.id = "pred-chat"
+        doneChat.lastTurnOutcome = .completed
+        doneChat.updated = now.addingTimeInterval(-AutonomyPlanQueueReconciler.chatQuiescence - 60)
+        model.state.chats.append(doneChat)
+
+        let step = HandoffPlanStep(title: "Priority step", targetProjectID: fixture.project.id, targetProjectName: fixture.project.name, prompt: "Do priority work", status: .staged)
+        let plan = HandoffPlan(sourceChatID: doneChat.id, title: "Priority Plan", steps: [step])
+        let planID = plan.id.lowercased(), stepID = step.id.lowercased()
+        try FileManager.default.createDirectory(at: model.handoffPlansDirectory, withIntermediateDirectories: true)
+        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: model.handoffPlansDirectory))
+        let proposal = HandoffProposal(id: HandoffPlan.deterministicProposalID(planID: planID, stepID: stepID), sourceChatID: doneChat.id,
+                                       targetProjectID: fixture.project.id, targetProjectName: fixture.project.name, title: step.title, prompt: step.prompt,
+                                       planID: plan.id, stepID: step.id, stepPosition: 1, totalSteps: 1)
+        try FileManager.default.createDirectory(at: model.handoffProposalDirectory, withIntermediateDirectories: true)
+        try HandoffProposalInbox.write(proposal, directory: model.handoffProposalDirectory)
+        await model.refreshHandoffProposalsAsync()
+        await model.refreshHandoffPlansAsync()
+        let role = try #require(model.roleCatalog.role(AgentRoleID.developer))
+        let digest = HandoffPlanAutoAdvance.stepDigest(for: step, agent: fixture.connection, roleID: role.id, effectiveRoleID: role.id, model: nil, effort: nil)
+        let approved = HandoffPlanApprovedStep(agent: fixture.connection, roleID: role.id, effectiveRoleID: role.id, model: nil, effort: nil,
+                                               roleProfileDigest: HandoffPlanAutoAdvance.roleProfileDigest(for: role), digest: digest)
+        model.mutateHandoffPlanControl(for: planID) {
+            $0.autoAdvanceEnabled = true
+            $0.coordinatorManagedAutoAdvance = true
+            $0.planImmutableDigest = HandoffPlanAutoAdvance.planImmutableDigest(for: plan)
+            $0.approvedSteps[stepID] = approved
+            $0.queueState = .waiting
+            $0.queuedAfterChatID = doneChat.id
+            $0.queuedForProjectID = fixture.project.id
+            $0.queuedAt = now
+            $0.userPriority = true
+            $0.pausedReason = .queuedWaiting
+        }
+
+        model.planQueue.settleDelay = .zero
+        model.planQueue.safetyInterval = .seconds(3600)
+        model.planQueue.start()
+        try await fixture.eventually { model.planQueue.isReady }
+        model.planQueue.reconcile()
+        await model.planQueue.settled()
+        #expect(model.handoffPlanControl(for: planID).pausedReason == .queuedCapacityWait)
+
+        // Wait longer than slotReservation (90s) while all slots remain occupied by backlog runs.
+        now = now.addingTimeInterval(AutonomyPlanQueueReconciler.slotReservation + 90)
+        executor.reconcile()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(fixture.worked.count == 2)
+
+        // Free one slot: the priority queued plan must claim it ahead of backlog item "Three".
+        gateOne.isOpen = true
+        try await fixture.eventually { model.handoffPlanControl(for: planID).stepChatIDs[stepID] != nil }
+        #expect(!fixture.worked.contains { $0.itemKey == keyOfTitle["Three"] })
+        #expect(model.handoffPlanControl(for: planID).queueState == nil)
+
+        gateTwo.isOpen = true
         await fixture.finish()
     }
 }

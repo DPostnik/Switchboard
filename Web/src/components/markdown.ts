@@ -1,6 +1,6 @@
 // Agent text is data: rendered as sanitized Markdown, never as HTML.
 import DOMPurify from 'dompurify'
-import { Marked, type Token, type Tokens } from 'marked'
+import { Marked, Renderer, type Token, type Tokens } from 'marked'
 import { language } from '../i18n'
 import { s } from '../i18n/strings'
 import { chatLinkID, chatLinkScheme, chatReferencePattern } from '../protocol/links'
@@ -19,7 +19,7 @@ export interface ChatLinkRender {
 
 export interface InlineImageLookup {
   /** Matches a Markdown image/link target against host-delivered images for this message. */
-  match(href: string): { index: number; name: string } | null
+  match(href: string): { index: number; name: string; video?: boolean } | null
 }
 
 /** Opaque 16-char lowercase hex FNV-1a 64-bit hash of a normalized Markdown target.
@@ -90,6 +90,12 @@ marked.use({
     html(token: Tokens.HTML | Tokens.Tag) {
       return escapeHTML(token.text)
     },
+    // The message clips its paint, so the indent must fit the widest number (see `--marker-digits` in styles.css).
+    list(token: Tokens.List) {
+      const html = Renderer.prototype.list.call(this, token)
+      const digits = String(Number(token.start) + token.items.length - 1).length
+      return token.ordered && digits > 1 ? html.replace('<ol', `<ol style="--marker-digits:${digits}"`) : html
+    },
     link(token: Tokens.Link) {
       if (token.href.trim().toLowerCase().startsWith(chatLinkScheme)) {
         // A reference in inline code inside this link must not become a nested button.
@@ -110,7 +116,7 @@ marked.use({
         const label = this.parser.parseInline(token.tokens)
         chatLinks = links
         inlineImages = images
-        return `<button type="button" class="md-image-link" data-inline-image="${matchedImage.index}" title="${escapeHTML(s('openImage'))}">${label}</button>`
+        return `<button type="button" class="md-image-link" data-inline-image="${matchedImage.index}" title="${escapeHTML(s(matchedImage.video ? 'playVideo' : 'openImage'))}">${label}</button>`
       }
       return false
     },
@@ -136,7 +142,7 @@ marked.use({
         const label = alt || matched.name || s('attachedPhoto')
         const caption = alt ? `<span class="md-image-caption">${escapeHTML(alt)}</span>` : ''
         return `<span class="md-image-wrap">`
-          + `<button type="button" class="md-image-button" data-inline-image="${matched.index}" aria-label="${escapeHTML(label)}" title="${escapeHTML(s('zoomImage'))}">`
+          + `<button type="button" class="md-image-button${matched.video ? ' is-video' : ''}" data-inline-image="${matched.index}" aria-label="${escapeHTML(label)}" title="${escapeHTML(s(matched.video ? 'playVideo' : 'zoomImage'))}">`
           + `<span class="md-image-slot" data-inline-image-slot="${matched.index}" data-inline-image-alt="${escapeHTML(label)}"></span>`
           + `</button>${caption}</span>`
       }
@@ -160,6 +166,7 @@ function purifier(): typeof DOMPurify {
   return DOMPurify
 }
 
+// DOMPurify allows `style` attributes by default; the ordered list indent (`--marker-digits`) needs that.
 const SANITIZE_OPTIONS = {
   ADD_ATTR: ['target'],
   FORBID_TAGS: ['style', 'img', 'form', 'iframe', 'video', 'audio', 'svg', 'math'],

@@ -184,6 +184,14 @@ describe('command validation mirrors RemoteCommand.validate()', () => {
     expect(addOnChange.settings?.expected?.addOns).toEqual(['browser'])
     validateCommand(addOnChange)
 
+    const createdWithAddOns = commands.create(base, 'hello', { model: 'gpt-5', role: 'developer', addOns: ['mail', 'userChrome'] })
+    expect(createdWithAddOns.settings?.options.addOns).toEqual(['mail', 'userChrome'])
+    validateCommand(createdWithAddOns)
+    const createdWithoutAddOns = commands.create(base, 'hello', { model: 'gpt-5', addOns: null })
+    expect(createdWithoutAddOns.settings?.options.addOns).toBeUndefined()
+    validateCommand(createdWithoutAddOns)
+    invalid(commands.create(base, 'hello', { model: 'gpt-5', addOns: ['mail', 'mail'] }))
+
     invalid({ ...modelChange, text: 'extra' })
     invalid({ ...modelChange, settings: { options: { model: 'gpt-5-mini' }, expectedProjectAccess: 'standard' } })
   })

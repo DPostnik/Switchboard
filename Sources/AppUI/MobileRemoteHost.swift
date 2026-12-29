@@ -158,6 +158,7 @@ import UniformTypeIdentifiers
         var attachmentsEnabled: Bool
         var attachmentsReady: Bool
         var webImagesReady: Bool
+        var videosReady: Bool
         var previousSeqs: [String: Int]
         var stored: [WebMessageInput]
         var live: [WebMessageInput]
@@ -192,6 +193,8 @@ import UniformTypeIdentifiers
     /// The cloud schema carries web chats (`WebChats`); checked on every subscription.
     private var webReady = false
     private var webImagesReady = false
+    /// The schema takes videos from the Mac (`remote_video_version`).
+    private var videosReady = false
     /// The schema takes `control` commands and a project list only when it changed (`remote_overview_version`).
     private var overviewReady = false
     /// The app restart shown to phones; `WorkspaceModel.restartRequested` and `AppRestartController` set it.
@@ -342,11 +345,13 @@ import UniformTypeIdentifiers
                 async let interactions = (try? await client.supportsInteractions()) ?? false
                 async let web = (try? await client.supportsWeb()) ?? false
                 async let webImages = (try? await client.supportsWebImages()) ?? false
+                async let videos = client.videoSchemaReady()
                 async let overview = (try? await client.supportsOverview()) ?? false
                 self.attachmentsReady = await attachments
                 self.interactionsReady = await interactions
                 self.webReady = await web
                 self.webImagesReady = await webImages
+                self.videosReady = await videos
                 self.overviewReady = await overview
                 self.webCloud = self.webReady ? Set(try await client.webChats(device: self.device)) : []
                 try await self.publishCurrent()
@@ -702,6 +707,7 @@ import UniformTypeIdentifiers
                 attachmentsEnabled: attachmentsEnabled,
                 attachmentsReady: attachmentsReady,
                 webImagesReady: webImagesReady,
+                videosReady: videosReady,
                 previousSeqs: previousSeqs,
                 stored: storedInputs,
                 live: liveInputs,
@@ -725,12 +731,13 @@ import UniformTypeIdentifiers
                         previews = await imagePreviews.received(text: prepared.list[messageIndex].text, project: chat.projectID, chat: id,
                                                                 originals: attachmentsEnabled,
                                                                 allowedRoots: imageAccess.roots, baseDirectory: imageAccess.baseDirectory,
-                                                                maxCount: 16, maxPerImageBytes: 160 * 1024)
+                                                                maxCount: 16, maxPerImageBytes: 160 * 1024, videos: videosReady && scope != nil)
                     } else if message.role == "assistant" {
                         previews = await imagePreviews.previews(text: message.text, session: chat.nativeSession,
                                                               scope: scope, turn: prepared.turnByMessage[message.id],
                                                               allowedRoots: imageAccess.roots, baseDirectory: imageAccess.baseDirectory,
-                                                              maxCount: scope == nil ? 4 : 16, maxPerImageBytes: 160 * 1024)
+                                                              maxCount: scope == nil ? 4 : 16, maxPerImageBytes: 160 * 1024,
+                                                              videos: videosReady && scope != nil)
                     } else { continue }
                     try Task.checkCancellation()
                     guard generation == publishGeneration, enabled, !sleeping else { return }
@@ -1137,7 +1144,7 @@ import UniformTypeIdentifiers
         return (roots, baseDirectory)
     }
 
-    /// Publishes an archived generated-image original for Switchboard Web (`original:<id>`); the agent is not involved.
+    /// Publishes an archived image or video original of this chat for Switchboard Web (`original:<id>`); the agent is not involved.
     private func answerFile(_ command: RemoteCommand, model: WorkspaceModel, api: RemoteAPI) async throws -> String {
         guard let project = UUID(uuidString: command.project).flatMap({ model.project($0) }),
               let chat = model.chat(command.chat), chat.projectID == project.id else { throw RemoteFailure.invalidCommand }

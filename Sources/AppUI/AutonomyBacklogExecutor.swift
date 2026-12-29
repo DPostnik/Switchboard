@@ -263,7 +263,7 @@ extension AutonomyVerificationFailure {
     }
 
     enum ActionFailure: LocalizedError, Equatable {
-        case unavailable, backlogUnreadable, itemChanged, notConfirmed, recheckStarted, confirmationNeeded, otherBranch(String), uncommittedChanges, operationInProgress, mergeConflict
+        case unavailable, agentUnavailable, deliveryFailed, backlogUnreadable, itemChanged, notConfirmed, recheckStarted, confirmationNeeded, otherBranch(String), uncommittedChanges, operationInProgress, mergeConflict
         case checksFailed, baseTestsFailing, baseMoved, protectedFiles, noIdentity, checkRunning, noGitHub, uncertainPush, noPreviousBuild, failed(String)
         case verification(AutonomyVerificationFailure)
 
@@ -279,6 +279,8 @@ extension AutonomyVerificationFailure {
         func localizedDescription(language: AppLanguage) -> String {
             switch self {
             case .unavailable: L10n.text("Действие сейчас недоступно.", "This action is not available now.", language: language)
+            case .agentUnavailable: L10n.text("Нет подключённого агента для запуска чата. Подключи агента и повтори попытку.", "No connected agent is available to start a chat. Connect an agent and try again.", language: language)
+            case .deliveryFailed: L10n.text("Чат открыт, а инструкции подставлены в поле ввода — отправь их вручную.", "The chat opened with the instructions prefilled in the composer — send them manually.", language: language)
             case .backlogUnreadable: L10n.text("Не удалось прочитать бэклог, поэтому ничего не сделано.", "The backlog could not be read, so nothing was done.", language: language)
             case .itemChanged: L10n.text("Задача в бэклоге изменена или закрыта, поэтому ветка устарела.", "The backlog item was edited or closed, so the branch is out of date.", language: language)
             case .notConfirmed: L10n.text("Сначала подтверди задачу в Обзоре.", "Confirm the item in Overview first.", language: language)
@@ -339,6 +341,8 @@ extension AutonomyVerificationFailure {
     @Published private var mergeWaits: [UUID: ActionFailure] = [:]
     /// Runs whose button the user pressed, or that the app merges.
     @Published private(set) var acting: Set<UUID> = []
+    /// Last surfaced user-action error per run, preserved across view re-renders until the next action or run removal.
+    @Published private(set) var actionErrors: [UUID: String] = [:]
     @Published private(set) var isReady = false
     @Published private var titles: [String: String] = [:]
     /// The tip of the base branch at the last look, by project.
@@ -650,6 +654,9 @@ extension AutonomyVerificationFailure {
         guard let stored = try? await intake.ledger.activeBacklogRuns() else { return }
         let new = stored + runs.filter { run in provisional.contains(run.runID) && !stored.contains { $0.runID == run.runID } }
         if new != runs { runs = new }
+        let activeIDs = Set(runs.map(\.runID))
+        let pruned = actionErrors.filter { activeIDs.contains($0.key) }
+        if pruned != actionErrors { actionErrors = pruned }
     }
     private func workItem(_ run: Run) async -> AutonomyBacklogWorkItem? { try? await intake.ledger.backlogWorkItem(key: run.itemKey) }
     private func attempts(_ run: Run) async -> Int? { try? await intake.ledger.backlogAttemptCount(run) }
@@ -1204,7 +1211,8 @@ extension AutonomyVerificationFailure {
             startReview()
         }
         guard !Task.isCancelled else { return }
-        let isDraining = deployment.isDrainingForAutonomousRestart, slots = freeSlots
+        let isDraining = deployment.isDrainingForAutonomousRestart, available = availableSlotsBeforePlanDemand, slots = freeSlots
+        if !isDraining && available > 0 && slots < available { model.planQueue.reconcile() }
         let plan = AutonomyConflictGraph.schedule(queues, freeSlots: slots, after: lastProject)
         for key in plan.launches where !isDraining {
             // Read again: an event during the checks may have started or ended something.
@@ -1259,10 +1267,17 @@ extension AutonomyVerificationFailure {
         } >= model.hostResources.maxPendingBranchReady
     }
     private var maximumSlots: Int { model.state.resolvedMaxConcurrentAutonomousWorkers(clampedTo: model.tierMaxWorkers) }
+    private var availableSlotsBeforePlanDemand: Int {
+        AutonomyConcurrencyPolicy.limit(maximumSlots, for: .backlogExecutor, reserveSlotForSeriousIncident: reservesSlot) - model.autonomousSlotsInUse()
+    }
     /// A plan that is about to start goes before the backlog.
     private var freeSlots: Int {
-        AutonomyConcurrencyPolicy.limit(maximumSlots, for: .backlogExecutor, reserveSlotForSeriousIncident: reservesSlot) - model.autonomousSlotsInUse()
-            - model.planQueue.readyLaunchablePlanDemand(now: model.coordinatorAutomation.clock())
+        let available = availableSlotsBeforePlanDemand
+        guard available > 0 else {
+            model.planQueue.resetSlotReservations()
+            return 0
+        }
+        return max(0, available - model.planQueue.readyLaunchablePlanDemand(now: model.coordinatorAutomation.clock()))
     }
     /// The worker of a cancelled or quarantined run may still change its checkout.
     private func isWorkerAlive(_ run: Run) -> Bool {
@@ -1970,7 +1985,9 @@ extension AutonomyVerificationFailure {
                 defer { self.endCheck(of: project) }
                 await work(self)
             }
-            if !self.isStopping { self.reconcile() }
+            guard !self.isStopping else { return }
+            self.model.planQueue.reconcile()
+            self.reconcile()
         }
     }
     /// The same for work whose result the caller needs. The caller ends it with `endCheck`.
@@ -2198,7 +2215,9 @@ extension AutonomyVerificationFailure {
             await self?.review(run.runID)
             guard let self else { return }
             self.reviewTask = nil
-            if !self.isStopping { self.reconcile() }
+            guard !self.isStopping else { return }
+            self.model.planQueue.reconcile()
+            self.reconcile()
         }
     }
     private func review(_ id: UUID) async {
@@ -3088,25 +3107,30 @@ extension AutonomyVerificationFailure {
 
     private func act<Output>(_ id: UUID, _ body: () async throws -> Output) async throws -> Output {
         guard isReady, acting.insert(id).inserted else { throw ActionFailure.unavailable }
+        actionErrors[id] = nil
         defer { acting.remove(id); reconcile() }
-        do { return try await body() } catch let failure as ActionFailure { throw failure } catch let failure as ClientFailure { throw failure } catch Halt.quarantine(let reason) {
+        func fail(_ error: Error) -> Error {
+            actionErrors[id] = error.localizedDescription
+            return error
+        }
+        do { return try await body() } catch let failure as ActionFailure { throw fail(failure) } catch let failure as ClientFailure { throw fail(failure) } catch Halt.quarantine(let reason) {
             await quarantine(id, reason)
             switch reason {
-            case .protectedPathViolation, .cloneTampered, .unsafeFiles: throw ActionFailure.protectedFiles
-            case .mergeConflict: throw ActionFailure.mergeConflict
-            default: throw ActionFailure.failed(reason.rawValue)
+            case .protectedPathViolation, .cloneTampered, .unsafeFiles: throw fail(ActionFailure.protectedFiles)
+            case .mergeConflict: throw fail(ActionFailure.mergeConflict)
+            default: throw fail(ActionFailure.failed(reason.rawValue))
             }
         } catch Halt.quarantineDetail(let reason, let detail) {
             await quarantine(id, reason, detail: detail)
             switch reason {
-            case .protectedPathViolation, .cloneTampered, .unsafeFiles: throw ActionFailure.protectedFiles
-            case .mergeConflict: throw ActionFailure.mergeConflict
-            default: throw ActionFailure.failed(reason.rawValue)
+            case .protectedPathViolation, .cloneTampered, .unsafeFiles: throw fail(ActionFailure.protectedFiles)
+            case .mergeConflict: throw fail(ActionFailure.mergeConflict)
+            default: throw fail(ActionFailure.failed(reason.rawValue))
             }
         } catch let failure as AutonomyVerificationFailure {
             AppLog.lifecycle.error("Backlog action failed: \(failure.code, privacy: .public) \(failure.detail ?? "", privacy: .private)")
-            throw ActionFailure.from(failure)
-        } catch { throw ActionFailure.failed("unknown") }
+            throw fail(ActionFailure.from(failure))
+        } catch { throw fail(ActionFailure.failed("unknown")) }
     }
 
     /// The user's click on an item that waits only for a confirmation. It counts for the content that was listed.
@@ -3293,65 +3317,113 @@ extension AutonomyVerificationFailure {
 
     /// Ends a run for good: its content never starts again, and its checkout is deleted.
     func discardRun(_ id: UUID) async throws {
-        try await act(id) {
-            // An installed build that can no longer be published must not hold its item forever.
-            guard let run = run(id), run.state.isRetryable || run.state == .installedUnpublished, tasks[id] == nil, run.chatID.map({ model.isBusy(threadID: $0) }) != true,
-                  run.revertNonce == nil || !model.restartRequested else { throw ActionFailure.unavailable }
-            guard await move(id, to: .dismissed, from: run.state) else { throw ActionFailure.unavailable }
-            if run.state == .installedUnpublished { await discardStage(nonce: nil, batch: run.batchID, run, "dismissed_by_user") }
-            if let path = run.clonePath { await deleteFolder(path) }
-            await removeLeftovers(of: run.itemKey, besides: nil)
-            await archive(run.chatID)
+        let existing = run(id)
+        do {
+            try await act(id) {
+                // An installed build that can no longer be published must not hold its item forever.
+                guard let run = run(id), run.state.isRetryable || run.state == .installedUnpublished, tasks[id] == nil, run.chatID.map({ model.isBusy(threadID: $0) }) != true,
+                      run.revertNonce == nil || !model.restartRequested else { throw ActionFailure.unavailable }
+                guard await move(id, to: .dismissed, from: run.state) else { throw ActionFailure.unavailable }
+                if run.state == .installedUnpublished { await discardStage(nonce: nil, batch: run.batchID, run, "dismissed_by_user") }
+                if let path = run.clonePath { await deleteFolder(path) }
+                await removeLeftovers(of: run.itemKey, besides: nil)
+                await archive(run.chatID)
+            }
+            recordRunUIAction(elementID: UIElementID.autonomyRunDiscard, action: .dismiss, run: existing, runID: id, outcome: "discarded")
+        } catch {
+            recordRunUIAction(elementID: UIElementID.autonomyRunDiscard, action: .dismiss, run: existing, runID: id, outcome: "error")
+            throw error
         }
     }
 
     /// A new try from the current base with its own attempts. The old checkout stays until the item is discarded.
     func retryRun(_ id: UUID) async throws {
-        try await act(id) {
-            guard let old = run(id), old.state.isRetryable, tasks[id] == nil, let project = activeProject(old.projectID) else { throw ActionFailure.unavailable }
-            guard let snapshot = try? await list(project) else { throw ActionFailure.backlogUnreadable }
-            // Edited content counts only after the user confirmed it again.
-            let allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
-            guard let row = await workItem(old), let item = Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) else { throw ActionFailure.notConfirmed }
-            if old.state == .quarantined, old.contentHash == item.contentHash,
-               old.quarantineReason == .protectedPathsPredicted || old.quarantineReason == .protectedPathViolation {
-                throw ActionFailure.protectedFiles
+        let existing = run(id)
+        do {
+            try await act(id) { try await performRetryRun(id) }
+            recordRunUIAction(elementID: UIElementID.autonomyRunRetry, action: .retry, run: existing, runID: id, outcome: "queued")
+        } catch {
+            recordRunUIAction(elementID: UIElementID.autonomyRunRetry, action: .retry, run: existing, runID: id, outcome: "error")
+            throw error
+        }
+    }
+
+    private func performRetryRun(_ id: UUID) async throws {
+        guard let old = run(id), old.state.isRetryable, tasks[id] == nil, let project = activeProject(old.projectID) else { throw ActionFailure.unavailable }
+        guard let snapshot = try? await list(project) else { throw ActionFailure.backlogUnreadable }
+        // Edited content counts only after the user confirmed it again.
+        let allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
+        guard let row = await workItem(old), let item = Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) else { throw ActionFailure.notConfirmed }
+        if old.state == .quarantined, old.contentHash == item.contentHash,
+           old.quarantineReason == .protectedPathsPredicted || old.quarantineReason == .protectedPathViolation {
+            throw ActionFailure.protectedFiles
+        }
+        var next = Run(itemKey: old.itemKey, projectID: old.projectID, contentHash: item.contentHash, baseBranch: old.baseBranch, baseSHA: old.workerBaseSHA, createdAt: Date())
+        next.isAutoReadyLight = row.statusProvenance == .groomerReadyLight ? true : nil
+        let new = next
+        switch await intake.commit({ try await $0.replaceBacklogRun(id, with: new, allowAutoReadyLight: allowAutoReady, autoReadyLightEnabledAt: enabledAt) }) {
+        case .claimed?: break
+        case .notConfirmed?: throw ActionFailure.notConfirmed
+        default: throw ActionFailure.unavailable
+        }
+        notBefore[old.itemKey] = nil; refusals[old.itemKey] = nil
+        await reload()
+    }
+
+    /// Launches a fix-and-merge agent chat in the quarantined run's checkout with a self-contained prompt, or falls back to
+    /// retrying from the base branch when no checkout exists on disk.
+    @discardableResult
+    func fixAndMergeWithAgent(_ id: UUID, openChat: Bool = true) async throws -> Chat? {
+        let existing = run(id)
+        do {
+            let launched: Chat? = try await act(id) {
+                guard let run = run(id), AutonomyBacklogRunsView.isFixAndMerge(run), tasks[id] == nil,
+                      let project = model.project(run.projectID), !project.isRemoved else { throw ActionFailure.unavailable }
+                if let clone = run.clonePath, FileManager.default.fileExists(atPath: clone) {
+                    return try await openTakeoverChat(for: run, project: project, clone: clone, mode: .fixAndMerge, openChat: openChat)
+                }
+                try await performRetryRun(id)
+                return nil
             }
-            var next = Run(itemKey: old.itemKey, projectID: old.projectID, contentHash: item.contentHash, baseBranch: old.baseBranch, baseSHA: old.workerBaseSHA, createdAt: Date())
-            next.isAutoReadyLight = row.statusProvenance == .groomerReadyLight ? true : nil
-            let new = next
-            switch await intake.commit({ try await $0.replaceBacklogRun(id, with: new, allowAutoReadyLight: allowAutoReady, autoReadyLightEnabledAt: enabledAt) }) {
-            case .claimed?: break
-            case .notConfirmed?: throw ActionFailure.notConfirmed
-            default: throw ActionFailure.unavailable
-            }
-            notBefore[old.itemKey] = nil; refusals[old.itemKey] = nil
-            await reload()
+            recordRunUIAction(elementID: UIElementID.autonomyRunFixMerge, action: .click, run: existing, runID: id,
+                              outcome: launched == nil ? "retried" : "launched")
+            return launched
+        } catch {
+            recordRunUIAction(elementID: UIElementID.autonomyRunFixMerge, action: .click, run: existing, runID: id, outcome: "error")
+            throw error
         }
     }
 
     /// Hands a run quarantined for predicted or actual protected-path hits to the Overview Coordinator and releases the quarantined run.
     @discardableResult
     func routeQuarantinedRunToCoordinator(_ id: UUID) async throws -> Bool {
-        try await act(id) {
-            guard let run = run(id), run.state == .quarantined,
-                  run.quarantineReason == .protectedPathsPredicted || run.quarantineReason == .protectedPathViolation,
-                  tasks[id] == nil, let project = activeProject(run.projectID) else { throw ActionFailure.unavailable }
-            await model.coordinator.load()
-            guard model.coordinator.canDeliver else {
-                throw ClientFailure(L10n.text("Задача не передана: координатор сейчас недоступен.", "The item was not handed over: the coordinator is unavailable now."))
+        let existing = run(id)
+        do {
+            let queued = try await act(id) {
+                guard let run = run(id), run.state == .quarantined,
+                      run.quarantineReason == .protectedPathsPredicted || run.quarantineReason == .protectedPathViolation,
+                      tasks[id] == nil, let project = activeProject(run.projectID) else { throw ActionFailure.unavailable }
+                await model.coordinator.load()
+                guard model.coordinator.canDeliver else {
+                    throw ClientFailure(L10n.text("Задача не передана: координатор сейчас недоступен.", "The item was not handed over: the coordinator is unavailable now."))
+                }
+                guard let snapshot = try? await list(project) else { throw ActionFailure.backlogUnreadable }
+                guard let row = await workItem(run), let item = snapshot.items.first(where: { $0.itemKey == run.itemKey && row.covers($0.contentHash) }) else {
+                    throw ActionFailure.itemChanged
+                }
+                guard await move(id, to: .superseded, from: .quarantined) else { throw ActionFailure.unavailable }
+                if let path = run.clonePath { await deleteFolder(path) }
+                let candidateFiles = (run.actualChangedFiles ?? []) + (row.spec?.predictedFiles ?? [])
+                let matched = AutonomyBacklogGroomer.matchedProtectedFiles(candidateFiles, protectedPaths: try? protectedList(project))
+                let entry = AutonomyBacklogDecisionEntry(projectID: project.id, projectName: project.name, item: item, spec: row.spec,
+                                                         isUnconfirmedReady: item.fileTag == .ready, protection: .confirmedProtected, protectedFiles: matched)
+                return try await model.runBacklogItemViaCoordinator(entry)
             }
-            guard let snapshot = try? await list(project) else { throw ActionFailure.backlogUnreadable }
-            guard let row = await workItem(run), let item = snapshot.items.first(where: { $0.itemKey == run.itemKey && row.covers($0.contentHash) }) else {
-                throw ActionFailure.itemChanged
-            }
-            guard await move(id, to: .superseded, from: .quarantined) else { throw ActionFailure.unavailable }
-            if let path = run.clonePath { await deleteFolder(path) }
-            let candidateFiles = (run.actualChangedFiles ?? []) + (row.spec?.predictedFiles ?? [])
-            let matched = AutonomyBacklogGroomer.matchedProtectedFiles(candidateFiles, protectedPaths: try? protectedList(project))
-            let entry = AutonomyBacklogDecisionEntry(projectID: project.id, projectName: project.name, item: item, spec: row.spec,
-                                                     isUnconfirmedReady: item.fileTag == .ready, protection: .confirmedProtected, protectedFiles: matched)
-            return try await model.runBacklogItemViaCoordinator(entry)
+            recordRunUIAction(elementID: UIElementID.autonomyRunCoordinator, action: .click, run: existing, runID: id, outcome: "routed")
+            return queued
+        } catch {
+            recordRunUIAction(elementID: UIElementID.autonomyRunCoordinator, action: .click, run: existing, runID: id, outcome: "error")
+            throw error
         }
     }
 
@@ -3401,28 +3473,148 @@ extension AutonomyVerificationFailure {
         reconcile()
     }
 
-    /// The user's own chat with the project's full rights in the checkout of a stopped run.
-    func launchManuallyFullAccess(_ id: UUID) async throws {
-        try await act(id) {
-            guard let run = run(id), canLaunchManually(run), tasks[id] == nil, let project = model.project(run.projectID), let clone = run.clonePath else { throw ActionFailure.unavailable }
-            guard AutonomyBacklogClone.tampering(in: clone) == nil else { throw Halt.quarantine(.cloneTampered) }
-            let used = run.connection.flatMap { model.client($0) == nil ? nil : $0 } ?? model.currentAgent
-            guard let client = model.client(used) else { throw ActionFailure.unavailable }
-            let subfolder = try await AutonomyBacklogClone.locate(project).subfolder
-            let worktree = ChatWorktree(path: clone, branch: run.branch, subfolder: subfolder, existing: true), chatID = UUID().uuidString, role = project.chatRole(model.roleCatalog)
-            let permissions = role.profile(for: project, addOns: WorkspaceModel.projectAddOns(project), sharedRoots: model.sharedRoots, catalog: model.roleCatalog)
-            let choice = model.resolveValidatedHandoffModelAndEffort(agent: used, model: nil, effort: nil, project: project.id)
-            let session = try await client.createSession(projectPath: worktree.workingDirectory, permissions: permissions, model: choice.model, route: .direct,
-                chatDirectory: model.initialChatDirectoryArguments(id: chatID, agent: used, projectPath: worktree.workingDirectory, projectID: project.id, projectName: project.name,
-                                                                   permissions: permissions, roleID: role.id))
-            var chat = Chat(session: session, projectID: project.id, title: title(of: run), model: choice.model)
-            chat.id = chatID; chat.effort = choice.effort; chat.route = .direct; chat.worktree = worktree; chat.inheritsProjectAccess = true
-            model.state.chats.append(chat)
-            model.tokenTotals[chatID] = .zero
-            try await model.store.save(model.state)
-            await move(id, to: .quarantined) { $0.quarantineReason = .userTookOver }
-            await model.openChat(chat)
+    enum TakeoverMode: Equatable, Sendable { case fixAndMerge, manualFullAccess }
+
+    /// The user's own chat with the project's full rights in the checkout of a stopped run, prefilled with full run context.
+    @discardableResult
+    func launchManuallyFullAccess(_ id: UUID) async throws -> Chat {
+        let existing = run(id)
+        do {
+            let chat: Chat = try await act(id) {
+                guard let run = run(id), canLaunchManually(run), tasks[id] == nil,
+                      let project = model.project(run.projectID), !project.isRemoved, let clone = run.clonePath else { throw ActionFailure.unavailable }
+                return try await openTakeoverChat(for: run, project: project, clone: clone, mode: .manualFullAccess, openChat: true)
+            }
+            recordRunUIAction(elementID: UIElementID.autonomyRunLaunchManual, action: .click, run: existing, runID: id, outcome: "launched")
+            return chat
+        } catch {
+            recordRunUIAction(elementID: UIElementID.autonomyRunLaunchManual, action: .click, run: existing, runID: id, outcome: "error")
+            throw error
         }
+    }
+
+    private func preferredTakeoverConnection(for run: Run) -> AgentConnectionID? {
+        func isReady(_ id: AgentConnectionID) -> Bool {
+            model.client(id) != nil && model.agentState(id).connected && model.agentState(id).authenticated
+        }
+        if let used = run.connection, isReady(used) { return used }
+        if isReady(model.currentAgent) { return model.currentAgent }
+        if let any = model.agentIDs.first(where: isReady) { return any }
+        if let used = run.connection, model.client(used) != nil { return used }
+        if model.client(model.currentAgent) != nil { return model.currentAgent }
+        return model.agentIDs.first { model.client($0) != nil }
+    }
+
+    private func openTakeoverChat(for run: Run, project: Project, clone: String, mode: TakeoverMode, openChat: Bool) async throws -> Chat {
+        guard AutonomyBacklogClone.tampering(in: clone) == nil else { throw Halt.quarantine(.cloneTampered) }
+        guard let used = preferredTakeoverConnection(for: run), let client = model.client(used) else { throw ActionFailure.agentUnavailable }
+        let headSHA = try? await AutonomyGit.text(["rev-parse", "HEAD"], in: clone)
+        let subfolder = try await AutonomyBacklogClone.locate(project).subfolder
+        let worktree = ChatWorktree(path: clone, branch: run.branch, subfolder: subfolder, existing: true), chatID = UUID().uuidString
+        let role = project.chatRole(model.roleCatalog)
+        let permissions = role.profile(for: project, addOns: WorkspaceModel.projectAddOns(project), sharedRoots: model.sharedRoots, catalog: model.roleCatalog)
+        let choice = model.resolveValidatedHandoffModelAndEffort(agent: used, model: nil, effort: nil, project: project.id)
+        let session = try await client.createSession(projectPath: worktree.workingDirectory, permissions: permissions, model: choice.model, route: .direct,
+            chatDirectory: model.initialChatDirectoryArguments(id: chatID, agent: used, projectPath: worktree.workingDirectory, projectID: project.id, projectName: project.name,
+                                                               permissions: permissions, roleID: role.id))
+        let runTitle = title(of: run)
+        var chat = Chat(session: session, projectID: project.id, title: runTitle, model: choice.model)
+        chat.id = chatID; chat.effort = choice.effort; chat.route = .direct; chat.worktree = worktree; chat.inheritsProjectAccess = true
+        let prompt = Self.quarantinedRunPrompt(run: run, title: runTitle, projectName: project.name, clonePath: clone, headSHA: headSHA,
+                                               isSwitchboard: isSwitchboard(project), mode: mode)
+        model.state.chats.append(chat)
+        model.tokenTotals[chatID] = .zero
+        model.loadedThreads.insert(chatID)
+        try await model.store.save(model.state)
+        switch mode {
+        case .manualFullAccess:
+            model.updateDraft(chatID: chatID) { _ in prompt }
+            await move(run.runID, to: .quarantined) { $0.quarantineReason = .userTookOver }
+            if openChat {
+                await model.openChat(chat)
+                model.focusComposer()
+            }
+        case .fixAndMerge:
+            await move(run.runID, to: .quarantined) { $0.quarantineReason = .userTookOver }
+            if openChat { await model.openChat(chat) }
+            let outcome = await model.deliver(text: prompt, project: project, threadID: chatID,
+                                              localID: "local-user:fix-merge:\(run.runID.uuidString)",
+                                              selectedModel: choice.model, selectedEffort: choice.effort)
+            if !outcome.isAcceptedOrQueued {
+                model.updateDraft(chatID: chatID) { _ in prompt }
+                if openChat { model.focusComposer() }
+                throw ActionFailure.deliveryFailed
+            }
+        }
+        return chat
+    }
+
+    private func recordRunUIAction(elementID: String, action: UIActionKind, run: Run?, runID: UUID, outcome: String) {
+        model.recordUIAction(elementID: elementID, action: action, category: .autonomy,
+                             projectID: run?.projectID, chatID: run?.chatID, targetID: runID.uuidString, outcome: outcome)
+    }
+
+    /// Self-contained English agent prompt for continuing or fixing and merging a quarantined autonomous run.
+    static func quarantinedRunPrompt(run: Run, title: String, projectName: String, clonePath: String, headSHA: String?,
+                                     isSwitchboard: Bool, mode: TakeoverMode) -> String {
+        let reasonCode = run.quarantineReason?.rawValue ?? run.state.rawValue
+        let reasonSummary = AutonomyBacklogRunsView.stopReason(run, language: .english)
+        var lines: [String] = []
+        switch mode {
+        case .fixAndMerge:
+            lines.append("Fix, verify, and merge the quarantined autonomous backlog run below.")
+        case .manualFullAccess:
+            lines.append("Continue this quarantined autonomous backlog run manually with full project access.")
+        }
+        lines.append("")
+        lines.append("Context:")
+        lines.append("- Task: \(title)")
+        lines.append("- Project: \(projectName)")
+        lines.append("- Branch: \(run.branch ?? "(detached)") (base: \(run.baseBranch) @ \(String(run.baseSHA.prefix(12))))")
+        lines.append("- Worktree path: \(clonePath)")
+        if let sha = headSHA?.trimmingCharacters(in: .whitespacesAndNewlines), !sha.isEmpty {
+            lines.append("- Commit SHA: \(sha)")
+        } else if let tree = run.candidateTree, !tree.isEmpty {
+            lines.append("- Candidate tree: \(tree)")
+        }
+        if let sourceChat = run.chatID, !sourceChat.isEmpty {
+            lines.append("- Autonomous run chat: switchboard-chat:\(sourceChat)")
+        }
+        lines.append("- Quarantine reason: \(reasonCode) — \(reasonSummary)")
+        if let detail = run.lastFailureDetail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
+            lines.append("- Last failure detail: \(detail)")
+        }
+        if let summary = run.evaluationSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+            lines.append("- Independent review: \(summary)")
+        }
+        if let files = run.actualChangedFiles, !files.isEmpty {
+            let preview = files.prefix(20).joined(separator: ", ")
+            let extra = files.count > 20 ? " (+\(files.count - 20) more)" : ""
+            lines.append("- Changed files (\(files.count)): \(preview)\(extra)")
+        }
+        lines.append("")
+        lines.append("Next steps:")
+        lines.append("1. Inspect `git status`, `git log -n 5`, and `git diff \(run.baseBranch)...HEAD` in this worktree.")
+        switch run.quarantineReason {
+        case .diffTooLargeForAutoPublish, .diffTooLarge, .autoReadyScopeExceeded:
+            lines.append("2. Review the diff thoroughly (it exceeded automatic size/scope limits) and trim any unintended changes.")
+        case .mergeConflict, .realDiffConflict, .mainKeepsMoving:
+            lines.append("2. Rebase or merge against the latest `\(run.baseBranch)` and resolve any conflicts cleanly.")
+        case .testsFailed, .verifyTimedOut, .verificationEnvironmentFailed:
+            lines.append("2. Reproduce and fix the failing checks/tests noted above.")
+        case .evaluationRejected:
+            lines.append("2. Address every issue raised in the independent review above.")
+        case .directChangelogEdit:
+            lines.append("2. Move any direct `CHANGELOG.md` edit into a `changelog.d/` fragment or clean up the changelog conflict.")
+        default:
+            lines.append("2. Diagnose and resolve the quarantine cause (`\(reasonCode)`) and finish any incomplete work.")
+        }
+        if isSwitchboard {
+            lines.append("3. Run the relevant lint, tests, and verification checks for the changed files, then publish/merge via the project's verification workflow and close the backlog item.")
+        } else {
+            lines.append("3. Run the project's relevant tests and build checks, then merge the verified branch into `\(run.baseBranch)` and close the backlog item.")
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// Closes the item of a delivered run whose file could not be closed before. The user asks for it, so an item that is gone counts as closed.

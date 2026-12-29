@@ -1,6 +1,6 @@
 // Snapshot synchronization, mirroring RemoteSnapshotDelta.applying(to:) and MobileModel.synchronize().
 import { chatKey } from './receipts'
-import type { RemoteAttentionItem, RemoteChat, RemoteChatSettings, RemoteDevice, RemoteModelOption, RemoteProject, RemoteRoleOption, RemoteSnapshotDelta } from './types'
+import type { RemoteAddOnOption, RemoteAttentionItem, RemoteChat, RemoteChatSettings, RemoteDevice, RemoteModelOption, RemoteProject, RemoteRoleOption, RemoteSnapshotDelta } from './types'
 
 const revision = (device: RemoteDevice | undefined | null): number => device?.revision ?? 0
 
@@ -188,6 +188,25 @@ export function chatRoles(settings: RemoteChatSettings | null | undefined): { ro
   const focused = allRoles.filter((role) => composerRoleIDs.has(role.id) || role.id === activeRole)
   const roles = focused.length > 0 ? focused : allRoles
   return { roles, activeRole }
+}
+
+/** Toggles one add-on ID while preserving the published add-on order. */
+export function toggleAddOn(available: readonly RemoteAddOnOption[], current: readonly string[], id: string): string[] {
+  const next = new Set(current)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  const ordered = available.map((option) => option.id).filter((optionID) => next.has(optionID))
+  const extras = current.filter((optionID) => next.has(optionID) && !ordered.includes(optionID))
+  return [...ordered, ...extras]
+}
+
+/** True when two add-on lists contain the exact same set of IDs. */
+export function sameAddOnSet(a: readonly string[], b: readonly string[]): boolean {
+  const left = new Set(a)
+  const right = new Set(b)
+  if (left.size !== right.size) return false
+  for (const id of left) if (!right.has(id)) return false
+  return true
 }
 
 /** Elapsed seconds of the running turn, or null when idle or unknown. */

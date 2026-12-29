@@ -1,9 +1,10 @@
 /** Line icons drawn after the SF Symbols the Mac app uses, so the site needs no icon font. Decorative by default. */
 export type IconName =
-  | 'sidebar' | 'compose' | 'search' | 'folder' | 'folderFill' | 'chevronRight' | 'arrowUp' | 'stop' | 'globe'
+  | 'sidebar' | 'compose' | 'search' | 'folder' | 'folderFill' | 'chevronRight' | 'arrowUp' | 'stop' | 'globe' | 'mail'
   | 'signOut' | 'copy' | 'check' | 'sparkle' | 'lock' | 'lockOpen' | 'desktop' | 'bubbles' | 'warning' | 'diamond'
   | 'hourglass' | 'close' | 'arrowDown' | 'tray' | 'cpu' | 'person' | 'phone' | 'interrupt'
   | 'sun' | 'moon' | 'paperclip' | 'audio' | 'image' | 'download' | 'external' | 'pencil' | 'pin' | 'bell' | 'bellOff' | 'link' | 'mic' | 'refresh' | 'calendar' | 'play' | 'document' | 'more' | 'gear' | 'terminal' | 'chart'
+  | 'checklist' | 'circle' | 'circleHalf' | 'checkCircle' | 'minusCircle' | 'xCircle'
 
 const paths: Record<IconName, string> = {
   sidebar: 'M2.5 3.5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1ZM6 3.5v9M3.3 5.6h1.3M3.3 7.4h1.3',
@@ -15,6 +16,7 @@ const paths: Record<IconName, string> = {
   arrowUp: 'M8 13V3.4M3.8 7.4 8 3.2l4.2 4.2',
   stop: 'M4.5 4.5h7v7h-7z',
   globe: 'M8 14.2A6.2 6.2 0 1 0 8 1.8a6.2 6.2 0 0 0 0 12.4ZM1.9 8h12.2M8 1.8c1.7 1.7 2.5 3.8 2.5 6.2S9.7 12.5 8 14.2C6.3 12.5 5.5 10.4 5.5 8S6.3 3.5 8 1.8Z',
+  mail: 'M2.2 3.8h11.6a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1H2.2a1 1 0 0 1-1-1V4.8a1 1 0 0 1 1-1ZM2 4.6l6 4.2 6-4.2',
   signOut: 'M9.5 3V2.5a1 1 0 0 0-1-1h-5a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1V13M6.5 8h8M12 5.5 14.5 8 12 10.5',
   copy: 'M5.5 5.5V3a1 1 0 0 1 1-1H13a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-2.5M3 5.5h6.5a1 1 0 0 1 1 1V13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6.5a1 1 0 0 1 1-1Z',
   check: 'M3 8.5 6.4 12 13 4.5',
@@ -54,6 +56,13 @@ const paths: Record<IconName, string> = {
   more: 'M3.5 8h.01M8 8h.01M12.5 8h.01',
   terminal: 'M2.2 3.2h11.6a1 1 0 0 1 1 1v7.6a1 1 0 0 1-1 1H2.2a1 1 0 0 1-1-1V4.2a1 1 0 0 1 1-1ZM4.5 6.3 6.8 8 4.5 9.7M8.2 9.8h3.2',
   chart: 'M2.5 13.5V9.5h2.6v4H2.5ZM6.7 13.5V6h2.6v7.5H6.7ZM10.9 13.5V2.5h2.6v11h-2.6Z',
+  checklist: 'M1.8 4.2 3 5.4 5.2 3M1.8 10.8 3 12l2.2-2.4M8 4.5h6.2M8 11.2h6.2',
+  circle: 'M8 13.7A5.7 5.7 0 1 0 8 2.3a5.7 5.7 0 0 0 0 11.4Z',
+  // The strokes overlap, so the left half looks solid.
+  circleHalf: 'M8 13.7A5.7 5.7 0 1 0 8 2.3a5.7 5.7 0 0 0 0 11.4ZM8 2.5v11M6.7 2.8v10.4M5.4 3.4v9.2M4.1 4.4v7.2M3 6v4',
+  checkCircle: 'M8 13.7A5.7 5.7 0 1 0 8 2.3a5.7 5.7 0 0 0 0 11.4ZM5.4 8.2 7.2 10l3.5-3.9',
+  minusCircle: 'M8 13.7A5.7 5.7 0 1 0 8 2.3a5.7 5.7 0 0 0 0 11.4ZM5.6 8h4.8',
+  xCircle: 'M8 13.7A5.7 5.7 0 1 0 8 2.3a5.7 5.7 0 0 0 0 11.4ZM6 6l4 4M10 6l-4 4',
 }
 
 const filled = new Set<IconName>(['folderFill', 'stop', 'sparkle', 'moon', 'play'])

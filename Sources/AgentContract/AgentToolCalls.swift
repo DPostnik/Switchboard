@@ -128,7 +128,19 @@ private struct LenientEntry<Value: Decodable>: Decodable {
 /// replaces the previous one. Shown in the transcript as one checklist item per turn (`TranscriptItem.plan`).
 public struct AgentPlan: Codable, Sendable, Equatable {
     public struct Entry: Codable, Sendable, Equatable {
-        public enum Status: String, Codable, Sendable, CaseIterable { case pending, inProgress, completed }
+        public enum Status: String, Codable, Sendable, CaseIterable {
+            case pending, inProgress, completed, skipped, failed
+            /// The status name in phone and web snapshots.
+            public var remoteStatus: String {
+                switch self {
+                case .pending: "pending"
+                case .inProgress: "in_progress"
+                case .completed: "completed"
+                case .skipped: "skipped"
+                case .failed: "failed"
+                }
+            }
+        }
         public enum Priority: String, Codable, Sendable, CaseIterable { case high, medium, low }
         public var content: String
         public var status: Status
@@ -154,11 +166,17 @@ public struct AgentPlan: Codable, Sendable, Equatable {
     /// One plan item per turn: a later update of the turn's plan replaces it in place.
     public static func itemID(turn: String) -> String { "plan:" + turn }
 
-    /// Plain-text checklist, one entry per line ("[x] done", "[~] in progress", "[ ] pending"), so readers that know
-    /// only text (search, summaries, older builds) still see the plan.
+    /// Plain-text checklist, one entry per line ("[x] done", "[~] in progress", "[ ] pending", "[-] skipped",
+    /// "[!] failed"), so readers that know only text (search, summaries, older builds) still see the plan.
     public var checklist: String {
         var lines = entries.map { entry -> String in
-            let mark = switch entry.status { case .completed: "[x]"; case .inProgress: "[~]"; case .pending: "[ ]" }
+            let mark = switch entry.status {
+            case .completed: "[x]"
+            case .inProgress: "[~]"
+            case .pending: "[ ]"
+            case .skipped: "[-]"
+            case .failed: "[!]"
+            }
             return mark + " " + entry.content
         }
         if let explanation, !explanation.isEmpty { lines.insert(explanation, at: 0) }

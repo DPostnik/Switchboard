@@ -49,7 +49,7 @@ export function useMessageImageURLs(images?: RemoteImage[] | null, imageError?: 
 }
 
 const previewName = (image: RemoteImage) => 'preview.' + (extensions[image.mimeType] ?? 'jpg')
-const hasOriginal = (image: RemoteImage) => /^[a-f0-9]{64}\.(png|jpe?g|webp)$/.test(image.id)
+const hasOriginal = (image: RemoteImage) => /^[a-f0-9]{64}\.(png|jpe?g|webp|mp4|m4v|mov|webm)$/.test(image.id)
 const GRID_LIMIT = 6
 const MAX_ZOOM = 8
 
@@ -75,21 +75,68 @@ function ImageActions({ image, url, original }: Shown & { original?: Original })
   }
   return (
     <>
-      <a className="image-action" href={url} target="_blank" rel="noopener noreferrer" title={s('openImage')} aria-label={s('openImage')}>
-        <Icon name="external" size={13} />
-        <span>{s('open')}</span>
-      </a>
-      <a className="image-action" href={url} download={previewName(image)} title={s('downloadPreview')} aria-label={s('downloadPreview')}>
-        <Icon name="download" size={13} />
-        <span>{s('downloadPreview')}</span>
-      </a>
+      {!image.video && (
+        <>
+          <a className="image-action" href={url} target="_blank" rel="noopener noreferrer" title={s('openImage')} aria-label={s('openImage')}>
+            <Icon name="external" size={13} />
+            <span>{s('open')}</span>
+          </a>
+          <a className="image-action" href={url} download={previewName(image)} title={s('downloadPreview')} aria-label={s('downloadPreview')}>
+            <Icon name="download" size={13} />
+            <span>{s('downloadPreview')}</span>
+          </a>
+        </>
+      )}
       {original && hasOriginal(image) && (
         <button type="button" className="image-action primary" disabled={loading} onClick={() => void download()}>
           {loading ? <span className="spinner small" aria-hidden="true" /> : <Icon name="download" size={13} />}
-          <span>{s(loading ? 'loadingImage' : 'downloadOriginal')}</span>
+          <span>{s(loading ? (image.video ? 'loadingVideo' : 'loadingImage') : 'downloadOriginal')}</span>
         </button>
       )}
-      {error && <span className="message-note error" role="alert">{s('imageUnavailable')}</span>}
+      {error && <span className="message-note error" role="alert">{s(image.video ? 'videoFailed' : 'imageUnavailable')}</span>}
+    </>
+  )
+}
+
+/** The poster until the Mac delivers the video, then the player. */
+function LightboxVideo({ image, url, original }: Shown & { original?: Original }) {
+  const [src, setSrc] = useState<string | null>(null)
+  const [problem, setProblem] = useState<'videoFailed' | 'videoUnplayable' | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  const load = hasOriginal(image) ? original : undefined
+
+  useEffect(() => {
+    if (!load) return
+    let closed = false
+    let object: string | null = null
+    setSrc(null)
+    setProblem(null)
+    load(image.id).then((blob) => {
+      if (closed) return
+      object = URL.createObjectURL(blob)
+      setSrc(object)
+    }).catch(() => { if (!closed) setProblem('videoFailed') })
+    return () => {
+      closed = true
+      if (object) URL.revokeObjectURL(object)
+    }
+    // `load` changes with every render of the viewer; the ID names immutable bytes.
+  }, [image.id, attempt, !load])
+
+  if (src && !problem) {
+    return (
+      <video src={src} poster={url} controls autoPlay playsInline aria-label={image.name} onError={() => setProblem('videoUnplayable')}
+        ref={(player) => { if (player && document.activeElement?.matches('.lightbox')) player.focus() }} />
+    )
+  }
+  return (
+    <>
+      <img className="lightbox-poster" src={url} alt={image.name} draggable={false} />
+      <div className="lightbox-status" role={problem ? 'alert' : 'status'}>
+        {load && !problem && <span className="spinner small" aria-hidden="true" />}
+        <span>{s(problem ?? (load ? 'loadingVideo' : 'videoNotSent'))}</span>
+        {problem === 'videoFailed' && <button type="button" className="image-action" onClick={() => setAttempt(attempt + 1)}>{s('tryAgain')}</button>}
+      </div>
     </>
   )
 }
@@ -137,6 +184,8 @@ export function ImageLightbox({ items, index, onIndex, onClose, original }: {
   const canvas = useRef<HTMLDivElement>(null)
   const picture = useRef<HTMLImageElement>(null)
   const strip = useRef<HTMLDivElement>(null)
+  // A video crosses the network once per opened viewer, also when the user steps back to it or downloads it.
+  const videos = useRef(new Map<string, Promise<Blob>>())
   const pointers = useRef(new Map<number, { x: number; y: number }>())
   const gesture = useRef<{ x: number; y: number; distance: number; view: View; pinched: boolean } | null>(null)
   const safeIndex = Math.min(Math.max(0, index), Math.max(0, items.length - 1))
@@ -145,12 +194,22 @@ export function ImageLightbox({ items, index, onIndex, onClose, original }: {
   const url = current?.url ?? ''
   const title = image?.name || s('attachedPhoto')
 
+  const video = original && ((id: string) => {
+    const known = videos.current.get(id)
+    if (known) return known
+    const loading = original(id)
+    videos.current.set(id, loading)
+    loading.catch(() => videos.current.delete(id))
+    return loading
+  })
+
   /** Fitted scale 1 in percent of the actual size (one image pixel per CSS pixel). */
   const base = () => {
     const element = picture.current
     return element?.naturalWidth ? element.offsetWidth / element.naturalWidth : 1
   }
   const change = (next: View) => {
+    if (image?.video) return
     const scale = Math.min(MAX_ZOOM, Math.max(1, next.scale))
     const element = picture.current, area = canvas.current
     const limit = (size = 0, room = 0) => Math.max(0, (size * scale - room) / 2)
@@ -189,7 +248,7 @@ export function ImageLightbox({ items, index, onIndex, onClose, original }: {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Tab') {
         // Focus stays in the dialog.
-        const controls = [...(dialog.current?.querySelectorAll<HTMLElement>('a[href], button:not(:disabled)') ?? [])]
+        const controls = [...(dialog.current?.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), video') ?? [])]
         const edge = event.shiftKey ? controls[0] : controls[controls.length - 1]
         if (controls.length && (document.activeElement === edge || !dialog.current?.contains(document.activeElement) || (event.shiftKey && document.activeElement === dialog.current))) {
           event.preventDefault()
@@ -201,6 +260,8 @@ export function ImageLightbox({ items, index, onIndex, onClose, original }: {
       if (event.code === 'Space' && document.activeElement && document.activeElement !== dialog.current && document.activeElement.matches('button, a[href]')) {
         return
       }
+      // A focused player has its own keys: Space, seek and volume.
+      if (event.code !== 'Escape' && document.activeElement?.tagName === 'VIDEO') return
       const action = lightboxKey(event)
       if (!action) return
       event.preventDefault()
@@ -237,7 +298,7 @@ export function ImageLightbox({ items, index, onIndex, onClose, original }: {
       : null
   }
   const onPointerDown = (event: PointerEvent) => {
-    if ((event.target as Element).closest('button')) return
+    if ((event.target as Element).closest('button, video, .lightbox-poster, .lightbox-status')) return
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
     canvas.current?.setPointerCapture?.(event.pointerId)
     if (view.scale > 1) setDragging(true)
@@ -277,14 +338,14 @@ export function ImageLightbox({ items, index, onIndex, onClose, original }: {
         <span className="lightbox-title ellipsis" title={title}>{title}</span>
         {items.length > 1 && <span className="lightbox-count" aria-live="polite">{safeIndex + 1} / {items.length}</span>}
         <div className="lightbox-actions">
-          <div className="lightbox-zoom">
+          {!image.video && <div className="lightbox-zoom">
             <button type="button" className="image-action" onClick={() => change({ ...view, scale: view.scale * 0.8 })} aria-label={s('zoomOut')} title={s('zoomOut') + ' (−)'}>−</button>
             <span className="lightbox-percent">{percent === null ? '' : percent + '%'}</span>
             <button type="button" className="image-action" onClick={() => change({ ...view, scale: view.scale * 1.25 })} aria-label={s('zoomIn')} title={s('zoomIn') + ' (+)'}>+</button>
             <button type="button" className="image-action" aria-pressed={view.scale === 1} onClick={() => change(fitted)} title={s('zoomFit') + ' (0)'}>{s('zoomFit')}</button>
             <button type="button" className="image-action" aria-pressed={view.scale > 1 && percent === 100} onClick={actual} aria-label={s('zoomActual')} title={s('zoomActual') + ' (1)'}>1:1</button>
-          </div>
-          <ImageActions key={image.id || safeIndex} image={image} url={url} original={original} />
+          </div>}
+          <ImageActions key={image.id || safeIndex} image={image} url={url} original={image.video ? video : original} />
           <button type="button" className="icon-button" onClick={onClose} aria-label={s('close')} title={s('close') + ' (Esc)'}>
             <Icon name="close" size={16} />
           </button>
@@ -294,8 +355,10 @@ export function ImageLightbox({ items, index, onIndex, onClose, original }: {
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
         onWheel={onWheel}
         onDoubleClick={() => (view.scale > 1 ? change(fitted) : change({ ...view, scale: Math.max(2, 1 / base()) }))}>
-        <img ref={picture} src={url} alt={title} draggable={false} onLoad={() => setPercent(Math.round(base() * 100))}
-          style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }} />
+        {image.video ? <LightboxVideo key={image.id} image={image} url={url} original={video} /> : (
+          <img ref={picture} src={url} alt={title} draggable={false} onLoad={() => setPercent(Math.round(base() * 100))}
+            style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }} />
+        )}
         {items.length > 1 && (
           <>
             <button type="button" className="lightbox-arrow previous" onClick={() => step(-1)} aria-label={s('previousImage')} title={s('previousImage') + ' (←)'}><Icon name="chevronRight" size={20} /></button>
@@ -306,7 +369,7 @@ export function ImageLightbox({ items, index, onIndex, onClose, original }: {
       {items.length > 1 && (
         <div ref={strip} className="lightbox-strip">
           {items.map((item, position) => (
-            <button key={item.image.id || position} type="button" aria-current={position === safeIndex} aria-label={item.image.name || s('attachedPhoto')} onClick={() => onIndex(position)}>
+            <button key={item.image.id || position} type="button" className={item.image.video ? 'is-video' : undefined} aria-current={position === safeIndex} aria-label={item.image.name || s('attachedPhoto')} onClick={() => onIndex(position)}>
               <img src={item.url} alt="" draggable={false} />
             </button>
           ))}
@@ -352,7 +415,8 @@ export function MessageImages({ images, imageError, onLoad, original, hiddenIndi
     <>
       {footerItems.length === 1 && (
         <figure className="message-image">
-          <button type="button" className="message-image-frame" onClick={() => openAt(footerItems[0].index)} aria-label={s('zoomImage')} title={s('zoomImage')}>
+          <button type="button" className={'message-image-frame' + (footerItems[0].item.image.video ? ' is-video' : '')} onClick={() => openAt(footerItems[0].index)}
+            aria-label={s(footerItems[0].item.image.video ? 'playVideo' : 'zoomImage')} title={s(footerItems[0].item.image.video ? 'playVideo' : 'zoomImage')}>
             <img src={footerItems[0].item.url} alt={footerItems[0].item.image.name || s('attachedPhoto')} onLoad={onLoad} onError={() => fail(footerItems[0].item.url)} />
           </button>
           <figcaption className="message-image-bar">
@@ -366,7 +430,7 @@ export function MessageImages({ images, imageError, onLoad, original, hiddenIndi
           {visible.map(({ item, index }, position) => {
             const hidden = position === visible.length - 1 ? footerItems.length - visible.length : 0
             return (
-              <button key={item.url} type="button" onClick={() => openAt(index)} aria-label={(item.image.name || s('attachedPhoto')) + (hidden ? ` +${hidden + 1}` : '')} title={s('zoomImage')}>
+              <button key={item.url} type="button" className={item.image.video ? 'is-video' : undefined} onClick={() => openAt(index)} aria-label={(item.image.name || s('attachedPhoto')) + (hidden ? ` +${hidden + 1}` : '')} title={s(item.image.video ? 'playVideo' : 'zoomImage')}>
                 <img src={item.url} alt="" onLoad={onLoad} onError={() => fail(item.url)} />
                 {hidden > 0 && <span className="message-gallery-more" aria-hidden="true">+{hidden + 1}</span>}
               </button>

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import DOMPurify from 'dompurify'
 import { describe, expect, it } from 'vitest'
 import { s } from '../i18n/strings'
 import { collectInlineImageIndices, imageRefHash, renderMarkdown, type ChatLinkRender, type InlineImageLookup } from './markdown'
@@ -55,6 +56,32 @@ describe('chat references in messages', () => {
     }
   })
 
+  it('reserves ordered list indent for the widest number', () => {
+    // happy-dom makes DOMPurify drop the outermost tag, so a blockquote keeps the sanitized list intact.
+    const digits = (text: string, links: ChatLinkRender | null = null) => {
+      const root = document.createElement('div')
+      root.innerHTML = renderMarkdown(text.replace(/^/gm, '> '), links)
+      return [...root.querySelectorAll('ol')].map((list) => list.style.getPropertyValue('--marker-digits'))
+    }
+    const items = (start: number, count: number) => Array.from({ length: count }, (_, index) => `${start + index}. item`).join('\n')
+    expect(digits(items(1, 9))).toEqual([''])
+    expect(digits(items(1, 10))).toEqual(['2'])
+    expect(digits(items(18, 5))).toEqual(['2'])
+    expect(digits(items(18, 5), inline)).toEqual(['2'])
+    expect(digits(items(98, 3))).toEqual(['3'])
+    expect(digits('20. outer\n    1. inner\n21. outer')).toEqual(['2', ''])
+    expect(renderMarkdown('> - a\n> - b')).not.toContain('style')
+  })
+
+  it('keeps the ordered list indent under the sanitizer policy', () => {
+    // happy-dom stops DOMPurify after the outermost node, so attributes in its output prove nothing.
+    // isValidAttribute applies the options of the latest sanitize call, here the ones of renderMarkdown.
+    renderMarkdown('policy probe 18.')
+    expect(DOMPurify.isValidAttribute('ol', 'style', '--marker-digits:2')).toBe(true)
+    expect(DOMPurify.isValidAttribute('ol', 'start', '18')).toBe(true)
+    expect(DOMPurify.isValidAttribute('ol', 'onclick', 'x()')).toBe(false)
+  })
+
   it('keeps == comparisons and ==text== literal in markdown', () => {
     const sample = 'autoAdvanceEnabled==true, approvedSteps[stepKey]==nil and ==text=='
     const rendered = renderMarkdown(sample, null)
@@ -95,4 +122,13 @@ describe('chat references in messages', () => {
     expect(html).toContain('Unknown')
     expect([...collectInlineImageIndices(html)]).toEqual([0])
   })
+})
+
+it('opens a matched video link in the viewer and leaves other local video links as text', () => {
+  const images: InlineImageLookup = { match: (href) => (href === '/p/demo.mp4' ? { index: 2, name: 'demo.mp4', video: true } : null) }
+  const html = renderMarkdown('[Demo](/p/demo.mp4) ![Clip](/p/demo.mp4) [Other](/etc/other.mp4)', null, images)
+  expect(html.match(/data-inline-image="2"/g)).toHaveLength(2)
+  expect(html).toContain('class="md-image-button is-video"')
+  expect(html).not.toContain('<video')
+  expect(html).not.toMatch(/<button[^>]*>Other/)
 })

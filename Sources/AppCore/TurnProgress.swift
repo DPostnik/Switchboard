@@ -13,13 +13,7 @@ public struct TurnProgressStep: Codable, Equatable, Identifiable, Sendable {
         self.status = status
     }
 
-    public var remoteStatus: String {
-        switch status {
-        case .completed: "completed"
-        case .inProgress: "in_progress"
-        case .pending: "pending"
-        }
-    }
+    public var remoteStatus: String { status.remoteStatus }
 }
 
 /// One periodic or manually requested progress digest produced for a running turn.

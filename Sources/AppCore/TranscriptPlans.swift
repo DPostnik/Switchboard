@@ -51,6 +51,12 @@ extension AgentPlan {
         return changed
     }
 
+    /// The last plan among a transcript's items, with its turn.
+    public static func latest(in items: some BidirectionalCollection<TranscriptItem>) -> (plan: AgentPlan, turnID: String?)? {
+        guard let item = items.last(where: { $0.kind == itemKind && $0.plan != nil }), let plan = item.plan else { return nil }
+        return (plan, item.turnID)
+    }
+
     /// Done and total entries, for the checklist header.
     public var progress: (done: Int, total: Int) { (entries.filter { $0.status == .completed }.count, entries.count) }
 }

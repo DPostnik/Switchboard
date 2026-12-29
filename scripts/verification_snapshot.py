@@ -349,6 +349,334 @@ def _write_attempt(path, record):
         os.close(directory)
 
 
+def _in_progress_git_operation(repo):
+    for marker in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply',
+                   'sequencer', 'BISECT_START'):
+        path = git(repo, 'rev-parse', '--git-path', marker).decode().rstrip('\n')
+        if (repo / path).exists():
+            return marker
+    return None
+
+
+def _worktree_matches_tree_entry(repo, rel_path, entry):
+    """Whether `repo / rel_path` matches a Git tree entry `(mode, bytes)`, or is absent when `entry` is None."""
+    full = repo / rel_path
+    if entry is None:
+        return not os.path.lexists(full)
+    if not os.path.lexists(full):
+        return False
+    mode, expected = entry
+    try:
+        info = os.lstat(full)
+    except OSError:
+        return False
+    if mode == '120000':
+        return stat.S_ISLNK(info.st_mode) and os.readlink(full).encode('utf-8', 'surrogateescape') == expected
+    if mode in ('100644', '100755'):
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        if bool(info.st_mode & 0o111) != (mode == '100755'):
+            return False
+        try:
+            return full.read_bytes() == expected
+        except OSError:
+            return False
+    return False
+
+
+def _staged_matches_tree_entry(repo, rel_path, entry):
+    """Whether the staged index entry for `rel_path` matches `(mode, bytes)` (or is absent when `entry` is None)."""
+    raw = git(repo, 'ls-files', '--stage', '-z', '--', rel_path)
+    records = [r for r in raw.split(b'\0') if r]
+    if entry is None:
+        return not records
+    if len(records) != 1:
+        return False
+    meta = records[0].split(b'\t', 1)[0].decode().split()
+    if len(meta) < 3 or meta[2] != '0':
+        return False
+    mode, oid = meta[0], meta[1]
+    if mode != entry[0]:
+        return False
+    return git(repo, 'cat-file', 'blob', oid) == entry[1]
+
+
+def _stale_changelog_fragments(repo, target_head):
+    """Regular `changelog.d/*.md` files in `repo` whose bullets are already present in `target_head:CHANGELOG.md`."""
+    found = _tree_file(repo, target_head, 'CHANGELOG.md')
+    if found is None or found[0] not in ('100644', '100755'):
+        return []
+    try:
+        unreleased_lines = {line.rstrip() for line in changelog.unreleased(found[1].decode('utf-8')).splitlines()}
+    except (changelog.ChangelogError, UnicodeDecodeError):
+        return []
+    fragment_dir = repo / changelog.FRAGMENT_DIR
+    if not fragment_dir.is_dir() or fragment_dir.is_symlink():
+        return []
+    stale = []
+    for path in sorted(fragment_dir.iterdir()):
+        if path.is_symlink() or not path.is_file() or path.suffix != '.md':
+            continue
+        rel = path.relative_to(repo).as_posix()
+        try:
+            bullets = changelog.parse_fragment(rel, path.read_bytes())
+        except (changelog.ChangelogError, OSError):
+            continue
+        if bullets and all(bullet in unreleased_lines for bullet in bullets):
+            stale.append(rel)
+    return stale
+
+
+def inspect_local_sync(repo, target_commit, branch='main'):
+    """Classify local working-tree state relative to `target_commit` without mutating the repo."""
+    repo = Path(os.fsdecode(git(Path(repo).resolve(), 'rev-parse', '--show-toplevel').rstrip(b'\n')))
+    target_head = git(repo, 'rev-parse', '--verify', target_commit + '^{commit}').decode().strip()
+    target_ref = 'refs/heads/' + branch
+    checked_out = git(repo, 'rev-parse', '--symbolic-full-name', 'HEAD').decode().strip()
+    current = git(repo, 'rev-parse', 'HEAD').decode().strip()
+    stale_fragments = _stale_changelog_fragments(repo, target_head)
+    if checked_out != target_ref:
+        return {
+            'state': 'blocked',
+            'reason': 'The published branch is not checked out',
+            'branch': branch,
+            'checked_out': checked_out,
+            'current_head': current,
+            'target_head': target_head,
+            'stale_changelog_fragments': stale_fragments,
+        }
+    marker = _in_progress_git_operation(repo)
+    if marker:
+        return {
+            'state': 'blocked',
+            'reason': 'A Git operation is in progress: ' + marker,
+            'branch': branch,
+            'current_head': current,
+            'target_head': target_head,
+            'stale_changelog_fragments': stale_fragments,
+        }
+    if current == target_head:
+        return {
+            'state': 'synced',
+            'branch': branch,
+            'head': target_head,
+            'current_head': current,
+            'target_head': target_head,
+            'behind_commits': 0,
+            'conflicting_files': [],
+            'already_published_files': [],
+            'clean_to_update_files': [],
+            'stale_changelog_fragments': stale_fragments,
+        }
+    is_ancestor = subprocess.run(
+        ['git', '-C', str(repo), 'merge-base', '--is-ancestor', current, target_head],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ).returncode == 0
+    if not is_ancestor:
+        return {
+            'state': 'blocked',
+            'reason': f'Local branch {branch} has diverged from {target_head[:12]}',
+            'diverged': True,
+            'branch': branch,
+            'current_head': current,
+            'target_head': target_head,
+            'stale_changelog_fragments': stale_fragments,
+        }
+    behind_commits = int(git(repo, 'rev-list', '--count', f'{current}..{target_head}').decode().strip())
+    changed_paths = _changed_paths(repo, current, target_head)
+    staged_changed = {
+        os.fsdecode(p) for p in
+        git(repo, 'diff', '--cached', '--no-renames', '--name-only', '-z', current, '--').split(b'\0')
+        if p
+    }
+    conflicting, already_published, clean_to_update = [], [], []
+    for path in changed_paths:
+        cur_entry = _tree_file(repo, current, path)
+        tgt_entry = _tree_file(repo, target_head, path)
+        if path in staged_changed:
+            if _staged_matches_tree_entry(repo, path, tgt_entry) and _worktree_matches_tree_entry(repo, path, tgt_entry):
+                already_published.append(path)
+            else:
+                conflicting.append(path)
+            continue
+        if _worktree_matches_tree_entry(repo, path, tgt_entry):
+            already_published.append(path)
+        elif _worktree_matches_tree_entry(repo, path, cur_entry):
+            clean_to_update.append(path)
+        else:
+            conflicting.append(path)
+    return {
+        'state': 'blocked' if conflicting else 'ready',
+        'branch': branch,
+        'current_head': current,
+        'target_head': target_head,
+        'behind_commits': behind_commits,
+        'conflicting_files': sorted(conflicting),
+        'already_published_files': sorted(already_published),
+        'clean_to_update_files': sorted(clean_to_update),
+        'stale_changelog_fragments': stale_fragments,
+    }
+
+
+def _write_tree_entry_to_worktree(repo, rel_path, entry):
+    full = repo / rel_path
+    if entry is None:
+        if os.path.lexists(full):
+            full.unlink()
+        parent = full.parent
+        while parent != repo and parent.exists():
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
+        return
+    mode, data = entry
+    full.parent.mkdir(parents=True, exist_ok=True)
+    if mode == '120000':
+        if os.path.lexists(full):
+            full.unlink()
+        os.symlink(os.fsdecode(data), full)
+        return
+    with tempfile.NamedTemporaryFile('wb', dir=full.parent, prefix='.sync-local-', delete=False) as tmp:
+        tmp_path = Path(tmp.name)
+        try:
+            tmp.write(data)
+            tmp.flush()
+            os.chmod(tmp_path, 0o755 if mode == '100755' else 0o644)
+            os.replace(tmp_path, full)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
+
+def _prune_stale_fragments(repo, fragments):
+    pruned = []
+    fragment_root = (repo / changelog.FRAGMENT_DIR).resolve()
+    for rel in fragments:
+        full = repo / rel
+        if full.is_symlink() or not full.is_file():
+            continue
+        if not full.resolve().is_relative_to(fragment_root):
+            continue
+        full.unlink()
+        pruned.append(rel)
+    return pruned
+
+
+def sync_local_branch_safe(repo, target_ref=None, branch='main', dry_run=False, prune_stale_fragments=False):
+    """Safely fast-forward `branch` to `target_ref` while preserving unrelated and conflicting edits.
+
+    Unlike plain `git merge --ff-only`, this handles the mixed case where some files in
+    `HEAD..target` already match `target` (already-published copies) while other files are still
+    clean at `HEAD`. It never overwrites genuinely conflicting local edits.
+    """
+    repo = Path(os.fsdecode(git(Path(repo).resolve(), 'rev-parse', '--show-toplevel').rstrip(b'\n')))
+    resolved_ref = target_ref or f'origin/{branch}'
+    info = inspect_local_sync(repo, resolved_ref, branch=branch)
+    if info['state'] == 'synced':
+        pruned = _prune_stale_fragments(repo, info['stale_changelog_fragments']) if (prune_stale_fragments and not dry_run) else []
+        result = dict(info, pruned_fragments=pruned)
+        if info['stale_changelog_fragments'] and not pruned:
+            result['note'] = (
+                f"Local branch {branch} is already synced; {len(info['stale_changelog_fragments'])} stale "
+                'changelog.d/ fragment(s) are already in CHANGELOG.md (pass --prune-stale-fragments to remove).'
+            )
+        return result
+    if info['state'] == 'blocked':
+        conflicting = info.get('conflicting_files') or []
+        already = info.get('already_published_files') or []
+        stale = info.get('stale_changelog_fragments') or []
+        if conflicting:
+            shown = ', '.join(conflicting[:5]) + ('…' if len(conflicting) > 5 else '')
+            reason = (
+                f"Local branch {branch} is {info['behind_commits']} commit(s) behind {resolved_ref} "
+                f"due to {len(conflicting)} conflicting dirty file(s): {shown}"
+            )
+            if already:
+                reason += f' ({len(already)} other dirty file(s) already match {resolved_ref})'
+            next_step = (
+                f"Inspect, stash, or restore only the conflicting file(s) ({shown}), then re-run "
+                f"`python3 scripts/verify-project.py sync-local --branch {branch}`"
+                + (' --prune-stale-fragments' if stale else '')
+                + '; do NOT run git reset --hard.'
+            )
+            return dict(info, reason=reason, next=next_step)
+        return info
+    if dry_run:
+        return dict(
+            info,
+            state='would_sync',
+            next=(f"Run `python3 scripts/verify-project.py sync-local --branch {branch}`"
+                  + (' --prune-stale-fragments' if info['stale_changelog_fragments'] else '')
+                  + ' to fast-forward safely.'),
+        )
+
+    target_ref_full = 'refs/heads/' + branch
+    current, target_head = info['current_head'], info['target_head']
+    index = Path(os.fsdecode(git(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'index').rstrip(b'\n')))
+    lock = index.with_name(index.name + '.lock')
+    changed_paths = set(_changed_paths(repo, current, target_head))
+
+    with lock.open('xb') as locked_index:
+        remove_lock = True
+        try:
+            if git(repo, 'symbolic-ref', 'HEAD').decode().strip() != target_ref_full or \
+                    git(repo, 'rev-parse', 'HEAD').decode().strip() != current:
+                raise SnapshotError('The checked-out branch changed before local synchronization')
+            recheck = inspect_local_sync(repo, target_head, branch=branch)
+            if recheck['state'] != 'ready':
+                raise SnapshotError(recheck.get('reason') or 'Working tree changed before local synchronization')
+            with tempfile.TemporaryDirectory(prefix='verification-index-', dir=index.parent) as directory:
+                candidate = Path(directory) / 'index'
+                shutil.copyfile(index, candidate)
+                env = dict(os.environ, GIT_INDEX_FILE=str(candidate))
+                git(repo, 'read-tree', '-i', '-m', current, target_head, env=env)
+                for rel_path in recheck['clean_to_update_files']:
+                    _write_tree_entry_to_worktree(repo, rel_path, _tree_file(repo, target_head, rel_path))
+                dirty = {
+                    os.fsdecode(p) for p in
+                    git(repo, 'diff', '--no-ext-diff', '--name-only', '-z', env=env).split(b'\0')
+                    if p
+                }
+                if changed_paths.intersection(dirty):
+                    raise SnapshotError('Working tree still differs from target commit for: ' + ', '.join(sorted(changed_paths.intersection(dirty))))
+                with candidate.open('rb') as source:
+                    shutil.copyfileobj(source, locked_index)
+                locked_index.flush()
+                os.fsync(locked_index.fileno())
+                remove_lock = False
+                try:
+                    git(repo, 'update-ref', '-m', 'verification: sync-local fast-forward', target_ref_full, target_head, current)
+                except SnapshotError:
+                    remove_lock = True
+                    raise
+                lock.replace(index)
+        finally:
+            if remove_lock:
+                lock.unlink()
+
+    pruned = _prune_stale_fragments(repo, info['stale_changelog_fragments']) if prune_stale_fragments else []
+    result = {
+        'state': 'synced',
+        'branch': branch,
+        'head': target_head,
+        'previous_head': current,
+        'fast_forwarded_commits': info['behind_commits'],
+        'updated_files': info['clean_to_update_files'],
+        'already_published_files': info['already_published_files'],
+        'stale_changelog_fragments': info['stale_changelog_fragments'],
+        'pruned_fragments': pruned,
+    }
+    if info['stale_changelog_fragments'] and not pruned:
+        result['note'] = (
+            f"Fast-forwarded {branch} by {info['behind_commits']} commit(s); "
+            f"{len(info['stale_changelog_fragments'])} stale changelog.d/ fragment(s) remain "
+            '(pass --prune-stale-fragments to remove).'
+        )
+    return result
+
+
 def _sync_local_branch(repo, plan):
     """Fast-forward the checked-out branch while preserving unpublished edits."""
     repo = Path(os.fsdecode(git(Path(repo).resolve(), 'rev-parse', '--show-toplevel').rstrip(b'\n')))
@@ -357,12 +685,21 @@ def _sync_local_branch(repo, plan):
         raise SnapshotError('The published branch is not checked out')
     current = git(repo, 'rev-parse', 'HEAD').decode().strip()
     if current not in (base, head):
+        is_ancestor = subprocess.run(
+            ['git', '-C', str(repo), 'merge-base', '--is-ancestor', current, head],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ).returncode == 0
+        if is_ancestor:
+            behind = git(repo, 'rev-list', '--count', f'{current}..{head}').decode().strip()
+            branch = target.removeprefix('refs/heads/')
+            raise SnapshotError(
+                f'Local branch {branch} is {behind} commit(s) behind {head[:12]} '
+                f'(HEAD is {current[:12]}, expected {base[:12]})'
+            )
         raise SnapshotError('The local branch moved from the publication base')
-    for marker in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply',
-                   'sequencer', 'BISECT_START'):
-        path = git(repo, 'rev-parse', '--git-path', marker).decode().rstrip('\n')
-        if (repo / path).exists():
-            raise SnapshotError('A Git operation is in progress: ' + marker)
+    marker = _in_progress_git_operation(repo)
+    if marker:
+        raise SnapshotError('A Git operation is in progress: ' + marker)
 
     index = Path(os.fsdecode(git(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'index').rstrip(b'\n')))
     lock = index.with_name(index.name + '.lock')
@@ -421,7 +758,17 @@ def _record_local_sync(repo, attempt_path, record):
         try:
             record['local_sync'] = _sync_local_branch(repo, record['plan'])
         except (SnapshotError, OSError) as error:
-            record['local_sync'] = {'state': 'blocked', 'reason': str(error)}
+            blocked = {'state': 'blocked', 'reason': str(error)}
+            try:
+                branch = record['plan']['target_ref'].removeprefix('refs/heads/')
+                diag = inspect_local_sync(repo, record['plan']['head'], branch=branch)
+                for key in ('current_head', 'target_head', 'behind_commits', 'conflicting_files',
+                            'already_published_files', 'stale_changelog_fragments'):
+                    if key in diag:
+                        blocked[key] = diag[key]
+            except Exception:
+                pass
+            record['local_sync'] = blocked
         _write_attempt(attempt_path, record)
     return record
 

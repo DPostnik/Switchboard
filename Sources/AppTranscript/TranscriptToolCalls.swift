@@ -242,6 +242,8 @@ extension TranscriptScrollView {
             case .completed: ("checkmark.circle.fill", AppPalette.ns.accent, L10n.text("выполнено", "done"))
             case .inProgress: ("circle.lefthalf.filled", AppPalette.ns.attention, L10n.text("в работе", "in progress"))
             case .pending: ("circle", AppPalette.ns.muted, L10n.text("впереди", "to do"))
+            case .skipped: ("minus.circle", AppPalette.ns.muted, L10n.text("пропущено", "skipped"))
+            case .failed: ("xmark.circle.fill", AppPalette.ns.problem, L10n.text("ошибка", "failed"))
             }
             let line = NSMutableAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: 12.5)])
             line.append(Self.symbol(name, color: color, description: label, size: 11))

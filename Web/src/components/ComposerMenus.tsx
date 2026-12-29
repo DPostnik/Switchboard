@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSP
 import { createPortal } from 'react-dom'
 import { s } from '../i18n/strings'
 import { agentTitle } from '../protocol/snapshot'
-import type { RemoteModelOption, RemoteRoleOption } from '../protocol/types'
+import type { RemoteAddOnOption, RemoteModelOption, RemoteRoleOption } from '../protocol/types'
 import { Icon, type IconName } from './Icon'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
 import { isCoarsePointer, useMediaQuery } from './useMediaQuery'
@@ -136,16 +136,42 @@ function Chevron() {
   )
 }
 
-/** Compact role picker popover (Developer / Operator), mirroring the Mac app's role menu. */
+export function addOnIcon(option: Pick<RemoteAddOnOption, 'id' | 'symbol'>): IconName {
+  if (option.symbol === 'envelope' || option.id === 'mail') return 'mail'
+  if (option.symbol === 'globe' || option.id === 'userChrome') return 'globe'
+  return 'sparkle'
+}
+
+export function addOnTitle(option: Pick<RemoteAddOnOption, 'id' | 'name'>): string {
+  if (option.id === 'mail') return s('handoffAddOnMail')
+  if (option.id === 'userChrome') return s('handoffAddOnUserChrome')
+  return option.name
+}
+
+function addOnSummary(option: Pick<RemoteAddOnOption, 'id' | 'summary'>): string | null {
+  if (option.id === 'mail') return s('addOnMailSummary')
+  if (option.id === 'userChrome') return s('addOnUserChromeSummary')
+  return option.summary ?? null
+}
+
+/** Compact role & connector add-on picker popover, mirroring the Mac app's role menu. */
 export function RoleMenu({
   roles,
   value,
   onChange,
+  addOns = [],
+  selectedAddOns = [],
+  onToggleAddOn,
+  closeOnToggleAddOn = true,
   disabled = false,
 }: {
   roles: readonly RemoteRoleOption[]
   value: string
   onChange: (id: string) => void
+  addOns?: readonly RemoteAddOnOption[]
+  selectedAddOns?: readonly string[]
+  onToggleAddOn?: (id: string) => void
+  closeOnToggleAddOn?: boolean
   disabled?: boolean
 }) {
   const [open, setOpen] = useState(false)
@@ -158,12 +184,18 @@ export function RoleMenu({
   const active = roles.find((item) => item.id === value) ?? roles[0]
   if (!active) return null
   const isOperator = active.id === 'operator'
+  const activeAddOnOptions = addOns.filter((item) => selectedAddOns.includes(item.id))
+  const hasAddOns = addOns.length > 0 && Boolean(onToggleAddOn)
 
   const summaryOf = (id: string): string | null => {
     if (id === 'developer') return s('roleDeveloperSummary')
     if (id === 'operator') return s('roleOperatorSummary')
     return null
   }
+
+  const label = activeAddOnOptions.length > 0
+    ? `${s('role')}: ${active.name} (${activeAddOnOptions.map(addOnTitle).join(', ')})`
+    : `${s('role')}: ${active.name}`
 
   return (
     <div className="composer-menu" ref={root}>
@@ -179,14 +211,17 @@ export function RoleMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuID : undefined}
-        aria-label={`${s('role')}: ${active.name}`}
-        title={s('role')}
+        aria-label={label}
+        title={label}
       >
         <Icon name={isOperator ? 'lockOpen' : 'lock'} size={13} />
         <span className="ellipsis">{active.name}</span>
+        {activeAddOnOptions.map((item) => (
+          <Icon key={item.id} name={addOnIcon(item)} size={12} />
+        ))}
         <Chevron />
       </button>
-      <MenuPortal open={open} trigger={trigger} popoverRef={popover} className="composer-popover-role" id={menuID} label={s('role')} width={244} onClose={() => setOpen(false)}>
+      <MenuPortal open={open} trigger={trigger} popoverRef={popover} className="composer-popover-role" id={menuID} label={s('role')} width={hasAddOns ? 284 : 244} onClose={() => setOpen(false)}>
         <div className="composer-popover-head">{s('role')}</div>
         {roles.map((item) => {
           const selected = item.id === active.id
@@ -214,6 +249,40 @@ export function RoleMenu({
             </button>
           )
         })}
+        {hasAddOns && (
+          <>
+            <div className="composer-popover-divider" role="separator" />
+            <div className="composer-popover-head">{s('addToRole')}</div>
+            {addOns.map((item) => {
+              const checked = selectedAddOns.includes(item.id)
+              const title = addOnTitle(item)
+              const summary = addOnSummary(item)
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={checked}
+                  className={'composer-menu-row' + (checked ? ' selected' : '')}
+                  onClick={() => {
+                    onToggleAddOn?.(item.id)
+                    if (closeOnToggleAddOn) {
+                      setOpen(false)
+                      if (!isCoarsePointer()) trigger.current?.focus()
+                    }
+                  }}
+                >
+                  <Icon name={addOnIcon(item)} size={14} className="composer-menu-row-icon" />
+                  <span className="composer-menu-row-text">
+                    <span className="composer-menu-row-title">{title}</span>
+                    {summary && <span className="composer-menu-row-summary">{summary}</span>}
+                  </span>
+                  {checked && <Icon name="check" size={13} className="composer-menu-row-check" />}
+                </button>
+              )
+            })}
+          </>
+        )}
       </MenuPortal>
     </div>
   )

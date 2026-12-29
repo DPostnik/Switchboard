@@ -19,6 +19,10 @@ public struct RemoteAttachmentManifest: Codable, Sendable {
     static let chunkSize = 4 * 1024 * 1024
     static let types = ["aac": "audio/aac", "m4a": "audio/mp4", "mp3": "audio/mpeg",
                         "png": "image/png", "webp": "image/webp", "jpg": "image/jpeg", "jpeg": "image/jpeg"]
+    /// Sent by the Mac only; uploads take `types`.
+    public static let videoTypes = ["mp4": "video/mp4", "m4v": "video/mp4", "mov": "video/quicktime", "webm": "video/webm"]
+    /// Largest file the Mac sends for an `original:` request.
+    public static let maximumOriginalBytes = 40 * 1024 * 1024
 
     static func validName(_ name: String, type: String) -> Bool {
         guard !name.isEmpty, name.utf8.count <= 255, !name.hasPrefix("."),
@@ -27,11 +31,14 @@ public struct RemoteAttachmentManifest: Codable, Sendable {
         return types[(name as NSString).pathExtension.lowercased()] == type
     }
 
-    static func matches(_ bytes: Data, type: String) -> Bool {
+    public static func matches(_ bytes: Data, type: String) -> Bool {
         let b = Array(bytes.prefix(12))
         guard b.count == 12 else { return false }
         switch type {
-        case "audio/mp4": return b[4..<8].elementsEqual("ftyp".utf8)
+        case "audio/mp4", "video/mp4": return b[4..<8].elementsEqual("ftyp".utf8)
+        // Older QuickTime files have no `ftyp` atom.
+        case "video/quicktime": return ["ftyp", "moov", "mdat", "wide", "free", "skip"].contains { b[4..<8].elementsEqual($0.utf8) }
+        case "video/webm": return b.starts(with: [0x1A, 0x45, 0xDF, 0xA3])
         case "audio/aac": return b[0] == 255 && b[1] & 0xF6 == 0xF0
         case "audio/mpeg": return b.starts(with: "ID3".utf8) || (b[0] == 255 && b[1] & 0xE0 == 0xE0 && b[1] & 6 != 0)
         case "image/png": return b.starts(with: [137,80,78,71,13,10,26,10])
@@ -45,6 +52,10 @@ public struct RemoteAttachmentManifest: Codable, Sendable {
 extension RemoteAPI {
     public func attachmentSchemaReady() async -> Bool {
         (try? await request("rest/v1/rpc/remote_attachment_version", method: "POST", body: Data("{}".utf8))) == Data("1".utf8)
+    }
+    /// Returns false when the cloud schema does not take videos from the Mac (`202612290001_remote_video.sql`).
+    public func videoSchemaReady() async -> Bool {
+        (try? await request("rest/v1/rpc/remote_video_version", method: "POST", body: Data("{}".utf8))) == Data("1".utf8)
     }
 
     /// Caller verifies the local chat and project, and owns the private destination.
@@ -144,10 +155,11 @@ extension RemoteAPI {
 
 extension RemoteAPI {
     public func publishOriginal(_ file: URL, command: RemoteCommand) async throws {
-        guard let type = RemoteAttachmentManifest.types[file.pathExtension.lowercased()] else { throw RemoteFailure.invalidCommand }
+        let ext = file.pathExtension.lowercased()
+        guard let type = RemoteAttachmentManifest.types[ext] ?? RemoteAttachmentManifest.videoTypes[ext] else { throw RemoteFailure.invalidCommand }
         let bytes = try Data(contentsOf: file)
         let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-        guard bytes.count <= 40 * 1024 * 1024, RemoteAttachmentManifest.matches(bytes, type: type),
+        guard bytes.count <= RemoteAttachmentManifest.maximumOriginalBytes, RemoteAttachmentManifest.matches(bytes, type: type),
               file.deletingPathExtension().lastPathComponent == hash else { throw RemoteFailure.invalidCommand }
         _ = try await stage(bytes, name: file.lastPathComponent, type: type, hash: hash, direction: "download", command: command)
     }

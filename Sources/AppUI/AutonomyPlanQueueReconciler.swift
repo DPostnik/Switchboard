@@ -193,9 +193,22 @@ import Foundation
     func readyLaunchablePlanDemand(now: Date) -> Int {
         guard isReady, mayWork else { launchableSince = [:]; return 0 }
         var ready: [String: UUID] = [:]
+        for planKey in waitingActivePlans() { if let project = launchableActiveProject(planKey, now: now) { ready[planKey] = project } }
         for planKey in queuedPlans() { if let project = launchableProject(planKey, now: now) { ready[planKey] = project } }
         launchableSince = ready.reduce(into: [:]) { $0[$1.key] = launchableSince[$1.key] ?? now }
         return Set(ready.filter { now.timeIntervalSince(launchableSince[$0.key] ?? now) < Self.slotReservation }.values).count
+    }
+    /// Clears reservation timers while no slot is free, so waiting plans get a fresh window once capacity opens.
+    func resetSlotReservations() {
+        launchableSince = [:]
+    }
+    private func launchableActiveProject(_ planKey: String, now: Date) -> UUID? {
+        let control = model.handoffPlanControl(for: planKey)
+        guard control.pausedReason != .queuedQuotaWait || control.resumeAfter.map({ $0 > now }) != true,
+              let plan = model.handoffPlans.first(where: { $0.id.lowercased() == planKey }),
+              let step = model.remainingStepsForAutoAdvanceReview(plan: plan).first,
+              !mustYield(planKey, in: step.targetProjectID) else { return nil }
+        return step.targetProjectID
     }
     private func launchableProject(_ planKey: String, now: Date) -> UUID? {
         let control = model.handoffPlanControl(for: planKey)
@@ -413,6 +426,7 @@ import Foundation
         guard !isProjectTaken(step.targetProjectID, by: planKey), !mustYield(planKey, in: step.targetProjectID) else { return }
         guard !remaining.contains(where: { model.isDismissed($0, of: plan) }) else { return await block(planKey, .stepDismissed) }
         guard model.autonomousSlotsInUse() < model.state.resolvedMaxConcurrentAutonomousWorkers else {
+            launchableSince.removeValue(forKey: planKey)
             if control.pausedReason != .queuedCapacityWait { model.pauseHandoffPlanAutoAdvance(planID: planKey, reason: .queuedCapacityWait) }
             return
         }
@@ -489,6 +503,7 @@ import Foundation
         // An open breaker holds the whole queue and has its own notice.
         guard refusal != .breakerOpen, refusal != .breakerCorrupt else { return }
         let pause = WorkspaceModel.handoffPlanPause(for: refusal)
+        if pause.reason == .queuedCapacityWait { launchableSince.removeValue(forKey: planKey) }
         if pause.reason.isAutoResumableByQueue || pause.reason == .coordinatorMandatePaused {
             model.pauseHandoffPlanAutoAdvance(planID: planKey, reason: pause.reason, detail: pause.detail, resumeAfter: resumeAfter)
         } else {
@@ -650,7 +665,10 @@ import Foundation
         let reason = model.handoffPlanControl(for: planKey).pausedReason
         if reason == .queuedQuotaWait {
             guard await isQuotaBack(planKey) else { return }
-        } else if model.autonomousSlotsInUse() >= model.state.resolvedMaxConcurrentAutonomousWorkers { return }
+        } else if model.autonomousSlotsInUse() >= model.state.resolvedMaxConcurrentAutonomousWorkers {
+            launchableSince.removeValue(forKey: planKey)
+            return
+        }
         if reason == .yieldedToUser, let step = load(planKey).flatMap({ model.remainingStepsForAutoAdvanceReview(plan: $0).first }), mustYield(planKey, in: step.targetProjectID) { return }
         // The user may have paused the plan during the wait.
         guard mayWork, model.handoffPlanControl(for: planKey).pausedReason == reason else { return }

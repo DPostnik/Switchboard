@@ -474,6 +474,7 @@ export const commands = {
     const clean: RemoteChatOptions = { model: options.model }
     if (options.effort) clean.effort = options.effort
     if (options.role) clean.role = options.role
+    if (options.addOns != null) clean.addOns = [...options.addOns]
     return make(base, webChatID(id), 'create', { text, settings: { options: clean } }, id)
   },
   /** Starts an archive search chat on the Mac; its answers carry `switchboard-chat:` links. */

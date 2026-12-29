@@ -146,3 +146,33 @@ import AgentContract
     #expect(antigravity.contains("update_steps") && antigravity.contains("user's language"))
     #expect(!codex.contains("update_steps"))
 }
+
+@Test func remoteChatPlanBoundsStepsAndStaysOptionalOnTheWire() throws {
+    let statuses: [AgentPlan.Entry.Status] = [.pending, .inProgress, .completed, .skipped, .failed]
+    let plan = AgentPlan(entries: statuses.map { .init(content: "Step", status: $0) }, explanation: "  Why  ")
+    #expect(plan.checklist.hasSuffix("[ ] Step\n[~] Step\n[x] Step\n[-] Step\n[!] Step"))
+    #expect(try JSONDecoder().decode(AgentPlan.self, from: JSONEncoder().encode(plan)) == plan)
+    let unknown = try JSONDecoder().decode(AgentPlan.self, from: Data(#"{"entries":[{"content":"A","status":"paused"}]}"#.utf8))
+    #expect(unknown.entries.map(\.status) == [.pending])
+
+    let remote = try #require(RemoteChatPlan(plan: plan, turnID: "t1"))
+    #expect(remote.steps.map(\.status) == ["pending", "in_progress", "completed", "skipped", "failed"])
+    #expect(remote.explanation == "Why" && remote.turnID == "t1")
+
+    // Blank steps are dropped before the cap.
+    let long = AgentPlan(entries: [.init(content: "  ", status: .pending)]
+        + (0..<40).map { .init(content: "\($0) " + String(repeating: "x", count: 300), status: .pending) },
+                         explanation: String(repeating: "e", count: 500))
+    let bounded = try #require(RemoteChatPlan(plan: long))
+    #expect(bounded.steps.count == RemoteChatPlan.maxSteps && bounded.steps[0].title.hasPrefix("0 "))
+    #expect(bounded.steps.allSatisfy { $0.title.count == RemoteChatPlan.maxTitleChars })
+    #expect(bounded.explanation?.count == RemoteChatPlan.maxExplanationChars)
+    #expect(RemoteChatPlan(plan: AgentPlan(entries: [])) == nil)
+
+    var chat = RemoteChat(id: "c1", project: "p1", title: "Test", running: false, messages: [], approvals: [])
+    let older = try JSONEncoder().encode(chat)
+    #expect(!String(decoding: older, as: UTF8.self).contains("\"plan\""))
+    #expect(try JSONDecoder().decode(RemoteChat.self, from: older).plan == nil)
+    chat.plan = remote
+    #expect(try JSONDecoder().decode(RemoteChat.self, from: JSONEncoder().encode(chat)).plan == remote)
+}

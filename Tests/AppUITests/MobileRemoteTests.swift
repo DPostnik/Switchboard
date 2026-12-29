@@ -1163,6 +1163,54 @@ private struct DeterministicPRNG {
     }
 }
 
+@Test @MainActor func remoteSnapshotPublishesTheLatestPlanOfActiveAndStoredIdleChats() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-plan-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appendingPathComponent("metadata.sqlite")
+    let model = WorkspaceModel(store: AppStore(file: file), summaryResources: nil,
+                               jobStore: JobStore(file: folder.appendingPathComponent("jobs.json")))
+    let project = Project(path: folder.path)
+    let active = Chat(session: AgentSessionReference(connection: .originalCodex, nativeID: "n1"), projectID: project.id, title: "Active", model: "gpt-6.2-sol")
+    let stored = Chat(session: AgentSessionReference(connection: .originalCodex, nativeID: "n2"), projectID: project.id, title: "Stored", model: "gpt-6.2-sol")
+    model.state.projects = [project]
+    model.state.chats = [active, stored]
+    try await model.store.save(model.state)
+    model.chatID = active.id
+
+    func plan(_ title: String, _ status: AgentPlan.Entry.Status) -> AgentPlan { AgentPlan(entries: [.init(content: title, status: status)]) }
+    func published(_ id: String) async throws -> RemoteChat {
+        let cached = await model.remoteSnapshot(projects: [project.id.uuidString])
+        let uncached = await model.remoteSnapshot(projects: [project.id.uuidString], useCache: false)
+        #expect(cached == uncached)
+        return try #require(cached.chats.first { $0.id == id })
+    }
+    let source = try #require(stored.nativeSession)
+    model.items = [TranscriptItem(id: "u1", kind: "user", text: "Go"), plan("Old", .completed).transcriptItem(turn: "t1"),
+                   plan("Build", .inProgress).transcriptItem(turn: "t2")]
+    try await model.store.saveTranscript(LocalHistory.snapshot(conversation: stored.conversationID, source: source, items: [
+        TranscriptItem(id: "u2", kind: "user", text: "Go"), plan("Ship", .skipped).transcriptItem(turn: "s1"),
+        TranscriptItem(id: "a2", kind: "assistant", text: "Done"),
+    ]))
+
+    let first = try await published(active.id)
+    #expect(!first.running && first.plan == RemoteChatPlan(plan: plan("Build", .inProgress), turnID: "t2"))
+    #expect(try await published(stored.id).plan == RemoteChatPlan(plan: plan("Ship", .skipped), turnID: "s1"))
+
+    // Only the plan changes: both cached chats must be rebuilt.
+    model.items[2] = plan("Build", .failed).transcriptItem(turn: "t2")
+    #expect(try await published(active.id).plan?.steps.map(\.status) == ["failed"])
+    try await model.store.recordTranscriptItem(plan("Ship", .completed).transcriptItem(turn: "s1"), conversationID: stored.id, source: source)
+    #expect(try await published(stored.id).plan?.steps.map(\.status) == ["completed"])
+
+    // A store that has not cached the transcript reads the same plan from the file.
+    await model.store.flushTranscripts()
+    let reader = AppStore(file: file)
+    let light = try await reader.recentMessagesAndPlan(conversationID: stored.id, limit: 20)
+    #expect(light.plan?.plan == plan("Ship", .completed) && light.plan?.turnID == "s1")
+    #expect(light.messages.map(\.id) == ["u2", "a2"])
+}
+
 @Test @MainActor func remoteSnapshotGoldenWireFormatPreservesWebPWAContract() async throws {
     let model = WorkspaceModel()
     let projectID = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!

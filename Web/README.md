@@ -97,5 +97,13 @@ For PsyWiki, use synthetic recordings for acceptance. The project needs its
 existing Deepgram and transcript encryption permissions. Mac job receipts track
 the journal under the user's default local state directory. A project that
 overrides XDG_STATE_HOME needs the same journal location for both the job and
-the host. Only chat-scoped image IDs resolve through the original download
+the host. Only chat-scoped image and video IDs resolve through the original download
 command. The Mac retains immutable slide copies for later revisions.
+
+### Videos in chats
+
+Apply `202612290001_remote_video.sql` to let the Mac send videos (MP4, M4V, MOV,
+WebM, up to 40 MiB). The Mac publishes a poster frame and an opaque ID for a
+video that a message links to, under the same folder rules as local images. The
+browser requests the bytes when the user opens the video. Without this migration
+or **Accept original files**, video links stay plain text.

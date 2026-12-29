@@ -113,8 +113,8 @@ struct ChatRunState: Equatable {
     var configuringRemoteChats: Set<String> = [] {
         didSet { sidebarInputsRevision &+= 1 }
     }
-    /// Chat ID -> last stored messages sent to the phone, keyed by store revision and native session.
-    var remoteHistoryCache: [String: (revision: Int, session: AgentSessionReference?, messages: [TranscriptItem])] = [:]
+    /// Chat ID -> last stored messages and latest plan sent to the phone, keyed by store revision and native session.
+    var remoteHistoryCache: [String: (revision: Int, session: AgentSessionReference?, messages: [TranscriptItem], plan: RemoteChatPlan?)] = [:]
     /// Chat ID -> cached `RemoteChat` snapshot entry, keyed by every input field of `RemoteChat`.
     var remoteChatCache: [String: (key: RemoteChatCacheKey, value: RemoteChat)] = [:]
     /// Chat ID -> the latest stored messages of a web chat in full (`WebChats.messageLimit`), keyed the same way.
@@ -1764,6 +1764,22 @@ struct ChatRunState: Equatable {
             return L10n.text("В чате работают фоновые задачи. Архивируй чат, когда они закончатся.",
                              "Background tasks are running in this chat. Archive the chat when they have finished.", language: language)
         }
+        if let hold = verificationObserver.activeQueueHold(chatID: id, in: self) {
+            switch hold {
+            case .releaseSlot:
+                return L10n.text(
+                    "Чат держит слот релиза (verify-project.py). Освободи слот в «Проверках проекта» или заверши публикацию, затем архивируй.",
+                    "This chat holds the verification release slot (verify-project.py). Release the slot in Project Verification or finish publication, then archive.",
+                    language: language
+                )
+            case .waitlist(let position, _):
+                return L10n.text(
+                    "Чат стоит в очереди проверки на позиции \(position) (verify-project.py). Убери его из очереди в «Проверках проекта» или дождись публикации, затем архивируй.",
+                    "This chat is at position \(position) in the verification waitlist (verify-project.py). Remove it in Project Verification or wait for publication, then archive.",
+                    language: language
+                )
+            }
+        }
         return nil
     }
     /// The user confirmed the deletion, and `deleteChat` stops the chat's background work itself, so that work does not block it.
@@ -1910,7 +1926,12 @@ struct ChatRunState: Equatable {
             state.chats[index].sidebarOrder = nil
             loadedThreads.remove(id)
             if archived { cancelTurnCheck(id) }
-            if archived { offerWorktreeRemoval(state.chats[index]) }
+            if archived {
+                offerWorktreeRemoval(state.chats[index])
+                if let projectPath = project(state.chats[index].projectID)?.path {
+                    verificationObserver.cleanupOrphanedWaitlist(for: state.chats[index], projectPath: projectPath)
+                }
+            }
             // A summary from an earlier archive may no longer match the conversation.
             if archived, var record = archiveSummaries[id], record.status == .ready {
                 record.status = .stale
@@ -1966,6 +1987,9 @@ struct ChatRunState: Equatable {
                 }
             }
             offerWorktreeRemoval(removed)
+            if let projectPath = project(removed.projectID)?.path {
+                verificationObserver.cleanupOrphanedWaitlist(for: removed, projectPath: projectPath)
+            }
         }
         state.queuedMessages = queuedMessages.filter { $0.threadID != id }
         setQueuePauseOwner(nil, for: id)
