@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Explicit persistent verification queue. Publication is a separate gated command."""
 import argparse
+import collections
+import concurrent.futures
 import copy
 import ctypes
 import hashlib
@@ -14,8 +16,10 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import tempfile
+import uuid
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(Path(__file__).resolve().parent) not in sys.path:
@@ -33,6 +37,8 @@ BUNDLE_EXECUTABLE = f'{BUNDLE}/Contents/MacOS/{EXECUTABLE}'
 KINDS = {'build', 'native-tests', 'web-build', 'web-tests', 'verification-tests'}
 COMPACT_STATUS_MAX_BYTES = 6000
 WAIT_FETCH_TIMEOUT_SECONDS = 15
+TRAIN_ISOLATION_TIMEOUT_SECONDS = 1800
+TRAIN_POLL_SECONDS = 1.0
 ALLOWED_ENV_TEMPLATES = frozenset(('.env.example', '.env.sample', '.env.template'))
 FORBIDDEN_SUBMIT_TOP_DIRS = frozenset(('docs', '.build', 'build', '.git'))
 GLOB_CHARS = frozenset(('*?[]'))
@@ -328,12 +334,36 @@ def _truncate_str(value, limit):
     return value[:limit - 1] + '…', True
 
 
+TASK_TRAIN_FIELDS = ('commit_message', 'touched_targets', 'train_eligible', 'skip_count', 'eligible_wait_seconds', 'wake_sent_at', 'train_id')
+
+
+def _compact_train(train):
+    if train is None:
+        return None
+    keep = ('id', 'state', 'batch_id', 'base_head_sha', 'verified_head_sha', 'task_ids', 'survivor_task_ids', 'culprit_task_ids',
+            'conflict_task_ids', 'leader_pid', 'deadline_at', 'attempts', 'infra_retries', 'detail')
+    view = {k: train[k] for k in keep if train[k] not in (None, [])}
+    view['detail'] = _truncate_str(train['detail'], 160)[0]
+    return view
+
+
+def _compact_health(health):
+    return health and dict(health, detail=_truncate_str(health['detail'], 160)[0])
+
+
 def compact_status_output(queue, now, requester=None, directives=None, install_lease=None, max_bytes=COMPACT_STATUS_MAX_BYTES):
     """Build a bounded compact status view (<= max_bytes UTF-8) without altering status.json."""
     from verification_queue import TERMINAL, requester_key
     proj = queue.projection(now=now)
     caller_key = requester_key(requester)
     slot = copy.deepcopy(proj['release_slot'])
+    if slot and slot['slot_kind'] == 'solo':
+        slot = {k: v for k, v in slot.items() if k not in ('participant_requesters', 'train_id', 'train_leader', 'reclaim_reason')}
+    for t in proj['tasks']:
+        for field in TASK_TRAIN_FIELDS:
+            # The message is long and in `status --task`; empty fields say nothing.
+            if field == 'commit_message' or not t[field]:
+                del t[field]
     slot_batch_id = slot['batch_id'] if slot else None
 
     pinned_task_ids = set()
@@ -378,6 +408,8 @@ def compact_status_output(queue, now, requester=None, directives=None, install_l
         'slot_generation': proj['slot_generation'],
         'release_slot': slot,
         'waitlist': waitlist,
+        'active_train': _compact_train(proj['active_train']),
+        'base_health': _compact_health(proj['base_health']),
         'install_lease': copy.deepcopy(install_lease),
         'observer_active': bool(directives and directives.get('_observer_active')),
         'restart_pending': bool(directives and directives.get('_restart_pending')),
@@ -474,6 +506,9 @@ def compact_status_output(queue, now, requester=None, directives=None, install_l
                 b['checks'] = [c.get('kind', c) if isinstance(c, dict) else c for c in b['checks']]
         drop_from(payload['active_tasks'], 'active_tasks', lambda t: False, allow_pinned=True, keep_min=0)
         drop_from(payload['active_batches'], 'active_batches', lambda b: False, allow_pinned=True, keep_min=0)
+    if serialized_utf8_len(payload) > max_bytes and payload['active_train']:
+        payload['active_train'] = {k: payload['active_train'].get(k) for k in ('id', 'state', 'batch_id')}
+        bump('fields_trimmed')
 
     return payload
 
@@ -528,6 +563,12 @@ def _compact_batch_result(queue, batch_id, now, **extra):
     return result
 
 
+def touched_target(path):
+    """The Swift module of a source or test file, else the top-level folder (or the root file itself)."""
+    parts = Path(path).parts
+    return parts[1] if parts[0] in ('Sources', 'Tests') and len(parts) > 2 else parts[0]
+
+
 def submit_task_object(queue, repo, state_dir, task, requester=None):
     """Validate checks/restrictions, materialize snapshot, fingerprint toolchain and submit task."""
     for check in task.get('checks', []):
@@ -571,6 +612,7 @@ def submit_task_object(queue, repo, state_dir, task, requester=None):
                                             task.get('allow_full_native_tests', False), task.get('scope_reason'))
     if scope_reason is not None:
         task['scope_reason'] = scope_reason
+    task.setdefault('touched_targets', sorted({touched_target(path) for path in manifest['tasks'][-1]['paths']}))
     task['snapshot_id'] = manifest['digest']
     task['base'] = manifest['base']
     task['patch'] = str(destination.resolve() / manifest['tasks'][-1]['patch'])
@@ -703,6 +745,8 @@ def list_omitted_dirty_files(src_root, included_files):
 
 def handle_submit_files(queue, repo, state_dir, args, requester, directives, now):
     from verification_queue import TERMINAL, requester_key
+    if args.commit_message is not None and not args.commit_message.strip():
+        raise ValueError('--commit-message must be non-empty')
     src_root = validate_worktree(repo, args.worktree) if args.worktree else repo.resolve()
     rel_files = [validate_submit_file(src_root, raw) for raw in args.files]
     base_sha = subprocess.check_output(
@@ -803,6 +847,9 @@ def handle_submit_files(queue, repo, state_dir, args, requester, directives, now
             task['override_failure_cap'] = True
         if web_checks and args.worktree:
             task['web_source_root'] = str(src_root)
+        if args.commit_message is not None:
+            task['commit_message'] = args.commit_message.strip()
+            task['train_eligible'] = needs_live and not args.solo
         if deduplicated:
             # Verify existing non-terminal task matches or bump if checks/restrictions differ.
             try:
@@ -869,6 +916,9 @@ def main():
     live_choice.add_argument('--no-live', action='store_true',
                              help='app code without a live check: only when the running app cannot show the change; install and restart still apply')
     sf.add_argument('--dep', action='append', default=[])
+    sf.add_argument('--commit-message', default=None,
+                    help='message of the published commit; with a live check the task then rides a train with tasks of other chats')
+    sf.add_argument('--solo', action='store_true', help='do not join a train; verify and publish this task on its own')
     sf.add_argument('--run', action='store_true')
     status_cmd = subs.add_parser('status')
     status_cmd.add_argument('--full', action='store_true', help='print the full projection without compact trimming')
@@ -898,6 +948,19 @@ def main():
     run.add_argument('--drain', action='store_true')
     run.add_argument('--batch', dest='unexpected_batch', default=None, help=argparse.SUPPRESS)
     run.add_argument('unexpected_positional', nargs='?', default=None, help=argparse.SUPPRESS)
+    train_cmd = subs.add_parser('train-run', help='verify queued tasks of several chats as one train, or continue an interrupted train')
+    train_cmd.add_argument('--train-id', default=None, help='continue this train (default: the oldest unfinished one, else a new one)')
+    train_cmd.add_argument('--no-debounce', action='store_true', help='start now, without waiting for tasks of other busy chats')
+    train_cmd.add_argument('--reclaim-reason', default=None, help='recorded when this command takes the train over from another leader')
+    train_status = subs.add_parser('train-status', help='show one train, or the active and recent trains')
+    train_status.add_argument('train_id', nargs='?', default=None)
+    reclaim_cmd = subs.add_parser('reclaim-train-leader', help='become the leader of a train whose leader is gone')
+    reclaim_cmd.add_argument('train_id')
+    reclaim_cmd.add_argument('--reason', required=True)
+    mark_cmd = subs.add_parser('mark-train-state', help='end a train by hand, or send it back to a new combined check')
+    mark_cmd.add_argument('train_id')
+    mark_cmd.add_argument('--state', required=True, choices=sorted(TRAIN_MARKABLE))
+    mark_cmd.add_argument('--detail', default=None)
     live = subs.add_parser('confirm-live')
     live.add_argument('batch_id')
     live.add_argument('evidence', nargs='?', type=Path, default=None)
@@ -905,6 +968,7 @@ def main():
     live.add_argument('--verified-by', default=None, help='verifier identifier (defaults to current chat requester)')
     live.add_argument('--pid', type=int, default=None, help='explicit Switchboard PID override')
     live.add_argument('--claim-expired', action='store_true', help=claim_help)
+    live.add_argument('--all-participants', action='store_true', help='train leader only: confirm for every chat of the train')
     failed_live = subs.add_parser('fail-live', help='record an observed live failure and release the install hold')
     failed_live.add_argument('batch_id')
     failed_live.add_argument('--reason', required=True)
@@ -925,6 +989,7 @@ def main():
     publish.add_argument('--claim-expired', action='store_true', help=claim_help)
     reconcile = subs.add_parser('reconcile')
     reconcile.add_argument('batch_id')
+    reconcile.add_argument('--claim-expired', action='store_true', help=claim_help)
     sync_local = subs.add_parser('sync-local', help='diagnose or safely fast-forward local branch after a blocked local sync')
     sync_local.add_argument('--branch', default='main')
     sync_local.add_argument('--target', default=None, help='target commit or ref (default: origin/<branch>)')
@@ -1006,6 +1071,24 @@ def main():
         elif args.action == 'install':
             emit(install_batch(queue, args.repo, args.state_dir, args.batch_id, take_over=args.take_over, requester=requester, directives=directives,
                                claim_expired=args.claim_expired))
+        elif args.action == 'train-run':
+            code, _ = handle_train_run(queue, args.repo, args.state_dir, requester, directives, train_id=args.train_id,
+                                       no_debounce=args.no_debounce, reclaim_reason=args.reclaim_reason)
+            if code:
+                sys.exit(code)
+        elif args.action == 'train-status':
+            if args.train_id is None:
+                emit({k: queue.projection(now=now)[k] for k in ('active_train', 'train_runs', 'base_health')})
+            else:
+                train = queue.train(args.train_id)
+                if train is None:
+                    raise ValueError('unknown train: ' + args.train_id)
+                emit(train)
+        elif args.action == 'reclaim-train-leader':
+            # This command ends at once, so no process leads the train until its new leader calls train-run.
+            emit(queue.reclaim_train_leader(args.train_id, requester, args.reason, now=now, directives=directives))
+        elif args.action == 'mark-train-state':
+            emit(queue.mark_train_state(args.train_id, args.state, detail=args.detail, requester=requester, now=now))
         elif args.action == 'publish':
             published = publish_batch(queue, args.repo, args.state_dir, args.batch_id, args.messages, args.expected_remote_base, args.branch, requester=requester, directives=directives, message=args.message,
                                       claim_expired=args.claim_expired)
@@ -1014,11 +1097,16 @@ def main():
             except Exception:
                 pass
             emit(published)
+            if published['state'] in ('publish_conflict', 'escalated'):
+                sys.exit(1)
         elif args.action == 'reconcile':
             from verification_snapshot import reconcile_publication
             with queue.executor():
-                queue.check_slot_ownership(args.batch_id, requester=requester, now=now, directives=directives)
+                # An escalated train has already released its slot.
+                queue.check_slot_ownership(args.batch_id, requester=requester, now=now, directives=directives, require_slot_for_live=False,
+                                           claim_expired=args.claim_expired)
                 result = reconcile_publication(args.repo, args.state_dir / 'batches' / args.batch_id / 'publication-attempt.json')
+                result = settle_train_publication(queue, queue.train_for_batch(args.batch_id), result)
                 if result['state'] == 'published':
                     batch = queue.batch(args.batch_id)
                     commits = {c['id']: c['commit'] for c in result['plan']['commits']}
@@ -1028,7 +1116,7 @@ def main():
                     queue.complete_slot_for_batch(args.batch_id, now=time.time())
                     _apply_local_sync_note(result, result['plan']['target_ref'].removeprefix('refs/heads/'))
                     report_installed_app(args.repo, args.state_dir, args.batch_id, result)
-                else:
+                elif result['state'] != 'publish_conflict':
                     queue.advance_slot_stage(args.batch_id, 'publishing', now=time.time(), requester=requester)
                 emit(result)
         elif args.action == 'sync-local':
@@ -1050,7 +1138,8 @@ def main():
             emit(fail_live(queue, args.batch_id, args.reason, requester=requester, directives=directives))
         elif args.action == 'confirm-live':
             emit(confirm_live(queue, args.state_dir, args.batch_id, args.evidence, requester=requester, directives=directives,
-                              repo=args.repo, checks=args.checks, verified_by=args.verified_by, pid=args.pid, claim_expired=args.claim_expired))
+                              repo=args.repo, checks=args.checks, verified_by=args.verified_by, pid=args.pid, claim_expired=args.claim_expired,
+                              all_participants=args.all_participants))
         else:
             if args.unexpected_batch or args.unexpected_positional:
                 raise ValueError('`run` drains ready batches and takes no batch ID; run `python3 scripts/verify-project.py run` (or `--drain`).')
@@ -1159,6 +1248,8 @@ def handle_run(queue, repo, state_dir, drain, requester, directives, now, emit_o
     restart_pending = bool(directives and directives.get('_restart_pending'))
     if directives:
         queue.reconcile_directives(directives, now=now)
+    if any(t['status'] == 'base_broken' for t in queue.status()):
+        queue.requeue_base_broken(head_commit(repo))
     # Inspect queued tasks for this caller to know if live verification is requested.
     caller_tasks = [t for t in queue.status() if t['status'] in ('queued', 'planned')]
     has_live = any(t['spec'].get('needs_live') for t in caller_tasks if requester is None or queue.task_requester(t['id']) in (None, requester))
@@ -1172,6 +1263,9 @@ def handle_run(queue, repo, state_dir, drain, requester, directives, now, emit_o
             return 2 if emit_output else (2, payload)
         payload = out({'state': 'deferred_restart_pending', 'reason': 'app restart is pending'})
         return 2 if emit_output else (2, payload)
+    if any(t['train_eligible'] and (requester is None or queue.task_requester(t['id']) in (None, requester)) for t in caller_tasks):
+        code, payload = handle_train_run(queue, repo, state_dir, requester, directives, emit_output=emit_output)
+        return code if emit_output else (code, payload)
     allow_live = True
     if has_live:
         title = next((t['spec'].get('title') or t['id'] for t in caller_tasks if t['spec'].get('needs_live')), 'Verification task')
@@ -1277,9 +1371,11 @@ def _format_requester_verifier(requester):
 
 
 def confirm_live(queue, state_dir, batch_id, evidence_path=None, requester=None, directives=None,
-                 *, repo=None, checks=None, verified_by=None, pid=None, claim_expired=False):
+                 *, repo=None, checks=None, verified_by=None, pid=None, claim_expired=False, all_participants=False):
     with queue.executor():
         now = time.time()
+        if all_participants and queue.train_for_batch(batch_id) is None:
+            raise ValueError('--all-participants is only for a train batch')
         queue.check_slot_ownership(batch_id, requester=requester, now=now, directives=directives, claim_expired=claim_expired)
         assembled = None
         if evidence_path is not None:
@@ -1323,7 +1419,10 @@ def confirm_live(queue, state_dir, batch_id, evidence_path=None, requester=None,
                 'evidence_source': 'cli_auto_assembled',
                 'install_lease_at': lease['installed_at'],
             }
-        result = _confirm_live(queue, state_dir, batch_id, evidence_path, evidence_data=assembled, repo=repo, now=now)
+        result = _confirm_live(queue, state_dir, batch_id, evidence_path, evidence_data=assembled, repo=repo, now=now,
+                               requester=requester, all_participants=all_participants)
+        if result.get('pending_participants'):
+            return result
         batch = queue.batch(batch_id)
         if batch and batch['spec']['restrictions'].get('allow_publish') is False:
             queue.complete_slot_for_batch(batch_id, now=now)
@@ -1334,7 +1433,8 @@ def confirm_live(queue, state_dir, batch_id, evidence_path=None, requester=None,
         return result
 
 
-def _confirm_live(queue, state_dir, batch_id, evidence_path=None, *, evidence_data=None, repo=None, now=None):
+def _confirm_live(queue, state_dir, batch_id, evidence_path=None, *, evidence_data=None, repo=None, now=None, requester=None,
+                  all_participants=False):
     now = time.time() if now is None else float(now)
     batch = queue.batch(batch_id)
     if not batch or batch['status'] != 'awaiting_live':
@@ -1360,6 +1460,13 @@ def _confirm_live(queue, state_dir, batch_id, evidence_path=None, *, evidence_da
     # Require process launch after the verified artifact (whole seconds, as `ps -o lstart` reported).
     if started < int(executable.stat().st_mtime):
         raise ValueError('running process predates built artifact')
+    train = queue.train_for_batch(batch_id)
+    if train:
+        pending = queue.confirm_participant(train['id'], requester, {k: evidence[k] for k in ('checks', 'verified_by', 'pid')},
+                                            everyone=all_participants, now=now)
+        if pending:
+            return _compact_batch_result(queue, batch_id, now, state='partially_confirmed', pending_participants=pending)
+        evidence['participant_confirmations'] = queue.train(train['id'])['participant_confirmations']
     destination = state_dir / 'batches' / batch_id / 'live-evidence.json'
     destination.write_text(json.dumps(evidence, indent=2))
     for task_id in batch['spec']['task_ids']:
@@ -1441,7 +1548,9 @@ def previous_attempts(marker):
         return 1
 
 
-from verification_queue import CancelRefused, HOST_DIRECTIVES_FRESH_SECONDS, INSTALL_LEASE_LIMIT_SECONDS, SlotDisplaced
+from verification_queue import (CancelRefused, HOST_DIRECTIVES_FRESH_SECONDS, INSTALL_LEASE_LIMIT_SECONDS, MAX_TRAIN_SKIPS,
+                                MAX_TRAIN_WAIT_SECONDS, SlotDisplaced, TRAIN_MARKABLE, VerificationConflict, VerificationDeferred,
+                                canonical, normalize_checks)
 
 
 class InstallRefused(ValueError):
@@ -1795,10 +1904,58 @@ def _apply_local_sync_note(result, branch):
                           'and do NOT run git reset --hard.')
 
 
+class HeadDrift(ValueError):
+    """The branch moved after the combined check of a train. Nothing was pushed; the train is checked again."""
+
+    def __init__(self, details):
+        super().__init__(details['reason'])
+        self.details = details
+
+
+def require_train_head(queue, repo, train, expected_base):
+    """A train is published only on the commit of its final combined check."""
+    verified, head = train['verified_head_sha'], head_commit(repo)
+    if verified is None:
+        raise ValueError(f'train {train["id"]} has no verified HEAD; it needs a new combined check')
+    expected = head_commit(repo, expected_base) if expected_base else verified
+    if expected == head == verified:
+        return
+    if head == verified and expected != _origin_main_sha(repo):
+        raise ValueError(f'expected remote base {expected[:12]} is not the verified HEAD {verified[:12]} of train {train["id"]}')
+    reason = f'HEAD moved from {verified[:12]} after the combined check of train {train["id"]}; its tasks were queued for a new check'
+    queue.recombine_train(train['id'], reason)
+    raise HeadDrift({'state': 'recombining', 'train_id': train['id'], 'verified_head_sha': verified, 'head': head,
+                     'expected_remote_base': expected, 'reason': reason, 'next': RECOMBINE_STEP.format(train['id'])})
+
+
+RECOMBINE_STEP = ('run `git fetch origin` and `python3 scripts/verify-project.py sync-local`, then '
+                  '`python3 scripts/verify-project.py train-run --train-id {}`')
+PUSH_REJECTED = re.compile(r'\[(?:remote )?rejected\]|non-fast-forward|fetch first|stale info')
+
+
+def settle_train_publication(queue, train, result):
+    """Decide what an unconfirmed push of a train means. Other results and solo batches pass through.
+
+    Only a push that Git refused is checked again on the new branch. After a lost answer the remote may already contain
+    these commits below newer ones, so a repeat could publish them twice; that needs a person."""
+    if train is None or result['state'] == 'published':
+        return result
+    if result['state'] == 'remote_changed' and PUSH_REJECTED.search(result.get('error') or ''):
+        reason = 'The remote branch moved before the push; the train needs a new combined check'
+        queue.recombine_train(train['id'], reason)
+        return dict(result, state='publish_conflict', train_id=train['id'], train_state='recombining', reason=reason,
+                    requeued_task_ids=train['survivor_task_ids'], next=RECOMBINE_STEP.format(train['id']))
+    reason = 'The push was not confirmed and was not repeated: ' + (result.get('reconcile_error') or result.get('error') or result['state'])
+    queue.end_train(train['id'], 'escalated', reason)
+    return dict(result, state='escalated', attempt_state=result['state'], train_id=train['id'], reason=reason,
+                next=f"inspect the remote branch, then run `python3 scripts/verify-project.py reconcile {train['batch_id']}`")
+
+
 def publish_batch(queue, repo, state_dir, batch_id, messages_path=None, expected_base=None, branch='main', requester=None, directives=None, message=None,
                   claim_expired=False):
-    from verification_snapshot import publication_plan, publish_plan
-    if (messages_path is None) == (message is None):
+    from verification_snapshot import SnapshotError, publication_plan, publish_plan, reconcile_publication
+    train = queue.train_for_batch(batch_id)
+    if messages_path is None and message is None and train is None or messages_path is not None and message is not None:
         raise ValueError('publish requires either messages.json or --message (not both)')
     with queue.executor():
         now = time.time()
@@ -1811,6 +1968,8 @@ def publish_batch(queue, repo, state_dir, batch_id, messages_path=None, expected
             raise ValueError('publication requires every task verified')
         if batch['spec']['restrictions'].get('allow_publish') is False:
             raise ValueError('publication prohibited by restrictions')
+        if train:
+            require_train_head(queue, repo, train, expected_base)
         directory = state_dir / 'batches' / batch_id
         if batch['spec']['needs_live'] and not (directory / 'live-evidence.json').is_file():
             raise ValueError('publication requires recorded live evidence')
@@ -1822,13 +1981,24 @@ def publish_batch(queue, repo, state_dir, batch_id, messages_path=None, expected
             if len(task_ids) != 1:
                 raise ValueError('--message is only supported for single-task batches; pass a messages.json map')
             messages = {task_ids[0]: clean_msg}
-        else:
+        elif messages_path is not None:
             messages = json.loads(messages_path.read_text())
+        else:
+            messages = {task_id: queue.status(task_id)['commit_message'] for task_id in batch['spec']['task_ids']}
+            missing = [task_id for task_id, text in messages.items() if not text]
+            if missing:
+                raise ValueError('no stored commit message for ' + ', '.join(missing) + '; pass a messages.json map')
         from verification_snapshot import prepare_checkout
         prepare_checkout(repo, directory / 'snapshot/manifest.json', checkout=state_dir / 'worktree')
         plan = publication_plan(repo, directory / 'snapshot/manifest.json', messages,
                                 expected_base, branch=branch, checkout=state_dir / 'worktree')
         result = publish_plan(repo, plan, directory / 'publication-attempt.json')
+        if train and result['state'] != 'published':
+            try:
+                result = reconcile_publication(repo, directory / 'publication-attempt.json')
+            except (SnapshotError, OSError) as error:
+                result = dict(result, reconcile_error=str(error))
+            result = settle_train_publication(queue, train, result)
         if result['state'] == 'published':
             commits = {c['id']: c['commit'] for c in plan['commits']}
             for task_id in batch['spec']['task_ids']:
@@ -2008,7 +2178,14 @@ def prepare_web(batch, checkout, state_dir, repo):
         return
 
 
-def make_runner(repo, state_dir, queue=None):
+# Parallel probes share the Git worktree list, the web staging folder and its stamp.
+_PREPARE_LOCK = threading.Lock()
+
+
+def make_runner(repo, state_dir, queue=None, checkout=None, probe=False):
+    """Runs checks of a batch in `checkout`. A `probe` only looks for a culprit: it keeps no artifact, and a test filter
+    that names nothing in its tree passes, because the tests may belong to a task that the probe leaves out."""
+    checkout = Path(checkout) if checkout else state_dir / 'worktree'
     prepared = {}
     last_check_ended = 0.0
     def prepare(batch):
@@ -2022,23 +2199,22 @@ def make_runner(repo, state_dir, queue=None):
             destination = state_dir / 'batches' / batch_id
             from verification_snapshot import SnapshotError
             from verification_queue import VerificationConflict
-            checkout = state_dir / 'worktree'
             try:
                 if (destination / 'snapshot/manifest.json').exists():
                     from verification_snapshot import verify_snapshot
                     manifest = verify_snapshot(repo, destination / 'snapshot/manifest.json')
                 else:
-                    manifest = create_snapshot(repo, batch['base'], tasks, destination / 'snapshot')
+                    manifest = create_snapshot(repo, batch['base'], tasks, destination / 'snapshot', allow_empty=probe)
                 prepare_checkout(repo, destination / 'snapshot/manifest.json', checkout=checkout)
             except SnapshotError as error:
                 raise VerificationConflict(str(error)) from error
             if any(c['kind'] in WEB_CHECKS for c in batch['checks']):
                 prepare_web(batch, checkout, state_dir, repo)
-            prepared[batch_id] = (checkout, manifest, fingerprint(checkout))
+            prepared[batch_id] = (manifest, fingerprint(checkout))
         return prepared[batch_id]
 
     def resolve_identity(batch):
-        checkout, manifest, identity = prepare(batch)
+        manifest, identity = prepare(batch)
         if any(t.get('toolchain', {}).get('tools') != identity['tools'] or t.get('toolchain', {}).get('environment') != identity['environment'] for t in batch['tasks']):
             raise ValueError('toolchain changed since submission; submit a new immutable task')
         resolved = hashlib.sha256(json.dumps({'tree': manifest['tree'], 'commit': manifest['commit'], 'fingerprint': identity}, sort_keys=True).encode()).hexdigest()
@@ -2056,11 +2232,16 @@ def make_runner(repo, state_dir, queue=None):
         nonlocal last_check_ended
         from verification_snapshot import verify_checkout
         batch_id = batch['id']
-        checkout, manifest, identity = prepare(batch)
+        with _PREPARE_LOCK:
+            manifest, identity = prepare(batch)
         manifest_path = state_dir / 'batches' / batch_id / 'snapshot/manifest.json'
         verify_checkout(repo, manifest_path, checkout)
         if batch['restrictions'].get('allow_tests') is False and check['kind'].endswith('tests'):
             raise ValueError('tests prohibited by restrictions')
+        if probe and check['kind'] == 'web-tests' and 'all' not in check['filters']:
+            check = dict(check, filters=[f for f in check['filters'] if (checkout / 'Web' / f).is_file()])
+            if not check['filters']:
+                return 0
         reason = batch.get('scope_reason') or next((t.get('scope_reason') for t in batch['tasks'] if t.get('scope_reason')), None)
         argv, relative = command_for(check, reason)
         if check['kind'] != 'verification-tests':
@@ -2086,7 +2267,8 @@ def make_runner(repo, state_dir, queue=None):
                 log.write_text('')
                 raise VerificationDeferred(f'host busy: {waited[:300]}; no check launched')
             output_text = log.read_text(errors='replace')
-            if check['kind'] == 'native-tests' and re.search(r'Test run with\s+0\s+tests?\b', output_text, re.I):
+            if check['kind'] == 'native-tests' and re.search(r'Test run with\s+0\s+tests?\b', output_text, re.I) \
+                    and not (probe and process.returncode == 0):
                 record['zero_selected_tests'] = True
                 record['exit_code'] = 2
                 return 2
@@ -2094,7 +2276,7 @@ def make_runner(repo, state_dir, queue=None):
                 record['flaky'] = True
                 record['exit_code'] = 2
                 return 2
-            if process.returncode == 0 and check['kind'] == 'build':
+            if process.returncode == 0 and check['kind'] == 'build' and not probe:
                 artifact = state_dir / 'batches' / batch_id / f'artifact/{BUNDLE}'
                 clone_bundle(checkout / f'build/{BUNDLE}', artifact)
                 record['artifact'] = str(artifact)
@@ -2120,10 +2302,426 @@ def make_runner(repo, state_dir, queue=None):
     return runner
 
 
+def head_commit(repo, ref='HEAD'):
+    return subprocess.check_output(['git', '-C', str(repo), 'rev-parse', '--verify', ref + '^{commit}'], text=True, env=_git_env()).strip()
+
+
+INFRA_TEXT = re.compile(r'ENOSPC|No space left on device|Killed: 9|\bMemoryError\b|syspolicyd crashed')
+COMPILE_TEXT = re.compile(r'\.swift:\d+:\d+: error: |error: (?:emit-module|link) command failed|error: fatalError|\berror TS\d+')
+FAILURE_LINE = re.compile(r'error:|\berror TS\d+|recorded an issue|\bFAIL(?:ED)?\b|\bfailed\b|✘|❌', re.I)
+FAILURE_PATH = re.compile(r"(?<![A-Za-z0-9_-])((?:Sources|Tests|Web|src|scripts|[A-Za-z]+Runtime)/[A-Za-z0-9_./+-]+)|\(in target '([A-Za-z0-9_]+)'")
+LOG_TAIL_CHARACTERS = 200_000
+CheckResult = collections.namedtuple('CheckResult', 'verdict detail text', defaults=('', ''))
+
+
+def classify_failure(kind, code=None, text='', error=None):
+    """`infra` (the host failed, not the code), `timeout`, `compile` or `test`; None for an error that is neither.
+
+    Only the end of the log can name the cause of the exit; a passing test may print the same words earlier."""
+    if isinstance(error, (VerificationDeferred, MemoryError)):
+        return 'infra'
+    if error is not None:
+        return 'infra' if INFRA_TEXT.search(f'{error}') else None
+    if code == host_locks.EXIT_TIMEOUT:
+        return 'timeout'
+    if code in (host_locks.EXIT_BUSY, 137, -9) or INFRA_TEXT.search(text[-4000:]):
+        return 'infra'
+    return 'test' if kind.endswith('tests') and not COMPILE_TEXT.search(text) else 'compile'
+
+
+def failing_targets(text):
+    """Modules and folders that the failure lines of a log name. The tests of a module count for the module too."""
+    targets = set()
+    for line in text.splitlines():
+        if FAILURE_LINE.search(line):
+            for path, target in FAILURE_PATH.findall(line):
+                name = target or ('Web' if path.startswith('src/') else touched_target(path))
+                targets.update((name, name.removesuffix('Tests')))
+    return targets
+
+
+class TrainPaused(Exception):
+    """The host stopped the checks; the train continues later."""
+
+
+class IsolationBudget(Exception):
+    """The search for a culprit used its probes or its time."""
+
+
+class BaseBroken(Exception):
+    """The base commit fails its checks without any task."""
+
+
+class TrainEngine:
+    """Checks one train up to a verified combined batch. The caller has made this process its leader.
+
+    Every step is stored in `train_runs` before the next one starts. The search for culprits is a fixed sequence of
+    questions, and `split_state['results']` answers those already asked, so a new leader simply asks from the start."""
+
+    def __init__(self, queue, repo, state_dir, train_id, config, isolation_timeout=TRAIN_ISOLATION_TIMEOUT_SECONDS, clock=time.time):
+        self.queue, self.repo, self.state_dir, self.id = queue, Path(repo).resolve(), Path(state_dir).resolve(), train_id
+        self.config, self.isolation_timeout, self.clock = config, isolation_timeout, clock
+        self.lease_fd = None
+
+    def run(self):
+        with self.queue.executor() as self.lease_fd:
+            self.clean_probes()
+            try:
+                while True:
+                    train = self.queue.train(self.id)
+                    failing = train['split_state'].get('failing')
+                    if self.isolate(train, failing) if failing else self.verify(train):
+                        return self.queue.train(self.id)
+            except TrainPaused as pause:
+                detail, counted = pause.args
+                return self.queue.pause_train(self.id, detail, counted=counted)
+            except Exception as error:
+                self.queue.end_train(self.id, 'escalated', f'{type(error).__name__}: {error}',
+                                     leftover='conflict' if isinstance(error, VerificationConflict) else 'interrupted')
+                raise
+
+    # Combined check. `verify` and `isolate` return True when this train needs no further step now.
+
+    def verify(self, train):
+        head = head_commit(self.repo)
+        if self.queue.is_base_broken(head):
+            self.queue.end_train(self.id, 'base_broken', f'HEAD {head[:12]} fails its own checks; waiting for a new HEAD', leftover='base_broken')
+            return True
+        boarding = select_train_tasks(self.queue, self.repo, head, self.clock(), train_id=self.id, only=True)
+        self.queue.settle_boarding(boarding.conflicts, boarding.skipped, [], head)
+        task_ids = boarding.selected
+        if not task_ids:
+            self.queue.end_train(self.id, 'failed', 'No task of the train is left to check')
+            return True
+        toolchain = fingerprint(self.repo)
+        runner = make_runner(self.repo, self.state_dir)
+        checks = normalize_checks([c for t in task_ids for c in self.queue.status(t)['spec']['checks']])
+        try:
+            runner.admit({'checks': checks})
+        except VerificationDeferred as error:
+            # A busy host is an ordinary wait; only a broken one uses up the retries.
+            raise TrainPaused(str(error), 'syspolicyd' in str(error)) from error
+        spec = self.queue.start_train_batch(self.id, head, task_ids, toolchain)
+        spec['lease_fd'] = self.lease_fd
+        flaky = []
+        for index, check in enumerate(spec['checks']):
+            name = f"{spec['id']}-{index:03d}-{check['kind']}"
+            result = self.settle_timeout(self.check(runner, spec, check, name))
+            if result.verdict == 'test' and len(task_ids) > 1:
+                self.queue.update_train(self.id, state='flake_check', detail=result.detail)
+                result = self.settle_timeout(self.check(runner, spec, check, name + '-retry'))
+                if result.verdict == 'pass':
+                    flaky.append(check['kind'])
+                    self.queue.update_train(self.id, state='running', detail=None)
+            if result.verdict == 'infra':
+                raise TrainPaused(result.detail, True)
+            if result.verdict != 'pass':
+                targets = failing_targets(result.text)
+                suspects = [t for t in task_ids if targets.intersection(self.queue.status(t)['touched_targets'])]
+                split = dict(self.queue.train(self.id)['split_state'], failing={
+                    'task_ids': task_ids, 'head': head, 'toolchain': toolchain, 'checks': spec['checks'], 'detail': result.detail,
+                    'suspect': suspects[0] if len(suspects) == 1 else None})
+                self.queue.fail_train_batch(self.id, spec['id'], split, result.detail)
+                return False
+        self.queue.pass_train_batch(self.id, spec['id'], head, 'Passed on a second run (flaky): ' + ', '.join(flaky) if flaky else None)
+        return True
+
+    def check(self, runner, spec, check, log_name):
+        """Run one check once. This also runs in a probe thread, so it never touches the queue."""
+        log = self.state_dir / 'logs' / (log_name + '.log')
+        try:
+            # A continued train may use the name of a killed attempt again.
+            log.unlink(missing_ok=True)
+            log.touch(exist_ok=False)
+            code = runner(spec, check, log)
+        except Exception as error:
+            verdict = classify_failure(check['kind'], error=error)
+            if verdict is None:
+                raise
+            return CheckResult(verdict, str(error))
+        if code == 0:
+            return CheckResult('pass')
+        text = log.read_text(errors='replace')[-LOG_TAIL_CHARACTERS:]
+        return CheckResult(classify_failure(check['kind'], code, text), f"{check['kind']} returned {code!r}", text)
+
+    def settle_timeout(self, result):
+        """The first timeout of a train may be a slow host; a second one is a failure of the code."""
+        if result.verdict != 'timeout':
+            return result
+        split = self.queue.train(self.id)['split_state']
+        if split.get('timed_out'):
+            return result
+        self.queue.update_train(self.id, split_state=dict(split, timed_out=True))
+        return result._replace(verdict='infra', detail=result.detail + ' (timeout)')
+
+    # Search for culprits.
+
+    def isolate(self, train, failing):
+        self.failing = failing
+        task_ids = failing['task_ids']
+        rows = [self.queue.status(t) for t in task_ids]
+        if any(row['status'] not in ('queued', 'running') for row in rows):
+            # A task was cancelled while the train was paused, so the known failure is of another set.
+            self.queue.update_train(self.id, state='recombining', split_state=dict(train['split_state'], failing=None))
+            return False
+        self.tasks = {row['id']: row for row in rows}
+        self.started, self.spent = self.clock(), train['split_state'].get('spent_seconds', 0.0)
+        self.deadline = self.started + self.isolation_timeout - self.spent
+        self.queue.enter_isolation(self.id, task_ids, self.deadline)
+        self.culprits, self.conflicts = [], []
+        try:
+            if len(task_ids) == 1:
+                self.culprits = list(task_ids)
+            elif not self.evict_suspect(task_ids, failing['suspect']):
+                self.split(task_ids)
+        except IsolationBudget as error:
+            # Tasks already proven guilty keep that result; only the undecided ones run alone.
+            split = self.queue.train(self.id)['split_state']
+            self.queue.settle_isolation(self.id, self.culprits, self.conflicts, split, failing['detail'])
+            self.queue.end_train(self.id, 'failed', f'{error}; the remaining tasks run without a train', leftover='solo')
+            return True
+        except BaseBroken:
+            detail = f"HEAD {failing['head'][:12]} fails its own checks"
+            self.queue.record_base_health(failing['head'], 'base_broken', detail)
+            self.queue.end_train(self.id, 'base_broken', detail, leftover='base_broken')
+            return True
+        split = dict(self.queue.train(self.id)['split_state'], failing=None)
+        if self.queue.settle_isolation(self.id, self.culprits, self.conflicts, split, failing['detail']):
+            return False
+        self.queue.end_train(self.id, 'failed', 'No task of the train passed: ' + failing['detail'])
+        return True
+
+    def evict_suspect(self, group, suspect):
+        """The log names the area of one task only: check the others without it, then the task alone."""
+        if suspect is None or not self.passes([t for t in group if t != suspect]):
+            return False
+        (self.conflicts if self.passes([suspect]) else self.culprits).append(suspect)
+        return True
+
+    def split(self, group):
+        """Halve a set that is known to fail until each failure is one task or one conflict between passing halves."""
+        middle = (len(group) + 1) // 2
+        halves = group[:middle], group[middle:]
+        passed = self.probe(halves)
+        if all(passed):
+            self.conflicts.append(self.find_conflict(*halves))
+        for half, ok in zip(halves, passed):
+            if ok:
+                continue
+            if len(half) > 1:
+                self.split(half)
+                continue
+            self.culprits.append(half[0])
+            if len(self.culprits) == 2:
+                self.require_healthy_base()
+
+    def require_healthy_base(self):
+        """Two tasks that fail alone may both be innocent, so the bare base decides before either is blamed."""
+        try:
+            healthy = self.passes([])
+        except IsolationBudget:
+            self.culprits.clear()
+            raise
+        if not healthy:
+            raise BaseBroken()
+        self.queue.record_base_health(self.failing['head'], 'healthy')
+
+    def find_conflict(self, accepted, candidates):
+        """The first candidate that breaks the accepted set. All candidates together do, so the last needs no probe."""
+        for candidate in candidates[:-1]:
+            if not self.passes(accepted + [candidate]):
+                return candidate
+            accepted = accepted + [candidate]
+        return candidates[-1]
+
+    def passes(self, group):
+        return self.probe([group])[0]
+
+    def probe(self, groups):
+        """Whether each group of tasks passes on the base of the failed batch; two groups are checked at the same time."""
+        key = lambda group: self.failing['head'] + ':' + canonical(group)
+        results = self.queue.train(self.id)['split_state'].get('results', {})
+        todo = [g for g in groups if key(g) not in results]
+        limit = 2 * len(self.queue.train(self.id)['task_ids']) + 2
+        if todo and self.queue.train(self.id)['attempts'] + len(todo) > limit:
+            raise IsolationBudget(f'The search for a culprit used its {limit} probes')
+        if todo and self.clock() >= self.deadline:
+            raise IsolationBudget(f'The search for a culprit used its {self.isolation_timeout:.0f} s')
+        paused = []
+        def record(group, result):
+            result = self.settle_timeout(result)
+            if result.verdict == 'infra':
+                paused.append((group, result.detail))
+                return
+            train = self.queue.train(self.id)
+            split = train['split_state']
+            split.setdefault('results', {})[key(group)] = result.verdict == 'pass'
+            split['spent_seconds'] = self.spent + self.clock() - self.started
+            self.queue.update_train(self.id, split_state=split, attempts=train['attempts'] + 1)
+        if todo:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2 if self.config['maxHeavyJobs'] >= 2 else 1) as pool:
+                futures = {pool.submit(self.run_probe, self.probe_spec(g)): g for g in todo}
+                for future in concurrent.futures.as_completed(futures):
+                    record(futures[future], future.result())
+        if paused and len(todo) > 1 and self.config['maxHeavyJobs'] >= 2:
+            # Two app builds may not fit on this Mac at once; the one that found no room runs again alone.
+            waiting, paused[:] = list(paused), []
+            for group, _ in waiting:
+                record(group, self.run_probe(self.probe_spec(group)))
+        if paused:
+            raise TrainPaused(paused[0][1], True)
+        results = self.queue.train(self.id)['split_state']['results']
+        return [results[key(g)] for g in groups]
+
+    def probe_spec(self, group):
+        """The batch of one probe. Its task IDs carry the probe ID, because its snapshot and ref are deleted afterwards and
+        must not be the ones of a submitted task."""
+        probe_id = 'bisect-' + uuid.uuid4().hex
+        tasks = [self.tasks[t] for t in group]
+        restrictions = next(iter(self.tasks.values()))['spec']['restrictions']
+        shared = dict(base=self.failing['head'], restrictions=restrictions, needs_live=True, toolchain=self.failing['toolchain'])
+        spec = self.queue.compose_batch(probe_id, shared,
+                                        [self.queue.rebased(t, self.failing['toolchain'], probe_id + ':') for t in tasks],
+                                        list(self.tasks.values()))
+        return dict(spec, lease_fd=self.lease_fd, log_prefix=f"{self.queue.train(self.id)['batch_id']}-{probe_id}")
+
+    def run_probe(self, spec):
+        """Run in a pool thread: the queue's SQLite connection belongs to the main one."""
+        checkout = self.state_dir / 'bisect-worktrees' / spec['id']
+        runner = make_runner(self.repo, self.state_dir, checkout=checkout, probe=True)
+        try:
+            for index, check in enumerate(spec['checks']):
+                result = self.check(runner, spec, check, f"{spec['log_prefix']}-{index:03d}-{check['kind']}")
+                if result.verdict != 'pass':
+                    return result
+            return CheckResult('pass')
+        except VerificationConflict as error:
+            # The tasks apply together but not without the ones left out, so this set does not pass.
+            return CheckResult('compile', str(error))
+        finally:
+            self.clean_probe(spec['id'])
+
+    def clean_probe(self, probe_id):
+        from verification_snapshot import cleanup_bisect_checkout
+        directory = self.state_dir / 'batches' / probe_id
+        try:
+            snapshot_digest = json.loads((directory / 'snapshot/manifest.json').read_text())['digest']
+        except (OSError, ValueError, KeyError):
+            snapshot_digest = None
+        with _PREPARE_LOCK:
+            cleanup_bisect_checkout(self.repo, self.state_dir / 'bisect-worktrees' / probe_id, directory, snapshot_digest)
+
+    def clean_probes(self):
+        """Remove what a killed leader left. The executor lock is held, so nobody uses these folders."""
+        left = {p.name for folder in ('bisect-worktrees', 'batches') for p in (self.state_dir / folder).glob('bisect-*')}
+        for probe_id in sorted(left):
+            self.clean_probe(probe_id)
+
+
+Boarding = collections.namedtuple('Boarding', 'selected conflicts skipped stale')
+
+
+def select_train_tasks(queue, repo, head, now, limit=None, train_id=None, only=False, applies=None):
+    """Who may board on `head`, oldest first; nothing is changed. `applies` remembers the patches already checked on a head."""
+    from verification_snapshot import check_patch_applies_to_head, check_patches_compatible
+    applies = {} if applies is None else applies
+    fitting, conflicts, stale = [], [], []
+    for task in queue.train_candidates(train_id, only=only):
+        if not only and task['train_id'] != train_id and (task['skip_count'] >= MAX_TRAIN_SKIPS or queue.eligible_wait(task, now) > MAX_TRAIN_WAIT_SECONDS):
+            stale.append(task['id'])
+            continue
+        key = head, task['spec']['patch']
+        if key not in applies:
+            applies[key] = check_patch_applies_to_head(repo, head, task['spec']['patch'])
+        if not applies[key]:
+            conflicts.append(task['id'])
+        elif not fitting or task['spec']['restrictions'] == fitting[0]['spec']['restrictions']:
+            fitting.append(task)
+    if not fitting:
+        return Boarding([], conflicts, [], stale)
+    compatible, skipped = check_patches_compatible(repo, head, [t['spec']['patch'] for t in fitting])
+    selected = compatible[:limit]
+    # Behind the last passenger a conflict may be with a task that did not board either.
+    if len(selected) < len(compatible):
+        skipped = [i for i in skipped if i < selected[-1]]
+    return Boarding([fitting[i]['id'] for i in selected], conflicts, [fitting[i]['id'] for i in skipped], stale)
+
+
+def handle_train_run(queue, repo, state_dir, requester, directives, train_id=None, no_debounce=False, reclaim_reason=None,
+                     emit_output=True, clock=time.time, sleep=time.sleep):
+    """Continue the unfinished train or start one from the queued tasks. Returns (exit code, payload); 2 means not now."""
+    from verification_queue import ExecutorBusy
+    def finish(code, payload):
+        if emit_output:
+            emit(payload)
+        return code, payload
+    if directives:
+        queue.reconcile_directives(directives, now=clock())
+    config = host_resources.load_config()
+    observer_active = bool(directives and directives.get('_observer_active'))
+    if directives and directives.get('_restart_pending'):
+        return finish(2, {'state': 'deferred_restart_pending', 'reason': 'app restart is pending'})
+    head, applies = head_commit(repo), {}
+    queue.requeue_base_broken(head)
+
+    def select(current=None):
+        return select_train_tasks(queue, repo, head, clock(), config['maxBatchSize'], train_id=current, applies=applies)
+
+    train = queue.train(train_id) if train_id else queue.resumable_train()
+    if train_id and train is None:
+        raise ValueError('unknown train: ' + train_id)
+    boarding = None
+    if train:
+        answer = queue.resume_train(train['id'], requester, os.getpid(), reason=reclaim_reason, now=clock(), directives=directives,
+                                    allow_enqueue=observer_active)
+    else:
+        boarding = select()
+        if not boarding.selected:
+            queue.settle_boarding(*boarding[1:], head, now=clock())
+            return finish(0, {'state': 'nothing_to_run', **boarding._asdict()})
+        busy = directives.get('busyChatRequesters') if is_fresh_directives(directives, clock()) else None
+        # On a broken base the engine ends the train at once, so waiting for more passengers is useless.
+        collects = (not no_debounce and not queue.is_base_broken(head) and config['trainDebounceSeconds'] > 0
+                    and len(boarding.selected) < config['maxBatchSize'] and isinstance(busy, list) and len(busy) > 1)
+        answer = queue.open_train(requester, os.getpid(), head, boarding.selected, now=clock(), directives=directives,
+                                  deadline_at=clock() + config['trainDebounceSeconds'] if collects else None, allow_enqueue=observer_active)
+    if answer['state'] != 'acquired':
+        state = {'queued': 'queued_for_slot', 'busy': 'deferred_no_observer'}.get(answer['state'], answer['state'])
+        if state == 'queued_for_slot':
+            print('Release slot is held by another chat. End this turn without timers and wait for Switchboard to wake you.', file=sys.stderr, flush=True)
+        return finish(2, dict(answer, state=state))
+    train = answer['train']
+    if train['state'] == 'collecting':
+        while True:
+            head = head_commit(repo)
+            boarding = select(train['id'])
+            if boarding.selected and boarding.selected != train['task_ids']:
+                train = queue.seat_tasks(train['id'], boarding.selected, now=clock())
+            remaining = train['deadline_at'] - clock()
+            if remaining <= 0 or len(boarding.selected) >= config['maxBatchSize']:
+                break
+            sleep(min(remaining, TRAIN_POLL_SECONDS))
+        train = queue.update_train(train['id'], state='pre_check', deadline_at=None)
+    if boarding:
+        queue.settle_boarding(*boarding[1:], head, now=clock())
+    try:
+        train = TrainEngine(queue, repo, state_dir, train['id'], config, clock=clock).run()
+    except ExecutorBusy as error:
+        train = queue.pause_train(train['id'], str(error), counted=False)
+    try:
+        queue.prune_batches(now=time.time())
+    except Exception:
+        pass
+    payload = {'state': train['state'], 'train': queue._public_train(train), 'batch': queue.batch(train['batch_id']) if train['batch_id'] else None}
+    if train['state'] == 'awaiting_install':
+        payload['next'] = f"python3 scripts/verify-project.py install {train['batch_id']}"
+    return finish(2 if train['state'] == 'infra_requeue' else 0, payload)
+
+
 if __name__ == '__main__':
     try:
         main()
-    except (InstallRefused, CancelRefused) as refusal:
+    except (InstallRefused, CancelRefused, HeadDrift) as refusal:
         emit(refusal.details)
         print(f'verify-project: {refusal}', file=sys.stderr)
         sys.exit(1)

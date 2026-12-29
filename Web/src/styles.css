@@ -1773,6 +1773,16 @@ button:disabled { cursor: default; }
 .autonomy-banner-text { margin: 0; overflow-wrap: anywhere; }
 .autonomy-banner-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 3px; }
 .autonomy-banner-list li { overflow-wrap: anywhere; }
+.verification-train-strip { display: flex; flex-direction: column; gap: 8px; min-width: 0; max-width: 100%; }
+.verification-train-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; box-sizing: border-box; min-width: 0; max-width: 100%; padding: 10px 14px;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--subtle); color: var(--ink);
+  font-size: 13.5px; line-height: 19px; overflow-wrap: anywhere;
+}
+.verification-train-row > * { min-width: 0; max-width: 100%; }
+.verification-train-row strong { font-weight: 600; }
+.verification-train-project { color: var(--ink-soft); }
+.verification-train-row .item-detail { flex: 1 0 100%; -webkit-line-clamp: 2; }
 .action-overflow-menu { display: inline-flex; }
 .action-overflow-trigger.open { background: var(--subtle); border-color: var(--border-strong); }
 

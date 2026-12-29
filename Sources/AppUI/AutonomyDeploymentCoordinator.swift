@@ -6,7 +6,7 @@ import Foundation
 /// `AutonomyBacklogExecutor`: build, wait for a quiet moment, restart, observation, publication. Who holds it follows from the
 /// stored states of both, so it survives a restart; only the build itself is marked in memory, because a build does not.
 @MainActor final class AutonomyDeploymentCoordinator {
-    enum Owner: Hashable { case incident(UUID), backlog(UUID) }
+    enum Owner: Hashable { case incident(UUID), backlog(UUID), backlogTrain(trainID: String, runIDs: [UUID]) }
 
     // Tests shorten these.
     /// The least time between two restarts for backlog work.
@@ -39,7 +39,10 @@ import Foundation
         if let building { return building }
         let lane: Set<AutonomyIncidentState> = [.awaitingWindow, .installing, .restartIssued, .postRestartSoak, .publishing]
         if let incident = model.autonomyIntake.incidents.first(where: { lane.contains($0.state) }) { return .incident(incident.id) }
-        return executor.runs.first { $0.state.holdsDeploymentLane }.map { .backlog($0.runID) }
+        let runs = executor.runs.filter(\.state.holdsDeploymentLane)
+        guard let run = runs.first else { return nil }
+        guard let train = run.trainID else { return .backlog(run.runID) }
+        return .backlogTrain(trainID: train, runIDs: runs.filter { $0.trainID == train }.map(\.runID))
     }
     /// A repair of a serious incident is ready or under way, so backlog work leaves the lane to it.
     var isSeriousRepairPending: Bool {
@@ -52,7 +55,10 @@ import Foundation
     /// Takes the lane for a build. The owner keeps it through the stored state that follows.
     func claimBuild(_ owner: Owner) -> Bool {
         guard holder == nil || holder == owner else { return false }
-        if case .backlog = owner, isSeriousRepairPending { return false }
+        switch owner {
+        case .incident: break
+        case .backlog, .backlogTrain: if isSeriousRepairPending { return false }
+        }
         building = owner
         return true
     }
@@ -64,6 +70,14 @@ import Foundation
         guard let last = deployments.first(where: { $0.backlogItemKey != nil && $0.state != .aborted }) else { return nil }
         let end = last.issued.addingTimeInterval(backlogCooldown)
         return end > now ? end : nil
+    }
+
+    /// A train restarts the app once into its build, and once back to the previous one. Restarts that never began do not count, and a
+    /// ledger that cannot be read allows none.
+    func mayRestart(trainBatch batchID: String, rollsBack: Bool) async -> Bool {
+        guard let deployments = try? await model.autonomyIntake.ledger.deployments(limit: 100) else { return false }
+        // Only the way into a build names the item.
+        return !deployments.contains { $0.batchID == batchID && ($0.backlogItemKey == nil) == rollsBack && $0.state != .aborted }
     }
 
     // MARK: - Drain

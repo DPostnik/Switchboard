@@ -57,6 +57,21 @@ private typealias State = AutonomyBacklogExecutionState
     }
     func pushCommit(_ commit: String, to branch: String, repository: String) async throws(AutonomyVerificationFailure) { throw .queueBusy }
     func stop() {}
+    /// Off, every run gets a build of its own.
+    var ridesTrains = false, trains: [[AutonomyCandidate]] = []
+    func buildTrain(_ candidates: [AutonomyCandidate], trainID: String) async throws(AutonomyVerificationFailure) -> AutonomyStagedBuild {
+        guard ridesTrains else { throw .notAllowed("train") }
+        log.append("train-build"); trains.append(candidates)
+        if let buildFailure { throw buildFailure }
+        do { try staged("train-nonce") } catch { throw .files("test") }
+        return .init(bootNonce: "train-nonce", batchID: "train-batch", bundleSHA256: "hash", runIDs: Set(candidates.map(\.incidentID)))
+    }
+    func publishTrain(_ candidates: [AutonomyCandidate], trainID: String, batchID: String, bundleSHA256: String,
+                      gitIntegrity: String) async throws(AutonomyVerificationFailure) -> [UUID: String] {
+        log.append("train-publish " + batchID)
+        return Dictionary(uniqueKeysWithValues: candidates.enumerated().map { ($1.incidentID, String(repeating: String($0), count: 40)) })
+    }
+    func discardTrain(_ trainID: String, state: String) async { log.append("train-discard " + state) }
 }
 
 /// The app over its own project in `fullCycle` with a current watchdog. Git, `backlog.py` and the ledger are real; the worker, the
@@ -85,7 +100,7 @@ private typealias State = AutonomyBacklogExecutionState
     var project: Project { model.state.projects[0] }
     var repository: URL { URL(fileURLWithPath: project.path) }
 
-    init(_ titles: [String] = ["Fix"]) async throws {
+    init(_ titles: [String] = ["Fix"], resources: any HostResourceProvider = StaticHostResourceProvider()) async throws {
         root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("backlog-cycle-\(UUID().uuidString)")
         let folder = root.appendingPathComponent("App")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -97,7 +112,8 @@ private typealias State = AutonomyBacklogExecutionState
         await agent.setLimits(AccountLimits(buckets: [.init(id: "all", name: "all", windows: [window])], ordinaryUsageAllowed: nil, fetchedAt: Date()))
         model = WorkspaceModel(agents: [AgentRegistration(profile: profile, integration: agent, home: root, generationHome: root, generationExecutable: nil)],
                                store: AppStore(file: root.appendingPathComponent("meta.sqlite")), capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
-                               summaryResources: nil, summaryHome: root.appendingPathComponent("claude"), jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+                               summaryResources: nil, summaryHome: root.appendingPathComponent("claude"), jobStore: JobStore(file: root.appendingPathComponent("jobs.json")),
+                               hostResourceProvider: resources)
         model.handoffPlansDirectory = root.appendingPathComponent("plans"); model.handoffProposalDirectory = root.appendingPathComponent("proposals")
         model.chatArchiveDirectory = root.appendingPathComponent("archive"); model.chatControlDirectory = root.appendingPathComponent("control")
         model.turnCheckDelay = .seconds(60)
@@ -128,7 +144,7 @@ private typealias State = AutonomyBacklogExecutionState
         try write("guides/permissions/protected-paths.json", String(contentsOf: Self.sources.appendingPathComponent("guides/permissions/protected-paths.json"), encoding: .utf8))
         try write(".gitignore", ".build/\n")
         // The queue made its folder with the first build.
-        try write(".build/verification/status.json", #"{"schemaVersion":1,"tasks":[{"id":"t0","status":"awaiting_live","batch_id":"batch"},{"id":"t1","status":"awaiting_live","batch_id":"batch-1"},{"id":"t2","status":"awaiting_live","batch_id":"batch-2"}]}"#)
+        try write(".build/verification/status.json", #"{"schemaVersion":1,"tasks":[{"id":"t0","status":"awaiting_live","batch_id":"batch"},{"id":"t1","status":"awaiting_live","batch_id":"batch-1"},{"id":"t2","status":"awaiting_live","batch_id":"batch-2"},{"id":"t3","status":"awaiting_live","batch_id":"train-batch"}]}"#)
         try write("BACKLOG.md", titles.map { "- [ ] **\($0)** [ready] — text\n" }.joined())
         try await git(["init", "-q", "-b", "main"])
         try await git(["config", "user.name", "T"]); try await git(["config", "user.email", "t@example.invalid"])
@@ -199,8 +215,8 @@ private typealias State = AutonomyBacklogExecutionState
         return row
     }
     /// A verified run with a real checkout, which an earlier start left in `state`. From the window on it has a staged build.
-    @discardableResult func store(_ state: State, since: Date = Date(), change: (inout Run) -> Void = { _ in }) async throws -> UUID {
-        let row = try await confirm()
+    @discardableResult func store(_ state: State, title: String = "Fix", since: Date = Date(), change: (inout Run) -> Void = { _ in }) async throws -> UUID {
+        let row = try await confirm(title)
         var run = Run(itemKey: row.itemKey, projectID: project.id, contentHash: row.contentHash, state: state, baseBranch: "main", baseSHA: base, deliveryMode: .fullCycle, createdAt: Date())
         let clone = model.worktrees.root.appendingPathComponent("app/backlog-" + run.runID.uuidString.prefix(8).lowercased()).path
         run.clonePath = clone; run.branch = Executor.branch(run.itemKey); run.connection = agent.connection; run.changelogFragmentPath = AutonomyConflictGraph.changelogFragment(itemKey: run.itemKey)
@@ -228,6 +244,27 @@ private typealias State = AutonomyBacklogExecutionState
         })
     }
 
+    /// Verified runs that change different files, on a Mac whose trains take four of them.
+    static func runs(_ titles: [String], in state: State = .branchReady, change: (inout Run) -> Void = { _ in }) async throws -> (fixture: Fixture, ids: [UUID]) {
+        let fixture = try await Fixture(titles, resources: StaticHostResourceProvider(hardware: .init(ramGB: 64, cpuCores: 18)))
+        var ids: [UUID] = []
+        for title in titles {
+            fixture.edits = ["Sources/App/\(title).swift": "let \(title.lowercased()) = 1\n"]
+            ids.append(try await fixture.store(state, title: title, change: change))
+        }
+        return (fixture, ids)
+    }
+    /// Three verified branches, and the build from before the restart into their train.
+    static func train(keepsPreviousBuild: Bool = true) async throws -> (fixture: Fixture, ids: [UUID]) {
+        let (fixture, ids) = try await runs(["Alpha", "Beta", "Gamma"])
+        fixture.stages.ridesTrains = true
+        if keepsPreviousBuild {
+            try fixture.write("app", "old", in: fixture.model.hostBundle.bundle.deletingLastPathComponent().appendingPathComponent(".replaced/\(AppIdentity.executableName)-train-nonce.app"))
+        }
+        try await fixture.start()
+        for id in ids { try await fixture.reach(.restartIssued, id) }
+        return (fixture, ids)
+    }
     func eventually(_ condition: () async throws -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
         for _ in 0..<2000 {
             if try await condition() { return }
@@ -1092,6 +1129,162 @@ private typealias State = AutonomyBacklogExecutionState
         await fixture.finish()
     }
 
+    // MARK: Trains
+
+    @Test func severalReadyBranchesShareOneBuildRestartAndPublication() async throws {
+        let (fixture, ids) = try await Fixture.train(), runs = ids.compactMap(fixture.executor.run), train = try #require(runs.first?.trainID)
+        #expect(runs.allSatisfy { $0.trainID == train && $0.batchID == "train-batch" } && fixture.stages.log == ["train-build"] && Set(fixture.stages.trains[0].map(\.incidentID)) == Set(ids))
+        guard case .backlogTrain(train, let holders) = fixture.deployment.holder else { Issue.record("No train holds the lane"); return }
+        #expect(Set(holders) == Set(ids) && !fixture.deployment.claimBuild(.incident(UUID())))
+        // The restart is for the files of all three.
+        let restart = try #require(fixture.restarts.first), files = try await AutonomyGit.changedFiles(from: fixture.base, to: restart.treeSHA, in: fixture.repository.path)
+        #expect(["Alpha", "Beta", "Gamma"].allSatisfy { files.contains("Sources/App/\($0).swift") } && restart.backlogItemKey != nil)
+        await fixture.deployment.deploymentHealthy("train-nonce")
+        var commits: Set<String> = []
+        for id in ids { commits.insert(try #require(try await fixture.reach(.published, id).publishedCommit)) }
+        #expect(commits.count == 3 && fixture.stages.log == ["train-build", "train-publish train-batch"] && fixture.restarts.count == 1 && !fixture.isBreakerOpen)
+        await fixture.finish()
+    }
+
+    @Test func aTrainTakesNoMoreRunsThanTheMacAllows() async throws {
+        let (fixture, ids) = try await Fixture.runs(["Alpha", "Beta", "Gamma", "Delta", "Epsilon"])
+        fixture.stages.ridesTrains = true
+        #expect(fixture.model.hostResources.maxBatchSize == 4)
+        try await fixture.start()
+        try await fixture.eventually { fixture.executor.runs.count { $0.state == .restartIssued } == 4 }
+        try await fixture.look()
+        let left = fixture.executor.runs.filter { $0.state == .branchReady }
+        #expect(ids.count == 5 && left.count == 1 && left[0].trainID == nil && fixture.stages.trains.map(\.count) == [4] && fixture.stages.log == ["train-build"])
+        await fixture.finish()
+    }
+
+    @Test func aTrainThatWasCutOffDuringItsBuildIsDiscardedOnce() async throws {
+        let (fixture, ids) = try await Fixture.runs(["Alpha", "Beta", "Gamma"], in: .verifying) { $0.trainID = "train" }
+        try await fixture.start()
+        // Before anything new starts.
+        #expect(fixture.stages.log.first == "train-discard cancelled" && fixture.stages.log.count { $0.hasPrefix("train-discard") } == 1)
+        #expect(ids.allSatisfy { fixture.executor.run($0)?.trainID == nil })
+        await fixture.finish()
+    }
+
+    @Test func aCutOffPublicationOfATrainKeepsTheCommitOfEachRun() async throws {
+        let (fixture, ids) = try await Fixture.runs(["Alpha", "Beta", "Gamma"], in: .publishing) { $0.trainID = "train"; $0.batchID = "train-batch" }
+        // The queue lost the record of the last one, so it gets the commit of the batch.
+        let tasks = ids.enumerated().map { index, id in
+            let task = index == 2 ? "other" : AutonomyVerificationRunner.trainTask("train", id)
+            return #"{"id":"\#(task)","status":"published","batch_id":"train-batch","commit":"\#(String(repeating: String(index), count: 40))"}"#
+        }
+        try fixture.write(".build/verification/status.json", #"{"schemaVersion":1,"tasks":[\#(tasks.joined(separator: ","))]}"#)
+        try await fixture.start()
+        for (id, digit) in zip(ids, ["0", "1", "0"]) { #expect(try await fixture.reach(.published, id).publishedCommit == String(repeating: digit, count: 40)) }
+        #expect(!fixture.stages.log.contains { $0.hasPrefix("train-publish") })
+        await fixture.finish()
+    }
+
+    @Test func aSeriousRepairGoesBeforeATrain() async throws {
+        let fixture = try await Fixture()
+        fixture.model.autonomyEngine.hostProject = { [weak model = fixture.model] in model?.state.projects.first }
+        fixture.model.state.autonomySelfHealingMode = .live
+        #expect(!fixture.deployment.isSeriousRepairPending)
+        try await fixture.report(.p0)
+        try await fixture.eventually { fixture.deployment.isSeriousRepairPending }
+        #expect(!fixture.deployment.claimBuild(.backlogTrain(trainID: "t", runIDs: [UUID(), UUID()])) && fixture.deployment.claimBuild(.incident(UUID())))
+        await fixture.finish()
+    }
+
+    @Test func aFailedTrainBuildGivesEachBranchABuildOfItsOwn() async throws {
+        let (fixture, _) = try await Fixture.runs(["Alpha", "Beta"])
+        try await fixture.start()
+        try await fixture.eventually { fixture.restarts.count == 1 }
+        #expect(fixture.stages.builds == 1 && fixture.executor.runs.allSatisfy { $0.trainID == nil } && fixture.restarts[0].batchID == "batch-1")
+        await fixture.finish()
+    }
+
+    @Test func aTrainThatDoesNotWorkGoesBackOnceToThePreviousBuild() async throws {
+        let (fixture, ids) = try await Fixture.train()
+        fixture.works = false
+        await fixture.deployment.deploymentHealthy("train-nonce")
+        try await fixture.eventually { fixture.restarts.count == 2 }
+        let back = fixture.restarts[1]
+        #expect(back.backlogItemKey == nil && ids.allSatisfy { fixture.executor.run($0)?.state == .installedUnpublished && fixture.executor.run($0)?.revertNonce == back.bootNonce })
+        await fixture.deployment.deploymentHealthy(back.bootNonce)
+        for id in ids { #expect(try await fixture.reach(.quarantined, id).quarantineReason == .trainReverted) }
+        try await fixture.look()
+        #expect(fixture.restarts.count == 2 && fixture.rolledBack == ["train-batch"] && fixture.isBreakerOpen && fixture.stages.log == ["train-build", "train-discard reverted"])
+        await fixture.finish()
+    }
+
+    @Test func aTrainWithoutAPreviousBuildNeedsTheUser() async throws {
+        let (fixture, ids) = try await Fixture.train(keepsPreviousBuild: false)
+        fixture.works = false
+        await fixture.deployment.deploymentHealthy("train-nonce")
+        for id in ids { #expect(try await fixture.reach(.quarantined, id).quarantineReason == .trainEscalated) }
+        let train = try #require(fixture.executor.run(ids[0])?.trainID)
+        var event: OverviewAutonomyEvent?
+        try await fixture.eventually { event = try await fixture.ledger.overviewEvent(episodeKey: "train-escalated:" + train); return event != nil }
+        #expect(event?.tone == .critical && event?.needsAttention == true && fixture.isBreakerOpen && fixture.restarts.count == 1 && fixture.stages.log == ["train-build", "train-discard escalated"])
+        await fixture.finish()
+    }
+
+    @Test func theOnlyRunToBlameLeavesItsTrain() async throws {
+        let (fixture, ids) = try await Fixture.train()
+        // The base of the running build holds the next one back.
+        fixture.runningCommit = String(repeating: "f", count: 40)
+        fixture.executor.blamedRun = { _, _ in ids[1] }
+        fixture.works = false
+        await fixture.deployment.deploymentHealthy("train-nonce")
+        #expect(try await fixture.reach(.quarantined, ids[1]).quarantineReason == .trainFailureAttributed)
+        for id in [ids[0], ids[2]] {
+            let run = try await fixture.reach(.branchReady, id)
+            #expect(run.trainID == nil && run.bootNonce == nil && run.batchID == nil)
+        }
+        try await fixture.look()
+        #expect(fixture.restarts.count == 1 && !fixture.isBreakerOpen)
+        await fixture.finish()
+    }
+
+    @Test func theTroubleNamesAtMostOneRunOfATrain() async throws {
+        let (fixture, ids) = try await Fixture.train(), executor = fixture.executor
+        let members = ids.compactMap(executor.run).map { run in var run = run; run.healthyAt = Date(timeIntervalSinceNow: -60); return run }
+        func record(_ detail: String, _ code: String) async { _ = await fixture.model.autonomyIntake.commit { try await $0.record(.init(kind: .diagnosticError, severity: .p0, code: code, projectID: fixture.project.id, detail: detail), now: Date()).id } }
+        await record("Fatal error in Beta.swift:3", "one"); await record("Alpha and Gamma", "two")
+        await fixture.model.autonomyIntake.settle()
+        try await fixture.eventually { fixture.model.autonomyIntake.incidents.contains { $0.code == "two" } }
+        #expect(executor.blamedRun(members, "one") == ids[1] && executor.blamedRun(members, "two") == nil && executor.blamedRun(members, "none") == nil)
+        await fixture.finish()
+    }
+
+    @Test func aCrashDuringTheObservationOfATrainGoesBackOnce() async throws {
+        let (fixture, ids) = try await Fixture.train()
+        fixture.executor.soak = 3600
+        await fixture.deployment.deploymentHealthy("train-nonce")
+        for id in ids { try await fixture.reach(.postRestartSoak, id) }
+        fixture.startAgain()
+        try await fixture.start()
+        try await fixture.eventually { fixture.restarts.count == 2 }
+        #expect(ids.allSatisfy { fixture.executor.run($0)?.unpublishedReason == Executor.trainReverting } && fixture.isBreakerOpen)
+        // The way back was withdrawn, so only the user can help.
+        fixture.deployment.restartWithdrawn(fixture.restarts[1])
+        for id in ids { #expect(try await fixture.reach(.quarantined, id).quarantineReason == .trainEscalated) }
+        #expect(fixture.restarts.count == 2)
+        await fixture.finish()
+    }
+
+    @Test func aTrainGetsOneRestartEachWay() async throws {
+        let fixture = try await Fixture(), deployment = fixture.deployment
+        func add(_ nonce: String, item: String?, _ state: AutonomyDeploymentState) async throws {
+            try await fixture.ledger.recordDeployment(.init(bootNonce: nonce, incidentID: nil, batchID: "b", treeSHA: "t", bundleSHA256: "h", state: state, issued: Date(), backlogItemKey: item))
+        }
+        try await add("0", item: "k", .aborted)
+        #expect(await deployment.mayRestart(trainBatch: "b", rollsBack: false))
+        try await add("1", item: "k", .healthy)
+        let (deploys, rollsBack) = (await deployment.mayRestart(trainBatch: "b", rollsBack: false), await deployment.mayRestart(trainBatch: "b", rollsBack: true))
+        #expect(!deploys && rollsBack)
+        try await add("2", item: nil, .restartIssued)
+        #expect(await !deployment.mayRestart(trainBatch: "b", rollsBack: true))
+        await fixture.finish()
+    }
+
     // MARK: Older builds and texts
 
     @Test func runsOfOlderAndNewerBuildsAreReadable() throws {
@@ -1109,9 +1302,12 @@ private typealias State = AutonomyBacklogExecutionState
         run.windowFailureAttempts = 1; run.windowWaitSince = Date()
         #expect(run.lastFailureDetail == nil)
         run.lastFailureDetail = "d"
-        let after = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(run)) as? [String: Any]).keys
+        #expect(run.trainID == nil)
+        run.trainID = "t"
+        let stored = try JSONEncoder().encode(run), after = try #require(JSONSerialization.jsonObject(with: stored) as? [String: Any]).keys
+        #expect(try JSONDecoder().decode(Run.self, from: stored).trainID == "t")
         #expect(Set(after).subtracting(before) == ["awaitingWindowSince", "unpublishedReason", "revertNonce", "gitIntegrity", "lastTestLog", "skippedReview", "evaluationSummary", "reviewQuotaWaitSince",
-                                                       "windowFailureAttempts", "windowWaitSince", "lastFailureDetail"] && Set(before).isSubset(of: after))
+                                                       "windowFailureAttempts", "windowWaitSince", "lastFailureDetail", "trainID"] && Set(before).isSubset(of: after))
         #expect(try JSONDecoder().decode([AutonomyBacklogQuarantineReason].self, from: Data(#"["reason of a newer build"]"#.utf8)) == [.unknown])
         let fix = #"{"incidentID":"\#(id)","fingerprint":"f","workerBaseSHA":"s","baseSHA":"s"}"#
         #expect(try JSONDecoder().decode(AutonomyFixRun.self, from: Data(fix.utf8)).awaitingWindowSince == nil)
@@ -1125,6 +1321,10 @@ private typealias State = AutonomyBacklogExecutionState
         }
         for notice in Executor.DeliveryNotice.allCases { check("\(notice)") { notice.localizedDescription(language: $0) } }
         for code in RunsView.unpublishedReasons + ["other"] { check(code) { RunsView.unpublishedReason(code, language: $0) } }
+        #expect(RunsView.unpublishedReasons.contains(Executor.trainReverting) && RunsView.unpublishedReason(Executor.trainReverting, language: .english) != RunsView.unpublishedReason("other", language: .english))
+        for reason in [AutonomyBacklogQuarantineReason.trainFailureAttributed, .trainReverted, .trainEscalated] { check("\(reason)") { reason.localizedDescription(language: $0) } }
+        check("train escalated") { Executor.trainEscalatedTitle(language: $0) }
+        check("train escalated detail") { Executor.trainEscalatedDetail(["1"], language: $0) }
         check("restart") { Executor.WaitReason.restart.localizedDescription(language: $0) }
         check("missed window") { Executor.missedWindowTitle("1", language: $0) }
         check("missed window detail") { Executor.missedWindowDetail(language: $0) }

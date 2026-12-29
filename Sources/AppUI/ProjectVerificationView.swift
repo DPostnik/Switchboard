@@ -51,6 +51,7 @@ private struct ProjectVerificationView: View {
                         Text(issue).font(.ui(.body)).foregroundStyle(AppPalette.inkSoft)
                     }
                     if let status {
+                        trainStatusCard(status: status)
                         releaseSlotCard(status: status)
                         waitlistSection(status: status)
                         activeTasksSection(status: status)
@@ -84,6 +85,59 @@ private struct ProjectVerificationView: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
         .background(AppPalette.surface)
+    }
+
+    @ViewBuilder
+    private func trainStatusCard(status: VerificationStatus) -> some View {
+        let train = status.active_train
+        let baseBroken = status.base_health?.status == "base_broken"
+        if train != nil || baseBroken {
+            VStack(alignment: .leading, spacing: 6) {
+                if let train {
+                    Text(VerificationStatus.trainSummaryLine(train))
+                        .font(.ui(.subheadline).weight(.semibold))
+                        .foregroundStyle(AppPalette.ink)
+                    let counts = trainCounts(train)
+                    if !counts.isEmpty {
+                        Text(counts)
+                            .font(.ui(.caption))
+                            .foregroundStyle(AppPalette.inkSoft)
+                    }
+                }
+                if baseBroken {
+                    Text(L10n.text("Текущий HEAD не проходит собственные проверки (base_broken).",
+                                   "The current HEAD fails its own checks (base_broken)."))
+                        .font(.ui(.caption).weight(.semibold))
+                        .foregroundStyle(AppPalette.attentionInk)
+                }
+                if let detail = train?.detail ?? (baseBroken ? status.base_health?.detail : nil), !detail.isEmpty {
+                    Text(detail)
+                        .font(.ui(.caption))
+                        .foregroundStyle(AppPalette.inkSoft)
+                        .lineLimit(3)
+                        .textSelection(.enabled)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(AppPalette.borderStrong, lineWidth: 1))
+        }
+    }
+
+    private func trainCounts(_ train: VerificationStatus.TrainRun) -> String {
+        [(train.survivor_task_ids, L10n.text("Остались в пачке", "Still in the batch")),
+         (train.culprit_task_ids, L10n.text("С ошибкой", "Failing")),
+         (train.conflict_task_ids, L10n.text("Конфликты", "Conflicts"))]
+            .compactMap { ids, label in ids.flatMap { $0.isEmpty ? nil : "\(label): \($0.count)" } }
+            .joined(separator: " · ")
+    }
+
+    private func participantCount(_ slot: VerificationStatus.ReleaseSlot) -> String? {
+        guard slot.slot_kind == "train", let count = slot.participant_requesters?.count, count > 1 else { return nil }
+        let tens = count % 100, ones = count % 10
+        let russian = (11...14).contains(tens) ? "чатов" : ones == 1 ? "чат" : (2...4).contains(ones) ? "чата" : "чатов"
+        return L10n.text("\(count) \(russian)", "\(count) chats")
     }
 
     @ViewBuilder
@@ -122,6 +176,7 @@ private struct ProjectVerificationView: View {
                 HStack(spacing: 6) {
                     Text(VerificationStatus.stageTitle(slot.stage))
                     if let chatLabel { Text("· \(chatLabel)") }
+                    if let participants = participantCount(slot) { Text("· \(participants)") }
                     if let remaining = slot.remainingSeconds() {
                         Text("· " + formatRemaining(remaining))
                     }

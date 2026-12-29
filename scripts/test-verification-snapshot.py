@@ -269,6 +269,43 @@ class SnapshotTests(SnapshotFixture):
         with self.assertRaises(snapshot.SnapshotError):
             snapshot.prepare_checkout(self.repo, manifest, self.repo)
 
+    def test_patch_checks_use_an_isolated_index(self):
+        good, other = self.patch(), self.patch('other.patch', after='different')
+        after_good = self.patch('after.patch', 'changed', 'finished')
+        (self.repo / 'file').write_text('dirty\n')
+        self.git('add', 'file')
+        before = self.git('write-tree')
+        self.assertTrue(snapshot.check_patch_applies_to_head(self.repo, self.base, good))
+        self.assertFalse(snapshot.check_patch_applies_to_head(self.repo, self.base, after_good))
+        self.assertEqual(snapshot.check_patches_compatible(self.repo, self.base, [good, other, after_good]), ([0, 2], [1]))
+        self.assertEqual((self.git('write-tree'), (self.repo / 'file').read_text()), (before, 'dirty\n'))
+        # An unknown head is an error, not a conflict of the task.
+        with self.assertRaises(snapshot.SnapshotError):
+            snapshot.check_patch_applies_to_head(self.repo, 'f' * 40, good)
+
+    def test_bisect_checkout_is_confined_and_leaves_nothing_behind(self):
+        state = self.repo / '.build/verification'
+        folder = state / 'batches/bisect-1/snapshot'
+        manifest = snapshot.create_snapshot(self.repo, self.base, [], folder, allow_empty=True)
+        self.assertEqual(manifest['tree'], self.git('rev-parse', self.base + '^{tree}').strip())
+        for name in ('elsewhere', 'bisect-worktrees', 'bisect-worktrees/a/b', 'bisect-worktrees/../x', 'bisect-worktrees/.hidden'):
+            for use in (lambda path: snapshot.prepare_checkout(self.repo, folder / 'manifest.json', path),
+                        lambda path: snapshot.cleanup_bisect_checkout(self.repo, path)):
+                with self.subTest(name=name), self.assertRaises(snapshot.SnapshotError):
+                    use(state / name)
+        with self.assertRaises(snapshot.SnapshotError):
+            snapshot.cleanup_bisect_checkout(self.repo, state / 'worktree')
+        checkout = snapshot.prepare_checkout(self.repo, folder / 'manifest.json', state / 'bisect-worktrees/bisect-1')
+        (checkout / 'build').mkdir()
+        (checkout / 'build/output').write_text('left by a build')
+        with self.assertRaises(snapshot.SnapshotError):
+            snapshot.cleanup_bisect_checkout(self.repo, checkout, self.repo.parent)
+        for _ in range(2):  # a second cleanup, for example after a crash, is harmless
+            snapshot.cleanup_bisect_checkout(self.repo, checkout, folder.parent, manifest['digest'])
+        self.assertFalse(checkout.exists() or folder.parent.exists())
+        self.assertEqual(self.git('for-each-ref', 'refs/verification').strip(), '')
+        self.assertNotIn('bisect-1', self.git('worktree', 'list'))
+
 
 class ChangelogFoldingTests(SnapshotFixture):
     CHANGELOG = '# Changelog\n\n## [Unreleased]\n\n- Old.\n\n## [1.0.0] - 2026-01-01\n\n- First.\n'

@@ -43,6 +43,7 @@ class Tier(NamedTuple):
     default_app_weight: int
     default_batch: int
     default_min_free_disk_gb: int
+    default_pending_branch_ready: int
     max_workers: int
     max_grooming: int
 
@@ -53,9 +54,9 @@ class Tier(NamedTuple):
         return cores if self.name == 'low' else cores + 2
 
 
-LOW = Tier('low', 2, 2, 1, 1, 2, 20, 4, 3)
-MEDIUM = Tier('medium', 4, 2, 2, 2, 3, 25, 8, 4)
-HIGH = Tier('high', 6, 3, 3, 2, 4, 30, 12, 6)
+LOW = Tier('low', 2, 2, 1, 1, 2, 20, 2, 4, 3)
+MEDIUM = Tier('medium', 4, 2, 2, 2, 3, 25, 4, 8, 4)
+HIGH = Tier('high', 6, 3, 3, 2, 4, 30, 6, 12, 6)
 
 
 class HardwareProfile:
@@ -91,7 +92,8 @@ def _unclamped_defaults(tier, profile):
     config = {'schemaVersion': SCHEMA_VERSION, 'profile': profile, 'maxConcurrentAutonomousWorkers': tier.default_workers,
               'backlogGroomingConcurrency': tier.default_grooming, 'maxHeavyJobs': tier.default_heavy, 'buildJobsPerTask': 0,
               'fullAppBuildSlotWeight': tier.default_app_weight, 'liveCpuBusyFactor': 0.75, 'maxBatchSize': tier.default_batch,
-              'trainDebounceSeconds': 15, 'maxPendingBranchReady': 2, 'minFreeDiskGB': tier.default_min_free_disk_gb,
+              'trainDebounceSeconds': 15, 'maxPendingBranchReady': tier.default_pending_branch_ready,
+              'minFreeDiskGB': tier.default_min_free_disk_gb,
               'slotWaitTimeoutSeconds': 600, 'buildTimeoutSeconds': 1200}
     if profile == LOCAL_LLM:
         config.update(maxConcurrentAutonomousWorkers=5, backlogGroomingConcurrency=2, maxHeavyJobs=2, buildJobsPerTask=6,

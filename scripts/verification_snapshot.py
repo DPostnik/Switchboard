@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import subprocess
 import stat
@@ -23,6 +24,11 @@ from app_identity import DISPLAY
 
 class SnapshotError(ValueError):
     pass
+
+
+STATE_DIRECTORY = '.build/verification'
+BISECT_DIRECTORY = 'bisect-worktrees'
+SAFE_CHECKOUT_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}')
 
 
 def git(repo, *args, env=None, input=None):
@@ -135,7 +141,33 @@ def _validate_task_changelog(repo, base, before, after):
     fold_changelog(repo, base, after)
 
 
-def create_snapshot(repo, base, tasks, destination):
+def check_patches_compatible(repo, head_sha, patch_paths):
+    """`(compatible_indices, skipped_indices)` of patches applied in order on `head_sha`, in an isolated index.
+
+    A patch is skipped when it does not apply on top of the head and the compatible patches before it."""
+    compatible, skipped = [], []
+    with tempfile.TemporaryDirectory(prefix='verification-index-') as temporary:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(temporary) / 'index'))
+        git(repo, 'read-tree', head_sha, env=env)
+        for index, path in enumerate(patch_paths):
+            data = Path(path).read_bytes()
+            try:
+                git(repo, 'apply', '--cached', '--check', '-', env=env, input=data)
+                git(repo, 'apply', '--cached', '-', env=env, input=data)
+            except SnapshotError:
+                skipped.append(index)
+            else:
+                compatible.append(index)
+    return compatible, skipped
+
+
+def check_patch_applies_to_head(repo, head_sha, patch_path):
+    """Whether one patch applies to `head_sha`. Neither the working tree nor its index is read or changed."""
+    return not check_patches_compatible(repo, head_sha, [patch_path])[1]
+
+
+def create_snapshot(repo, base, tasks, destination, allow_empty=False):
+    """`allow_empty` gives a snapshot of the bare base, for a health check of the base itself."""
     repo, destination = Path(repo).resolve(), Path(destination).resolve()
     if destination.exists():
         raise SnapshotError('Snapshot destination already exists')
@@ -153,7 +185,7 @@ def create_snapshot(repo, base, tasks, destination):
             raise SnapshotError('Empty patch for ' + task_id)
         pinned.append((task_id, dependencies, data))
         seen.add(task_id)
-    if not pinned:
+    if not pinned and not allow_empty:
         raise SnapshotError('At least one explicit patch is required')
     with tempfile.TemporaryDirectory(prefix='verification-index-') as temporary:
         env = dict(os.environ, GIT_INDEX_FILE=str(Path(temporary) / 'index'))
@@ -221,11 +253,17 @@ def verify_snapshot(repo, manifest_path):
     return manifest
 
 
+def _is_bisect_checkout(repo, checkout):
+    """Both arguments are resolved, so a symlink cannot name a folder elsewhere."""
+    return checkout.parent == repo / STATE_DIRECTORY / BISECT_DIRECTORY and bool(SAFE_CHECKOUT_ID.fullmatch(checkout.name))
+
+
 def prepare_checkout(repo, manifest_path, checkout=None):
     repo = Path(repo).resolve()
-    checkout = Path(checkout or repo / '.build/verification/worktree').resolve()
-    if checkout != repo / '.build/verification/worktree':
-        raise SnapshotError('Only the persistent verification worktree is allowed')
+    persistent = repo / STATE_DIRECTORY / 'worktree'
+    checkout = Path(checkout or persistent).resolve()
+    if checkout != persistent and not _is_bisect_checkout(repo, checkout):
+        raise SnapshotError('Only the persistent verification worktree or a bisect worktree is allowed')
     manifest = verify_snapshot(repo, manifest_path)
     if checkout.exists():
         if not (checkout / '.git').is_file():
@@ -244,8 +282,35 @@ def prepare_checkout(repo, manifest_path, checkout=None):
     return checkout
 
 
+def cleanup_bisect_checkout(repo, checkout, snapshot_dir=None, snapshot_digest=None):
+    """Remove a bisect worktree with its snapshot folder and ref. The persistent worktree is never accepted."""
+    repo, checkout = Path(repo).resolve(), Path(checkout).resolve()
+    if not _is_bisect_checkout(repo, checkout):
+        raise SnapshotError('Only a bisect worktree can be cleaned up: ' + str(checkout))
+    if snapshot_dir is not None:
+        snapshot_dir = Path(snapshot_dir).resolve()
+        if not snapshot_dir.is_relative_to(repo / STATE_DIRECTORY) or snapshot_dir == repo / STATE_DIRECTORY:
+            raise SnapshotError('Snapshot folder is outside the verification state: ' + str(snapshot_dir))
+    if snapshot_digest is not None and not re.fullmatch(r'[0-9a-f]{64}', snapshot_digest):
+        raise SnapshotError('Invalid snapshot digest')
+    try:
+        git(repo, 'worktree', 'remove', '--force', str(checkout))
+    except SnapshotError:
+        # A half-made worktree: once its folder is gone, Git drops the record too, if it has one.
+        shutil.rmtree(checkout, ignore_errors=True)
+        try:
+            git(repo, 'worktree', 'remove', '--force', str(checkout))
+        except SnapshotError:
+            pass
+    shutil.rmtree(checkout, ignore_errors=True)
+    if snapshot_dir is not None:
+        shutil.rmtree(snapshot_dir, ignore_errors=True)
+    if snapshot_digest is not None:
+        git(repo, 'update-ref', '-d', 'refs/verification/snapshots/' + snapshot_digest)
+
+
 def verify_checkout(repo, manifest_path, checkout=None):
-    checkout = Path(checkout or Path(repo) / '.build/verification/worktree')
+    checkout = Path(checkout or Path(repo) / STATE_DIRECTORY / 'worktree')
     manifest = verify_snapshot(repo, manifest_path)
     if git(checkout, 'rev-parse', 'HEAD').decode().strip() != manifest['commit']:
         raise SnapshotError('Integration checkout HEAD changed')

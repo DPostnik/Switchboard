@@ -486,6 +486,8 @@ public enum AutonomyBacklogQuarantineReason: String, Codable, Hashable, Sendable
     case cloneTampered, unsafeFiles, directChangelogEdit, realDiffConflict, mergeConflict
     case diffTooLarge, diffTooLargeForAutoPublish, autoReadyScopeExceeded, testsFailed, verificationEnvironmentFailed, verifyTimedOut, evaluationRejected
     case attemptsSpent, preparingFailed, uncertainOutcome, interruptedByRestart, mainKeepsMoving, watchdogRolledBack, revertedByUser, quotaUnknown
+    /// How a build of several runs ended after its restart; the first one names the only run to blame.
+    case trainFailureAttributed, trainReverted, trainEscalated
     /// Also a run that this build cannot read.
     case unknown
     public static var unknownFallback: Self { .unknown }
@@ -517,6 +519,9 @@ public enum AutonomyBacklogQuarantineReason: String, Codable, Hashable, Sendable
         case .watchdogRolledBack: L10n.text("Новая сборка не запустилась, поэтому возвращена прежняя.", "The new build did not start, so the previous one was restored.", language: language)
         case .revertedByUser: L10n.text("Ты вернул прежнюю сборку.", "You went back to the previous build.", language: language)
         case .quotaUnknown: L10n.text("Лимиты агента неизвестны больше суток.", "The agent's limits have been unknown for more than a day.", language: language)
+        case .trainFailureAttributed: L10n.text("После перезапуска в общей сборке появился сбой, и он связан с этой задачей.", "A failure appeared in the shared build after the restart, and it points to this task.", language: language)
+        case .trainReverted: L10n.text("Общая сборка нескольких задач не прошла проверку после перезапуска, поэтому возвращена прежняя.", "The shared build of several tasks failed after the restart, so the previous build was restored.", language: language)
+        case .trainEscalated: L10n.text("Общая сборка нескольких задач не прошла проверку после перезапуска, а вернуть прежнюю не удалось.", "The shared build of several tasks failed after the restart, and the previous build could not be restored.", language: language)
         case .unknown: L10n.text("Причина остановки неизвестна этой версии Switchboard.", "This version of Switchboard does not know why the work stopped.", language: language)
         }
     }
@@ -588,6 +593,8 @@ public struct AutonomyBacklogRun: Codable, Hashable, Sendable {
     public var unpublishedReason: String?
     /// One short, redacted line of the command that failed last, such as a compiler error.
     public var lastFailureDetail: String?
+    /// The runs that share one build, restart and publication; nil for a run on its own.
+    public var trainID: String?
     /// The restart back to the previous build.
     public var revertNonce: String?
     /// The redacted end of the last test run, for the independent review; only while `AutonomyBacklogExecutionState.keepsTestLog`.

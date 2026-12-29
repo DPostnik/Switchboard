@@ -11,6 +11,7 @@ public enum HostHardwareTier: String, Codable, Sendable, Equatable {
     public var defaultHeavy: Int { switch self { case .low: 1; case .medium: 2; case .high: 3 } }
     public var defaultBatchSize: Int { switch self { case .low: 2; case .medium: 3; case .high: 4 } }
     public var defaultMinFreeDiskGB: Int { switch self { case .low: 20; case .medium: 25; case .high: 30 } }
+    public var defaultPendingBranchReady: Int { switch self { case .low: 2; case .medium: 4; case .high: 6 } }
     var defaultAppBuildSlotWeight: Int { self == .low ? 1 : 2 }
 
     public var maxWorkers: Int { switch self { case .low: 4; case .medium: 8; case .high: 12 } }
@@ -77,7 +78,7 @@ public struct HostResourceConfig: Codable, Sendable, Equatable {
         self.profile = profile
         maxConcurrentAutonomousWorkers = tier.defaultWorkers; backlogGroomingConcurrency = tier.defaultGrooming
         maxHeavyJobs = tier.defaultHeavy; buildJobsPerTask = 0; fullAppBuildSlotWeight = tier.defaultAppBuildSlotWeight
-        liveCpuBusyFactor = 0.75; maxBatchSize = tier.defaultBatchSize; trainDebounceSeconds = 15; maxPendingBranchReady = 2
+        liveCpuBusyFactor = 0.75; maxBatchSize = tier.defaultBatchSize; trainDebounceSeconds = 15; maxPendingBranchReady = tier.defaultPendingBranchReady
         minFreeDiskGB = tier.defaultMinFreeDiskGB; slotWaitTimeoutSeconds = 600; buildTimeoutSeconds = 1200
         if profile == .macStudioLocalLLM {
             maxConcurrentAutonomousWorkers = 5; backlogGroomingConcurrency = 2; maxHeavyJobs = 2; buildJobsPerTask = 6; fullAppBuildSlotWeight = 2; maxBatchSize = 4

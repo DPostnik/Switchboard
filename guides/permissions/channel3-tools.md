@@ -500,6 +500,13 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
       stays `branchOnly` with `skippedReview`. The user's confirmed click (`installAndPublish`) sends it the same way: drain, watchdog, observation.
     - **One lane (`AutonomyDeploymentCoordinator`):** self-repair and backlog work share it. A P0 or P1 repair goes first and takes the lane
       from a staged backlog build. At least 30 minutes lie between two restarts for backlog work.
+    - **Trains (`Owner.backlogTrain`, `AutonomyBacklogRun.trainID`):** up to `maxBatchSize` ready branches on the same base that combine without a conflict
+      share one build, restart, observation and publication. The build runs in V2 without candidate tests; a queue with work of a chat refuses it.
+      A failed combined build gives each branch a build of its own. A train gets one restart into its build and one back (`mayRestart`); more restarts
+      never look for the cause. After a failure the only run that the trouble names goes to the user and the others return to `branchReady`.
+      Otherwise the app goes back to the previous build (`trainReverted`); if it cannot, the breaker opens and Overview asks the user (`trainEscalated`).
+    - **Trains of chats without a leader:** `VerificationQueueObserver` never runs project scripts. It wakes the leader's chat, or else a participant,
+      which runs `train-run --train-id` inside its own boundary.
     - **Drain:** while a staged build waits for an idle moment, no new autonomous work starts: 45 minutes at most for backlog work, 30 for a
       repair. Turns that run go on to their end. After the limit a backlog build is discarded and its item goes back to the queue. Work the user
       starts is never held.

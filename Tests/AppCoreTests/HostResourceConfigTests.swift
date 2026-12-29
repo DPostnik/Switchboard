@@ -28,9 +28,9 @@ import TestSupport
                     config.trainDebounceSeconds, config.maxPendingBranchReady, config.minFreeDiskGB, config.slotWaitTimeoutSeconds, config.buildTimeoutSeconds]
         }
         #expect(numbers(Self.low) == [2, 2, 1, 0, 1, 2, 15, 2, 20, 600, 1200])
-        #expect(numbers(Self.medium) == [4, 2, 2, 0, 2, 3, 15, 2, 25, 600, 1200])
-        #expect(numbers(Self.high) == [6, 3, 3, 0, 2, 4, 15, 2, 30, 600, 1200])
-        #expect(numbers(Self.high, "mac-studio-local-llm") == [5, 2, 2, 6, 2, 4, 15, 2, 30, 600, 1200])
+        #expect(numbers(Self.medium) == [4, 2, 2, 0, 2, 3, 15, 4, 25, 600, 1200])
+        #expect(numbers(Self.high) == [6, 3, 3, 0, 2, 4, 15, 6, 30, 600, 1200])
+        #expect(numbers(Self.high, "mac-studio-local-llm") == [5, 2, 2, 6, 2, 4, 15, 6, 30, 600, 1200])
         // The ceilings of a smaller Mac hold for the profile too: 8 threads in 2 slots.
         #expect(numbers(Self.low, "mac-studio-local-llm") == [4, 2, 2, 4, 2, 4, 15, 2, 20, 600, 1200])
         #expect(HostResourceConfig.defaults(for: Self.high).liveCpuBusyFactor == 0.75)

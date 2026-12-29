@@ -526,18 +526,16 @@ class Wave2CLITests(unittest.TestCase):
                         'checks': [{'kind': 'build', 'filters': []}], 'dependencies': [], 'restrictions': {},
                         'toolchain': {}, 'needs_live': i >= 495}
                 bspec = {'id': bid, 'task_ids': [tid], 'checks': [{'kind': 'build', 'filters': []}], 'needs_live': i >= 495}
-                self.queue.db.execute('INSERT INTO tasks VALUES (?,?,?,?,?,?,?)',
+                self.queue.db.execute('INSERT INTO tasks (id,fingerprint,spec,status,batch_id,created,detail) VALUES (?,?,?,?,?,?,?)',
                                       (tid, f'fp{i}', _json.dumps(spec), status, bid, now + i, long_blocker))
                 self.queue.db.execute('INSERT INTO batches VALUES (?,?,?,?,?)',
                                       (bid, _json.dumps(bspec), status, now + i, long_blocker))
                 if i == 497:
                     self.queue.db.execute('INSERT INTO task_requesters VALUES (?,?)',
                                           (tid, _json.dumps(self.req_a, sort_keys=True, separators=(',', ':'))))
-            self.queue.db.execute(
-                'INSERT OR REPLACE INTO release_slot VALUES (1,?,?,?,?,?,?,?,?,?,?,?)',
-                ('slot-1', 2, _json.dumps(self.req_a, sort_keys=True, separators=(',', ':')),
-                 long_title, 'batch-0497', None, 'awaiting_install', now, now, now + 600, None),
-            )
+            self.queue._write_slot_row_tx((
+                'slot-1', 2, _json.dumps(self.req_a, sort_keys=True, separators=(',', ':')),
+                 long_title, 'batch-0497', None, 'awaiting_install', now, now, now + 600, None))
         out = module.compact_status_output(self.queue, now=now + 600, requester=self.req_a,
                                            directives={'_observer_active': True, '_restart_pending': False},
                                            install_lease=module.lease_view(self.queue, now + 600))
@@ -550,6 +548,20 @@ class Wave2CLITests(unittest.TestCase):
         # Pinned task and batch of the calling requester + slot batch must be preserved.
         self.assertIn('batch-0497', [b['id'] for b in out['active_batches']])
         self.assertIn('task-0497', [t['id'] for t in out['active_tasks']])
+        self.assertEqual((out['active_train'], out['base_health']), (None, None))
+        self.assertFalse(set(module.TASK_TRAIN_FIELDS) & set(out['active_tasks'][0]))
+        # The same queue with a full train and long texts stays within the limit too.
+        train_tasks = [f'task-{i:04d}' for i in range(495, 500)]
+        with self.queue.transaction():
+            self.queue.db.execute('INSERT INTO train_runs (id,state,base_head_sha,batch_id,task_ids_json,detail,created_at,updated_at) '
+                                  'VALUES (?,?,?,?,?,?,?,?)', ('train-1', 'awaiting_install', 'a' * 40, 'batch-0497', _json.dumps(train_tasks),
+                                                               long_blocker, now, now))
+            self.queue.db.execute('INSERT INTO base_health VALUES (?,?,?,?)', ('a' * 40, 'base_broken', now, long_blocker))
+        out = module.compact_status_output(self.queue, now=now + 600, requester=self.req_a)
+        self.assertLessEqual(module.serialized_utf8_len(out), 6000)
+        self.assertEqual((out['active_train']['id'], out['active_train']['state']), ('train-1', 'awaiting_install'))
+        self.assertEqual(out['base_health']['status'], 'base_broken')
+        self.assertIn('batch-0497', [b['id'] for b in out['active_batches']])
         # status.json stays full schemaVersion: 1.
         status_file = _json.loads((Path(self.temp.name) / 'status.json').read_text())
         self.assertEqual(status_file['schemaVersion'], 1)
@@ -1310,6 +1322,209 @@ class SubmitGuardrailTests(unittest.TestCase):
                 self.assertEqual(batch['status'], status)
                 self.assertIn(detail, batch['detail'])
         self.assertEqual({call.kwargs['weight'] for call in preflight.call_args_list}, {module.host_resources.load_config()['fullAppBuildSlotWeight']})
+
+    def test_commit_message_makes_a_live_task_ride_a_train(self):
+        for path in ('Sources/ModA/x.swift', 'Tests/ModATests/x.swift', 'guides/x.md'):
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / path).write_text('new\n')
+        files = ('a', 'Sources/ModA/x.swift', 'Tests/ModATests/x.swift', 'guides/x.md')
+        train = self.submit('--build', '--commit-message', ' Ship it ', files=files)
+        self.assertEqual((train['spec']['needs_live'], train['train_eligible'], train['commit_message']), (True, True, 'Ship it'))
+        self.assertEqual(train['touched_targets'], ['ModA', 'ModATests', 'a', 'guides'])
+        for flags in (('--needs-live', '--solo'), ('--no-live',)):
+            with self.subTest(flags=flags):
+                task = self.submit('--verification-tests', '--commit-message', 'Ship it', *flags)
+                self.assertEqual((task['train_eligible'], task['commit_message']), (False, 'Ship it'))
+        self.assertFalse(self.submit('--verification-tests', '--needs-live')['train_eligible'])
+
+    def test_bad_commit_messages_are_refused(self):
+        self.refused('--commit-message must be non-empty', '--verification-tests', '--needs-live', '--commit-message', '   ')
+        with self.assertRaisesRegex(ValueError, 'attribution'):
+            self.submit('--verification-tests', '--needs-live', '--commit-message', 'Ship\n\nCo-Authored-By: Bot <b@example.test>')
+        self.assertEqual(self.queue.status(), [])
+
+
+class TrainFailureTextTests(unittest.TestCase):
+    def test_classify_failure(self):
+        compile_error = '/r/Sources/A/a.swift:1:2: error: no such module'
+        no_space = 'No space left on device'
+        for expected, kind, code, text in (
+            ('infra', 'build', 75, ''), ('infra', 'build', 137, ''), ('infra', 'native-tests', -9, ''),
+            ('infra', 'build', 1, 'write: ENOSPC'), ('infra', 'native-tests', 1, no_space), ('infra', 'build', 1, 'zsh: Killed: 9'),
+            ('infra', 'verification-tests', 1, 'MemoryError'), ('infra', 'native-tests', 1, 'syspolicyd crashed'),
+            ('timeout', 'build', 124, ''), ('timeout', 'native-tests', 124, no_space),
+            ('compile', 'build', 1, 'failed'), ('compile', 'native-tests', 1, compile_error), ('compile', 'web-tests', 1, 'error TS2322: bad'),
+            ('test', 'native-tests', 1, 'Test x failed'), ('test', 'web-tests', 1, 'FAIL src/a.test.ts'),
+            # A test may print the words of a host failure long before the end of the log.
+            ('test', 'native-tests', 1, no_space + '\n' + 'x' * 5000), ('infra', 'native-tests', 1, 'x' * 5000 + no_space),
+        ):
+            with self.subTest(kind=kind, code=code, text=text[:40]):
+                self.assertEqual(module.classify_failure(kind, code, text), expected)
+
+    def test_classify_errors(self):
+        for expected, error in (('infra', module.VerificationDeferred('host busy')), ('infra', MemoryError()),
+                                ('infra', OSError(28, 'No space left on device')), ('infra', ValueError('syspolicyd crashed 3 times')),
+                                (None, ValueError('other')), (None, OSError(2, 'No such file'))):
+            with self.subTest(error=error):
+                self.assertEqual(module.classify_failure('build', error=error), expected)
+
+    def test_failing_targets(self):
+        for line, expected in (
+            ('/r/Sources/ModA/a.swift:1:1: error: bad', {'ModA'}),
+            ('Tests/ModATests/x.swift:3: error: bad', {'ModATests', 'ModA'}),
+            ('FAIL src/panel/a.test.ts', {'Web'}),
+            ("error: link failed (in target 'ModB' from project 'P')", {'ModB'}),
+            ('[3/9] Compiling Sources/ModC/c.swift', set()),
+            ("note: built (in target 'ModC' from project 'P')", set()),
+            ('error: something else', set()),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(module.failing_targets(line), expected)
+        self.assertEqual(module.failing_targets('Sources/A/a.swift: error: x\nSources/B/b.swift\nSources/C/c.swift: error: y'), {'A', 'C'})
+
+
+class TrainCLITests(unittest.TestCase):
+    """The train commands through `main`, with the fixture of the submit tests and no checks."""
+    A, B, C = ({'claudeSession': name} for name in 'abc')
+    setUp, git, main, submit = (getattr(SubmitGuardrailTests, name) for name in ('setUp', 'git', 'main', 'submit'))
+
+    def cli(self, requester, *args):
+        self.capture.return_value = requester
+        return self.main(*args)
+
+    def ready(self, passed=True):
+        """A train of one task each of the chats A (leader) and B."""
+        tasks = []
+        for requester, name in ((self.A, 'a'), (self.B, 'b')):
+            (self.repo / name).write_text('changed\n')
+            self.capture.return_value = requester
+            tasks.append(self.submit('--verification-tests', '--needs-live', '--commit-message', 'Ship ' + name, files=(name,))['id'])
+        train_id = self.queue.open_train(self.A, None, self.base, tasks)['train']['id']
+        if not passed:
+            return train_id, None, tasks
+        batch = self.queue.start_train_batch(train_id, self.base, tasks, {})['id']
+        self.queue.pass_train_batch(train_id, batch, self.base)
+        return train_id, batch, tasks
+
+    def test_train_run_passes_its_options_and_exit_code(self):
+        with patch.object(module, 'handle_train_run', side_effect=lambda *a, **k: (module.emit({}), (2, {}))[1]) as handler:
+            with self.assertRaises(SystemExit) as stop:
+                self.cli(self.A, 'train-run', '--train-id', 't', '--no-debounce', '--reclaim-reason', 'gone')
+            self.assertEqual(stop.exception.code, 2)
+            self.assertEqual(handler.call_args.args[3], self.A)
+            self.assertEqual(handler.call_args.kwargs, {'train_id': 't', 'no_debounce': True, 'reclaim_reason': 'gone'})
+            handler.side_effect = lambda *a, **k: (module.emit({}), (0, {}))[1]
+            self.assertEqual(self.cli(self.A, 'train-run'), {})
+            self.assertEqual(handler.call_args.kwargs, {'train_id': None, 'no_debounce': False, 'reclaim_reason': None})
+
+    def test_run_delegates_only_the_train_tasks_of_the_caller(self):
+        self.capture.return_value = self.A
+        self.submit('--verification-tests', '--needs-live', '--commit-message', 'Ship a')
+        with patch.object(module, 'handle_train_run', side_effect=lambda *a, **k: (module.emit({}), (2, {}))[1]) as handler:
+            self.assertIsNone(self.cli(self.B, 'run'))
+            handler.assert_not_called()
+            with self.assertRaises(SystemExit) as stop:
+                self.cli(self.A, 'run')
+        self.assertEqual(stop.exception.code, 2)
+        handler.assert_called_once()
+
+    def test_train_run_applies_directives_before_anything_else(self):
+        self.queue.acquire_slot(self.A, 'a')
+        entry, _ = self.queue.enqueue_waitlist(self.B, 'b')
+        code, payload = module.handle_train_run(self.queue, self.repo, self.state, self.A, {'_restart_pending': True, 'removedWaitlistIds': [entry['id']]},
+                                                emit_output=False)
+        self.assertEqual((code, payload['state'], self.queue.waitlist()), (2, 'deferred_restart_pending', []))
+
+    def test_train_status_shows_the_summary_or_one_train(self):
+        train_id, batch, tasks = self.ready()
+        summary = self.cli(self.C, 'train-status')
+        self.assertEqual(set(summary), {'active_train', 'train_runs', 'base_health'})
+        self.assertEqual((summary['active_train']['id'], [t['id'] for t in summary['train_runs']]), (train_id, [train_id]))
+        self.assertNotIn('split_state', summary['active_train'])
+        one = self.cli(self.C, 'train-status', train_id)
+        self.assertEqual((one['batch_id'], one['task_ids'], one['split_state']), (batch, tasks, {}))
+        with self.assertRaisesRegex(ValueError, 'unknown train'):
+            self.cli(self.C, 'train-status', 'missing')
+
+    def test_reclaim_train_leader(self):
+        train_id, _, _ = self.ready(passed=False)
+        with self.assertRaisesRegex(module.SlotDisplaced, 'only a participant'):
+            self.cli(self.C, 'reclaim-train-leader', train_id, '--reason', 'mine')
+        train = self.cli(self.B, 'reclaim-train-leader', train_id, '--reason', 'leader gone')
+        self.assertEqual((train['leader_requester'], train['leader_pid'], train['reclaim_reason']), (self.B, None, 'leader gone'))
+
+    def test_mark_train_state(self):
+        train_id, _, tasks = self.ready()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.cli(self.A, 'mark-train-state', train_id, '--state', 'published')
+        with self.assertRaisesRegex(module.SlotDisplaced, 'belongs to other chats'):
+            self.cli(self.C, 'mark-train-state', train_id, '--state', 'cancelled')
+        train = self.cli(self.B, 'mark-train-state', train_id, '--state', 'cancelled', '--detail', 'not needed')
+        self.assertEqual((train['state'], train['detail']), ('cancelled', 'not needed'))
+        self.assertEqual({self.queue.status(t)['status'] for t in tasks}, {'cancelled'})
+        with self.assertRaisesRegex(ValueError, 'already cancelled'):
+            self.cli(self.A, 'mark-train-state', train_id, '--state', 'failed')
+
+    def evidence(self, batch):
+        """An archived app of `batch` and the evidence that it runs."""
+        import verification_snapshot
+        directory = self.state / 'batches' / batch
+        executable = directory / 'artifact' / module.BUNDLE_EXECUTABLE
+        executable.parent.mkdir(parents=True)
+        executable.write_text('app')
+        (directory / 'snapshot').mkdir()
+        (directory / 'snapshot/manifest.json').write_text(json.dumps({'digest': 'm', 'tree': 't'}))
+        sha = module.digest(executable)
+        (directory / 'artifact/identity.json').write_text(json.dumps(
+            {'tree': 't', 'executable_sha256': sha, 'bundle_sha256': verification_snapshot.bundle_digest(executable.parents[2])}))
+        path = self.repo.parent / 'evidence.json'
+        path.write_text(json.dumps({'snapshot_digest': 'm', 'executable_sha256': sha, 'running_executable': str(executable), 'pid': 1,
+                                    'verified_by': 'fixture', 'checks': ['ok']}))
+        real_run = subprocess.run
+        def run(argv, *args, **kwargs):
+            return subprocess.CompletedProcess(argv, 0) if argv[0] == 'codesign' else real_run(argv, *args, **kwargs)
+        for patcher in (patch.object(verification_snapshot, 'verify_build_info'), patch.object(module.subprocess, 'run', side_effect=run),
+                        patch.object(module, 'process_identity', return_value=(str(executable), time.time() + 10))):
+            self.enterContext(patcher)
+        return str(path)
+
+    def test_only_the_leader_confirms_for_all_participants(self):
+        _, batch, tasks = self.ready()
+        evidence = self.evidence(batch)
+        with self.assertRaisesRegex(ValueError, 'only the train leader'):
+            self.cli(self.B, 'confirm-live', batch, evidence, '--all-participants')
+        self.assertEqual(self.cli(self.A, 'confirm-live', batch, evidence)['pending_participants'], [self.B])
+        self.assertEqual({self.queue.status(t)['status'] for t in tasks}, {'awaiting_live'})
+        self.cli(self.A, 'confirm-live', batch, evidence, '--all-participants')
+        self.assertEqual({self.queue.status(t)['status'] for t in tasks}, {'verified'})
+
+    def test_all_participants_needs_a_train(self):
+        self.submit('--verification-tests', '--needs-live')
+        batch = self.queue.execute_next(lambda *args: 0)
+        with self.assertRaisesRegex(ValueError, 'only for a train batch'):
+            self.cli(None, 'confirm-live', batch['id'], '--check', 'ok', '--all-participants')
+
+    def test_publish_uses_the_stored_commit_messages(self):
+        import verification_snapshot
+        train_id, batch, tasks = self.ready()
+        self.cli(self.A, 'confirm-live', batch, self.evidence(batch), '--all-participants')
+        plan = {'commits': [{'id': t, 'commit': str(i) * 40} for i, t in enumerate(tasks)]}
+        publish = lambda: self.cli(self.A, 'publish', batch, '--expected-remote-base', self.base)
+        with patch.object(verification_snapshot, 'prepare_checkout'), patch.object(module, 'report_installed_app'), \
+             patch.object(verification_snapshot, 'publication_plan', return_value=plan) as planned, \
+             patch.object(verification_snapshot, 'publish_plan', return_value={'state': 'published', 'plan': plan}) as pushed:
+            self.queue.db.execute('UPDATE tasks SET commit_message=NULL WHERE id=?', (tasks[1],))
+            with self.assertRaisesRegex(ValueError, 'no stored commit message for ' + tasks[1]):
+                publish()
+            pushed.assert_not_called()
+            self.queue.db.execute("UPDATE tasks SET commit_message='Ship b' WHERE id=?", (tasks[1],))
+            self.assertEqual(publish()['state'], 'published')
+        self.assertEqual(planned.call_args.args[2], dict(zip(tasks, ('Ship a', 'Ship b'))))
+        self.assertEqual(self.queue.train(train_id)['state'], 'published')
+
+    def test_a_train_without_a_verified_head_is_not_published(self):
+        with self.assertRaisesRegex(ValueError, 'no verified HEAD'):
+            module.require_train_head(self.queue, self.repo, {'id': 't', 'verified_head_sha': None}, self.base)
 
 
 if __name__ == '__main__':

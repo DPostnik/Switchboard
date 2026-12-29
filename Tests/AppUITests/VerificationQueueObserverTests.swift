@@ -775,3 +775,168 @@ private func decodeStatus(_ json: String) throws -> VerificationStatus {
     #expect(directives.removedWaitlistIds.contains(waitEntryID))
     #expect(model.archiveBlockReason(waiterChat.id, language: .english) == nil)
 }
+
+// MARK: - Trains
+
+private func trainStatus(_ state: String, leader: Int? = nil, extra: String = "", slot: String = "null", tasks: String = "[]") throws -> VerificationStatus {
+    let leader = leader.map(String.init) ?? "null"
+    let train = #"{"id":"train-1","state":"\#(state)","base_head_sha":"b","batch_id":"batch-1","task_ids":["a","b"],"leader_requester":{"claudeSession":"s1"},"leader_pid":\#(leader)\#(extra)}"#
+    return try decodeStatus(#"{"schemaVersion":1,"tasks":\#(tasks),"release_slot":\#(slot),"active_train":\#(train),"train_runs":[\#(train)]}"#)
+}
+/// Chats `s1`, `s2`, ... answer; process 42 is the only one alive.
+private func evaluateTrain(_ status: VerificationStatus, _ state: VerificationHostProjectState = .init(), now: TimeInterval = 1000, executorLocked: Bool = false, appPid: Int32? = nil, startedAt: TimeInterval? = nil,
+                           restartRequested: Bool = false) -> VerificationWakeDecision {
+    VerificationQueuePolicy.evaluate(
+        projectID: "p", status: status, hostState: state, now: now, restartRequested: restartRequested, executorLocked: executorLocked, buildingFreeSince: nil, appPid: appPid,
+        processStartedAt: startedAt, pidIsAlive: { $0 == 42 },
+        resolveChat: { $0["claudeSession"].map { (chatID: $0, isBusy: false, isAvailable: true) } }, hasQueuedLocalID: { _ in false })
+}
+private func reloaded(_ state: VerificationHostProjectState) throws -> VerificationHostProjectState {
+    try JSONDecoder().decode(VerificationHostProjectState.self, from: JSONEncoder().encode(state))
+}
+
+@Test func anExpiredCollectionIsContinuedOnceInAWhile() throws {
+    let status = try trainStatus("collecting", extra: #","deadline_at":990"#)
+    #expect(evaluateTrain(status, now: 989).trainContinuations.isEmpty && evaluateTrain(status, executorLocked: true).trainContinuations.isEmpty)
+    let first = evaluateTrain(status)
+    #expect(first.trainContinuations == [.init(trainID: "train-1", reason: "collecting_deadline_expired", batchID: "batch-1")])
+    let state = try reloaded(first.updatedState)
+    #expect(evaluateTrain(status, state, now: 1060).trainContinuations.isEmpty && evaluateTrain(status, state, now: 1301).trainContinuations.count == 1)
+    // A living leader gets a moment to end the collection by itself.
+    let led = try trainStatus("collecting", leader: 42, extra: #","deadline_at":990"#)
+    #expect(evaluateTrain(led).trainContinuations.isEmpty && evaluateTrain(led, now: 1021).trainContinuations.count == 1)
+}
+
+@Test(arguments: ["pre_check", "running", "flake_check", "isolating", "base_health_check", "recombining", "infra_requeue"])
+func aTrainWithoutItsLeaderIsContinued(_ state: String) throws {
+    #expect(evaluateTrain(try trainStatus(state, leader: 7)).trainContinuations.map(\.reason) == ["leader_dead"])
+    #expect(evaluateTrain(try trainStatus(state)).trainContinuations.count == 1)
+    #expect(try evaluateTrain(trainStatus(state, leader: 42)).trainContinuations.isEmpty && evaluateTrain(trainStatus(state, leader: 7), executorLocked: true).trainContinuations.isEmpty)
+}
+
+@Test func aTrainTaskWakesItsChatOnceForEachOutcome() throws {
+    func status(_ outcome: String) throws -> VerificationStatus {
+        try trainStatus("running", leader: 42, tasks: #"[{"id":"a","status":"\#(outcome)","train_id":"train-1","requester":{"claudeSession":"s1"}}]"#)
+    }
+    for outcome in ["conflict", "stale", "failed", "base_broken", "published", "reverted", "escalated"] {
+        let first = evaluateTrain(try status(outcome))
+        #expect(first.wakes.map(\.chatID) == ["s1"] && first.updatedState.deliveredWakes["train:train-1:a:\(outcome)"] == 1000, "\(outcome)")
+        // Two days and a restart later the train is still listed, so nothing repeats.
+        #expect(evaluateTrain(try status(outcome), try reloaded(first.updatedState), now: 1000 + 48 * 3600).wakes.isEmpty, "\(outcome)")
+    }
+    for outcome in ["batch_conflict", "queued", "running", "levitating"] { #expect(evaluateTrain(try status(outcome)).wakes.isEmpty, "\(outcome)") }
+}
+
+@Test(arguments: ["conflict", "stale"]) func aTaskThatNeverBoardedWakesItsChatOnce(_ outcome: String) throws {
+    func status(_ fields: String, _ outcome: String = outcome) throws -> VerificationStatus {
+        try decodeStatus(#"{"schemaVersion":1,"tasks":[{"id":"a","status":"\#(outcome)","requester":{"claudeSession":"s1"}\#(fields)}]}"#)
+    }
+    for fields in [#","wake_sent_at":9"#, #","train_eligible":true"#] {
+        let refused = try status(fields), first = evaluateTrain(refused), wake = try #require(first.wakes.first)
+        #expect(first.wakes.count == 1 && wake.chatID == "s1" && first.updatedState.deliveredWakes["train:boarding:a:\(outcome)"] == 1000)
+        #expect(wake.message.contains("did not board (\(outcome))") && !wake.message.contains("train"))
+        for later in [1070, 1000 + 48 * 3600] as [TimeInterval] { #expect(evaluateTrain(refused, try reloaded(first.updatedState), now: later).wakes.isEmpty) }
+        #expect(try evaluateTrain(status(fields, "batch_conflict")).wakes.isEmpty)
+    }
+    // A task of no train at all.
+    #expect(try evaluateTrain(status("")).wakes.isEmpty)
+    // The queue shows only the latest trains; an outcome that was told stays told.
+    let told = evaluateTrain(try trainStatus("running", leader: 42, tasks: #"[{"id":"a","status":"\#(outcome)","train_id":"train-1","train_eligible":true,"requester":{"claudeSession":"s1"}}]"#))
+    #expect(told.wakes.count == 1)
+    #expect(try evaluateTrain(status(#","train_id":"train-1","train_eligible":true"#), told.updatedState, now: 1000 + 48 * 3600).wakes.isEmpty)
+}
+
+@Test func anUnknownTrainStateChangesNothing() throws {
+    let slot = #"{"slot_id":"s","generation":1,"batch_id":"batch-1","holder_title":"Train","stage":"levitating","acquired_at":990,"stage_updated_at":990,"slot_kind":"train","train_id":"train-1"}"#
+    let decision = evaluateTrain(try trainStatus("teleporting", slot: slot))
+    #expect(decision.trainContinuations.isEmpty && decision.wakes.isEmpty && decision.updatedState.forceReleasedSlots.isEmpty)
+}
+
+@Test func participantsConfirmTheRunningTrainAndTheLeaderAnswersForTheRest() throws {
+    let slot = #"{"slot_id":"s","generation":1,"batch_id":"batch-1","holder_requester":{"claudeSession":"s1"},"holder_title":"Train","stage":"awaiting_restart","acquired_at":900,"stage_updated_at":1000,"expires_at":1900,"slot_kind":"train","train_id":"train-1","train_leader":{"claudeSession":"s1"},"participant_requesters":[{"claudeSession":"s1"},{"claudeSession":"s2"},{"claudeSession":"s3"}]}"#
+    let status = try trainStatus("awaiting_restart", extra: #","participant_confirmations":{"{\"claudeSession\":\"s3\"}":{"at":1}}"#, slot: slot)
+    func keys(_ decision: VerificationWakeDecision) -> Set<String> { Set(decision.updatedState.deliveredWakes.keys.filter { $0.hasPrefix("train:") }) }
+    var state = VerificationHostProjectState()
+    state.lastAppPid = 1
+    // The old app still runs.
+    #expect(keys(evaluateTrain(status, state, now: 1001, appPid: 1)).isEmpty)
+    let restarted = evaluateTrain(status, state, now: 1010, appPid: 2)
+    #expect(keys(restarted) == [#"train:train-1:{"claudeSession":"s1"}:live_confirm"#, #"train:train-1:{"claudeSession":"s2"}:live_confirm"#])
+    let again = evaluateTrain(status, try reloaded(restarted.updatedState), now: 1200, appPid: 2)
+    #expect(keys(again) == keys(restarted) && !again.wakes.contains { $0.kind == "train_live_confirm" })
+    let expired = evaluateTrain(status, again.updatedState, now: 1901, appPid: 2)
+    let wake = try #require(expired.wakes.first { $0.kind == "train_live_ttl" })
+    #expect(wake.chatID == "s1" && wake.message.contains("--all-participants") && wake.message.contains("fail-live"))
+    #expect(!evaluateTrain(status, expired.updatedState, now: 2100, appPid: 2).wakes.contains { $0.kind == "train_live_ttl" })
+}
+
+@Test func aLostHostStateStillAsksForTheLiveCheck() throws {
+    let slot = #"{"slot_id":"s","generation":1,"batch_id":"batch-1","holder_title":"Train","stage":"awaiting_restart","acquired_at":900,"stage_updated_at":1000,"slot_kind":"train","train_id":"train-1","participant_requesters":[{"claudeSession":"s1"}]}"#
+    let status = try trainStatus("awaiting_restart", slot: slot)
+    func asks(_ decision: VerificationWakeDecision) -> Bool { decision.wakes.contains { $0.kind == "train_live_confirm" } }
+    #expect(asks(evaluateTrain(status, now: 1010, appPid: 2)) && asks(evaluateTrain(status, now: 1010, appPid: 2, startedAt: 1005)))
+    // This process is older than the installation.
+    #expect(!asks(evaluateTrain(status, now: 1010, appPid: 2, startedAt: 990)))
+    // The first look at a launch wakes nobody, and the next one still knows the start.
+    let launch = evaluateTrain(status, now: 1006, appPid: 2, startedAt: 1005, restartRequested: true)
+    #expect(launch.wakes.isEmpty && launch.updatedState.lastRestartAt == 1005)
+    #expect(asks(evaluateTrain(status, try reloaded(launch.updatedState), now: 1010, appPid: 2, startedAt: 1005)))
+}
+
+@Test @MainActor func everyParticipantOfATrainHoldsTheQueue() throws {
+    let slot = #"{"slot_id":"s","generation":1,"batch_id":"batch-1","holder_requester":{"KEY":"s1"},"holder_title":"Train","stage":"awaiting_restart","acquired_at":1,"stage_updated_at":1,"slot_kind":"train","train_leader":{"KEY":"s2"},"participant_requesters":[{"KEY":"s3"}]}"#
+    let snapshot = ProjectVerificationSnapshot(status: try trainStatus("awaiting_restart", slot: slot.replacingOccurrences(of: "KEY", with: RestartContinuation.chatKey)))
+    let holds = ["s1", "s2", "s3", "s4"].map { VerificationQueueObserver.activeQueueHold(for: Chat(id: $0, projectID: UUID(), title: $0, model: "m"), in: snapshot) != nil }
+    #expect(holds == [true, true, true, false])
+}
+
+@Test @MainActor func theLeaderOrElseAParticipantContinuesTheTrain() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("verif-train-\(UUID().uuidString)"), folder = root.appendingPathComponent(".build/verification")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    var profile = AgentIntegrationFactory.claudeProfile
+    profile.installation = nil
+    let key = try #require(profile.restartRequester?.key), names = ["leader", "first", "second"]
+    let model = WorkspaceModel(agents: [AgentRegistration(profile: profile, integration: PlanModelTestAgent(connection: profile.connection, models: []), home: root, generationHome: root, generationExecutable: nil)],
+                               store: AppStore(file: root.appendingPathComponent("metadata.sqlite")), capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+                               summaryResources: nil, summaryHome: root.appendingPathComponent("claude"), jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+    let project = Project(path: root.path), observer = model.verificationObserver
+    model.state.projects = [project]
+    model.state.chats = names.map { name in
+        var chat = Chat(id: name, projectID: project.id, title: name, model: "fixture")
+        chat.nativeSession = AgentSessionReference(connection: profile.connection, nativeID: "session-" + name)
+        return chat
+    }
+    // A send in flight keeps a message in the queue.
+    for name in names { model.runs[name] = ChatRunState(sending: true) }
+    let train = #"{"id":"train-1","state":"running","base_head_sha":"b","task_ids":["a","b"],"leader_requester":{"\#(key)":"session-leader"}}"#
+    let tasks = #"{"id":"a","status":"running","requester":{"\#(key)":"session-first"}},{"id":"b","status":"running","requester":{"\#(key)":"session-second"}}"#
+    try Data(#"{"schemaVersion":1,"tasks":[\#(tasks)],"active_train":\#(train),"train_runs":[\#(train)]}"#.utf8).write(to: folder.appendingPathComponent("status.json"))
+    observer.start(model: model)
+    defer { observer.stop() }
+    await observer.reconcileAllAsync()
+
+    for (index, name) in names.enumerated() {
+        model.state.queuedMessages = []
+        await observer.continueTrain(project, .init(trainID: "train-1", reason: "leader_dead", batchID: nil))
+        let message = try #require(model.queuedMessages.first)
+        #expect(model.queuedMessages.count == 1 && message.threadID == name)
+        #expect(message.text.contains("train-run --train-id train-1 ") && message.text.contains("--reclaim-reason leader_dead"))
+        model.state.chats[index].archived = true
+    }
+    // Nobody is left.
+    model.state.queuedMessages = []
+    await observer.continueTrain(project, .init(trainID: "train-1", reason: "leader_dead", batchID: nil))
+    #expect(model.queuedMessages.isEmpty)
+}
+
+@Test @MainActor func aContinuationRunsOnceAtATime() async {
+    let observer = VerificationQueueObserver(), (gate, open) = AsyncStream<Void>.makeStream()
+    var started = 0
+    observer.continueTrain = { _, _ in started += 1; for await _ in gate { break } }
+    let project = Project(path: "/tmp"), continuation = VerificationWakeDecision.TrainContinuation(trainID: "train-1", reason: "leader_dead", batchID: nil)
+    observer.startContinuation(continuation, project); observer.startContinuation(continuation, project)
+    for _ in 0..<200 where started == 0 { try? await Task.sleep(for: .milliseconds(5)) }
+    #expect(started == 1)
+    open.yield()
+}

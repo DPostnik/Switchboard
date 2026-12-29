@@ -17,8 +17,10 @@ import sqlite3
 import time
 import uuid
 
+CURRENT_SCHEMA_VERSION = 3
 KINDS = frozenset(('build', 'native-tests', 'web-build', 'web-tests', 'verification-tests'))
-TERMINAL = frozenset(('verified', 'published', 'failed', 'cancelled', 'interrupted', 'blocked', 'conflict'))
+TERMINAL = frozenset(('verified', 'published', 'failed', 'cancelled', 'interrupted', 'blocked', 'conflict',
+                      'stale', 'reverted', 'escalated'))
 REBINDABLE_TERMINAL = TERMINAL - frozenset(('verified', 'published'))
 SLOT_STAGES = frozenset(('reserved', 'preparing', 'building', 'fixing', 'awaiting_install', 'awaiting_restart', 'publishing'))
 REBIND_TARGET_STAGES = frozenset(('preparing', 'building', 'fixing', 'awaiting_install'))
@@ -27,6 +29,25 @@ _REBIND_COMPATIBLE_BATCH_STATUSES = {
     'building': frozenset(('planned', 'running')),
     'fixing': frozenset(('failed', 'conflict', 'interrupted', 'blocked')),
     'awaiting_install': frozenset(('awaiting_live',)),
+}
+# A train works through these states; its leader may die in each of them and another process continues from the row.
+TRAIN_WORKING = frozenset(('collecting', 'pre_check', 'running', 'flake_check', 'isolating', 'recombining', 'infra_requeue'))
+TRAIN_TERMINAL = frozenset(('published', 'failed', 'cancelled', 'reverted', 'escalated', 'base_broken'))
+# `published`, `verified` and `awaiting_install` need recorded evidence, so nobody may set them by hand.
+TRAIN_MARKABLE = {'cancelled': 'cancelled', 'failed': 'blocked', 'escalated': 'escalated', 'reverted': 'reverted', 'recombining': None}
+MAX_TRAIN_INFRA_RETRIES = 1
+MAX_TRAIN_SKIPS = 3
+MAX_TRAIN_WAIT_SECONDS = 3600.0
+RECENT_TRAIN_RUNS = 10
+_TRAIN_JSON = {'task_ids': 'task_ids_json', 'survivor_task_ids': 'survivor_task_ids_json', 'culprit_task_ids': 'culprit_task_ids_json',
+               'conflict_task_ids': 'conflict_task_ids_json', 'split_state': 'split_state_json',
+               'participant_confirmations': 'participant_confirmations_json'}
+_V3_COLUMNS = {
+    'tasks': (('commit_message', 'TEXT'), ('touched_targets_json', 'TEXT'), ('train_eligible', 'INTEGER NOT NULL DEFAULT 0'),
+              ('skip_count', 'INTEGER NOT NULL DEFAULT 0'), ('eligible_wait_seconds', 'REAL NOT NULL DEFAULT 0.0'),
+              ('eligible_since', 'REAL'), ('wake_sent_at', 'REAL'), ('train_id', 'TEXT')),
+    'release_slot': (('slot_kind', "TEXT NOT NULL DEFAULT 'solo'"), ('participant_requesters_json', 'TEXT'), ('train_id', 'TEXT'),
+                     ('train_leader', 'TEXT'), ('reclaim_reason', 'TEXT')),
 }
 INSTALL_LEASE_LIMIT_SECONDS = 15 * 60
 DEFAULT_PRUNE_KEEP_RECENT = 20
@@ -184,6 +205,10 @@ class VerificationConflict(RuntimeError):
     """Combined task patches cannot produce an isolated verification snapshot."""
 
 
+class ExecutorBusy(RuntimeError):
+    """Another process holds the executor lock."""
+
+
 class SlotDisplaced(RuntimeError):
     """This holder was displaced by expiry takeover, force release, or host directive."""
 
@@ -207,6 +232,11 @@ class VerificationQueue:
         (self.root / 'logs').mkdir(exist_ok=True)
         self.db = sqlite3.connect(self.root / 'queue.sqlite3', timeout=30, isolation_level=None)
         self.db.row_factory = sqlite3.Row
+        # Before any statement that writes: an older script must not touch the database of a newer one.
+        version = self.db.execute('PRAGMA user_version').fetchone()[0]
+        if version > CURRENT_SCHEMA_VERSION:
+            self.db.close()
+            raise RuntimeError(f'Queue database schema version {version} is newer than this script supports ({CURRENT_SCHEMA_VERSION})')
         self.db.executescript('''
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS tasks (
@@ -269,17 +299,34 @@ class VerificationQueue:
 
     def _migrate_if_needed(self):
         version = self.db.execute('PRAGMA user_version').fetchone()[0]
-        if version >= 2:
+        if version >= CURRENT_SCHEMA_VERSION:
             return
         now = time.time()
+        # One transaction for both steps: its commit writes status.json, which reads the v3 columns.
         with self.transaction():
             version = self.db.execute('PRAGMA user_version').fetchone()[0]
-            if version >= 2:
-                return
-            existing = self.db.execute('SELECT 1 FROM release_slot WHERE singleton=1').fetchone()
-            if existing is None:
-                self._synthesize_slot_from_v1_tx(now)
-            self.db.execute('PRAGMA user_version = 2')
+            if version < 2:
+                existing = self.db.execute('SELECT 1 FROM release_slot WHERE singleton=1').fetchone()
+                if existing is None:
+                    self._synthesize_slot_from_v1_tx(now)
+            if version < 3:
+                self._migrate_to_v3_tx()
+
+    def _migrate_to_v3_tx(self):
+        self.db.execute('''CREATE TABLE IF NOT EXISTS train_runs (
+            id TEXT PRIMARY KEY, state TEXT NOT NULL, base_head_sha TEXT NOT NULL, verified_head_sha TEXT, batch_id TEXT,
+            task_ids_json TEXT NOT NULL, survivor_task_ids_json TEXT, culprit_task_ids_json TEXT, conflict_task_ids_json TEXT,
+            leader_requester TEXT, leader_pid INTEGER, reclaim_reason TEXT, deadline_at REAL,
+            attempts INTEGER NOT NULL DEFAULT 0, infra_retries INTEGER NOT NULL DEFAULT 0, split_state_json TEXT,
+            participant_confirmations_json TEXT, detail TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL)''')
+        self.db.execute('''CREATE TABLE IF NOT EXISTS base_health (
+            head_sha TEXT PRIMARY KEY, status TEXT NOT NULL, checked_at REAL NOT NULL, detail TEXT)''')
+        for table, columns in _V3_COLUMNS.items():
+            existing = {row['name'] for row in self.db.execute(f'PRAGMA table_info({table})')}
+            for name, declaration in columns:
+                if name not in existing:
+                    self.db.execute(f'ALTER TABLE {table} ADD COLUMN {name} {declaration}')
+        self.db.execute('PRAGMA user_version = 3')
 
     def _synthesize_slot_from_v1_tx(self, now):
         """When upgrading a live v0/v1 DB mid-cycle, synthesize release_slot from in-flight state."""
@@ -287,8 +334,7 @@ class VerificationQueue:
         if lease and lease['active']:
             gen = self._bump_generation_tx()
             title = lease['tasks'][0]['title'] if lease['tasks'] else lease['batch_id']
-            self.db.execute(
-                'INSERT INTO release_slot VALUES (1,?,?,?,?,?,?,?,?,?,?,?)',
+            self._write_slot_row_tx(
                 (uuid.uuid4().hex, gen, None, title, lease['batch_id'], None,
                  'awaiting_restart', lease['installed_at'], lease['installed_at'],
                  lease['installed_at'] + INSTALL_LEASE_LIMIT_SECONDS, None),
@@ -305,12 +351,17 @@ class VerificationQueue:
                     task_ids = batch['spec'].get('task_ids') or []
                     first_task = self.status(task_ids[0]) if task_ids else None
                     title = (first_task['spec'].get('title') or first_task['id']) if first_task else batch['id']
-                    self.db.execute(
-                        'INSERT INTO release_slot VALUES (1,?,?,?,?,?,?,?,?,?,?,?)',
+                    self._write_slot_row_tx(
                         (uuid.uuid4().hex, gen, None, title, batch['id'], None,
                          stage_name, batch['created'], now, (now + ttl) if ttl is not None else None, None),
                     )
                     return
+
+    def _write_slot_row_tx(self, values):
+        """The v3 columns are omitted: a new row belongs to one chat until a train binds it."""
+        self.db.execute('''INSERT OR REPLACE INTO release_slot (singleton, slot_id, generation, holder_requester, holder_title,
+            batch_id, reserved_entry_id, stage, acquired_at, stage_updated_at, expires_at, displaced)
+            VALUES (1,?,?,?,?,?,?,?,?,?,?,?)''', values)
 
     def _generation_tx(self):
         row = self.db.execute('SELECT slot_generation FROM queue_meta WHERE singleton=1').fetchone()
@@ -339,6 +390,11 @@ class VerificationQueue:
             expires_at=expires_at,
             expired=expired,
             displaced=json.loads(row['displaced']) if row['displaced'] else None,
+            slot_kind=row['slot_kind'],
+            participant_requesters=json.loads(row['participant_requesters_json']) if row['participant_requesters_json'] else None,
+            train_id=row['train_id'],
+            train_leader=json.loads(row['train_leader']) if row['train_leader'] else None,
+            reclaim_reason=row['reclaim_reason'],
         )
 
     def release_slot(self, now=None):
@@ -368,12 +424,15 @@ class VerificationQueue:
         row = self.db.execute('SELECT requester FROM task_requesters WHERE task_id=?', (task_id,)).fetchone()
         return json.loads(row['requester']) if (row and row['requester']) else None
 
-    def _same_owner(self, slot, requester):
+    def _same_owner(self, slot, requester, lead=False):
+        """Whether `requester` holds the slot. Every participant holds the slot of a train; `lead` accepts only its leader."""
         if slot is None:
             return False
         slot_key = requester_key(slot['holder_requester'])
         caller_key = requester_key(requester)
-        return slot_key == caller_key
+        if slot_key == caller_key:
+            return True
+        return not lead and caller_key is not None and caller_key in map(requester_key, slot['participant_requesters'] or ())
 
     def _reserve_next_tx(self, now, preferred_entry_id=None):
         head = None
@@ -390,8 +449,7 @@ class VerificationQueue:
             return None
         gen = self._bump_generation_tx()
         slot_id = str(uuid.uuid4())
-        self.db.execute(
-            'INSERT OR REPLACE INTO release_slot VALUES (1,?,?,?,?,?,?,?,?,?,?,?)',
+        self._write_slot_row_tx(
             (slot_id, gen, head['requester'], head['title'], None, head['id'],
              'reserved', now, now, now + STAGE_TTL_SECONDS['reserved'], None),
         )
@@ -413,6 +471,7 @@ class VerificationQueue:
             states = [r[0] for r in self.db.execute('SELECT status FROM tasks WHERE batch_id=?', (batch_id,))]
             if states and 'blocked' in states:
                 self.db.execute('UPDATE batches SET status=?, detail=? WHERE id=?', ('blocked', detail, batch_id))
+                self._follow_batch_tx(batch_id, 'failed', detail, now)
             lease = self.db.execute('SELECT batch_id FROM install_lease WHERE singleton=1').fetchone()
             if lease and lease['batch_id'] == batch_id and not keep_install_lease:
                 self.db.execute('DELETE FROM install_lease')
@@ -446,8 +505,8 @@ class VerificationQueue:
         if not isinstance(busy, list):
             return None
         # The app lists one session key per entry; a holder may have recorded several.
-        holder = slot['holder_requester'].items()
-        if any(holder & (normalize_requester(r) or {}).items() for r in busy):
+        holders = [slot['holder_requester'], *(slot.get('participant_requesters') or ())]
+        if any(holder.items() & (normalize_requester(r) or {}).items() for r in busy for holder in holders):
             return None
         return 'orphaned'
 
@@ -457,12 +516,15 @@ class VerificationQueue:
             self.db.execute("DELETE FROM waitlist WHERE kind='live' AND requester_key=?", (canonical(norm),))
         gen = self._bump_generation_tx()
         ttl = STAGE_TTL_SECONDS[stage]
-        self.db.execute(
-            'INSERT OR REPLACE INTO release_slot VALUES (1,?,?,?,?,?,?,?,?,?,?,?)',
+        self._write_slot_row_tx(
             (str(uuid.uuid4()), gen, canonical(norm) if norm else None, title or 'verification',
              batch_id, None, stage, now, now, (now + ttl) if ttl is not None else None,
              canonical(displaced) if displaced else None),
         )
+        train = self.train_for_batch(batch_id)
+        if train:
+            # The app claims a slot without a chat and keeps it that way.
+            self._bind_train_slot_tx(train, now, holder_requester=canonical(norm) if norm else None)
         return self.release_slot(now)
 
     def _transfer_slot_tx(self, slot, requester, now):
@@ -561,6 +623,7 @@ class VerificationQueue:
                                    (detail, batch_id)).rowcount:
                 continue
             self.db.execute("UPDATE batches SET status='blocked', detail=? WHERE id=?", (detail, batch_id))
+            self._follow_batch_tx(batch_id, 'reverted', detail, now)
             self.db.execute('DELETE FROM install_lease WHERE batch_id=?', (batch_id,))
             if self.db.execute('DELETE FROM release_slot WHERE batch_id=?', (batch_id,)).rowcount:
                 self._bump_generation_tx()
@@ -576,8 +639,8 @@ class VerificationQueue:
         busy_list = directives.get('busyChatRequesters')
         if slot and isinstance(busy_list, list) and slot['holder_requester']:
             busy_keys = {requester_key(r) for r in busy_list if normalize_requester(r)}
-            holder_key = requester_key(slot['holder_requester'])
-            if holder_key in busy_keys:
+            holder_keys = {requester_key(r) for r in (slot['holder_requester'], *(slot['participant_requesters'] or ()))}
+            if holder_keys & busy_keys:
                 if slot['stage'] == 'reserved':
                     new_exp = max(slot['expires_at'] or 0.0, slot['stage_updated_at'] + BUSY_RESERVED_TTL_SECONDS)
                     self.db.execute('UPDATE release_slot SET expires_at=? WHERE singleton=1', (new_exp,))
@@ -669,7 +732,7 @@ class VerificationQueue:
     def _can_rebind_slot_tx(self, slot, requester, new_batch_id, new_stage, now):
         """Strict 6-condition check inside BEGIN IMMEDIATE before rebinding a slot to a new retry batch."""
         norm = normalize_requester(requester)
-        if norm is None or not self._same_owner(slot, norm):
+        if norm is None or slot['slot_kind'] == 'train' or not self._same_owner(slot, norm):
             return False
         if slot['stage'] not in ('preparing', 'building', 'fixing'):
             return False
@@ -722,7 +785,8 @@ class VerificationQueue:
             slot = self.release_slot(now)
             displaced = None
             if slot is not None:
-                if self._same_owner(slot, norm):
+                # A chat of a train may not take the common slot for its own batch.
+                if slot['slot_kind'] != 'train' and self._same_owner(slot, norm):
                     target_stage = stage if slot['stage'] == 'reserved' else (stage if stage == 'building' else slot['stage'])
                     ttl = STAGE_TTL_SECONDS[target_stage]
                     new_exp = (now + ttl) if ttl is not None else None
@@ -845,7 +909,7 @@ class VerificationQueue:
                 if force:
                     displaced = self._displace_slot_tx(reason, 'cli_force', now, reserve_next=True)
                     return {'state': 'force_released', 'displaced': displaced, 'next_slot': self.release_slot(now)}
-                if not self._same_owner(slot, requester):
+                if not self._same_owner(slot, requester, lead=True):
                     reclaim = self.reclaim_reason(slot, now, directives, claim_expired)
                     if reclaim:
                         displaced = self._displace_slot_tx(reclaim, requester_key(requester) or 'manual', now,
@@ -869,7 +933,7 @@ class VerificationQueue:
             slot = self.release_slot(now)
             if slot is None or slot['batch_id'] != batch_id:
                 return {'state': 'not_held', 'batch_id': batch_id, 'current_slot': slot}
-            if slot['stage'] == 'building' or not self._same_owner(slot, requester):
+            if slot['stage'] == 'building' or not self._same_owner(slot, requester, lead=True):
                 raise SlotDisplaced({'state': 'refused', 'batch_id': batch_id, 'current_slot': slot,
                                      'reason': f"release slot of batch {batch_id} is building or belongs to another chat ({slot['holder_title']})"})
             self.db.execute('DELETE FROM release_slot')
@@ -909,6 +973,7 @@ class VerificationQueue:
                 self.db.execute("UPDATE tasks SET status='awaiting_live',detail=NULL WHERE batch_id=? AND status='blocked' AND detail=?",
                                 (batch_id, batch['detail']))
                 self.db.execute("UPDATE batches SET status='awaiting_live',detail=NULL WHERE id=?", (batch_id,))
+                self.db.execute("UPDATE train_runs SET state='awaiting_install',detail=NULL,updated_at=? WHERE batch_id=?", (now, batch_id))
             task = self.status(batch['spec']['task_ids'][0])
             self._insert_slot_tx(None, task['spec'].get('title', task['id']), batch_id, 'awaiting_restart', now, displaced)
             self.db.execute('UPDATE release_slot SET expires_at=? WHERE singleton=1', (now + ttl,))
@@ -980,6 +1045,9 @@ class VerificationQueue:
             tasks.append(dict(id=row['id'], title=row['spec'].get('title', row['id']),
                 status=display_status, blocker=row['detail'], batch_id=row['batch_id'],
                 created_at=row['created'], updated_at=times['updated'] if times else row['created'],
+                commit_message=row['commit_message'], touched_targets=row['touched_targets'], train_eligible=row['train_eligible'],
+                skip_count=row['skip_count'], eligible_wait_seconds=self.eligible_wait(row, now),
+                wake_sent_at=row['wake_sent_at'], train_id=row['train_id'],
                 **({'requester': requesters[row['id']]} if row['id'] in requesters else {}),
                 **({'commit': commits[row['id']]} if row['id'] in commits else {})))
         batches = []
@@ -996,6 +1064,9 @@ class VerificationQueue:
             slot_generation=self._generation_tx(),
             release_slot=self.release_slot(now),
             waitlist=self.waitlist(),
+            train_runs=[self._public_train(t) for t in self.train_runs()],
+            active_train=self._public_train(self.active_train()),
+            base_health=self.base_health(),
         )
 
     def project_status(self):
@@ -1041,6 +1112,7 @@ class VerificationQueue:
                 aggregate = 'published' if all(s == 'published' for s in states) else ('verified' if all(s in ('verified', 'published') for s in states) else ('blocked' if 'blocked' in states else None))
                 if aggregate:
                     self.db.execute('UPDATE batches SET status=?,detail=? WHERE id=?', (aggregate, detail, task['batch_id']))
+                    self._follow_batch_tx(task['batch_id'], 'failed' if aggregate == 'blocked' else aggregate, detail, time.time())
         return self.status(task_id)
 
     def close(self):
@@ -1063,6 +1135,10 @@ class VerificationQueue:
             return None
         result = dict(row)
         result['spec'] = json.loads(result['spec'])
+        if 'touched_targets_json' in result:
+            targets = result.pop('touched_targets_json')
+            result['touched_targets'] = json.loads(targets) if targets else []
+            result['train_eligible'] = bool(result['train_eligible'])
         return result
 
     def status(self, task_id=None):
@@ -1091,6 +1167,17 @@ class VerificationQueue:
 
     def submit(self, task, requester=None):
         spec = dict(task)
+        # Scheduling metadata, not input of the checks: it stays outside the immutable fingerprint.
+        message, targets, eligible = spec.pop('commit_message', None), spec.pop('touched_targets', []), spec.pop('train_eligible', False)
+        if message is not None and (not isinstance(message, str) or not message.strip()):
+            raise ValueError('commit_message must be a nonblank string')
+        if message is not None and 'co-authored-by:' in message.lower():
+            raise ValueError('Agent attribution is prohibited')
+        if not isinstance(targets, list) or any(not isinstance(t, str) or not t for t in targets):
+            raise ValueError('touched_targets must be a list of nonempty strings')
+        if type(eligible) is not bool or (eligible and (message is None or spec.get('needs_live') is not True)):
+            raise ValueError('train_eligible needs a commit_message and needs_live')
+        message, targets = message and message.strip(), canonical(sorted(set(targets)))
         if set(spec) - {'id', 'base', 'snapshot_id', 'checks', 'restrictions', 'needs_live', 'dependencies', 'patch', 'patch_digest', 'title', 'toolchain', 'scope_reason',
                       'allow_full_native_tests', 'override_failure_cap', 'web_source_root'}:
             raise ValueError('Unknown task fields')
@@ -1122,14 +1209,21 @@ class VerificationQueue:
             if old:
                 if old['fingerprint'] != fingerprint:
                     raise ValueError('Task ID already has different immutable input')
-                return old
+                if old['status'] == 'queued' and not self._in_working_train(old):
+                    # Beside an active train the clock of a candidate stays stopped, as in `open_train`.
+                    since = old['eligible_since'] or (None if self._train_in_progress() else now)
+                    self.db.execute('UPDATE tasks SET commit_message=?,touched_targets_json=?,train_eligible=?,eligible_since=? WHERE id=?',
+                                    (message, targets, eligible, since if eligible else None, spec['id']))
+                return self.status(spec['id'])
             self.check_failure_cap(norm_req, spec['base'], spec.get('override_failure_cap', False), spec.get('scope_reason'))
             for dependency in spec['dependencies']:
                 if self.status(dependency) is None:
                     raise ValueError('Unknown dependency: ' + dependency)
             reused = None
-            self.db.execute('INSERT INTO tasks VALUES (?,?,?,?,?,?,?)',
-                (spec['id'], fingerprint, canonical(spec), 'verified' if reused else 'queued', reused['batch_id'] if reused else None, now, 'Exact input result reused' if reused else None))
+            self.db.execute('''INSERT INTO tasks (id, fingerprint, spec, status, batch_id, created, detail,
+                    commit_message, touched_targets_json, train_eligible, eligible_since) VALUES (?,?,?,?,?,?,?,?,?,?,?)''',
+                (spec['id'], fingerprint, canonical(spec), 'verified' if reused else 'queued', reused['batch_id'] if reused else None, now, 'Exact input result reused' if reused else None,
+                 message, targets, eligible, now if eligible and not self._train_in_progress() else None))
             if norm_req is not None:
                 self.db.execute('INSERT OR REPLACE INTO task_requesters VALUES (?,?)', (spec['id'], canonical(norm_req)))
             # Refresh preparing/fixing TTL when the slot owner submits a new/fixed task.
@@ -1144,7 +1238,7 @@ class VerificationQueue:
             row = self.status(task_id)
             if row is None:
                 raise KeyError(task_id)
-            if row['status'] in ('queued', 'planned'):
+            if row['status'] in ('queued', 'planned', 'batch_conflict', 'base_broken'):
                 detail = 'Cancelled before execution' + (f': {reason}' if reason else '')
                 self.db.execute("UPDATE tasks SET status='cancelled',detail=? WHERE id=?", (detail, task_id))
                 if row['batch_id']:
@@ -1170,6 +1264,7 @@ class VerificationQueue:
             self.db.execute("UPDATE tasks SET status='cancelled',detail=? WHERE batch_id=? AND status IN ('queued','planned','awaiting_live')",
                             (detail, batch_id))
             self.db.execute("UPDATE batches SET status='cancelled',detail=? WHERE id=?", (detail, batch_id))
+            self._follow_batch_tx(batch_id, 'cancelled', detail, now)
             self.db.execute('DELETE FROM install_lease WHERE batch_id=?', (batch_id,))
         # complete_slot_for_batch also frees a slot without a batch, which here may belong to another chat.
         slot = self.release_slot(now)
@@ -1188,7 +1283,8 @@ class VerificationQueue:
         slot = self.release_slot()
         slot_key = requester_key(slot['holder_requester']) if slot else None
         for task in all_tasks:
-            if task['status'] != 'queued':
+            # A train takes its tasks itself, together with those of other chats.
+            if task['status'] != 'queued' or task['train_eligible'] or self._in_working_train(task):
                 continue
             dependencies = [by_id[d] for d in task['spec']['dependencies']]
             if any(d['status'] in blocked_states for d in dependencies):
@@ -1226,8 +1322,16 @@ class VerificationQueue:
         for task in compatible:
             include(task)
         batch_id = uuid.uuid4().hex
-        spec = {k: first[k] for k in keys}
-        spec['tasks'], spec['aliases'] = canonical_snapshot_tasks(list(snapshot_tasks.values()))
+        spec = self.compose_batch(batch_id, {k: first[k] for k in keys}, list(snapshot_tasks.values()), compatible)
+        self.db.execute('INSERT INTO batches VALUES (?,?,?,?,?)', (batch_id, canonical(spec), 'planned', time.time(), None))
+        self.db.executemany("UPDATE tasks SET status='planned',batch_id=? WHERE id=?", [(batch_id, t['id']) for t in compatible])
+        return self.batch(batch_id)
+
+    @staticmethod
+    def compose_batch(batch_id, shared, snapshot_tasks, compatible):
+        """The spec of one batch: `snapshot_tasks` make its tree, `compatible` are the tasks that get its result."""
+        spec = dict(shared)
+        spec['tasks'], spec['aliases'] = canonical_snapshot_tasks(snapshot_tasks)
         spec.update(id=batch_id, task_ids=[t['id'] for t in compatible], checks=normalize_checks([c for t in compatible for c in t['spec']['checks']]))
         # Taken from every task in the batch: `tasks` omits exact patch aliases, whose own metadata may differ.
         reasons = dict.fromkeys(t['spec']['scope_reason'] for t in compatible if t['spec'].get('scope_reason'))
@@ -1238,9 +1342,7 @@ class VerificationQueue:
         web_roots = list(dict.fromkeys(t['spec']['web_source_root'] for t in compatible if t['spec'].get('web_source_root')))
         if web_roots:
             spec['web_source_roots'] = web_roots
-        self.db.execute('INSERT INTO batches VALUES (?,?,?,?,?)', (batch_id, canonical(spec), 'planned', time.time(), None))
-        self.db.executemany("UPDATE tasks SET status='planned',batch_id=? WHERE id=?", [(batch_id, t['id']) for t in compatible])
-        return self.batch(batch_id)
+        return spec
 
     def plan_batch(self, caller_requester=None, allow_live=True):
         with self.transaction():
@@ -1263,9 +1365,10 @@ class VerificationQueue:
         # flock survives lease timestamp staleness: a slow live runner is never stolen.
         with open(self.root / 'executor.lock', 'a') as lock:
             if not self._try_executor_lock(lock):
-                raise RuntimeError('Verification executor is already active')
+                raise ExecutorBusy('Verification executor is already active')
             try:
                 with self.transaction():
+                    self._recover_trains_tx(time.time())
                     self.db.execute("UPDATE tasks SET status='interrupted',detail='Executor ended without a result; explicit resubmission required' WHERE status='running'")
                     self.db.execute("UPDATE batches SET status='interrupted',detail='Executor ended without a result' WHERE status='running'")
                     self.db.execute('INSERT OR REPLACE INTO lease VALUES (1,?,?,?)', (uuid.uuid4().hex, os.getpid(), time.time()))
@@ -1354,15 +1457,446 @@ class VerificationQueue:
 
     def _record_streak_tx(self, batch_id, failed):
         """Count one failed batch once per requester in it, or end their streaks after a pass."""
-        spec = self.batch(batch_id)['spec']
+        self._count_streaks_tx(self.batch(batch_id)['spec']['task_ids'], batch_id, failed)
+
+    def _count_streaks_tx(self, task_ids, batch_id, failed):
         now = time.time()
-        for key in {streak_key(self.task_requester(task_id)) for task_id in spec['task_ids']}:
+        # A train rebases its tasks, so the base is the one each chat submitted, which `check_failure_cap` asks for.
+        for key, base in {(streak_key(self.task_requester(task_id)), self.status(task_id)['spec']['base']) for task_id in task_ids}:
             self.db.execute(
                 '''INSERT INTO failure_streaks VALUES (?,?,?,?,?)
                    ON CONFLICT(requester_key, base) DO UPDATE SET
                      consecutive_failures=CASE WHEN excluded.consecutive_failures=0 THEN 0 ELSE consecutive_failures+1 END,
                      last_batch_id=excluded.last_batch_id, updated_at=excluded.updated_at''',
-                (key, spec['base'], int(failed), batch_id, now))
+                (key, base, int(failed), batch_id, now))
+
+    # Trains: one verified batch, one install and one publication for the tasks of several chats.
+
+    def _train_dict(self, row):
+        if row is None:
+            return None
+        train = dict(row)
+        for name, column in _TRAIN_JSON.items():
+            text = train.pop(column)
+            train[name] = json.loads(text) if text else ([] if name.endswith('_ids') else {})
+        train['leader_requester'] = json.loads(train['leader_requester']) if train['leader_requester'] else None
+        return train
+
+    @staticmethod
+    def _public_train(train):
+        return {k: v for k, v in train.items() if k != 'split_state'} if train else None
+
+    def train(self, train_id):
+        return self._train_dict(self.db.execute('SELECT * FROM train_runs WHERE id=?', (train_id,)).fetchone())
+
+    def train_for_batch(self, batch_id):
+        return self._train_dict(self.db.execute('SELECT * FROM train_runs WHERE batch_id=?', (batch_id,)).fetchone())
+
+    def train_runs(self, recent=RECENT_TRAIN_RUNS):
+        """Every active train and the `recent` newest finished ones, newest first."""
+        trains = [self._train_dict(r) for r in self.db.execute('SELECT * FROM train_runs ORDER BY created_at DESC, id')]
+        finished = [t['id'] for t in trains if t['state'] in TRAIN_TERMINAL][recent:]
+        return [t for t in trains if t['id'] not in finished]
+
+    def active_train(self):
+        """The train that holds the release slot, else the newest unfinished one."""
+        active = [t for t in self.train_runs(0) if t['state'] not in TRAIN_TERMINAL]
+        slot = self.db.execute('SELECT train_id FROM release_slot WHERE singleton=1').fetchone()
+        return next((t for t in active if slot and t['id'] == slot['train_id']), active[0] if active else None)
+
+    def resumable_train(self):
+        """The oldest train with unfinished work; its leader may be alive."""
+        working = [t for t in self.train_runs(0) if t['state'] in TRAIN_WORKING]
+        return working[-1] if working else None
+
+    def _in_working_train(self, task):
+        row = self.db.execute('SELECT state FROM train_runs WHERE id=?', (task['train_id'],)).fetchone()
+        return bool(row and row['state'] in TRAIN_WORKING)
+
+    def _train_in_progress(self):
+        slot = self.db.execute("SELECT 1 FROM release_slot WHERE slot_kind='train'").fetchone()
+        return bool(slot) or self.resumable_train() is not None
+
+    def _update_train_tx(self, train_id, now, **fields):
+        fields['updated_at'] = now
+        values = [canonical(v) if k in _TRAIN_JSON and v is not None else v for k, v in fields.items()]
+        columns = ','.join(f'{_TRAIN_JSON.get(k, k)}=?' for k in fields)
+        self.db.execute(f'UPDATE train_runs SET {columns} WHERE id=?', (*values, train_id))
+
+    def update_train(self, train_id, now=None, **fields):
+        with self.transaction():
+            self._update_train_tx(train_id, time.time() if now is None else now, **fields)
+        return self.train(train_id)
+
+    def base_health(self, head_sha=None):
+        """The recorded health of one commit, or the latest record."""
+        row = self.db.execute('SELECT * FROM base_health WHERE head_sha=?', (head_sha,)).fetchone() if head_sha else \
+            self.db.execute('SELECT * FROM base_health ORDER BY checked_at DESC LIMIT 1').fetchone()
+        return dict(row) if row else None
+
+    def record_base_health(self, head_sha, status, detail=None, now=None):
+        with self.transaction():
+            self.db.execute('INSERT OR REPLACE INTO base_health VALUES (?,?,?,?)',
+                            (head_sha, status, time.time() if now is None else now, detail))
+
+    def is_base_broken(self, head_sha):
+        health = self.base_health(head_sha)
+        return bool(health and health['status'] == 'base_broken')
+
+    def requeue_base_broken(self, head_sha, now=None):
+        """Tasks that waited for a repaired base return to the queue once HEAD is no longer the broken commit."""
+        if self.is_base_broken(head_sha) or not self.db.execute("SELECT 1 FROM tasks WHERE status='base_broken'").fetchone():
+            return 0
+        with self.transaction():
+            return self.db.execute("""UPDATE tasks SET status='queued',detail=NULL,batch_id=NULL,train_id=NULL,eligible_since=?
+                WHERE status='base_broken'""", (time.time() if now is None else now,)).rowcount
+
+    @staticmethod
+    def eligible_wait(task, now):
+        """Seconds a task waited for a train while no other train was active."""
+        since = task['eligible_since']
+        return task['eligible_wait_seconds'] + (max(0.0, now - since) if since is not None and task['status'] == 'queued' else 0.0)
+
+    def train_candidates(self, train_id=None, only=False):
+        """Queued tasks that may board, oldest first. A task with a dependency waits until that is published."""
+        result = []
+        for task in self.status():
+            own = train_id is not None and task['train_id'] == train_id
+            if task['status'] not in (('queued', 'running') if own else ('queued',)) or not task['train_eligible']:
+                continue
+            if not own and (only or self._in_working_train(task)):
+                continue
+            if all(self.status(d)['status'] == 'published' for d in task['spec']['dependencies']):
+                result.append(task)
+        return result
+
+    def _participants(self, task_ids):
+        found = {requester_key(r): r for r in map(self.task_requester, task_ids) if r}
+        return list(found.values())
+
+    def _bind_train_slot_tx(self, train, now, stage=None, **changes):
+        """Make the current slot row the slot of `train`, owned by its leader and all its participants."""
+        participants = self._participants(train['survivor_task_ids'] or train['task_ids'])
+        leader = canonical(train['leader_requester']) if train['leader_requester'] else None
+        fields = {'slot_kind': 'train', 'participant_requesters_json': canonical(participants), 'train_id': train['id'],
+                  'train_leader': leader, 'holder_requester': leader, 'reclaim_reason': train['reclaim_reason'], **changes}
+        if stage is not None:
+            ttl = STAGE_TTL_SECONDS[stage]
+            fields.update(stage=stage, stage_updated_at=now, expires_at=(now + ttl) if ttl is not None else None)
+        self.db.execute(f"UPDATE release_slot SET {','.join(k + '=?' for k in fields)} WHERE singleton=1", tuple(fields.values()))
+        # A participant is served by the train and does not wait for a turn of its own.
+        self.db.executemany("DELETE FROM waitlist WHERE kind='live' AND requester_key=?", [(requester_key(r),) for r in participants])
+
+    def _set_train_slot_tx(self, train_id, now, stage, batch_id=None):
+        """Move the slot that `train_id` still holds to `stage`."""
+        slot = self.release_slot(now)
+        if slot and slot['train_id'] == train_id:
+            self._bind_train_slot_tx(self.train(train_id), now, stage=stage, batch_id=batch_id)
+
+    def open_train(self, requester, pid, head_sha, task_ids, deadline_at=None, now=None, directives=None, allow_enqueue=True):
+        """Take the release slot for a new train of `task_ids`. Without the slot the answer is that of `acquire_slot`."""
+        now = time.time() if now is None else float(now)
+        title = f'Train of {len(task_ids)} tasks' if len(task_ids) > 1 else self.status(task_ids[0])['spec'].get('title', task_ids[0])
+        acquired = self.acquire_slot(requester, title, now=now, directives=directives, allow_enqueue=allow_enqueue)
+        if acquired['state'] != 'acquired':
+            return acquired
+        if acquired['slot']['batch_id'] is not None:
+            return {'state': 'busy', 'holder': acquired['slot']}
+        train_id = 'train-' + uuid.uuid4().hex
+        with self.transaction():
+            self.db.execute("""INSERT INTO train_runs (id, state, base_head_sha, task_ids_json, leader_requester, leader_pid, deadline_at,
+                created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)""",
+                (train_id, 'pre_check' if deadline_at is None else 'collecting', head_sha, canonical(task_ids),
+                 requester_key(requester), pid, deadline_at, now, now))
+            # Waiting beside an active train is not starvation: the clocks of all candidates stop here.
+            self.db.execute("""UPDATE tasks SET eligible_wait_seconds=eligible_wait_seconds+MAX(0.0,?-eligible_since),eligible_since=NULL
+                WHERE status='queued' AND eligible_since IS NOT NULL""", (now,))
+            self._seat_tasks_tx(train_id, task_ids, now)
+        return {'state': 'acquired', 'train': self.train(train_id)}
+
+    def _seat_tasks_tx(self, train_id, task_ids, now):
+        self.db.execute("UPDATE tasks SET train_id=NULL WHERE train_id=? AND status='queued'", (train_id,))
+        self.db.executemany('UPDATE tasks SET train_id=? WHERE id=?', [(train_id, t) for t in task_ids])
+        self._update_train_tx(train_id, now, task_ids=task_ids)
+        self._seat_slot_tx(train_id, now)
+
+    def _seat_slot_tx(self, train_id, now):
+        slot = self.release_slot(now)
+        if slot and slot['batch_id'] is None and slot['train_id'] in (None, train_id) and slot['stage'] != 'reserved':
+            self._bind_train_slot_tx(self.train(train_id), now, stage='preparing')
+
+    def seat_tasks(self, train_id, task_ids, now=None):
+        """Replace the passengers of a train that still collects."""
+        with self.transaction():
+            self._seat_tasks_tx(train_id, task_ids, time.time() if now is None else now)
+        return self.train(train_id)
+
+    def resume_train(self, train_id, requester, pid, reason=None, now=None, directives=None, allow_enqueue=True, pid_alive=None):
+        """Continue a train as its leader; takes the release slot again when the train lost it."""
+        now = time.time() if now is None else float(now)
+        train = self.train(train_id)
+        if train is None:
+            raise KeyError(train_id)
+        if train['state'] not in TRAIN_WORKING:
+            return {'state': 'not_resumable', 'train': self._public_train(train)}
+        alive = pid_is_alive if pid_alive is None else pid_alive
+        if train['leader_pid'] not in (None, pid) and alive(train['leader_pid']):
+            return {'state': 'train_active', 'train': self._public_train(train)}
+        slot = self.release_slot(now)
+        if slot is None or slot['train_id'] != train_id:
+            acquired = self.acquire_slot(requester, train_id, now=now, directives=directives, allow_enqueue=allow_enqueue)
+            if acquired['state'] != 'acquired':
+                return acquired
+            if acquired['slot']['batch_id'] is not None:
+                return {'state': 'busy', 'holder': acquired['slot']}
+        reason = reason or ('leader_dead' if train['leader_pid'] not in (None, pid) else None)
+        with self.transaction():
+            self._lead_train_tx(train_id, requester, pid, reason, now)
+            self._bind_train_slot_tx(self.train(train_id), now, stage='preparing', batch_id=None)
+        return {'state': 'acquired', 'train': self.train(train_id)}
+
+    def _lead_train_tx(self, train_id, requester, pid, reason, now):
+        fields = {'reclaim_reason': reason} if reason else {}
+        self._update_train_tx(train_id, now, leader_requester=requester_key(requester), leader_pid=pid, **fields)
+
+    def reclaim_train_leader(self, train_id, requester, reason, pid=None, now=None, directives=None, pid_alive=None):
+        """Give a train another leader. A chat may do this only when the leader is gone; the app (no requester) always may."""
+        now = time.time() if now is None else float(now)
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError('reclaiming a train needs a nonempty reason')
+        alive = pid_is_alive if pid_alive is None else pid_alive
+        with self.transaction():
+            train = self.train(train_id)
+            if train is None:
+                raise KeyError(train_id)
+            if train['state'] in TRAIN_TERMINAL:
+                raise ValueError(f"train {train_id} is already {train['state']}")
+            caller, leader = requester_key(requester), requester_key(train['leader_requester'])
+            if caller is not None and caller != leader:
+                refusal = None
+                if caller not in map(requester_key, self._participants(train['task_ids'])):
+                    refusal = 'only a participant or the Switchboard app may reclaim a train'
+                elif train['leader_pid'] is not None and alive(train['leader_pid']):
+                    refusal = f"its leader still runs (pid {train['leader_pid']})"
+                elif train['state'] not in TRAIN_WORKING:
+                    # Between the commands of an installed train no process runs, so only an idle leader chat is gone.
+                    busy = directives.get('busyChatRequesters') if directives and directives.get('_app_alive') else None
+                    if not isinstance(busy, list) or any((train['leader_requester'] or {}).items() & (normalize_requester(r) or {}).items() for r in busy):
+                        refusal = 'its leader is not confirmed idle'
+                if refusal:
+                    raise SlotDisplaced({'state': 'refused', 'train_id': train_id, 'reason': f'train {train_id} was not reclaimed: {refusal}'})
+            self._lead_train_tx(train_id, requester, pid, reason.strip(), now)
+            slot = self.release_slot(now)
+            if slot and slot['train_id'] == train_id:
+                self._bind_train_slot_tx(self.train(train_id), now)
+        return self.train(train_id)
+
+    def settle_boarding(self, conflicts, skipped, stale, head_sha, now=None):
+        """Record why tasks did not board. `conflict` and `stale` end the task and ask the app for one wake-up of its chat."""
+        now = time.time() if now is None else float(now)
+        if not (conflicts or skipped or stale):
+            return
+        ended = [('conflict', f'Patch does not apply to HEAD {head_sha[:12]}; rebase and submit again', t) for t in conflicts]
+        with self.transaction():
+            for task_id in skipped:
+                self.db.execute("UPDATE tasks SET skip_count=skip_count+1,train_id=NULL,batch_id=NULL,status='queued' WHERE id=?", (task_id,))
+                if self.status(task_id)['skip_count'] >= MAX_TRAIN_SKIPS:
+                    stale = [*stale, task_id]
+            for task_id in stale:
+                task = self.status(task_id)
+                ended.append(('stale', f"Skipped by {task['skip_count']} trains, waited {self.eligible_wait(task, now):.0f} s; "
+                                       'rebase and submit again', task_id))
+            self.db.executemany("""UPDATE tasks SET status=?,detail=?,batch_id=NULL,eligible_since=NULL,
+                wake_sent_at=COALESCE(wake_sent_at,?) WHERE id=?""", [(status, detail, now, t) for status, detail, t in ended])
+
+    def start_train_batch(self, train_id, head_sha, task_ids, toolchain, now=None):
+        """Create the combined batch of `task_ids` on `head_sha` and mark it running. The caller holds the executor lock."""
+        now = time.time() if now is None else float(now)
+        with self.transaction():
+            tasks = [self.status(t) for t in task_ids]
+            batch_id = uuid.uuid4().hex
+            shared = dict(base=head_sha, restrictions=tasks[0]['spec']['restrictions'], needs_live=True, toolchain=toolchain)
+            spec = self.compose_batch(batch_id, shared, [self.rebased(t, toolchain) for t in tasks], tasks)
+            spec['train_id'] = train_id
+            self.db.execute('INSERT INTO batches VALUES (?,?,?,?,?)', (batch_id, canonical(spec), 'planned', now, None))
+            self.db.execute("UPDATE batches SET status='running' WHERE id=?", (batch_id,))
+            self.db.executemany("UPDATE tasks SET status='running',detail=NULL,batch_id=?,train_id=? WHERE id=?",
+                                [(batch_id, train_id, t) for t in task_ids])
+            self._update_train_tx(train_id, now, state='running', base_head_sha=head_sha, batch_id=batch_id, verified_head_sha=None,
+                                  survivor_task_ids=task_ids, deadline_at=None, detail=None)
+            self._set_train_slot_tx(train_id, now, 'building', batch_id)
+        return spec
+
+    @staticmethod
+    def rebased(task, toolchain, prefix=''):
+        """The snapshot input of a task on HEAD: its dependencies are published there, and the leader's toolchain checks it."""
+        return dict(task['spec'], id=prefix + task['id'], dependencies=[], toolchain=toolchain)
+
+    def pass_train_batch(self, train_id, batch_id, head_sha, detail=None, now=None):
+        now = time.time() if now is None else float(now)
+        with self.transaction():
+            self._finish(batch_id, 'awaiting_live', detail)
+            self._update_train_tx(train_id, now, state='awaiting_install', verified_head_sha=head_sha, leader_pid=None, detail=detail)
+            self._set_train_slot_tx(train_id, now, 'awaiting_install', batch_id)
+
+    def fail_train_batch(self, train_id, batch_id, split_state, detail, now=None):
+        """The combined batch failed, which says nothing about a single task yet; `split_state` starts the isolation."""
+        now = time.time() if now is None else float(now)
+        with self.transaction():
+            self.db.execute("UPDATE batches SET status='failed',detail=? WHERE id=?", (detail, batch_id))
+            self._update_train_tx(train_id, now, state='isolating', split_state=split_state, detail=detail)
+
+    def enter_isolation(self, train_id, task_ids, deadline_at, now=None):
+        now = time.time() if now is None else float(now)
+        with self.transaction():
+            self.db.executemany("UPDATE tasks SET status='running' WHERE id=? AND status='queued'", [(t,) for t in task_ids])
+            self._update_train_tx(train_id, now, state='isolating', deadline_at=deadline_at)
+            self._set_train_slot_tx(train_id, now, 'building', self.train(train_id)['batch_id'])
+
+    def settle_isolation(self, train_id, culprits, conflicts, split_state, detail, now=None):
+        """Fail the culprits, set aside tasks that conflict only in combination, and send the rest to a new combined check."""
+        now = time.time() if now is None else float(now)
+        with self.transaction():
+            train = self.train(train_id)
+            for task_ids, status, reason in ((culprits, 'failed', 'Fails alone on the train base: ' + detail),
+                                             (conflicts, 'batch_conflict', 'Passes alone but not with this train; queued again after it ends')):
+                self.db.executemany('UPDATE tasks SET status=?,detail=? WHERE id=?', [(status, reason, t) for t in task_ids])
+            self._count_streaks_tx(culprits, train['batch_id'], failed=True)
+            survivors = [t for t in train['survivor_task_ids'] if t not in culprits and t not in conflicts]
+            self._update_train_tx(train_id, now, state='recombining', split_state=split_state, deadline_at=None,
+                                  survivor_task_ids=survivors, culprit_task_ids=train['culprit_task_ids'] + culprits,
+                                  conflict_task_ids=train['conflict_task_ids'] + conflicts)
+        return survivors
+
+    def _release_train_tasks_tx(self, train_id, reason):
+        """Unfinished tasks of a paused train return to the queue but keep their seat, so the train can continue."""
+        self.db.execute("UPDATE tasks SET status='queued',batch_id=NULL,detail=? WHERE train_id=? AND status='running'", (reason, train_id))
+        self.db.execute("""UPDATE batches SET status='interrupted',detail=? WHERE status='running'
+            AND id=(SELECT batch_id FROM train_runs WHERE id=?)""", (reason, train_id))
+
+    def pause_train(self, train_id, detail, counted=True, now=None):
+        """The host, not the code, stopped the checks. Counted pauses end in `escalated` after the allowed retries."""
+        now = time.time() if now is None else float(now)
+        with self.transaction():
+            retries = self.train(train_id)['infra_retries']
+            if counted and retries >= MAX_TRAIN_INFRA_RETRIES:
+                self._end_train_tx(train_id, 'escalated', f'Infrastructure failed {retries + 1} times: {detail}', now, 'escalated')
+            else:
+                self._release_train_tasks_tx(train_id, detail)
+                self._update_train_tx(train_id, now, state='infra_requeue', infra_retries=retries + int(counted), leader_pid=None,
+                                      deadline_at=None, detail=detail)
+                self._set_train_slot_tx(train_id, now, 'preparing')
+        return self.train(train_id)
+
+    def _recover_trains_tx(self, now):
+        """The executor lock is free, so no leader runs checks: tasks of a killed one wait for the train to continue."""
+        for train in self.train_runs(0):
+            if train['state'] in TRAIN_WORKING and self.db.execute(
+                    "SELECT 1 FROM tasks WHERE train_id=? AND status='running'", (train['id'],)).fetchone():
+                self._release_train_tasks_tx(train['id'], 'Train leader ended without a result; the train can continue')
+                self._set_train_slot_tx(train['id'], now, 'preparing')
+
+    def _end_train_tx(self, train_id, state, detail, now, leftover=None, release=True):
+        """Finish a train. `leftover` is the status of its unfinished tasks; `solo` queues them outside trains.
+
+        Tasks set aside by a combination conflict return to the queue only now, when HEAD has its final content."""
+        self.db.execute("""UPDATE tasks SET status='queued',skip_count=skip_count+1,train_id=NULL,batch_id=NULL,detail=NULL
+            WHERE train_id=? AND status='batch_conflict'""", (train_id,))
+        if leftover == 'solo':
+            self.db.execute("""UPDATE tasks SET status='queued',train_id=NULL,batch_id=NULL,train_eligible=0,eligible_since=NULL,detail=?
+                WHERE train_id=? AND status IN ('queued','running')""", (detail, train_id))
+        elif leftover:
+            self.db.execute("""UPDATE tasks SET status=?,detail=? WHERE train_id=?
+                AND status IN ('queued','running','awaiting_live','verified')""", (leftover, detail, train_id))
+        self.db.execute("""UPDATE batches SET status='interrupted',detail=? WHERE status='running'
+            AND id=(SELECT batch_id FROM train_runs WHERE id=?)""", (detail, train_id))
+        self._update_train_tx(train_id, now, state=state, detail=detail, leader_pid=None, deadline_at=None)
+        self.db.execute("""UPDATE tasks SET eligible_since=? WHERE status='queued' AND train_eligible=1 AND eligible_since IS NULL""", (now,))
+        slot = self.release_slot(now)
+        if release and slot and slot['train_id'] == train_id:
+            self.db.execute('DELETE FROM release_slot')
+            self._bump_generation_tx()
+            self._reserve_next_tx(now)
+
+    def end_train(self, train_id, state, detail, leftover=None, now=None):
+        with self.transaction():
+            self._end_train_tx(train_id, state, detail, time.time() if now is None else now, leftover)
+        return self.train(train_id)
+
+    def _follow_batch_tx(self, batch_id, state, detail, now):
+        """Copy the outcome of a finished batch to its train. The caller handles the slot."""
+        train = self.train_for_batch(batch_id)
+        if train is None or (train['state'] in TRAIN_TERMINAL and state != 'published'):
+            return
+        if state == 'verified':
+            self._update_train_tx(train['id'], now, state='verified', detail=detail)
+        else:
+            self._end_train_tx(train['id'], state, detail, now, release=False)
+
+    def _recombine_train_tx(self, train_id, reason, now):
+        train = self.train(train_id)
+        self.db.execute("""UPDATE tasks SET status='queued',batch_id=NULL,detail=? WHERE train_id=?
+            AND status IN ('running','awaiting_live','verified')""", (reason, train_id))
+        self.db.execute("UPDATE batches SET status='conflict',detail=? WHERE id=?", (reason, train['batch_id']))
+        self._update_train_tx(train_id, now, state='recombining', detail=reason, batch_id=None, verified_head_sha=None, leader_pid=None,
+                              participant_confirmations=None, split_state=dict(train['split_state'], failing=None))
+        self._set_train_slot_tx(train_id, now, 'preparing')
+
+    def recombine_train(self, train_id, reason, now=None):
+        """The verified batch no longer matches the branch: its tasks need a new combined check on the current HEAD."""
+        with self.transaction():
+            self._recombine_train_tx(train_id, reason, time.time() if now is None else now)
+        return self.train(train_id)
+
+    def mark_train_state(self, train_id, state, detail=None, requester=None, now=None):
+        """A manual decision of a participant or the app. States that need evidence are refused."""
+        if state not in TRAIN_MARKABLE:
+            raise ValueError(f"train state must be one of: {', '.join(sorted(TRAIN_MARKABLE))}")
+        now = time.time() if now is None else float(now)
+        with self.executor(), self.transaction():
+            train = self.train(train_id)
+            if train is None:
+                raise KeyError(train_id)
+            caller = requester_key(requester)
+            members = [train['leader_requester'], *self._participants(train['task_ids'])]
+            if caller is not None and caller not in map(requester_key, members):
+                raise SlotDisplaced({'state': 'refused', 'train_id': train_id, 'reason': f'train {train_id} belongs to other chats'})
+            detail = detail or f'Marked {state}'
+            if state == 'reverted' and train['state'] == 'published':
+                self.db.execute("UPDATE tasks SET status='reverted',detail=? WHERE train_id=? AND status='published'", (detail, train_id))
+                self._update_train_tx(train_id, now, state=state, detail=detail)
+            elif train['state'] in TRAIN_TERMINAL:
+                raise ValueError(f"train {train_id} is already {train['state']}")
+            elif state == 'recombining':
+                self._recombine_train_tx(train_id, detail, now)
+            else:
+                batch = self.batch(train['batch_id'])
+                if batch and batch['status'] in ('awaiting_live', 'verified'):
+                    self.db.execute('UPDATE batches SET status=?,detail=? WHERE id=?',
+                                    ('cancelled' if state == 'cancelled' else 'blocked', detail, batch['id']))
+                self._end_train_tx(train_id, state, detail, now, TRAIN_MARKABLE[state])
+        return self.train(train_id)
+
+    def confirm_participant(self, train_id, requester, evidence, everyone=False, now=None):
+        """Record the live check of one participant. Returns the participants that still have to confirm.
+
+        The leader answers for all with `everyone`, or once the others let the install hold run out; a caller without a
+        chat (the app or the user) always does."""
+        now = time.time() if now is None else float(now)
+        with self.transaction():
+            train = self.train(train_id)
+            caller, participants = requester_key(requester), self._participants(train['survivor_task_ids'])
+            leads = caller is None or caller == requester_key(train['leader_requester'])
+            if everyone and not leads:
+                raise ValueError('only the train leader may confirm for all participants')
+            confirmations = dict(train['participant_confirmations'])
+            confirmations[caller or 'manual'] = dict(evidence, at=now)
+            self._update_train_tx(train_id, now, participant_confirmations=confirmations)
+            lease = self.db.execute('SELECT * FROM install_lease WHERE singleton=1').fetchone()
+            expired = lease and lease['batch_id'] == train['batch_id'] and now - lease['installed_at'] >= INSTALL_LEASE_LIMIT_SECONDS
+            if caller is None or (leads and (everyone or expired)):
+                return []
+            return [r for r in participants if requester_key(r) not in confirmations]
 
     def prune_batches(self, keep_recent=DEFAULT_PRUNE_KEEP_RECENT, max_age_days=DEFAULT_PRUNE_MAX_AGE_DAYS,
                       now=None, dry_run=False):

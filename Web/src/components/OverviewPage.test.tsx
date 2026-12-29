@@ -5,10 +5,11 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
 import { s } from '../i18n/strings'
-import type { RemoteBacklogCard, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard } from '../protocol/types'
+import type { RemoteBacklogCard, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard, RemoteVerificationTrain } from '../protocol/types'
 import { Engine } from '../sync/engine'
 import { ChatView } from './ChatView'
 import { armDelay } from './DecisionsModal'
+import { trainStateText } from './OverviewCards'
 import { OverviewPage } from './OverviewPage'
 
 const owner = '11111111-1111-4111-8111-111111111111'
@@ -546,6 +547,79 @@ describe('decisions and the coordinator', () => {
     expect(container.querySelectorAll('.autonomy-banner')).toHaveLength(1)
     expect(container.querySelector('.overview-batch')).toBeNull()
     expect(container.textContent).not.toContain('Deliver all')
+  })
+})
+
+describe('verification trains', () => {
+  let root: Root, container: HTMLElement
+  const render = (train: RemoteVerificationTrain | null, name = 'Shop') => act(async () => {
+    const engine = new Engine({} as SupabaseClient, owner)
+    const device: RemoteDevice = { id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project],
+      snapshot: { version: 1, chats: [], projects: [{ id: project, name, verificationTrain: train }] } }
+    root.render(<OverviewPage engine={engine} state={engine.getState()} device={device} onOpen={() => {}} />)
+  })
+  const row = () => container.querySelector('.verification-train-strip > .verification-train-row')
+  const chips = () => [...row()!.querySelectorAll('.item-chip')].map((chip) => chip.textContent)
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    localStorage.clear()
+    setLanguage('en')
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove(); setLanguage('en') })
+
+  it.each([
+    ['en', 'Batch: 4 tasks', 'Finding the failing task', 'Failing: 1', 'Previous build restored', 'The current HEAD fails its own checks', 'The base branch fails its checks'],
+    ['ru', 'Пачка: 4 задачи', 'Поиск задачи с ошибкой', 'С ошибкой: 1', 'Возвращена прежняя сборка', 'Текущий HEAD не проходит собственные проверки', 'Основная ветка не проходит проверку'],
+  ] as const)('shows the batch and its phase in %s', async (lang, batch, isolating, culprits, reverted, head, baseBroken) => {
+    setLanguage(lang)
+    await render(null)
+    expect(container.querySelector('.verification-train-strip')).toBeNull()
+
+    await render({ id: 't', state: 'isolating', taskCount: 4, culpritCount: 1, conflictCount: 0 })
+    expect(row()!.querySelector('strong')!.textContent).toBe(batch)
+    expect(row()!.textContent).toContain('Shop')
+    expect(chips()).toEqual([isolating, culprits])
+
+    await render({ id: 't', state: 'reverted', taskCount: 4 })
+    expect(chips()).toEqual([reverted])
+    expect(row()!.querySelector('.item-chip.warning')).not.toBeNull()
+
+    await render({ id: 'base-broken', state: 'base_broken', taskCount: 0, baseBroken: true })
+    expect(row()!.querySelector('strong')!.textContent).toBe(head)
+    expect(chips()).toEqual([baseBroken])
+
+    await render({ id: 't', state: 'from_a_newer_mac', taskCount: 4 })
+    expect(chips()).toEqual([s('trainStateUnknown')])
+  })
+
+  it('words every known state in both languages and falls back for an unknown one', () => {
+    const expected = {
+      batch_conflict: ['Не сочетается с пачкой, вернётся в очередь', 'Conflicts with the batch, returns to the queue'],
+      base_broken: ['Основная ветка не проходит проверку', 'The base branch fails its checks'],
+      reverted: ['Возвращена прежняя сборка', 'Previous build restored'],
+      stale: ['Устарело, нужна новая заявка', 'Out of date, submit it again'],
+      legacy_build_running: ['Ожидает окончания другой сборки', 'Waiting for another build to end'],
+    }
+    for (const [index, lang] of (['ru', 'en'] as const).entries()) {
+      setLanguage(lang)
+      for (const [state, texts] of Object.entries(expected)) expect(trainStateText(state)).toBe(texts[index])
+      for (const state of ['from_a_newer_mac', 'constructor', '', null, undefined]) expect(trainStateText(state)).toBe(['Неизвестная фаза', 'Unknown phase'][index])
+    }
+  })
+
+  it.each([['en', 'Batch: 10 tasks'], ['ru', 'Пачка: 10 задач']] as const)('keeps a 10-task train with long texts in one wrapping row in %s', async (lang, batch) => {
+    setLanguage(lang)
+    const name = 'very-long-project-name-'.repeat(8), detail = 'Sources/AppUI/VeryLongPathWithoutSpaces'.repeat(6)
+    await render({ id: 't', state: 'awaiting_restart', taskCount: 10, culpritCount: 2, conflictCount: 3, baseBroken: true, detail }, name)
+    expect(container.querySelectorAll('.verification-train-row')).toHaveLength(1)
+    expect(row()!.querySelector('strong')!.textContent).toBe(batch)
+    expect(row()!.querySelector('.verification-train-project')!.textContent).toBe(name)
+    expect(row()!.querySelector('.item-detail')!.textContent).toBe(detail)
+    expect(chips()).toEqual([s('trainStateAwaitingRestart'), s('verificationBaseBroken'), `${s('trainCulprits')}: 2`, `${s('trainConflicts')}: 3`])
   })
 })
 

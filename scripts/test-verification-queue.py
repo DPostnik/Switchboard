@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Lightweight queue tests; all checks use fake runners."""
+import contextlib
 import fcntl
 import importlib.util
 import json
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import time
 import subprocess
@@ -642,11 +644,13 @@ class ReleaseSlotAndWaitlistTests(unittest.TestCase):
         third = self.published_batch('t-third', now + 10)
         self.assertEqual(set(pruned(now + 20)), {first, min(second, third)})
 
-    def test_sqlite_schema_is_unchanged(self):
+    def test_sqlite_schema_is_pinned(self):
         tables = [row['name'] for row in self.queue.db.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
         schema = {table: ' '.join(row['name'] for row in self.queue.db.execute(f'PRAGMA table_info({table})')) for table in tables}
+        self.assertEqual(self.queue.db.execute('PRAGMA user_version').fetchone()[0], module.CURRENT_SCHEMA_VERSION)
         self.assertEqual(schema, {
+            'base_health': 'head_sha status checked_at detail',
             'batches': 'id spec status created detail',
             'failure_streaks': 'requester_key base consecutive_failures last_batch_id updated_at',
             'install_lease': 'singleton batch_id installed_at displaced',
@@ -654,11 +658,16 @@ class ReleaseSlotAndWaitlistTests(unittest.TestCase):
             'publications': 'task_id commit_id',
             'queue_meta': 'singleton slot_generation',
             'release_slot': 'singleton slot_id generation holder_requester holder_title batch_id reserved_entry_id stage '
-                            'acquired_at stage_updated_at expires_at displaced',
+                            'acquired_at stage_updated_at expires_at displaced slot_kind participant_requesters_json '
+                            'train_id train_leader reclaim_reason',
             'results': 'identity batch_id',
             'state_times': 'entity updated started finished',
             'task_requesters': 'task_id requester',
-            'tasks': 'id fingerprint spec status batch_id created detail',
+            'tasks': 'id fingerprint spec status batch_id created detail commit_message touched_targets_json train_eligible '
+                     'skip_count eligible_wait_seconds eligible_since wake_sent_at train_id',
+            'train_runs': 'id state base_head_sha verified_head_sha batch_id task_ids_json survivor_task_ids_json '
+                          'culprit_task_ids_json conflict_task_ids_json leader_requester leader_pid reclaim_reason deadline_at '
+                          'attempts infra_retries split_state_json participant_confirmations_json detail created_at updated_at',
             'waitlist': 'id kind requester requester_key title queued_at attempts status',
         })
 
@@ -841,6 +850,261 @@ class FailureCapTests(unittest.TestCase):
         batch = self.queue.plan_batch()['spec']
         self.assertEqual([t['id'] for t in batch['tasks']], ['a'])
         self.assertEqual((batch['scope_reason'], batch['allow_full_native_tests'], batch['web_source_roots']), ('all suites', True, ['/wt']))
+
+
+class SchemaVersionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+
+    def dump(self):
+        with contextlib.closing(sqlite3.connect(Path(self.temp.name) / 'queue.sqlite3')) as db:
+            return db.execute('PRAGMA user_version').fetchone()[0], list(db.iterdump())
+
+    def test_v2_data_survives_the_migration_which_runs_once(self):
+        queue = module.VerificationQueue(self.temp.name)
+        queue.submit(dict(id='old', base='base', snapshot_id='s', checks=[dict(kind='build')], needs_live=True), requester={'claudeSession': 'a'})
+        queue.acquire_slot({'claudeSession': 'a'}, 'Old', now=1000)
+        # Back to the v2 schema.
+        for table, columns in module._V3_COLUMNS.items():
+            for name, _ in columns:
+                queue.db.execute(f'ALTER TABLE {table} DROP COLUMN {name}')
+        for table in ('train_runs', 'base_health'):
+            queue.db.execute(f'DROP TABLE {table}')
+        queue.db.execute('PRAGMA user_version = 2')
+        queue.close()
+        for _ in range(2):
+            queue = module.VerificationQueue(self.temp.name)
+            task, slot = queue.projection(now=1001)['tasks'][0], queue.release_slot(1001)
+            queue.close()
+            self.assertEqual((task['id'], task['status'], task['train_eligible'], task['skip_count'], task['touched_targets']), ('old', 'queued', False, 0, []))
+            self.assertEqual((slot['holder_title'], slot['slot_kind'], slot['participant_requesters']), ('Old', 'solo', None))
+        self.assertEqual(self.dump()[0], 3)
+
+    def test_an_older_script_refuses_a_newer_database_without_a_change(self):
+        module.VerificationQueue(self.temp.name).close()
+        before = self.dump()
+        with patch.object(module, 'CURRENT_SCHEMA_VERSION', 2), self.assertRaisesRegex(RuntimeError, r'version 3 is newer .* \(2\)'):
+            module.VerificationQueue(self.temp.name)
+        self.assertEqual(self.dump(), before)
+
+
+class TrainStoreTests(unittest.TestCase):
+    """The rules of trains that need no Git and no checks."""
+    A, B, C = ({'claudeSession': name} for name in 'abc')
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.queue = module.VerificationQueue(self.temp.name)
+        self.addCleanup(self.queue.close)
+        self.t = time.time()
+
+    def task(self, name, requester=None, eligible=True, **values):
+        spec = dict(id=name, base='base', snapshot_id=name, checks=[dict(kind='build')], needs_live=True, commit_message='Do ' + name,
+                    touched_targets=['App'], train_eligible=eligible)
+        return self.queue.submit({**spec, **values}, requester=requester)
+
+    def train(self, *names, requester=None, pid=None, at=0):
+        answer = self.queue.open_train(requester or self.A, pid, 'head', list(names), now=self.t + at)
+        self.assertEqual(answer['state'], 'acquired')
+        return answer['train']['id']
+
+    def passed(self, *names, **values):
+        train_id = self.train(*names, **values)
+        batch = self.queue.start_train_batch(train_id, 'head', list(names), {}, now=self.t)
+        self.queue.pass_train_batch(train_id, batch['id'], 'head', now=self.t)
+        return train_id, batch['id']
+
+    def test_train_metadata_is_validated_and_is_not_part_of_the_input(self):
+        first = self.task('a', self.A)
+        self.assertEqual((first['commit_message'], first['touched_targets'], first['train_eligible']), ('Do a', ['App'], True))
+        self.assertNotIn('commit_message', first['spec'])
+        self.assertEqual(self.task('a', self.A, commit_message='Better')['commit_message'], 'Better')
+        for values in ({'commit_message': ' '}, {'commit_message': None}, {'needs_live': False}, {'touched_targets': 'App'},
+                       {'train_eligible': 1}, {'commit_message': 'x\n\nCo-Authored-By: y'}):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                self.task('bad', **values)
+
+    def test_a_solo_run_leaves_train_tasks_alone(self):
+        self.task('rides', self.A)
+        self.task('solo', self.A, eligible=False)
+        self.assertEqual(self.queue.plan_batch(caller_requester=self.A)['spec']['task_ids'], ['solo'])
+
+    def test_every_participant_owns_the_slot_and_only_the_leader_releases_it(self):
+        self.task('a', self.A), self.task('b', self.B), self.task('c', self.C)
+        self.queue.acquire_slot(self.A, 'a', now=self.t)
+        self.queue.enqueue_waitlist(self.B, 'b', now=self.t)
+        _, batch = self.passed('a', 'b')
+        slot = self.queue.release_slot(self.t)
+        self.assertEqual((slot['slot_kind'], slot['participant_requesters'], slot['train_leader'], slot['batch_id']), ('train', [self.A, self.B], self.A, batch))
+        self.assertEqual(self.queue.waitlist(), [])
+        for requester in (self.A, self.B):
+            self.assertEqual(self.queue.check_slot_ownership(batch, requester=requester, now=self.t)['batch_id'], batch)
+        for refused in (lambda: self.queue.check_slot_ownership(batch, requester=self.C, now=self.t),
+                        lambda: self.queue.release_slot_cmd(requester=self.B, now=self.t),
+                        lambda: self.queue.release_slot_for_batch(batch, requester=self.B, now=self.t)):
+            self.assertRaises(module.SlotDisplaced, refused)
+        # A participant that verifies something else waits like any other chat.
+        self.assertEqual(self.queue.acquire_slot(self.B, 'other', now=self.t)['state'], 'queued')
+        # A busy participant protects the slot of an idle leader.
+        app = {'_observer_active': True, 'busyChatRequesters': [self.B]}
+        self.assertIsNone(self.queue.reclaim_reason(slot, self.t, app, claim_expired=True))
+        self.assertEqual(self.queue.reclaim_reason(slot, self.t, {**app, 'busyChatRequesters': []}, claim_expired=True), 'orphaned')
+
+    def test_waiting_counts_only_outside_other_trains(self):
+        self.task('a', self.A), self.task('b', self.B)
+        self.queue.db.execute('UPDATE tasks SET eligible_since=?', (self.t - 100,))
+        train_id = self.train('a')
+        waited = lambda at: self.queue.eligible_wait(self.queue.status('b'), self.t + at)
+        self.assertEqual((waited(0), waited(5000)), (100, 100))
+        self.task('late', self.C)
+        self.assertIsNone(self.queue.status('late')['eligible_since'])
+        self.queue.end_train(train_id, 'failed', 'done', now=self.t + 5000)
+        self.assertEqual((waited(5000), waited(5010)), (100, 110))
+        self.assertEqual(self.queue.status('late')['eligible_since'], self.t + 5000)
+
+    def test_conflict_and_stale_ask_for_one_wake_up_and_never_touch_the_cap(self):
+        for name in 'abc':
+            self.task(name, self.A)
+        for turn in range(3):
+            self.queue.settle_boarding(['a'], ['b'], [], 'head', now=self.t + turn)
+        self.queue.settle_boarding([], [], ['c'], 'head', now=self.t + 5)
+        rows = [self.queue.status(n) for n in 'abc']
+        self.assertEqual([r['status'] for r in rows], ['conflict', 'stale', 'stale'])
+        self.assertEqual([r['wake_sent_at'] for r in rows], [self.t, self.t + 2, self.t + 5])
+        self.assertEqual(rows[1]['skip_count'], 3)
+        self.assertEqual(self.queue.consecutive_failures(self.A, 'base'), 0)
+
+    def test_a_set_aside_task_returns_only_after_the_train_ends(self):
+        for name, requester in zip('abc', (self.A, self.B, self.C)):
+            self.task(name, requester)
+        train_id = self.train('a', 'b', 'c')
+        batch = self.queue.start_train_batch(train_id, 'head', ['a', 'b', 'c'], {})
+        self.queue.fail_train_batch(train_id, batch['id'], {}, 'build returned 1')
+        self.assertEqual(self.queue.settle_isolation(train_id, ['a'], ['b'], {}, 'build returned 1'), ['c'])
+        self.assertEqual([self.queue.consecutive_failures(r, 'base') for r in (self.A, self.B, self.C)], [1, 0, 0])
+        batch = self.queue.start_train_batch(train_id, 'head', ['c'], {})
+        self.queue.pass_train_batch(train_id, batch['id'], 'head')
+        self.queue.transition('c', 'verified')
+        self.assertEqual((self.queue.train(train_id)['state'], self.queue.status('b')['status']), ('verified', 'batch_conflict'))
+        self.assertIsNone(self.queue.status('b')['wake_sent_at'])
+        self.queue.transition('c', 'published', commit='c' * 40)
+        back = self.queue.status('b')
+        self.assertEqual((self.queue.train(train_id)['state'], back['status'], back['skip_count'], back['train_id']), ('published', 'queued', 1, None))
+        self.assertEqual(self.queue.train_candidates()[0]['id'], 'b')
+
+    def test_every_end_of_the_batch_ends_the_train(self):
+        ends = {'failed': lambda b: self.queue.transition(b, 'blocked', 'live check failed'),
+                'cancelled': lambda b: self.queue.cancel_batch(self.queue.status(b)['batch_id']),
+                'reverted': lambda b: self.queue.reconcile_directives({'rolledBackBatches': [{'batch_id': self.queue.status(b)['batch_id']}]})}
+        for state, end in ends.items():
+            with self.subTest(state=state):
+                self.task(state, self.A)
+                train_id, batch = self.passed(state)
+                end(state)
+                self.queue.complete_slot_for_batch(batch)
+                self.assertEqual(self.queue.train(train_id)['state'], state)
+        self.assertIsNone(self.queue.active_train())
+
+    def test_the_app_claims_and_renews_the_slot_of_a_train(self):
+        self.task('a', self.A), self.task('b', self.B)
+        train_id, batch = self.passed('a', 'b')
+        self.queue.release_slot_for_batch(batch, requester=self.A, now=self.t)
+        self.queue.claim_autonomous_restart(batch, now=self.t)
+        slot = self.queue.release_slot(self.t)
+        self.assertEqual((slot['holder_requester'], slot['slot_kind'], slot['train_id']), (None, 'train', train_id))
+        self.assertEqual(self.queue.renew_slot(batch, now=self.t)['state'], 'renewed')
+
+    def test_a_killed_leader_leaves_a_train_that_continues(self):
+        self.task('a', self.A), self.task('b', self.B)
+        train_id = self.train('a', 'b', pid=4242)
+        batch = self.queue.start_train_batch(train_id, 'head', ['a', 'b'], {})
+        self.queue.recover()
+        self.assertEqual([self.queue.status(n)['status'] for n in 'ab'], ['queued', 'queued'])
+        self.assertEqual((self.queue.batch(batch['id'])['status'], self.queue.train(train_id)['state']), ('interrupted', 'running'))
+        self.assertEqual(self.queue.release_slot()['stage'], 'preparing')
+        resume = lambda alive: self.queue.resume_train(train_id, self.B, 4343, pid_alive=lambda pid: alive)
+        self.assertEqual(resume(True)['state'], 'train_active')
+        train = resume(False)['train']
+        self.assertEqual((train['leader_requester'], train['leader_pid'], train['reclaim_reason']), (self.B, 4343, 'leader_dead'))
+        self.assertEqual(self.queue.release_slot()['train_leader'], self.B)
+
+    def test_a_leader_is_replaced_only_when_it_is_gone(self):
+        self.task('a', self.A), self.task('b', self.B)
+        train_id = self.train('a', 'b', pid=4242)
+        reclaim = lambda requester, alive=False, **values: self.queue.reclaim_train_leader(train_id, requester, 'lost', pid_alive=lambda pid: alive, **values)
+        for refused in (lambda: reclaim(self.B, alive=True), lambda: reclaim(self.C)):
+            self.assertRaises(module.SlotDisplaced, refused)
+        self.assertEqual(reclaim(None, alive=True)['leader_requester'], None)
+        train = reclaim(self.B)
+        self.assertEqual((train['leader_requester'], train['reclaim_reason']), (self.B, 'lost'))
+        self.assertEqual((self.queue.release_slot()['train_leader'], self.queue.release_slot()['reclaim_reason']), (self.B, 'lost'))
+        batch = self.queue.start_train_batch(train_id, 'head', ['a', 'b'], {})
+        self.queue.pass_train_batch(train_id, batch['id'], 'head')
+        # No process leads a train that waits for its installation, so the app has to confirm that the chat is idle.
+        self.assertRaises(module.SlotDisplaced, reclaim, self.A)
+        self.assertRaises(module.SlotDisplaced, reclaim, self.A, directives={'_app_alive': True, 'busyChatRequesters': [self.B]})
+        self.assertEqual(reclaim(self.A, directives={'_app_alive': True, 'busyChatRequesters': []})['leader_requester'], self.A)
+
+    def test_participants_confirm_one_by_one_or_the_leader_for_all(self):
+        self.task('a', self.A), self.task('b', self.B)
+        train_id, batch = self.passed('a', 'b')
+        self.queue.record_install_lease(batch, self.t)
+        confirm = lambda requester, at=1, **values: self.queue.confirm_participant(train_id, requester, {'checks': ['ok']}, now=self.t + at, **values)
+        self.assertRaises(ValueError, confirm, self.B, everyone=True)
+        self.assertEqual(confirm(self.A), [self.B])
+        self.assertEqual(confirm(self.A, everyone=True), [])
+        # After the hold of the installed build ran out the leader no longer waits.
+        self.assertEqual(confirm(self.A, at=module.INSTALL_LEASE_LIMIT_SECONDS), [])
+        self.assertEqual(confirm(self.B), [])
+        self.assertEqual(self.queue.train(train_id)['participant_confirmations'][module.canonical(self.B)]['checks'], ['ok'])
+
+    def test_a_train_is_marked_only_with_states_that_need_no_evidence(self):
+        self.task('a', self.A), self.task('b', self.B)
+        train_id, batch = self.passed('a', 'b')
+        for state in ('published', 'verified', 'awaiting_install'):
+            self.assertRaises(ValueError, self.queue.mark_train_state, train_id, state)
+        self.assertRaises(module.SlotDisplaced, self.queue.mark_train_state, train_id, 'cancelled', requester=self.C)
+        train = self.queue.mark_train_state(train_id, 'recombining', requester=self.B)
+        self.assertEqual((train['state'], train['verified_head_sha'], self.queue.batch(batch)['status']), ('recombining', None, 'conflict'))
+        self.queue.mark_train_state(train_id, 'cancelled', 'not needed')
+        self.assertEqual([self.queue.status(n)['status'] for n in 'ab'], ['cancelled', 'cancelled'])
+        self.assertIsNone(self.queue.release_slot())
+
+    def test_projection_adds_the_train_and_the_health_of_the_base(self):
+        self.task('a', self.A)
+        train_id = self.train('a')
+        self.queue.record_base_health('head', 'healthy')
+        status = json.loads((self.queue.root / 'status.json').read_text())
+        self.assertEqual((status['schemaVersion'], status['active_train']['id'], status['train_runs'][0]['task_ids']), (1, train_id, ['a']))
+        self.assertEqual(status['base_health']['status'], 'healthy')
+        self.assertNotIn('split_state', status['active_train'])
+        self.assertEqual((status['tasks'][0]['train_id'], status['tasks'][0]['commit_message']), (train_id, 'Do a'))
+
+    def test_the_second_counted_pause_escalates(self):
+        self.task('a', self.A)
+        train_id = self.train('a')
+        def pause(**values):
+            self.queue.start_train_batch(train_id, 'head', ['a'], {})
+            train = self.queue.pause_train(train_id, 'disk full', **values)
+            return train['state'], train['infra_retries'], self.queue.status('a')['status']
+        self.assertEqual(pause(counted=False), ('infra_requeue', 0, 'queued'))
+        self.assertEqual(pause(), ('infra_requeue', 1, 'queued'))
+        self.assertEqual(pause(counted=False), ('infra_requeue', 1, 'queued'))
+        self.assertEqual(pause(), ('escalated', 1, 'escalated'))
+        self.assertIn('failed 2 times', self.queue.train(train_id)['detail'])
+        self.assertIsNone(self.queue.release_slot())
+        self.assertEqual(self.queue.consecutive_failures(self.A, 'base'), 0)
+
+    def test_submitting_a_waiting_task_again_does_not_start_its_clock(self):
+        self.task('a', self.A), self.task('b', self.B)
+        since = self.queue.status('b')['eligible_since']
+        self.assertEqual(self.task('b', self.B)['eligible_since'], since)
+        train_id = self.train('a')
+        self.assertIsNone(self.task('b', self.B)['eligible_since'])
+        self.queue.end_train(train_id, 'failed', 'done', now=self.t + 50)
+        self.assertEqual(self.task('b', self.B)['eligible_since'], self.t + 50)
 
 
 if __name__ == '__main__':

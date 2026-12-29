@@ -116,3 +116,42 @@ import AppCore
     #expect(released.current?.title == "Fix" && released.needsLiveCheck == 0)
     #expect(try VerificationStatus.decode(Data(#"{"schemaVersion":1,"tasks":[{"id":"p","status":"published"}]}"#.utf8)).summary().isIdle)
 }
+
+@Test func verificationProjectionDecodesTrainsAndToleratesUnknownStates() throws {
+    let train = #"{"id":"train-1","state":"awaiting_restart","base_head_sha":"b","verified_head_sha":"b","batch_id":"batch-1","task_ids":["a","b"],"survivor_task_ids":["a","b"],"culprit_task_ids":[],"leader_requester":{"claudeSession":"s1"},"leader_pid":42,"deadline_at":5.5,"attempts":1,"infra_retries":0,"participant_confirmations":{"{\"claudeSession\":\"s1\"}":{"at":7,"checks":["ok"],"verified_by":"a","pid":3}},"future":[1]}"#
+    let odd = #"{"id":"train-2","state":"teleporting","base_head_sha":"b","task_ids":["c"]}"#
+    let slot = #"{"slot_id":"s","generation":1,"batch_id":"batch-1","holder_title":"Train","stage":"awaiting_restart","acquired_at":1,"stage_updated_at":1,"slot_kind":"train","participant_requesters":[{"claudeSession":"s1"},{"codexThread":"t2"}],"train_id":"train-1","train_leader":{"claudeSession":"s1"},"reclaim_reason":"leader_dead"}"#
+    let tasks = #"[{"id":"a","status":"awaiting_live","batch_id":"batch-1","commit_message":"Fix","touched_targets":["AppCore"],"train_eligible":true,"skip_count":2,"eligible_wait_seconds":3.5,"wake_sent_at":9,"train_id":"train-1"},{"id":"z","status":"levitating"}]"#
+    let status = try VerificationStatus.decode(Data(#"{"schemaVersion":1,"tasks":\#(tasks),"release_slot":\#(slot),"active_train":\#(train),"train_runs":[\#(train),\#(odd)],"base_health":{"head_sha":"b","status":"broken","checked_at":1,"detail":"x"}}"#.utf8))
+    let active = try #require(status.active_train), task = try #require(status.tasks.first)
+    #expect(active.leader_requester == ["claudeSession": "s1"] && active.leader_pid == 42 && active.deadline_at == 5.5)
+    #expect(active.participant_confirmations?.values.first?.at == 7 && active.participant_confirmations?.values.first?.checks == ["ok"])
+    #expect(status.train_runs?.map(\.state) == ["awaiting_restart", "teleporting"] && status.base_health?.status == "broken")
+    #expect(status.release_slot?.slot_kind == "train" && status.release_slot?.participant_requesters?.count == 2 && status.release_slot?.train_id == "train-1" && status.release_slot?.reclaim_reason == "leader_dead")
+    #expect(task.train_id == "train-1" && task.train_eligible == true && task.skip_count == 2 && task.touched_targets == ["AppCore"] && task.wake_sent_at == 9)
+    // The projection of the queue before trains.
+    let old = try VerificationStatus.decode(Data(#"{"schemaVersion":1,"tasks":[{"id":"a","status":"queued"}]}"#.utf8))
+    #expect(old.active_train == nil && old.train_runs == nil && old.base_health == nil && old.tasks[0].train_id == nil)
+}
+
+@Test func verificationTrainTextsSpeakBothLanguages() throws {
+    func train(_ count: Int, _ state: String) throws -> VerificationStatus.TrainRun {
+        let ids = (0..<count).map { "\"t\($0)\"" }.joined(separator: ",")
+        return try JSONDecoder().decode(VerificationStatus.TrainRun.self, from: Data(#"{"id":"x","state":"\#(state)","base_head_sha":"b","task_ids":[\#(ids)]}"#.utf8))
+    }
+    for (count, words) in [(1, "1 задача"), (2, "2 задачи"), (5, "5 задач"), (11, "11 задач"), (21, "21 задача")] {
+        let line = VerificationStatus.trainSummaryLine(try train(count, "running"), language: .russian)
+        #expect(line == "Пачка: \(words) · " + VerificationStatus.trainStateTitle("running", language: .russian))
+    }
+    #expect(VerificationStatus.trainSummaryLine(try train(1, "running"), language: .english).hasPrefix("Batch: 1 task · "))
+    #expect(VerificationStatus.trainSummaryLine(try train(3, "running"), language: .english).hasPrefix("Batch: 3 tasks · "))
+    let states = ["collecting", "pre_check", "running", "flake_check", "isolating", "base_health_check", "recombining", "infra_requeue", "verified", "awaiting_install", "awaiting_restart", "post_restart_soak",
+                  "publishing", "published", "failed", "base_broken", "reverted", "escalated", "cancelled", "teleporting"]
+    for state in states {
+        let (ru, en) = (VerificationStatus.trainStateTitle(state, language: .russian), VerificationStatus.trainStateTitle(state, language: .english))
+        #expect(!ru.isEmpty && !en.isEmpty && ru != en, "\(state)")
+    }
+    for status in ["batch_conflict", "base_broken", "stale", "reverted", "escalated", "legacy_build_running", "levitating"] {
+        #expect(VerificationStatus.title(status, language: .russian) != VerificationStatus.title(status, language: .english), "\(status)")
+    }
+}

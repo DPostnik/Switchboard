@@ -388,8 +388,32 @@ struct RemoteChatCacheKey: Equatable {
             if selectedProject.isHidden { project.hidden = true }
             if selectedProject.id == coordinatorHome { project.canStartCoordinator = true }
             if ChatDirectory.supportsVerifyBuild(projectPath: selectedProject.path) { project.supportsVerifyBuild = true }
+            project.verificationTrain = remoteVerificationTrain(for: selectedProject)
             return project
         }, chats: chats)
+    }
+    /// The active train, else a broken base branch, else a rollback or escalation of the last 30 minutes.
+    func remoteVerificationTrain(for project: Project) -> RemoteVerificationTrain? {
+        guard let status = verificationObserver.snapshots[project.path]?.status else { return nil }
+        let baseBroken = status.base_health?.status == "base_broken"
+        func timestamp(_ seconds: Double?) -> String? {
+            seconds.flatMap { $0.isFinite ? Self.remoteTimestampFormatter.string(from: Date(timeIntervalSince1970: $0)) : nil }
+        }
+        func count(_ ids: [String]?) -> Int? { ids.flatMap { $0.isEmpty ? nil : $0.count } }
+        func remote(_ train: VerificationStatus.TrainRun) -> RemoteVerificationTrain {
+            RemoteVerificationTrain(id: train.id, state: train.state, taskCount: train.task_ids.count, survivorCount: count(train.survivor_task_ids),
+                                    culpritCount: count(train.culprit_task_ids), conflictCount: count(train.conflict_task_ids),
+                                    baseBroken: baseBroken || train.state == "base_broken" ? true : nil, detail: train.detail,
+                                    updatedAt: timestamp(train.updated_at ?? train.created_at))
+        }
+        if let train = status.active_train { return remote(train) }
+        if baseBroken {
+            return RemoteVerificationTrain(id: "base-broken", state: "base_broken", taskCount: 0, baseBroken: true, detail: status.base_health?.detail,
+                                           updatedAt: timestamp(status.base_health?.checked_at))
+        }
+        guard let latest = status.train_runs?.max(by: { ($0.created_at ?? 0) < ($1.created_at ?? 0) }), ["reverted", "escalated"].contains(latest.state),
+              let updated = latest.updated_at ?? latest.created_at, Date().timeIntervalSince1970 - updated < 30 * 60 else { return nil }
+        return remote(latest)
     }
     /// Account usage limits of every installed provider, matching `AccountLimitsView`.
     func remoteAccountLimits() -> RemoteAccountLimits {

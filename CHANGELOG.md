@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added Bors-style release train batching (`train-run`, `--commit-message` opt-in with `--solo` opt-out) and automated culprit finding (infra/flake/base-health checks, fast-path eviction, parallel 2-slot binary split, and mandatory final combined verification on `HEAD`) in the verification queue (SQLite schema v3 with fail-fast version gate).
+
+- Enabled autonomous backlog deployment trains (`Owner.backlogTrain`) that group up to `maxBatchSize` compatible Switchboard branches into one build and one restart, with single out-of-process watchdog rollback (`reverted`) or critical Overview escalation (`escalated`) on soak failure, and raised `maxPendingBranchReady` to 6 on high-tier Macs (4 medium, 2 low).
+
+- Added persistent train watchdog wakeups, idempotent per-outcome wake markers, multi-owner release slots, and compact RU/EN train status rows in the Mac verification window and Web Overview (390px-safe with unknown-status fallback).
+
 - Needs attention (Mac and Web) now lists only autonomy events that need your decision; stopped queues, failed routines and other operational events stay under Done and in the coordinator's state. Autonomous backlog runs that change protected files are no longer quarantined; links, submodules, mode changes and secret files still are.
 - Fix autonomous verification `verify-scripts` extraction to include `ChatDirectoryRuntime/host_locks.py` and `host_resources.py` when present in the base commit.
 

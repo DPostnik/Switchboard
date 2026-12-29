@@ -96,6 +96,23 @@ export interface RemoteProject {
   overview?: RemoteOverview | null
   /** Account usage limits of every installed provider on the Mac, carried on the first shared project; absent on older hosts. */
   accountLimits?: RemoteAccountLimits | null
+  /** The verification train, a broken base branch or a recent rollback; absent when idle and on older hosts. */
+  verificationTrain?: RemoteVerificationTrain | null
+}
+
+/** The batch of tasks that the verification queue builds, installs and publishes together. */
+export interface RemoteVerificationTrain {
+  id: string
+  /** Raw queue state; a newer Mac can send values this client does not know. */
+  state: string
+  taskCount: number
+  survivorCount?: number | null
+  culpritCount?: number | null
+  conflictCount?: number | null
+  baseBroken?: boolean | null
+  detail?: string | null
+  /** ISO 8601. */
+  updatedAt?: string | null
 }
 
 export interface RemoteLimitWindow {

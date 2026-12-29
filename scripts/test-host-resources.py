@@ -60,10 +60,10 @@ class LimitTests(unittest.TestCase):
     def test_each_tier_has_its_defaults_and_ceilings(self):
         defaults = host_resources.default_config
         self.assertEqual(numbers(defaults(LOW)), [2, 2, 1, 0, 1, 2, 15, 2, 20, 600, 1200])
-        self.assertEqual(numbers(defaults(MEDIUM)), [4, 2, 2, 0, 2, 3, 15, 2, 25, 600, 1200])
+        self.assertEqual(numbers(defaults(MEDIUM)), [4, 2, 2, 0, 2, 3, 15, 4, 25, 600, 1200])
         for hardware in (HIGH, STUDIO):
-            self.assertEqual(numbers(defaults(hardware)), [6, 3, 3, 0, 2, 4, 15, 2, 30, 600, 1200])
-            self.assertEqual(numbers(defaults(hardware, 'mac-studio-local-llm')), [5, 2, 2, 6, 2, 4, 15, 2, 30, 600, 1200])
+            self.assertEqual(numbers(defaults(hardware)), [6, 3, 3, 0, 2, 4, 15, 6, 30, 600, 1200])
+            self.assertEqual(numbers(defaults(hardware, 'mac-studio-local-llm')), [5, 2, 2, 6, 2, 4, 15, 6, 30, 600, 1200])
         self.assertEqual(numbers(defaults(LOW, 'mac-studio-local-llm')), [4, 2, 2, 4, 2, 4, 15, 2, 20, 600, 1200])
         self.assertEqual(defaults(HIGH)['liveCpuBusyFactor'], 0.75)
         tiers = [host_resources.LOW, host_resources.MEDIUM, host_resources.HIGH]

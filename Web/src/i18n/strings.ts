@@ -727,6 +727,34 @@ export const strings = {
   thisBrowser: ['Этот браузер', 'This browser'],
   signOutHint: ['Выход только здесь. Mac и iPhone останутся в аккаунте.', 'Signs out here only. The Mac and the iPhone stay signed in.'],
 
+  // Verification trains, worded as on the Mac
+  trainStateCollecting: ['Сбор задач', 'Collecting tasks'],
+  trainStatePreCheck: ['Предварительная проверка', 'Preliminary check'],
+  trainStateRunning: ['Идёт сборка и тесты', 'Building and testing'],
+  trainStateFlakeCheck: ['Повтор нестабильной проверки', 'Repeating an unstable check'],
+  trainStateIsolating: ['Поиск задачи с ошибкой', 'Finding the failing task'],
+  trainStateBaseHealthCheck: ['Проверка основной ветки', 'Checking the base branch'],
+  trainStateRecombining: ['Пересборка пачки', 'Combining the batch again'],
+  trainStateInfraRequeue: ['Повтор после сбоя среды', 'Repeating after an environment failure'],
+  trainStateAwaitingInstall: ['Ожидает установки', 'Awaiting install'],
+  trainStateAwaitingRestart: ['Ожидает перезапуска и проверки', 'Awaiting restart and live check'],
+  trainStatePostRestartSoak: ['Наблюдение после перезапуска', 'Observation after the restart'],
+  trainStateVerified: ['Проверено', 'Verified'],
+  trainStatePublishing: ['Публикация в main', 'Publishing to main'],
+  trainStatePublished: ['Опубликовано', 'Published'],
+  trainStateFailed: ['Проверка не прошла', 'Checks failed'],
+  trainStateBaseBroken: ['Основная ветка не проходит проверку', 'The base branch fails its checks'],
+  trainStateReverted: ['Возвращена прежняя сборка', 'Previous build restored'],
+  trainStateEscalated: ['Нужно решение пользователя', "Needs the user's decision"],
+  trainStateCancelled: ['Отменено', 'Cancelled'],
+  trainStateUnknown: ['Неизвестная фаза', 'Unknown phase'],
+  verificationBatchConflict: ['Не сочетается с пачкой, вернётся в очередь', 'Conflicts with the batch, returns to the queue'],
+  verificationBaseBroken: ['Текущий HEAD не проходит собственные проверки', 'The current HEAD fails its own checks'],
+  verificationStale: ['Устарело, нужна новая заявка', 'Out of date, submit it again'],
+  verificationLegacyBuildRunning: ['Ожидает окончания другой сборки', 'Waiting for another build to end'],
+  trainCulprits: ['С ошибкой', 'Failing'],
+  trainConflicts: ['Конфликты', 'Conflicts'],
+
   // Mermaid diagrams
   mermaidDiagram: ['Диаграмма', 'Diagram'],
   mermaidSource: ['Исходник', 'Source'],
@@ -749,4 +777,11 @@ export function s(key: StringKey): string {
 /** The header of a plan checklist, worded as on the Mac. */
 export function agentPlanProgress(done: number, total: number): string {
   return t(`План · ${done} из ${total}`, `Plan · ${done} of ${total}`)
+}
+
+/** The size of a verification train, worded as on the Mac. */
+export function trainBatchLabel(count: number): string {
+  const tens = count % 100, ones = count % 10
+  const word = tens >= 11 && tens <= 14 ? 'задач' : ones === 1 ? 'задача' : ones >= 2 && ones <= 4 ? 'задачи' : 'задач'
+  return t(`Пачка: ${count} ${word}`, `Batch: ${count} ${count === 1 ? 'task' : 'tasks'}`)
 }

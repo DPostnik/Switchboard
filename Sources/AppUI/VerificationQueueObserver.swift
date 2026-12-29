@@ -17,6 +17,33 @@ enum VerificationWake {
             "The restart is complete and the verification executor is free. Run verification via `python3 scripts/verify-project.py run`."
         )
     }
+
+    // Instructions for the agent of a train, so English only.
+    static func trainContinuationMessage(_ continuation: VerificationWakeDecision.TrainContinuation) -> String {
+        "Verification train \(continuation.trainID) stopped without a leader. Continue it: run `python3 scripts/verify-project.py train-run --train-id \(continuation.trainID) --no-debounce "
+            + "--reclaim-reason \(continuation.reason)` and follow its result. If it says that the train is active or not resumable, end the turn."
+    }
+    /// Without a train the task was refused before one existed.
+    static func trainOutcomeMessage(trainID: String?, taskID: String, outcome: String) -> String {
+        let task = "Your task \(taskID)" + (trainID.map { " in verification train \($0)" } ?? "")
+        return switch outcome {
+        case "published": task + " is published. Finish what remains of your work; do not submit it again."
+        case "conflict", "stale": task + " did not board (\(outcome)). Rebase your change on the current `HEAD` and submit it again."
+        case "failed": task + " failed its checks. Read its detail with `python3 scripts/verify-project.py status`, fix the change and submit it again."
+        case "base_broken": task + " waits, because the base branch fails its own checks. It returns to the queue after a new commit on the base branch; do not submit it again."
+        case "reverted": task + " was taken back: the previous build was restored. Find the cause before you submit it again."
+        default: task + " needs the user's decision (\(outcome)). Report this to the user and do not submit it again."
+        }
+    }
+    static func trainConfirmationMessage(trainID: String, batchID: String) -> String {
+        "The app restarted into the build of verification train \(trainID), which contains your change. Check your change in the running app, then run "
+            + "`python3 scripts/verify-project.py confirm-live \(batchID) --check \"...\"`. If it does not work, run `python3 scripts/verify-project.py fail-live \(batchID) --reason \"...\"`."
+    }
+    static func trainConfirmationExpiredMessage(trainID: String, batchID: String) -> String {
+        "Not every participant of verification train \(trainID) confirmed the running build in time. As its leader, check the build and run "
+            + "`python3 scripts/verify-project.py confirm-live \(batchID) --all-participants --check \"...\"`, then publish. If it does not work, run "
+            + "`python3 scripts/verify-project.py fail-live \(batchID) --reason \"...\"`."
+    }
 }
 
 struct VerificationHostDirectives: Codable, Equatable, Sendable {
@@ -74,6 +101,10 @@ struct VerificationHostProjectState: Codable, Equatable, Sendable {
     var lastWakeByChat: [String: Double] = [:]
     /// App PID that last evaluated this project; a change indicates an app restart.
     var lastAppPid: Int32? = nil
+    /// When this app first ran with a new PID.
+    var lastRestartAt: Double? = nil
+    /// Key: train ID -> last time the app asked for its continuation
+    var lastTrainContinuationAt: [String: Double] = [:]
     var runningBuild: RunningBuildMemory?
     var rolledBackBatches: [VerificationHostDirectives.RolledBackBatch] = []
 }
@@ -89,6 +120,8 @@ extension VerificationHostProjectState {
                   graceRewakes: try values.decodeIfPresent([String: Double].self, forKey: .graceRewakes) ?? [:],
                   lastWakeByChat: try values.decodeIfPresent([String: Double].self, forKey: .lastWakeByChat) ?? [:],
                   lastAppPid: try values.decodeIfPresent(Int32.self, forKey: .lastAppPid),
+                  lastRestartAt: try values.decodeIfPresent(Double.self, forKey: .lastRestartAt),
+                  lastTrainContinuationAt: try values.decodeIfPresent([String: Double].self, forKey: .lastTrainContinuationAt) ?? [:],
                   runningBuild: try values.decodeIfPresent(RunningBuildMemory.self, forKey: .runningBuild),
                   rolledBackBatches: try values.decodeIfPresent([VerificationHostDirectives.RolledBackBatch].self, forKey: .rolledBackBatches) ?? [])
     }
@@ -313,7 +346,14 @@ struct VerificationWakeDecision: Equatable, Sendable {
         let title: String
         let kind: String
     }
+    /// A train whose work stopped and that somebody has to continue.
+    struct TrainContinuation: Equatable, Sendable {
+        let trainID: String
+        let reason: String
+        let batchID: String?
+    }
     var updatedState: VerificationHostProjectState
+    var trainContinuations: [TrainContinuation] = []
     var wakes: [Action] = []
     var incidents: [Incident] = []
     var orphanedWaitlistCleanups: [OrphanedWaitlistCleanup] = []
@@ -328,9 +368,96 @@ enum VerificationQueuePolicy {
     static let crashedBuildingGraceSeconds: TimeInterval = 10
     static let wakeRetentionSeconds: TimeInterval = 24 * 3600
     static let rolledBackRetentionSeconds: TimeInterval = 24 * 3600
+    static let trainContinuationIntervalSeconds: TimeInterval = 5 * 60
+    /// A living leader ends the collection by itself, up to one poll after the deadline.
+    static let collectingLeaderGraceSeconds: TimeInterval = 30
+    /// `INSTALL_LEASE_LIMIT_SECONDS` of the queue.
+    static let participantConfirmationSeconds: TimeInterval = 15 * 60
+    private static let checkingTrainStates: Set<String> = ["pre_check", "running", "flake_check", "isolating", "base_health_check", "recombining", "infra_requeue"]
+    /// `batch_conflict` is absent: the queue takes such a task up again by itself.
+    private static let trainWakeOutcomes: Set<String> = ["conflict", "stale", "failed", "base_broken", "published", "reverted", "escalated"]
+    /// `<task>:<status>` of a wake key `train:<train>:<task>:<status>`.
+    private static func trainOutcome(ofWakeKey key: String) -> String? {
+        let parts = key.split(separator: ":")
+        return parts.count == 4 && parts[0] == "train" ? "\(parts[2]):\(parts[3])" : nil
+    }
 
     private static func entryID(fromWakeKey key: String) -> String {
         key.split(separator: ":").last.map(String.init) ?? ""
+    }
+
+    static func pidIsAlive(_ pid: Int32) -> Bool { pid > 0 && (kill(pid, 0) == 0 || errno == EPERM) }
+    /// The queue's names go into commands for an agent, and `status.json` is writable for every agent.
+    private static func isPlainName(_ name: String) -> Bool { name.wholeMatch(of: #/[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}/#) != nil }
+    /// The requester as the queue writes it in `participant_confirmations`.
+    static func participantKey(_ requester: [String: String]) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(requester)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+    private static func trains(in status: VerificationStatus) -> [VerificationStatus.TrainRun] {
+        var seen: Set<String> = []
+        return ([status.active_train].compactMap(\.self) + (status.train_runs ?? [])).filter { isPlainName($0.id) && seen.insert($0.id).inserted }
+    }
+
+    private static func evaluateTrains(
+        _ trains: [VerificationStatus.TrainRun], projectID: String, status: VerificationStatus, state: inout VerificationHostProjectState,
+        decision: inout VerificationWakeDecision, now: TimeInterval, executorLocked: Bool, pidIsAlive: (Int32) -> Bool,
+        resolveChat: ([String: String]) -> (chatID: String, isBusy: Bool, isAvailable: Bool)?, hasQueuedLocalID: (String) -> Bool
+    ) {
+        /// One wake per key, also after a restart of the app.
+        func wake(_ key: String, requester: [String: String]?, entryID: String, kind: String, message: String) {
+            let localID = "verification-wake:\(projectID):\(key)"
+            guard state.deliveredWakes[key] == nil, !hasQueuedLocalID(localID), let requester, let chat = resolveChat(requester), chat.isAvailable else { return }
+            let rateKey = "\(projectID):\(chat.chatID)"
+            if let last = state.lastWakeByChat[rateKey], now - last < perChatRateLimitSeconds { return }
+            state.deliveredWakes[key] = now
+            state.lastWakeByChat[rateKey] = now
+            decision.wakes.append(.init(chatID: chat.chatID, entryID: entryID, kind: kind, localID: localID, message: message))
+        }
+
+        for train in trains where !executorLocked {
+            let hasLeader = train.leader_pid.map(pidIsAlive) ?? false
+            let reason: String
+            if train.state == "collecting", let deadline = train.deadline_at, deadline + (hasLeader ? collectingLeaderGraceSeconds : 0) <= now {
+                reason = "collecting_deadline_expired"
+            } else if checkingTrainStates.contains(train.state), !hasLeader { reason = "leader_dead" } else { continue }
+            if let last = state.lastTrainContinuationAt[train.id], now - last < trainContinuationIntervalSeconds { continue }
+            state.lastTrainContinuationAt[train.id] = now
+            decision.trainContinuations.append(.init(trainID: train.id, reason: reason, batchID: train.batch_id))
+        }
+
+        let byID = Dictionary(trains.map { ($0.id, $0) }) { first, _ in first }
+        for task in status.tasks where trainWakeOutcomes.contains(task.status) && isPlainName(task.id) {
+            // A task that never boarded names no train; the train that refused it does.
+            let train = task.train_id.flatMap { byID[$0] } ?? trains.first { $0.conflict_task_ids?.contains(task.id) == true || $0.culprit_task_ids?.contains(task.id) == true }
+            if train == nil {
+                // The queue refuses such a task before it creates a train. A train that left the list has already told its outcome.
+                guard ["conflict", "stale"].contains(task.status), task.wake_sent_at != nil || task.train_eligible == true,
+                      !state.deliveredWakes.keys.contains(where: { trainOutcome(ofWakeKey: $0) == "\(task.id):\(task.status)" }) else { continue }
+            }
+            wake("train:\(train?.id ?? "boarding"):\(task.id):\(task.status)", requester: task.requester, entryID: task.id, kind: "train_outcome",
+                 message: VerificationWake.trainOutcomeMessage(trainID: train?.id, taskID: task.id, outcome: task.status))
+        }
+
+        guard let slot = status.release_slot, slot.slot_kind == "train", slot.stage == "awaiting_restart", let train = trains.first(where: { $0.id == (slot.train_id ?? status.active_train?.id) }),
+              ["awaiting_install", "awaiting_restart"].contains(train.state), let batch = slot.batch_id ?? train.batch_id, isPlainName(batch),
+              !state.forceReleasedSlots.contains(where: { $0.slot_id == slot.slot_id }), !state.rolledBackBatches.contains(where: { $0.batch_id == batch }),
+              // The app started after the installation, so it runs the new build.
+              let restarted = state.lastRestartAt, restarted >= slot.stage_updated_at else { return }
+        let confirmed = Set((train.participant_confirmations ?? [:]).keys.map { key in
+            (try? JSONDecoder().decode([String: String].self, from: Data(key.utf8))).map(participantKey) ?? key
+        })
+        let missing = (slot.participant_requesters ?? []).filter { !confirmed.contains(participantKey($0)) }
+        guard !missing.isEmpty else { return }
+        guard now < slot.expires_at ?? slot.stage_updated_at + participantConfirmationSeconds else {
+            return wake("train:\(train.id):leader:live_ttl_expired", requester: slot.train_leader ?? train.leader_requester, entryID: train.id, kind: "train_live_ttl",
+                        message: VerificationWake.trainConfirmationExpiredMessage(trainID: train.id, batchID: batch))
+        }
+        for requester in missing {
+            wake("train:\(train.id):\(participantKey(requester)):live_confirm", requester: requester, entryID: train.id, kind: "train_live_confirm",
+                 message: VerificationWake.trainConfirmationMessage(trainID: train.id, batchID: batch))
+        }
     }
 
     private static func invalidatePendingWakes(in state: inout VerificationHostProjectState, activeWaitlistIDs: Set<String>) {
@@ -353,6 +480,8 @@ enum VerificationQueuePolicy {
         executorLocked: Bool,
         buildingFreeSince: TimeInterval?,
         appPid: Int32? = nil,
+        processStartedAt: TimeInterval? = nil,
+        pidIsAlive: (Int32) -> Bool = VerificationQueuePolicy.pidIsAlive,
         resolveChat: ([String: String]) -> (chatID: String, isBusy: Bool, isAvailable: Bool)?,
         hasQueuedLocalID: (String) -> Bool
     ) -> VerificationWakeDecision {
@@ -378,8 +507,15 @@ enum VerificationQueuePolicy {
         let beforeRolledBack = state.rolledBackBatches
         state.rolledBackBatches.removeAll { !awaitingLive.contains($0.batch_id) || (now - $0.at) > rolledBackRetentionSeconds }
         if state.rolledBackBatches != beforeRolledBack { decision.directivesChanged = true }
+        // A wake of a train counts as long as the queue still shows the train, or the task with this outcome.
+        let trains = trains(in: status), trainIDs = Set(trains.map(\.id)), outcomes = Set(status.tasks.map { "\($0.id):\($0.status)" })
+        func isOfListedTrain(_ key: String) -> Bool {
+            let parts = key.split(separator: ":", maxSplits: 2)
+            return parts.count == 3 && parts[0] == "train" && trainIDs.contains(String(parts[1]))
+        }
+        state.lastTrainContinuationAt = state.lastTrainContinuationAt.filter { trainIDs.contains($0.key) }
         state.deliveredWakes = state.deliveredWakes.filter { key, wokenAt in
-            activeWaitlistIDs.contains(entryID(fromWakeKey: key)) || (now - wokenAt) <= wakeRetentionSeconds
+            isOfListedTrain(key) || trainOutcome(ofWakeKey: key).map(outcomes.contains) == true || activeWaitlistIDs.contains(entryID(fromWakeKey: key)) || (now - wokenAt) <= wakeRetentionSeconds
         }
         state.graceRewakes = state.graceRewakes.filter { key, wokenAt in
             activeWaitlistIDs.contains(entryID(fromWakeKey: key)) || (now - wokenAt) <= wakeRetentionSeconds
@@ -388,8 +524,14 @@ enum VerificationQueuePolicy {
 
         // A new app PID means the app restarted; any pre-restart wake for a still-waiting entry must re-fire.
         if let appPid {
-            if let previousPid = state.lastAppPid, previousPid != appPid {
-                invalidatePendingWakes(in: &state, activeWaitlistIDs: activeWaitlistIDs)
+            if let previousPid = state.lastAppPid {
+                if previousPid != appPid {
+                    invalidatePendingWakes(in: &state, activeWaitlistIDs: activeWaitlistIDs)
+                    state.lastRestartAt = now
+                }
+            } else if let startedAt = processStartedAt ?? (restartRequested ? nil : now) {
+                // A fresh or reset file. The first look at a launch comes while wakes are still held back, and the start is known even then.
+                state.lastRestartAt = startedAt
             }
             state.lastAppPid = appPid
         }
@@ -413,6 +555,9 @@ enum VerificationQueuePolicy {
             decision.updatedState = state
             return decision
         }
+
+        evaluateTrains(trains, projectID: projectID, status: status, state: &state, decision: &decision, now: now, executorLocked: executorLocked,
+                       pidIsAlive: pidIsAlive, resolveChat: resolveChat, hasQueuedLocalID: hasQueuedLocalID)
 
         // 1. Wake non_live waiters whenever restart is not pending and executor is free.
         if !executorLocked {
@@ -721,6 +866,14 @@ enum VerificationQueuePolicy {
     private var nextPassWaiters: [CheckedContinuation<Void, Never>] = []
     private var pendingDirectiveWriteCount = 0
     var onCancelPendingRestart: (() -> Void)?
+    /// Continues a train whose leader is gone.
+    ///
+    /// A chat runs the command inside its own boundary. The app does not run it itself: the scripts of the project and `status.json`
+    /// are writable for every agent, and the stage with the signing identity may not run tests of a candidate (PERMISSIONS.md, V2).
+    lazy var continueTrain: @MainActor (Project, VerificationWakeDecision.TrainContinuation) async -> Void = { [weak self] project, continuation in
+        self?.wakeTrainMember(project, continuation)
+    }
+    private var inFlightTrainContinuations: Set<String> = []
 
     init(hostStateURL: URL = VerificationHostState.file, runningBuild: RunningBuildMonitor = RunningBuildMonitor()) {
         self.hostStateURL = hostStateURL
@@ -755,7 +908,7 @@ enum VerificationQueuePolicy {
 
     var hasAnyActiveQueue: Bool {
         snapshots.values.contains { snap in
-            snap.executorActive || snap.status?.release_slot != nil || !(snap.status?.waitlist ?? []).isEmpty
+            snap.executorActive || snap.status?.release_slot != nil || snap.status?.active_train != nil || !(snap.status?.waitlist ?? []).isEmpty
         }
     }
 
@@ -864,6 +1017,7 @@ enum VerificationQueuePolicy {
             var wakesToDeliver: [VerificationWakeDecision.Action] = []
             var incidentsToReport: [VerificationWakeDecision.Incident] = []
             var orphanedCleanups: [VerificationWakeDecision.OrphanedWaitlistCleanup] = []
+            var trainContinuations: [VerificationWakeDecision.TrainContinuation] = []
 
             if let status {
                 let decision = VerificationQueuePolicy.evaluate(
@@ -875,6 +1029,7 @@ enum VerificationQueuePolicy {
                     executorLocked: executorLocked,
                     buildingFreeSince: buildingFreeSince[path],
                     appPid: ProcessInfo.processInfo.processIdentifier,
+                    processStartedAt: model.launchedAt.timeIntervalSince1970,
                     resolveChat: { requester in
                         guard let chatID = RestartContinuation.chatID(requestedBy: requester, in: model.state.chats),
                               let chat = model.chat(chatID),
@@ -894,6 +1049,7 @@ enum VerificationQueuePolicy {
                 wakesToDeliver = decision.wakes
                 incidentsToReport = decision.incidents
                 orphanedCleanups = decision.orphanedWaitlistCleanups
+                trainContinuations = decision.trainContinuations
             }
 
             if stateDirty {
@@ -958,8 +1114,32 @@ enum VerificationQueuePolicy {
                 model.autonomyIntake.verificationChanged(projectID: project.id, from: snapshots[path]?.status, to: status)
                 snapshots[path] = nextSnapshot
             }
+            // After the snapshot, which names the chats of the train.
+            for continuation in trainContinuations { startContinuation(continuation, project) }
         }
         await checkRunningBuild(in: model)
+    }
+
+    func startContinuation(_ continuation: VerificationWakeDecision.TrainContinuation, _ project: Project) {
+        guard inFlightTrainContinuations.insert(continuation.trainID).inserted else { return }
+        AppLog.lifecycle.notice("Verification train \(continuation.trainID, privacy: .public) needs a leader: \(continuation.reason, privacy: .public)")
+        Task { [weak self] in
+            await self?.continueTrain(project, continuation)
+            self?.inFlightTrainContinuations.remove(continuation.trainID)
+        }
+    }
+    /// The leader's chat, or else the first available participant.
+    private func wakeTrainMember(_ project: Project, _ continuation: VerificationWakeDecision.TrainContinuation) {
+        guard let model, !model.restartRequested, let status = snapshots[project.path]?.status,
+              let train = (status.train_runs ?? []).first(where: { $0.id == continuation.trainID }) ?? status.active_train, train.id == continuation.trainID else { return }
+        let requesters = [train.leader_requester].compactMap(\.self) + status.tasks.filter { train.task_ids.contains($0.id) }.compactMap(\.requester)
+        let chatID = requesters.lazy.compactMap { RestartContinuation.chatID(requestedBy: $0, in: model.state.chats) }.first { id in
+            model.chat(id).map { $0.projectID == project.id && !$0.isArchived } == true && model.chatIsAvailable(id)
+        }
+        guard let chatID else { return AppLog.lifecycle.error("Verification train \(train.id, privacy: .public) has no available chat to continue it") }
+        deliverWake(.init(chatID: chatID, entryID: train.id, kind: "train_continuation",
+                          localID: "verification-wake:\(project.id.uuidString):train:\(train.id):continue:\(Int(Date().timeIntervalSince1970))",
+                          message: VerificationWake.trainContinuationMessage(continuation)), in: model)
     }
 
     /// A finished turn may have moved `main` past the running build.
@@ -1014,7 +1194,7 @@ enum VerificationQueuePolicy {
         guard let snapshot, let status = snapshot.status else { return nil }
         if let slot = status.release_slot,
            !snapshot.forceReleasedSlotIDs.contains(slot.slot_id),
-           requester(slot.holder_requester, matches: chat) {
+           ([slot.holder_requester, slot.train_leader] + (slot.participant_requesters ?? [])).contains(where: { requester($0, matches: chat) }) {
             return .releaseSlot(stage: slot.stage)
         }
         let activeEntries = (status.waitlist ?? []).filter {

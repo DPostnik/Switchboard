@@ -16,7 +16,7 @@ import { DeliveryNotice, Dock } from './Dock'
 import { EmptyState } from './EmptyState'
 import type { EngineLike } from './engineLike'
 import { Icon } from './Icon'
-import { AutonomyBanners, autoReadyStateTexts, BacklogActions, categoryTitles, CategoryTile, dateText, formatMeta, ItemCard, kindTitle, ProjectCardForm, reasonText, recommendationText, recommendedAnswers, SiteLink, toneText, waitingItemText, type AutonomyBannerEntry, type CardProps, type OverviewItem, type Progress } from './OverviewCards'
+import { AutonomyBanners, autoReadyStateTexts, BacklogActions, categoryTitles, CategoryTile, dateText, formatMeta, ItemCard, kindTitle, ProjectCardForm, reasonText, recommendationText, recommendedAnswers, SiteLink, toneText, VerificationTrainStrip, waitingItemText, type AutonomyBannerEntry, type CardProps, type OverviewItem, type Progress } from './OverviewCards'
 import { findCoordinatorHome, NewConversationButton, NewCoordinatorView, useCoordinatorStart } from './NewCoordinatorView'
 import { QuickMessage } from './QuickMessage'
 import { store, stored } from './storage'
@@ -415,6 +415,8 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
     }
   }
   const homeBanners = backlog.filter(({ card: item }) => isRunBannerCard(item)).map((entry) => toBannerEntry(entry, !project))
+  const trainEntries = projects.filter((value) => projectID === undefined || value.id === projectID)
+    .flatMap((value) => (value.verificationTrain ? [{ id: value.id, projectName: project ? null : value.name, train: value.verificationTrain }] : []))
   const bannersForCategory = (category: OverviewCategory, owner?: string): AutonomyBannerEntry[] => {
     const relevant = backlog.filter(({ card: item, project: itemProject }) => {
       if (owner !== undefined && itemProject.id !== owner) return false
@@ -565,6 +567,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
                     </ul>
                   )}
                   <AutonomyBanners banners={homeBanners} />
+                  <VerificationTrainStrip entries={trainEntries} />
                   {needed > 0 ? <Section title={s('neededFromYou')} count={needed}>{tileGrid(true)}</Section> : <Calm title={s('nothingNeedsYou')} text={s('nothingNeedsYouHint')} />}
                   {needed < items.length && <Section title={s('rightNow')}>{tileGrid(false)}</Section>}
                   {project?.overview && (

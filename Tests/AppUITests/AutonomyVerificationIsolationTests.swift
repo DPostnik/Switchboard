@@ -474,6 +474,78 @@ private let realHelper: ExternalSandboxHelper? = {
         await fixture.finish()
     }
 
+    // MARK: Trains
+
+    /// What the queue script is asked, without the arguments that name the script, the repository and the state folder.
+    private func queueCommand(_ command: Runner.Command, _ fixture: RunnerFixture) -> [String] {
+        let repository = fixture.repair.repository.path, arguments = command.arguments
+        #expect(command.executable == "/usr/bin/env" && arguments.count > 8 && arguments[3].hasSuffix("/scripts/verify-project.py") && !arguments[3].hasPrefix(repository + "/"))
+        #expect(Array(arguments[4..<8]) == ["--repo", repository, "--state-dir", repository + "/.build/verification"])
+        return Array(arguments.dropFirst(8))
+    }
+    private func writeTasks(_ tasks: [(id: String, fields: String)], _ fixture: RunnerFixture) throws {
+        try fixture.repair.write("status.json", #"{"schemaVersion":1,"tasks":[\#(tasks.map { #"{"id":"\#($0.id)",\#($0.fields)}"# }.joined(separator: ","))]}"#, in: fixture.state)
+    }
+
+    @Test func aTrainIsBuiltAndPublishedOnceWithTheCommitOfEachRun() async throws {
+        struct Manifest: Decodable { let id: String, base: String, commit_message: String?, train_eligible: Bool?, needs_live: Bool, restrictions: [String: Bool] }
+        let fixture = try await RunnerFixture(), repair = fixture.repair, base = fixture.candidate.baseSHA, train = UUID().uuidString
+        let candidates = [fixture.candidate, try await change(fixture, base, ["Sources/App/Other.swift": "let other = 1\n"])], names = candidates.map { Runner.trainTask(train, $0.incidentID) }
+        var commands: [[String]] = [], stages: [Runner.Stage] = [], manifests: [Manifest] = []
+        fixture.runner.execute = { command in
+            let arguments = queueCommand(command, fixture), batch = fixture.state.appendingPathComponent("batches/b1")
+            commands.append(arguments); stages.append(command.stage)
+            do {
+                switch arguments[0] {
+                case "submit": manifests.append(try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: URL(fileURLWithPath: arguments[1]))))
+                case "train-run":
+                    try repair.write("artifact/\(AppIdentity.bundleName)/app", "new", in: batch)
+                    try repair.write("artifact/identity.json", #"{"executable_sha256":"e"}"#, in: batch); try repair.write("snapshot/manifest.json", #"{"digest":"d"}"#, in: batch)
+                    try writeTasks(names.map { ($0, #""status":"awaiting_live","batch_id":"b1""#) }, fixture)
+                case "publish":
+                    try repair.write("publication-attempt.json", #"{"state":"published","plan":{"head":"\#(String(repeating: "1", count: 40))"}}"#, in: batch)
+                    try writeTasks(names.enumerated().map { ($1, #""status":"published","batch_id":"b1","commit":"\#(String(repeating: String($0), count: 40))""#) }, fixture)
+                default: break
+                }
+            } catch { Issue.record(error) }
+            return .init(status: 0, log: "")
+        }
+        let staged = try await fixture.runner.buildTrain(candidates, trainID: train)
+        #expect(staged.batchID == "b1" && staged.runIDs == Set(candidates.map(\.incidentID)))
+        #expect(commands.map { $0[0] } == ["submit", "submit", "train-run"] && commands.prefix(2).allSatisfy { $0.count == 2 } && commands[2] == ["train-run", "--no-debounce"])
+        #expect(manifests.map(\.id) == names && manifests.map(\.commit_message) == ["Fix", "Web"])
+        #expect(manifests.allSatisfy { $0.base == base && $0.train_eligible == true && $0.needs_live && $0.restrictions == ["allow_tests": false] })
+
+        try fixture.install(staged)
+        let integrity = try AutonomyGit.integrity(of: repair.repository.path)
+        commands = []
+        let commits = try await fixture.runner.publishTrain(candidates, trainID: train, batchID: "b1", bundleSHA256: staged.bundleSHA256, gitIntegrity: integrity)
+        #expect(candidates.map { commits[$0.incidentID] } == ["0", "1"].map { String(repeating: $0, count: 40) })
+        // The queue knows the messages, so none is given.
+        #expect(commands.count == 2 && commands[0].dropLast() == ["confirm-live", "b1"] && commands[0].last?.hasSuffix("/evidence.json") == true)
+        #expect(commands.last == ["publish", "b1", "--expected-remote-base", base] && stages == [.build, .build, .build, .publish, .publish])
+        await fixture.finish()
+    }
+
+    @Test(arguments: ["cancelled", "reverted"]) func aDiscardedTrainEndsInTheQueueWithItsState(_ state: String) async throws {
+        let fixture = try await RunnerFixture(), train = UUID().uuidString, names = (0..<3).map { _ in Runner.trainTask(train, UUID()) }
+        var commands: [[String]] = []
+        fixture.runner.execute = { command in
+            #expect(command.stage == .build)
+            commands.append(queueCommand(command, fixture))
+            return .init(status: 0, log: "")
+        }
+        // Nothing of the train is in the queue.
+        try writeTasks([("another", #""status":"queued","train_id":"q2""#)], fixture)
+        await fixture.runner.discardTrain(train, state: state)
+        #expect(commands.isEmpty)
+        try writeTasks([(names[0], #""status":"awaiting_live","train_id":"q1""#), (names[1], #""status":"awaiting_live","train_id":"q1""#), (names[2], #""status":"queued""#),
+                        ("another", #""status":"queued","train_id":"q2""#)], fixture)
+        if state == "cancelled" { await fixture.runner.discardTrain(train) } else { await fixture.runner.discardTrain(train, state: state) }
+        #expect(commands == [["mark-train-state", "q1", "--state", state], ["cancel", names[2]]])
+        await fixture.finish()
+    }
+
     // MARK: The real sandbox
 
     @Test(.enabled(if: realHelper != nil, "nono cannot start inside another sandbox"))

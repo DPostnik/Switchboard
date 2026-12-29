@@ -20,3 +20,7 @@ A chat that requested the restart can block it with a hung turn or a leftover ba
 2. If the chat is still not idle 30 seconds later, the restart no longer waits for its turn or background work. The restart ends that work, and the chat gets its usual continuation message.
 
 A new turn event starts the count again. Time asleep does not count. A message being sent, a pending approval or question, a coding worker and a cross-review are never interrupted by this path; the count starts again when they end. Every other chat still holds the restart.
+
+## Train batches and rollback cap
+
+When Switchboard deploys a multi-task train batch (interactive or autonomous backlog `Owner.backlogTrain`), it performs at most **one** deploy restart for the train after the final combined verification on current `HEAD`. If post-restart soak or crash-loop detection fails and no single run is uniquely attributed, the app performs at most **one** rollback relaunch to the previous bundle via the out-of-process `WatchdogRuntime/switchboard-watchdog.sh` helper (`reverted`), or escalates to Overview (`escalated`) if rollback cannot be staged. Switchboard never enters recursive restart bisection to hunt culprits.

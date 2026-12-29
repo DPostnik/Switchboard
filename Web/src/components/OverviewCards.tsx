@@ -1,8 +1,8 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { t } from '../i18n'
-import { s, type StringKey } from '../i18n/strings'
+import { s, trainBatchLabel, type StringKey } from '../i18n/strings'
 import { actionBlocker, safeLink, type OverviewCategory } from '../protocol/overview'
-import type { RemoteAttentionItem, RemoteBacklogActionID, RemoteBacklogCard, RemoteBacklogQuestion, RemoteChat, RemoteOverviewAction, RemoteOverviewCard, RemoteProject, RemoteWaitingItem } from '../protocol/types'
+import type { RemoteAttentionItem, RemoteBacklogActionID, RemoteBacklogCard, RemoteBacklogQuestion, RemoteChat, RemoteOverviewAction, RemoteOverviewCard, RemoteProject, RemoteVerificationTrain, RemoteWaitingItem } from '../protocol/types'
 import { ActionMenu } from './ComposerMenus'
 import { formatDateTime, formatRelative } from './format'
 import { Icon } from './Icon'
@@ -59,6 +59,52 @@ export function AutonomyBanners({ banners }: { banners: readonly AutonomyBannerE
           ) : null}
         </div>
       ))}
+    </div>
+  )
+}
+
+// A Map, so that a state named like an Object.prototype member is unknown too.
+const trainStateTexts = new Map<string, StringKey>([
+  ['collecting', 'trainStateCollecting'], ['pre_check', 'trainStatePreCheck'], ['running', 'trainStateRunning'],
+  ['flake_check', 'trainStateFlakeCheck'], ['isolating', 'trainStateIsolating'], ['base_health_check', 'trainStateBaseHealthCheck'],
+  ['recombining', 'trainStateRecombining'], ['infra_requeue', 'trainStateInfraRequeue'], ['awaiting_install', 'trainStateAwaitingInstall'],
+  ['awaiting_restart', 'trainStateAwaitingRestart'], ['post_restart_soak', 'trainStatePostRestartSoak'], ['verified', 'trainStateVerified'],
+  ['publishing', 'trainStatePublishing'], ['published', 'trainStatePublished'], ['failed', 'trainStateFailed'],
+  ['base_broken', 'trainStateBaseBroken'], ['reverted', 'trainStateReverted'], ['escalated', 'trainStateEscalated'], ['cancelled', 'trainStateCancelled'],
+  ['batch_conflict', 'verificationBatchConflict'], ['stale', 'verificationStale'], ['legacy_build_running', 'verificationLegacyBuildRunning'],
+])
+/** A newer Mac can send a state this client does not know. */
+export function trainStateText(state: string | null | undefined): string {
+  return s(trainStateTexts.get(state ?? '') ?? 'trainStateUnknown')
+}
+
+export interface VerificationTrainEntry {
+  id: string
+  projectName: string | null
+  train: RemoteVerificationTrain
+}
+
+const warningTrainStates = ['failed', 'base_broken', 'reverted', 'escalated']
+
+/** One compact row for each project whose verification queue has something to show. */
+export function VerificationTrainStrip({ entries }: { entries: readonly VerificationTrainEntry[] }) {
+  if (entries.length === 0) return null
+  return (
+    <div className="verification-train-strip" role="status">
+      {entries.map(({ id, projectName, train }) => {
+        const baseOnly = train.taskCount === 0 && train.baseBroken === true
+        return (
+          <div key={id} className="verification-train-row">
+            {projectName && <span className="verification-train-project">{projectName}</span>}
+            <strong>{baseOnly ? s('verificationBaseBroken') : trainBatchLabel(train.taskCount)}</strong>
+            <span className={'item-chip ' + (warningTrainStates.includes(train.state) ? 'warning' : 'plain')}>{trainStateText(train.state)}</span>
+            {!baseOnly && train.baseBroken && train.state !== 'base_broken' && <span className="item-chip warning">{s('verificationBaseBroken')}</span>}
+            {!!train.culpritCount && <span className="item-chip plain">{`${s('trainCulprits')}: ${train.culpritCount}`}</span>}
+            {!!train.conflictCount && <span className="item-chip plain">{`${s('trainConflicts')}: ${train.conflictCount}`}</span>}
+            {train.detail && <p className="item-detail">{train.detail}</p>}
+          </div>
+        )
+      })}
     </div>
   )
 }
