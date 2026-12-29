@@ -1,8 +1,9 @@
-import type { ReactNode } from 'react'
+import { useSyncExternalStore, type ReactNode } from 'react'
 import { t, tx, type Bilingual, type Language } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import type { RemoteDevice } from '../protocol/types'
 import type { WebPushController } from '../protocol/webPush'
+import { isRemarqEnabled, setRemarqEnabled, subscribeRemarq } from '../remarq'
 import type { Connection } from '../sync/engine'
 import { ChoiceMenu } from './ComposerMenus'
 import { formatRelative } from './format'
@@ -37,6 +38,7 @@ interface Props {
 
 export function SettingsPage({ lang, theme, push, connection, error, device, devices, online, onChooseDevice, onToggleLanguage, onSignOut }: Props) {
   const tone = connection === 'connected' ? 'ok' : ['failed', 'signedOut', 'offline'].includes(connection) ? 'bad' : 'wait'
+  const remarqOn = useSyncExternalStore(subscribeRemarq, isRemarqEnabled)
   return (
     <section className="page">
       <Toolbar title={s('settings')} />
@@ -83,6 +85,12 @@ export function SettingsPage({ lang, theme, push, connection, error, device, dev
               )}
             </Group>
           )}
+
+          <Group title={s('settingsTools')}>
+            <Row title={s('remarqTitle')} detail={s('remarqHint')}>
+              <Switch label={s('remarqTitle')} on={remarqOn} onClick={() => { void setRemarqEnabled(!remarqOn) }} />
+            </Row>
+          </Group>
 
           <Group title={s('settingsHost')}>
             {device && (

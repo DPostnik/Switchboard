@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Web settings: add an on/off switch for the WebRemarq design feedback overlay in Tools (persisted per browser, synced with `?remarq=1`/`?remarq=0`, and preserving saved annotations).
+
 - Fix Node 24 `SIGABRT` in `AutonomyVerificationRunner` under `nono` by piping stdout/stderr into `output.log` instead of passing an ungranted log file descriptor, and classify verification environment crashes separately from `testsFailed` without burning worker attempts or looping.
 
 - Surface predicted and actual protected-path files with lock indicators and one-click "Run via Coordinator" in Backlog Decisions and Overview, route protected-path tasks before quarantine, and prevent automatic or accidental retries of `protectedPathViolation` runs while item and policy are unchanged.
