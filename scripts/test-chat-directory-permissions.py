@@ -6,15 +6,17 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
 SERVER = Path(__file__).resolve().parent.parent / "ChatDirectoryRuntime/server.py"
 CROSS_CHAT = ["list_chats", "read_chat", "search_chats", "chat_outline", "read_messages", "inspect_chat"]
 
-# Every tool with all flags on, and the compact UTF-8 JSON size of their `tools/list` (measured 2026-12-28).
-TOOL_COUNT = 46
-TOOL_LIST_BYTES = 35_200
+# Every tool with all flags on, and the compact UTF-8 JSON size of their `tools/list` (measured 2026-12-29).
+TOOL_COUNT = 47
+TOOL_LIST_BYTES = 36_200
 # The coordinator alone also gets the card and plan tools.
 COORDINATOR_PLAN_TOOLS = {"launch_handoff", "launch_plan", "pause_plan", "resume_plan", "set_plan_auto_advance", "append_plan_step",
                           "update_plan_step", "advance_plan_step", "queue_plan", "dequeue_plan"}
@@ -77,12 +79,77 @@ class ScheduledToolGateTests(unittest.TestCase):
         self.assertEqual(names, ["project_diagnostics"])
         self.assertEqual([reply["content"][0]["text"] for reply in replies], ["Unknown tool"] * 2)
 
+    def test_self_check_needs_an_interactive_chat_of_the_host_project(self):
+        folder = Path(self.host[3]) / "self-check"
+        flag = ["--autonomy-self-check", str(folder)]
+        call = ("run_autonomy_self_check", {"action": "status", "wait_seconds": 0})
+        for arguments in (self.host + ["--no-restart"] + flag, self.host + ["--coordinator"] + flag, self.host[:4] + flag, self.host,
+                          self.host + ["--references", str(folder / "refs.json")] + flag):
+            names, replies = run_mcp(arguments, [call])
+            self.assertNotIn(call[0], names)
+            self.assertEqual(replies[0]["content"][0]["text"], "Unknown tool")
+        invalid = [{"scenario": "other"}, {"scenario": None}, {"command": "ls"}, {"action": "stop"}, {"action": "status", "scenario": "all"},
+                   {"run_id": "12345678"}, {"action": "status", "run_id": "../latest"}, {"wait_seconds": 61}, {"wait_seconds": True}, {"wait_seconds": "5"}]
+        names, replies = run_mcp(self.host + flag, [(call[0], values) for values in invalid] + [call])
+        self.assertIn(call[0], names)
+        for values, reply in zip(invalid, replies):
+            self.assertTrue(reply.get("isError"), values)
+        self.assertIn("No self-check has run yet", replies[-1]["content"][0]["text"])
+        self.assertFalse(folder.exists(), "an invalid call left a request")
+
+    def test_self_check_mailbox_roundtrip(self):
+        folder = Path(self.host[3]) / "self-check"
+        (folder / "runs").mkdir(parents=True)
+        run_id, requests = "0f3c1a52-0000-4000-8000-000000000001", []
+
+        def store(status, **more):
+            for path in (folder / f"runs/{run_id}.status.json", folder / "latest.status.json"):
+                partial = path.with_suffix(".tmp")
+                partial.write_text(json.dumps({"run_id": run_id, "scenario": "green_pipeline", "status": status, **more}))
+                os.replace(partial, path)
+
+        def host_app():
+            answers = [{"ok": True, "run_id": run_id, "scenario": "green_pipeline", "status": "running"},
+                       {"ok": False, "error": "rig_busy", "run_id": run_id, "scenario": "green_pipeline"}]
+            deadline = time.monotonic() + 30
+            while answers and time.monotonic() < deadline:
+                for request in folder.glob("*.request.json"):
+                    requests.append(json.loads(request.read_text()))
+                    request.unlink()
+                    if len(requests) == 1:
+                        store("running")
+                    reply = folder / f"{requests[-1]['id']}.response.json"
+                    partial = reply.with_suffix(".tmp")
+                    partial.write_text(json.dumps(answers.pop(0)))
+                    os.replace(partial, reply)
+                time.sleep(0.02)
+
+        app = threading.Thread(target=host_app)
+        app.start()
+        name, arguments = "run_autonomy_self_check", self.host + ["--autonomy-self-check", str(folder)]
+        _, replies = run_mcp(arguments, [(name, {"scenario": "green_pipeline", "wait_seconds": 0}), (name, {})])
+        app.join()
+        self.assertEqual(json.loads(replies[0]["content"][0]["text"])["status"], "running")
+        self.assertTrue(replies[1].get("isError"))
+        self.assertIn("rig_busy", replies[1]["content"][0]["text"])
+        self.assertIn(run_id, replies[1]["content"][0]["text"])
+        self.assertEqual([(request["sourceChatID"], request["scenario"]) for request in requests], [("own", "green_pipeline"), ("own", "all")])
+
+        timer = threading.Timer(1, store, ["passed"], {"report": {"passed": True}})
+        timer.start()
+        _, replies = run_mcp(arguments, [(name, {"action": "status", "run_id": run_id, "wait_seconds": 20}), (name, {"action": "status"}),
+                                         (name, {"action": "status", "run_id": "ffffffff"})])
+        timer.join()
+        for reply in replies[:2]:
+            self.assertEqual(json.loads(reply["content"][0]["text"])["report"], {"passed": True})
+        self.assertTrue(replies[2].get("isError"))
+
     def test_full_tool_list_is_english_and_bounded(self):
         root = Path(self.host[3])
         flags = {"--snapshot": "snapshot.json", "--index": "index.sqlite", "--root": "", "--handoff-inbox": "inbox", "--handoff-plans": "plans",
                  "--cross-review-inbox": "cross-review", "--plan-review": "plan-review", "--backlog-project": "", "--schedule-control": "schedule",
                  "--coding-worker": "worker", "--chat-archive": "archive", "--chat-control": "control",
-                 "--chat-control-token-file": "control/.token"}
+                 "--chat-control-token-file": "control/.token", "--autonomy-self-check": "self-check"}
         arguments = self.host + ["--app-state", "--backlog-allow-writes"] + [
             value for flag, name in flags.items() for value in (flag, str(root / name))]
         for language in ("en", "ru"):

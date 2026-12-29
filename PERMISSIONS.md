@@ -202,6 +202,7 @@ Do not reopen these without the user. Full specifications live in the topic guid
   `ChatDirectory` guard (no restart, control or backlog writes); `CoordinatorAccessHandling` never answers its cards, a `PendingAction` quarantines (`channel3-tools.md`).
   `fullCycle` in Switchboard (current watchdog): the app builds, restarts when idle, watches 3 min (8-min cooldown, app-owned in `SavedState`; >1 deploy in 30 min pauses and escalates) and publishes; new autonomous work waits at most 45 min for it. Web-only, texts, and media are published without a restart (deferring while a staged build holds the branch).
   `fullCycle` in another project (2026-12-29): a branch that passed `autonomyVerifyCommand` is merged on this Mac and, with the `github` set, pushed.
+  `run_autonomy_self_check` (2026-12-29; interactive Developer/Operator in Switchboard only): the app runs fixed scenarios in a temporary data folder; no path or command arguments (`channel3-tools.md`).
 - **Other standing decisions:** sub-agents inherit parent rights; newer stored rights fail closed on
   downgrade; a plan reviewer reads the project only inside `nono` (no shell or writes, `list_backlog` as the only MCP
   tool, 15 turns or calls), else runs without tools; other surfaces (dictation, Web, plans, backlog, cards): section 5 guides.

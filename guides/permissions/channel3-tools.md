@@ -44,6 +44,7 @@ All channel 3 servers run outside the external boundary behind the MCP relay (`S
 | `--chat-control` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`), with `--chat-control-token-file` | `send_chat_message`, `stop_chat`, `continue_chat`, `set_chat_model`, `list_pending_access_requests`, `decide_access_request`, `launch_handoff`, `launch_plan`, `pause_plan`, `resume_plan`, `set_plan_auto_advance`, `append_plan_step`, `update_plan_step`, `advance_plan_step` (`coordinator-chat-control-requests/` outside sandbox) |
 | `--chat-control-token-file` | Paired with `--chat-control` | `0600` file with the token of this launch and coordinator chat; read by the server at each call |
 | `--coordinator` | Overview coordinator chat | Short defaults in `list_backlog` and `inspect_chat` (`12 000` B ceiling) |
+| `--autonomy-self-check` | Interactive built-in `Developer`/`Operator` with `--host-app` (`autonomySelfCheckAllowed`; never with `--no-restart`, `--references` or `--coordinator`) | `run_autonomy_self_check` (`autonomy-self-check/` mailbox outside sandbox) |
 
 Transport and formatting flags (excluded from functional gate checks): `--chat`, `--language`, `--max-observation-bytes`.
 
@@ -57,6 +58,16 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   (`--no-restart`; server refuses the call too), keeping only `project_diagnostics` and (in
   Switchboard's own project) `app_log`; roles without diagnostics (`Reader`, `Editor`) get no
   `switchboard_chats` server.
+- **Autonomy self-check (`run_autonomy_self_check`, 2026-12-29):** the agent picks only `action`
+  (`run`/`status`), a fixed `scenario`, a `run_id` and `wait_seconds` (`<= 60`); the server never starts
+  a process. The app takes the request once and runs its own binary with `--autonomy-self-check` in
+  `~/Library/Application Support/Switchboard-self-check/<run_id>/` (`0700`, deleted at the end, on abort
+  and at the next start). That process refuses to run on the real data folder and opens no window, port or
+  Keychain item. Worker, reviewer, app build and restart are scripted; the executor, `protected-paths.json`,
+  `nono --block-net` tests and `git merge --ff-only` on a local fixture repository are real. One run at a
+  time (`rig_busy`) in one heavy slot (`heavy_slot_busy`); a restart request aborts it. Scheduled runs,
+  autonomous workers, the coordinator, `Reader`, `Editor`, `Routine operator`, custom roles and other
+  projects never get it.
 - **Cross-project / task handoff staging (2026-12-17):** `list_projects` and `prepare_handoff`
   (`--handoff-inbox`, outside every sandbox) create no chat, execute nothing, and grant no
   cross-project access (invariants 1 and 5); the user clicks Launch or Dismiss on

@@ -354,7 +354,7 @@ func theBacklogWorkerControlsNothingAndOnlyReadsTheBacklog(connection: AgentConn
 
     typealias Flag = ChatDirectory.Flag
     let forbidden = [Flag.handoffInbox, Flag.handoffPlans, Flag.crossReviewInbox, Flag.planReview, Flag.chatArchive, Flag.chatControl, Flag.chatControlToken, Flag.codingWorker,
-                     Flag.appState, Flag.scheduleControl, Flag.backlogAllowWrites]
+                     Flag.appState, Flag.scheduleControl, Flag.backlogAllowWrites, Flag.autonomySelfCheck]
     let role = chat.resolvedRole(in: project, catalog: model.roleCatalog), permissions = role.profile(for: project, catalog: model.roleCatalog)
     func reserved(coordinator: Bool) throws -> [String] {
         try #require(model.initialChatDirectoryArguments(id: chat.id, agent: connection, projectPath: root.path, projectID: project.id, projectName: project.name, permissions: permissions,
@@ -368,7 +368,7 @@ func theBacklogWorkerControlsNothingAndOnlyReadsTheBacklog(connection: AgentConn
     }
     // The same rights without the mark have all of it, so the checks above prove something.
     let usual = try #require(model.chatDirectoryArguments(for: plain.id, script: directoryServer))
-    for flag in [Flag.handoffInbox, Flag.handoffPlans, Flag.appState, Flag.scheduleControl, Flag.backlogAllowWrites] { #expect(usual.contains(flag), "\(flag)") }
+    for flag in [Flag.handoffInbox, Flag.handoffPlans, Flag.appState, Flag.scheduleControl, Flag.backlogAllowWrites, Flag.autonomySelfCheck] { #expect(usual.contains(flag), "\(flag)") }
     #expect(!usual.contains(Flag.noRestart))
 }
 
@@ -496,6 +496,51 @@ private func isError(_ reply: [String: Any]?) -> Bool { (reply?["result"] as? [S
     model.state.chats[0].roleID = nil
     // Host tools stay beside the chat directory tools.
     #expect(try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer)).contains("--host-app"))
+}
+
+@Test @MainActor func onlyInteractiveWritersOfTheRunningAppsProjectGetTheAutonomySelfCheck() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let own = root.appendingPathComponent("own"), foreign = root.appendingPathComponent("foreign")
+    try FileManager.default.createDirectory(at: foreign, withIntermediateDirectories: true)
+    let host = try fakeHostApp(in: own)
+    let model = WorkspaceModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
+    model.hostBundle = (host.bundle, host.executable)
+    let project = Project(path: own.path), other = Project(path: foreign.path)
+    let chat = Chat(session: .init(connection: .appClaude, nativeID: UUID().uuidString), projectID: project.id, title: "Chat", model: "")
+    model.state.projects = [project, other]; model.state.chats = [chat]
+    defer { ChatReferences.remove(chat: chat.id) }
+    let flag = ChatDirectory.Flag.autonomySelfCheck
+    /// The same answer before the first message and with every later one.
+    func offered(_ role: String, in target: Project, scheduled: Bool = false) throws -> Bool {
+        model.state.chats[0].projectID = target.id; model.state.chats[0].roleID = role
+        let resolved = try #require(model.roleCatalog.role(role))
+        let sent = model.chatDirectoryArguments(for: chat.id, scheduled: scheduled, script: directoryServer) ?? []
+        let reserved = model.initialChatDirectoryArguments(id: chat.id, agent: .appClaude, projectPath: target.path, projectID: target.id, permissions: resolved.profile(for: target, catalog: model.roleCatalog),
+                                                           roleID: role, scheduled: scheduled, script: directoryServer) ?? []
+        #expect(sent.contains(flag) == reserved.contains(flag), "\(role)")
+        #expect(ChatDirectory.Capabilities.from(serverArguments: sent).autonomySelfCheck == sent.contains(flag), "\(role)")
+        return sent.contains(flag)
+    }
+    for role in [AgentRoleID.developer, AgentRoleID.fullOperator] {
+        #expect(try offered(role, in: project), "\(role)")
+        #expect(try !offered(role, in: other) && !offered(role, in: project, scheduled: true), "\(role)")
+    }
+    for role in [AgentRoleID.reader, AgentRoleID.editor, AgentRoleID.routineOperator] { #expect(try !offered(role, in: project), "\(role)") }
+    let developer = try #require(model.roleCatalog.role(AgentRoleID.developer)).profile(for: project)
+    let coordinator = try #require(model.initialChatDirectoryArguments(id: "c", agent: .appClaude, projectPath: project.path, projectID: project.id, permissions: developer,
+                                                                       roleID: AgentRoleID.developer, coordinator: true, script: directoryServer))
+    #expect(coordinator.contains("--host-app") && !coordinator.contains(flag))
+    // The arguments themselves refuse every other combination too.
+    let application = try #require(ChatDirectory.hostApplication(bundle: host.bundle, executable: host.executable, project: own.path))
+    func arguments(host: ChatDirectory.HostApplication?, noRestart: Bool = false, references: String? = nil, coordinator: Bool = false) -> [String] {
+        ChatDirectory.serverArguments(script: "/s.py", snapshot: nil, chat: "c", references: references, diagnosticsProject: own.path, host: host, noRestart: noRestart,
+                                      coordinator: coordinator, autonomySelfCheckDir: "/check")
+    }
+    #expect(arguments(host: application).contains(flag))
+    for refused in [arguments(host: nil), arguments(host: application, noRestart: true), arguments(host: application, references: "/r"), arguments(host: application, coordinator: true)] {
+        #expect(!refused.contains(flag) && !ChatDirectory.Capabilities.from(serverArguments: refused + [flag, "/check"]).autonomySelfCheck)
+    }
 }
 
 @Test func appLogAndRestartToolsNeedAValidHostAndTypedArguments() throws {

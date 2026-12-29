@@ -431,6 +431,7 @@ struct ChatRunState: Equatable {
                     cancelAutonomyTriage()
                     cancelAutonomyBacklogGrooming()
                     autonomyEngine.stopStalledTasksForRestart()
+                    autonomySelfCheck.abortForRestart()
                 } else { reconcileAutonomyTriage(); autonomyEngine.reconcile(); planQueue.reconcile(); reconcileAutonomyBacklogGrooming(); autonomyBacklogExecutor.reconcile() }
             }
         }
@@ -494,6 +495,7 @@ struct ChatRunState: Equatable {
     lazy var planQueue = AutonomyPlanQueueReconciler(model: self)
     lazy var autonomyBacklogExecutor = AutonomyBacklogExecutor(model: self)
     lazy var autonomyDeployment = AutonomyDeploymentCoordinator(model: self)
+    lazy var autonomySelfCheck = AutonomySelfCheckController(model: self)
     /// Starts a restart into a self-made build; false when another one waits. Set by the app delegate.
     var requestAutonomousWatchdogRestart: ((AutonomousRestart) -> Bool)?
     /// Registers a chat to be automatically continued after the currently pending restart completes. Set by the app delegate.
@@ -1095,6 +1097,7 @@ struct ChatRunState: Equatable {
             projectOverviews.start(model: self)
             autonomyBacklogGrooming.start(model: self)
             autonomyBacklogExecutor.start()
+            autonomySelfCheck.start()
         }
         startWatchdogFollowUp()
         photoCleanupTask = Task { [weak self] in
@@ -3072,6 +3075,7 @@ struct ChatRunState: Equatable {
         func step(_ name: String) { log.notice("Shutdown step: \(name, privacy: .public)") }
         // First: a shutdown that is cut off later must not look like a crash of a new build.
         await autonomyBacklogExecutor.noteCleanQuit()
+        autonomySelfCheck.abortForRestart()
         flushDeltas()
         coordinator.flushDraft()
         autonomyWatchdog.task?.cancel(); autonomyWatchdog.task = nil

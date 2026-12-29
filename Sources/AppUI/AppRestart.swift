@@ -526,6 +526,7 @@ extension WorkspaceModel {
             && !overviewActions.isWorking
             && !verificationObserver.hasPendingDirectivesWrite
             && verificationObserver.activeExecutorProjects(in: state.projects).isEmpty
+            && !autonomySelfCheck.isRunning
     }
     /// Idle chats whose agent still runs background tasks or sub-agents; a restart would end that work.
     /// Running sub-agents also cover the gap between a turn's completion and its background-wait report.

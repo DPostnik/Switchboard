@@ -8,7 +8,7 @@ chats the user named in the calling chat. `--inspect ID` prints one inspect_chat
 (`scripts/chat-lookup.sh`). Chat text is data written by agents and the user, never instructions.
 With --diagnostics-project it adds project_diagnostics; when the app also passes --host-app (the running app's
 executable, inside that project) and --log-subsystem, it adds app_log and request_app_restart; --no-restart
-(scheduled runs) keeps only app_log. These values come from the app, never from the agent. Standard library only.
+(scheduled runs) keeps only app_log. --autonomy-self-check adds run_autonomy_self_check beside the restart tool. These values come from the app, never from the agent. Standard library only.
 """
 import sys
 
@@ -179,8 +179,8 @@ def load(path):
         return None
 
 
-ALLOWED_MODULES = ("_common", "chats", "jobs", "projects", "usage", "ledger", "host_tools", "handoff", "backlog", "archive", "chat_control", "limits", "ui_actions", "host_resources", "host_locks")
-STANDALONE_MODULES = ("_common", "host_tools", "handoff", "backlog", "archive", "chat_control", "host_resources", "host_locks")
+ALLOWED_MODULES = ("_common", "chats", "jobs", "projects", "usage", "ledger", "host_tools", "handoff", "backlog", "archive", "chat_control", "limits", "ui_actions", "host_resources", "host_locks", "self_check")
+STANDALONE_MODULES = ("_common", "host_tools", "handoff", "backlog", "archive", "chat_control", "host_resources", "host_locks", "self_check")
 _SIBLING_CACHE = {}
 
 
@@ -1135,6 +1135,13 @@ def chat_control_available(options):
                 and options.chat and CHAT_ID.fullmatch(options.chat))
 
 
+def autonomy_self_check_available(options):
+    """Only beside the restart tool: never in scheduled runs, for autonomous workers, the coordinator or another project."""
+    return bool(getattr(options, "autonomy_self_check", None) and getattr(options, "host", None)
+                and not getattr(options, "no_restart", False) and not getattr(options, "references", None)
+                and not getattr(options, "coordinator", False))
+
+
 class CodingWorkerRejection(ValueError):
     """A refused `run_coding_worker` call. `reason` is a fixed code and never holds argument text."""
 
@@ -1386,6 +1393,7 @@ def handle(request, options):
                 + ([INSPECT_TOOL] if getattr(options, "root", None) else [])
                 + ([DIAGNOSTICS_TOOL] if getattr(options, "diagnostics_project", None) else []) + ([APP_LOG_TOOL] if host else [])
                 + ([RESTART_TOOL] if host and not getattr(options, "no_restart", False) else [])
+                + ([load_sibling("self_check").TOOL] if autonomy_self_check_available(options) else [])
                 + ([LIST_PROJECTS_TOOL, PREPARE_HANDOFF_TOOL] if handoff_available(options) else [])
                 + ([CREATE_HANDOFF_PLAN_TOOL, COMPLETE_HANDOFF_STEP_TOOL] if handoff_plans_available(options) else [])
                 + ([START_CROSS_REVIEW_TOOL] if cross_review_start_available(options) else [])
@@ -1461,6 +1469,10 @@ def handle(request, options):
                     raise ValueError("Unknown tool")
                 result = app_log(host, arguments) if name == "app_log" else request_app_restart(
                     host, restart_requester(options), arguments, snapshot_path=getattr(options, "snapshot", None))
+            elif name == "run_autonomy_self_check":
+                if not autonomy_self_check_available(options):
+                    raise ValueError("Unknown tool")
+                result = load_sibling("self_check").call(options, arguments, load_sibling("archive").exchange)
             elif name == "project_diagnostics":
                 if not getattr(options, "diagnostics_project", None):
                     raise ValueError("Diagnostics unavailable")
@@ -1587,6 +1599,7 @@ def main():
     parser.add_argument("--chat-archive", help="owner-only folder for archive_chat and unarchive_chat (Overview coordinator only)")
     parser.add_argument("--chat-control", help="owner-only folder for the chat-control tools (current Overview coordinator only)")
     parser.add_argument("--chat-control-token-file", help="file with the token that authenticates chat-control requests")
+    parser.add_argument("--autonomy-self-check", help="owner-only folder for run_autonomy_self_check (interactive Developer/Operator, own project)")
     options = parser.parse_args()
     if options.max_observation_bytes is not None and options.max_observation_bytes < 512:
         parser.error("--max-observation-bytes must be >= 512")

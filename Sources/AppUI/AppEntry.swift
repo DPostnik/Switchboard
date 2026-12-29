@@ -7,6 +7,7 @@ public enum AppEntry {
         if RestartCommand.run(arguments: CommandLine.arguments) { return }
         if await ChromeSessionImportCommand.run(arguments: CommandLine.arguments) { return }
         if NightlyTestsReport.run(arguments: CommandLine.arguments) { return }
+        if await AutonomySelfCheckCommand.run(arguments: CommandLine.arguments) { return }
         guard LaunchMigration.run() else { return }
         WorkspaceApp.main()
     }

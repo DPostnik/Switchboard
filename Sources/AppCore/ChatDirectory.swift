@@ -218,6 +218,7 @@ public enum ChatDirectory {
         public static let chatControlToken = "--chat-control-token-file"
         public static let maxObservationBytes = "--max-observation-bytes"
         public static let coordinator = "--coordinator"
+        public static let autonomySelfCheck = "--autonomy-self-check"
     }
 
     /// Cross-agent coding worker (`--coding-worker`) is limited to interactive Antigravity chats in writable
@@ -234,6 +235,12 @@ public enum ChatDirectory {
         if coordinator { return true }
         guard let roleID else { return false }
         return roleID == AgentRoleID.developer || roleID == AgentRoleID.fullOperator
+    }
+
+    /// The autonomy self-check (`--autonomy-self-check`) is limited to interactive chats in the built-in `Developer` or `Operator`
+    /// roles of the running app's own project, never the coordinator.
+    public static func autonomySelfCheckAllowed(roleID: String?, coordinator: Bool) -> Bool {
+        !coordinator && (roleID == AgentRoleID.developer || roleID == AgentRoleID.fullOperator)
     }
 
     /// Creating and editing scheduled jobs (`--schedule-control`) is limited to interactive chats in the
@@ -298,6 +305,8 @@ public enum ChatDirectory {
         public var chatControl: Bool
         /// The Overview coordinator chat: it gets `CoordinatorNote.systemPrompt`.
         public var coordinator: Bool
+        /// `run_autonomy_self_check`.
+        public var autonomySelfCheck: Bool
 
         public init(coreChats: Bool = false, search: Bool = false, inspect: Bool = false,
                     diagnostics: Bool = false, hostTools: Bool = false, hostLog: Bool? = nil,
@@ -306,7 +315,7 @@ public enum ChatDirectory {
                     backlogRead: Bool = false, backlogWrite: Bool = false,
                     appState: Bool = false, scheduleWrite: Bool = false,
                     codingWorker: Bool = false, chatArchive: Bool = false, chatControl: Bool = false,
-                    coordinator: Bool = false) {
+                    coordinator: Bool = false, autonomySelfCheck: Bool = false) {
             self.coreChats = coreChats
             self.search = search
             self.inspect = inspect
@@ -325,6 +334,7 @@ public enum ChatDirectory {
             self.chatArchive = chatArchive
             self.chatControl = chatControl
             self.coordinator = coordinator
+            self.autonomySelfCheck = autonomySelfCheck
         }
 
         public static let all = Capabilities(coreChats: true, search: true, inspect: true,
@@ -333,10 +343,10 @@ public enum ChatDirectory {
                                              planReview: true,
                                              backlogRead: true, backlogWrite: true,
                                              appState: true, scheduleWrite: true,
-                                             codingWorker: true, chatArchive: true, chatControl: true)
+                                             codingWorker: true, chatArchive: true, chatControl: true, autonomySelfCheck: true)
 
         public var isEmpty: Bool {
-            !(coreChats || search || inspect || diagnostics || hostLog || hostRestart || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState || scheduleWrite || codingWorker || chatArchive || chatControl)
+            !(coreChats || search || inspect || diagnostics || hostLog || hostRestart || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState || scheduleWrite || codingWorker || chatArchive || chatControl || autonomySelfCheck)
         }
 
         /// Derives enabled capabilities from `ChatDirectoryRuntime/server.py` argv (including `--plan-review`).
@@ -364,6 +374,8 @@ public enum ChatDirectory {
             let hasCodingWorker = value(after: Flag.codingWorker) != nil && hasChat
             let hasChatArchive = value(after: Flag.chatArchive) != nil && hasChat
             let hasChatControl = value(after: Flag.chatControl) != nil && value(after: Flag.chatControlToken) != nil && hasChat
+            let hasAutonomySelfCheck = hasHost && !args.contains(Flag.noRestart) && !hasReferences && !args.contains(Flag.coordinator)
+                && value(after: Flag.autonomySelfCheck) != nil
             return Capabilities(coreChats: hasSnapshot, search: hasIndex, inspect: hasRoot,
                                 diagnostics: hasDiagnostics,
                                 hostTools: hasHost && !args.contains(Flag.noRestart), hostLog: hasHost,
@@ -378,7 +390,8 @@ public enum ChatDirectory {
                                 codingWorker: hasCodingWorker,
                                 chatArchive: hasChatArchive,
                                 chatControl: hasChatControl,
-                                coordinator: args.contains(Flag.coordinator))
+                                coordinator: args.contains(Flag.coordinator),
+                                autonomySelfCheck: hasAutonomySelfCheck)
         }
     }
 
@@ -389,6 +402,7 @@ public enum ChatDirectory {
     /// `chatArchiveDir` adds `archive_chat` and `unarchive_chat` and is given only to the Overview coordinator;
     /// `chatControl` adds the coordinator's tools that act on other chats: their request folder and the file with its token;
     /// `noRestart` keeps the host's `app_log` without `request_app_restart` (scheduled runs);
+    /// `autonomySelfCheckDir` adds `run_autonomy_self_check` next to the host tools, never without the restart tool;
     /// `coordinator` gives that chat short defaults in `list_backlog` and `inspect_chat`, and its role in the system prompt.
     public static func serverArguments(script: String, snapshot: String?, chat: String, index: String? = nil, recipe: String? = nil,
                                        root: String? = nil, references: String? = nil, diagnosticsProject: String? = nil,
@@ -400,6 +414,7 @@ public enum ChatDirectory {
                                        chatArchiveDir: String? = nil,
                                        chatControl: (directory: String, tokenFile: String)? = nil,
                                        coordinator: Bool = false,
+                                       autonomySelfCheckDir: String? = nil,
                                        maxObservationBytes: Int? = nil) -> [String] {
         var diagnostics: [String] = []
         if let diagnosticsProject {
@@ -407,6 +422,7 @@ public enum ChatDirectory {
                 + (host.map { $0.arguments + (noRestart ? [Flag.noRestart] : []) } ?? [])
         }
         let includeAppState = appState && root != nil && references == nil
+        let includeSelfCheck = diagnosticsProject != nil && host != nil && !noRestart && references == nil && !coordinator
         let includeScheduleControl = includeAppState ? scheduleControl : nil
         return [script] + (snapshot.map { [Flag.snapshot, $0] } ?? []) + [Flag.chat, chat] + (index.map { [Flag.index, $0] } ?? []) + diagnostics
             + (recipe.map { [Flag.recipe, $0] } ?? []) + (root.map { [Flag.root, $0] } ?? []) + (references.map { [Flag.references, $0] } ?? [])
@@ -420,6 +436,7 @@ public enum ChatDirectory {
             + (chatArchiveDir.map { [Flag.chatArchive, $0] } ?? [])
             + (chatControl.map { [Flag.chatControl, $0.directory, Flag.chatControlToken, $0.tokenFile] } ?? [])
             + (coordinator ? [Flag.coordinator] : [])
+            + (includeSelfCheck ? autonomySelfCheckDir.map { [Flag.autonomySelfCheck, $0] } ?? [] : [])
             + (maxObservationBytes.map { [Flag.maxObservationBytes, String($0)] } ?? [])
     }
 

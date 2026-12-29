@@ -306,6 +306,7 @@ struct QueueWaitState {
         for name in verificationObserver.activeExecutorProjects(in: state.projects) {
             reasons.insert(L10n.text("Ждёт завершения проверки проекта: ", "Waiting for project verification: ") + name)
         }
+        if autonomySelfCheck.isRunning { reasons.insert(L10n.text("Идёт самопроверка автономности", "Autonomy self-check running")) }
         return reasons.sorted()
     }
     func resumeQueue() { if let chatID { resumeQueue(threadID: chatID) } }

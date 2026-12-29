@@ -430,7 +430,7 @@ struct PermissionsDocSyncTests {
             "Sources/AppCore/AutonomyProtectedPaths.swift", "Sources/AppCore/AutonomyPathZonePolicy.swift", "Sources/AppCore/AutonomyWatchdog.swift",
             "Sources/AppCore/AutonomyLaunchGate.swift", "Sources/AppCore/AutonomyBacklogGroomer.swift", "Sources/AppCore/AutonomyFixEvaluator.swift",
             "Sources/AppCore/AgentRoles.swift", "Sources/AppUI/AppRestart.swift", "Sources/AppUI/WorkspaceApp.swift",
-            "Sources/AppUI/AutonomyIncidentIntake.swift", "Sources/AppUI/AutonomySelfHealingEngine.swift",
+            "Sources/AppUI/AutonomyIncidentIntake.swift", "Sources/AppUI/AutonomySelfHealingEngine.swift", "Sources/AppUI/AutonomySelfCheckRig.swift",
             "Sources/AppUI/AutonomyVerificationRunner.swift", "Sources/AppUI/AutonomyWatchdogHandling.swift",
             "Sources/AppUI/AutonomyBacklogGroomingHandling.swift",
             "ChatDirectoryRuntime/host_locks.py", "ChatDirectoryRuntime/host_resources.py", "ChatDirectoryRuntime/server.py",
