@@ -1198,7 +1198,8 @@ function ChatImageLightbox({ images, index, onIndex, onClose, original }: {
   onClose: () => void
   original?: (id: string) => Promise<Blob>
 }) {
-  const { shown } = useMessageImageURLs(images, false)
+  // The default limit is per message; a chat gallery cut to it opens the wrong image.
+  const { shown } = useMessageImageURLs(images, false, images.length)
   if (shown.length === 0) return null
   return createPortal(
     <ImageLightbox items={shown} index={Math.min(index, shown.length - 1)} onIndex={onIndex} onClose={onClose} original={original} />,

@@ -24,8 +24,8 @@ export type ShownImage = { image: RemoteImage; url: string }
 type Shown = ShownImage
 
 /** Converts host-delivered base64 previews into stable object URLs, revoking them on change or unmount. */
-export function useMessageImageURLs(images?: RemoteImage[] | null, imageError?: boolean | null) {
-  const list = (Array.isArray(images) ? images : []).slice(0, 16).filter((image) => image && typeof image.data === 'string')
+export function useMessageImageURLs(images?: RemoteImage[] | null, imageError?: boolean | null, limit = 16) {
+  const list = (Array.isArray(images) ? images : []).slice(0, limit).filter((image) => image && typeof image.data === 'string')
   // The same bytes keep their object URLs when a poll delivers the message again.
   const signature = list.map((image) => `${image.id}:${image.mimeType}:${image.data.length}:${image.data.slice(-32)}:${(image.refs ?? []).join(',')}`).join('|')
   const latest = useMemo(() => list, [signature])

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fix the Web image viewer opening the wrong picture in chats with more than 16 images: a click now opens the clicked image, and the gallery steps through all of them.
+
 - Check the web client in a real browser on every push: Playwright opens Overview, chats, decisions and settings on phone and desktop screens and fails on console errors, sideways scrolling or broken buttons.
 
 - Remove duplicate legacy Self-Healing delivery code from `AutonomySelfHealingEngine` and the temporary `unifiedSelfHealing` rollout flag so all incident repairs run through `AutonomyBacklogExecutor` while preserving P0/P1 priority, non-delivery incident dispatch, and stalled-task cleanup.

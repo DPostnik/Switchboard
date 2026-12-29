@@ -663,7 +663,15 @@ describe('inline local markdown images and gallery parity', () => {
         ],
       }
       const localStored = new Map<string, RemoteCommand>()
-      const localChats = [multiChat, singlePairChat]
+      const longChat: RemoteChat = {
+        ...singlePairChat,
+        id: 'long',
+        messages: Array.from({ length: 20 }, (_, i) => ({
+          id: `l${i + 1}`, role: 'assistant', text: `Screen ${i + 1}`,
+          images: [{ id: `l${i + 1}`, name: `screen-${i + 1}.png`, mimeType: 'image/png', data: btoa(`screen ${i + 1}`) }],
+        })),
+      }
+      const localChats = [multiChat, singlePairChat, longChat]
       const localEngine = testEngine(() => localChats, localStored)
       await act(() => (localEngine as unknown as { synchronize(): Promise<void> }).synchronize())
       const host = document.createElement('div')
@@ -702,6 +710,14 @@ describe('inline local markdown images and gallery parity', () => {
         expect(document.querySelector('.lightbox-count')?.textContent).toBe('1 / 2')
         await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowRight', key: 'ArrowRight', cancelable: true })) })
         expect(document.querySelector('.lightbox-count')?.textContent).toBe('2 / 2')
+
+        // A chat with more images than one message may hold still opens the clicked one.
+        await act(async () => {
+          localRoot.render(<ChatView engine={localEngine} device={localEngine.getState().devices[0]} chatID="long" onOpen={() => {}} />)
+        })
+        await act(async () => { host.querySelector<HTMLButtonElement>('[data-message-id="l19"] .message-image-frame')!.click() })
+        expect(document.querySelector('.lightbox-title')?.textContent).toBe('screen-19.png')
+        expect(document.querySelector('.lightbox-count')?.textContent).toBe('19 / 20')
       } finally {
         act(() => localRoot.unmount())
         host.remove()
