@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Wake unpaused chat queues on agent connect/auth (retrying deferred connects after busy turns while preserving paused/uncertain turns), publish explicit `queueWaitReasonCode` hints with 60 s alerts and Web Retry/Clear actions, mark/archive chats atomically on backlog clone deletion, and handle `worktreeMissing` chats without swallowing messages via safe Archive and New Chat recovery actions.
+
 - Fix Switchboard Web showing "The chat is starting on the Mac" forever: a new chat that already replied now appears even when its updates were lost, and one that was archived or closed says so.
 
 - `/cross-review` reviewers can now check a plan against the project: they run inside the external boundary with read-only project files (Claude, Antigravity) and `list_backlog`, or without tools when the boundary is unavailable, and also check that plan steps are cohesive vertical slices against a wider checklist; a layout guard keeps `ViewThatFits` away from cards that hold state.

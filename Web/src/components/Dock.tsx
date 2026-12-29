@@ -1,12 +1,12 @@
 import { useState, type ReactNode } from 'react'
 import { language, t, tx } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
-import { allowChatDecision, allowTurnDecision, commands, isValidAnswers, projectSettingsDecision, validateAnswers } from '../protocol/commands'
+import { allowChatDecision, allowTurnDecision, commands, isValidAnswers, projectSettingsDecision, queueClearChatPrefix, queueRetryChatPrefix, validateAnswers } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { chatKey } from '../protocol/receipts'
 import { deliveryPhase, waitsInQueue } from '../protocol/outgoing'
 import { displayPastedTexts } from '../protocol/pastedText'
-import type { RemoteApproval, RemoteChat, RemoteDevice, RemoteHandoffPlan, RemoteInteraction, RemoteQuestion } from '../protocol/types'
+import type { QueueWaitReasonCode, RemoteApproval, RemoteChat, RemoteDevice, RemoteHandoffPlan, RemoteInteraction, RemoteQuestion } from '../protocol/types'
 import { describeError } from '../sync/errors'
 import type { EngineState } from '../sync/engine'
 import type { EngineLike } from './engineLike'
@@ -16,11 +16,16 @@ import { HandoffPlanCard } from './HandoffPlanCard'
 import { ChatWorkBar } from './ChatWorkBar'
 import { Icon } from './Icon'
 import { shouldSubmitOnEnter } from './keys'
-import { approvalCommand, chatOutgoing, deliveryText, handoffCommand, unlistedQueueCommands } from './selectors'
+import { approvalCommand, chatOutgoing, deliveryText, handoffCommand, latestOwnCommand, unlistedQueueCommands } from './selectors'
 
 /** An ended plan scrolls away with the transcript instead of taking space above the composer. */
 export function isActivePlan(plan: RemoteHandoffPlan): boolean {
   return !plan.finished && !plan.cancelled && !plan.closed
+}
+
+/** The chat's worktree folder is gone: nothing may be sent to it. */
+export function isWorktreeMissing(chat: RemoteChat): boolean {
+  return chat.worktreeMissing === true || chat.queueWaitReasonCode === 'worktreeMissing'
 }
 
 /** Everything under a chat's transcript, in the composer's column: delivery notice, the request waiting for an answer
@@ -309,6 +314,46 @@ function QuestionCard({ engine, state, device, chat, interaction, position, tota
   )
 }
 
+const queueWaitText: Record<QueueWaitReasonCode, StringKey> = {
+  worktreeMissing: 'worktreeMissingHint', codingWorkerHoldsChat: 'queueWaitCodingWorker', chatUnavailable: 'queueWaitChatUnavailable',
+  isChangingChat: 'queueWaitChangingChat', chatNotAcceptingMessages: 'queueWaitNotAccepting', queuePaused: 'queueWaitPaused',
+  missingProject: 'queueWaitMissingProject', agentConnecting: 'queueWaitAgentConnecting', agentOffline: 'queueWaitAgentOffline',
+  authRequired: 'queueWaitAuthRequired', queueWaiting: 'queueWaitWaiting',
+}
+const retryableWaits = new Set<string>(['queuePaused', 'agentOffline', 'authRequired', 'queueWaiting'] satisfies QueueWaitReasonCode[])
+
+/** Why the queue does not move, with the ways out: Retry where it can help, and Clear queue. */
+function QueueWait({ engine, state, device, chat, reason }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; reason: string }) {
+  const controls = [
+    ...(retryableWaits.has(reason) ? [{ prefix: queueRetryChatPrefix, label: s('retryQueue'), make: commands.retryQueue }] : []),
+    ...(chat.queue?.some((item) => !item.claimed) ? [{ prefix: queueClearChatPrefix, label: s('clearQueue'), make: commands.clearQueue }] : []),
+  ].map((control) => {
+    const key = chatKey(device.id, control.prefix + chat.id)
+    const sent = latestOwnCommand(state, device.id, control.prefix + chat.id)
+    return { ...control, key, sent, busy: engine.isBlocked(key) || sent?.status === 'pending' || sent?.status === 'claimed' }
+  })
+  const busy = controls.some((control) => control.busy)
+  // The queue itself shows the result of a delivered command.
+  const reported = controls.filter(({ sent }) => sent && sent.status !== 'submitted')
+  return (
+    <div className="queue-wait">
+      <p className="queue-wait-hint">{s(Object.hasOwn(queueWaitText, reason) ? queueWaitText[reason as QueueWaitReasonCode] : 'queueWaitUnknown')}</p>
+      {!chat.readOnly && controls.length > 0 && (
+        <div className="queue-wait-actions">
+          {controls.map(({ prefix, label, make }) => (
+            <button key={prefix} type="button" className="button" disabled={busy}
+              onClick={() => void engine.perform((owner) => make({ owner, device: device.id, project: chat.project }, chat.id))}>{label}</button>
+          ))}
+        </div>
+      )}
+      {reported.map(({ prefix, label, sent }) => (
+        <div key={prefix} className={'status-line ' + statusTone(sent!.status)} role="status">{label}: {commandStatusText(sent!)}</div>
+      ))}
+      {controls.map(({ prefix, key }) => <DeliveryNotice key={prefix} engine={engine} state={state} keyValue={key} />)}
+    </div>
+  )
+}
+
 /** The chat's desktop queue, with messages from the browser or phone still on their way. */
 function QueueList({ engine, state, device, chat }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat }) {
   const [editingID, setEditingID] = useState<string | null>(null)
@@ -333,6 +378,8 @@ function QueueList({ engine, state, device, chat }: { engine: EngineLike; state:
     })),
     ...sending.map(({ command, note }) => ({ id: 'command:' + command.id, queuedID: null as string | null, text: displayPastedTexts(command.text), note, remote: true, claimed: true, origin: null })),
   ]
+  // The recovery card in place of the composer explains a missing worktree.
+  const waitReason = isWorktreeMissing(chat) ? null : chat.queueWaitReasonCode || (chat.queuePaused ? 'queuePaused' : null)
   const title = chat.queuePaused ? s('queuePaused') : t(`В очереди · ${total}`, `Queued · ${total}`)
 
   const saveEdit = (queuedID: string, original: string) => {
@@ -348,6 +395,7 @@ function QueueList({ engine, state, device, chat }: { engine: EngineLike; state:
   return (
     <section className="queue" aria-label={title}>
       <div className="queue-head">{title}</div>
+      {waitReason && <QueueWait engine={engine} state={state} device={device} chat={chat} reason={waitReason} />}
       <ul className="queue-list">
         {rows.map((row) => {
           const isEditing = editingID !== null && editingID === row.queuedID && !row.claimed

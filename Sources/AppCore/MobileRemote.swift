@@ -674,6 +674,15 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var queueCount: Int?
     /// The queue waits for the user on the Mac (after a stop or a failed turn); new messages join it and wait too.
     public var queuePaused: Bool?
+    /// `QueueWaitReasonCode` of a queue that does not move, or `worktreeMissing`; nil otherwise and on older hosts.
+    public var queueWaitReasonCode: String?
+    /// ISO 8601 time since which the queue does not move.
+    public var queueWaitingSince: String?
+    /// True when the chat's worktree folder is gone: it takes no messages, only `RemoteControl.archiveChat` or a new chat.
+    public var worktreeMissing: Bool?
+    /// The unsent text of such a chat, without Mac folder paths; at most `worktreeMissingTextLimit` characters.
+    public var worktreeMissingText: String?
+    public static let worktreeMissingTextLimit = 4000
     /// The Mac accepts `RemoteCommand.queue` for this chat: the message joins the desktop queue and runs after the current turn.
     public var canQueue: Bool?
     /// The Mac accepts `RemoteCommand.interruptAndSend` for the running `turn` now.
@@ -2345,6 +2354,22 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.handoffHiddenChatPrefix + proposalID, kind: controlKind,
                     text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
     }
+    /// Connects the chat's agent if needed and releases its paused queue.
+    public static func retryQueue(owner: String, device: String, project: String, chat: String) throws -> Self {
+        try chatControl(RemoteControl.retryQueue, prefix: RemoteControl.queueRetryChatPrefix, owner: owner, device: device, project: project, chat: chat)
+    }
+    /// Removes the chat's queued messages.
+    public static func clearQueue(owner: String, device: String, project: String, chat: String) throws -> Self {
+        try chatControl(RemoteControl.clearQueue, prefix: RemoteControl.queueClearChatPrefix, owner: owner, device: device, project: project, chat: chat)
+    }
+    /// Archives a chat whose worktree is gone (`RemoteChat.worktreeMissing`).
+    public static func archiveChat(owner: String, device: String, project: String, chat: String) throws -> Self {
+        try chatControl(RemoteControl.archiveChat, prefix: RemoteControl.archiveChatPrefix, owner: owner, device: device, project: project, chat: chat)
+    }
+    private static func chatControl(_ action: String, prefix: String, owner: String, device: String, project: String, chat: String) throws -> Self {
+        Self(owner: owner, device: device, project: project, chat: prefix + chat, kind: controlKind,
+             text: String(decoding: try JSONEncoder().encode(RemoteControl(action: action, chat: chat)), as: UTF8.self))
+    }
     public static func uiActions(owner: String, device: String, project: String, session: String, events: [RemoteUIActionEvent]) throws -> Self {
         guard !session.isEmpty, session.utf8.count <= UIActionEvent.maxTokenBytes,
               !events.isEmpty, events.count <= RemoteControl.maxUIActionsPerBatch else { throw RemoteFailure.invalidCommand }
@@ -2617,6 +2642,18 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     /// Synthetic chat column prefix for account limit refresh commands (`account-limits:<provider|all>`).
     public static let accountLimitsChatPrefix = "account-limits:"
     public static let allAccountLimits = "all"
+    /// Connects the agent if needed and releases the queue of `chat`.
+    public static let retryQueue = "retry_queue"
+    /// Synthetic chat column prefix (`queue-retry:<chatID>`).
+    public static let queueRetryChatPrefix = "queue-retry:"
+    /// Removes the queued messages of `chat`.
+    public static let clearQueue = "clear_queue"
+    /// Synthetic chat column prefix (`queue-clear:<chatID>`).
+    public static let queueClearChatPrefix = "queue-clear:"
+    /// Archives `chat`, whose worktree is gone, also while its agent is offline.
+    public static let archiveChat = "archive_chat"
+    /// Synthetic chat column prefix (`archive-chat:<chatID>`).
+    public static let archiveChatPrefix = "archive-chat:"
     public var action: String
     public var job: String?
     public var card: String?
@@ -2627,7 +2664,7 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var request: String?
     /// `AutonomyBacklogWorkItem.itemKey`.
     public var itemKey: String?
-    /// Target chat ID for `presence_heartbeat`, `set_idle_takeover_opt_out`, `dismiss_chat_waiting`, or `answer_chat_question`; the replaced chat for `start_coordinator`.
+    /// Target chat ID for `presence_heartbeat`, `set_idle_takeover_opt_out`, `dismiss_chat_waiting`, `answer_chat_question`, `retry_queue`, `clear_queue`, or `archive_chat`; the replaced chat for `start_coordinator`.
     public var chat: String?
     /// True when the remote user is actively typing in `chat`.
     public var typing: Bool?

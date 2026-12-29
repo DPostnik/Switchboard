@@ -16,7 +16,7 @@ import type { EngineState } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { Composer, returnToDraft } from './Composer'
 import { AgentPlanCard } from './AgentPlanCard'
-import { DeliveryNotice, Dock, isActivePlan } from './Dock'
+import { DeliveryNotice, Dock, isActivePlan, isWorktreeMissing } from './Dock'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, formatClockTime, formatDate, formatElapsed, formatFullDateTime, formatRelative, formatWorked, statusTone } from './format'
 import { HandoffPlanCard } from './HandoffPlanCard'
@@ -686,7 +686,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
                 streaming={chat.running && index === messages.length - 1 && message.role !== 'user'}
                 author={message.role !== 'user' && (index === 0 || messages[index - 1].role === 'user') ? author : null}
                 authorProvider={authorProvider} lang={currentLang}
-                delivery={message.outgoing && <Delivery engine={engine} state={state} item={message.outgoing} />} />
+                delivery={message.outgoing && <Delivery engine={engine} state={state} item={message.outgoing} worktreeMissing={isWorktreeMissing(chat)} />} />
             ))}
             {chat.audioJobs && chat.audioJobs.length > 0 && (
               <div className="job-list">
@@ -730,7 +730,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
           <Icon name="arrowDown" />
         </button>
       </div>
-      <ChatDock engine={engine} state={state} device={device} chat={chat} lang={currentLang} />
+      <ChatDock engine={engine} state={state} device={device} chat={chat} lang={currentLang} onOpen={onOpen} />
       {lightbox && lightboxImages && (
         <ChatImageLightbox
           images={lightboxImages}
@@ -744,15 +744,18 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
   )
 }
 
+interface DockProps { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; lang: string; onOpen: (id: string) => void }
+
 function sameDockProps(
-  prev: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; lang: string },
-  next: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; lang: string },
+  prev: DockProps,
+  next: DockProps,
 ): boolean {
   return (
     prev.engine === next.engine &&
     prev.device === next.device &&
     prev.chat === next.chat &&
     prev.lang === next.lang &&
+    prev.onOpen === next.onOpen &&
     prev.state.commands === next.state.commands &&
     prev.state.own === next.state.own &&
     prev.state.macs === next.state.macs &&
@@ -765,10 +768,10 @@ function sameDockProps(
   )
 }
 
-const ChatDock = memo(function ChatDock({ engine, state, device, chat }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; lang: string }) {
+const ChatDock = memo(function ChatDock({ engine, state, device, chat, onOpen }: DockProps) {
   return (
     <Dock engine={engine} state={state} device={device} chat={chat}>
-      <Composer engine={engine} state={state} device={device} chat={chat} />
+      <Composer engine={engine} state={state} device={device} chat={chat} onOpen={onOpen} />
     </Dock>
   )
 }, sameDockProps)
@@ -779,6 +782,7 @@ const CrossReviewCard = memo(function CrossReviewCard({ engine, device, chat, re
   const [open, setOpen] = useState(review.status === 'paused' || review.status === 'failed')
   const [acting, setActing] = useState(false)
   const isRunning = review.status === 'running' && chat.running
+  const resumable = review.resumable && !isWorktreeMissing(chat)
   const now = useNow(1000, isRunning)
 
   const currentRound = review.rounds.find((round) => round.number === review.currentRound) ?? review.rounds[review.rounds.length - 1]
@@ -840,7 +844,7 @@ const CrossReviewCard = memo(function CrossReviewCard({ engine, device, chat, re
   const activeElapsed = isRunning && activeStage?.stage.status === 'in_progress' ? stageElapsed(activeStage.stage) : null
 
   const resume = async () => {
-    if (acting || chat.running || !review.resumable) return
+    if (acting || chat.running || !resumable) return
     uiActions.record({ element: UIElementID.chatCrossReviewResume, action: 'click', category: 'chat', project: chat.project, chat: chat.id, target: review.id })
     setActing(true)
     try {
@@ -886,7 +890,7 @@ const CrossReviewCard = memo(function CrossReviewCard({ engine, device, chat, re
           <Icon name="chevronRight" size={14} className={'turn-progress-chevron' + (open ? ' open' : '')} />
         </button>
         <div className="cross-review-head-actions">
-          {review.resumable && !chat.running && (
+          {resumable && !chat.running && (
             <button type="button" className="cross-review-action-btn" onClick={() => { void resume() }} disabled={acting}>
               {s('crossReviewResume')}
             </button>
@@ -955,9 +959,9 @@ const CrossReviewCard = memo(function CrossReviewCard({ engine, device, chat, re
               </div>
             )
           })}
-          {(review.resumable || !isRunning) && (
+          {(resumable || !isRunning) && (
             <div className="cross-review-footer">
-              {review.resumable ? (
+              {resumable ? (
                 <button type="button" className="cross-review-action-btn" onClick={() => { void resume() }} disabled={acting || chat.running}>
                   {s('crossReviewResumeFull')}
                 </button>
@@ -1157,8 +1161,8 @@ const WorkingRow = memo(function WorkingRow({ chat }: { chat: RemoteChat }) {
   )
 })
 
-/** Delivery of a message sent from this browser, under its bubble. */
-function Delivery({ engine, state, item }: { engine: EngineLike; state: EngineState; item: Outgoing }) {
+/** Delivery of a message sent from this browser, under its bubble. With `worktreeMissing` the recovery card holds its text. */
+function Delivery({ engine, state, item, worktreeMissing }: { engine: EngineLike; state: EngineState; item: Outgoing; worktreeMissing: boolean }) {
   const phase = deliveryPhase(item, state)
   const { id, text } = item.command
   const blocked = engine.isBlocked(outgoingKey(item)) && !state.receipts.contains(id)
@@ -1170,7 +1174,7 @@ function Delivery({ engine, state, item }: { engine: EngineLike; state: EngineSt
         {deliveryText(state, item)}
         {phase === 'failed' && item.error && <> · {tx(item.error)}</>}
       </div>
-      {(undelivered || phase === 'unknown' || phase === 'uncertain') && (
+      {((undelivered && !worktreeMissing) || phase === 'unknown' || phase === 'uncertain') && (
         <div className="delivery-actions">
           {phase === 'unknown' && receipt && <button type="button" className="button" onClick={() => void engine.checkDelivery(receipt)}>{s('checkDelivery')}</button>}
           {undelivered && (

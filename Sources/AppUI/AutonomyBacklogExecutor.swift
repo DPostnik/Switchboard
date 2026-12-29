@@ -1058,7 +1058,7 @@ extension AutonomyVerificationFailure {
                     canClean = await isCloneClean(path)
                 }
                 if canClean {
-                    await deleteFolder(path)
+                    await deleteClone(path, chatID: run.chatID)
                     await removeLeftovers(of: run.itemKey, besides: nil)
                 } else {
                     AppLog.lifecycle.notice("Kept dirty backlog checkout during auto-reconcile: \(run.runID.uuidString.prefix(8), privacy: .public)")
@@ -1908,15 +1908,24 @@ extension AutonomyVerificationFailure {
         let url = URL(fileURLWithPath: path).standardizedFileURL
         return url.lastPathComponent.hasPrefix("backlog-") && url.path.hasPrefix(clonesRoot.standardizedFileURL.path + "/")
     }
-    private func deleteFolder(_ path: String) async {
+    /// Deletes a checkout together with what points at it: worker chats go to the archive, and a chat that the user has, or
+    /// one that cannot be archived now, is marked, so no live chat keeps a folder that is gone.
+    private func deleteClone(_ path: String, chatID: String? = nil) async {
         guard isOwnClone(path) else { return }
+        func standardized(_ path: String) -> String { URL(fileURLWithPath: path).standardizedFileURL.path }
+        let target = standardized(path)
+        for chat in model.state.chats where !chat.isArchived && chat.worktree.map({ standardized($0.path) == target }) == true {
+            let isWorker = chat.userJoined != true && (chat.autonomyBacklogItemKey != nil || chat.id == chatID)
+            if isWorker, model.archiveBlockReason(chat.id) == nil, await model.archiveMissingWorktreeChat(chat.id, source: .coordinator) { continue }
+            model.markChatWorktreeMissing(chat.id)
+        }
         await Task.detached { try? FileManager.default.removeItem(atPath: path) }.value
     }
     private func removeClone(_ id: UUID) async {
         guard let path = run(id)?.clonePath else { return }
         let chatID = run(id)?.chatID
         guard await move(id, { $0.clonePath = nil; $0.chatID = nil; $0.actualChangedFiles = nil; $0.actualTouchedModules = nil; $0.candidateTree = nil }) else { return }
-        await deleteFolder(path)
+        await deleteClone(path, chatID: chatID)
         await archive(chatID)
     }
     private func archive(_ chatID: String?) async {
@@ -1929,7 +1938,7 @@ extension AutonomyVerificationFailure {
             for folder in (try? manager.contentsOfDirectory(at: project, includingPropertiesForKeys: nil)) ?? [] where folder.lastPathComponent.hasPrefix("backlog-") {
                 guard folder.path != kept, !used.contains(folder.path), let text = try? String(contentsOf: folder.appendingPathComponent(".git/HEAD"), encoding: .utf8),
                       text.trimmingCharacters(in: .whitespacesAndNewlines) == head else { continue }
-                await deleteFolder(folder.path)
+                await deleteClone(folder.path)
             }
         }
     }
@@ -3270,7 +3279,7 @@ extension AutonomyVerificationFailure {
     private func complete(_ id: UUID, _ state: State, _ project: Project) async {
         guard let run = run(id) else { return }
         await move(id, to: state)
-        if let path = run.clonePath { await deleteFolder(path) }
+        if let path = run.clonePath { await deleteClone(path, chatID: run.chatID) }
         await removeLeftovers(of: run.itemKey, besides: nil)
         await archive(run.chatID)
         await model.refreshBacklog(project.id, script: nil)
@@ -3537,7 +3546,7 @@ extension AutonomyVerificationFailure {
                 // Their build is given up with this run, but not their work.
                 for other in others { await move(other.runID, to: .branchReady, from: .installedUnpublished) { Self.forgetBuild(&$0); $0.unpublishedReason = nil } }
                 if run.state == .installedUnpublished { await discardStage(nonce: nil, batch: run.batchID, run, "dismissed_by_user") }
-                if let path = run.clonePath { await deleteFolder(path) }
+                if let path = run.clonePath { await deleteClone(path, chatID: run.chatID) }
                 await removeLeftovers(of: run.itemKey, besides: nil)
                 await archive(run.chatID)
             }
@@ -3624,7 +3633,8 @@ extension AutonomyVerificationFailure {
                     throw ActionFailure.itemChanged
                 }
                 guard await move(id, to: .superseded, from: .quarantined) else { throw ActionFailure.unavailable }
-                if let path = run.clonePath { await deleteFolder(path) }
+                if let path = run.clonePath { await deleteClone(path, chatID: run.chatID) }
+                await archive(run.chatID)
                 let candidateFiles = (run.actualChangedFiles ?? []) + (row.spec?.predictedFiles ?? [])
                 let matched = AutonomyBacklogGroomer.matchedProtectedFiles(candidateFiles, protectedPaths: try? protectedList(project))
                 let entry = AutonomyBacklogDecisionEntry(projectID: project.id, projectName: project.name, item: item, spec: row.spec,

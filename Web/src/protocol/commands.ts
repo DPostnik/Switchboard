@@ -132,6 +132,11 @@ export const chatAnswerPrefix = 'chat-answer:'
 /** Synthetic chat column of a `control` command refreshing account limits (`account-limits:<provider|all>`). */
 export const accountLimitsChatPrefix = 'account-limits:'
 export const allAccountLimits = 'all'
+/** Synthetic chat columns of the `control` commands about a chat's queue, or a chat whose worktree is gone. */
+export const queueRetryChatPrefix = 'queue-retry:'
+export const queueClearChatPrefix = 'queue-clear:'
+export const archiveChatPrefix = 'archive-chat:'
+const chatControlPrefixes = new Map([['retry_queue', queueRetryChatPrefix], ['clear_queue', queueClearChatPrefix], ['archive_chat', archiveChatPrefix]])
 export const progressRefreshPrefix = 'progress-refresh:'
 export const crossReviewDismissPrefix = 'cross-review-dismiss:'
 export const handoffDismissPrefix = 'handoff-dismiss:'
@@ -280,6 +285,18 @@ export const commands = {
   /** Removes an existing unclaimed queued message on the Mac. */
   removeQueued(base: Base, chat: string, queuedID: string): RemoteCommand {
     return make(base, chat, 'queue', { text: queueRemovePrefix + queuedID })
+  },
+  /** Connects the chat's agent if needed and releases its paused queue. */
+  retryQueue(base: Base, chat: string): RemoteCommand {
+    return make(base, queueRetryChatPrefix + chat, 'control', { text: JSON.stringify({ action: 'retry_queue', chat }) })
+  },
+  /** Removes the chat's queued messages. */
+  clearQueue(base: Base, chat: string): RemoteCommand {
+    return make(base, queueClearChatPrefix + chat, 'control', { text: JSON.stringify({ action: 'clear_queue', chat }) })
+  },
+  /** Archives a chat whose worktree is gone (`RemoteChat.worktreeMissing`); the Mac refuses it for any other chat. */
+  archiveChat(base: Base, chat: string): RemoteCommand {
+    return make(base, archiveChatPrefix + chat, 'control', { text: JSON.stringify({ action: 'archive_chat', chat }) })
   },
   /** Protects or unprotects a chat from hourly auto-archiving on the Mac. */
   setKeepActive(base: Base, chat: string, enabled: boolean): RemoteCommand {
@@ -579,6 +596,8 @@ export function validateCommand(command: RemoteCommand): void {
       || command.chat !== handoffHiddenChatPrefix + proposalID
       || typeof chat !== 'string' || chat === ''
       || typeof hidden !== 'boolean')) fail('handoff hidden')
+    const chatPrefix = chatControlPrefixes.get(action)
+    if (chatPrefix !== undefined && (typeof chat !== 'string' || chat === '' || command.chat !== chatPrefix + chat)) fail('chat control')
     if (action === 'refresh_account_limits') {
       const validTarget = input === undefined || (typeof input === 'string' && /^[a-z0-9._-]{1,64}$/i.test(input))
       const expectedChat = accountLimitsChatPrefix + (typeof input === 'string' ? input : allAccountLimits)

@@ -1,17 +1,18 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { language } from '../i18n'
 import { s } from '../i18n/strings'
-import { commands, limits, utf8Length } from '../protocol/commands'
+import { archiveChatPrefix, commands, limits, utf8Length } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { appendDictatedText } from '../protocol/dictation'
-import { expandPastedTexts, withPastedTexts } from '../protocol/pastedText'
-import { chatKey } from '../protocol/receipts'
+import { displayPastedTexts, expandPastedTexts, withPastedTexts } from '../protocol/pastedText'
+import { chatKey, creationKey } from '../protocol/receipts'
 import { deliveryPhase, isMessageCommand } from '../protocol/outgoing'
-import { chatModels, chatRoles, findProject, toggleAddOn } from '../protocol/snapshot'
+import { chatModels, chatRoles, findProject, newChatModels, newChatRoles, toggleAddOn } from '../protocol/snapshot'
 import type { RemoteChat, RemoteChatOptions, RemoteCommand, RemoteDevice } from '../protocol/types'
 import type { EngineState, VoiceState } from '../sync/engine'
 import { AttachmentBar } from './AttachmentBar'
 import { ModelMenu, RoleMenu, addOnIcon, addOnTitle, effortLabel } from './ComposerMenus'
+import { DeliveryNotice, isWorktreeMissing } from './Dock'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, statusTone } from './format'
 import { Icon } from './Icon'
@@ -111,7 +112,109 @@ export function VoiceButton({
   )
 }
 
-export function Composer({ engine, state, device, chat }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat }) {
+/** Unsent texts already moved into their chat's draft (chat key + text), so an edited or used text does not come back. */
+const recoveredTexts = new Set<string>()
+
+/** `part` stands in `text` as whole paragraphs. The Mac cuts a long text, so a long part may end inside one. */
+function holds(text: string, part: string): boolean {
+  return ('\n\n' + text.trim() + '\n\n').includes('\n\n' + part.trim() + '\n\n') || (part.length >= 200 && text.includes(part.trim()))
+}
+
+/** `text` with `unsent` added, unless one already holds the other. */
+function mergeUnsent(text: string, unsent: string): string {
+  if (!text.trim() || holds(unsent, text)) return unsent
+  return holds(text, unsent) ? text : text + '\n\n' + unsent
+}
+
+/** In place of the composer when the chat's worktree is gone. The unsent text moves into the chat's draft, where it can be
+ *  edited; it leaves only as the first message of a new chat, never to this chat or the project folder behind it. */
+function WorktreeMissingRecovery({ engine, state, device, chat, pasted, onSent, onOpen }: {
+  engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat
+  /** Large pastes attached to the unsent message. */
+  pasted: string[]; onSent: () => void; onOpen: (id: string) => void
+}) {
+  const key = chatKey(device.id, chat.id)
+  const [text, setText] = useDraft(key)
+  const field = useRef<HTMLTextAreaElement>(null)
+  useAutosize(field, text)
+  useEffect(() => engine.cancelVoice(key), [engine, key])
+  const unsent = chatOutgoing(state, key)
+    .filter((item) => isMessageCommand(item.command) && ['failed', 'rejected'].includes(deliveryPhase(item, state)))
+    .map((item) => item.command.text)
+  if (chat.worktreeMissingText) unsent.push(chat.worktreeMissingText)
+  useEffect(() => {
+    for (const value of unsent) {
+      if (!value.trim() || recoveredTexts.has(key + '\n' + value)) continue
+      recoveredTexts.add(key + '\n' + value)
+      setText((previous) => mergeUnsent(previous, expandPastedTexts(value)))
+    }
+  })
+
+  const project = findProject(device, chat.project)
+  const models = newChatModels(project)
+  const options = chat.settings?.options
+  const model = models.find((value) => value.id === options?.model)
+    ?? models.find((value) => value.id === project?.settings?.options.model)
+    ?? models[0]
+  const body = withPastedTexts(text, pasted)
+  const createKey = creationKey(device.id, chat.project)
+  const archiveID = archiveChatPrefix + chat.id
+  const archiveKey = chatKey(device.id, archiveID)
+  const archiving = latestOwnCommand(state, device.id, archiveID)
+  const problem = !model ? s('noModels')
+    : body.trim() === '' ? s('worktreeMissingEmpty')
+      : utf8Length(body) > limits.textBytes ? s('textTooLong')
+        : state.receipts.blocking(createKey) ? s('creationPending') : null
+
+  const startChat = async () => {
+    if (!model || problem) return
+    // The role and add-ons of this chat, so the new one gets no extra rights.
+    const role = project?.settings?.roles?.some((value) => value.id === options?.role) ? options?.role : newChatRoles(project).defaultRole
+    const command = await engine.perform((owner) => commands.create({ owner, device: device.id, project: chat.project }, body, {
+      model: model.id,
+      effort: options?.effort && model.id === options.model && model.efforts?.includes(options.effort) ? options.effort : null,
+      role,
+      addOns: options?.addOns,
+    }))
+    if (!command) return
+    uiActions.record({ element: UIElementID.chatCreate, action: 'submit', category: 'chat', project: chat.project, chat: command.chat, outcome: model.id })
+    // A text that arrived from the Mac meanwhile stays.
+    setText((current) => (current === text ? '' : current))
+    onSent()
+    onOpen(command.chat)
+  }
+
+  return (
+    <div className="composer-area">
+      <div className="action-card worktree-missing" role="group" aria-label={s('worktreeMissingTitle')}>
+        <div className="action-head">
+          <Icon name="folder" size={17} className="action-icon" />
+          <strong className="action-title">{s('worktreeMissingTitle')}</strong>
+        </div>
+        <p className="worktree-missing-hint">{s('worktreeMissingHint')}</p>
+        <label className="worktree-missing-text">
+          <span className="action-note">{s('worktreeMissingPreservedLabel')}</span>
+          <textarea ref={field} className="field-input" rows={2} enterKeyHint="enter" value={text} disabled={state.inFlight.has(createKey)}
+            onChange={(event) => setText(event.target.value)} />
+        </label>
+        {pasted.length > 0 && <div className="action-note">{displayPastedTexts(pasted.join(' '))}</div>}
+        {problem && <div className="action-note" role="status">{problem}</div>}
+        <div className="action-buttons">
+          <button type="button" className="button" disabled={engine.isBlocked(archiveKey) || archiving?.status === 'pending' || archiving?.status === 'claimed'}
+            onClick={() => void engine.perform((owner) => commands.archiveChat({ owner, device: device.id, project: chat.project }, chat.id))}>{s('archiveChat')}</button>
+          <button type="button" className="button primary" disabled={problem !== null || engine.isBlocked(createKey)} onClick={() => void startChat()}>{s('newChatWithMessage')}</button>
+        </div>
+        {archiving && archiving.status !== 'submitted' && (
+          <div className={'status-line ' + statusTone(archiving.status)} role="status">{s('archiveChat')}: {commandStatusText(archiving)}</div>
+        )}
+        <DeliveryNotice engine={engine} state={state} keyValue={archiveKey} />
+        <DeliveryNotice engine={engine} state={state} keyValue={createKey} />
+      </div>
+    </div>
+  )
+}
+
+export function Composer({ engine, state, device, chat, onOpen }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; onOpen: (id: string) => void }) {
   const key = chatKey(device.id, chat.id)
   const [draft, storeDraft] = useDraft(key)
   const project = findProject(device, chat.project)
@@ -155,9 +258,10 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
     return () => { active = false; clearInterval(timer) }
   }, [capable, chat.id, delivery, device.id, engine])
 
+  const writable = !chat.readOnly && !isWorktreeMissing(chat)
   const attachments = useAttachments(
     key,
-    { canPhotos: chat.supportsPhotos === true && !chat.readOnly, canOriginal: capable && !chat.readOnly },
+    { canPhotos: chat.supportsPhotos === true && writable, canOriginal: capable && writable },
     () => engine.isBlocked(key),
   )
 
@@ -168,6 +272,10 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
   }, [key])
   useAutosize(input, draft)
 
+  if (isWorktreeMissing(chat)) {
+    return <WorktreeMissingRecovery key={key} engine={engine} state={state} device={device} chat={chat} pasted={attachments.pastedBlocks}
+      onSent={() => attachments.clearSent([], null, attachments.pastedTexts.filter((item) => item.block !== null))} onOpen={onOpen} />
+  }
   if (chat.readOnly) return <div className="banner neutral"><Icon name="lock" /><span>{s('readOnly')}</span></div>
 
   const blocked = engine.isBlocked(key)

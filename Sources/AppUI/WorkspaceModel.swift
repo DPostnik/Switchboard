@@ -511,6 +511,17 @@ struct ChatRunState: Equatable {
     /// Set by the app delegate once a quit or restart has started. Connections close in the next seconds, so a send
     /// in this window cannot be confirmed: `send` and a failing `deliver` keep the message in the persisted queue instead.
     var shuttingDown = false
+    /// Agents whose `connect` found a running turn; tried again when a turn ends.
+    private(set) var pendingConnectIDs: Set<AgentConnectionID> = []
+    /// Chats whose queue does not move, and the one alert each of them may show; tests shorten the delay.
+    var queueWaitStates: [String: QueueWaitState] = [:]
+    var queueWaitAlertDelay: Duration = .seconds(60)
+    /// Why the app refused the chat's latest message (`QueueWaitReasonCode`).
+    var lastDeliveryErrorCode: [String: String] = [:]
+    var worktreeMissingClearedText: [String: String] {
+        get { state.worktreeMissingClearedText ?? [:] }
+        set { state.worktreeMissingClearedText = newValue.isEmpty ? nil : newValue }
+    }
     private(set) var historyRefreshTasks: [String: Task<Void, Never>] = [:]
     private var historyEventRevisions: [String: Int] = [:]
     /// Chat ID -> `historyEventRevisions[id]` at the last complete engine history sync in this connection epoch.
@@ -678,6 +689,7 @@ struct ChatRunState: Equatable {
     /// Stops an agent's engine before its CLI is removed; its chats show it disconnected until it connects again.
     func stopAgent(_ id: AgentConnectionID) async {
         guard let slot = slots[id] else { return }
+        pendingConnectIDs.remove(id)
         slot.historyBackfillTask?.cancel()
         await slot.client.stop()
         agentStates[id]?.connected = false; agentStates[id]?.authenticated = false
@@ -1036,6 +1048,7 @@ struct ChatRunState: Equatable {
         normalizeInterruptedCrossReviewsOnLaunch()
         await bootNormalizeInterruptedCodingWorkers()
         archiveOlderCoordinators()
+        markMissingWorktreesOnLaunch()
         mailBrokerReadyTask = Task { [weak self] in
             guard let self else { return }
             await MailBroker.shared.configure(account: self.state.mailAccount)
@@ -1280,8 +1293,10 @@ struct ChatRunState: Equatable {
         let traits = slot.profile.traits, shared = traits.contains(.sharedEngine)
         // A running shared engine restarts only when the whole app is idle; a first connection has nothing to stop
         // and waits only for its own chats.
-        if shared && agentState(id).connected { guard !anyBusy else { return } }
-        else { guard !state.chats.contains(where: { $0.nativeSession?.connection == id && isBusy(threadID: $0.id) }) else { return } }
+        let blocked = shared && agentState(id).connected ? anyBusy
+            : state.chats.contains { $0.nativeSession?.connection == id && isChatBusy($0.id) }
+        guard !blocked else { pendingConnectIDs.insert(id); return }
+        pendingConnectIDs.remove(id)
         if let old = agentState(id).versionIssue, error == old { error = nil }
         agentStates[id]?.versionIssue = nil
         agentStates[id]?.connecting = true; agentStates[id]?.connected = false
@@ -1323,6 +1338,11 @@ struct ChatRunState: Equatable {
             agentStates[id]?.connected = false; self.error = error.localizedDescription
         }
     }
+    /// Starts the connects that a running turn held back; one that is still held back waits for the next turn's end.
+    private func retryPendingConnectsIfIdle() {
+        guard !shuttingDown else { return }
+        for id in pendingConnectIDs { Task { await connect(id) } }
+    }
     /// Reconnects every connection whose single engine process reads app settings (the browser) only at start.
     /// One that connects on first use and is not connected yet starts nothing.
     func reconnectSharedEngines() async {
@@ -1354,6 +1374,7 @@ struct ChatRunState: Equatable {
             // Limits spawn a CLI or network probe; never hold up connect or boot for them.
             Task { [weak self] in await self?.refreshLimits(id) }
             startSummaryQueue()
+            if agentState(id).connected { wakeQueuedChats(for: id) }
         } else { clearLimits(id) }
     }
     // A successful server response makes an earlier transport warning obsolete.
@@ -1838,7 +1859,38 @@ struct ChatRunState: Equatable {
         if chatID == id { focusComposer() }
         return true
     }
+    /// Archives a chat whose worktree is gone. The engine may be offline or fail without the folder, so its answer is not required.
+    @discardableResult
+    func archiveMissingWorktreeChat(_ id: String, source: ArchiveActionSource) async -> Bool {
+        guard hasChat(id), !isArchived(id), !isChangingChat(id), !isSummarizingArchiveChat(id), !isChatBusy(id),
+              !pending.contains(where: { $0.threadID == id }) else { return false }
+        if let reason = archiveBlockReason(id) { error = reason; return false }
+        archivingChatIDs.insert(id)
+        defer { archivingChatIDs.remove(id) }
+        clearQueue(threadID: id)
+        pauseQueue(id, owner: .user)
+        if chatConnected(id), !hasNoEngineSession(id) {
+            do { try await clientForChat(id).setArchived(true, session: sessionForChat(id)) }
+            catch { AppLog.lifecycle.notice("Agent did not confirm archiving chat \(id, privacy: .public) without a worktree: \(error.localizedDescription, privacy: .public)") }
+        }
+        guard hasChat(id) else { return false }
+        applyArchived([id], archived: true, revealArchive: false, source: source)
+        await saveArchived([id])
+        if chatID == id { leaveRemovedChat() }
+        return true
+    }
+    /// Sends `message` to a new chat in the project folder. The chat without a worktree keeps its folder and access.
+    func startNewChatFromMissingWorktree(_ id: String, message: String) async -> DeliveryOutcome {
+        guard !shuttingDown, isWorktreeMissing(forChat: id), let project = chat(id).flatMap({ project($0.projectID) }), !project.isRemoved else { return .rejected }
+        projectID = project.id
+        newChat()
+        let outcome = await deliver(text: message, project: project, threadID: nil, localID: "local-user:" + UUID().uuidString,
+                                    selectedModel: currentModel, selectedEffort: currentEffort)
+        if outcome.isAcceptedOrQueued { worktreeMissingClearedText[id] = nil; persist() }
+        return outcome
+    }
     private func confirmChatArchived(_ id: String, archived: Bool, revealArchive: Bool, source: ArchiveActionSource, openRestored: Bool) async -> Bool {
+        if archived, isWorktreeMissing(forChat: id) { return await archiveMissingWorktreeChat(id, source: source) }
         guard canExplicitlyDeleteChat(id), isArchived(id) != archived else { return false }
         // A wakeup log never leaves the archive.
         if !archived, chat(id)?.isWakeupAudit == true { return false }
@@ -2144,6 +2196,10 @@ struct ChatRunState: Equatable {
         userActivityClock.recordLocalActivity()
         recordUIAction(elementID: chatID == nil ? UIElementID.chatCreate : UIElementID.chatSend,
                        action: .submit, category: .chat, projectID: project.id, chatID: chatID)
+        if let thread = chatID, isWorktreeMissing(forChat: thread) {
+            markChatWorktreeMissing(thread, attempted: composer.text)
+            return
+        }
         // The text stays in the composer until the agent confirms that the chat left the archive.
         if let thread = chatID, chat(thread)?.takesMessages == false {
             let selection = selectionGeneration
@@ -2184,6 +2240,10 @@ struct ChatRunState: Equatable {
                      origin: MessageOrigin = .user, coordinatorActionID: String? = nil) async -> DeliveryOutcome {
         let message = QueuedMessage(id: localID, threadID: threadID, projectID: project.id, text: text, model: model, effort: effort,
                                     origin: origin == .user ? nil : origin, coordinatorActionID: coordinatorActionID)
+        if isWorktreeMissing(forChat: threadID) {
+            markChatWorktreeMissing(threadID, attempted: text, origin: origin)
+            return .rejected
+        }
         if origin == .user { noteCoordinatorUserTurn(threadID) }
         if shuttingDown { holdForRestart(message, first: false); return .queued }
         let waiting = queuedMessages.contains { $0.threadID == threadID }
@@ -2249,6 +2309,10 @@ struct ChatRunState: Equatable {
                          worktree: ChatWorktree? = nil, handoffContext: AgentContext? = nil,
                          handoffPermissions: AgentPermissionProfile? = nil,
                          origin: MessageOrigin = .user, coordinatorActionID: String? = nil) async -> DeliveryOutcome {
+        if let threadID, isWorktreeMissing(forChat: threadID) {
+            markChatWorktreeMissing(threadID, attempted: text, origin: origin)
+            return .rejected
+        }
         // What the caller learns if anything below throws; nothing reaches the engine before `client.send`.
         var outcome = DeliveryOutcome.rejected
         var cleanupFence: String?
@@ -2292,6 +2356,7 @@ struct ChatRunState: Equatable {
             runs[runKey, default: ChatRunState()].sending = false
             if initialKey != runKey { runs.removeValue(forKey: initialKey) }
             scheduleQueue(threadID: runKey)
+            retryPendingConnectsIfIdle()
         }
         // Capture the target's policy before suspension; selection can change while sending.
         let role: AgentRole
@@ -2885,6 +2950,7 @@ struct ChatRunState: Equatable {
         planQueue.reconcile()
         reconcileAutonomyBacklogGrooming()
         scheduleQueue(threadID: threadID)
+        retryPendingConnectsIfIdle()
     }
     private func setDelivery(_ id: String, phase: String) {
         if let index = items.firstIndex(where: { $0.id == id }) { items[index].phase = phase }
@@ -3110,7 +3176,11 @@ struct ChatRunState: Equatable {
             revokedReviewArguments[id] = nil
             stopTurnProgress(for: id)
             endTurnStallWatch(chatID: id)
-            runs[id] = nil
+            // A lost turn may have reached the engine, so its queue waits for the user. A queue that only waited keeps waiting.
+            let run = runs[id], owner = state.queuePauseOwners?[id]
+            let lostTurn = isChatBusy(id) || chat(id)?.turnInFlightID != nil
+            runs[id] = !lostTurn && run?.queuePaused == false && owner == nil ? ChatRunState(queuePaused: false) : nil
+            if lostTurn { pauseQueue(id, owner: owner ?? .appError) }
             loadedThreads.remove(id)
             invalidateCachedTranscript(id)
         }
@@ -3140,6 +3210,7 @@ struct ChatRunState: Equatable {
     /// at write time, so an older snapshot never overwrites a newer one. `flushPersist()` writes now (quit path).
     func persist() {
         persistDirty = true
+        for id in queueWaitStates.keys where !queuedMessages.contains(where: { $0.threadID == id }) { updateQueueWait(id) }
         publishCoordinatorState()
         guard persistTask == nil else { return }
         persistTask = Task {

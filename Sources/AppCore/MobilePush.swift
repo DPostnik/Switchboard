@@ -8,13 +8,14 @@ public enum PushSubject: Sendable, Hashable {
     case approval, question, accessRequest
     case turnReady, turnStopped, turnFailed
     case blocker(job: String), taskProblem(job: String), quotaWait(job: String)
+    case queueWaiting(reason: QueueWaitReasonCode)
     case hostHealth(crashes: Int, fixture: String?)
     case test
     public var kind: PushMarker.Kind {
         switch self {
         case .approval, .question, .accessRequest: .action
         case .turnReady, .turnStopped, .turnFailed: .turn
-        case .blocker, .taskProblem, .quotaWait: .attention
+        case .blocker, .taskProblem, .quotaWait, .queueWaiting: .attention
         case .hostHealth: .hostHealth
         case .test: .test
         }
@@ -35,6 +36,7 @@ public enum PushSubject: Sendable, Hashable {
         case .blocker(let job): L10n.text("Задача «\(name(job))» заблокирована", "Task “\(name(job))” is blocked", language: language)
         case .taskProblem(let job): L10n.text("Проблема в задаче «\(name(job))»", "Problem in task “\(name(job))”", language: language)
         case .quotaWait(let job): L10n.text("Задача «\(name(job))» ждёт лимита", "Task “\(name(job))” is waiting for usage limits", language: language)
+        case .queueWaiting(let reason): reason.localizedTitle(language: language)
         case .hostHealth(let crashes, _): HostHealthAlert.localizedTitle(crashes: crashes, language: language)
         case .test: L10n.text("Тестовое уведомление Switchboard", "Switchboard test notification", language: language)
         }

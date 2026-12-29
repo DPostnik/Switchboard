@@ -1164,3 +1164,158 @@ private func parallelChatFixture() throws -> (URL, URL) {
     #expect(model.chat("t")?.turnInFlightID == "earlier")
     #expect(try await !store.loadCoordinatorSent(threadID: "t").contains { $0.localID == "local-user:y" })
 }
+
+/// A chat of a scripted agent; nothing starts a process.
+@MainActor private func waitingFixture(queue texts: [String] = ["Waiting"]) throws -> (model: WorkspaceModel, agent: PlanModelTestAgent, folder: URL) {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("queue-wait-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    var profile = AgentIntegrationFactory.claudeProfile
+    profile.installation = nil
+    let agent = PlanModelTestAgent(connection: profile.connection, models: [])
+    let model = WorkspaceModel(agents: [AgentRegistration(profile: profile, integration: agent, home: folder, generationHome: folder, generationExecutable: nil)],
+                               store: AppStore(file: folder.appendingPathComponent("state.sqlite")),
+                               capabilityLedger: CapabilityLedger(file: folder.appendingPathComponent("ledger.sqlite")),
+                               summaryResources: nil, summaryHome: folder, jobStore: JobStore(file: folder.appendingPathComponent("jobs.json")))
+    let project = Project(path: folder.path)
+    model.state.projects = [project]; model.projectID = project.id
+    var chat = Chat(session: AgentSessionReference(connection: profile.connection, nativeID: "native"), projectID: project.id, title: "Fixture", model: "")
+    chat.id = "t"; chat.route = .direct
+    model.state.chats = [chat]
+    model.state.queuedMessages = texts.enumerated().map { QueuedMessage(id: "local-user:q\($0.offset)", threadID: "t", projectID: project.id, text: $0.element, model: "", effort: "") }
+    return (model, agent, folder)
+}
+@MainActor private func eventually(_ condition: () async -> Bool) async throws -> Bool {
+    for _ in 0..<300 {
+        if await condition() { return true }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    return false
+}
+
+@Test(.tags(.critical)) @MainActor func everyStuckQueueNamesItsReason() async throws {
+    let (model, _, folder) = try waitingFixture()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let connection = try #require(model.connectionOfChat("t"))
+    func reason() -> QueueWaitReasonCode? { model.queueWaitReason(for: "t") }
+    #expect(reason() == .queuePaused)
+    model.runs["t"] = ChatRunState(queuePaused: false)
+    #expect(reason() == .agentOffline)
+    model.agentStates[connection]?.connecting = true
+    #expect(reason() == .agentConnecting)
+    model.agentStates[connection]?.connecting = false; model.agentStates[connection]?.connected = true
+    #expect(reason() == .authRequired)
+    model.agentStates[connection]?.authenticated = true
+    #expect(reason() == .queueWaiting)
+    for run in [ChatRunState(running: true, queuePaused: false), ChatRunState(sending: true, queuePaused: false), ChatRunState(priorityMessageID: "local-user:q0")] {
+        model.runs["t"] = run
+        #expect(reason() == nil)
+    }
+    model.runs["t"] = ChatRunState(queuePaused: false)
+    model.state.queuedMessages?[0].projectID = UUID()
+    #expect(reason() == .missingProject)
+    model.state.chats[0].archived = true
+    #expect(reason() == .chatNotAcceptingMessages)
+    model.configuringRemoteChats.insert("t")
+    #expect(reason() == .isChangingChat)
+    model.state.chats[0].nativeSession = nil
+    #expect(reason() == .chatUnavailable)
+    model.state.chats[0].worktree = ChatWorktree(path: folder.appendingPathComponent("gone").path, branch: nil)
+    #expect(reason() == .worktreeMissing)
+    model.state.chats[0].worktree = nil; model.state.queuedMessages = nil
+    #expect(reason() == nil)
+    for code in QueueWaitReasonCode.allCases {
+        #expect(code.localizedTitle(language: .russian) != code.localizedTitle(language: .english))
+        #expect(code.localizedHint(language: .russian) != code.localizedHint(language: .english))
+        #expect(PushSubject.queueWaiting(reason: code).title(language: .english) == code.localizedTitle(language: .english))
+    }
+}
+
+@Test(.tags(.critical)) @MainActor func connectingWakesOnlyQueuesThatWaitedForTheAgent() async throws {
+    let (model, agent, folder) = try waitingFixture()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let connection = try #require(model.connectionOfChat("t"))
+    // Paused, and then with a turn of unknown outcome: neither moves by itself.
+    await model.connect(connection)
+    model.state.chats[0].turnInFlightID = "lost"
+    model.runs["t"] = ChatRunState(queuePaused: false)
+    await model.connect(connection)
+    #expect(model.isQueuePaused(threadID: "t") && model.queuePauseOwner(threadID: "t") == .appError)
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(await agent.submitted.isEmpty && model.queuedMessages.count == 1)
+
+    model.state.chats[0].turnInFlightID = nil
+    model.releaseQueue("t")
+    await model.connect(connection)
+    #expect(try await eventually { await agent.submitted.count == 1 })
+    #expect(model.queuedMessages.isEmpty)
+}
+
+@Test(.tags(.critical)) @MainActor func aConnectHeldBackByATurnRunsWhenTheTurnEnds() async throws {
+    let (model, _, folder) = try waitingFixture(queue: [])
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let connection = try #require(model.connectionOfChat("t"))
+    model.runs["t"] = ChatRunState(running: true, turnID: "v1")
+    await model.connect(connection)
+    #expect(!model.agentState(connection).connected && model.pendingConnectIDs == [connection])
+    model.finishActiveTurn(threadID: "t", turnID: "v1", status: .completed, hasError: false)
+    #expect(try await eventually { model.agentState(connection).connected })
+    #expect(model.pendingConnectIDs.isEmpty)
+}
+
+@Test @MainActor func aStuckQueueAlertsOncePerStretch() async throws {
+    let (model, _, folder) = try waitingFixture()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    model.queueWaitAlertDelay = .milliseconds(20)
+    let title = QueueWaitReasonCode.agentOffline.localizedTitle()
+    func alerts() -> Int { model.notices.count { $0.title == title } }
+    model.releaseQueue("t")
+    model.scheduleQueue(threadID: "t")
+    #expect(try await eventually { alerts() == 1 })
+    model.scheduleQueue(threadID: "t")
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(alerts() == 1)
+    let message = try #require(model.queuedMessages.first)
+    model.clearQueue(threadID: "t")
+    #expect(model.queuedMessages.isEmpty && model.queueWaitStates.isEmpty)
+    model.state.queuedMessages = [message]
+    model.scheduleQueue(threadID: "t")
+    #expect(try await eventually { alerts() == 2 })
+}
+
+@Test @MainActor func retryingAnOfflineQueueConnectsAndSends() async throws {
+    let (model, agent, folder) = try waitingFixture()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    await model.retryQueue(threadID: "t")
+    #expect(try await eventually { await agent.submitted.count == 1 })
+    #expect(model.queuedMessages.isEmpty)
+}
+
+@Test(.tags(.critical)) @MainActor func aMissingWorktreeKeepsTheTextAndSendsNothing() async throws {
+    let (model, agent, folder) = try waitingFixture(queue: ["First", "Second"])
+    defer { try? FileManager.default.removeItem(at: folder) }
+    await model.connect(try #require(model.connectionOfChat("t")))
+    let gone = folder.appendingPathComponent("gone").path
+    model.state.chats[0].worktree = ChatWorktree(path: gone, branch: nil)
+    model.chatID = "t"
+    model.resumeQueue(threadID: "t")
+    #expect(try await eventually { model.chat("t")?.isWorktreeMissing == true })
+    #expect(model.queuedMessages.isEmpty && model.draft == "First\n\nSecond" && model.lastDeliveryErrorCode["t"] == "worktreeMissing")
+    model.draft = "Third"
+    await model.send()
+    await model.send()
+    #expect(model.draft == "Third" && model.worktreeMissingClearedText["t"] == "First\n\nSecond\n\nThird")
+    let project = try #require(model.state.projects.first)
+    #expect(await model.sendOrQueue("Coordinator", project: project, threadID: "t", localID: "local-user:c", model: "", effort: "", origin: .coordinator) == .rejected)
+    #expect(model.draft == "Third")
+    #expect(await agent.submitted.isEmpty && model.chat("t")?.worktree?.path == gone)
+    await model.flushPersist()
+    #expect(try await model.store.load().worktreeMissingClearedText?["t"]?.hasPrefix("First\n\nSecond") == true)
+
+    #expect(await model.startNewChatFromMissingWorktree("t", message: "Third").isAcceptedOrQueued)
+    let started = try #require(model.state.chats.first { $0.id != "t" })
+    #expect(started.worktree == nil && model.chat("t")?.worktree?.path == gone && model.worktreeMissingClearedText["t"] == nil)
+    #expect(await agent.submitted.count == 1)
+
+    await agent.setArchive { _ in .unavailable }
+    #expect(await model.setChatArchived("t", archived: true) && model.isArchived("t"))
+}

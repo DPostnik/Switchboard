@@ -3,6 +3,12 @@ import AppCore
 import AppTranscript
 import AgentContract
 
+/// One stretch in which a chat's queue does not move. The alert task fires at most once in it.
+struct QueueWaitState {
+    var since: Date
+    var alert: Task<Void, Never>
+}
+
 @MainActor extension WorkspaceModel {
     var queuedMessages: [QueuedMessage] { state.queuedMessages ?? [] }
     var visibleQueue: [QueuedMessage] { queue(for: chatID) }
@@ -18,6 +24,7 @@ import AgentContract
             && state.queuePauseOwners?[threadID] == .user && queuedMessages.contains { $0.threadID == threadID }
         runs[threadID, default: ChatRunState()].queuePaused = true
         if !keepsUserPause, hasChat(threadID) { setQueuePauseOwner(owner, for: threadID) }
+        updateQueueWait(threadID)
     }
     func releaseQueue(_ threadID: String) {
         runs[threadID, default: ChatRunState()].queuePaused = false
@@ -307,8 +314,114 @@ import AgentContract
         releaseQueue(threadID)
         scheduleQueue(threadID: threadID)
     }
+    /// The user's "Retry": connects the agent when it is offline or signed out, then releases the queue.
+    func retryQueue(threadID: String) async {
+        guard canChangeQueue(threadID), !queue(for: threadID).isEmpty else { return }
+        guard !isWorktreeMissing(forChat: threadID) else { markChatWorktreeMissing(threadID); return }
+        if let connection = connectionOfChat(threadID), !chatConnected(threadID) || !chatAuthenticated(threadID) { await connect(connection) }
+        resumeQueue(threadID: threadID)
+    }
+    /// The user's "Clear queue". A message that "Interrupt and send" chose stays, as in `removeQueuedMessage`.
+    func clearQueue(threadID: String) {
+        for message in queue(for: threadID) { removeQueuedMessage(message.id) }
+    }
+    /// The agent is connected and signed in: queues that waited only for that move again. A paused queue and a chat whose
+    /// last turn has an unknown outcome stay for the user (PERMISSIONS.md, invariant 13).
+    func wakeQueuedChats(for connection: AgentConnectionID) {
+        for id in Set(queuedMessages.map(\.threadID)) where connectionOfChat(id) == connection
+            && !isQueuePaused(threadID: id) && chat(id)?.turnInFlightID == nil {
+            scheduleQueue(threadID: id)
+        }
+    }
+    /// Why the chat's queue does not move; nil for an empty queue and while a turn or a send runs.
+    func queueWaitReason(for threadID: String) -> QueueWaitReasonCode? {
+        if isWorktreeMissing(forChat: threadID) { return .worktreeMissing }
+        guard let next = queuedMessages.first(where: { $0.threadID == threadID }) else { return nil }
+        if codingWorkerHoldsChat(threadID) { return .codingWorkerHoldsChat }
+        let run = runs[threadID] ?? ChatRunState()
+        if run.running || run.sending || run.priorityMessageID != nil { return nil }
+        if !chatIsAvailable(threadID) { return .chatUnavailable }
+        if isChangingChat(threadID) { return .isChangingChat }
+        if chat(threadID)?.takesMessages != true { return .chatNotAcceptingMessages }
+        if run.queuePaused { return .queuePaused }
+        if project(next.projectID) == nil { return .missingProject }
+        let agent = agentState(connectionOfChat(threadID))
+        if agent.connected && agent.authenticated { return .queueWaiting }
+        if agent.connecting { return .agentConnecting }
+        return agent.connected ? .authRequired : .agentOffline
+    }
+    /// Starts or ends the chat's waiting stretch after a change of its queue or run.
+    func updateQueueWait(_ threadID: String) {
+        guard queuedMessages.contains(where: { $0.threadID == threadID }), queueWaitReason(for: threadID) != nil else {
+            queueWaitStates.removeValue(forKey: threadID)?.alert.cancel()
+            return
+        }
+        guard queueWaitStates[threadID] == nil else { return }
+        let delay = queueWaitAlertDelay
+        queueWaitStates[threadID] = QueueWaitState(since: Date(), alert: Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            self?.alertQueueWait(threadID)
+        })
+    }
+    private func alertQueueWait(_ threadID: String) {
+        updateQueueWait(threadID)
+        // The queue of an archived chat waits because the user archived it.
+        guard let wait = queueWaitStates[threadID], let reason = queueWaitReason(for: threadID), !isArchived(threadID) else { return }
+        let id = "queue-wait:\(threadID):\(Int(wait.since.timeIntervalSince1970))"
+        AppLog.delivery.notice("Queue of chat \(threadID, privacy: .public) does not move: \(reason.rawValue, privacy: .public)")
+        postNotice(threadID: threadID, title: reason.localizedTitle(), identifier: id, body: reason.localizedHint())
+        mobileRemote.postPush(thread: threadID, id: id, subject: .queueWaiting(reason: reason))
+    }
+    func isWorktreeMissing(forChat id: String) -> Bool {
+        guard let chat = chat(id) else { return false }
+        return chat.isWorktreeMissing || chat.worktree.map { !FileManager.default.fileExists(atPath: $0.workingDirectory) } == true
+    }
+    func markMissingWorktreesOnLaunch() {
+        for chat in activeChats where !chat.isWorktreeMissing && isWorktreeMissing(forChat: chat.id) { markChatWorktreeMissing(chat.id) }
+    }
+    /// The chat's folder is gone, and nothing goes to the project folder instead. Queued messages and the `attempted` one are
+    /// not sent; their text is kept in `worktreeMissingClearedText`, and the user's own text also in an empty composer.
+    func markChatWorktreeMissing(_ id: String, attempted: String? = nil, origin: MessageOrigin = .user) {
+        guard let index = chatIndex(id) else { return }
+        if !state.chats[index].isWorktreeMissing {
+            state.chats[index].worktreeMissing = true
+            AppLog.lifecycle.notice("Worktree of chat \(id, privacy: .public) is missing")
+        }
+        lastDeliveryErrorCode[id] = QueueWaitReasonCode.worktreeMissing.rawValue
+        let queued = queue(for: id)
+        var unsent = queued.map { (text: $0.text, origin: $0.origin ?? .user) }
+        if let attempted, !attempted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { unsent.append((attempted, origin)) }
+        if !queued.isEmpty {
+            state.queuedMessages = queuedMessages.filter { $0.threadID != id }
+            runs[id]?.priorityMessageID = nil
+            runs[id]?.interruptedFor = nil
+            for message in queued {
+                closeQueueEdit(dequeued: message.id)
+                coordinator.forgetPage(for: message.id)
+            }
+        }
+        // A second attempt with the same text adds nothing.
+        for message in unsent {
+            let kept = worktreeMissingClearedText[id]
+            if kept == message.text || kept?.hasSuffix("\n\n" + message.text) == true { continue }
+            worktreeMissingClearedText[id] = [kept, message.text].compactMap { $0 }.joined(separator: "\n\n")
+        }
+        let own = unsent.filter { $0.origin == .user }.map(\.text).joined(separator: "\n\n")
+        if !own.isEmpty { updateDraft(chatID: id) { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? own : $0 } }
+        persist()
+        if !unsent.isEmpty {
+            let reason = QueueWaitReasonCode.worktreeMissing
+            error = reason.localizedHint()
+            postNotice(threadID: id, title: reason.localizedTitle(), identifier: "worktree-missing:" + id, body: reason.localizedHint())
+        }
+        mobileRemote.requestPublication(immediate: true)
+    }
     private func drainQueue(threadID: String) async {
         let run = runs[threadID] ?? ChatRunState()
+        if !run.running, !run.sending, isWorktreeMissing(forChat: threadID) {
+            markChatWorktreeMissing(threadID)
+            return
+        }
         guard !codingWorkerHoldsChat(threadID),
               chatIsAvailable(threadID), !isChangingChat(threadID), chat(threadID)?.takesMessages == true, !run.queuePaused, !run.running, !run.sending, chatConnected(threadID), chatAuthenticated(threadID),
               let next = queuedMessages.first(where: { $0.threadID == threadID }),
@@ -316,6 +429,7 @@ import AgentContract
         let nextProject = project
         _ = nextProject
         runs[threadID, default: ChatRunState()].sending = true
+        updateQueueWait(threadID)
         defer {
             runs[threadID, default: ChatRunState()].sending = false
             scheduleQueue(threadID: threadID)
@@ -353,6 +467,7 @@ import AgentContract
                       origin: next.origin ?? .user, coordinatorActionID: next.coordinatorActionID)
     }
     func scheduleQueue(threadID: String) {
+        updateQueueWait(threadID)
         let run = runs[threadID] ?? ChatRunState()
         guard !run.queuePaused, !run.running, !run.sending, !codingWorkerHoldsChat(threadID),
               queuedMessages.contains(where: { $0.threadID == threadID }) else { return }

@@ -1765,3 +1765,41 @@ private func storedClient(_ session: Data?) throws -> RemoteAPI {
         _ = try await model.executeRemote(makeCommand(chat: RemoteControl.accountLimitsChatPrefix + "unknown", input: "unknown"))
     }
 }
+
+@Test(.tags(.critical)) @MainActor func remoteQueueControlsAndMissingWorktreeWorkOffline() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let model = WorkspaceModel(store: AppStore(file: folder.appendingPathComponent("metadata.sqlite")), summaryResources: nil)
+    let project = Project(path: folder.path), owner = UUID().uuidString.lowercased(), device = UUID().uuidString.lowercased(), id = project.id.uuidString
+    model.state.projects = [project]
+    model.state.chats = ["a", "b"].map { Chat(id: $0, projectID: project.id, title: $0, model: "") }
+    model.state.queuedMessages = ["a", "b"].map { QueuedMessage(id: "local-user:" + $0, threadID: $0, projectID: project.id, text: "Queued " + $0, model: "", effort: "") }
+    model.pauseQueue("a", owner: .user)
+    func snapshot(_ chat: String) async throws -> RemoteChat {
+        try #require(await model.remoteSnapshot(projects: [id]).chats.first { $0.id == chat })
+    }
+
+    let paused = try await snapshot("a")
+    #expect(paused.queueWaitReasonCode == "queuePaused" && paused.queueWaitingSince != nil && paused.worktreeMissing == nil)
+    // Only a chat whose folder is gone is archived this way, and the chat column must name the same chat.
+    await #expect(throws: RemoteFailure.self) { try await model.executeRemote(.archiveChat(owner: owner, device: device, project: id, chat: "a")) }
+    var foreign = try RemoteCommand.clearQueue(owner: owner, device: device, project: id, chat: "a")
+    foreign.chat = RemoteControl.queueClearChatPrefix + "b"
+    await #expect(throws: RemoteFailure.self) { try await model.executeRemote(foreign) }
+    #expect(try await model.executeRemote(.clearQueue(owner: owner, device: device, project: id, chat: "a")) == "submitted")
+    #expect(model.queuedMessages.map(\.threadID) == ["b"])
+
+    model.state.chats[1].worktree = ChatWorktree(path: folder.appendingPathComponent("gone").path, branch: nil)
+    let send = RemoteCommand(owner: owner, device: device, project: id, chat: "b", kind: "send", text: "Look at /Users/someone/secret/a.png")
+    await #expect(throws: RemoteFailure.self) { try await model.executeRemote(send) }
+    #expect(model.queuedMessages.isEmpty && model.worktreeMissingClearedText["b"] == "Queued b\n\n" + send.text)
+    let missing = try await snapshot("b")
+    #expect(missing.worktreeMissing == true && missing.queueWaitReasonCode == "worktreeMissing" && missing.canQueue == false && missing.canInterrupt == false)
+    #expect(missing.worktreeMissingText == "Queued b\n\nLook at …/a.png")
+    #expect(WorkspaceModel.remoteUnsentText(String(repeating: "x", count: 5000)).count == RemoteChat.worktreeMissingTextLimit)
+    #expect(!WorkspaceModel.remoteUnsentText("In " + Locations.root.path + "/remote-inbox/1").contains(Locations.root.path))
+    await #expect(throws: RemoteFailure.self) { try await model.executeRemote(.retryQueue(owner: owner, device: device, project: id, chat: "b")) }
+    #expect(try await model.executeRemote(.archiveChat(owner: owner, device: device, project: id, chat: "b")) == "submitted")
+    #expect(model.isArchived("b"))
+}

@@ -1801,6 +1801,27 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         await fixture.finish()
     }
 
+    /// The worker's chat ends with its checkout; the user's chats in it stay and say that the folder is gone.
+    @Test func deletingACheckoutLeavesNoLiveChatInIt() async throws {
+        let fixture = try await Fixture(), executor = fixture.executor, model = fixture.model
+        let run = try await fixture.store(.quarantined, clone: true) { $0.quarantineReason = .testsFailed; $0.chatID = "worker" }
+        let clone = try #require(run.clonePath)
+        for id in ["worker", "joined", "own"] {
+            var chat = Chat(session: AgentSessionReference(connection: fixture.connection, nativeID: id), projectID: fixture.project.id, title: id, model: "")
+            chat.id = id; chat.worktree = ChatWorktree(path: clone + "/", branch: run.branch, existing: true)
+            if id != "own" { chat.autonomyBacklogItemKey = run.itemKey }
+            if id == "joined" { chat.userJoined = true }
+            model.state.chats.append(chat)
+        }
+        try await fixture.start()
+        // The engine does not confirm; the checkout goes anyway.
+        await fixture.agent.setArchive { _ in .unavailable }
+        try await executor.discardRun(run.runID)
+        #expect(!FileManager.default.fileExists(atPath: clone) && model.isArchived("worker"))
+        for id in ["joined", "own"] { #expect(!model.isArchived(id) && model.chat(id)?.isWorktreeMissing == true, "\(id)") }
+        await fixture.finish()
+    }
+
     @Test func fixAndMergeWithAgentSurfacesExplicitErrorAndLogsUIActionWhenBlocked() async throws {
         let fixture = try await Fixture(["BlockedItem"]), executor = fixture.executor, model = fixture.model
         let run = try await fixture.store(.quarantined, title: "BlockedItem", clone: true) {

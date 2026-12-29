@@ -117,7 +117,7 @@ describe('Composer and NewChatForm connector add-ons', () => {
     await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
 
     await act(async () => {
-      root.render(<Composer engine={engine} state={engine.getState()} device={device} chat={chat} />)
+      root.render(<Composer engine={engine} state={engine.getState()} device={device} chat={chat} onOpen={() => {}} />)
     })
 
     const roleTrigger = container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
@@ -153,7 +153,7 @@ describe('Composer and NewChatForm connector add-ons', () => {
     await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
 
     await act(async () => {
-      root.render(<Composer engine={engine} state={engine.getState()} device={device} chat={chat} />)
+      root.render(<Composer engine={engine} state={engine.getState()} device={device} chat={chat} onOpen={() => {}} />)
     })
 
     const roleChip = container.querySelector<HTMLSpanElement>('.composer-chips .chip')!

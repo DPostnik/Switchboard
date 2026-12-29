@@ -255,8 +255,30 @@ import AgentContract
                 }
             }
             return "submitted"
+        case RemoteControl.retryQueue:
+            let id = try remoteControlChat(command, control, prefix: RemoteControl.queueRetryChatPrefix)
+            guard !isWorktreeMissing(forChat: id) else { markChatWorktreeMissing(id); throw RemoteFailure.invalidCommand }
+            // Starting an agent takes seconds; the queue state reports the result.
+            Task { await retryQueue(threadID: id) }
+            return "submitted"
+        case RemoteControl.clearQueue:
+            clearQueue(threadID: try remoteControlChat(command, control, prefix: RemoteControl.queueClearChatPrefix))
+            try await store.save(state)
+            return "submitted"
+        case RemoteControl.archiveChat:
+            let id = try remoteControlChat(command, control, prefix: RemoteControl.archiveChatPrefix)
+            guard isWorktreeMissing(forChat: id), await archiveMissingWorktreeChat(id, source: .remote) else { throw RemoteFailure.invalidCommand }
+            return "submitted"
         default: throw RemoteFailure.invalidCommand
         }
+    }
+    /// The shared, active chat that a queue or archive control names. Its agent may be offline.
+    private func remoteControlChat(_ command: RemoteCommand, _ control: RemoteControl, prefix: String) throws -> String {
+        guard let id = control.chat, !id.isEmpty, command.chat == prefix + id, state.remoteProjectIDs.contains(command.project),
+              state.chats.contains(where: {
+                  $0.id == id && $0.projectID.uuidString == command.project && !$0.isArchived && !$0.isScheduledRecord
+              }) else { throw RemoteFailure.invalidCommand }
+        return id
     }
     func executeRemote(_ command: RemoteCommand) async throws -> String {
         try command.validate()
@@ -684,6 +706,14 @@ import AgentContract
                 AppLog.lifecycle.notice("Remote client updated handoff plan step config \(payload.stepID, privacy: .public) in \(payload.planID, privacy: .public)")
                 return "submitted"
             }
+        }
+        // Before the connection check: the refusal and the kept text must reach the client also while the agent is offline.
+        if ["send", "queue", "interrupt"].contains(command.kind),
+           ![RemoteCommand.queueRemovePrefix, RemoteCommand.queueEditPrefix, RemoteCommand.queuePromotePrefix].contains(where: { command.text.hasPrefix($0) }),
+           state.chats.contains(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && $0.takesMessages }),
+           isWorktreeMissing(forChat: command.chat) {
+            markChatWorktreeMissing(command.chat, attempted: command.text)
+            throw RemoteFailure.invalidCommand
         }
         guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && $0.takesMessages }),
               let project = state.projects.first(where: { $0.id == chat.projectID }),

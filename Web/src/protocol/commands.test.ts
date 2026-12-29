@@ -470,6 +470,22 @@ describe('handoff plan commands', () => {
     invalid(commands.handoffPlanStageNext(base, 'chat-1', { planID, stepID, summary: 'x'.repeat(2049) }))
   })
 
+  it.each([
+    ['retry_queue', 'queue-retry:', commands.retryQueue],
+    ['clear_queue', 'queue-clear:', commands.clearQueue],
+    ['archive_chat', 'archive-chat:', commands.archiveChat],
+  ] as const)('validates %s against its chat column', (action, prefix, make) => {
+    const command = make(base, 'chat-1')
+    expect(command.kind).toBe('control')
+    expect(command.chat).toBe(prefix + 'chat-1')
+    expect(JSON.parse(command.text)).toEqual({ action, chat: 'chat-1' })
+    validateCommand(command)
+    invalid({ ...command, chat: 'chat-1' })
+    invalid({ ...command, chat: prefix + 'chat-2' })
+    invalid({ ...command, text: JSON.stringify({ action }) })
+    invalid(make(base, ''))
+  })
+
   it('validates presence_heartbeat and set_idle_takeover_opt_out control commands', () => {
     const hb = commands.presenceHeartbeat(base, 'chat-1', true)
     expect(hb.kind).toBe('control')

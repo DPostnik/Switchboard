@@ -743,6 +743,11 @@ export interface RemoteWorkDetail {
   notFound?: boolean | null
 }
 
+/** Why a chat's queue does not move (`QueueWaitReasonCode` on the Mac); a newer Mac may send other codes. */
+export type QueueWaitReasonCode =
+  | 'worktreeMissing' | 'codingWorkerHoldsChat' | 'chatUnavailable' | 'isChangingChat' | 'chatNotAcceptingMessages' | 'queuePaused'
+  | 'missingProject' | 'agentConnecting' | 'agentOffline' | 'authRequired' | 'queueWaiting'
+
 export interface RemoteChat {
   /** The Overview coordinator started this chat. */
   launchedByCoordinator?: boolean | null
@@ -768,6 +773,14 @@ export interface RemoteChat {
   queue?: RemoteQueuedMessage[] | null
   queueCount?: number | null
   queuePaused?: boolean | null
+  /** Absent while the queue moves or is empty, and on older hosts. */
+  queueWaitReasonCode?: QueueWaitReasonCode | (string & {}) | null
+  /** ISO 8601 time since which the queue does not move. */
+  queueWaitingSince?: string | null
+  /** The chat's worktree folder is gone: the chat takes no messages, only `commands.archiveChat` or a new chat. */
+  worktreeMissing?: boolean | null
+  /** The unsent text of such a chat, without Mac folder paths and cut to 4000 characters. */
+  worktreeMissingText?: string | null
   canQueue?: boolean | null
   canInterrupt?: boolean | null
   skipVerifyBuild?: boolean | null

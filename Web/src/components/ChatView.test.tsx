@@ -320,6 +320,104 @@ describe('messages from the coordinator', () => {
   })
 })
 
+describe('a queue that does not move', () => {
+  let stored: Map<string, RemoteCommand>, current: RemoteChat, engine: Engine, root: Root, container: HTMLElement
+  const refresh = async () => {
+    await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+    await act(async () => root.render(<ChatView engine={engine} device={engine.getState().devices[0]} chatID="c" onOpen={() => {}} />))
+  }
+  const labels = () => [...container.querySelectorAll('.queue-wait-actions button')].map((item) => item.textContent)
+  const press = (label: string) => act(async () => [...container.querySelectorAll('button')].find((item) => item.textContent === label)!.click())
+  const waiting = (reason: string | null, fields: Partial<RemoteChat> = {}): RemoteChat =>
+    ({ ...chat('c', 'Done'), queue: [{ id: 'q', text: 'Next' }], queueCount: 1, queueWaitReasonCode: reason, ...fields })
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    localStorage.clear()
+    setLanguage('en')
+    stored = new Map()
+    engine = testEngine(() => [current], stored)
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove(); setLanguage('en') })
+
+  const hints: [string, string, string, boolean][] = [
+    ['codingWorkerHoldsChat', 'кодер закончит', 'coding worker finishes', false],
+    ['chatUnavailable', 'нет доступной сессии', 'no available agent session', false],
+    ['isChangingChat', 'пока чат архивируется', 'while the chat is being archived', false],
+    ['chatNotAcceptingMessages', 'из архива', 'from the archive', false],
+    ['queuePaused', 'Повтори отправку', 'Retry the queue', true],
+    ['missingProject', 'Проекта этого сообщения', 'project of this message', false],
+    ['agentConnecting', 'Агент подключается', 'agent is connecting', false],
+    ['agentOffline', 'Агент не подключён', 'agent is not connected', true],
+    ['authRequired', 'Войди в аккаунт', 'Sign in to the agent', true],
+    ['queueWaiting', 'ещё не отправлено', 'has not been sent yet', true],
+    ['futureReason', 'Очередь ждёт', 'queue is waiting', false],
+  ]
+  it.each(hints)('explains %s in both languages', async (reason, ru, en, retry) => {
+    current = waiting(reason)
+    for (const [language, text, actions] of [['ru', ru, ['Повторить', 'Отменить очередь']], ['en', en, ['Retry', 'Clear queue']]] as const) {
+      setLanguage(language)
+      await refresh()
+      expect(container.querySelector('.queue-wait-hint')?.textContent).toContain(text)
+      expect(labels()).toEqual(retry ? actions : actions.slice(1))
+    }
+  })
+
+  it('explains a missing worktree once, in the card that replaces the composer', async () => {
+    current = waiting('worktreeMissing')
+    for (const [language, text] of [['ru', 'Рабочая папка этого чата'], ['en', "This chat's working folder"]] as const) {
+      setLanguage(language)
+      await refresh()
+      expect(container.querySelector('.worktree-missing-hint')?.textContent).toContain(text)
+      expect(container.querySelector('.queue-wait')).toBeNull()
+      expect(container.querySelector('.composer')).toBeNull()
+    }
+  })
+
+  it('shows no hint for a moving queue and one for a paused queue without a code', async () => {
+    current = waiting(null)
+    await refresh()
+    expect(container.querySelector('.queue-wait')).toBeNull()
+    current = waiting(null, { queuePaused: true })
+    await refresh()
+    expect(container.querySelector('.queue-wait-hint')?.textContent).toBe(s('queueWaitPaused'))
+    current = waiting('queueWaiting', { queue: [{ id: 'q', text: 'Next', claimed: true }] })
+    await refresh()
+    expect(labels()).toEqual(['Retry'])
+  })
+
+  it.each([['Retry', 'retry_queue', 'queue-retry:c'], ['Clear queue', 'clear_queue', 'queue-clear:c']])('sends %s once and shows its status', async (label, action, column) => {
+    current = waiting('agentOffline')
+    await refresh()
+    await press(label)
+    await press(label)
+    expect([...stored.values()].map((command) => [command.kind, command.chat, JSON.parse(command.text)])).toEqual([['control', column, { action, chat: 'c' }]])
+    expect(container.querySelector('.queue-wait .status-line')?.textContent).toBe(`${label}: ${s('statusPending')}`)
+    for (const [id, command] of stored) stored.set(id, { ...command, status: 'rejected' })
+    await refresh()
+    expect(container.querySelector('.queue-wait .status-line')?.textContent).toBe(`${label}: ${s('statusRejected')}`)
+    expect([...container.querySelectorAll<HTMLButtonElement>('.queue-wait-actions button')].some((item) => item.disabled)).toBe(false)
+  })
+
+  it('moves a refused message into the recovery card and offers no way to send it again', async () => {
+    current = { ...chat('c', 'Done'), canQueue: true }
+    await refresh()
+    await act(async () => { await engine.perform((id) => commands.send({ owner: id, device: deviceID, project }, 'c', 'Refused text')) })
+    for (const [id, command] of stored) stored.set(id, { ...command, status: 'rejected' })
+    await refresh()
+    const texts = () => [...container.querySelectorAll('button')].map((item) => item.textContent)
+    expect(texts()).toContain(s('sendAgain'))
+    current = { ...current, canQueue: false, queueWaitReasonCode: 'worktreeMissing', worktreeMissing: true, worktreeMissingText: 'Refused text' }
+    await refresh()
+    expect(container.querySelector('textarea')!.value).toBe('Refused text')
+    expect(texts()).not.toContain(s('sendAgain'))
+    expect(texts()).not.toContain(s('returnToComposer'))
+    expect(stored.size).toBe(1)
+  })
+})
+
 describe('clean chat and explicit project of a new chat', () => {
   let root: Root, container: HTMLElement
   const matchMedia = window.matchMedia

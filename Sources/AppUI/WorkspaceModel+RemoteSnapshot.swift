@@ -36,6 +36,10 @@ struct RemoteChatCacheKey: Equatable {
     var queue: [RemoteQueuedMessage]?
     var queueCount: Int?
     var queuePaused: Bool?
+    var queueWaitReasonCode: String?
+    var queueWaitingSince: Date?
+    var worktreeMissing: Bool
+    var worktreeMissingText: String?
     var canQueue: Bool
     var canInterrupt: Bool
     var state: RemoteChatState
@@ -222,7 +226,8 @@ struct RemoteChatCacheKey: Equatable {
             )
             let remoteBackgroundTasks = compactTasks.isEmpty ? nil : compactTasks
             let state = remoteState(chat, stateContext)
-            let work = remoteWorkState(chat, pending: chatPending, queued: chatQueued, claimed: claimed, run: run ?? ChatRunState())
+            let waitReason = queueWaitReason(for: chat.id), worktreeMissing = waitReason == .worktreeMissing
+            let work = remoteWorkState(chat, worktreeMissing: worktreeMissing, pending: chatPending, queued: chatQueued, claimed: claimed, run: run ?? ChatRunState())
             let cacheKey = RemoteChatCacheKey(
                 chat: chat,
                 isWebVisible: isWebVisible,
@@ -248,6 +253,10 @@ struct RemoteChatCacheKey: Equatable {
                 queue: work.queue,
                 queueCount: work.queueCount,
                 queuePaused: work.queuePaused,
+                queueWaitReasonCode: waitReason?.rawValue,
+                queueWaitingSince: waitReason == nil ? nil : queueWaitStates[chat.id]?.since,
+                worktreeMissing: worktreeMissing,
+                worktreeMissingText: worktreeMissing ? worktreeMissingClearedText[chat.id].map(Self.remoteUnsentText) : nil,
                 canQueue: work.canQueue,
                 canInterrupt: work.canInterrupt,
                 state: state
@@ -306,6 +315,10 @@ struct RemoteChatCacheKey: Equatable {
             remote.queue = work.queue
             remote.queueCount = work.queueCount
             remote.queuePaused = work.queuePaused
+            remote.queueWaitReasonCode = cacheKey.queueWaitReasonCode
+            remote.queueWaitingSince = cacheKey.queueWaitingSince.map { Self.remoteTimestampFormatter.string(from: $0) }
+            if worktreeMissing { remote.worktreeMissing = true }
+            remote.worktreeMissingText = cacheKey.worktreeMissingText
             remote.canQueue = work.canQueue
             remote.canInterrupt = work.canInterrupt
             remote.state = state
@@ -611,7 +624,7 @@ struct RemoteChatCacheKey: Equatable {
     }
     /// Pending questions and forms, the desktop queue and whether the phone may queue or interrupt-and-send now.
     /// The host withdraws the phone actions while the cloud schema cannot carry them.
-    private func remoteWorkState(_ chat: Chat, pending chatPending: [PendingAction], queued: [QueuedMessage],
+    private func remoteWorkState(_ chat: Chat, worktreeMissing: Bool, pending chatPending: [PendingAction], queued: [QueuedMessage],
                                  claimed: Set<String>, run: ChatRunState) -> RemoteWorkState {
         let interactions = chatPending.compactMap { RemoteInteraction($0.interaction) }
         var queue: [RemoteQueuedMessage]?
@@ -627,7 +640,7 @@ struct RemoteChatCacheKey: Equatable {
             // A priority message pauses the queue only until its interruption completes.
             if run.queuePaused && run.priorityMessageID == nil && !run.sending { queuePaused = true }
         }
-        let open = !chat.isScheduledRecord && chat.takesMessages && chatIsAvailable(chat.id) && !isChangingChat(chat.id)
+        let open = !worktreeMissing && !chat.isScheduledRecord && chat.takesMessages && chatIsAvailable(chat.id) && !isChangingChat(chat.id)
             && chatConnected(chat.id) && chatAuthenticated(chat.id)
         let canInterrupt = open && !run.sending && run.priorityMessageID == nil
             && (run.running ? run.turnID != nil : isCodingWorkerActive(chatID: chat.id))
@@ -639,6 +652,15 @@ struct RemoteChatCacheKey: Equatable {
             canQueue: open,
             canInterrupt: canInterrupt
         )
+    }
+    private static let macPath = try? NSRegularExpression(pattern: #"/(?:Users|Volumes|private|var|tmp)/(?:[^\s/"'`]+/)*([^\s/"'`]*)"#)
+    /// Unsent text for the web: a Mac path, such as one of a received attachment, keeps only its last component.
+    static func remoteUnsentText(_ text: String) -> String {
+        guard let macPath else { return "" }
+        // The app's own folder has a space in its name, where the pattern would stop.
+        let text = text.replacingOccurrences(of: Locations.root.path, with: "/Users")
+        let clean = macPath.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "…/$1")
+        return String(clean.prefix(RemoteChat.worktreeMissingTextLimit))
     }
     static func projectAddOns(_ project: Project) -> Set<RoleAddOn> { Set((project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:))) }
     static func remoteAddOnIDs(_ addOns: Set<RoleAddOn>) -> [String] { RoleAddOn.allCases.filter(addOns.contains).map(\.rawValue) }

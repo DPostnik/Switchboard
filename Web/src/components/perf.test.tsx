@@ -460,7 +460,7 @@ describe('Wave 4B: Web rendering, block Markdown LRU, Sidebar timers & Composer 
       const { engine } = makeSubscribableEngine(state, { latestUpload })
 
       await act(async () => {
-        root.render(<Composer engine={engine} state={state} device={device} chat={chat} />)
+        root.render(<Composer engine={engine} state={state} device={device} chat={chat} onOpen={() => {}} />)
         await Promise.resolve()
       })
       expect(latestUpload).toHaveBeenCalledTimes(1)
@@ -556,7 +556,7 @@ describe('Renders limited to what changed', () => {
       const device = makeDevice(5)
       const state = makeState(device, [])
       const { engine } = makeSubscribableEngine(state)
-      act(() => root.render(<Composer engine={engine} state={state} device={device} chat={device.snapshot.chats[0]!} />))
+      act(() => root.render(<Composer engine={engine} state={state} device={device} chat={device.snapshot.chats[0]!} onOpen={noop} />))
       const spies = [window, viewport].flatMap((target) => [vi.spyOn(target, 'addEventListener'), vi.spyOn(target, 'removeEventListener')])
       const field = container.querySelector<HTMLTextAreaElement>('textarea.composer-input')!
       const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!

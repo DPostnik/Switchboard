@@ -1104,6 +1104,12 @@ button:disabled { cursor: default; }
 }
 .action-note { font-size: var(--fs-caption); color: var(--attention-ink); }
 .action-buttons { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+/* Calm: nothing is lost, and the card stands where the composer was. */
+.worktree-missing { background: var(--subtle); border-color: var(--border); overflow-wrap: anywhere; }
+.worktree-missing .action-icon, .worktree-missing .action-note { color: var(--ink-soft); }
+.worktree-missing-hint { font-size: var(--fs-ui); color: var(--ink-soft); }
+.worktree-missing-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.worktree-missing .field-input { background: var(--surface); }
 .action-scroll { max-height: min(320px, 40vh); overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
 .action-message { white-space: pre-wrap; }
 .question-block { display: flex; flex-direction: column; gap: 6px; }
@@ -1249,6 +1255,10 @@ button:disabled { cursor: default; }
 .queue-edit-input { padding: 7px 10px; background: var(--surface); min-height: 52px; }
 .queue-edit-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .queue-edit-actions .button { min-height: 28px; padding: 4px 12px; }
+.queue-wait { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 0 2px; }
+.queue-wait-hint { flex: 1 1 220px; min-width: 0; font-size: var(--fs-caption); color: var(--ink-soft); overflow-wrap: anywhere; }
+.queue-wait-actions { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.queue-wait > .status-line, .queue-wait > .banner { flex-basis: 100%; min-width: 0; }
 .queue-more { font-size: var(--fs-caption); color: var(--muted); padding: 0 2px; }
 
 /* Composer: T3 Code geometry (16 px radius, surface card, crisp 1 px border, focus ring) */
@@ -1586,6 +1596,7 @@ button:disabled { cursor: default; }
   .action-card { padding: 12px 13px; }
   .action-buttons { flex-direction: column-reverse; }
   .action-buttons .button { width: 100%; min-height: 38px; }
+  .queue-wait-actions .button, .worktree-missing .action-buttons .button { min-height: 44px; }
   .handoff-controls .chip,
   .handoff-plan-review-controls .chip { max-width: 100%; }
   .handoff-plan-step-toggle { min-height: 36px; }

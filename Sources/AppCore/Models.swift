@@ -261,6 +261,9 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     /// The chat works in its own git worktree instead of the project folder (`workingDirectory(in:)`); nil for the
     /// project folder.
     public var worktree: ChatWorktree?
+    /// The worktree's folder was deleted: the chat takes no messages and is never moved to the project folder.
+    public var worktreeMissing: Bool?
+    public var isWorktreeMissing: Bool { worktreeMissing == true }
     /// The user's current or last job for this chat ("done when" criterion and status); nil until one is started.
     public var job: ChatJob?
     /// Persistent stage-by-stage progress for `/cross-review`, surviving turn stops and app restarts.
@@ -409,6 +412,43 @@ public enum QueuePauseOwner: String, Codable, Hashable, Sendable, UnknownToleran
     case user, coordinator, appError
     public static var unknownFallback: Self { .user }
 }
+/// Why a chat's queued messages do not go out. The raw values are part of the web protocol.
+public enum QueueWaitReasonCode: String, CaseIterable, Codable, Sendable {
+    case worktreeMissing, codingWorkerHoldsChat, chatUnavailable, isChangingChat, chatNotAcceptingMessages, queuePaused
+    case missingProject, agentConnecting, agentOffline, authRequired, queueWaiting
+
+    public func localizedTitle(language: AppLanguage = L10n.language) -> String {
+        switch self {
+        case .worktreeMissing: L10n.text("Рабочая папка чата удалена", "The chat's folder was deleted", language: language)
+        case .codingWorkerHoldsChat: L10n.text("Очередь ждёт кодера", "The queue waits for the coding worker", language: language)
+        case .chatUnavailable: L10n.text("Чат недоступен", "The chat is unavailable", language: language)
+        case .isChangingChat: L10n.text("Чат изменяется", "The chat is changing", language: language)
+        case .chatNotAcceptingMessages: L10n.text("Чат не принимает сообщения", "The chat does not accept messages", language: language)
+        case .queuePaused: L10n.text("Очередь на паузе", "The queue is paused", language: language)
+        case .missingProject: L10n.text("Проект не найден", "The project was not found", language: language)
+        case .agentConnecting: L10n.text("Агент подключается", "The agent is connecting", language: language)
+        case .agentOffline: L10n.text("Агент не подключён", "The agent is not connected", language: language)
+        case .authRequired: L10n.text("Нужен вход в аккаунт агента", "Agent sign-in required", language: language)
+        case .queueWaiting: L10n.text("Сообщение ждёт в очереди", "A message waits in the queue", language: language)
+        }
+    }
+    public func localizedHint(language: AppLanguage = L10n.language) -> String {
+        switch self {
+        case .worktreeMissing: L10n.text("Рабочая папка этого чата (worktree) удалена. Сообщения не отправлены, их текст сохранён. Архивируй чат или начни новый чат с этим текстом.",
+                                         "This chat's working folder (worktree) was deleted. The messages were not sent; their text is kept. Archive the chat or start a new chat with this text.", language: language)
+        case .codingWorkerHoldsChat: L10n.text("Сообщение уйдёт, когда кодер закончит или остановится.", "The message goes out when the coding worker finishes or stops.", language: language)
+        case .chatUnavailable: L10n.text("У чата нет доступной сессии агента. Отмени очередь и начни новый чат.", "The chat has no available agent session. Clear the queue and start a new chat.", language: language)
+        case .isChangingChat: L10n.text("Сообщение подождёт, пока чат архивируется, удаляется или настраивается.", "The message waits while the chat is being archived, deleted or configured.", language: language)
+        case .chatNotAcceptingMessages: L10n.text("Верни чат из архива, чтобы отправить сообщение.", "Restore the chat from the archive to send the message.", language: language)
+        case .queuePaused: L10n.text("Повтори отправку или отмени очередь.", "Retry the queue or clear it.", language: language)
+        case .missingProject: L10n.text("Проекта этого сообщения больше нет. Отмени очередь.", "The project of this message no longer exists. Clear the queue.", language: language)
+        case .agentConnecting: L10n.text("Сообщение уйдёт, когда агент подключится.", "The message goes out when the agent connects.", language: language)
+        case .agentOffline: L10n.text("Подключи агента или повтори отправку.", "Connect the agent or retry the queue.", language: language)
+        case .authRequired: L10n.text("Войди в аккаунт агента на Mac, затем повтори отправку.", "Sign in to the agent on the Mac, then retry the queue.", language: language)
+        case .queueWaiting: L10n.text("Сообщение ещё не отправлено. Повтори отправку или отмени очередь.", "The message has not been sent yet. Retry the queue or clear it.", language: language)
+        }
+    }
+}
 /// A message the coordinator sent to a chat, saved before it goes out (`AppStore.recordCoordinatorSent`), so the chat's
 /// history can be attributed even when the engine returns the message without its note.
 public struct CoordinatorSentMessageRecord: Codable, Hashable, Sendable {
@@ -553,6 +593,8 @@ public struct SavedState: Codable, Sendable {
     public var queuedMessages: [QueuedMessage]?
     /// Chat ID -> who paused its queue; a paused queue without an entry is the user's.
     public var queuePauseOwners: [String: QueuePauseOwner]?
+    /// Chat ID -> unsent text of a chat whose worktree is gone; it outlives a restart because the queue no longer holds it.
+    public var worktreeMissingClearedText: [String: String]?
     /// Custom roles; presets always exist.
     public var roles: AgentRoleCatalog?
     /// Set once the legacy access modes were mapped to roles.
