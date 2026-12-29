@@ -69,8 +69,8 @@ public enum BrowserGuidance {
         ToolSpec(tool: "browser_eval", topLevelKeys: ["session", "expectedURL", "expression", "timeout"],
                  shape: "browser_eval: {\"session\":\"...\",\"expectedURL\":\"...\",\"expression\":\"...\",\"timeout\":5}"),
         ToolSpec(tool: "browser_assist", topLevelKeys: ["action", "session", "reason", "seconds"],
-                 shape: "browser_assist: {\"action\":\"park|status|wait|resume\",\"session\":\"...\",\"reason\":\"...\"}"),
-        ToolSpec(tool: "browser_close", topLevelKeys: ["session"], shape: "browser_close: {\"session\":\"...\"}"),
+                 shape: "browser_assist: {\"action\":\"park|status|wait|resume|close\",\"session\":\"...\",\"reason\":\"...\"}"),
+        ToolSpec(tool: "browser_close", topLevelKeys: ["session", "closeBrowser"], shape: "browser_close: {\"session\":\"...\",\"closeBrowser\":true}"),
     ]
 
     static func renderCheatSheet(_ specs: [ToolSpec]) -> String {
@@ -109,9 +109,9 @@ public enum BrowserGuidance {
         let sheet = renderCheatSheet(browserSpecs)
         return """
             Built-in browser (`switchboard_browser`):
-            - DOM first: use `browser_cards`, `browser_read(mode="tree", filter="interactive")`, `browser_find`, and `browser_read(mode="inspect", selector=...)` instead of `browser_eval`.
-            - Keep `browser_eval` short and non-blocking: never await navigation or dynamic iframes in it or run two in parallel.
-            - Use `changes` returned by `browser_input` instead of extra reads. Screenshots (`media_*.jpg`) cost 2 turns: only for canvas or visual checks. Upload files via `browser_input(action="upload")`. Close tabs with `browser_close`.
+            - DOM first: `browser_cards`, `browser_read(mode="tree", filter="interactive")`, `browser_find`, and `browser_read(mode="inspect", selector=...)` instead of `browser_eval`.
+            - Keep `browser_eval` short: never await navigation or iframes or run two in parallel.
+            - Use `changes` from `browser_input`, not extra reads. Screenshots (`media_*.jpg`) cost 2 turns: only for canvas or visual checks. Upload via `browser_input(action="upload")`. When done, always call `browser_close` (`closeBrowser` quits Chrome).
             - Cheat-sheet `ServerName="switchboard_browser"`:
             \(sheet)
             """

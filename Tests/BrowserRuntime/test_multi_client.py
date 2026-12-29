@@ -433,6 +433,44 @@ class MultiClientTests(unittest.TestCase):
         dispatch.assert_not_called()
         self.assertIn('was removed', client.wire.send.call_args.args[0]['error'])
 
+    def test_closing_a_parked_tab_or_the_browser_updates_the_idle_quit(self):
+        close = {'name': 'browser_assist', 'arguments': {'action': 'close', 'session': 's'}}
+        for message, result, live, expected in (
+                (close, {'closed': True}, None, 'scheduled'),
+                (close, {'closed': True}, 'own tab', 'kept'),
+                (close, {'closed': True, 'browserQuit': 'none'}, None, 'none'),
+                ({'name': 'browser_close', 'arguments': {'closeBrowser': True}}, {'closed': True, 'browserQuit': 'quit'}, None, 'quit')):
+            with self.subTest(expected=expected):
+                executor = broker.Executor(self.root)
+                browser = Mock(failed=False, uncertain=False, workspace=None)
+                browser.live_session.return_value = live
+                browser.quit_idle_chrome.return_value = 'idle'
+                browser.kept_reason.return_value = {'keptReason': 'other_task'}
+                client = broker.Client(Mock(), browser, 'en')
+                client.wire.send.side_effect = lambda _: executor.stopped.set()
+                pending = executor.idle_quit = (time.monotonic() + 60, browser)
+                executor.jobs.put((client, {'id': 1, **message}))
+                with patch.object(server, 'dispatch', return_value=result):
+                    executor.run_jobs()
+                self.assertEqual(client.wire.send.call_args.args[0]['result']['browserQuit'], expected)
+                self.assertEqual(json.loads((self.root / 'idle-quit.json').read_text())['state'], expected)
+                self.assertFalse(executor.fence.exists())
+                if expected in ('quit', 'none'):
+                    self.assertIsNone(executor.idle_quit)
+                elif expected == 'scheduled':
+                    self.assertIsNot(executor.idle_quit, pending)
+
+    def test_close_browser_waits_for_the_other_task_and_needs_no_session(self):
+        self.start_executor()
+        a, b = self.client(), self.client()
+        self.opened(a)
+        second = self.opened(b)
+        refused = self.call(a, 'browser_close', closeBrowser=True)
+        self.assertIn('Another task', refused['content'][0]['text'])
+        self.assertFalse((self.root / 'executor-in-flight.json').exists())
+        self.result(b, 'browser_close', session=second['session'])
+        self.assertEqual(self.result(a, 'browser_close', closeBrowser=True)['browserQuit'], 'none')  # The fake has no Chrome.
+
     def test_unknown_action_fences_all_clients_and_survives_executor_restart(self):
         self.start_executor()
         a, b = self.client(), self.client()

@@ -135,6 +135,7 @@ public enum AgentAutonomy {
             Browsers in Switchboard:
             - “Main browser” (“primary browser”, “my browser”, “regular Chrome”, «основной браузер») is the user's everyday browser with their tabs and sign-ins. “Agent browser” («агентный браузер») is Switchboard's isolated browser.
             \(rules)
+            - Always close the agent browser when you finish with it or the user asks: `browser_close` with `closeBrowser: true` quits this chat's Chrome; `browser_assist` `action=close` closes a parked tab nobody needs.
             """
     }
 

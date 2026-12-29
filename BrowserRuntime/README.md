@@ -189,12 +189,12 @@ upload roots, import permissions and action journals still apply.
 | `browser_read`, `browser_find`, `browser_screenshot`, `browser_verify`, `browser_snapshot`, `browser_logs` | yes | no | Fixed observations; no caller-provided scripts or input events. |
 | `browser_status` | yes | no | Local metrics/checkpoint only; also `openWorldHint=false`. |
 | `browser_open` | no | no | Creates and navigates an agent-owned tab. |
-| `browser_assist` | no | no | Changes who owns a tab; never sends input to the page or closes it. |
+| `browser_assist` | no | no | Changes who owns a tab; never sends input to the page. `action=close` closes only a tab this chat parked. |
 | `browser_cards` | no | no | Scrolls the owned page and can trigger lazy loading. |
 | `browser_input`, `browser_action`, `browser_next` | no | yes | Their general action surface can submit data or trigger site behavior. |
 | `browser_eval` | no | yes | Arbitrary page JavaScript can mutate the page or make network requests. |
 | `browser_import_session` | no | yes | Replace browser authentication/storage state. |
-| `browser_close` | no | yes | Can discard unsaved tab state; failure recovery can close the chat's browser. |
+| `browser_close` | no | yes | Can discard unsaved tab state; `closeBrowser=true` and failure recovery quit the chat's browser. |
 
 Every external-page tool keeps `openWorldHint=true`. There is no heuristic that
 relabels an eval expression or an input action as read-only. Inspect mode is a
@@ -307,7 +307,10 @@ The independent unit in this release is a Switchboard chat.
 Settings → Browser controls the maximum number of open managed environment
 browsers (default 2, range 1–8). It applies once chats are idle. Admission is
 serialized only during startup. At the limit, a new open is rejected before any
-page action; it is not queued or replayed. Existing browsers are never evicted.
+page action; it is not queued or replayed. Before that, a browser of another chat that already
+waits for its idle quit (`idle-quit.json` `scheduled`) and has only blank tabs is quit early
+(`reclaimed_for_limit`), under that chat's `operation.lock`. A busy browser, one with any page,
+an unknown outcome or a profile under the user's control is never evicted.
 Quit an unused browser with Cmd+Q or use the chat's Browser → Close browser menu.
 Closing only a tab/window may leave Chrome running. Previously opened legacy
 browsers are not included in this environment limit.
@@ -395,7 +398,8 @@ A Claude or Codex restart ends the MCP connection; the executor records the sess
 `disconnected`, and the new connection owns no tab. `browser_close` with the token of
 such an earlier session of the same chat (proved by the record in this chat's root,
 known outcome only) closes its tab by the recorded target ID, together with any other
-dead tab of the chat, one request each and never retried. It returns
+dead tab of the chat, one request each and never retried (a normal `browser_close` also closes
+those dead tabs). It returns
 `earlierSession: true`, then quits the chat's Chrome when only blank tabs remain. It
 never launches Chrome; when Chrome has already exited it returns `browserQuit: none`.
 Live sessions of the chat, unknown outcomes and malformed tokens still get
@@ -412,6 +416,17 @@ session marker; only when there is none does it create a tab. On macOS a new tab
 open a new window and bring Chrome for Testing to the front, which left full-screen
 apps and handed focus to Switchboard once Chrome was hidden again. Chrome also starts
 through LaunchServices with `open -g -j -n` (background, hidden, own instance).
+
+Closing the browser on purpose (2026-12-29). `browser_close closeBrowser=true` quits this chat's
+Chrome at once with every tab left in it: unknown, task and parked ones. `session` is optional
+then, so it also works after an agent restart or a compaction; a wrong token of a client that owns
+a tab is refused. Another live task of the chat blocks it. It never launches Chrome. The intent
+(`manual-close.json`, shared with the app's Close browser) is stored before one graceful close,
+only the process exit confirms it (`browserQuit: quit`, `parkedTabsClosed`), and an unconfirmed
+exit leaves the failed state: a later `browser_close` only waits for the exit and sends nothing.
+Without a running Chrome it returns `browserQuit: none`. Blank tabs include an empty address and
+`about:blank` or the new-tab page with a query or fragment (a leftover session marker,
+`about:blank#blocked`).
 
 Reliable idle quit and its outcome (2026-12-22). When a chat's CLI ends, the app sends the
 executor SIGTERM and, after 2 s, SIGKILL. The handler now wakes the accept loop, so the
@@ -430,10 +445,10 @@ every running agent Chrome every 10 s, after each turn even while it is in the b
 `--close-task-tabs` after 3 minutes without use, for every chat, routine or deleted chat. While the chat
 works (turn, sub-agent, background task, cross-review or coding worker) they count from the last tool
 call: the executor touches `last-call` after every call, so each call extends them. After that they count
-from the end of the work. A request that waits for the user's
+from the end of the work, or from a later call of a turn too short for the app to see. A request that waits for the user's
 answer holds the browser. A Chrome that has only blank tabs left (after `browser_close`)
-does not wait for that or for the 90 s: 10 s after the last work the app calls `--close-if-idle`, once. Keyboard or mouse input in that Chrome moves the deadline to
-10 minutes after the input, without an upper limit. The clock lives in
+does not wait for that or for the 90 s: 10 s after the last work the app calls `--close-if-idle`, once. Keyboard or mouse input in that Chrome moves the 3-minute deadline to
+10 minutes after the input, without an upper limit, and the blank-tabs quit to 30 s after it. The clock lives in
 the app, so a killed executor does not matter; after an app restart it starts anew, and while the app is
 not running nothing closes. An agent that is still connected finds its tab closed (not an unknown
 outcome) and opens the page again with `browser_open`.
@@ -453,6 +468,9 @@ waiting, so nothing closes during a tool call (`code: busy`, nothing sent). A cl
 it. When only blank tabs remain, Chrome quits and frees its slot, unless an unknown outcome is
 fenced. `--close-task-tabs`, the app's limit for unused browsers (above), closes recorded task tabs
 with a known outcome and keeps parked tabs and tabs of a person.
+`action=close` lets the agent close a parked tab nobody needs (`closed_by_agent`), from any
+connection of the chat and without Done, with the same `close_uncertain` rule; then the executor
+schedules the idle quit as after `browser_close`. `browser_close` with a parked session stays refused.
 `browser_close` after an unknown outcome still quits the chat's Chrome, parked tabs included.
 
 Aborted `browser_open` (2026-10-29). When the agent's client aborts a silent

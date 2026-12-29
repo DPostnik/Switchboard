@@ -56,6 +56,13 @@ import Testing
     #expect(deadline(minutes(55)) == minutes(65))
 }
 
+@Test func blankChromeWaitsOnlyForFreshInput() {
+    let ended = Date(timeIntervalSince1970: 1_000_000)
+    #expect(BrowserWaitLimit.blankDeadline(since: ended, lastActivity: nil) == ended.addingTimeInterval(10))
+    #expect(BrowserWaitLimit.blankDeadline(since: ended, lastActivity: ended.addingTimeInterval(-120)) == ended.addingTimeInterval(10))
+    #expect(BrowserWaitLimit.blankDeadline(since: ended, lastActivity: ended.addingTimeInterval(5)) == ended.addingTimeInterval(35))
+}
+
 @Test func clockBelongsToOneParkingOfTheTab() throws {
     let tab = ParkedTab(session: String(repeating: "a", count: 32), environment: UUID(), site: "jobs.test", reason: "CAPTCHA",
                         parkedAt: Date(timeIntervalSince1970: 1000), parkId: "0123456789abcdef")

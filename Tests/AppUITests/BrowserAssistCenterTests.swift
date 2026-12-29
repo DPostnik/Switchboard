@@ -218,6 +218,38 @@ import Testing
     await clock.expectOneClose()
 }
 
+@Test @MainActor func aTurnBetweenTwoLooksOfTheMonitorGetsIdleCleanupAgain() async throws {
+    let fixture = try AssistFixture(answer: #"{"running": true, "kept": true}"#)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let clock = IdleClock(fixture)
+    func blanks() -> Int { fixture.requests.count - clock.closes.count }
+    clock.tick(0); clock.tick(0.2); clock.tick(3)
+    #expect(await fixture.eventually { blanks() == 1 && clock.closes.count == 1 })
+    // The chat never looked busy, but its browser was called at 5 min.
+    clock.tick(5.1, call: 5)
+    try await clock.expectNoSecondClose()
+    #expect(blanks() == 1)
+    clock.tick(5.2, call: 5); clock.tick(8, call: 5)
+    #expect(await fixture.eventually { blanks() == 2 && clock.closes.count == 2 })
+}
+
+@Test @MainActor func oldInputDoesNotHoldABlankChromeButHoldsAPage() async throws {
+    let fixture = try AssistFixture(answer: #"{"running": true, "kept": true}"#)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let clock = IdleClock(fixture)
+    fixture.center.inputAge = { _ in 0 }
+    clock.tick(0)
+    fixture.center.inputAge = { _ in nil }
+    clock.tick(0.4)
+    try await clock.expectNoClose()
+    #expect(fixture.requests.isEmpty)
+    clock.tick(0.5); clock.tick(9.9)
+    #expect(await fixture.eventually { fixture.requests.count == 1 })
+    #expect(fixture.requests.first?.contains("--close-if-idle") == true)
+    clock.tick(10)
+    await clock.expectOneClose()
+}
+
 @Test @MainActor func tabParkedAgainStartsWithANewClock() async throws {
     let fixture = try AssistFixture(answer: #"{"state": "waiting"}"#)
     defer { try? FileManager.default.removeItem(at: fixture.root) }

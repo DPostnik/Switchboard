@@ -3,7 +3,7 @@
 `<browser root>/assist/<session>.json` belongs to this runtime: every write happens under the
 environment's operation.lock. `<session>.app.json` belongs to the app: "Done", user activity and the
 deadline. The app owns the clock and asks chrome_host.py to close a tab, so a tab never closes during
-a tool call. This module never launches Chrome.
+a tool call of another one. The agent may close a tab it no longer needs with action=close. This module never launches Chrome.
 """
 import json
 from pathlib import Path
@@ -76,7 +76,7 @@ def purge(root, now=None):
         entry = read(path) if SESSION.fullmatch(path.stem) else None
         if entry is None or now - entry.get('updatedAt', now) <= KEEP_ENDED_SECONDS:
             continue
-        if (entry.get('state') in ('resumed', 'expired', 'tab_closed', 'browser_exited')
+        if (entry.get('state') in ('resumed', 'expired', 'tab_closed', 'browser_exited', 'closed_by_agent')
                 or not (Path(root).resolve().parent / str(entry.get('environment'))).is_dir()):
             for suffix in ('.json', '.app.json'):
                 path.with_name(path.stem + suffix).unlink(missing_ok=True)

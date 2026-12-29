@@ -4,6 +4,7 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Agents now close their browser when done: they can quit their own chat's Chrome for Testing with leftover or parked tabs, close a parked tab nobody needs, and blank browsers waiting to quit no longer block a new one at the browser limit.
 - Show live sub-agents and running background tasks in Switchboard Web chats with on-demand transcripts and output.
 - Web: render inline local Markdown images (`![alt](/path)` and `file://`) and clickable local image file links safely from the Mac host (scoped to the chat's allowed project roots), and upgrade the in-page image gallery lightbox to macOS parity.
 - Web Overview: add autonomy blocker and delivery fallback banners, plain-language autonomous backlog run statuses with failure details and checkout status, overflow menus for secondary actions, and concrete turn-triage questions/quick-reply options/Dismiss on "Waits for your reply" cards.

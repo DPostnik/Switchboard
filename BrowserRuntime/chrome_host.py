@@ -24,7 +24,13 @@ from urllib.parse import urlparse
 from install import chrome_app, verify_chrome
 
 # Pages that carry no task or person's work: a Chrome with only these may be quit.
-BLANK_PAGES = ('about:blank', 'chrome://newtab/', 'chrome://new-tab-page/')
+BLANK_PAGES = ('', 'about:blank', 'chrome://newtab', 'chrome://newtab/', 'chrome://new-tab-page', 'chrome://new-tab-page/')
+
+
+def is_blank_url(url):
+    """Also true with a query or fragment: a leftover about:blank?app-browser-<token> marker, about:blank#blocked."""
+    return re.split('[?#]', (url or '').strip(), maxsplit=1)[0] in BLANK_PAGES
+
 
 class ChromeLaunchError(RuntimeError):
     # Stable machine-readable reason for native callers; the message stays localized.
@@ -273,8 +279,8 @@ class ChromeHost:
     def ensure(self, cancelled=None, seconds=15):
         if self.root.parent.name != 'environments':
             return self.ensure_owned(cancelled, seconds)
-        # Serialize only admission/startup, never page operations. Existing
-        # profiles are not reassigned and live browsers are never evicted.
+        # Serialize only admission/startup, never page operations. Existing profiles are not
+        # reassigned; at the limit only a blank Chrome that already waits for its idle quit is closed.
         with (self.root.parent / 'launch.lock').open('a') as lock:
             deadline = time.monotonic() + seconds
             while True:
@@ -288,17 +294,52 @@ class ChromeHost:
                     time.sleep(0.05)
             own = json.loads(self.record.read_text()) if self.record.exists() else None
             if own is None or self.process_gone(own):
-                active = 0
-                for record in self.root.parent.glob('*/testing-chrome-owner.json'):
-                    owner = json.loads(record.read_text())
-                    if not self.process_gone(owner):
-                        active += 1
+                live = [record.parent for record in self.root.parent.glob('*/testing-chrome-owner.json')
+                        if not self.process_gone(json.loads(record.read_text()))]
+                active = len(live)
+                for other in live:
+                    if (active < self.max_browsers or (cancelled and cancelled.is_set())
+                            or time.monotonic() >= deadline):
+                        break
+                    if self.reclaim_scheduled(other):
+                        active -= 1
                 if active >= self.max_browsers:
                     error = self.error('Достигнут лимит браузеров. Заверши неиспользуемый Chrome этого приложения через Cmd+Q или увеличь лимит в настройках. Действие не отправлено.',
                                        'Browser limit reached. Quit an unused Chrome owned by this app with Cmd+Q or increase the limit in settings. No action was sent.')
                     error.code = 'browser_limit'
                     raise error
             return self.ensure_owned(cancelled, seconds)
+
+    def reclaim_scheduled(self, other):
+        """Quit another environment's Chrome early when its executor already scheduled the idle quit.
+
+        Caller holds launch.lock. True only after a confirmed exit. Tabs with an address, a busy
+        environment, an unknown outcome and a profile under a person's control keep that Chrome.
+        """
+        from broker import environment_lock
+        from server import save
+        record = other / 'idle-quit.json'
+        try:
+            if other == self.root or json.loads(record.read_text()).get('state') != 'scheduled':
+                return False
+            with environment_lock(other, 'operation.lock', wait=False):
+                # Reread under the lock: a new tab or the user's control may have come first.
+                if (json.loads(record.read_text()).get('state') != 'scheduled'
+                        or (other / 'executor-in-flight.json').exists() or self.human_controlled(other)
+                        or ChromeHost(other, self.language, self.max_browsers).close_if_idle().get('running') is not False):
+                    return False
+                save(record, {'state': 'quit', 'reason': 'reclaimed_for_limit', 'at': int(time.time())})
+                return True
+        except Exception:  # Busy, removed, damaged or unconfirmed: that Chrome still counts.
+            return False
+
+    @staticmethod
+    def human_controlled(environment):
+        catalog = environment.parent.parent / 'profiles.json'
+        if not catalog.exists():
+            return False
+        profile = json.loads(catalog.read_text())['profiles'].get(environment.name.lower())
+        return profile is not None and profile['state'] == 'human'
 
     def ensure_owned(self, cancelled=None, seconds=15):
         cancelled = cancelled or threading.Event()
@@ -478,7 +519,7 @@ function run(args) {
         if not isinstance(targets, dict):
             raise self.error('Не удалось проверить вкладки Chrome. Ничего не закрыто.',
                              'Could not inspect the Chrome tabs. Nothing was closed.')
-        if any(url not in BLANK_PAGES for url in targets.values()):
+        if not all(is_blank_url(url) for url in targets.values()):
             return {'running': True, 'kept': True}
         return self.control_owned(True)
 

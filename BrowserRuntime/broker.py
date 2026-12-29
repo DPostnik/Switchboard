@@ -496,7 +496,9 @@ class Executor:
                     browser.uncertain = False
                     was_failed = browser.failed
                     shared = False
-                    if name == 'browser_close':
+                    arguments = message.get('arguments')
+                    closes_parked = name == 'browser_assist' and isinstance(arguments, dict) and arguments.get('action') == 'close'
+                    if name == 'browser_close' or closes_parked:
                         with self.clients_lock:
                             shared = any(c is not client and c.browser.live_session() for c in self.clients)
                     # browser_close passes an existing fence: a live task closes its own tab, and the
@@ -510,7 +512,7 @@ class Executor:
                             'tool': name, 'state': 'outcome_unknown'})
                     retired = False
                     try:
-                        result = server.dispatch(browser, name, message.get('arguments'), shared=shared, fenced=fenced)
+                        result = server.dispatch(browser, name, arguments, shared=shared, fenced=fenced)
                         # A close that quit (or found no) Chrome after an unknown outcome retires the
                         # fence, even one left by an earlier connection of this chat.
                         retired = fenced and result.get('outcomeUnknown') is True
@@ -519,17 +521,20 @@ class Executor:
                         if name == 'browser_open' and self.idle_quit:
                             self.idle_quit = None
                             self.record_quit('kept', 'new_tab')
-                        if name == 'browser_close' and 'browserQuit' not in result:
+                        if (name == 'browser_close' or closes_parked) and 'browserQuit' not in result:
                             # Another task of this chat still works in the same Chrome: keep it.
-                            verdict = 'kept' if shared else browser.quit_idle_chrome(check_only=True)
+                            other_task = shared or closes_parked and browser.live_session() is not None
+                            verdict = 'kept' if other_task else browser.quit_idle_chrome(check_only=True)
                             if verdict == 'idle':
                                 self.idle_quit = (time.monotonic() + IDLE_QUIT_SECONDS, browser)
                                 result['browserQuit'] = 'scheduled'
                             else:
                                 result['browserQuit'] = verdict
                             if result['browserQuit'] == 'kept':
-                                result.update(browser.kept_reason(other_task=shared))
-                        if name == 'browser_close':
+                                result.update(browser.kept_reason(other_task=other_task))
+                        if name == 'browser_close' or closes_parked:
+                            if result['browserQuit'] in ('quit', 'none'):
+                                self.idle_quit = None
                             self.record_quit(result['browserQuit'], result.get('keptReason'),
                                              **({'dueAt': int(time.time() + IDLE_QUIT_SECONDS)} if self.idle_quit else {}))
                         response['result'] = result

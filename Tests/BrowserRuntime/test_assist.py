@@ -283,6 +283,75 @@ class AssistTests(unittest.TestCase):
         self.assertEqual(assist.close_parked(host, session, expired=True), {'state': 'close_uncertain'})
         host.close_target.assert_called_once()
 
+    def attach(self, browser):
+        """Give the client the real host helper, as after a reconnect."""
+        browser.chrome = self.host()
+        browser.chrome.owner = dict(OWNER)
+        return browser.chrome
+
+    def test_agent_closes_only_the_parked_tab_it_names(self):
+        browser = self.browser()
+        first, second = self.parked(browser), self.parked(browser)
+        working = browser.open('https://other.test/')['session']
+        live, target = browser.checkpoint['targetId'], self.entry(first)['targetId']
+        self.attach(browser)
+        states = []
+        browser.chrome.close_target = lambda owner, t: states.append(self.entry(first)['state']) or self.chrome.close(owner, t)
+        with patch.object(Browser, 'opened_tabs', return_value=[live, self.entry(second)['targetId']]):
+            result = self.call(browser, action='close', session=first)
+        self.assertEqual(result, {'closed': True, 'session': first, 'state': 'closed_by_agent'})
+        self.assertEqual((self.chrome.closed, states), ([target], ['close_uncertain']))  # Recorded before the request.
+        self.assertEqual((browser.session, self.entry(second)['state']), (working, 'waiting'))
+        again = self.call(browser, action='close', session=first)
+        self.assertEqual((again['alreadyEnded'], again['state']), (True, 'closed_by_agent'))
+        self.assertEqual(self.chrome.closed, [target])
+        with self.assertRaisesRegex(Rejected, 'no such parked tab'):
+            self.call(browser, action='close', session='f' * 32)
+        browser.close_session(working)
+        self.call(browser, action='close', session=second)
+        self.assertEqual(browser.quit_idle_chrome(check_only=True), 'idle')
+        assist.purge(self.root, now=time.time() + 2 * assist.KEEP_ENDED_SECONDS)
+        self.assertIsNone(self.entry(first))
+
+    def test_unconfirmed_agent_close_is_never_repeated(self):
+        browser = self.browser()
+        session = self.parked(browser)
+        self.attach(browser).close_target = Mock(return_value=False)
+        with self.assertRaisesRegex(Rejected, 'did not confirm'):
+            browser.close_parked(session, confirmation_timeout=0)
+        with self.assertRaisesRegex(Rejected, 'did not confirm'):
+            self.call(browser, action='close', session=session)
+        browser.chrome.close_target.assert_called_once()
+        self.assertEqual(self.entry(session)['state'], 'close_uncertain')
+
+    def test_agent_close_of_a_gone_tab_or_chrome_sends_nothing(self):
+        browser = self.browser()
+        gone, exited = self.parked(browser), self.parked(browser)
+        self.chrome.close(None, self.entry(gone)['targetId'])
+        host = self.attach(browser)
+        host.close_target = Mock(side_effect=AssertionError('no request'))
+        self.assertEqual(self.call(browser, action='close', session=gone)['state'], 'tab_closed')
+        host.process_gone = lambda owner: True
+        with patch.object(ChromeHost, 'process_gone', return_value=True), \
+             patch.object(ChromeHost, 'ensure', side_effect=AssertionError('launch')):
+            for ended in (False, True):
+                result = self.call(browser, action='close', session=exited)
+                self.assertEqual((result['state'], result['browserQuit'], 'alreadyEnded' in result), ('browser_exited', 'none', ended))
+
+    def test_close_browser_retires_parked_tabs_after_the_confirmed_exit(self):
+        browser = self.browser()
+        parked = self.parked(browser)
+        working = browser.open('https://other.test/')['session']
+        self.chrome.add('https://person.test/')
+        host = self.attach(browser)
+        host.endpoint = Mock(return_value='http://127.0.0.1:9222')
+        host.graceful_close = Mock(side_effect=lambda owner: setattr(host, 'process_gone', lambda owner: True))
+        self.assertEqual(dispatch(browser, 'browser_close', {'closeBrowser': True}),
+                         {'closed': True, 'browserQuit': 'quit', 'parkedTabsClosed': 1})
+        host.graceful_close.assert_called_once()
+        self.assertEqual((self.entry(parked)['state'], browser.session, browser.chrome), ('closed_by_agent', None, None))
+        self.assertEqual(browser.session_record(working)[1]['closedBy'], 'close_browser')
+
     def test_a_tab_or_chrome_closed_by_the_user_is_noticed(self):
         session = self.parked(self.browser())
         self.chrome.close(None, self.entry(session)['targetId'])

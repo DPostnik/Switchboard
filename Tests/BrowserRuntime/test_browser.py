@@ -156,6 +156,77 @@ class BrowserTests(unittest.TestCase):
         browser.chrome.close_target.assert_not_called()
         browser.chrome.graceful_close.assert_not_called()
 
+    def test_close_also_closes_dead_tabs_of_earlier_connections(self):
+        server.save(self.browser.records / ('a' * 32 + '.json'), {'session': 'a' * 32, 'state': 'disconnected',
+                                                                  'outcomeUnknown': False, 'targetId': 'A' * 32})
+        chrome = self.browser.chrome = Mock(owner={'pid': 123})
+        chrome.process_gone.return_value = False
+        chrome.page_targets.side_effect = [{'A' * 32: 'https://dead.test/'}, {'A' * 32: 'https://dead.test/'}, {}]
+        self.browser.injected = lambda name, args: {'content': [{'type': 'text', 'text': '## Pages\n1: about:blank'}]}
+        self.assertEqual(self.browser.close_session('owner'), {'closed': True})
+        chrome.close_target.assert_called_once_with({'pid': 123}, 'A' * 32)
+        self.assertEqual(chrome.page_targets.call_count, 3)  # Waited until Chrome dropped the tab.
+
+    def chrome_to_quit(self, gone):
+        chrome = self.browser.chrome = Mock(owner={'pid': 123}, profile=Path(self.directory.name) / 'testing-profile')
+        chrome.process_gone.side_effect = gone
+        return chrome
+
+    def test_close_browser_records_its_intent_then_quits_once(self):
+        records, intent = self.browser.records, Path(self.directory.name) / 'manual-close.json'
+        for name, state, unknown in (('a', 'navigated', False), ('b', 'disconnected', True)):
+            server.save(records / (name * 32 + '.json'), {'session': name * 32, 'state': state, 'outcomeUnknown': unknown})
+        chrome = self.chrome_to_quit([False, False, True])
+        for arguments, shared, message in (({'session': 'other', 'closeBrowser': True}, False, 'session_not_owned'),
+                                           ({'closeBrowser': True}, True, 'Another task'),
+                                           ({'closeBrowser': 1}, False, 'invalid_arguments'),
+                                           ({}, False, 'closeBrowser=true')):
+            with self.subTest(arguments=arguments), self.assertRaisesRegex(Rejected, message):
+                chrome.process_gone.side_effect = [False]
+                dispatch(self.browser, 'browser_close', arguments, shared=shared)
+        chrome.graceful_close.assert_not_called()
+        self.assertFalse(intent.exists())
+        chrome.process_gone.side_effect = [False, False, True]
+        chrome.graceful_close.side_effect = lambda owner: self.assertEqual(json.loads(intent.read_text()), owner)
+        self.assertEqual(dispatch(self.browser, 'browser_close', {'session': 'owner', 'closeBrowser': True}),
+                         {'closed': True, 'browserQuit': 'quit'})
+        chrome.graceful_close.assert_called_once_with({'pid': 123})
+        self.assertEqual((self.browser.session, self.browser.chrome, self.calls), (None, None, []))
+        self.assertEqual([json.loads((records / (n + '.json')).read_text())['state'] for n in ('owner', 'a' * 32, 'b' * 32)],
+                         ['closed', 'closed', 'disconnected'])
+
+    def test_unconfirmed_close_browser_is_never_resent(self):
+        chrome = self.chrome_to_quit(None)
+        chrome.process_gone.return_value = False
+        with self.assertRaisesRegex(Rejected, 'did not exit'):
+            self.browser.close_browser(seconds=0)
+        self.assertTrue(self.browser.failed)
+        # The recovery path only waits for the exit of the same Chrome.
+        with self.assertRaisesRegex(Rejected, 'did not exit'):
+            self.browser.close_after_failure('owner', seconds=0)
+        # Nor does a new connection of the chat send it again.
+        self.browser.failed = False
+        with self.assertRaisesRegex(Rejected, 'already requested'):
+            self.browser.close_browser()
+        chrome.graceful_close.assert_called_once()
+        self.browser.failed = True
+        chrome.process_gone.side_effect = [False, True]
+        self.assertEqual(dispatch(self.browser, 'browser_close', {})['browserQuit'], 'quit')
+        chrome.graceful_close.assert_called_once()
+
+    def test_close_browser_refused_before_sending_leaves_the_task_usable(self):
+        chrome = self.chrome_to_quit([False])
+        chrome.graceful_close.side_effect = server.ChromeLaunchError('not verified')
+        with self.assertRaisesRegex(Rejected, 'not verified'):
+            self.browser.close_browser()
+        self.assertEqual((self.browser.failed, self.browser.session), (False, 'owner'))
+        self.assertFalse((Path(self.directory.name) / 'manual-close.json').exists())
+
+    def test_close_browser_without_chrome_never_launches_one(self):
+        with patch.object(server.ChromeHost, 'ensure', side_effect=AssertionError('launch')):
+            self.assertEqual(dispatch(self.browser, 'browser_close', {'closeBrowser': True}), {'closed': True, 'browserQuit': 'none'})
+        self.assertIsNone(self.browser.session)
+
     def test_idle_chrome_quits_once_only_when_blank_tabs_remain(self):
         owner = {'pid': 123}
         for targets, gone, expected in [

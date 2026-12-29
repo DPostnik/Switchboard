@@ -34,7 +34,7 @@ import AppCore
 
     private struct IdleBrowser {
         var works: Bool
-        /// The start of the chat's work or its latest browser call; otherwise the end of its work.
+        /// The latest of the start or end of the chat's work and its last browser call.
         var since: Date
         var lastActivity: Date?
         var askedBlank = false, asked = false
@@ -217,13 +217,14 @@ import AppCore
             guard !model.pending.contains(where: { $0.threadID == chatID }) else { idleBrowsers[key] = nil; continue }
             var idle = idleBrowsers[key] ?? IdleBrowser(works: works, since: now)
             if idle.works != works { idle = IdleBrowser(works: works, since: now, lastActivity: idle.lastActivity) }
-            if works, let call = lastCalls[key], call > idle.since { idle = IdleBrowser(works: true, since: call, lastActivity: idle.lastActivity) }
+            // Also while idle: a turn that ran between two looks shows only through its call.
+            if let call = lastCalls[key], call > idle.since { idle = IdleBrowser(works: idle.works, since: call, lastActivity: idle.lastActivity) }
             if let age = activityAge(of: pid, maxAge: 30) { idle.lastActivity = now.addingTimeInterval(-age) }
-            func deadline(_ limit: TimeInterval) -> Date { BrowserWaitLimit.chatDeadline(since: idle.since, lastActivity: idle.lastActivity, limit: limit) }
-            if !idle.asked, now >= deadline(BrowserWaitLimit.grace) {
+            if !idle.asked, now >= BrowserWaitLimit.chatDeadline(since: idle.since, lastActivity: idle.lastActivity, limit: BrowserWaitLimit.grace) {
                 idle.asked = true
                 closeIdle(owner: key, chatID: chatID, blankOnly: false)
-            } else if !idle.asked, !idle.askedBlank, !works, chatID != nil, now >= deadline(BrowserWaitLimit.blank) {
+            } else if !idle.asked, !idle.askedBlank, !works, chatID != nil,
+                      now >= BrowserWaitLimit.blankDeadline(since: idle.since, lastActivity: idle.lastActivity) {
                 idle.askedBlank = true
                 closeIdle(owner: key, chatID: chatID, blankOnly: true)
             }

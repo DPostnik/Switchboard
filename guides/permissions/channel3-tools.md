@@ -381,7 +381,11 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   after 10 min idle (30 min max); recorded task tabs 3 min after last browser call (if working) or
   3 min after turn end; held by pending user requests or user input in that Chrome within 10 min;
   runs under `operation.lock` with current lease, never during a tool call, never retried, never
-  closes human tabs, user-controlled profiles, or unknown-outcome browsers.
+  closes human tabs, user-controlled profiles, or unknown-outcome browsers. The agent may close its
+  chat's own parked tab (`action=close`) and quit its chat's own Chrome with all tabs in it
+  (`browser_close` `closeBrowser=true`, 2026-12-29): intent stored first, one request, refused while
+  another task of the chat works there. At the browser limit an open may quit another chat's Chrome
+  only if its idle quit is already scheduled and all its tabs are blank.
 - **`switchboard_user_chrome` (ext rev 5 / runtime rev 8):** per-chat tab leases, visual indicators,
   sensitive-field blocks, chunked project-local `upload` (`O_NOFOLLOW`, `<= 15 MiB`), per-chat
   `actionId` (`act_<32hex>`), `observationRequired` fence after `unknown` outcomes, `controlsOnly`

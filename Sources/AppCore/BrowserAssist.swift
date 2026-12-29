@@ -60,6 +60,12 @@ public enum BrowserWaitLimit {
     public static func chatDeadline(since: Date, lastActivity: Date?, limit: TimeInterval) -> Date {
         max(since.addingTimeInterval(limit), (lastActivity ?? .distantPast).addingTimeInterval(idle))
     }
+
+    /// Blank tabs hold no work of a person, so input there (an earlier CAPTCHA click) delays the quit only while it is fresh.
+    public static let blankActivity: TimeInterval = 30
+    public static func blankDeadline(since: Date, lastActivity: Date?) -> Date {
+        max(since.addingTimeInterval(blank), (lastActivity ?? .distantPast).addingTimeInterval(blankActivity))
+    }
 }
 
 public struct ParkedTabStore: Sendable {

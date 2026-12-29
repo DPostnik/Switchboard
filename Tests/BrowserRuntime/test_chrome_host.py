@@ -14,7 +14,7 @@ _RUNTIME = _Path(_os.environ.get('BROWSER_RUNTIME_UNDER_TEST', _Path(__file__).r
 if str(_RUNTIME) not in _sys.path:
     _sys.path.insert(0, str(_RUNTIME))
 from chrome_host import (ChromeHost, ChromeLaunchError, PROFILE_DISK_CACHE_LIMIT_BYTES,
-                         chrome_command, cleanup_profile_bloat, launch_command)
+                         chrome_command, cleanup_profile_bloat, is_blank_url, launch_command)
 
 
 class ChromeHostTests(unittest.TestCase):
@@ -174,6 +174,50 @@ class ChromeHostTests(unittest.TestCase):
                 host.prepare_cookie_import()
         self.assertEqual(raised.exception.code, 'browser_limit')
         launch.assert_not_called()
+
+    def test_blank_addresses_include_markers_and_fragments(self):
+        for url in ('', ' ', None, 'about:blank', 'about:blank?app-browser-' + 'a' * 32, 'about:blank#blocked',
+                    'chrome://newtab', 'chrome://newtab/', 'chrome://new-tab-page/?x#y'):
+            self.assertTrue(is_blank_url(url), url)
+        for url in ('https://a.test/?about:blank', 'about:blankish', 'about:settings', 'chrome://settings/', 'data:text/html,x'):
+            self.assertFalse(is_blank_url(url), url)
+
+    def test_limit_reclaims_only_a_blank_chrome_that_already_waits_for_its_quit(self):
+        import fcntl
+        for case in ('blank', 'page', 'not scheduled', 'unknown outcome', 'human', 'damaged catalog', 'busy', 'unconfirmed'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                environments = Path(directory).resolve() / 'environments'
+                other = environments / 'other'
+                other.mkdir(parents=True)
+                (other / 'testing-chrome-owner.json').write_text(json.dumps(self.owner))
+                quit_record = other / 'idle-quit.json'
+                quit_record.write_text(json.dumps({'state': 'kept' if case == 'not scheduled' else 'scheduled'}))
+                if case == 'unknown outcome':
+                    (other / 'executor-in-flight.json').write_text('{}')
+                if case in ('human', 'damaged catalog'):
+                    (environments.parent / 'profiles.json').write_text(
+                        '{' if case == 'damaged catalog' else json.dumps({'profiles': {'other': {'state': 'human'}}}))
+                host = ChromeHost(environments / 'run', max_browsers=1)
+                host.root.mkdir()
+                page = 'https://a.test/' if case == 'page' else 'about:blank#blocked'
+                close = {'side_effect': ChromeLaunchError('unconfirmed')} if case == 'unconfirmed' else {'return_value': {'running': False}}
+                with (other / 'operation.lock').open('a') as lock, \
+                     patch.object(ChromeHost, 'process_gone', return_value=False), \
+                     patch.object(ChromeHost, 'page_targets', return_value={'A' * 32: page}), \
+                     patch.object(ChromeHost, 'control_owned', **close) as control, \
+                     patch.object(host, 'ensure_owned', return_value='endpoint') as launch:
+                    if case == 'busy':
+                        fcntl.flock(lock, fcntl.LOCK_EX)
+                    if case == 'blank':
+                        self.assertEqual(host.ensure(), 'endpoint')
+                        record = json.loads(quit_record.read_text())
+                        self.assertEqual((record['state'], record['reason']), ('quit', 'reclaimed_for_limit'))
+                    else:
+                        with self.assertRaises(ChromeLaunchError) as raised:
+                            host.ensure()
+                        self.assertEqual(raised.exception.code, 'browser_limit')
+                        launch.assert_not_called()
+                self.assertEqual(control.call_count, 1 if case in ('blank', 'unconfirmed') else 0)
 
     def test_cookie_import_never_adopts_live_browser_or_retires_unknown_fence(self):
         self.host.persist(self.owner)
