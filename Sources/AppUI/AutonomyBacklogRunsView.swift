@@ -162,6 +162,7 @@ struct AutonomyBacklogRunsView: View {
                 }
                 if let reason = branch.run.unpublishedReason { note(Self.unpublishedReason(reason)) }
                 if let wait = branch.mergeWait { note(Self.mergeWaitNote(wait)) }
+                if let deferral = branch.fastLaneDeferral { note(AutonomyBacklogExecutor.WaitReason.fastLaneDeferred(deferral).localizedDescription()) }
                 if let detail = branch.run.lastFailureDetail { note(Self.failureNote(detail)).textSelection(.enabled) }
                 errorText(id)
             }
@@ -438,7 +439,8 @@ struct AutonomyBacklogRunsView: View {
         }
     }
     static let unpublishedReasons = ["autonomy_off", "crashed_during_soak", "quit_during_soak", "serious_incident", "remote_main_moved", "stale_base", "push_uncertain", "push_not_confirmed",
-                                     "slot_displaced", "remote_unreachable", "bundle_not_running", "not_working", "node_modules_mismatch", "watchdog_timed_out", "command_failed", AutonomyBacklogExecutor.trainReverting]
+                                     "slot_displaced", "remote_unreachable", "bundle_not_running", "not_working", "node_modules_mismatch", "watchdog_timed_out", "command_failed", AutonomyBacklogExecutor.trainReverting,
+                                     AutonomyBacklogExecutor.ambiguousAttribution]
     static func unpublishedReason(_ code: String?, language: AppLanguage = L10n.language) -> String {
         switch code {
         case "autonomy_off": L10n.text("Автономию выключили во время наблюдения за новой сборкой, поэтому она не опубликована.", "Autonomy was switched off while the new build was watched, so it was not published.", language: language)
@@ -457,6 +459,8 @@ struct AutonomyBacklogRunsView: View {
         case "watchdog_timed_out": L10n.text("Перезапуск для установки сборки не начался вовремя. Установленное приложение не изменилось, публикация не выполнена.",
                                              "The restart that installs the build did not begin in time. The installed app did not change, and nothing was published.", language: language)
         case AutonomyBacklogExecutor.trainReverting: L10n.text("Общая сборка нескольких задач работает с ошибками. Приложение возвращает прежнюю сборку.", "The shared build of several tasks has problems. The app goes back to the previous build.", language: language)
+        case AutonomyBacklogExecutor.ambiguousAttribution: L10n.text("После нескольких недавних установок случился сбой, и неясно, какая сборка его вызвала. Автономия остановлена, сборка не опубликована.",
+                                                                     "A problem followed several recent installations, and it is unclear which build caused it. Autonomy is stopped, and the build was not published.", language: language)
         case "not_working": L10n.text("За время наблюдения не было ни одного хода, а проверка работы новой сборки не прошла, поэтому она не опубликована.", "No turn ran while the new build was watched, and the check that it works failed, so it was not published.", language: language)
         default: L10n.text("Сборка установлена, но публикация не выполнена (\(code ?? "unknown")).", "The build is installed, but its publication failed (\(code ?? "unknown")).", language: language)
         }

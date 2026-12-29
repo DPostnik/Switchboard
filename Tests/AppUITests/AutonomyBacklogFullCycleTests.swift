@@ -245,11 +245,14 @@ private typealias State = AutonomyBacklogExecutionState
     }
 
     /// Verified runs that change different files, on a Mac whose trains take four of them.
-    static func runs(_ titles: [String], in state: State = .branchReady, change: (inout Run) -> Void = { _ in }) async throws -> (fixture: Fixture, ids: [UUID]) {
+    static func runs(_ titles: [String], in state: State = .branchReady, hasTests: Bool = false, change: (inout Run) -> Void = { _ in }) async throws -> (fixture: Fixture, ids: [UUID]) {
         let fixture = try await Fixture(titles, resources: StaticHostResourceProvider(hardware: .init(ramGB: 64, cpuCores: 18)))
         var ids: [UUID] = []
         for title in titles {
-            fixture.edits = ["Sources/App/\(title).swift": "let \(title.lowercased()) = 1\n"]
+            let name = title.lowercased()
+            fixture.edits = ["Sources/App/\(title).swift": "let \(name) = 1\n"]
+            // A change without a test gets no review.
+            if hasTests { fixture.edits["Tests/AppTests/\(title)Tests.swift"] = "import Testing\n\n@Test func \(name)IsOne() {\n    #expect(\(name) == 1)\n}\n" }
             ids.append(try await fixture.store(state, title: title, change: change))
         }
         return (fixture, ids)
@@ -772,11 +775,77 @@ private typealias State = AutonomyBacklogExecutionState
 
     @Test func aFullHourDoesNotUseUpTheDay() async throws {
         let fixture = try await Fixture(), hour = Int(Date().timeIntervalSince1970 / 3600), id = try await fixture.store(.queuedForEvaluation)
-        for next in [hour, hour + 1] { for _ in 0..<Executor.evaluationsPerHour { _ = try await fixture.ledger.consumeAttempt("backlog-review-hour", fingerprint: "\(next)", limit: Executor.evaluationsPerHour) } }
+        for next in [hour, hour + 1] { for _ in 0..<12 { _ = try await fixture.ledger.consumeAttempt("backlog-review-hour", fingerprint: "\(next)", limit: 12) } }
         try await fixture.start()
         try await fixture.eventually { fixture.executor.run(id)?.reviewQuotaWaitSince != nil }
         // With a limit of one, only an unused day still has a place.
         #expect(try await fixture.ledger.consumeAttempt("backlog-review-day", fingerprint: "\(hour / 24)", limit: 1) && fixture.stages.log.isEmpty)
+        await fixture.finish()
+    }
+
+    /// Reviews that go on until `isOpen`, told apart by the title of their item.
+    @MainActor private final class HeldReviews {
+        var running: Set<String> = [], peak = 0, isOpen = false
+        init(_ fixture: Fixture, _ titles: [String]) {
+            fixture.model.state.projects[0].autonomyMode = .branchOnly
+            fixture.executor.evaluationOverride = { [weak self] input in
+                let title = titles.first { input.contains("Sources/App/\($0).swift") } ?? "?"
+                self?.running.insert(title); self?.peak = max(self?.peak ?? 0, self?.running.count ?? 0)
+                defer { self?.running.remove(title) }
+                while self?.isOpen == false { try await Task.sleep(for: .milliseconds(10)) }
+                return AgentFixEvaluation(verdict: .approve, fixesRootCause: true, testCoversFix: true, summary: "ok " + title)
+            }
+        }
+    }
+
+    @Test func reviewsLeaveTheSlotsToPlansThatCouldStart() async throws {
+        let titles = ["Alpha", "Beta", "Gamma"], (fixture, ids) = try await Fixture.runs(titles, in: .queuedForEvaluation, hasTests: true), executor = fixture.executor
+        let reviews = HeldReviews(fixture, titles)
+        fixture.model.state.maxConcurrentAutonomousWorkers = 4
+        var demand = 4
+        executor.priorityPlanDemand = { demand }
+        try await fixture.start()
+        try await fixture.look()
+        #expect(reviews.peak == 0 && ids.allSatisfy { executor.run($0)?.state == .queuedForEvaluation })
+
+        demand = 3
+        executor.reconcile()
+        try await fixture.eventually { reviews.running.count == 1 }
+        executor.reconcile()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(reviews.peak == 1)
+
+        // Half of the four slots, although this Mac allows three reviews.
+        demand = 0
+        #expect(executor.reviewConcurrencyLimit == 2 && fixture.model.hostResources.maxConcurrentReviews == 3)
+        executor.reconcile()
+        try await fixture.eventually { reviews.running.count == 2 }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(reviews.peak == 2 && fixture.model.autonomousSlotsInUse() == 2)
+        reviews.isOpen = true
+        for id in ids { try await fixture.reach(.branchReady, id) }
+        #expect(reviews.peak == 2)
+        await fixture.finish()
+    }
+
+    @Test func aStoppedReviewLeavesTheOthersAlone() async throws {
+        let titles = ["Alpha", "Beta"], (fixture, ids) = try await Fixture.runs(titles, in: .queuedForEvaluation, hasTests: true), hour = Int(Date().timeIntervalSince1970 / 3600)
+        let reviews = HeldReviews(fixture, titles)
+        fixture.model.state.maxConcurrentAutonomousWorkers = 6
+        // More than a small Mac may review in an hour.
+        for _ in 0..<12 { #expect(try await fixture.ledger.consumeAttempt("backlog-review-hour", fingerprint: "\(hour)", limit: 12)) }
+        try await fixture.start()
+        try await fixture.eventually { reviews.running == Set(titles) }
+        #expect(!fixture.executor.isQuiet)
+        await fixture.executor.stopRun(ids[0])
+        try await fixture.reach(.cancelled, ids[0])
+        #expect(reviews.running == ["Beta"] && fixture.executor.run(ids[1])?.state == .evaluating)
+        reviews.isOpen = true
+        #expect(try await fixture.reach(.branchReady, ids[1]).evaluationSummary == "ok Beta")
+        #expect(fixture.executor.run(ids[0])?.state == .cancelled)
+
+        let budgets = [HostHardwareTier.low, .medium, .high].map(Executor.reviewBudget)
+        #expect(budgets.map(\.perHour) == [12, 18, 24] && budgets.map(\.perDay) == [48, 72, 96])
         await fixture.finish()
     }
 
@@ -859,17 +928,17 @@ private typealias State = AutonomyBacklogExecutionState
 
     @Test func restartsForTheBacklogKeepTheirDistance() async throws {
         let fixture = try await Fixture(), id = try await fixture.store(.branchReady), coordinator = fixture.deployment
-        #expect(coordinator.backlogCooldown == 1800 && coordinator.backlogDrain == 2700 && coordinator.incidentDrain == 1800)
+        #expect(coordinator.backlogCooldown == 480 && coordinator.backlogDrain == 2700 && coordinator.incidentDrain == 1800)
         func record(_ nonce: String, minutesAgo: Double, _ state: AutonomyDeploymentState, item: String?) async throws {
             try await fixture.ledger.recordDeployment(.init(bootNonce: nonce, incidentID: nil, batchID: "b", treeSHA: "t", bundleSHA256: "h", state: state, issued: Date().addingTimeInterval(-minutesAgo * 60), backlogItemKey: item))
         }
-        try await record("old", minutesAgo: 31, .healthy, item: "k")
+        try await record("old", minutesAgo: 9, .healthy, item: "k")
         try await record("repair", minutesAgo: 5, .healthy, item: nil)
         try await record("never-began", minutesAgo: 1, .aborted, item: "k")
         #expect(await coordinator.backlogCooldownEnd() == nil)
-        try await record("recent", minutesAgo: 20, .healthy, item: "k")
+        try await record("recent", minutesAgo: 5, .healthy, item: "k")
         let end = try #require(await coordinator.backlogCooldownEnd())
-        #expect(abs(end.timeIntervalSinceNow - 600) < 30)
+        #expect(abs(end.timeIntervalSinceNow - 180) < 30)
         try await fixture.start()
         try await fixture.look()
         #expect(fixture.stages.builds == 0 && fixture.executor.run(id)?.state == .branchReady && !coordinator.isDrainingForAutonomousRestart)
@@ -877,6 +946,87 @@ private typealias State = AutonomyBacklogExecutionState
         coordinator.backlogCooldown = 60
         fixture.executor.reconcile()
         try await fixture.reach(.restartIssued)
+        await fixture.finish()
+    }
+
+    @Test func thePausesAroundARestartBelongToTheApp() async throws {
+        typealias Timing = AutonomyDeploymentTiming
+        #expect(Timing.default == .init(backlogCooldown: 480, postRestartSoak: 180))
+        #expect(Timing(backlogCooldown: 1, postRestartSoak: 1).clamped == .init(backlogCooldown: 60, postRestartSoak: 180))
+        #expect(Timing(backlogCooldown: 1e9, postRestartSoak: 1e9).clamped == .init(backlogCooldown: 3600, postRestartSoak: 1800))
+        #expect(Timing(backlogCooldown: .nan, postRestartSoak: .infinity).clamped == .default)
+
+        let fixture = try await Fixture(), model = fixture.model, executor = Executor(model: model)
+        #expect(model.state.autonomyDeploymentTiming == nil && fixture.deployment.backlogCooldown == 480 && executor.soak == 180)
+        model.state.autonomyDeploymentTiming = .init(backlogCooldown: 600, postRestartSoak: 5)
+        let stored = try JSONDecoder().decode(SavedState.self, from: JSONEncoder().encode(model.state))
+        #expect(stored.autonomyDeploymentTiming == model.state.autonomyDeploymentTiming && stored.resolvedAutonomyDeploymentTiming == .init(backlogCooldown: 600, postRestartSoak: 180))
+        #expect(fixture.deployment.backlogCooldown == 600 && executor.soak == 180)
+        // A self-repair is watched longer, whatever is set here.
+        #expect(model.autonomyEngine.soak == 600 && AutonomyFixRun.soak == 600)
+
+        func label(_ soak: TimeInterval, _ language: AppLanguage) -> String? { AutonomyIncidentsView.stateLabel(.postRestartSoak, soakDuration: soak, language: language) }
+        #expect(label(180, .russian) == "контрольное наблюдение (3 мин)" && label(180, .english) == "post-restart soak (3 min)" && label(5, .english) == "post-restart soak (1 min)")
+        #expect(AutonomyIncidentsView.stateLabel(.postRestartSoak, language: .russian) == "контрольное наблюдение (10 мин)")
+        #expect(AutonomyIncidentsView.stateLabel(.postRestartSoak, language: .english) == "post-restart soak (10 min)")
+        await fixture.finish()
+    }
+
+    // MARK: Fast lane
+
+    /// A change of the Mac app in `state`, and a verified change of the Web app.
+    private func macAndWeb(_ state: State, webBranch: String = "main") async throws -> (fixture: Fixture, mac: UUID, web: UUID) {
+        let fixture = try await Fixture(["Mac", "Web"])
+        fixture.model.state.projects[0].accessPresets = ["apple-signing", "github", "node"]
+        fixture.executor.idleWindow = AutonomyRepairFixture.window(night: false)
+        let mac = try await fixture.store(state, title: "Mac")
+        fixture.edits = Fixture.webEdits
+        if webBranch != "main" { try await fixture.git(["branch", webBranch]) }
+        return (fixture, mac, try await fixture.store(.branchReady, title: "Web") { $0.baseBranch = webBranch })
+    }
+
+    @Test(arguments: [State.awaitingWindow, .postRestartSoak]) fileprivate func aWebChangeWaitsForAStagedBuildOfItsBranch(_ state: State) async throws {
+        let (fixture, mac, web) = try await macAndWeb(state == .awaitingWindow ? state : .restartIssued), executor = fixture.executor
+        executor.soak = 60
+        if state == .postRestartSoak { await fixture.deployment.deploymentHealthy("nonce") }
+        try await fixture.start()
+        try await fixture.look()
+        let holder = try #require(executor.run(mac)), deferral = try #require(executor.fastLaneDeferrals[web])
+        let end = state == .awaitingWindow ? holder.awaitingWindowSince?.addingTimeInterval(2700) : holder.soakStartedAt?.addingTimeInterval(60)
+        #expect(holder.state == state && deferral.reasonCode == "staged_train_holds_lane" && deferral.laneState == state.rawValue)
+        #expect(abs(deferral.deadline.timeIntervalSince(try #require(end))) < 1)
+        #expect(executor.waiting.map(\.reason) == [.fastLaneDeferred(deferral)] && executor.readyBranches.map(\.fastLaneDeferral) == [deferral])
+        let card = try #require(fixture.model.remoteBacklogCards(projectID: fixture.project.id).first { $0.id == "run-ready:\(web)" })
+        #expect(card.reasonCode == "staged_train_holds_lane")
+        #expect(executor.run(web)?.state == .branchReady && fixture.stages.log.isEmpty)
+        // The holder does not wait for itself, and another branch has nothing to do with it.
+        #expect(fixture.deployment.fastLaneDeferral(projectID: fixture.project.id, branch: "main", excludingRunID: mac) == nil)
+        #expect(fixture.deployment.fastLaneDeferral(projectID: fixture.project.id, branch: "release") == nil)
+
+        if state == .awaitingWindow { fixture.deployment.backlogDrain = 0; fixture.deployment.backlogCooldown = 3600 } else { await executor.stop(); fixture.startAgain(); try await fixture.start() }
+        executor.reconcile()
+        try await fixture.reach(.published, web)
+        #expect(fixture.stages.log == ["web-build", "publish-branch web-batch"] && fixture.executor.fastLaneDeferrals.isEmpty)
+        await fixture.finish()
+    }
+
+    @Test func aWebChangeOfAnotherBranchPassesAStagedBuild() async throws {
+        let (fixture, mac, web) = try await macAndWeb(.awaitingWindow, webBranch: "release")
+        try await fixture.start()
+        try await fixture.reach(.published, web)
+        #expect(fixture.executor.run(mac)?.state == .awaitingWindow && fixture.isStaged("nonce") && fixture.stages.log == ["web-build", "publish-branch web-batch"])
+        try await fixture.eventually { fixture.deployment.holder == .backlog(mac) }
+        await fixture.finish()
+    }
+
+    @Test(arguments: ["cooldown", "installed build"]) func aWebChangeGoesBeforeAMacBuildThatWaits(_ obstacle: String) async throws {
+        let (fixture, mac, web) = try await macAndWeb(.branchReady)
+        if obstacle == "cooldown" {
+            try await fixture.ledger.recordDeployment(.init(bootNonce: "last", incidentID: nil, batchID: "b", treeSHA: "t", bundleSHA256: "h", state: .healthy, issued: Date(), backlogItemKey: "k"))
+        } else { fixture.runningCommit = String(repeating: "d", count: 40) }
+        try await fixture.start()
+        try await fixture.reach(.published, web)
+        #expect(fixture.stages.log == ["web-build", "publish-branch web-batch"] && fixture.executor.run(mac)?.state == .branchReady)
         await fixture.finish()
     }
 
@@ -1068,6 +1218,54 @@ private typealias State = AutonomyBacklogExecutionState
         let run = try #require(try await fixture.ledger.backlogRun(id))
         #expect(afterPublication ? run.state == .published : run.state == .installedUnpublished && run.unpublishedReason == "serious_incident" && run.failureAttributed == true)
         #expect(fixture.stages.publications == (afterPublication ? 1 : 0))
+        await fixture.finish()
+    }
+
+    enum Recent: CaseIterable { case single, train, published }
+    @Test(arguments: Recent.allCases) func troubleAfterSeveralDeploymentsBlamesNone(_ recent: Recent) async throws {
+        var fixture: Fixture, ids: [UUID], nonce = "nonce"
+        if recent == .train { (fixture, ids) = try await Fixture.train(); nonce = "train-nonce" } else {
+            fixture = try await Fixture(["Fix", "Other"]); ids = [try await fixture.store(.restartIssued)]
+        }
+        func record(_ nonce: String, minutesAgo: Double, item: String?) async throws {
+            try await fixture.ledger.recordDeployment(.init(bootNonce: nonce, incidentID: nil, batchID: "b", treeSHA: "t", bundleSHA256: "h", state: .healthy, issued: Date().addingTimeInterval(-minutesAgo * 60), backlogItemKey: item))
+        }
+        try await record("old", minutesAgo: 31, item: "k"); try await record("way-back", minutesAgo: 5, item: nil)
+        #expect(await fixture.deployment.attributionWindowDeploymentNonces(including: nonce) == [nonce])
+        try await record("earlier", minutesAgo: 10, item: "k")
+        #expect(await Set(fixture.deployment.attributionWindowDeploymentNonces(including: nonce)) == [nonce, "earlier"])
+
+        fixture.executor.idleWindow = AutonomyRepairFixture.window(night: false)
+        if recent != .published { fixture.executor.soak = 3600 }
+        await fixture.deployment.deploymentHealthy(nonce)
+        for id in ids { try await fixture.reach(recent == .published ? .published : .postRestartSoak, id) }
+        var staged: UUID?
+        if recent == .published {
+            // The closed item is a commit of its own.
+            try await fixture.eventually { fixture.executor.run(ids[0]) == nil }
+            fixture.base = try await fixture.git(["rev-parse", "HEAD"])
+            fixture.edits = ["Sources/App/Other.swift": "let other = 1\n"]
+            staged = try await fixture.store(.awaitingWindow, title: "Other") { $0.bootNonce = "nonce-2"; $0.batchID = "batch-2" }
+            try fixture.stages.staged("nonce-2")
+            try await fixture.start()
+            try await fixture.look()
+            #expect(fixture.executor.run(try #require(staged))?.state == .awaitingWindow)
+        }
+        let restarts = fixture.restarts.count
+        fixture.model.autonomyIntake.collect(.diagnosticError, .p1, code: "new", now: Date().addingTimeInterval(60))
+        try await fixture.eventually { try await fixture.ledger.overviewEvent(episodeKey: "ambiguous-attribution:" + nonce) != nil }
+        let event = try #require(try await fixture.ledger.overviewEvent(episodeKey: "ambiguous-attribution:" + nonce))
+        #expect(event.needsAttention && event.tone == .critical && event.kind == .queueBlocked && fixture.isBreakerOpen)
+        for id in ids where recent != .published {
+            let run = try await fixture.reach(.installedUnpublished, id)
+            #expect(run.unpublishedReason == Executor.ambiguousAttribution && run.failureAttributed != true && run.quarantineReason == nil && run.revertNonce == nil)
+        }
+        if let staged {
+            // The staged build is gone; its change is checked again once autonomy goes on.
+            try await fixture.reach(.queuedForVerify, staged)
+            try await fixture.eventually { !fixture.isStaged("nonce-2") }
+        }
+        #expect(fixture.restarts.count == restarts)
         await fixture.finish()
     }
 
@@ -1327,6 +1525,12 @@ private typealias State = AutonomyBacklogExecutionState
         check("train escalated") { Executor.trainEscalatedTitle(language: $0) }
         check("train escalated detail") { Executor.trainEscalatedDetail(["1"], language: $0) }
         check("restart") { Executor.WaitReason.restart.localizedDescription(language: $0) }
+        let deferral = AutonomyDeploymentCoordinator.FastLaneDeferral(reasonCode: AutonomyDeploymentCoordinator.fastLaneDeferredCode, laneState: "building", deadline: Date())
+        check("fast lane") { Executor.WaitReason.fastLaneDeferred(deferral).localizedDescription(language: $0) }
+        check("ambiguous attribution") { Executor.ambiguousAttributionTitle(language: $0) }
+        check("ambiguous attribution detail") { Executor.ambiguousAttributionDetail(code: "x", deployments: 2, language: $0) }
+        #expect(RunsView.unpublishedReasons.contains(Executor.ambiguousAttribution))
+        check("soak") { AutonomyIncidentsView.stateLabel(.postRestartSoak, soakDuration: 180, language: $0) ?? "" }
         check("missed window") { Executor.missedWindowTitle("1", language: $0) }
         check("missed window detail") { Executor.missedWindowDetail(language: $0) }
         check("no previous build") { Executor.ActionFailure.noPreviousBuild.localizedDescription(language: $0) }

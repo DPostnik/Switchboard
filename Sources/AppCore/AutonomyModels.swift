@@ -233,6 +233,32 @@ public struct AutonomyCircuitBreaker: Codable, Hashable, Sendable {
     public mutating func reset() { self = Self() }
 }
 
+/// The pauses around a restart for backlog work. Only the app stores them (`SavedState`): agents may write to the folder of
+/// `HostResourceConfig`. Self-repairs keep the longer `AutonomyFixRun.soak`.
+public struct AutonomyDeploymentTiming: Codable, Hashable, Sendable {
+    public static let defaultBacklogCooldown: TimeInterval = 480
+    public static let defaultPostRestartSoak: TimeInterval = 180
+    public static let backlogCooldownRange: ClosedRange<TimeInterval> = 60...3600
+    public static let postRestartSoakRange: ClosedRange<TimeInterval> = 180...1800
+    public static let `default` = Self(backlogCooldown: defaultBacklogCooldown, postRestartSoak: defaultPostRestartSoak)
+
+    /// The least time between two restarts for backlog work.
+    public var backlogCooldown: TimeInterval
+    /// How long a new build is watched before its publication.
+    public var postRestartSoak: TimeInterval
+    public init(backlogCooldown: TimeInterval, postRestartSoak: TimeInterval) {
+        self.backlogCooldown = backlogCooldown; self.postRestartSoak = postRestartSoak
+    }
+
+    public var clamped: Self {
+        func clamp(_ value: TimeInterval, _ range: ClosedRange<TimeInterval>, _ fallback: TimeInterval) -> TimeInterval {
+            value.isFinite ? min(max(value, range.lowerBound), range.upperBound) : fallback
+        }
+        return .init(backlogCooldown: clamp(backlogCooldown, Self.backlogCooldownRange, Self.defaultBacklogCooldown),
+                     postRestartSoak: clamp(postRestartSoak, Self.postRestartSoakRange, Self.defaultPostRestartSoak))
+    }
+}
+
 /// Everything one autonomous fix must remember over a restart. Its phase is the state of its incident.
 public struct AutonomyFixRun: Codable, Hashable, Sendable {
     /// Attempts per problem; the next one is the user's decision.

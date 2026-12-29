@@ -511,9 +511,16 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   - **`fullCycle` of Switchboard (E4.4):** only for the project this app is built from, and only while `autonomyWatchdogStatus()` is `current`.
     Otherwise the branch waits for the user, and Overview says why. The security gate, the checks and the independent review pass before the build.
     - **Independent review:** only a provider other than the worker's judges a change. Without one, or after 24 hours without its quota, the branch
-      stays `branchOnly` with `skippedReview`. The user's confirmed click (`installAndPublish`) sends it the same way: drain, watchdog, observation.
+      stays `branchOnly` with `skippedReview`. Reviews run in parallel, at most `min(maxConcurrentReviews, max(1, slots / 2))` (1/2/3 by hardware tier) and only in
+      slots that no startable plan needs. The budget by tier is 12, 18 or 24 per hour and 48, 72 or 96 per day. Each review is stopped on its own.
+      The user's confirmed click (`installAndPublish`) sends an unreviewed branch the same way: drain, watchdog, observation.
     - **One lane (`AutonomyDeploymentCoordinator`):** self-repair and backlog work share it. A P0 or P1 repair goes first and takes the lane
-      from a staged backlog build. At least 30 minutes lie between two restarts for backlog work.
+      from a staged backlog build. At least 8 minutes lie between two restarts for backlog work.
+    - **Timing is app-owned (`AutonomyDeploymentTiming`):** the 8-minute cooldown (1-60) and the 3-minute observation of a backlog build (3-30) are in
+      `SavedState` under `Locations.root`, never in `host-resources.json`, whose folder agents may write to. Self-repairs keep 10 minutes.
+    - **Fast lane:** a Web-only or non-code change goes before Mac builds and waits for no cooldown. While a build of the same project and branch is under
+      way, staged, installed, watched or published, it waits (`staged_train_holds_lane`, with the state and a deadline), because its push would move
+      `origin/main` under that build. It is checked again right before the push. Other branches go on, also during a drain.
     - **Trains (`Owner.backlogTrain`, `AutonomyBacklogRun.trainID`):** up to `maxBatchSize` ready branches on the same base that combine without a conflict
       share one build, restart, observation and publication. The build runs in V2 without candidate tests; a queue with work of a chat refuses it.
       A failed combined build gives each branch a build of its own. A train gets one restart into its build and one back (`mayRestart`); more restarts
@@ -527,9 +534,11 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     - **Before the installation** the base commit, the item and the backlog are read again, and finished worker chats are archived. A base that
       moved sends the item back through every check, 3 times at most, then `mainKeepsMoving`.
     - **From `.installing` on** nothing cancels silently: an edited item is published but not closed (`suppressHostClose`). Autonomy or
-      `fullCycle` switched off, a moved `origin/main` or a crash during the 10-minute observation gives `.installedUnpublished`.
+      `fullCycle` switched off, a moved `origin/main` or a crash during the 3-minute observation gives `.installedUnpublished`.
       A crash also opens the circuit breaker; `cleanQuitRequested` tells it from a normal quit.
     - **Attribution:** a P0 or P1 incident within 30 minutes after a healthy start counts against that build once and opens the breaker.
+      After more than one autonomous deployment in these 30 minutes no build or run is blamed or taken back: the breaker opens, a staged build goes back,
+      an observed one stays `.installedUnpublished` (`ambiguous_attribution`), and Overview asks the user.
     - **`.installedUnpublished` is the user's decision:** Retry Publish repeats only the publication and never after an uncertain push; Revert to
       Previous Build stages the build that the watchdog kept. Both are clicks in Overview; no tool or agent has them.
   - **Blockers (D2):** switches, breaker, role, sandbox, failing base checks, 5 branches that wait and less than 2 GiB of free disk give one

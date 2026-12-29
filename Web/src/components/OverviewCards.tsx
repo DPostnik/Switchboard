@@ -175,6 +175,7 @@ export function recommendationText(card: RemoteBacklogCard): string | null {
 const backlogReasonTexts = new Map<string, StringKey>([
   ['yellowProtectedPaths', 'backlogReasonYellow'], ['protectedPathsPredicted', 'backlogReasonPredicted'], ['protectedPathViolation', 'backlogReasonViolation'],
   ['rebaseConflict', 'backlogReasonRebaseConflict'], ['yellowBranchesWaitForUser', 'backlogReasonYellowWait'],
+  ['staged_train_holds_lane', 'backlogReasonFastLaneDeferred'],
 ])
 export function backlogReasonText(code: string | null | undefined): string | null {
   return code ? s(backlogReasonTexts.get(code) ?? 'backlogReasonUnknown') : null

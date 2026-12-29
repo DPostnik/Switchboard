@@ -13,11 +13,13 @@ public enum HostHardwareTier: String, Codable, Sendable, Equatable {
     public var defaultMinFreeDiskGB: Int { switch self { case .low: 20; case .medium: 25; case .high: 30 } }
     public var defaultPendingBranchReady: Int { switch self { case .low: 2; case .medium: 4; case .high: 6 } }
     public var defaultVerifySlots: Int { self == .high ? 2 : 1 }
+    public var defaultConcurrentReviews: Int { switch self { case .low: 1; case .medium: 2; case .high: 3 } }
     var defaultAppBuildSlotWeight: Int { self == .low ? 1 : 2 }
 
     public var maxWorkers: Int { switch self { case .low: 4; case .medium: 8; case .high: 12 } }
     public var maxGrooming: Int { switch self { case .low: 3; case .medium: 4; case .high: 6 } }
     public var maxVerifySlots: Int { switch self { case .low: 1; case .medium: 2; case .high: 4 } }
+    public var maxConcurrentReviews: Int { switch self { case .low: 2; case .medium: 4; case .high: 6 } }
     public func maxHeavy(cores: Int) -> Int { switch self { case .low: 2; case .medium: 4; case .high: min(6, max(1, cores / 2)) } }
     public func maxTotalThreads(cores: Int) -> Int { self == .low ? cores : cores + 2 }
 }
@@ -74,6 +76,8 @@ public struct HostResourceConfig: Codable, Sendable, Equatable {
     public var buildTimeoutSeconds: Int
     /// Warm checkouts per project in which autonomous changes are verified side by side.
     public var maxVerifySlots: Int
+    /// Independent reviews of finished backlog changes at once; half of the worker slots is the other limit.
+    public var maxConcurrentReviews: Int
     /// ISO 8601.
     public var updatedAt: String?
     public var updatedBy: String?
@@ -84,7 +88,7 @@ public struct HostResourceConfig: Codable, Sendable, Equatable {
         maxHeavyJobs = tier.defaultHeavy; buildJobsPerTask = 0; fullAppBuildSlotWeight = tier.defaultAppBuildSlotWeight
         liveCpuBusyFactor = 0.75; maxBatchSize = tier.defaultBatchSize; trainDebounceSeconds = 15; maxPendingBranchReady = tier.defaultPendingBranchReady
         minFreeDiskGB = tier.defaultMinFreeDiskGB; slotWaitTimeoutSeconds = 600; buildTimeoutSeconds = 1200
-        maxVerifySlots = tier.defaultVerifySlots
+        maxVerifySlots = tier.defaultVerifySlots; maxConcurrentReviews = tier.defaultConcurrentReviews
         if profile == .macStudioLocalLLM {
             maxConcurrentAutonomousWorkers = 5; backlogGroomingConcurrency = 2; maxHeavyJobs = 2; buildJobsPerTask = 6; fullAppBuildSlotWeight = 2; maxBatchSize = 4
         }
@@ -109,7 +113,7 @@ public struct HostResourceConfig: Codable, Sendable, Equatable {
         try read(.liveCpuBusyFactor, &liveCpuBusyFactor); try read(.maxBatchSize, &maxBatchSize); try read(.trainDebounceSeconds, &trainDebounceSeconds)
         try read(.maxPendingBranchReady, &maxPendingBranchReady); try read(.minFreeDiskGB, &minFreeDiskGB)
         try read(.slotWaitTimeoutSeconds, &slotWaitTimeoutSeconds); try read(.buildTimeoutSeconds, &buildTimeoutSeconds)
-        try read(.maxVerifySlots, &maxVerifySlots)
+        try read(.maxVerifySlots, &maxVerifySlots); try read(.maxConcurrentReviews, &maxConcurrentReviews)
         updatedAt = try values.decodeIfPresent(String.self, forKey: .updatedAt); updatedBy = try values.decodeIfPresent(String.self, forKey: .updatedBy)
     }
 
@@ -136,6 +140,7 @@ public struct HostResourceConfig: Codable, Sendable, Equatable {
         result.slotWaitTimeoutSeconds = clamp(slotWaitTimeoutSeconds, 60...1800)
         result.buildTimeoutSeconds = clamp(buildTimeoutSeconds, 120...3600)
         result.maxVerifySlots = clamp(maxVerifySlots, 1...tier.maxVerifySlots)
+        result.maxConcurrentReviews = clamp(maxConcurrentReviews, 1...tier.maxConcurrentReviews)
         return result
     }
 

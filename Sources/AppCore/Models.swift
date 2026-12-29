@@ -664,6 +664,9 @@ public struct SavedState: Codable, Sendable {
     /// Digest of the watchdog script the user installed.
     public var autonomyWatchdogSHA256: String?
     public var autonomyCircuitBreaker: AutonomyCircuitBreaker?
+    /// Absent means the defaults. A stored value may be out of range, so read `resolvedAutonomyDeploymentTiming`.
+    public var autonomyDeploymentTiming: AutonomyDeploymentTiming?
+    public var resolvedAutonomyDeploymentTiming: AutonomyDeploymentTiming { (autonomyDeploymentTiming ?? .default).clamped }
     /// Agents that may work at once without the user. A decoded value is as another build stored it, so read
     /// `resolvedMaxConcurrentAutonomousWorkers`.
     public var maxConcurrentAutonomousWorkers: Int? {

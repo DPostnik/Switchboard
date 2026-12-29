@@ -195,12 +195,12 @@ Do not reopen these without the user. Full specifications live in the topic guid
   Codex only approximates the missing shell. Details: [`channel3-tools.md`](guides/permissions/channel3-tools.md).
 - **Autonomous self-healing (2026-12-26):** opt-in (`off`/`shadow`/`live`, needs autonomy). `shadow` diagnoses
   without tools; `live` (Switchboard only) runs `autonomy-fix-worker`, 3 `nono` stages, independent evaluation, idle
-  restart and 10-min soak before publish; protected paths or `PendingAction` quarantine (`channel3-tools.md`).
+  restart and 10-min soak before publish (backlog builds: 3-min soak, 8-min cooldown, app-owned in `SavedState`); protected paths or `PendingAction` quarantine (`channel3-tools.md`).
 - **Backlog grooming (2026-12-26):** `autonomyBacklogGroomV1` has no tools and writes no file (10/hour, 40/day; `off` projects are never read); only the user makes an item `ready`, except rollout-safe `.groomerReadyLight` (kill switch + `autoReadyLightEnabledAt`, deterministic `light` 1–5 verified non-protected files, 0 questions/secrets, 5/project/day cap, 1-click Cancel in Overview).
 - **Backlog execution (2026-12-27, project mode `branchOnly` or higher):** `AutonomyBacklogExecutor` runs user-confirmed `ready` and eligible `.groomerReadyLight` items (re-checking real `git diff` for unsafe files and <=5 files before merge/deploy; `protected-paths.json` v1 blocks predicted protected paths and v2 adds Red/Yellow/Green zones via `AutonomyPathZonePolicy`: Red never auto-publishes, Yellow waits in `branchReady`), as `autonomy-backlog-worker`
   (chat role without `github`/`apple-signing`/connectors/add-ons/secrets; closed for Operator, Reader or no sandbox), in a standalone clone (no extra folder that is or holds the clone or the repository); the user merges. `AutonomyLaunchGate`, conflict locks,
   `ChatDirectory` guard (no restart, control or backlog writes); `CoordinatorAccessHandling` never answers its cards, a `PendingAction` quarantines (`channel3-tools.md`).
-  `fullCycle` in Switchboard (current watchdog): the app builds, restarts when idle, watches 10 min and publishes; new autonomous work waits at most 45 min for it. Texts and media are published without a restart.
+  `fullCycle` in Switchboard (current watchdog): the app builds, restarts when idle, watches 3 min (8-min cooldown, app-owned in `SavedState`; >1 deploy in 30 min pauses and escalates) and publishes; new autonomous work waits at most 45 min for it. Web-only, texts, and media are published without a restart (deferring while a staged build holds the branch).
   `fullCycle` in another project (2026-12-29): a branch that passed `autonomyVerifyCommand` is merged on this Mac and, with the `github` set, pushed.
 - **Other standing decisions:** sub-agents inherit parent rights; newer stored rights fail closed on
   downgrade; a plan reviewer reads the project only inside `nono` (no shell or writes, `list_backlog` as the only MCP

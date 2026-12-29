@@ -93,7 +93,7 @@ extension WorkspaceModel {
                                      secondaryActions: [.discard],
                                      confirmation: canDeliver ? .init(title: View.confirmTitle(branch, language: language), message: View.confirmMessage(branch, language: language), button: View.confirmButton(branch, language: language)) : nil,
                                      busy: executor.acting.contains(branch.id) ? true : nil, chatID: branch.run.chatID,
-                                     reasonCode: isYellow ? "yellowProtectedPaths" : nil, matchedFiles: isYellow ? branch.run.yellowProtectedFiles : nil,
+                                     reasonCode: isYellow ? "yellowProtectedPaths" : branch.fastLaneDeferral?.reasonCode, matchedFiles: isYellow ? branch.run.yellowProtectedFiles : nil,
                                      diffURL: isYellow ? project(branch.run.projectID).flatMap { Self.remoteDiffURL(branch.run, repository: $0.path) } : nil)
         case .unpushed(let merge):
             return RemoteBacklogCard(id: item.id, category: category, tag: L10n.text("Слито локально", "Merged locally", language: language), title: merge.title,
@@ -185,6 +185,8 @@ extension WorkspaceModel {
             parts.append(View.unpublishedReason(reason, language: language))
         } else if let wait = branch.mergeWait {
             parts.append(View.mergeWaitNote(wait, language: language))
+        } else if let deferral = branch.fastLaneDeferral {
+            parts.append(AutonomyBacklogExecutor.WaitReason.fastLaneDeferred(deferral).localizedDescription(language: language))
         } else if branch.run.deliveryMode == .fullCycle {
             parts.append(L10n.text("Код написан и проверен. Ветка сольётся и опубликуется автоматически.",
                                    "Code is written and verified. This branch merges and publishes automatically.", language: language))

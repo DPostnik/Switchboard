@@ -22,8 +22,9 @@ import SwiftUI
         Task { await model.continueHandoffPlanAfterWait(planID) }
     }
 
-    static func stateLabel(_ state: AutonomyIncidentState, language: AppLanguage = L10n.language) -> String? {
-        switch state {
+    static func stateLabel(_ state: AutonomyIncidentState, soakDuration: TimeInterval = AutonomyFixRun.soak, language: AppLanguage = L10n.language) -> String? {
+        let minutes = max(1, Int((soakDuration / 60).rounded()))
+        return switch state {
         case .triaging: L10n.text("выясняю причину", "finding the cause", language: language)
         case .fixing: L10n.text("готовлю исправление", "preparing a fix", language: language)
         case .verifying: L10n.text("проверяю в песочнице", "verifying in sandbox", language: language)
@@ -31,7 +32,7 @@ import SwiftUI
         case .awaitingWindow: L10n.text("жду окно перезапуска", "waiting for restart window", language: language)
         case .installing: L10n.text("ставлю сборку", "installing build", language: language)
         case .restartIssued: L10n.text("перезапускаю приложение", "restarting app", language: language)
-        case .postRestartSoak: L10n.text("контрольное наблюдение (10 мин)", "post-restart soak (10 min)", language: language)
+        case .postRestartSoak: L10n.text("контрольное наблюдение (\(minutes) мин)", "post-restart soak (\(minutes) min)", language: language)
         case .publishing: L10n.text("публикую изменения", "publishing changes", language: language)
         case .installedUnpublished: L10n.text("установлено, не опубликовано", "installed, not published", language: language)
         case .detected, .quarantined, .resolved, .ignored: nil

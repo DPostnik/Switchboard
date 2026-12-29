@@ -672,6 +672,7 @@ export const strings = {
   backlogReasonViolation: ['Агент изменил защищённые файлы', 'The agent changed protected files'],
   backlogReasonRebaseConflict: ['Принятая ветка конфликтует с новой основной веткой', 'The accepted branch conflicts with the new base branch'],
   backlogReasonYellowWait: ['Сначала реши, что делать с готовыми ветками', 'Decide on the finished branches first'],
+  backlogReasonFastLaneDeferred: ['Ждёт завершения текущей сборки в ту же ветку', 'Waiting for the active build on this branch'],
   backlogReasonUnknown: ['Другая причина, смотри описание', 'Another reason, see the description'],
   backlogMatchedFiles: ['Защищённые файлы', 'Protected files'],
   viewDiff: ['Посмотреть diff', 'View diff'],

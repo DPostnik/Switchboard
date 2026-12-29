@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Speed up autonomous delivery: Web-only and text changes publish before waiting Mac builds and defer with a visible reason and deadline while a staged build holds their branch, independent reviews run in parallel (`maxConcurrentReviews`), backlog restarts keep 8 minutes of distance and 3 minutes of observation, and trouble after several recent installations stops autonomy and asks the user instead of blaming one build.
+
 - Replace cold `/tmp` autonomous verification checkouts with a `maxVerifySlots` pool of fixed-path isolated verify slots (`2` on high-tier Macs, `1` on low/medium) using `flock` leasing, in-place diff sync preserving mtimes/inodes, `-j <effectiveBuildJobs>`, mandatory `.build` wipe after any failure, and clean `Web/node_modules` symlink cleanup.
 
 - Switch `guides/permissions/protected-paths.json` to `schemaVersion: 2` (Red/Yellow/Green zones), keeping security, enforcement, verification, `scripts/**`, `**/AppEntry.swift`, and `**/AppStore.swift` in Red, routing `**/Autonomy*.swift`, provider adapters, and coordinator/handoff orchestration to Yellow, and opening `Web/**`, `Models.swift`, `MobileRemote.swift`, and regular UI/tests to Green.

@@ -292,7 +292,7 @@ struct AutonomyDecisionsModalView: View {
     private func incidentCaption(_ incident: AutonomyIncident) -> String {
         var parts = [incident.lastSeen.formatted(date: .abbreviated, time: .shortened)]
         if incident.occurrences > 1 { parts.append(L10n.text("повторялось: \(incident.occurrences)", "seen \(incident.occurrences) times")) }
-        if let state = AutonomyIncidentsView.stateLabel(incident.state) { parts.append(state) }
+        if let state = AutonomyIncidentsView.stateLabel(incident.state, soakDuration: model.autonomyEngine.soak) { parts.append(state) }
         return parts.joined(separator: " · ")
     }
 

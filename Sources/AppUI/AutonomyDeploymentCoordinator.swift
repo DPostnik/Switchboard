@@ -8,9 +8,23 @@ import Foundation
 @MainActor final class AutonomyDeploymentCoordinator {
     enum Owner: Hashable { case incident(UUID), backlog(UUID), backlogTrain(trainID: String, runIDs: [UUID]) }
 
+    /// Why a change that needs no restart is not published yet: its push would move the base of a build that is already under way.
+    struct FastLaneDeferral: Equatable, Sendable {
+        let reasonCode: String
+        /// The stored state of the holder, or `building`.
+        let laneState: String
+        /// When the present step of the holder ends at the latest.
+        let deadline: Date
+    }
+    static let fastLaneDeferredCode = "staged_train_holds_lane"
+
     // Tests shorten these.
     /// The least time between two restarts for backlog work.
-    var backlogCooldown: TimeInterval = 30 * 60
+    var backlogCooldown: TimeInterval {
+        get { backlogCooldownOverride ?? model.state.resolvedAutonomyDeploymentTiming.backlogCooldown }
+        set { backlogCooldownOverride = newValue }
+    }
+    private var backlogCooldownOverride: TimeInterval?
     /// How long new autonomous work waits for the restart of a staged build.
     var backlogDrain: TimeInterval = 45 * 60, incidentDrain: TimeInterval = 30 * 60
     lazy var watchdogStatus: () -> AutonomyWatchdogStatus = { [unowned model] in model.autonomyWatchdogStatus() }
@@ -35,10 +49,10 @@ import Foundation
 
     // MARK: - Lane
 
+    private static let incidentLane: Set<AutonomyIncidentState> = [.awaitingWindow, .installing, .restartIssued, .postRestartSoak, .publishing]
     var holder: Owner? {
         if let building { return building }
-        let lane: Set<AutonomyIncidentState> = [.awaitingWindow, .installing, .restartIssued, .postRestartSoak, .publishing]
-        if let incident = model.autonomyIntake.incidents.first(where: { lane.contains($0.state) }) { return .incident(incident.id) }
+        if let incident = model.autonomyIntake.incidents.first(where: { Self.incidentLane.contains($0.state) }) { return .incident(incident.id) }
         let runs = executor.runs.filter(\.state.holdsDeploymentLane)
         guard let run = runs.first else { return nil }
         guard let train = run.trainID else { return .backlog(run.runID) }
@@ -64,6 +78,42 @@ import Foundation
     }
     func releaseBuild(_ owner: Owner) { if building == owner { building = nil } }
 
+    /// Lets a change without a restart pass a build of another project or branch. It keeps new builds away while the lane is free.
+    func claimFastLane(_ run: AutonomyBacklogRun) -> Bool {
+        guard !isSeriousRepairPending, fastLaneDeferral(projectID: run.projectID, branch: run.baseBranch, excludingRunID: run.runID) == nil else { return false }
+        if building == nil { building = .backlog(run.runID) }
+        return true
+    }
+    /// What holds the lane on this branch; nil when a change without a restart may be published now.
+    func fastLaneDeferral(projectID: UUID, branch: String, excludingRunID: UUID? = nil, now: Date = Date()) -> FastLaneDeferral? {
+        func deferral(_ laneState: String, _ deadline: Date) -> FastLaneDeferral { .init(reasonCode: Self.fastLaneDeferredCode, laneState: laneState, deadline: deadline) }
+        let step = now.addingTimeInterval(AutonomyDeployment.recoveryLimit), holdsIncidentBranch = projectID == executor.hostProject && branch == "main"
+        if holdsIncidentBranch, let incident = model.autonomyIntake.incidents.first(where: { Self.incidentLane.contains($0.state) }) {
+            let run = engine.run(incident.id)
+            let deadline = switch incident.state {
+            case .awaitingWindow: (run?.awaitingWindowSince ?? now).addingTimeInterval(incidentDrain)
+            case .postRestartSoak: (run?.soakStartedAt ?? now).addingTimeInterval(engine.soak)
+            default: step
+            }
+            return deferral(incident.state.rawValue, deadline)
+        }
+        if let run = executor.runs.first(where: { $0.runID != excludingRunID && $0.state.holdsDeploymentLane && $0.projectID == projectID && $0.baseBranch == branch }) {
+            let deadline = switch run.state {
+            case .awaitingWindow: (run.awaitingWindowSince ?? now).addingTimeInterval(backlogDrain)
+            case .postRestartSoak: (run.soakStartedAt ?? now).addingTimeInterval(executor.soak)
+            default: step
+            }
+            return deferral(run.state.rawValue, deadline)
+        }
+        let holdsBuild = switch building {
+        case nil: false
+        case .incident: holdsIncidentBranch
+        case .backlog(let id): id != excludingRunID && executor.run(id).map { $0.projectID == projectID && $0.baseBranch == branch } == true
+        case .backlogTrain(_, let ids): ids.contains { id in executor.run(id).map { $0.projectID == projectID && $0.baseBranch == branch } == true }
+        }
+        return holdsBuild ? deferral("building", now.addingTimeInterval(TimeInterval(model.hostResources.buildTimeoutSeconds))) : nil
+    }
+
     /// When the next restart for backlog work may follow the last one; nil when it may now. Restarts that never began do not count.
     func backlogCooldownEnd(now: Date = Date()) async -> Date? {
         guard let deployments = try? await model.autonomyIntake.ledger.deployments(limit: 100) else { return now.addingTimeInterval(backlogCooldown) }
@@ -78,6 +128,16 @@ import Foundation
         guard let deployments = try? await model.autonomyIntake.ledger.deployments(limit: 100) else { return false }
         // Only the way into a build names the item.
         return !deployments.contains { $0.batchID == batchID && ($0.backlogItemKey == nil) == rollsBack && $0.state != .aborted }
+    }
+
+    /// The autonomous builds that were confirmed so recently that new trouble may come from any of them. Ways back do not count.
+    func attributionWindowDeploymentNonces(including currentBootNonce: String? = nil, now: Date = Date()) async -> [String] {
+        let start = now.addingTimeInterval(-AutonomyFixRun.attribution), deployments = (try? await model.autonomyIntake.ledger.deployments(limit: 100)) ?? []
+        var nonces: [String] = []
+        for deployment in deployments where deployment.state == .healthy && (deployment.backlogItemKey != nil || deployment.incidentID != nil) && deployment.updated > start
+            && !nonces.contains(deployment.bootNonce) { nonces.append(deployment.bootNonce) }
+        if let currentBootNonce, !nonces.contains(currentBootNonce) { nonces.insert(currentBootNonce, at: 0) }
+        return nonces
     }
 
     // MARK: - Drain
