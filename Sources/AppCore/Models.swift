@@ -656,10 +656,6 @@ public struct SavedState: Codable, Sendable {
     public var resolvedVisualTaskRouting: VisualTaskRoutingSettings { (visualTaskRouting ?? .default).clamped }
     /// Whether the app may repair itself; absent means off.
     public var autonomySelfHealingMode: AutonomySelfHealingMode?
-    /// Whether serious repairs go through `AutonomyBacklogExecutor`; absent means yes. False brings back `AutonomySelfHealingEngine` alone.
-    /// shortcut: the way back to the old delivery, delete with it in step 7B of the architecture plan.
-    public var unifiedSelfHealing: Bool?
-    public var isUnifiedSelfHealingEnabled: Bool { unifiedSelfHealing ?? true }
     /// Whether incidents are diagnosed. This build only diagnoses, also when a newer one stored `.live`.
     public var isAutonomyShadowEnabled: Bool { (autonomySelfHealingMode ?? .off) != .off }
     public var autonomyTriageBudget: AutonomyTriageBudget?

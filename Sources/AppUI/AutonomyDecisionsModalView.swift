@@ -292,7 +292,7 @@ struct AutonomyDecisionsModalView: View {
     private func incidentCaption(_ incident: AutonomyIncident) -> String {
         var parts = [incident.lastSeen.formatted(date: .abbreviated, time: .shortened)]
         if incident.occurrences > 1 { parts.append(L10n.text("повторялось: \(incident.occurrences)", "seen \(incident.occurrences) times")) }
-        if let state = AutonomyIncidentsView.stateLabel(incident.state, soakDuration: model.autonomyEngine.soak) { parts.append(state) }
+        if let state = AutonomyIncidentsView.stateLabel(incident.state) { parts.append(state) }
         return parts.joined(separator: " · ")
     }
 
@@ -419,10 +419,10 @@ struct AutonomyDecisionsModalView: View {
             primary(L10n.text("Одобрить и дальше →", "Approve & Next →")) { decide(entry, .ready, item) }
                 .help(AutonomyDecisionsView.readyHelp(model.project(entry.projectID)?.resolvedAutonomyMode ?? .off))
         case .incident(let incident):
-            if incident.state == .installedUnpublished {
-                Button(L10n.text("Откатить на прошлую сборку", "Revert to previous build")) { run(item) { try await model.autonomyEngine.revertToPreviousBuild(incident.id) } }
+            if incident.state == .installedUnpublished, let repair = model.autonomyBacklogExecutor.repairRun(incident.id) {
+                Button(L10n.text("Откатить на прошлую сборку", "Revert to previous build")) { run(item) { try await model.autonomyBacklogExecutor.revertToPreviousBuild(repair.runID) } }
                     .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink)
-                primary(L10n.text("Повторить публикацию", "Retry publish")) { run(item) { try await model.autonomyEngine.retryUnpublishedPublish(incident.id) } }
+                primary(L10n.text("Повторить публикацию", "Retry publish")) { run(item) { try await model.autonomyBacklogExecutor.retryUnpublishedPublish(repair.runID) } }
             } else if let planID = AutonomyIncidentsView.resumablePlanID(incident, in: model) {
                 primary(L10n.text("Продолжить план", "Resume plan")) { run(item) { try AutonomyIncidentsView.resumePlan(planID, in: model) } }
             } else {

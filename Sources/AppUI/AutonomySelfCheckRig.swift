@@ -238,7 +238,7 @@ private struct SelfCheckFailure: Error {
     /// A serious incident goes before a backlog item that the user confirmed at the same moment, and both take the same way to `main`.
     func selfHealingPriority() async throws {
         let id = projectID, title = "Green Task 1", start = try await head(), backlog = try backlogText()
-        model.state.autonomySelfHealingMode = .live; model.state.unifiedSelfHealing = true; model.state.maxConcurrentAutonomousWorkers = 1
+        model.state.autonomySelfHealingMode = .live; model.state.maxConcurrentAutonomousWorkers = 1
         model.autonomyEngine.hostProject = { [weak model] in model?.project(id) }
         await model.autonomyEngine.start()
         try await wait("a quiet executor") { self.executor.isSettled }

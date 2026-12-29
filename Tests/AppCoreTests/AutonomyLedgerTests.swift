@@ -513,7 +513,6 @@ struct AutonomyLedgerTests {
         row["runSource"] = nil
         let decoded = try JSONDecoder().decode(AutonomyBacklogRun.self, from: JSONSerialization.data(withJSONObject: row))
         #expect(decoded.runSource == nil && decoded.source == .backlog(itemKey: old.itemKey, contentHash: old.contentHash) && !decoded.source.isIncident)
-        #expect(SavedState().unifiedSelfHealing == nil && SavedState().isUnifiedSelfHealingEnabled)
     }
 
     @Test func aDeploymentKnowsWhatItIsFor() {

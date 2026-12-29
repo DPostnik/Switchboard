@@ -36,10 +36,9 @@ public enum AutonomyConcurrencyPolicy {
 
     /// - Parameters:
     ///   - busyChatIDs: chats that run, send or do background work now.
-    ///   - fixWorkerActive: a self-repair is under way, also while its chat does not run.
     ///   - own: the step being launched, which its caller has already marked `.preparing`.
     ///   - activeBacklogRuns: the backlog runs, apart from the one being launched. Those that wait hold no slot.
-    public static func liveSlotCount(state: SavedState, busyChatIDs: Set<String>, fixWorkerActive: Bool, excluding own: HandoffPlanRef? = nil,
+    public static func liveSlotCount(state: SavedState, busyChatIDs: Set<String>, excluding own: HandoffPlanRef? = nil,
                                      activeBacklogRuns: [AutonomyBacklogRun] = []) -> Int {
         let chats = state.chats.filter {
             busyChatIDs.contains($0.id) && !$0.isWakeupAudit && ($0.isLaunchedByCoordinator || $0.roleID?.hasPrefix(AgentRoleID.internalPrefix) == true)
@@ -56,13 +55,10 @@ public enum AutonomyConcurrencyPolicy {
         }
         // The chat of a run can exist before the run knows it.
         let chatItems = Set(chats.compactMap { $0.autonomyBacklogItemKey ?? $0.autonomyIncidentID.map(AutonomyBacklogRun.incidentItemKey) })
-        // A repair among the runs has a chat of the same role, which is not the one of `fixWorkerActive`.
-        let repairs = Set(activeBacklogRuns.compactMap(\.source.incidentID))
-        let fixWorker = fixWorkerActive && !chats.contains { $0.roleID == AgentRoleID.autonomyFixWorker && $0.autonomyIncidentID.map(repairs.contains) != true }
         let runs = Set(activeBacklogRuns.filter { run in
             run.state.holdsLiveSlot && !chatItems.contains(run.itemKey) && run.chatID.map(chatIDs.contains) != true
         }.map(\.runID))
-        return chatIDs.count + steps.count + runs.count + (fixWorker ? 1 : 0)
+        return chatIDs.count + steps.count + runs.count
     }
 }
 

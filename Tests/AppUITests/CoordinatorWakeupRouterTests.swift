@@ -289,7 +289,7 @@ import Testing
         #expect(rights.filesystem == .readOnly && rights.shell == .off && rights.connectors == .off && rights.scratch == nil)
         var state = SavedState()
         state.chats = [widened]
-        #expect(AutonomyConcurrencyPolicy.liveSlotCount(state: state, busyChatIDs: [widened.id], fixWorkerActive: false) == 0)
+        #expect(AutonomyConcurrencyPolicy.liveSlotCount(state: state, busyChatIDs: [widened.id]) == 0)
 
         // It starts nothing, and a cross-review does not start in it.
         #expect(await !fixture.wake(chat: audit.id) && fixture.audits.count == 1)

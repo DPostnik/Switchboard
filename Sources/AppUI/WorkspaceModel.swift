@@ -579,7 +579,7 @@ struct ChatRunState: Equatable {
         syncedHistoryRevisions.removeValue(forKey: id)
     }
     @Published var pending: [PendingAction] = [] {
-        didSet { pendingRevision &+= 1; coordinatorAccess.prune(keeping: pending); autonomyEngine.pendingChanged(pending); autonomyBacklogExecutor.pendingChanged(pending) }
+        didSet { pendingRevision &+= 1; coordinatorAccess.prune(keeping: pending); autonomyBacklogExecutor.pendingChanged(pending) }
     }
     var appApprovalContinuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
     /// Chats that asked for the pending restart; mirrored from AppRestartController for the sidebar.

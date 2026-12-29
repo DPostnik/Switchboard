@@ -2,9 +2,9 @@ import AgentContract
 import AppCore
 import Foundation
 
-/// The one way from a verified change to a new running build of this app, shared by `AutonomySelfHealingEngine` and
-/// `AutonomyBacklogExecutor`: build, wait for a quiet moment, restart, observation, publication. Who holds it follows from the
-/// stored states of both, so it survives a restart; only the build itself is marked in memory, because a build does not.
+/// The one way from a verified change to a new running build of this app, for the runs of `AutonomyBacklogExecutor`: build, wait
+/// for a quiet moment, restart, observation, publication. Who holds it follows from the stored states of the runs, so it survives
+/// a restart; only the build itself is marked in memory, because a build does not.
 @MainActor final class AutonomyDeploymentCoordinator {
     enum Owner: Hashable { case incident(UUID), backlog(UUID), backlogTrain(trainID: String, runIDs: [UUID]) }
 
@@ -49,18 +49,12 @@ import Foundation
 
     // MARK: - Lane
 
-    private static let incidentLane: Set<AutonomyIncidentState> = [.awaitingWindow, .installing, .restartIssued, .postRestartSoak, .publishing]
     var holder: Owner? {
         if let building { return building }
-        if let incident = legacyIncident(in: Self.incidentLane) { return .incident(incident.id) }
         let runs = executor.runs.filter(\.state.holdsDeploymentLane)
         guard let run = runs.first else { return nil }
         guard let train = run.trainID else { return Self.owner(of: run) }
         return .backlogTrain(trainID: train, runIDs: runs.filter { $0.trainID == train }.map(\.runID))
-    }
-    /// An incident that `AutonomySelfHealingEngine` repairs. The state of any other one only mirrors its run.
-    private func legacyIncident(in states: Set<AutonomyIncidentState>) -> AutonomyIncident? {
-        model.autonomyIntake.incidents.first { states.contains($0.state) && executor.repairRun($0.id) == nil }
     }
     static func owner(of run: AutonomyBacklogRun) -> Owner { run.source.incidentID.map(Owner.incident) ?? .backlog(run.runID) }
 
@@ -70,8 +64,8 @@ import Foundation
         if executor.runs.contains(where: executor.isRepairUnderWay) { return true }
         guard let project = engine.project else { return false }
         return model.autonomyIntake.incidents.contains { incident in
-            Self.isSerious(incident) && executor.repairRun(incident.id) == nil && (incident.projectID == nil || incident.projectID == project.id)
-                && (incident.state == .detected ? incident.diagnosis?.outcome.action == .fix : [.fixing, .verifying, .evaluating].contains(incident.state))
+            incident.state == .detected && Self.isSerious(incident) && engine.goesToExecutor(incident) && executor.repairRun(incident.id) == nil
+                && (incident.projectID == nil || incident.projectID == project.id) && !engine.isRecursive(incident)
         }
     }
 
@@ -107,7 +101,7 @@ import Foundation
     func claimBuild(_ owner: Owner) -> Bool {
         guard holder == nil || holder == owner else { return false }
         switch owner {
-        case .incident: break
+        case .incident(let id): if executor.repairRun(id)?.source.isSeriousIncident == false, isSeriousRepairPending { return false }
         case .backlog, .backlogTrain: if isSeriousRepairPending { return false }
         }
         building = owner
@@ -117,7 +111,7 @@ import Foundation
 
     /// Lets a change without a restart pass a build of another project or branch. It keeps new builds away while the lane is free.
     func claimFastLane(_ run: AutonomyBacklogRun) -> Bool {
-        guard run.source.isIncident || !isSeriousRepairPending,
+        guard run.source.isSeriousIncident || !isSeriousRepairPending,
               fastLaneDeferral(projectID: run.projectID, branch: run.baseBranch, excludingRunID: run.runID) == nil else { return false }
         if building == nil { building = Self.owner(of: run) }
         return true
@@ -125,27 +119,18 @@ import Foundation
     /// What holds the lane on this branch; nil when a change without a restart may be published now.
     func fastLaneDeferral(projectID: UUID, branch: String, excludingRunID: UUID? = nil, now: Date = Date()) -> FastLaneDeferral? {
         func deferral(_ laneState: String, _ deadline: Date) -> FastLaneDeferral { .init(reasonCode: Self.fastLaneDeferredCode, laneState: laneState, deadline: deadline) }
-        let step = now.addingTimeInterval(AutonomyDeployment.recoveryLimit), holdsIncidentBranch = projectID == executor.hostProject && branch == "main"
-        if holdsIncidentBranch, let incident = legacyIncident(in: Self.incidentLane) {
-            let run = engine.run(incident.id)
-            let deadline = switch incident.state {
-            case .awaitingWindow: (run?.awaitingWindowSince ?? now).addingTimeInterval(incidentDrain)
-            case .postRestartSoak: (run?.soakStartedAt ?? now).addingTimeInterval(engine.soak)
-            default: step
-            }
-            return deferral(incident.state.rawValue, deadline)
-        }
+        let step = now.addingTimeInterval(AutonomyDeployment.recoveryLimit)
         if let run = executor.runs.first(where: { $0.runID != excludingRunID && $0.state.holdsDeploymentLane && $0.projectID == projectID && $0.baseBranch == branch }) {
             let deadline = switch run.state {
             case .awaitingWindow: (run.awaitingWindowSince ?? now).addingTimeInterval(drain(of: run))
-            case .postRestartSoak: (run.soakStartedAt ?? now).addingTimeInterval(run.source.isIncident ? engine.soak : executor.soak)
+            case .postRestartSoak: (run.soakStartedAt ?? now).addingTimeInterval(run.source.isIncident ? AutonomyFixRun.soak : executor.soak)
             default: step
             }
             return deferral(run.state.rawValue, deadline)
         }
         let holdsBuild = switch building {
         case nil: false
-        case .incident(let id): holdsIncidentBranch && (excludingRunID == nil || executor.repairRun(id)?.runID != excludingRunID)
+        case .incident(let id): projectID == executor.hostProject && branch == "main" && (excludingRunID == nil || executor.repairRun(id)?.runID != excludingRunID)
         case .backlog(let id): id != excludingRunID && executor.run(id).map { $0.projectID == projectID && $0.baseBranch == branch } == true
         case .backlogTrain(_, let ids): ids.contains { id in executor.run(id).map { $0.projectID == projectID && $0.baseBranch == branch } == true }
         }
@@ -182,10 +167,6 @@ import Foundation
     private func drain(of run: AutonomyBacklogRun) -> TimeInterval { run.source.isIncident ? incidentDrain : backlogDrain }
     /// Until when new autonomous work waits; nil while no staged build waits for its restart.
     var drainDeadline: Date? {
-        if let incident = legacyIncident(in: [.awaitingWindow]) {
-            guard engine.project?.resolvedAutonomyMode == .fullCycle else { return nil }
-            return engine.run(incident.id)?.awaitingWindowSince?.addingTimeInterval(incidentDrain)
-        }
         guard let run = executor.runs.first(where: { $0.state == .awaitingWindow }), executor.wantsFullCycle(run.projectID) else { return nil }
         return run.awaitingWindowSince?.addingTimeInterval(drain(of: run))
     }
@@ -194,15 +175,9 @@ import Foundation
 
     // MARK: - Results of a restart
 
-    func deploymentHealthy(_ bootNonce: String) async {
-        await engine.deploymentHealthy(bootNonce)
-        await executor.deploymentHealthy(bootNonce)
-    }
+    func deploymentHealthy(_ bootNonce: String) async { await executor.deploymentHealthy(bootNonce) }
     /// A pending autonomous restart was withdrawn, or a manual one took its place.
-    func restartWithdrawn(_ restart: AutonomousRestart) {
-        engine.restartWithdrawn(restart)
-        executor.restartWithdrawn(restart)
-    }
+    func restartWithdrawn(_ restart: AutonomousRestart) { executor.restartWithdrawn(restart) }
 
     // MARK: - Observation
 

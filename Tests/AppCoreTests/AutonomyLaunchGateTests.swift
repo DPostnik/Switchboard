@@ -252,12 +252,10 @@ import Testing
         var state = SavedState()
         state.chats = [chat("user"), chat("idle", coordinator: true), chat("launched", coordinator: true, step: .init(planID: "p", stepID: "one")),
                        chat("narrow", role: AgentRoleID.autonomyNoSecrets), chat("fix", role: AgentRoleID.autonomyFixWorker)]
-        func count(_ busy: Set<String>, fix: Bool = false, own: HandoffPlanRef? = nil) -> Int {
-            AutonomyConcurrencyPolicy.liveSlotCount(state: state, busyChatIDs: busy, fixWorkerActive: fix, excluding: own)
+        func count(_ busy: Set<String>, own: HandoffPlanRef? = nil) -> Int {
+            AutonomyConcurrencyPolicy.liveSlotCount(state: state, busyChatIDs: busy, excluding: own)
         }
         #expect(count([]) == 0 && count(["user"]) == 0 && count(["user", "launched", "narrow", "fix"]) == 3)
-        // A self-repair counts while it has no running chat, and not twice.
-        #expect(count([], fix: true) == 1 && count(["fix"], fix: true) == 1)
 
         state.handoffPlanControls = ["p": HandoffPlanControl(stepLaunchStates: ["one": .launching, "two": .preparing, "three": .launched, "four": .uncertain]),
                                      "q": HandoffPlanControl(stepChatIDs: ["one": "narrow"], stepLaunchStates: ["one": .launching])]
@@ -284,10 +282,19 @@ import Testing
         }
         state.chats = [chat("launched"), chat("worker", role: AgentRoleID.autonomyBacklogWorker, item: "a"), chat("new", role: AgentRoleID.autonomyBacklogWorker, item: "b")]
         state.handoffPlanControls = ["p": HandoffPlanControl(stepLaunchStates: ["one": .preparing])]
-        func count(_ busy: Set<String>, fix: Bool = false, _ runs: [AutonomyBacklogRun]) -> Int {
-            AutonomyConcurrencyPolicy.liveSlotCount(state: state, busyChatIDs: busy, fixWorkerActive: fix, activeBacklogRuns: runs)
+        func count(_ busy: Set<String>, _ runs: [AutonomyBacklogRun]) -> Int {
+            AutonomyConcurrencyPolicy.liveSlotCount(state: state, busyChatIDs: busy, activeBacklogRuns: runs)
         }
-        #expect(count(["launched"], fix: true, [run("c", .verifying)]) == 4)
+        // A repair counts while its chat does not run, and not twice, also before the run knows its chat.
+        let incident = AutonomyIncident(id: UUID(), fingerprint: "f", kind: .turnFailed, severity: .p1, state: .detected, code: "x", projectID: nil, chatID: nil, detail: nil, occurrences: 1,
+                                        firstSeen: now, lastSeen: now, diagnosis: nil)
+        var repair = AutonomyBacklogRun(incident: incident, projectID: UUID(), createdAt: now), fixer = chat("fix", role: AgentRoleID.autonomyFixWorker)
+        repair.state = .running; fixer.autonomyIncidentID = incident.id
+        state.chats.append(fixer)
+        #expect(count(["launched"], [run("c", .verifying), repair]) == 4)
+        #expect(count([], [repair]) == 2 && count(["fix"], [repair]) == 2)
+        repair.chatID = "fix"
+        #expect(count([], [repair]) == 2 && count(["fix"], [repair]) == 2)
         // One worker, seen as a chat and as a run; the run of `new` does not know its chat yet.
         #expect(count(["worker", "new"], [run("a", .running, chat: "worker"), run("b", .preparing)]) == 3)
         #expect(count([], [run("a", .running, chat: "worker")]) == 2)

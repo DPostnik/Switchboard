@@ -9,7 +9,7 @@ import Foundation
 /// reaches the user's repository. The app reads its files before it lets git look at it.
 enum AutonomyBacklogClone {
     static let depth = 50
-    /// Told apart from the linked worktree of `AutonomySelfHealingEngine`, whose chats carry an incident as well.
+    /// Told apart from the linked worktree of another chat.
     static func isCheckout(_ path: String) -> Bool { (path as NSString).lastPathComponent.hasPrefix("backlog-") }
 
     static func create(at path: String, branch: String, repository: String, baseSHA: String) async throws(AutonomyVerificationFailure) {
@@ -749,7 +749,7 @@ extension AutonomyVerificationFailure {
     /// For a caller that needs the runs before this executor has started.
     func loadRuns() async { if !isReady { await reload() } }
 
-    /// Takes over the repair of a serious incident. Doing it again changes nothing.
+    /// Takes over the repair of an incident. Doing it again changes nothing.
     func enqueueIncident(_ incident: AutonomyIncident) {
         guard !ownsIncident(incident.id) else { return }
         enqueuedIncidents.insert(incident.id)
@@ -767,7 +767,7 @@ extension AutonomyVerificationFailure {
              .installedUnpublished, .quarantined, .cancelled, .dismissed, .superseded: false
         }
     }
-    /// Diagnosed serious incidents of this app that may get a run now, the most severe first.
+    /// Diagnosed incidents of this app that may get a run now, the most severe first.
     private func waitingIncidents() -> [AutonomyIncident] {
         guard let host = hostProject, activeProject(host) != nil, model.state.autonomySelfHealingMode == .live else { return [] }
         let engine = model.autonomyEngine
@@ -775,24 +775,29 @@ extension AutonomyVerificationFailure {
             incident.state == .detected && (incident.projectID == nil || incident.projectID == host) && repairRun(incident.id) == nil && engine.goesToExecutor(incident)
                 // The engine looks first whether only the end of finished work is missing.
                 && (enqueuedIncidents.contains(incident.id) || incident.diagnosis?.outcome.closeTail != true && !engine.isRecursive(incident))
-        }.sorted { ($0.severity == .p0 ? 0 : 1, $1.lastSeen) < ($1.severity == .p0 ? 0 : 1, $0.lastSeen) }
+        }.sorted { left, right in
+            guard left.severity == right.severity else { return left.severity.mostSevere(right.severity) == left.severity }
+            return left.lastSeen > right.lastSeen
+        }
     }
-    /// Serious repairs start before any item of the backlog. The limits on finished branches hold back new work, not them.
+    /// Repairs start before any item of the backlog, and serious ones before the rest. The limits on finished branches and the slot kept
+    /// free hold back other work, not the serious ones.
     private func launchRepairs() {
         let known = runs.filter { run in
             run.source.isIncident && [.queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait].contains(run.state) && tasks[run.runID] == nil && mayGoOn(run) && activeProject(run.projectID) != nil
         }
         let new = hostProject.map { host in waitingIncidents().map { Run(incident: $0, projectID: host, createdAt: Date()) } } ?? []
-        for run in known + new where blockers[run.projectID]?.contains(where: { $0 != .roleNotAllowed && $0 != .tooManyUnreviewed }) != true && !isHeldByDrain(run) {
+        for run in Self.seriousFirst(known + new) where !isHeldByDrain(run)
+            && blockers[run.projectID]?.contains(where: { $0 != .roleNotAllowed && !($0 == .tooManyUnreviewed && run.source.isSeriousIncident) }) != true {
             if let date = notBefore[run.itemKey], date > Date() { lookAgain(after: date.timeIntervalSinceNow); continue }
-            guard model.autonomousSlotsInUse() < maximumSlots else { return lookAgain(after: min(retryInterval, 30)) }
+            guard run.source.isSeriousIncident ? model.autonomousSlotsInUse() < maximumSlots : availableSlotsBeforePlanDemand > 0 else { return lookAgain(after: min(retryInterval, 30)) }
             launch(run)
         }
     }
-    /// A staged build of the backlog gives way to a repair, so only the build of another repair holds one back.
+    /// A staged build of the backlog gives way to a serious repair, so only the build of another repair holds one back.
     private func isHeldByDrain(_ run: Run) -> Bool {
         guard deployment.isDrainingForAutonomousRestart else { return false }
-        guard run.source.isIncident, let holder = deployment.holder else { return true }
+        guard run.source.isSeriousIncident, let holder = deployment.holder else { return true }
         return if case .incident = holder { true } else { false }
     }
     /// The incident while it is open and its diagnosis still asks for a fix.
@@ -808,9 +813,9 @@ extension AutonomyVerificationFailure {
         run.source.incidentID.flatMap { id in intake.incidents.first { $0.id == id }?.diagnosis?.outcome }.map { .init(summary: $0.rootCause, predictedFiles: $0.targetFiles) }
     }
 
-    /// The user has to act on the repair, and did not stop it.
+    /// The user has to act on a serious repair, and did not stop it.
     private static func waitsUrgently(_ run: Run) -> Bool {
-        run.state != .cancelled && run.quarantineReason != .userTookOver && run.quarantineReason != .revertedByUser && AutonomyDeploymentCoordinator.incidentState(for: run) == .quarantined
+        run.source.isSeriousIncident && run.state != .cancelled && run.quarantineReason != .userTookOver && run.quarantineReason != .revertedByUser && AutonomyDeploymentCoordinator.incidentState(for: run) == .quarantined
     }
     static func repairEpisode(_ incidentID: UUID) -> String { "self-healing-waits:" + incidentID.uuidString }
     /// Brings the incident to the state of its run at once, and tells the user when the repair begins or ends to wait for them.
@@ -1393,7 +1398,7 @@ extension AutonomyVerificationFailure {
             itemGates[project.id] = gates
             queues.append(.init(projectID: project.id, policy: policy, candidates: ready, claims: slotRuns.filter { $0.projectID == project.id }.map { .init(run: $0, spec: byKey[$0.itemKey]?.spec ?? repairSpec($0), isWorkerAlive: isWorkerAlive($0)) },
                                 // A run has its own clone, so the user's work in the project folder does not hold it.
-                                hasOtherWork: model.autonomyEngine.isFixWorkerActive && model.autonomyEngine.project?.id == project.id))
+                                hasOtherWork: false))
         }
         watch(folders)
         if self.blockers != blockers { self.blockers = blockers }
@@ -1473,7 +1478,7 @@ extension AutonomyVerificationFailure {
 
     /// A serious incident that is ready for its repair and has no slot yet keeps one free.
     private var reservesSlot: Bool {
-        !model.autonomyEngine.isFixWorkerActive && model.autonomyEngine.project != nil
+        model.autonomyEngine.project != nil
             && intake.incidents.contains { $0.state == .detected && $0.diagnosis != nil && ($0.severity == .p0 || $0.severity == .p1) }
     }
     /// More finished branches of this app would only wait for their builds, which run one after another, and go stale meanwhile.
@@ -1735,7 +1740,7 @@ extension AutonomyVerificationFailure {
         let decision = await AutonomyLaunchGate.evaluateBacklog(
             routes: routes, chatAgents: used, isIncident: isIncident, order: order, now: model.coordinatorAutomation.clock(),
             project: { model.project(project.id) },
-            conditions: { .init(state: model.state, liveSlots: model.autonomousSlotsInUse(backlogRun: run.runID), realAttempts: attempts, reserveSlotForSeriousIncident: !isIncident && reservesSlot,
+            conditions: { .init(state: model.state, liveSlots: model.autonomousSlotsInUse(backlogRun: run.runID), realAttempts: attempts, reserveSlotForSeriousIncident: !run.source.isSeriousIncident && reservesSlot,
                                 unknownQuotaLaunches: unknownLaunches, maxWorkerCeiling: model.tierMaxWorkers) },
             access: { agent, _ in
                 guard let target = model.project(project.id), let support = model.agentState(agent).descriptor?.permissions,
@@ -1808,7 +1813,7 @@ extension AutonomyVerificationFailure {
         """
         return result + additions(fragment: fragment, redSection: redSection, feedback: feedback, nonce: nonce)
     }
-    /// The repair of an incident under the rules of `AutonomySelfHealingEngine`.
+    /// The repair of an incident; `AutonomySelfHealingEngine.prompt` frames its diagnosis as untrusted data.
     static func prompt(_ incident: AutonomyIncident, fragment: String?, redSection: String? = nil, feedback: (reason: String, text: String)?, nonce: String = CoordinatorAccessTriage.nonce()) throws -> String {
         guard let diagnosis = incident.diagnosis?.outcome else { throw Halt.dropped }
         return try AutonomySelfHealingEngine.prompt(incident, diagnosis, nonce: nonce) + additions(fragment: fragment, redSection: redSection, feedback: feedback, nonce: nonce)
@@ -2272,11 +2277,11 @@ extension AutonomyVerificationFailure {
     }
     private func endCheck(of project: UUID) { checkTasks[project] = nil; inAppHeavyReservations[project] = nil }
 
-    private var repairsFirst: [Run] { runs.filter(\.source.isIncident) + runs.filter { !$0.source.isIncident } }
+    private static func seriousFirst(_ runs: [Run]) -> [Run] { runs.filter(\.source.isSeriousIncident) + runs.filter { !$0.source.isSeriousIncident } }
     /// Starts the oldest waiting check of every project, as long as there is room. A project has one at a time.
     private func startCheck() async {
         func next() -> Run? {
-            repairsFirst.first { run in
+            Self.seriousFirst(runs).first { run in
                 run.state == .queuedForVerify && mayGoOn(run) && checkTasks[run.projectID] == nil && notBefore[run.runID.uuidString].map { $0 <= Date() } != false && activeProject(run.projectID) != nil
                     && !(redBases[run.projectID] != nil && redBases[run.projectID] == tips[run.projectID])
                     && !(differingLists[run.projectID] != nil && differingLists[run.projectID] == tips[run.projectID])
@@ -2527,9 +2532,9 @@ extension AutonomyVerificationFailure {
     /// Reviews never take more than half of the slots, so workers and plans go on beside them.
     var reviewConcurrencyLimit: Int { min(model.hostResources.maxConcurrentReviews, max(1, maximumSlots / 2)) }
     private func startReview() {
-        while reviewTasks.count < reviewConcurrencyLimit, let run = repairsFirst.first(where: {
+        while reviewTasks.count < reviewConcurrencyLimit, let run = Self.seriousFirst(runs).first(where: {
             $0.state == .queuedForEvaluation && mayGoOn($0) && reviewTasks[$0.runID] == nil && notBefore[$0.runID.uuidString].map { $0 <= Date() } != false && activeProject($0.projectID) != nil
-        }), run.source.isIncident ? model.autonomousSlotsInUse() < maximumSlots : freeSlots > 0 {
+        }), run.source.isSeriousIncident ? model.autonomousSlotsInUse() < maximumSlots : freeSlots > 0 {
             let id = run.runID
             reviewTasks[id] = Task { [weak self] in
                 await self?.review(id)
@@ -2761,12 +2766,15 @@ extension AutonomyVerificationFailure {
                 && (needsNoRestart(run) ? deployment.fastLaneDeferral(projectID: run.projectID, branch: run.baseBranch) == nil
                     : restarts && (run.windowWaitSince == nil || isUserAway))
         }
-        /// A repair goes first and does not wait for the pause between two restarts for the backlog.
-        func next(restarts: Bool) -> Run? { runs.first { $0.source.isIncident && isReady($0, restarts: !draining) } ?? runs.first { isReady($0, restarts: false) } ?? (restarts ? runs.first { isReady($0, restarts: true) } : nil) }
+        /// A serious repair goes first and does not wait for the pause between two restarts for the backlog; any other one goes before the backlog.
+        func next(restarts: Bool) -> Run? {
+            runs.first { $0.source.isSeriousIncident && isReady($0, restarts: !draining) } ?? runs.first { isReady($0, restarts: false) }
+                ?? (restarts ? runs.first { $0.source.isIncident && isReady($0, restarts: true) } ?? runs.first { isReady($0, restarts: true) } : nil)
+        }
         if !draining { startMerges() }
         guard let candidate = next(restarts: !draining) else { return }
         var restarts = !draining
-        if !needsNoRestart(candidate), !candidate.source.isIncident, let cooldownEnd = await deployment.backlogCooldownEnd() {
+        if !needsNoRestart(candidate), !candidate.source.isSeriousIncident, let cooldownEnd = await deployment.backlogCooldownEnd() {
             restarts = false
             lookAgain(after: cooldownEnd.timeIntervalSinceNow)
         }
@@ -3155,7 +3163,7 @@ extension AutonomyVerificationFailure {
         guard let run = runs.first(where: { $0.state == .awaitingWindow }), let project = activeProject(run.projectID) else { return }
         let id = run.runID, members = train(of: run)
         guard let nonce = run.bootNonce, let batch = run.batchID, let hash = run.bundleSHA256, let tree = try? await combinedTree(members, project.path), let deadline = deployment.drainDeadline,
-              deployment.watchdogStatus() == .current, run.source.isIncident || !deployment.isSeriousRepairPending else { _ = await returnFromWindow(run, "withdrawn"); return }
+              deployment.watchdogStatus() == .current, run.source.isSeriousIncident || !deployment.isSeriousRepairPending else { _ = await returnFromWindow(run, "withdrawn"); return }
         guard deadline > Date() else {
             // The next build waits as well, so that other work gets its turn.
             for member in members { notBefore[member.runID.uuidString] = Date().addingTimeInterval(deployment.backlogCooldown) }
@@ -3164,9 +3172,7 @@ extension AutonomyVerificationFailure {
         }
         func again() { lookAgain(after: min(retryInterval, max(deadline.timeIntervalSinceNow, 0.05))) }
         func isBaseCurrent() async -> Bool { (try? await tip(run.baseBranch, project)) == run.baseSHA }
-        func isOpen() -> Bool {
-            isQuiet && !model.autonomyEngine.isFixWorkerActive && !model.restartRequested && isUserAway
-        }
+        func isOpen() -> Bool { isQuiet && !model.restartRequested && isUserAway }
         guard await isBaseCurrent() else {
             return await returnStale(run)
         }
@@ -3417,10 +3423,10 @@ extension AutonomyVerificationFailure {
                          "The shared build has problems, and autonomy is stopped. Install a working build yourself. Tasks: \(tasks).", language: language)
     }
 
-    /// The last restart, when an earlier start of the app installed the running build for a backlog item or a repair of this executor.
+    /// The last restart, when an earlier start of the app installed the running build for a backlog item or a repair.
     private func loadDeployed() async {
         guard deployed == nil, let last = (try? await intake.ledger.deployments())?.first(where: { $0.state == .healthy }), last.isForwardDeployment,
-              last.incidentID.map({ model.autonomyEngine.run($0)?.bootNonce == last.bootNonce }) != true, last.updated.addingTimeInterval(AutonomyFixRun.attribution) > Date() else { return }
+              last.updated.addingTimeInterval(AutonomyFixRun.attribution) > Date() else { return }
         let run = runs.first { $0.bootNonce == last.bootNonce }
         deployed = .init(bootNonce: last.bootNonce, healthyAt: run?.healthyAt ?? last.updated, runID: run?.runID, projectID: run?.projectID, incidentID: last.incidentID)
         await deployment.noteProviders(before: last.bootNonce, healthyAt: run?.healthyAt ?? last.updated)
@@ -3848,7 +3854,7 @@ extension AutonomyVerificationFailure {
             let (ready, project, repository) = try await requireDeliverable(id, confirmed: confirmedUnverified)
             guard isSwitchboard(project) else { throw ActionFailure.unavailable }
             if try await recheckStaleYellow(ready, project, repository) { throw ActionFailure.recheckStarted }
-            guard checkTasks[project.id] == nil, !model.autonomyEngine.isFixWorkerActive else { throw ActionFailure.checkRunning }
+            guard checkTasks[project.id] == nil else { throw ActionFailure.checkRunning }
             let integrity = try AutonomyGit.integrity(of: repository)
             try await moveToCurrentBase(id, project, repository)
             guard let run = run(id), let tree = run.candidateTree else { throw ActionFailure.unavailable }

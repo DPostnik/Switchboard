@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Remove duplicate legacy Self-Healing delivery code from `AutonomySelfHealingEngine` and the temporary `unifiedSelfHealing` rollout flag so all incident repairs run through `AutonomyBacklogExecutor` while preserving P0/P1 priority, non-delivery incident dispatch, and stalled-task cleanup.
+
 - Repair serious (P0/P1) incidents through the same verified delivery as backlog tasks and before them, mark these repairs with a Self-healing badge and urgent notices when they need your decision, and check this order with the new `self_healing_priority` self-check scenario.
 
 - Add `run_autonomy_self_check` for Developer and Operator chats in the Switchboard project: it runs the green, yellow and red autonomous delivery scenarios of the installed build in a temporary data folder, without model tokens, and reports each step.

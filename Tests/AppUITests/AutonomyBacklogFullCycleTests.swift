@@ -234,10 +234,10 @@ private typealias State = AutonomyBacklogExecutionState
         return run.runID
     }
     /// A diagnosed incident; `now` also places it before or after a deployment.
-    @discardableResult func report(_ severity: AutonomySeverity, now: Date = Date()) async throws -> UUID {
+    @discardableResult func report(_ severity: AutonomySeverity, code: String = "x", now: Date = Date()) async throws -> UUID {
         let project = project.id
         return try #require(await model.autonomyIntake.commit { ledger in
-            let id = try await ledger.record(AutonomySignal(kind: .turnFailed, severity: severity, code: "x", projectID: project, detail: "d"), now: now).id
+            let id = try await ledger.record(AutonomySignal(kind: .turnFailed, severity: severity, code: code, projectID: project, detail: "d"), now: now).id
             _ = try await ledger.beginTriage(id)
             try await ledger.finishTriage(id, .init(outcome: .init(action: .fix, closeTail: false, rootCause: "r"), agent: "claude", model: "m", date: now))
             return id
@@ -273,7 +273,7 @@ private typealias State = AutonomyBacklogExecutionState
             if try await condition() { return }
             try await Task.sleep(for: .milliseconds(10))
         }
-        Issue.record("Not reached; runs: \(executor.runs.map { "\($0.state) \($0.quarantineReason?.rawValue ?? $0.unpublishedReason ?? "-")" }), blockers: \(executor.blockers.values), waiting: \(executor.waiting.map(\.reason)), stages: \(stages.log), slot: \(slotSteps), settled: \(executor.isSettled), quiet: \(executor.isQuiet), restart: \(model.restartRequested), repair: \(model.autonomyEngine.isFixWorkerActive), holder: \(String(describing: deployment.holder)), drain: \(String(describing: deployment.drainDeadline?.timeIntervalSinceNow))",
+        Issue.record("Not reached; runs: \(executor.runs.map { "\($0.state) \($0.quarantineReason?.rawValue ?? $0.unpublishedReason ?? "-")" }), blockers: \(executor.blockers.values), waiting: \(executor.waiting.map(\.reason)), stages: \(stages.log), slot: \(slotSteps), settled: \(executor.isSettled), quiet: \(executor.isQuiet), restart: \(model.restartRequested), repair: \(deployment.isSeriousRepairPending), holder: \(String(describing: deployment.holder)), drain: \(String(describing: deployment.drainDeadline?.timeIntervalSinceNow))",
                      sourceLocation: sourceLocation)
         // Its tasks still run and use the model, which nothing else keeps after the throw.
         Self.failed.append(self)
@@ -900,31 +900,76 @@ private typealias State = AutonomyBacklogExecutionState
     // MARK: Lane
 
     @Test func aSeriousRepairGoesFirst() async throws {
-        let fixture = try await Fixture(), engine = fixture.model.autonomyEngine
-        engine.hostProject = { [weak model = fixture.model] in model?.state.projects.first }
+        let fixture = try await Fixture(), executor = fixture.executor, deployment = fixture.deployment
+        fixture.model.autonomyEngine.hostProject = { [weak model = fixture.model] in model?.state.projects.first }
         fixture.model.state.autonomySelfHealingMode = .live
-        // The lane between this executor and the older delivery of `AutonomySelfHealingEngine`.
-        fixture.model.state.unifiedSelfHealing = false
-        fixture.executor.idleWindow = AutonomyRepairFixture.window(night: false)
-        let id = try await fixture.store(.branchReady), minor = try await fixture.report(.p2)
+        executor.idleWindow = AutonomyRepairFixture.window(night: false)
+        let id = try await fixture.store(.branchReady)
+        // The repair changes other files than the item.
+        fixture.edits = ["Sources/App/Other.swift": "let other = 1\n", "Tests/AppTests/OtherTests.swift": "import Testing\n\n@Test func otherIsOne() {\n    #expect(other == 1)\n}\n"]
         try await fixture.start()
-        try await fixture.reach(.awaitingWindow)
-        #expect(!fixture.deployment.isSeriousRepairPending)
-        try await fixture.ledger.transition(minor, to: .ignored)
+        try await fixture.reach(.awaitingWindow, id)
 
-        // A staged build gives the lane up, and no other one is built until the repair is over.
-        let serious = try await fixture.report(.p0, now: Date().addingTimeInterval(1))
-        try await fixture.eventually { fixture.executor.run(id)?.bootNonce == nil }
-        try await fixture.eventually { fixture.executor.run(id)?.state == .branchReady }
+        // A minor incident waits for the staged build like the rest of the work.
+        let minor = try await fixture.report(.p2)
         try await fixture.look()
-        #expect(fixture.stages.builds == 1 && !fixture.isStaged("nonce-1") && fixture.rolledBack == ["batch-1"] && !fixture.deployment.claimBuild(.backlog(id)))
-        #expect(fixture.deployment.claimBuild(.incident(serious)) && fixture.deployment.holder == .incident(serious))
-        fixture.deployment.releaseBuild(.incident(serious))
+        #expect(!deployment.isSeriousRepairPending && deployment.holder == .backlog(id) && fixture.isStaged("nonce-1") && executor.repairRun(minor) == nil && fixture.worked == 0)
+        _ = await fixture.model.autonomyIntake.commit { try await $0.transition(minor, to: .ignored) }
 
-        _ = await fixture.model.autonomyIntake.commit { try await $0.transition(serious, to: .resolved) }
-        fixture.executor.reconcile()
-        try await fixture.reach(.awaitingWindow)
-        #expect(fixture.stages.builds == 2)
+        // For a serious one the staged build gives the lane up, and no other one is built until the repair is over.
+        let serious = try await fixture.report(.p0)
+        #expect(deployment.isSeriousRepairPending)
+        executor.reconcile()
+        try await fixture.eventually { executor.repairRun(serious)?.state == .awaitingWindow }
+        #expect(executor.run(id)?.bootNonce == nil && !fixture.isStaged("nonce-1") && fixture.rolledBack == ["batch-1"])
+        #expect(fixture.stages.builds == 2 && deployment.holder == .incident(serious) && !deployment.claimBuild(.backlog(id)))
+
+        executor.idleWindow = AutonomyRepairFixture.window(night: true)
+        executor.reconcile()
+        try await fixture.eventually { executor.repairRun(serious)?.state == .restartIssued }
+        await deployment.deploymentHealthy("nonce-2")
+        try await fixture.eventually { try await fixture.ledger.incident(serious)?.state == .resolved }
+        try await fixture.reach(.restartIssued, id)
+        #expect(fixture.stages.builds == 3 && fixture.restarts.map(\.incidentID) == [serious, nil])
+        await fixture.finish()
+    }
+
+    enum Observation: CaseIterable { case allFailed, oneWorked, startedBefore, overloaded, failedBefore, silentAndBroken }
+
+    @Test(arguments: Observation.allCases) func theTurnsUnderTheNewBuildDecide(_ observation: Observation) async throws {
+        let fixture = try await Fixture(), model = fixture.model, executor = fixture.executor
+        let sessions = ["a", "b"].map { AgentSessionReference(connection: fixture.agent.connection, nativeID: "native-" + $0) }, (a, b) = (sessions[0], sessions[1])
+        for (name, session) in zip(["a", "b"], sessions) {
+            var chat = Chat(session: session, projectID: fixture.project.id, title: "Chat " + name, model: "m")
+            chat.id = name; chat.lastTurnOutcome = .completed
+            model.state.chats.append(chat)
+        }
+        var checks = 0
+        fixture.deployment.worksAfterStart = { checks += 1; return observation != .silentAndBroken }
+        func begin(_ session: AgentSessionReference, _ turn: String) async { await model.receive(.init(session: session, payload: .started(turn: turn))) }
+        func end(_ session: AgentSessionReference, _ turn: String, error: String?) async {
+            await model.receive(.init(session: session, payload: .completed(.init(id: turn, status: error == nil ? .completed : .failed, hasError: error != nil, error: error,
+                                                                                  history: AgentHistoryTurn(id: turn, items: [], startedAt: nil, completedAt: nil, duration: nil)))))
+        }
+        model.autonomyEngine.hostProject = { [weak model] in model?.state.projects.first }
+        model.state.autonomySelfHealingMode = .live
+        executor.soak = 1.5
+        let id = try await fixture.report(.p2)
+        try await fixture.start()
+        try await fixture.eventually { executor.repairRun(id)?.state == .restartIssued }
+        if observation == .failedBefore { await begin(a, "old"); await end(a, "old", error: "Internal error") }
+        if observation == .startedBefore { await begin(a, "t1") }
+        await fixture.deployment.deploymentHealthy("nonce-1")
+        if ![.startedBefore, .silentAndBroken].contains(observation) { await begin(a, "t1") }
+        if observation != .silentAndBroken { await end(a, "t1", error: observation == .overloaded ? "529 overloaded" : "Internal error") }
+        if observation == .oneWorked { await begin(b, "t2"); await end(b, "t2", error: nil) }
+
+        let isBlamed = observation == .allFailed, isPublished = !isBlamed && observation != .silentAndBroken
+        try await fixture.eventually { try await fixture.ledger.incident(id)?.state == (isPublished ? .resolved : .installedUnpublished) }
+        #expect(fixture.stages.publications == (isPublished ? 1 : 0), "\(observation)")
+        if isBlamed { try await fixture.eventually { fixture.isBreakerOpen } } else { #expect(!fixture.isBreakerOpen) }
+        // Without a turn that says anything, the app itself is asked.
+        #expect(checks == ([.allFailed, .oneWorked].contains(observation) ? 0 : 1))
         await fixture.finish()
     }
 
@@ -994,7 +1039,7 @@ private typealias State = AutonomyBacklogExecutionState
         #expect(stored.autonomyDeploymentTiming == model.state.autonomyDeploymentTiming && stored.resolvedAutonomyDeploymentTiming == .init(backlogCooldown: 600, postRestartSoak: 180))
         #expect(fixture.deployment.backlogCooldown == 600 && executor.soak == 180)
         // A self-repair is watched longer, whatever is set here.
-        #expect(model.autonomyEngine.soak == 600 && AutonomyFixRun.soak == 600)
+        #expect(AutonomyFixRun.soak == 600)
 
         func label(_ soak: TimeInterval, _ language: AppLanguage) -> String? { AutonomyIncidentsView.stateLabel(.postRestartSoak, soakDuration: soak, language: language) }
         #expect(label(180, .russian) == "контрольное наблюдение (3 мин)" && label(180, .english) == "post-restart soak (3 min)" && label(5, .english) == "post-restart soak (1 min)")
@@ -1419,6 +1464,21 @@ private typealias State = AutonomyBacklogExecutionState
         try await fixture.report(.p0)
         try await fixture.eventually { fixture.deployment.isSeriousRepairPending }
         #expect(!fixture.deployment.claimBuild(.backlogTrain(trainID: "t", runIDs: [UUID(), UUID()])) && fixture.deployment.claimBuild(.incident(UUID())))
+        await fixture.finish()
+    }
+
+    @Test func aMinorRepairLeavesTheLaneToASeriousOne() async throws {
+        let fixture = try await Fixture()
+        fixture.model.autonomyEngine.hostProject = { [weak model = fixture.model] in model?.state.projects.first }
+        fixture.model.state.autonomySelfHealingMode = .live
+        let minor = try await fixture.report(.p2), incident = try #require(try await fixture.ledger.incident(minor))
+        let run = Run(incident: incident, projectID: fixture.project.id, createdAt: Date())
+        #expect(try await fixture.ledger.claimBacklogRun(run) == .claimed)
+        await fixture.executor.loadRuns()
+        #expect(fixture.deployment.claimBuild(.incident(minor)))
+        fixture.deployment.releaseBuild(.incident(minor))
+        try await fixture.report(.p0, code: "serious")
+        #expect(!fixture.deployment.claimBuild(.incident(minor)) && !fixture.deployment.claimFastLane(run))
         await fixture.finish()
     }
 

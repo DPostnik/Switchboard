@@ -2200,10 +2200,26 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         await fixture.finish()
     }
 
-    @Test(arguments: ["mode", "unified", "minor"]) func anIncidentWithoutTheUnifiedWayGetsNoRunHere(_ obstacle: String) async throws {
-        let fixture = try await Fixture(), incident = try await fixture.useRepairs(obstacle == "minor" ? .p2 : .p1)
-        if obstacle == "mode" { fixture.model.state.autonomySelfHealingMode = .shadow }
-        if obstacle == "unified" { fixture.model.state.unifiedSelfHealing = false }
+    /// Repaired like a serious one, but the backlog does not wait for it and nobody is called urgently.
+    @Test func aMinorIncidentIsRepairedWithoutPriority() async throws {
+        let fixture = try await Fixture(), incident = try await fixture.useRepairs(.p2), deployment = fixture.model.autonomyDeployment
+        var wasPending = deployment.isSeriousRepairPending
+        fixture.work = { [weak fixture] in
+            wasPending = wasPending || deployment.isSeriousRepairPending
+            try fixture?.editTested($0, "Yellow.swift")
+            return .finished
+        }
+        try await fixture.start()
+        let run = try await fixture.reach(.branchReady)
+        #expect(run.source == .incident(incidentID: incident, severity: .p2) && fixture.worked.count == 1 && !wasPending && !deployment.isSeriousRepairPending)
+        try await fixture.eventually { try await fixture.ledger.incident(incident)?.state == .quarantined }
+        #expect(try await fixture.ledger.overviewEvent(episodeKey: Executor.repairEpisode(incident)) == nil)
+        await fixture.finish()
+    }
+
+    @Test func anIncidentInShadowModeGetsNoRun() async throws {
+        let fixture = try await Fixture(), incident = try await fixture.useRepairs()
+        fixture.model.state.autonomySelfHealingMode = .shadow
         try await fixture.start()
         try await fixture.look()
         #expect(fixture.executor.runs.isEmpty && !fixture.executor.ownsIncident(incident) && fixture.worked.isEmpty)
