@@ -5,6 +5,7 @@ import type { RemoteDevice } from '../protocol/types'
 import type { WebPushController } from '../protocol/webPush'
 import { isRemarqEnabled, setRemarqEnabled, subscribeRemarq } from '../remarq'
 import type { Connection } from '../sync/engine'
+import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { ChoiceMenu } from './ComposerMenus'
 import { formatRelative } from './format'
 import { Icon } from './Icon'
@@ -50,7 +51,10 @@ export function SettingsPage({ lang, theme, push, connection, error, device, dev
               <div className="theme-cards" role="group" aria-labelledby="settings-theme">
                 {THEMES.map((item) => (
                   <button key={item.id} type="button" className="theme-card" aria-pressed={theme.preference === item.id} title={s(item.summaryKey)}
-                    data-dark={item.isDark || undefined} style={{ backgroundColor: item.swatches[1] }} onClick={() => theme.setPreference(item.id)}>
+                    data-dark={item.isDark || undefined} style={{ backgroundColor: item.swatches[1] }} onClick={() => {
+                      uiActions.record({ element: UIElementID.settingsThemeSelect, action: 'click', category: 'navigation', target: item.id })
+                      theme.setPreference(item.id)
+                    }}>
                     <span className="theme-card-dot" style={{ backgroundColor: item.swatches[2] }} aria-hidden="true" />
                     <span>{item.title}</span>
                   </button>
@@ -59,12 +63,21 @@ export function SettingsPage({ lang, theme, push, connection, error, device, dev
             </div>
             <Row title={s('themeSystem')} detail={s('themeSystemSummary')}>
               <Switch label={s('themeSystemSummary')} on={theme.preference === 'system'}
-                onClick={() => theme.setPreference(theme.preference === 'system' ? theme.resolved : 'system')} />
+                onClick={() => {
+                  const next = theme.preference === 'system' ? theme.resolved : 'system'
+                  uiActions.record({ element: UIElementID.settingsThemeSelect, action: 'toggle', category: 'navigation', target: next })
+                  theme.setPreference(next)
+                }} />
             </Row>
             <Row title={s('settingsLanguage')}>
               <div className="segmented" role="group" aria-label={s('settingsLanguage')}>
                 {languages.map((item) => (
-                  <button key={item.id} type="button" lang={item.id} aria-pressed={item.id === lang} onClick={() => { if (item.id !== lang) onToggleLanguage() }}>{item.title}</button>
+                  <button key={item.id} type="button" lang={item.id} aria-pressed={item.id === lang} onClick={() => {
+                    if (item.id !== lang) {
+                      uiActions.record({ element: UIElementID.settingsLanguageToggle, action: 'toggle', category: 'navigation', outcome: item.id })
+                      onToggleLanguage()
+                    }
+                  }}>{item.title}</button>
                 ))}
               </div>
             </Row>
@@ -73,7 +86,10 @@ export function SettingsPage({ lang, theme, push, connection, error, device, dev
           {push && (
             <Group title={s('settingsNotifications')}>
               <Row title={s('pushTitle')} detail={s('pushHint')}>
-                <Switch label={s('pushTitle')} on={push.status === 'on'} disabled={push.status === 'busy'} onClick={push.toggle} />
+                <Switch label={s('pushTitle')} on={push.status === 'on'} disabled={push.status === 'busy'} onClick={() => {
+                  uiActions.record({ element: UIElementID.settingsPushToggle, action: 'toggle', category: 'navigation', outcome: push.status === 'on' ? 'off' : 'on' })
+                  push.toggle()
+                }} />
               </Row>
               {push.notice && (
                 <div className="settings-note" role="status">
@@ -88,7 +104,10 @@ export function SettingsPage({ lang, theme, push, connection, error, device, dev
 
           <Group title={s('settingsTools')}>
             <Row title={s('remarqTitle')} detail={s('remarqHint')}>
-              <Switch label={s('remarqTitle')} on={remarqOn} onClick={() => { void setRemarqEnabled(!remarqOn) }} />
+              <Switch label={s('remarqTitle')} on={remarqOn} onClick={() => {
+                uiActions.record({ element: UIElementID.settingsRemarqToggle, action: 'toggle', category: 'navigation', outcome: remarqOn ? 'off' : 'on' })
+                void setRemarqEnabled(!remarqOn)
+              }} />
             </Row>
           </Group>
 
@@ -126,7 +145,10 @@ function HostStatus({ device, devices, online, onChooseDevice }: Pick<Props, 'de
     <div className="settings-host">
       {devices.length > 1 ? (
         <ChoiceMenu label={s('host')} options={devices.map((value) => ({ id: value.id, label: value.name }))} value={device.id}
-          onChange={onChooseDevice} direction="down" triggerClassName="select-trigger" />
+          onChange={(id) => {
+            if (id !== device.id) uiActions.record({ element: UIElementID.settingsDeviceSelect, action: 'click', category: 'navigation' })
+            onChooseDevice(id)
+          }} direction="down" triggerClassName="select-trigger" />
       ) : <strong className="ellipsis">{device.name}</strong>}
       <span className="settings-value">
         <span className={'dot ' + (online ? 'ok' : 'off')} aria-hidden="true" />

@@ -1955,4 +1955,49 @@ describe('Engine Wave 4A-2 IndexedDB transcript cache & bounded prefetch', () =>
     expect(quotaRes.quotaExceeded).toBe(true)
     quotaSpy.mockRestore()
   })
+
+  it('sendTelemetry submits ui_actions without storing blocking receipts or mutating command state', async () => {
+    const submitted: RemoteCommand[] = []
+    let failNext = true
+    const client = {
+      auth: { getSession: async () => ({ data: { session: { user: { id: OWNER } } }, error: null }) },
+      channel: () => ({ on() { return this }, subscribe() { return this }, unsubscribe() {} }),
+      removeChannel: () => {},
+      from: (table: string) => {
+        const builder: Record<string, (...args: unknown[]) => unknown> = {
+          insert(row: unknown) {
+            if (table === 'remote_commands') {
+              if (failNext) {
+                failNext = false
+                return { abortSignal: () => Promise.reject(new Error('network blip')) }
+              }
+              submitted.push(row as RemoteCommand)
+              return { abortSignal: () => Promise.resolve({ data: null, error: null, status: 201 }) }
+            }
+            return { abortSignal: () => Promise.resolve({ data: null, error: null, status: 201 }) }
+          },
+        }
+        return builder
+      },
+    } as unknown as SupabaseClient
+
+    const engine = new Engine(client, OWNER)
+    const makeBatch = (owner: string) => commands.uiActions(
+      { owner, device: DEVICE, project: PROJECT },
+      'web-sess-telemetry',
+      [{ ts: Date.now(), session: 'web-sess-telemetry', screen: 'settings', element: 'nav.screen_view', action: 'screen_view', category: 'navigation' }],
+    )
+
+    // First attempt fails transiently: returns false, does not throw, does not record a blocking receipt.
+    expect(await engine.sendTelemetry(makeBatch)).toBe(false)
+    expect(engine.isBlocked(chatKey(DEVICE, 'ui-actions:web-sess-telemetry'))).toBe(false)
+    expect(engine.getState().commands).toHaveLength(0)
+
+    // Second attempt succeeds cleanly and does not pollute UI command state.
+    expect(await engine.sendTelemetry(makeBatch)).toBe(true)
+    expect(submitted).toHaveLength(1)
+    expect(submitted[0]!.chat).toBe('ui-actions:web-sess-telemetry')
+    expect(engine.getState().commands).toHaveLength(0)
+    expect(engine.isBlocked(chatKey(DEVICE, 'ui-actions:web-sess-telemetry'))).toBe(false)
+  })
 })

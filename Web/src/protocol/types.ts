@@ -371,6 +371,10 @@ export interface RemoteMessage {
   images?: RemoteImage[] | null
   imageError?: boolean | null
   origin?: MessageOrigin | null
+  /** ISO 8601 timestamp (reply completion time or turn start time); absent on older hosts. */
+  at?: string | null
+  /** Elapsed turn duration in whole seconds for assistant replies; absent on older hosts. */
+  duration?: number | null
 }
 
 export interface RemoteApproval {
@@ -739,6 +743,10 @@ export interface RemoteChat {
   agent?: string | null
   activity?: string | null
   runningSince?: string | null
+  /** ISO 8601 timestamp of the running turn's last observed event; absent when idle or on older hosts. */
+  lastActivityAt?: string | null
+  /** ISO 8601 timestamp when the running turn became stalled on the Mac; absent when progressing, idle, or on older hosts. */
+  stalledSince?: string | null
   interactions?: RemoteInteraction[] | null
   queue?: RemoteQueuedMessage[] | null
   queueCount?: number | null

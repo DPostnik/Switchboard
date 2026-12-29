@@ -377,6 +377,23 @@ private let realHelper: ExternalSandboxHelper? = {
         #expect(log.utf8.count <= 8192 && log.hasSuffix("end") && !log.contains(token) && !log.contains("\u{FFFD}"))
     }
 
+    @Test func materializeScriptsIncludesHostLocksRuntimeWhenPresent() async throws {
+        let fixture = try await RunnerFixture(), repair = fixture.repair
+        let withoutRuntime = try await fixture.runner.materializeScripts(repair.base, repository: repair.repository.path)
+        #expect(FileManager.default.fileExists(atPath: withoutRuntime.appendingPathComponent("scripts/verify-project.py").path))
+        #expect(!FileManager.default.fileExists(atPath: withoutRuntime.appendingPathComponent("ChatDirectoryRuntime/host_locks.py").path))
+
+        try repair.write("ChatDirectoryRuntime/host_resources.py", "LIMIT = 4\n")
+        try repair.write("ChatDirectoryRuntime/host_locks.py", "import importlib.util\nfrom pathlib import Path\n_s = importlib.util.spec_from_file_location('hr', Path(__file__).parent / 'host_resources.py')\n_m = importlib.util.module_from_spec(_s)\n_s.loader.exec_module(_m)\nLIMIT = _m.LIMIT\n")
+        let withRuntimeBase = try await repair.commit("add host locks runtime")
+        let withRuntime = try await fixture.runner.materializeScripts(withRuntimeBase, repository: repair.repository.path)
+        #expect(FileManager.default.fileExists(atPath: withRuntime.appendingPathComponent("scripts/verify-project.py").path))
+        #expect(FileManager.default.fileExists(atPath: withRuntime.appendingPathComponent("app-identity.json").path))
+        #expect(FileManager.default.fileExists(atPath: withRuntime.appendingPathComponent("ChatDirectoryRuntime/host_locks.py").path))
+        #expect(FileManager.default.fileExists(atPath: withRuntime.appendingPathComponent("ChatDirectoryRuntime/host_resources.py").path))
+        await fixture.finish()
+    }
+
     // MARK: V2 and V3
 
     @Test func aBuildIsStagedAndOnlyTheRunningOneIsPublished() async throws {

@@ -25,6 +25,10 @@ export interface LiveActivity {
   turn: string
   text: string
   tool: string
+  /** ISO 8601 timestamp of the running turn's last observed event; absent on older hosts. */
+  at?: string | null
+  /** ISO 8601 timestamp when the turn became stalled; absent or empty when not stalled. */
+  stalledSince?: string | null
 }
 
 export interface LiveWork {
@@ -111,7 +115,14 @@ export function parseLivePacket(payload: unknown): LivePacket | null {
   }
   if (typeof text !== 'string') return null
   if (kind === 'activity') {
-    return { kind, ...targetChat, text, turn: typeof turn === 'string' ? turn : '', tool: typeof tool === 'string' ? tool : '' }
+    const { stalledSince } = payload as Record<string, unknown>
+    return {
+      kind, ...targetChat, text,
+      turn: typeof turn === 'string' ? turn : '',
+      tool: typeof tool === 'string' ? tool : '',
+      ...(typeof at === 'string' && at ? { at } : {}),
+      ...(typeof stalledSince === 'string' ? { stalledSince: stalledSince || null } : {}),
+    }
   }
   const place = Number(at)
   const number = Number(run)
@@ -182,7 +193,10 @@ export function clearLiveTexts(live: LiveChat): LiveChat {
 export function withLiveActivity(chat: RemoteChat, activity: LiveActivity | null | undefined): RemoteChat {
   if (!activity || !chat.running || activity.turn !== chat.turn) return chat
   return {
-    ...chat, activity: activity.text || null,
+    ...chat,
+    activity: activity.text || null,
+    ...(activity.at ? { lastActivityAt: activity.at } : {}),
+    ...(activity.stalledSince !== undefined ? { stalledSince: activity.stalledSince } : {}),
     ...(chat.progress ? { progress: { ...chat.progress, activeTool: activity.tool || null } } : {}),
   }
 }

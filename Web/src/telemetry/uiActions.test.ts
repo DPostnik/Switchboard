@@ -88,4 +88,50 @@ describe('UIActionTracker', () => {
     expect(tracker.pendingCount()).toBe(50)
     tracker.dispose()
   })
+
+  it('tracks screen_view transitions with from:<prevScreen> and deduplicates identical views', () => {
+    let now = 1_760_000_000_000
+    const tracker = new UIActionTracker({ sessionID: 'sess-5', now: () => now })
+    const projectID = '11111111-1111-1111-1111-111111111111'
+
+    const first = tracker.recordScreenView(UIElementID.screenOverviewProjects, { project: projectID })
+    expect(first?.screen).toBe(UIElementID.screenOverviewProjects)
+    expect(first?.outcome).toBeUndefined()
+
+    // Identical screen view is deduplicated (e.g. React re-render).
+    now += 500
+    const dup = tracker.recordScreenView(UIElementID.screenOverviewProjects, { project: projectID })
+    expect(dup).toBeNull()
+
+    // Navigating to Settings records outcome from:overview.projects.
+    now += 1000
+    const second = tracker.recordScreenView(UIElementID.screenSettings, { project: projectID })
+    expect(second?.screen).toBe(UIElementID.screenSettings)
+    expect(second?.outcome).toBe(`from:${UIElementID.screenOverviewProjects}`)
+    expect(second?.durationMs).toBe(1500)
+
+    // Subsequent clicks inherit the new screen.
+    now += 400
+    const click = tracker.record({ element: UIElementID.settingsThemeSelect, action: 'click', category: 'navigation', target: 'light' })
+    expect(click.screen).toBe(UIElementID.screenSettings)
+    expect(tracker.pendingCount()).toBe(3)
+    tracker.dispose()
+  })
+
+  it('flags quick_back_navigation friction when navigating back within 5 seconds', () => {
+    let now = 1_760_000_000_000
+    const tracker = new UIActionTracker({ sessionID: 'sess-6', now: () => now })
+
+    tracker.recordScreenView(UIElementID.screenChat, { chat: 'chat-1' })
+    now += 2_000
+    const quick = tracker.recordBackNavigation({ outcome: 'browser_back' })
+    expect(quick.element).toBe(UIElementID.navBack)
+    expect(quick.friction).toBe('quick_back_navigation')
+
+    now += 6_000
+    const normal = tracker.recordBackNavigation({ outcome: 'browser_back' })
+    expect(normal.element).toBe(UIElementID.navBack)
+    expect(normal.friction).toBeUndefined()
+    tracker.dispose()
+  })
 })

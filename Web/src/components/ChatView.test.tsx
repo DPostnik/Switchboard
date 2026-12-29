@@ -250,7 +250,7 @@ describe('clean chat and explicit project of a new chat', () => {
 
   const synchronize = (engine: Engine) => act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
 
-  it('shows activity and progress without elapsed time, and one menu in the phone toolbar', async () => {
+  it('shows activity, elapsed and last-activity timestamps, progress timestamp, and one menu in the phone toolbar', async () => {
     const since = new Date(Date.now() - 510_000).toISOString()
     const running: RemoteChat = { ...chat('c', 'Done'), running: true, runningSince: since, activity: 'npm test', disableIdleTakeover: false,
       progress: { turnID: 't', current: 'Checking', done: [], startedAt: since, updatedAt: since } as unknown as RemoteChat['progress'] }
@@ -258,8 +258,12 @@ describe('clean chat and explicit project of a new chat', () => {
     await synchronize(engine)
     const render = () => act(async () => root.render(<ChatView engine={engine} device={engine.getState().devices[0]} chatID="c" onOpen={() => {}} />))
     await render()
-    expect(container.querySelector('.working-row')!.textContent).toBe('npm test')
-    expect(container.querySelector('.turn-progress')!.textContent).toBe('Checking')
+    expect(container.querySelector('.working-text')!.textContent).toBe('npm test')
+    expect(container.querySelector('.working-elapsed')!.textContent).toMatch(/8m 3\ds/)
+    expect(container.querySelector('.working-activity-time')!.classList.contains('attention')).toBe(true)
+    expect(container.querySelector('.working-activity-time')!.textContent).toContain('quiet')
+    expect(container.querySelector('.turn-progress-headline')!.textContent).toBe('Checking')
+    expect(container.querySelector('.turn-progress-time')?.getAttribute('datetime')).toBe(since)
 
     act(() => root.unmount())
     window.matchMedia = ((query: string) => ({ matches: query === '(max-width: 640px)', addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
@@ -269,6 +273,59 @@ describe('clean chat and explicit project of a new chat', () => {
     expect([...tools].map((item) => item.getAttribute('aria-label'))).toEqual([s('chatActions')])
     await act(async () => tools[0]!.click())
     expect(document.querySelector('[role="menu"]')!.textContent).toContain(s('dontAnswerForMe'))
+  })
+
+  it.each(['en', 'ru'] as const)('shows message timestamps, reply duration, stalled indicator, and progress history timestamps (%s)', async (lang) => {
+    setLanguage(lang)
+    const now = Date.now()
+    const userAt = new Date(now - 180_000).toISOString()
+    const replyAt = new Date(now - 120_000).toISOString()
+    const runStart = new Date(now - 95_000).toISOString()
+    const stalledAt = new Date(now - 65_000).toISOString()
+    const runningChat: RemoteChat = {
+      id: 'c', project, title: 'Chat', running: true, turn: 't2', approvals: [],
+      runningSince: runStart, lastActivityAt: stalledAt, stalledSince: stalledAt, activity: 'Bash · swift test',
+      messages: [
+        { id: 'u1', role: 'user', text: 'Check tests', at: userAt },
+        { id: 'a1', role: 'assistant', text: 'All green', at: replyAt, duration: 60 },
+      ],
+      progress: {
+        turnID: 't2', current: 'Running tests', done: ['Built'], startedAt: runStart, updatedAt: stalledAt,
+        history: [
+          { id: 'h1', current: 'Compiling', done: [], elapsedSeconds: 15, generatedAt: runStart },
+          { id: 'h2', current: 'Running tests', done: ['Built'], elapsedSeconds: 30, generatedAt: stalledAt },
+        ],
+      },
+    }
+    const engine = testEngine(() => [runningChat], new Map())
+    await synchronize(engine)
+    await act(async () => root.render(<ChatView engine={engine} device={engine.getState().devices[0]} chatID="c" onOpen={() => {}} />))
+
+    const userMsg = container.querySelector('[data-message-id="u1"]')!
+    expect(userMsg.querySelector('.message-time')?.getAttribute('datetime')).toBe(userAt)
+    expect(userMsg.querySelector('.message-duration')).toBeNull()
+
+    const replyMsg = container.querySelector('[data-message-id="a1"]')!
+    expect(replyMsg.querySelector('.message-time')?.getAttribute('datetime')).toBe(replyAt)
+    expect(replyMsg.querySelector('.message-duration')?.textContent).toBe(lang === 'ru' ? 'Работал 1 мин 0 с' : 'Worked for 1m 0s')
+
+    const working = container.querySelector('.working-row')!
+    expect(working.classList.contains('stalled')).toBe(true)
+    expect(working.querySelector('.working-activity-time.stalled')?.textContent).toContain(lang === 'ru' ? 'Нет активности с' : 'No activity since')
+
+    await act(async () => container.querySelector<HTMLButtonElement>('.turn-progress-toggle')!.click())
+    expect(container.querySelector('.turn-progress-updated')?.textContent).toContain(lang === 'ru' ? 'Обновлено в' : 'Updated at')
+    const historyTimes = [...container.querySelectorAll('.turn-progress-history-time')].map((el) => el.getAttribute('datetime'))
+    expect(historyTimes).toEqual([stalledAt, runStart])
+  })
+
+  it('preserves message timestamps and reply durations when merging web transcript with snapshot', () => {
+    const at = '2026-12-29T12:34:00.000Z'
+    const merged = mergeTranscript(
+      [{ id: 'm1', seq: 1, role: 'assistant', text: 'Full text from web table' }],
+      [{ id: 'm1', role: 'assistant', text: 'Full text', truncated: true, at, duration: 42 }],
+    )
+    expect(merged[0]).toMatchObject({ id: 'm1', text: 'Full text from web table', full: true, at, duration: 42 })
   })
 
   it('changes the project inside the new chat form and keeps the typed text', async () => {

@@ -4,6 +4,7 @@ import { s } from '../i18n/strings'
 import { chatReferenceLink } from '../protocol/links'
 import type { RemoteChat, RemoteDevice } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
+import { uiActions, UIElementID } from '../telemetry/uiActions'
 import type { EngineLike } from './engineLike'
 import { Icon } from './Icon'
 import { ItemChips, ItemHead, type OverviewItem } from './OverviewCards'
@@ -44,11 +45,20 @@ export function DecisionsModal({ engine, state, device, title, items, first, coo
   const chatID = item?.chat?.id ?? null
   useEffect(() => onChat(chatID), [chatID, onChat])
 
+  const close = () => {
+    uiActions.record({ element: UIElementID.autonomyDecisionsClose, action: 'close', category: 'autonomy', project: item?.project?.id, chat: item?.chat?.id })
+    onClose()
+  }
+
   const step = useRef<(key: string) => boolean>(() => false)
   step.current = (key) => {
-    if (key === 'ArrowRight' && item) setStart(position + 1)
-    else if (key === 'ArrowLeft' && previous >= 0) setStart(previous)
-    else if (key === 'Enter') {
+    if (key === 'ArrowRight' && item) {
+      uiActions.record({ element: UIElementID.autonomyDecisionsStep, action: 'shortcut', category: 'autonomy', project: item.project?.id, chat: item.chat?.id, outcome: 'skip' })
+      setStart(position + 1)
+    } else if (key === 'ArrowLeft' && previous >= 0) {
+      uiActions.record({ element: UIElementID.autonomyDecisionsStep, action: 'shortcut', category: 'autonomy', project: item?.project?.id, chat: item?.chat?.id, outcome: 'back' })
+      setStart(previous)
+    } else if (key === 'Enter') {
       // Only an answer to a backlog question: a request for access always takes a click.
       const answer = body.current?.querySelector<HTMLButtonElement>('.decision-actions:not([inert]) [data-answer]:not(:disabled)')
       answer?.click()
@@ -69,11 +79,15 @@ export function DecisionsModal({ engine, state, device, title, items, first, coo
 
   if (!item) {
     return (
-      <SheetModal title={title} className="decision-body" inline={inline} onClose={onClose} footer={<>
+      <SheetModal title={title} className="decision-body" inline={inline} onClose={close} footer={<>
         {items.length > 0 && (
-          <button type="button" className="button" onClick={() => { setRound(items.map((value) => value.key)); setStart(0) }}>{s('decisionsRepeat')}</button>
+          <button type="button" className="button" onClick={() => {
+            uiActions.record({ element: UIElementID.autonomyDecisionsStep, action: 'click', category: 'autonomy', outcome: 'repeat' })
+            setRound(items.map((value) => value.key))
+            setStart(0)
+          }}>{s('decisionsRepeat')}</button>
         )}
-        <button type="button" className="button primary" onClick={onClose}>{s('close')}</button>
+        <button type="button" className="button primary" onClick={close}>{s('close')}</button>
       </>}>
         <div className="decision-done" role="status">
           <Icon name="check" size={28} />
@@ -93,7 +107,7 @@ export function DecisionsModal({ engine, state, device, title, items, first, coo
   }
   return (
     <SheetModal title={t(`${title}: ${position + 1} из ${round.length}`, `${title}: ${position + 1} of ${round.length}`)}
-      className="decision-body" inline={inline} onClose={onClose}
+      className="decision-body" inline={inline} onClose={close}
       footer={target && (
         <QuickMessage key={item.key} engine={engine} state={state} device={device} chat={target} compose={compose} onOpen={onOpen}
           placeholder={s(target === linked ? 'decisionFollowUp' : 'decisionAskCoordinator')} />
@@ -104,8 +118,14 @@ export function DecisionsModal({ engine, state, device, title, items, first, coo
         </div>
         <ReviewCard key={item.key} item={item} now={now} />
         <div className="decision-steps">
-          <button type="button" className="button text" disabled={previous < 0} onClick={() => setStart(previous)}><Icon name="chevronRight" size={12} className="flipped" />{s('back')}</button>
-          <button type="button" className="button text" onClick={() => setStart(position + 1)}>{s('skip')}<Icon name="chevronRight" size={12} /></button>
+          <button type="button" className="button text" disabled={previous < 0} onClick={() => {
+            uiActions.record({ element: UIElementID.autonomyDecisionsStep, action: 'click', category: 'autonomy', project: item.project?.id, chat: item.chat?.id, outcome: 'back' })
+            setStart(previous)
+          }}><Icon name="chevronRight" size={12} className="flipped" />{s('back')}</button>
+          <button type="button" className="button text" onClick={() => {
+            uiActions.record({ element: UIElementID.autonomyDecisionsStep, action: 'click', category: 'autonomy', project: item.project?.id, chat: item.chat?.id, outcome: 'skip' })
+            setStart(position + 1)
+          }}>{s('skip')}<Icon name="chevronRight" size={12} /></button>
         </div>
       </div>
     </SheetModal>

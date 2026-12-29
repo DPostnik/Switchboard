@@ -105,17 +105,29 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
   }, [device.snapshot.chats, opening, onOpen])
 
   const openPage = (category: OverviewCategory, owner?: string) => {
+    uiActions.record({ element: UIElementID.overviewCategoryOpen, action: 'open', category: 'navigation', project: owner ?? projectID, target: category })
+    uiActions.recordScreenView(needsUser(category) ? UIElementID.screenOverviewNeedsYou : UIElementID.screenOverviewProjects, {
+      project: owner ?? projectID,
+      target: category,
+    })
     setPage({ category, project: owner })
     setListPage(0)
   }
   const select = (id: string) => {
+    uiActions.record({ element: UIElementID.navOverviewProject, action: 'click', category: 'navigation', project: id || undefined, outcome: id ? 'project' : 'all' })
+    uiActions.recordScreenView(id ? UIElementID.screenOverviewProject : UIElementID.screenOverviewProjects, { project: id || undefined })
     setSelectedID(id)
     setPage(null)
     store(projectKey, id)
   }
   const hideCoordinator = (hidden: boolean) => {
+    uiActions.record({ element: UIElementID.overviewCoordinatorToggle, action: 'toggle', category: 'navigation', project: projectID, outcome: hidden ? 'hide' : 'show' })
     setCoordinatorHidden(hidden)
     store(panelKey, hidden ? 'hidden' : 'shown')
+  }
+  const openReview = (next: { category: OverviewCategory; project?: string; key?: string }) => {
+    uiActions.record({ element: UIElementID.autonomyDecisionsOpen, action: 'open', category: 'autonomy', project: next.project ?? projectID, target: next.category })
+    setReview(next)
   }
 
   const perform = async (make: (base: Base) => RemoteCommand, projectID: string) => {
@@ -136,6 +148,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
     return command.status === 'rejected' || command.status === 'uncertain' ? 'failed' : 'busy'
   }
   const openOrRestore = async (chat: string, projectID: string) => {
+    uiActions.record({ element: UIElementID.navChat, action: 'open', category: 'navigation', project: projectID, chat, outcome: 'overview' })
     if (isListed(chat)) show(chat)
     else if (await perform((base) => commands.restore(base, chat), projectID)) setOpening(chat)
   }
@@ -149,7 +162,10 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
     )
   }
 
-  const dismissEvent = (eventID: string, projectID: string) => void perform((base) => commands.dismissAutonomyEvent(base, eventID), projectID)
+  const dismissEvent = (eventID: string, projectID: string) => {
+    uiActions.record({ element: UIElementID.autonomyEventDismiss, action: 'dismiss', category: 'autonomy', project: projectID, target: eventID })
+    void perform((base) => commands.dismissAutonomyEvent(base, eventID), projectID)
+  }
   const dismissButton = (eventID: string, projectID: string, label: StringKey, onDismiss: () => void = () => dismissEvent(eventID, projectID)) => {
     // The Mac took "Clear all"; events that come later can be cleared again.
     const cleared = eventID === allDeliverables && commandOf(autonomyEventChatPrefix + eventID)?.status === 'submitted'
@@ -248,7 +264,10 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
               {quickOptions.map((option, index) => (
                 <button key={option} type="button" className={'button small' + (index === 0 ? ' primary' : '')}
                   disabled={!online || answerProgress === 'busy'}
-                  onClick={() => void perform((base) => commands.answerChatQuestion(base, chat.id, option, question!.checkedAt), chat.project)}>
+                  onClick={() => {
+                    uiActions.record({ element: UIElementID.questionSubmit, action: 'submit', category: 'approval', project: chat.project, chat: chat.id, outcome: 'overview_quick' })
+                    void perform((base) => commands.answerChatQuestion(base, chat.id, option, question!.checkedAt), chat.project)
+                  }}>
                   {option}
                 </button>
               ))}
@@ -256,12 +275,15 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
           )}
           <div className="attention-card-actions">
             {(asks || quickOptions.length > 0) && !inReview && (
-              <button type="button" className="button small primary" onClick={() => setReview({ category, project: page?.project, key })}>{s('answerCard')}</button>
+              <button type="button" className="button small primary" onClick={() => openReview({ category, project: page?.project, key })}>{s('answerCard')}</button>
             )}
             {openButton(chat.id, false, chat.project, 'openChat', needsUser(category) && !asks && quickOptions.length === 0)}
             {canSettle && (
               <button type="button" className="button small" disabled={!online || dismissProgress === 'busy'}
-                onClick={() => void perform((base) => commands.dismissChatWaiting(base, chat.id, true), chat.project)}>
+                onClick={() => {
+                  uiActions.record({ element: UIElementID.overviewWaitingDismiss, action: 'dismiss', category: 'card', friction: 'card_dismissed', project: chat.project, chat: chat.id })
+                  void perform((base) => commands.dismissChatWaiting(base, chat.id, true), chat.project)
+                }}>
                 {dismissProgress === 'busy' ? s('dismissingChatWaiting') : s('dismiss')}
               </button>
             )}
@@ -314,7 +336,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
         <>
           {/* A new version starts with its own recommendations and without the answers to the old one. */}
           <BacklogActions key={card.digest} card={card} review={inReview} unavailable={!online || engine.isBlocked(commandKey)} send={backlogSend(card)}
-            onAction={(...click) => void performBacklog(card, owner, ...click)} onReview={() => setReview({ category, project: page?.project, key })}>
+            onAction={(...click) => void performBacklog(card, owner, ...click)} onReview={() => openReview({ category, project: page?.project, key })}>
             {openButton(card.chatID, card.canRestoreChat === true, owner.id, 'openChat')}
           </BacklogActions>
           <DeliveryNotice engine={engine} state={state} keyValue={commandKey} />
@@ -442,7 +464,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
             <strong>{t(`Разобрать по одной\u00a0·\u00a0${listed.length}`, `Go through one by one\u00a0·\u00a0${listed.length}`)}</strong>
             <span>{s(narrow ? 'reviewHintNarrow' : 'reviewHint')}</span>
           </div>
-          <button type="button" className="button primary" onClick={() => setReview(page!)}>{s('reviewStart')}</button>
+          <button type="button" className="button primary" onClick={() => openReview(page!)}>{s('reviewStart')}</button>
         </div>
         {byProject.length > 1 && (
           <Section title={s('orByProject')}>
@@ -465,6 +487,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
                 <span>{s('batchHint')}</span>
               </div>
               <button type="button" className="button" disabled={!online} onClick={() => void (async () => {
+                uiActions.record({ element: UIElementID.overviewBacklogBatchAccept, action: 'submit', category: 'autonomy', project: page?.project ?? projectID, target: String(batch.length) })
                 for (const entry of batch) await performBacklog(entry.card, entry.project, 'approve', recommendedAnswers(entry.card))
               })()}>{t(`Принять ${batch.length}`, `Accept ${batch.length}`)}</button>
             </div>
@@ -491,7 +514,15 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
         <div className="overview-content" inert={(!narrow && review !== null) || undefined}>
           <Toolbar title={pageTitle ? `${pageTitle} · ${pageItems.length}` : s('overview')} subtitle={page ? null : device.name}
             leading={page && (
-              <button type="button" className="button small overview-back" onClick={() => (page.project === undefined ? setPage(null) : openPage(page.category))}>
+              <button type="button" className="button small overview-back" onClick={() => {
+                uiActions.recordBackNavigation({ project: page.project ?? projectID, target: page.category, outcome: page.project === undefined ? 'to_overview' : 'to_category' })
+                if (page.project === undefined) {
+                  setPage(null)
+                  uiActions.recordScreenView(projectID ? UIElementID.screenOverviewProject : UIElementID.screenOverviewProjects, { project: projectID })
+                } else {
+                  openPage(page.category)
+                }
+              }}>
                 <Icon name="chevronRight" size={12} className="flipped" />{page.project === undefined ? s('overview') : s(categoryTitles[page.category])}
               </button>
             )}>
@@ -508,11 +539,17 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
           </Toolbar>
           {narrow && (
             <div className="overview-tabs segmented" role="group" aria-label={s('overview')}>
-              <button type="button" aria-pressed={showsSummary} onClick={() => setTab('summary')}>
+              <button type="button" aria-pressed={showsSummary} onClick={() => {
+                if (tab !== 'summary') uiActions.record({ element: UIElementID.navOverviewTabProjects, action: 'click', category: 'navigation', project: projectID })
+                setTab('summary')
+              }}>
                 {s('overviewSummary')}
                 {needed > 0 && <span className="nav-badge">{needed}</span>}
               </button>
-              <button type="button" aria-pressed={!showsSummary} onClick={() => setTab('coordinator')}>
+              <button type="button" aria-pressed={!showsSummary} onClick={() => {
+                if (tab !== 'coordinator') uiActions.record({ element: UIElementID.navCoordinator, action: 'click', category: 'navigation', project: projectID, chat: coordinator?.id })
+                setTab('coordinator')
+              }}>
                 {s('coordinator')}
                 {coordinator && isChatUnread(coordinator, state.readCompletions[chatKey(device.id, coordinator.id)]) && <span className="dot unread" role="img" aria-label={s('unreadResponse')} />}
               </button>

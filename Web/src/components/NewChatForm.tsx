@@ -8,6 +8,7 @@ import { creationKey } from '../protocol/receipts'
 import { newChatModels, newChatRoles, sameAddOnSet, toggleAddOn } from '../protocol/snapshot'
 import type { RemoteDevice, RemoteProject } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
+import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { AttachmentBar } from './AttachmentBar'
 import { VoiceBanner, VoiceButton, useAutosize } from './Composer'
 import { ChoiceMenu, ModelMenu, RoleMenu, modelGroupKey } from './ComposerMenus'
@@ -127,6 +128,7 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
       return value
     }, attachments.upload)
     if (command) {
+      uiActions.record({ element: UIElementID.chatCreate, action: 'submit', category: 'chat', project: project.id, chat: command.chat, outcome: model })
       attachments.clearSent(sentPhotos, sentOriginal, sentTexts)
       writeNewChatDraft(submitKey, '')
       if (submitKey === keyRef.current) setDraftState({ key: submitKey, text: '' })
@@ -240,7 +242,10 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
                 <RoleMenu
                   roles={roles}
                   value={role}
-                  onChange={setRole}
+                  onChange={(nextRole) => {
+                    if (nextRole !== role) uiActions.record({ element: UIElementID.chatRoleSelect, action: 'click', category: 'chat', project: project?.id, outcome: nextRole })
+                    setRole(nextRole)
+                  }}
                   addOns={addOns}
                   selectedAddOns={selectedAddOns}
                   onToggleAddOn={(id) => setAddOnsChoice((previous) => toggleAddOn(addOns, previous ?? projectAddOns, id))}
@@ -254,6 +259,8 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
                 agent={modelAgent}
                 effort={effort}
                 onApply={(id, nextAgent, nextEffort) => {
+                  if (id !== model) uiActions.record({ element: UIElementID.chatModelSelect, action: 'click', category: 'chat', project: project?.id, outcome: id })
+                  if (nextEffort && nextEffort !== effort) uiActions.record({ element: UIElementID.chatEffortSelect, action: 'click', category: 'chat', project: project?.id, outcome: nextEffort })
                   setModelChoice({ id, agent: nextAgent })
                   setEffortChoice(nextEffort)
                 }}

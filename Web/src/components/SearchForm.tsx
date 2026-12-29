@@ -5,6 +5,7 @@ import { appendDictatedText } from '../protocol/dictation'
 import { creationKey } from '../protocol/receipts'
 import type { RemoteDevice } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
+import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { VoiceBanner, VoiceButton, useAutosize } from './Composer'
 import { ChoiceMenu } from './ComposerMenus'
 import { DeliveryNotice } from './Dock'
@@ -48,6 +49,7 @@ export function SearchForm({ engine, state, device, initialProject, onOpen, onCa
     if (!project || text.trim() === '' || blocked || tooLong || voiceActiveHere) return
     const command = await engine.perform((owner) => commands.search({ owner, device: device.id, project: project.id }, text))
     if (command) {
+      uiActions.record({ element: UIElementID.searchSubmit, action: 'submit', category: 'navigation', project: project.id, chat: command.chat })
       setText('')
       onOpen(command.chat)
     }

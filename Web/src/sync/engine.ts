@@ -1755,6 +1755,19 @@ export class Engine {
     return fetchOriginal(this.api.client, command, id)
   }
 
+  /** Best-effort telemetry delivery: validates and submits without blocking receipts or UI state churn. */
+  async sendTelemetry(make: (owner: string) => RemoteCommand): Promise<boolean> {
+    if (!this.owner) return false
+    try {
+      const command = make(this.owner)
+      validateCommand(command)
+      await this.api.submit(command)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   async perform(make: (owner: string) => RemoteCommand, upload?: AttachmentUpload): Promise<RemoteCommand | null> {
     let key: string | null = null
     let id = ''

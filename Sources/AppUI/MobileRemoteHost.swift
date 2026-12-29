@@ -610,7 +610,7 @@ import UniformTypeIdentifiers
             for index in snapshot.chats.indices {
                 guard let old = previousPublished.chats.first(where: { $0.id == snapshot.chats[index].id }) else { continue }
                 var chat = snapshot.chats[index]
-                chat.activity = old.activity; chat.progress?.activeTool = old.progress?.activeTool
+                chat.activity = old.activity; chat.lastActivityAt = old.lastActivityAt; chat.progress?.activeTool = old.progress?.activeTool
                 if let current = chat.subagents, let prior = old.subagents,
                    current.count == prior.count,
                    zip(current, prior).allSatisfy({ $0.sameLifecycle(as: $1) }) {
@@ -851,7 +851,9 @@ import UniformTypeIdentifiers
             liveActivity[thread] = nil
         case .item(let item) where ["user", "assistant"].contains(item.kind):
             if item.kind == "assistant" { liveActivity[thread] = nil }
-            let message = RemoteMessage(id: item.id, role: item.kind, fullText: item.text, origin: item.origin)
+            let timestamp = WorkspaceModel.remoteTimestampFormatter.string(from: item.timing?.completedAt ?? Date())
+            let message = RemoteMessage(id: item.id, role: item.kind, fullText: item.text, origin: item.origin,
+                                        at: timestamp, duration: item.timing?.resolvedDurationSeconds)
             var entries = liveMessages[thread] ?? []
             if let i = entries.firstIndex(where: { $0.id == item.id }) { entries[i] = message } else { entries.append(message) }
             liveMessages[thread] = Array(entries.suffix(20))
@@ -1034,11 +1036,14 @@ import UniformTypeIdentifiers
         for chat in Set(phoneChats.values) where isWatched(chat) {
             var own = endedReplies[chat] ?? []
             own += replies[chat]?.packets() ?? []
-            var activity = ["kind": "activity", "turn": "", "text": "", "tool": ""]
+            var activity = ["kind": "activity", "turn": "", "text": "", "tool": "", "at": "", "stalledSince": ""]
             if let run = model.runs[chat], run.running, let turn = run.turnID {
                 activity["turn"] = turn
                 activity["text"] = String((liveActivity[chat] ?? model.activity.statuses[chat] ?? "").prefix(RemoteChat.activityLimit))
                 activity["tool"] = model.activity.turnProgress[chat].flatMap { $0.turnID == turn ? $0.activeToolTitle : nil }.map { String($0.prefix(140)) }
+                let lastAt = model.turnStallClock.turns[chat]?.lastEventAt ?? model.runActivity(threadID: chat).since
+                activity["at"] = lastAt.map { WorkspaceModel.remoteTimestampFormatter.string(from: $0) } ?? ""
+                activity["stalledSince"] = model.activity.turnStalls[chat].map { WorkspaceModel.remoteTimestampFormatter.string(from: $0.since) } ?? ""
             }
             if sentActivity[chat] != activity { sentActivity[chat] = activity; own.append(activity) }
             let workJSON = liveWorkPayload(for: chat, model: model, now: now)

@@ -772,12 +772,20 @@ public enum Locations {
 }
 
 extension ResponseTiming {
-    public func label(language: AppLanguage = L10n.language) -> String {
+    /// Whole elapsed seconds when finite and non-negative; nil otherwise.
+    public var resolvedDurationSeconds: Int? {
         guard let elapsed = durationSeconds ?? startedAt.map({ completedAt.timeIntervalSince($0) }),
               elapsed.isFinite, elapsed >= 0, elapsed < Double(Int.max) else {
+            return nil
+        }
+        return Int(elapsed)
+    }
+
+    public func label(language: AppLanguage = L10n.language) -> String {
+        guard let seconds = resolvedDurationSeconds else {
             return L10n.text("Работа завершена", "Work finished", language: language)
         }
-        let duration = Self.duration(Int(elapsed), language: language)
+        let duration = Self.duration(seconds, language: language)
         return L10n.text("Работал \(duration)", "Worked for \(duration)", language: language)
     }
     /// Compact elapsed time shared by finished responses and the live working row.

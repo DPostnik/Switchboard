@@ -13,6 +13,10 @@ export interface TranscriptMessage {
   images?: RemoteImage[] | null
   imageError?: boolean | null
   origin?: MessageOrigin | null
+  /** ISO 8601 timestamp of the message (reply completion time or turn start time). */
+  at?: string | null
+  /** Elapsed turn duration in whole seconds for assistant replies. */
+  duration?: number | null
 }
 
 /** Sorts by `seq` and drops duplicate IDs (the later row wins). */
@@ -28,19 +32,24 @@ export function mergeTranscript(full: WebMessage[] | null | undefined, snapshot:
     ...(message.images ? { images: message.images } : {}),
     ...(message.imageError ? { imageError: true } : {}),
     ...(message.origin ? { origin: message.origin } : {}),
+    ...(message.at ? { at: message.at } : {}),
+    ...(typeof message.duration === 'number' ? { duration: message.duration } : {}),
   })
   if (!full || full.length === 0) return snapshot.map(fromSnapshot)
   const latest = new Map(snapshot.map((message) => [message.id, message]))
   const result: TranscriptMessage[] = normalizeWebMessages(full).map((row) => {
     const live = latest.get(row.id)
     const origin = row.origin ?? live?.origin
+    const at = live?.at ?? undefined
+    const duration = typeof live?.duration === 'number' ? live.duration : undefined
     // Streaming may run ahead of the table: a complete, longer snapshot text wins.
     if (live && live.truncated !== true && live.text.length > row.text.length) return fromSnapshot({ ...row, ...live,
-      images: row.images ?? live.images, imageError: live.imageError ?? row.imageError, origin })
+      images: row.images ?? live.images, imageError: live.imageError ?? row.imageError, origin, at, duration })
     const images = row.images ?? live?.images
     const imageError = live?.imageError ?? row.imageError
     return { id: row.id, role: row.role, text: row.text, truncated: row.truncated === true, full: true,
-      ...(images ? { images } : {}), ...(imageError ? { imageError: true } : {}), ...(origin ? { origin } : {}) }
+      ...(images ? { images } : {}), ...(imageError ? { imageError: true } : {}), ...(origin ? { origin } : {}),
+      ...(at ? { at } : {}), ...(duration !== undefined ? { duration } : {}) }
   })
   const known = new Set(result.map((message) => message.id))
   for (const message of snapshot) if (!known.has(message.id)) result.push(fromSnapshot(message))

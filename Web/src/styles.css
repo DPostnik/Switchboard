@@ -609,7 +609,12 @@ button:disabled { cursor: default; }
 .delivery { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: min(100%, 620px); margin-top: 4px; text-align: right; }
 .delivery-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 @media (hover: none) { .delivery-actions .button { min-height: 40px; } }
-.message-tools { display: flex; margin-top: 4px; height: 24px; opacity: 0; transition: opacity 0.12s; }
+.message-footer { display: flex; align-items: center; gap: 8px; margin-top: 4px; min-height: 24px; }
+.message.user .message-footer { justify-content: flex-end; }
+.message-meta { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-caption); color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.3; }
+.message-meta-sep { opacity: 0.6; }
+.message-time, .message-duration { white-space: nowrap; }
+.message-tools { display: flex; height: 24px; opacity: 0; transition: opacity 0.12s; }
 .message.user .message-tools { justify-content: flex-end; }
 .message:hover .message-tools, .message-tools:focus-within { opacity: 1; }
 @media (hover: none) { .message-tools { opacity: 1; } }
@@ -741,6 +746,8 @@ button:disabled { cursor: default; }
 }
 .turn-progress-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 16px; color: var(--accent-deep); }
 .turn-progress-headline { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.turn-progress-time { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.turn-progress-updated { margin: 4px 0 0; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted); }
 .turn-progress-badge {
   flex: none; padding: 1px 7px; border-radius: 999px; background: var(--subtle);
   font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--muted);
@@ -770,6 +777,7 @@ button:disabled { cursor: default; }
 .turn-progress-step.failed .turn-progress-step-dot { background: var(--problem); opacity: 1; }
 .turn-progress-history-item { display: flex; align-items: baseline; gap: 8px; font-size: 12px; line-height: 1.4; color: var(--ink-soft); }
 .turn-progress-elapsed { flex: none; min-width: 44px; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--muted); }
+.turn-progress-history-time { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted); }
 .turn-progress-history-text { min-width: 0; }
 
 /* Agent plan checklist */
@@ -847,9 +855,15 @@ button:disabled { cursor: default; }
 .cross-review-stage-summary.muted { color: var(--muted); }
 .cross-review-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 2px; }
 
-.working-row { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); min-height: 20px; }
-.working-row .pulse-dot { margin: 4px 2px 4px 4px; }
+.working-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 13px; color: var(--muted); min-height: 20px; }
+.working-main { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.working-row .pulse-dot { margin: 4px 2px 4px 4px; flex: none; }
+.working-stall-icon { flex: none; color: var(--attention, #d97706); }
 .working-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.working-elapsed { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.working-activity-time { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.working-activity-time.attention, .working-activity-time.stalled { color: var(--attention, #d97706); font-weight: 500; }
+.work-time { font-variant-numeric: tabular-nums; color: var(--muted); }
 
 .jump-button {
   position: absolute; right: 24px; bottom: 12px; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--border-strong);
@@ -1343,6 +1357,10 @@ button:disabled { cursor: default; }
 .composer-chips {
   display: flex; align-items: center; gap: 2px; min-width: 0; flex-wrap: wrap;
 }
+/* Role and model stay on one row: they shorten their labels instead of wrapping apart. */
+.composer-chip-pair { display: flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; }
+.composer-chip-pair > .composer-menu { display: flex; }
+.composer-chip-pair .chip { flex: 0 1 auto; }
 .composer-spacer { flex: 1; min-width: 4px; }
 .composer-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 
@@ -1557,7 +1575,7 @@ button:disabled { cursor: default; }
   .composer-spacer { display: none; }
   .chip, .chip-button { max-width: 170px; height: 32px; padding: 0 8px; flex: none; }
   .composer-model-trigger { max-width: 210px; }
-  .composer-bar .composer-menu { position: static; flex: none; }
+  .composer-bar .composer-menu { position: static; }
   .effort-option { min-height: 36px; font-size: 13px; }
   .chip-label-desktop { display: none; }
   .attach-button, .voice-button { width: 34px; height: 34px; }
@@ -1570,6 +1588,9 @@ button:disabled { cursor: default; }
   .action-buttons .button { width: 100%; min-height: 38px; }
   .handoff-controls .chip,
   .handoff-plan-review-controls .chip { max-width: 100%; }
+  .handoff-plan-step-toggle { min-height: 36px; }
+  .handoff-plan-step-prompt,
+  .handoff-plan-step-criteria { max-height: 240px; }
   .modal-sheet-layer { align-items: flex-end; padding: 24px 0 0; }
   .modal-sheet { max-width: none; border-radius: 18px 18px 0 0; animation: sheet-up 0.22s cubic-bezier(0.32, 0.72, 0, 1); }
   .modal-sheet-body:last-child { padding-bottom: calc(14px + var(--mobile-bottom-space)); }
@@ -1595,6 +1616,7 @@ button:disabled { cursor: default; }
 @media (max-width: 640px) and (pointer: coarse) {
   .composer-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
   .composer-chips::-webkit-scrollbar { display: none; }
+  .composer-chip-pair { flex: none; max-width: none; }
 }
 
 @media (display-mode: standalone) {
@@ -1845,6 +1867,11 @@ button:disabled { cursor: default; }
   white-space: nowrap;
 }
 
+.handoff-plan-current-step {
+  min-width: 0;
+  color: var(--ink-soft);
+}
+
 .handoff-plan-meta,
 .handoff-plan-note {
   font-size: 12px;
@@ -1904,6 +1931,21 @@ button:disabled { cursor: default; }
   background: var(--surface);
 }
 
+.handoff-plan-steps-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.handoff-plan-steps-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+}
+
 .handoff-plan-review-list,
 .handoff-plan-steps {
   display: flex;
@@ -1921,6 +1963,86 @@ button:disabled { cursor: default; }
   border: 1px solid var(--border);
   background: var(--surface);
   font-size: 13px;
+}
+
+.handoff-plan-step.current {
+  border-color: var(--accent);
+}
+
+.handoff-plan-step-toggle {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.handoff-plan-step-toggle:hover .handoff-plan-step-chevron {
+  color: var(--ink);
+}
+
+.handoff-plan-step-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.handoff-plan-step-title {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.handoff-plan-step-chevron {
+  flex: none;
+  margin-top: 3px;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+
+.handoff-plan-step-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.handoff-plan-detail-block {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.handoff-plan-detail-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.handoff-plan-step-prompt,
+.handoff-plan-step-criteria {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--subtle, rgba(127, 127, 127, 0.08));
+  font-family: var(--font, inherit);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 320px;
+  overflow-y: auto;
+  user-select: text;
 }
 
 .handoff-plan-review-prompt {

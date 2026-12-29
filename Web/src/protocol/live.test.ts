@@ -79,8 +79,13 @@ describe('live text', () => {
 
   it('shows the current action only for the turn it belongs to', () => {
     const chat = { id: 'c', running: true, turn: 't', activity: 'Old', progress: { turnID: 't', done: [], activeTool: 'Old' } } as unknown as RemoteChat
-    const next = withLiveActivity(chat, { turn: 't', text: 'npm test', tool: 'Bash' })
-    expect([next.activity, next.progress?.activeTool]).toEqual(['npm test', 'Bash'])
+    const next = withLiveActivity(chat, { turn: 't', text: 'npm test', tool: 'Bash', at: '2026-12-29T12:00:00Z', stalledSince: '2026-12-29T11:58:00Z' })
+    expect([next.activity, next.progress?.activeTool, next.lastActivityAt, next.stalledSince])
+      .toEqual(['npm test', 'Bash', '2026-12-29T12:00:00Z', '2026-12-29T11:58:00Z'])
+    const cleared = withLiveActivity(next, { turn: 't', text: 'npm test', tool: 'Bash', at: '2026-12-29T12:01:00Z', stalledSince: null })
+    expect([cleared.lastActivityAt, cleared.stalledSince]).toEqual(['2026-12-29T12:01:00Z', null])
+    const parsedActivity = parseLivePacket({ device, chat: 'c', kind: 'activity', turn: 't', text: 'Bash', tool: 'Bash', at: '2026-12-29T12:02:00Z', stalledSince: '' })
+    expect(parsedActivity).toEqual({ kind: 'activity', device, chat: 'c', turn: 't', text: 'Bash', tool: 'Bash', at: '2026-12-29T12:02:00Z', stalledSince: null })
     expect(withLiveActivity(chat, { turn: 'earlier', text: 'x', tool: '' })).toBe(chat)
     expect(withLiveActivity({ ...chat, running: false }, { turn: 't', text: 'x', tool: '' }).activity).toBe('Old')
   })

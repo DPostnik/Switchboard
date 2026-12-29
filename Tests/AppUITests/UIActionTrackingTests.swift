@@ -157,4 +157,102 @@ struct UIActionTrackingTests {
         #expect(macFlow["step_count"] as? Int == 2)
         #expect(macFlow["duration_ms"] as? Int == 3000)
     }
+
+    @Test @MainActor func endToEndWebFlowAppearsInQueryUIActionsSummaryEventsAndFlows() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ui-web-e2e-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let project = Project(path: root.path)
+        let model = try await makeModel(root: root, project: project)
+
+        let baseMs = Date().timeIntervalSince1970 * 1000 - 10_000
+        let session = "web-flow-session"
+        let batch = [
+            RemoteUIActionEvent(
+                ts: baseMs, session: session, screen: UIElementID.screenOverviewProjects,
+                element: UIElementID.navScreenView, action: UIActionKind.screenView.rawValue,
+                category: UIActionCategory.navigation.rawValue, project: project.id.uuidString
+            ),
+            RemoteUIActionEvent(
+                ts: baseMs + 1500, session: session, screen: UIElementID.screenOverviewNeedsYou,
+                element: UIElementID.navScreenView, action: UIActionKind.screenView.rawValue,
+                category: UIActionCategory.navigation.rawValue, project: project.id.uuidString,
+                target: "decisions", outcome: "from:overview.projects", durationMs: 1500
+            ),
+            RemoteUIActionEvent(
+                ts: baseMs + 3000, session: session, screen: UIElementID.screenOverviewNeedsYou,
+                element: UIElementID.navBack, action: UIActionKind.click.rawValue,
+                category: UIActionCategory.navigation.rawValue,
+                friction: UIFrictionSignal.quickBackNavigation.rawValue,
+                project: project.id.uuidString, outcome: "to_overview", durationMs: 1500
+            ),
+            RemoteUIActionEvent(
+                ts: baseMs + 5000, session: session, screen: UIElementID.screenChat,
+                element: UIElementID.chatSend, action: UIActionKind.submit.rawValue,
+                category: UIActionCategory.chat.rawValue, project: project.id.uuidString,
+                chat: "chat-web-1", durationMs: 2000
+            ),
+        ]
+
+        let cmd = try RemoteCommand.uiActions(
+            owner: UUID().uuidString.lowercased(),
+            device: UUID().uuidString.lowercased(),
+            project: project.id.uuidString,
+            session: session,
+            events: batch
+        )
+        #expect(try await model.executeRemote(cmd) == "submitted")
+        await model.uiActionLedger.flush()
+
+        let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let server = repoRoot.appendingPathComponent("ChatDirectoryRuntime/server.py")
+
+        func callTool(_ args: [String: Any]) throws -> [String: Any] {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            proc.arguments = [server.path, "--root", root.path, "--app-state"]
+            let inPipe = Pipe(), outPipe = Pipe()
+            proc.standardInput = inPipe; proc.standardOutput = outPipe
+            try proc.run()
+            let req: [String: Any] = [
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": ["name": "query_ui_actions", "arguments": args],
+            ]
+            let data = try JSONSerialization.data(withJSONObject: req)
+            inPipe.fileHandleForWriting.write(data)
+            inPipe.fileHandleForWriting.write(Data("\n".utf8))
+            try inPipe.fileHandleForWriting.close()
+            let output = outPipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            let envelope = try #require(JSONSerialization.jsonObject(with: output) as? [String: Any])
+            let result = try #require(envelope["result"] as? [String: Any])
+            let content = try #require((result["content"] as? [[String: Any]])?.first?["text"] as? String)
+            return try #require(JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any])
+        }
+
+        let summary = try callTool(["mode": "summary", "surface": "web"])
+        #expect(summary["total_events"] as? Int == 4)
+        #expect(summary["unique_sessions"] as? Int == 1)
+        #expect(summary["friction_events"] as? Int == 1)
+        let bySurface = try #require(summary["by_surface"] as? [String: Int])
+        #expect(bySurface["web"] == 4)
+
+        let events = try callTool(["mode": "events", "surface": "web"])
+        #expect(events["total"] as? Int == 4)
+        let eventRows = try #require(events["events"] as? [[String: Any]])
+        #expect(eventRows.contains { ($0["element_id"] as? String) == UIElementID.navBack && ($0["friction_signal"] as? String) == "quick_back_navigation" })
+
+        let flows = try callTool(["mode": "flows", "surface": "web"])
+        #expect(flows["total"] as? Int == 1)
+        let flowList = try #require(flows["flows"] as? [[String: Any]])
+        let webFlow = try #require(flowList.first)
+        #expect(webFlow["surface"] as? String == "web")
+        #expect(webFlow["session_id"] as? String == session)
+        #expect(webFlow["step_count"] as? Int == 4)
+        let steps = try #require(webFlow["steps"] as? [[String: Any]])
+        #expect(steps[1]["outcome"] as? String == "from:overview.projects")
+        #expect(steps[2]["friction_signal"] as? String == "quick_back_navigation")
+        #expect(steps[3]["element_id"] as? String == UIElementID.chatSend)
+    }
 }

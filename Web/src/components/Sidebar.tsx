@@ -10,6 +10,7 @@ import { chatKey } from '../protocol/receipts'
 import { compareSidebarChats, expiryDate, favoriteChats, findProject, isChatUnread, listedChats } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
+import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { ChoiceMenu } from './ComposerMenus'
 import type { EngineLike } from './engineLike'
 import { formatDate, formatRelative } from './format'
@@ -159,6 +160,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
       if (event.code !== 'KeyK' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
       if (document.querySelector('[aria-modal="true"]')) return
       event.preventDefault()
+      uiActions.record({ element: UIElementID.paletteOpen, action: 'shortcut', category: 'palette' })
       if (hidden) {
         focusSearch.current = true
         toggleSidebar()
@@ -173,9 +175,13 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
     focusField(search.current)
   }, [hidden])
   const openFound = useCallback((next: View) => {
+    if (next.kind === 'chat') {
+      const matched = device?.snapshot.chats.find((chat) => chat.id === next.id)
+      uiActions.record({ element: UIElementID.paletteSelect, action: 'submit', category: 'palette', project: matched?.project, chat: next.id })
+    }
     setQuery('')
     onView(next)
-  }, [onView])
+  }, [device, onView])
   const openChatMenu = useCallback((chat: RemoteChat, point: { x: number; y: number }) => {
     const active = document.activeElement
     if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) active.blur()
@@ -183,6 +189,14 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   }, [])
 
   const toggleExpansion = useCallback((id: string, open: boolean) => {
+    uiActions.record({
+      element: UIElementID.navSidebarProjectToggle,
+      action: 'toggle',
+      category: 'navigation',
+      project: id === hiddenSectionID || id === quietSectionID ? undefined : id,
+      target: id === hiddenSectionID || id === quietSectionID ? id : undefined,
+      outcome: open ? 'collapse' : 'expand',
+    })
     setExpansion((prev) => {
       const next = { ...prev, [id]: !open }
       store(expansionKey, JSON.stringify(next))
@@ -203,6 +217,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   }, [onSelectProject, toggleExpansion])
 
   const newChatInProject = useCallback((projectID: string) => {
+    uiActions.record({ element: UIElementID.navNewChat, action: 'click', category: 'navigation', project: projectID, outcome: 'project_row' })
     onSelectProject(projectID)
     onView({ kind: 'new' })
   }, [onSelectProject, onView])
@@ -254,13 +269,13 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
       </div>
       <nav className="sidebar-pages">
         <button type="button" className={'nav-row' + (onOverview ? ' selected' : '')} disabled={!device}
-          aria-current={onOverview ? 'page' : undefined} onClick={() => onView({ kind: 'overview' })}>
+          aria-current={onOverview ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navOverview, action: 'click', category: 'navigation' }); onView({ kind: 'overview' }) }}>
           <Icon name="tray" />
           <span>{s('overview')}</span>
           {waiting > 0 && <span className="nav-badge" aria-label={t(`Ждёт тебя: ${waiting}`, `Waiting for you: ${waiting}`)}>{waiting}</span>}
         </button>
         <button type="button" className={'nav-row' + (view.kind === 'new' ? ' selected' : '')} disabled={!canCreate}
-          aria-current={view.kind === 'new' ? 'page' : undefined} onClick={() => onView({ kind: 'new' })}>
+          aria-current={view.kind === 'new' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navNewChat, action: 'click', category: 'navigation', outcome: 'sidebar' }); onView({ kind: 'new' }) }}>
           <Icon name="compose" />
           <span>{s('newChat')}</span>
         </button>
@@ -324,12 +339,12 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
       )}
       <div className="sidebar-footer">
         <button type="button" className={'nav-row' + (view.kind === 'limits' ? ' selected' : '')} disabled={!device}
-          aria-current={view.kind === 'limits' ? 'page' : undefined} onClick={() => onView({ kind: 'limits' })}>
+          aria-current={view.kind === 'limits' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navLimits, action: 'click', category: 'navigation' }); onView({ kind: 'limits' }) }}>
           <Icon name="chart" />
           <span>{s('limitsNav')}</span>
         </button>
         <button type="button" className={'nav-row' + (view.kind === 'settings' ? ' selected' : '')}
-          aria-current={view.kind === 'settings' ? 'page' : undefined} onClick={() => onView({ kind: 'settings' })}>
+          aria-current={view.kind === 'settings' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navSettings, action: 'click', category: 'navigation' }); onView({ kind: 'settings' }) }}>
           <Icon name="gear" />
           <span>{s('settings')}</span>
         </button>
@@ -484,6 +499,14 @@ const ChatRow = memo(function ChatRow({ chat, detail, unread, selected, active, 
       suppressClick.current = false
       return
     }
+    uiActions.record({
+      element: UIElementID.navChat,
+      action: 'click',
+      category: 'navigation',
+      project: chat.project,
+      chat: chat.id,
+      outcome: detail ? 'search' : chat.pinned === true ? 'favorite' : 'sidebar',
+    })
     onView({ kind: 'chat', id: chat.id })
   }
 
@@ -569,6 +592,7 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
   const toggleKeepActive = () => {
     if (disabled) return
     const next = chat.keepActive !== true
+    uiActions.record({ element: UIElementID.chatKeepActiveToggle, action: 'toggle', category: 'chat', project: chat.project, chat: chat.id, outcome: next ? 'on' : 'off' })
     void engine.perform((owner) => commands.setKeepActive({ owner, device: device.id, project: chat.project }, chat.id, next))
     onClose()
   }
@@ -576,6 +600,7 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
   const togglePin = () => {
     if (disabled) return
     const next = chat.pinned !== true
+    uiActions.record({ element: UIElementID.chatPinToggle, action: 'toggle', category: 'chat', project: chat.project, chat: chat.id, outcome: next ? 'on' : 'off' })
     void engine.perform((owner) => commands.setPinned({ owner, device: device.id, project: chat.project }, chat.id, next))
     onClose()
   }
@@ -583,11 +608,13 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
   const toggleIdleTakeoverOptOut = () => {
     if (disabled || typeof chat.disableIdleTakeover !== 'boolean') return
     const next = !chat.disableIdleTakeover
+    uiActions.record({ element: UIElementID.chatIdleTakeoverToggle, action: 'toggle', category: 'chat', project: chat.project, chat: chat.id, outcome: next ? 'on' : 'off' })
     void engine.perform((owner) => commands.setIdleTakeoverOptOut({ owner, device: device.id, project: chat.project }, chat.id, next))
     onClose()
   }
 
   const copy = (kind: 'id' | 'ref', text: string) => {
+    uiActions.record({ element: UIElementID.chatCopyRef, action: 'click', category: 'chat', project: chat.project, chat: chat.id, outcome: kind })
     void navigator.clipboard?.writeText(text).then(() => {
       setCopied(kind)
       if (closeTimer.current !== null) window.clearTimeout(closeTimer.current)

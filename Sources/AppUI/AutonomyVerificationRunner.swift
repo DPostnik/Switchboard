@@ -530,6 +530,18 @@ enum AutonomyGit {
         let tar = GitRunner(executable: "/usr/bin/tar", timeout: 120, passesDirectoryFlag: false)
         guard let result = try? await tar.run(["-xf", "-"], in: folder.path, input: archive), result.succeeded else { throw .files("tar") }
     }
+    static let requiredScriptPaths = ["scripts", "app-identity.json"]
+    static let optionalScriptPaths = ["ChatDirectoryRuntime/host_locks.py", "ChatDirectoryRuntime/host_resources.py"]
+
+    static func existingPaths(_ paths: [String], in commit: String, repository: String) async throws(AutonomyVerificationFailure) -> [String] {
+        guard !paths.isEmpty else { return [] }
+        let output = try await AutonomyGit.run(["ls-tree", "--name-only", "-z", commit, "--"] + paths, in: repository)
+        return String(decoding: output, as: UTF8.self).split(separator: "\0").map(String.init)
+    }
+    static func extractVerificationScripts(of commit: String, from repository: String, to folder: URL) async throws(AutonomyVerificationFailure) {
+        let optional = try await existingPaths(optionalScriptPaths, in: commit, repository: repository)
+        try await extract(requiredScriptPaths + optional, of: commit, from: repository, to: folder)
+    }
     /// The verification scripts of the base commit in a folder that no agent can write. Made anew each time.
     func materializeScripts(_ baseSHA: String, repository: String) async throws(AutonomyVerificationFailure) -> URL {
         guard let model else { throw .revoked }
@@ -538,7 +550,7 @@ enum AutonomyGit {
         try Self.createFolder(root)
         // Folders of older bases have no use.
         for name in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] { try? FileManager.default.removeItem(at: root.appendingPathComponent(name)) }
-        try await Self.extract(["scripts", "app-identity.json"], of: baseSHA, from: repository, to: partial)
+        try await Self.extractVerificationScripts(of: baseSHA, from: repository, to: partial)
         guard rename(partial.path, target.path) == 0 else { throw .files("rename") }
         return target
     }
@@ -975,7 +987,7 @@ enum AutonomyGit {
             guard Self.isPlainName(batchID), !batchID.hasPrefix("-") else { return .failed }
             return try await withWorkFolder { folder async throws(AutonomyVerificationFailure) in
                 let scripts = folder.appendingPathComponent("source", isDirectory: true)
-                try await Self.extract(["scripts", "app-identity.json"], of: baseSHA, from: repository, to: scripts)
+                try await Self.extractVerificationScripts(of: baseSHA, from: repository, to: scripts)
                 let workspace = Workspace(stage: .build, path: repository, reads: [folder.path], workerID: Self.workerID())
                 let result = try await run(workspace, "/usr/bin/env", Self.queueArguments(scripts, repository) + step.arguments(batchID), timeout: 60, session: session)
                 return AutonomySlotResult(status: result.status, log: result.log)

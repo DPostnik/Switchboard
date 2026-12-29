@@ -256,8 +256,10 @@ export function withOutgoing(messages: TranscriptMessage[], items: readonly Outg
     }
     if (item.listed != null && chat.queue?.some((row) => row.command?.toLowerCase() === item.command.id.toLowerCase())) continue
     if (waitsInQueue(item, current, chat)) continue
+    const sentAt = Number.isFinite(item.sent) ? new Date(item.sent).toISOString() : undefined
     const row: ShownMessage = {
       id: 'outgoing:' + item.command.id, role: 'user', text: displayPastedTexts(item.command.text), truncated: false, full: true, outgoing: item,
+      ...(sentAt ? { at: sentAt } : {}),
       ...(item.command.photos?.length ? { images: item.command.photos.map((photo, index) => ({ id: photo.id, name: `photo-${index + 1}.jpg`, mimeType: 'image/jpeg', data: photo.data })) } : {}),
     }
     if (current !== 'submitted') {
@@ -274,7 +276,8 @@ export function withOutgoing(messages: TranscriptMessage[], items: readonly Outg
   messages.forEach((message, index) => {
     if (!replaced.has(message.id.toLowerCase())) {
       const item = byMessage.get(message.id)
-      result.push(item ? { ...message, outgoing: item } : message)
+      const fallbackAt = !message.at && item && Number.isFinite(item.sent) ? new Date(item.sent).toISOString() : undefined
+      result.push(item ? { ...message, outgoing: item, ...(fallbackAt ? { at: fallbackAt } : {}) } : message)
     }
     result.push(...(inserted.get(index) ?? []))
   })

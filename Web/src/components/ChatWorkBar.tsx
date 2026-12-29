@@ -3,7 +3,9 @@ import { t } from '../i18n'
 import { s } from '../i18n/strings'
 import type { RemoteBackgroundTask, RemoteChat, RemoteDevice, RemoteSubagent, RemoteWorkDetail } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
+import { uiActions, UIElementID } from '../telemetry/uiActions'
 import type { EngineLike } from './engineLike'
+import { formatClockTime, formatFullDateTime } from './format'
 import { Icon } from './Icon'
 import { SheetModal } from './SheetModal'
 import { mobileSheetQuery } from './ComposerMenus'
@@ -124,10 +126,19 @@ export function ChatWorkBar({ engine, state, device, chat }: Props) {
   const hasFailed = agents.some((agent) => agent.status === 'failed') || tasks.some((task) => task.status === 'failed')
   const chatReady = !chat.running && !hasRunningAgents && hasRunningTasks
 
+  const openSheet = () => {
+    uiActions.record({ element: UIElementID.chatWorkPanelOpen, action: 'open', category: 'chat', project: chat.project, chat: chat.id })
+    setOpen(true)
+  }
+  const closeSheet = () => {
+    uiActions.record({ element: UIElementID.chatWorkPanelClose, action: 'close', category: 'chat', project: chat.project, chat: chat.id })
+    setOpen(false)
+  }
+
   return (
     <>
       <div className={'work-bar' + (hasRunning ? ' active' : '') + (hasStalled ? ' stalled' : '')} role="region" aria-label={summary}>
-        <button type="button" className="work-bar-main" onClick={() => setOpen(true)} aria-haspopup="dialog">
+        <button type="button" className="work-bar-main" onClick={openSheet} aria-haspopup="dialog">
           <span className="work-bar-icon" aria-hidden="true">
             {hasStalled ? (
               <Icon name="warning" size={14} className="work-mark attention" />
@@ -147,7 +158,7 @@ export function ChatWorkBar({ engine, state, device, chat }: Props) {
             <span>{s('workChatReady')}</span>
           </span>
         )}
-        <button type="button" className="work-bar-show" onClick={() => setOpen(true)} aria-haspopup="dialog">
+        <button type="button" className="work-bar-show" onClick={openSheet} aria-haspopup="dialog">
           <span>{s('workShow')}</span>
           <Icon name="chevronRight" size={12} />
         </button>
@@ -160,7 +171,7 @@ export function ChatWorkBar({ engine, state, device, chat }: Props) {
           chat={chat}
           agents={agents}
           tasks={tasks}
-          onClose={() => setOpen(false)}
+          onClose={closeSheet}
         />
       )}
     </>
@@ -275,7 +286,10 @@ function ChatWorkSheet({
                 role="option"
                 aria-selected={isSelected}
                 className={'work-item' + (isSelected ? ' selected' : '')}
-                onClick={() => setSelection({ target: 'subagent', id: agent.id })}
+                onClick={() => {
+                  uiActions.record({ element: UIElementID.chatWorkPanelSelect, action: 'click', category: 'chat', project: chat.project, chat: chat.id, target: 'subagent' })
+                  setSelection({ target: 'subagent', id: agent.id })
+                }}
               >
                 <span className="work-item-mark">
                   <StatusMark status={agent.status} stalled={agent.stalled === true} waiting={isWaiting} />
@@ -316,7 +330,10 @@ function ChatWorkSheet({
                 role="option"
                 aria-selected={isSelected}
                 className={'work-item' + (isSelected ? ' selected' : '')}
-                onClick={() => setSelection({ target: 'task', id: task.id })}
+                onClick={() => {
+                  uiActions.record({ element: UIElementID.chatWorkPanelSelect, action: 'click', category: 'chat', project: chat.project, chat: chat.id, target: 'task' })
+                  setSelection({ target: 'task', id: task.id })
+                }}
               >
                 <span className="work-item-mark">
                   <StatusMark status={task.status} stalled={task.stalled === true} isTask />
@@ -416,6 +433,9 @@ function SubagentDetailPane({
   const [copied, setCopied] = useState(false)
   const isWaiting = agent.status !== 'running' && waitingTasks.length > 0
   const elapsed = formatWorkDuration(agent.startedAt, agent.endedAt, now)
+  const startedClock = formatClockTime(agent.startedAt, now)
+  const endedClock = agent.endedAt ? formatClockTime(agent.endedAt, now) : null
+  const timeRange = startedClock ? (endedClock && endedClock !== startedClock ? `${startedClock}–${endedClock}` : startedClock) : null
   const liveLine = agent.status === 'running'
     ? (agent.pendingTools && agent.pendingTools.length > 0
       ? t(`Выполняется: ${agent.pendingTools.join(', ')}`, `Running: ${agent.pendingTools.join(', ')}`)
@@ -441,6 +461,7 @@ function SubagentDetailPane({
       </div>
       <div className="work-detail-meta">
         {agent.type && <span className="work-chip">{agent.type}</span>}
+        {timeRange && <time className="work-time" dateTime={agent.startedAt} title={formatFullDateTime(agent.startedAt) ?? undefined}>{timeRange}</time>}
         {elapsed && <span className="work-elapsed">{elapsed}</span>}
         {typeof agent.toolUses === 'number' && <span>{t(`инструментов: ${agent.toolUses}`, `tools: ${agent.toolUses}`)}</span>}
         {typeof agent.tokens === 'number' && <span>{t(`токенов: ${agent.tokens.toLocaleString()}`, `tokens: ${agent.tokens.toLocaleString()}`)}</span>}
@@ -561,6 +582,9 @@ function BackgroundTaskDetailPane({
   onRetry: () => void
 }) {
   const elapsed = formatWorkDuration(task.startedAt, task.endedAt, now)
+  const startedClock = formatClockTime(task.startedAt, now)
+  const endedClock = task.endedAt ? formatClockTime(task.endedAt, now) : null
+  const timeRange = startedClock ? (endedClock && endedClock !== startedClock ? `${startedClock}–${endedClock}` : startedClock) : null
   const command = detail?.command || task.command
 
   return (
@@ -574,6 +598,7 @@ function BackgroundTaskDetailPane({
       </div>
       <div className="work-detail-meta">
         <span>{taskKindTitle(task.kind)}</span>
+        {timeRange && <time className="work-time" dateTime={task.startedAt} title={formatFullDateTime(task.startedAt) ?? undefined}>{timeRange}</time>}
         {elapsed && <span className="work-elapsed">{elapsed}</span>}
         {parentTitle && <span>{t(`запустил подагент «${parentTitle}»`, `started by sub-agent "${parentTitle}"`)}</span>}
       </div>

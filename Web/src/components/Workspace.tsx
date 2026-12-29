@@ -114,11 +114,14 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   viewRef.current = view
   useEffect(() => {
     ensureRootHistoryEntry(history, location)
-    const changed = () => {
+    const changed = (event: Event) => {
       const previous = viewRef.current
       const next = parseHash(location.hash)
       viewRef.current = next
       setViewState(next)
+      if (event.type === 'popstate' && previous.kind !== next.kind) {
+        uiActions.recordBackNavigation({ outcome: 'browser_back' })
+      }
       if (next.kind !== 'none') setDrawerOpen(false)
       else if (narrowRef.current && previous.kind === 'chat') setDrawerOpen(true)
     }
@@ -185,22 +188,30 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   const [projectChoice, setProjectChoiceState] = useState(() => stored('switchboard.project'))
   const device = state.devices.find((value) => value.id === deviceChoice) ?? state.devices[0]
 
-  // Attach best-effort Web UI action batching to the active Mac device and flush on tab hide/unmount.
+  // Attach best-effort Web UI action batching to the active Mac device and flush on tab hide/pagehide/unmount.
   const telemetryDeviceID = device?.id
-  const telemetryProjectID = device?.snapshot.projects.find((p) => p.id === projectChoice)?.id ?? device?.snapshot.projects[0]?.id
+  const telemetryProjectID = device?.snapshot.projects.find((p) => p.id === projectChoice && p.canUseWeb !== false)?.id
+    ?? device?.snapshot.projects.find((p) => p.canUseWeb !== false)?.id
+    ?? device?.snapshot.projects[0]?.id
   useEffect(() => {
     if (!telemetryDeviceID || !telemetryProjectID) {
       uiActions.attach(null)
       return
     }
-    uiActions.attach((session, batch) =>
-      engine.perform((owner) => commands.uiActions({ owner, device: telemetryDeviceID, project: telemetryProjectID }, session, batch)))
+    const send = (session: string, batch: Parameters<typeof commands.uiActions>[2]) => {
+      const make = (owner: string) => commands.uiActions({ owner, device: telemetryDeviceID, project: telemetryProjectID }, session, batch)
+      return engine.sendTelemetry ? engine.sendTelemetry(make) : engine.perform(make)
+    }
+    uiActions.attach(send)
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') uiActions.flush()
     }
+    const onPageHide = () => uiActions.flush()
     document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pagehide', onPageHide)
     return () => {
       document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pagehide', onPageHide)
       uiActions.flush()
       uiActions.attach(null)
     }
@@ -216,12 +227,10 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
           ? UIElementID.screenSearch
           : view.kind === 'limits'
             ? UIElementID.screenLimits
-            : UIElementID.screenOverviewProjects
-    uiActions.record({
-      screen,
-      element: UIElementID.navScreenView,
-      action: 'screen_view',
-      category: 'navigation',
+            : view.kind === 'settings'
+              ? UIElementID.screenSettings
+              : UIElementID.screenOverviewProjects
+    uiActions.recordScreenView(screen, {
       project: telemetryProjectID,
       chat: view.kind === 'chat' ? view.id : undefined,
     })

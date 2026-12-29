@@ -3,6 +3,7 @@ import { t } from '../i18n'
 import { s } from '../i18n/strings'
 import { commands } from '../protocol/commands'
 import type { RemoteAccountLimitProvider, RemoteAccountLimits, RemoteDevice, RemoteLimitWindow } from '../protocol/types'
+import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { EmptyState } from './EmptyState'
 import type { EngineLike } from './engineLike'
 import { formatDateTime } from './format'
@@ -90,6 +91,7 @@ export function LimitsPage({ engine, device, online }: Props) {
   const triggerRefresh = async (target: string | null) => {
     if (!canRefresh || !online || !commandProjectID || refreshingTarget !== null) return
     const key = target ?? 'all'
+    uiActions.record({ element: UIElementID.limitsRefresh, action: 'click', category: 'navigation', project: commandProjectID, target: key })
     setRefreshingTarget(key)
     try {
       await engine.perform((owner) => commands.refreshAccountLimits({ owner, device: device.id, project: commandProjectID }, target))
@@ -135,7 +137,10 @@ export function LimitsPage({ engine, device, online }: Props) {
                 <button
                   type="button"
                   aria-pressed={effectiveSelection === 'all'}
-                  onClick={() => setSelected('all')}
+                  onClick={() => {
+                    if (effectiveSelection !== 'all') uiActions.record({ element: UIElementID.limitsProviderSelect, action: 'click', category: 'navigation', target: 'all' })
+                    setSelected('all')
+                  }}
                 >
                   {s('limitsAllProviders')}
                 </button>
@@ -144,7 +149,10 @@ export function LimitsPage({ engine, device, online }: Props) {
                     key={provider.id}
                     type="button"
                     aria-pressed={effectiveSelection === provider.id}
-                    onClick={() => setSelected(provider.id)}
+                    onClick={() => {
+                      if (effectiveSelection !== provider.id) uiActions.record({ element: UIElementID.limitsProviderSelect, action: 'click', category: 'navigation', target: provider.id })
+                      setSelected(provider.id)
+                    }}
                   >
                     <ProviderIcon provider={providerOf({ agent: provider.id, name: provider.name })} size={13} tinted />
                     <span>{provider.name}</span>

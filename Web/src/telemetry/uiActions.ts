@@ -73,17 +73,43 @@ export const UIElementID = {
   screenNewChat: 'new_chat',
   screenSearch: 'search',
   screenLimits: 'limits',
+  screenSettings: 'settings',
 
   // Navigation
   navScreenView: 'nav.screen_view',
+  navBack: 'nav.back',
+  navForward: 'nav.forward',
+  navOverview: 'nav.overview',
+  navNewChat: 'nav.new_chat',
+  navLimits: 'nav.limits',
+  navSettings: 'nav.settings',
+  navOverviewTabProjects: 'overview.tab.projects',
+  navOverviewTabNeedsYou: 'overview.tab.needs_you',
+  navOverviewProject: 'overview.project.open',
+  navCoordinator: 'overview.coordinator.open',
+  navChat: 'nav.chat.open',
   navSidebarToggle: 'nav.sidebar.toggle',
+  navSidebarProjectToggle: 'nav.sidebar.project_toggle',
 
-  // Overview cards, attention & jobs
+  // Quick search / palette
+  paletteOpen: 'palette.open',
+  paletteSelect: 'palette.select',
+
+  // Overview cards, categories, attention, decisions & jobs
+  overviewCategoryOpen: 'overview.category.open',
+  overviewCoordinatorToggle: 'overview.coordinator.toggle',
+  overviewCoordinatorNew: 'overview.coordinator.new',
   overviewCardAction: 'overview.card.action',
   overviewCardUnlock: 'overview.card.unlock',
   overviewAttentionResolve: 'overview.attention.resolve',
+  overviewWaitingDismiss: 'overview.waiting.dismiss',
   overviewAutoReadyCancel: 'overview.auto_ready.cancel',
   overviewBacklogAction: 'overview.backlog.action',
+  overviewBacklogBatchAccept: 'overview.backlog.batch_accept',
+  autonomyEventDismiss: 'autonomy.event.dismiss',
+  autonomyDecisionsOpen: 'autonomy.decisions.open',
+  autonomyDecisionsStep: 'autonomy.decisions.step',
+  autonomyDecisionsClose: 'autonomy.decisions.close',
   jobRunNow: 'job.run_now',
 
   // Handoff proposals & plans
@@ -92,9 +118,11 @@ export const UIElementID = {
   handoffDismiss: 'handoff.dismiss',
   planStepLaunch: 'plan.step.launch',
   planStepRetry: 'plan.step.retry',
+  planStepDismiss: 'plan.step.dismiss',
   planAutoAdvanceToggle: 'plan.auto_advance.toggle',
   planPause: 'plan.pause',
   planCancel: 'plan.cancel',
+  planQueueCancel: 'plan.queue.cancel',
 
   // Approvals & questions
   approvalAllow: 'approval.allow',
@@ -102,13 +130,41 @@ export const UIElementID = {
   questionSubmit: 'question.submit',
   questionDismiss: 'question.dismiss',
 
-  // Chat
+  // Chat & composer
   chatCreate: 'chat.create',
   chatSend: 'chat.send',
   chatQueue: 'chat.queue',
   chatInterrupt: 'chat.interrupt',
   chatModelSelect: 'chat.model.select',
+  chatRoleSelect: 'chat.role.select',
+  chatEffortSelect: 'chat.effort.select',
+  chatVoiceToggle: 'chat.voice.toggle',
+  chatAttachOpen: 'chat.attach.open',
   chatCrossReviewDismiss: 'chat.cross_review.dismiss',
+  chatCrossReviewResume: 'chat.cross_review.resume',
+  chatTurnProgressToggle: 'chat.turn_progress.toggle',
+  chatPlanSheetOpen: 'chat.plan_sheet.open',
+  chatLightboxOpen: 'chat.lightbox.open',
+  chatWorkPanelOpen: 'chat.work_panel.open',
+  chatWorkPanelClose: 'chat.work_panel.close',
+  chatWorkPanelSelect: 'chat.work_panel.select',
+  chatWorkPanelRetry: 'chat.work_panel.retry',
+  chatScrollBottom: 'chat.scroll_bottom',
+  chatCopyMessage: 'chat.copy_message',
+  chatPinToggle: 'chat.pin.toggle',
+  chatKeepActiveToggle: 'chat.keep_active.toggle',
+  chatIdleTakeoverToggle: 'chat.idle_takeover.toggle',
+  chatCopyRef: 'chat.copy_ref',
+
+  // Search, Limits & Settings
+  searchSubmit: 'search.submit',
+  limitsProviderSelect: 'limits.provider.select',
+  limitsRefresh: 'limits.refresh',
+  settingsThemeSelect: 'settings.theme.select',
+  settingsLanguageToggle: 'settings.language.toggle',
+  settingsPushToggle: 'settings.push.toggle',
+  settingsRemarqToggle: 'settings.remarq.toggle',
+  settingsDeviceSelect: 'settings.device.select',
 } as const
 
 const MAX_TOKEN_LEN = 64
@@ -117,6 +173,7 @@ const MAX_BUFFER = 100
 const MAX_BATCH = 50
 const AUTO_FLUSH_COUNT = 20
 const AUTO_FLUSH_MS = 15_000
+const QUICK_BACK_MS = 5_000
 const REPEATED_CLICK_MS = 2_500
 const MAX_FLOW_GAP_MS = 1_800_000
 
@@ -152,6 +209,9 @@ export class UIActionTracker {
   readonly sessionID: string
   private buffer: RemoteUIActionEvent[] = []
   private currentScreen: string = UIElementID.screenOverviewProjects
+  private hasScreenView = false
+  private lastScreenKey: string | null = null
+  private lastScreenChangedAt: number | null = null
   private lastActionTs: number | null = null
   private lastClickedElement: string | null = null
   private lastClickedTs: number | null = null
@@ -178,6 +238,62 @@ export class UIActionTracker {
     return this.buffer.length
   }
 
+  /**
+   * Records a screen transition with `from:<previousScreen>` outcome (parity with Mac `recordLocationChangeUIAction`).
+   * Deduplicates consecutive identical `(screen, project, chat, target)` transitions caused by re-renders.
+   */
+  recordScreenView(
+    screen: string,
+    options?: { project?: string | null; chat?: string | null; target?: string | null; force?: boolean },
+  ): RemoteUIActionEvent | null {
+    const cleanScreen = sanitize(screen, MAX_TOKEN_LEN) ?? this.currentScreen
+    const project = typeof options?.project === 'string' && uuidPattern.test(options.project)
+      ? options.project.toLowerCase()
+      : ''
+    const chat = sanitize(options?.chat, MAX_ID_LEN) ?? ''
+    const target = sanitize(options?.target, MAX_ID_LEN) ?? ''
+    const key = `${cleanScreen}|${project}|${chat}|${target}`
+    if (!options?.force && this.lastScreenKey === key) return null
+
+    const previousScreen = this.hasScreenView ? this.currentScreen : null
+    const outcome = previousScreen && previousScreen !== cleanScreen ? `from:${previousScreen}` : undefined
+    this.hasScreenView = true
+    this.lastScreenKey = key
+    return this.record({
+      screen: cleanScreen,
+      element: UIElementID.navScreenView,
+      action: 'screen_view',
+      category: 'navigation',
+      project: options?.project,
+      chat: options?.chat,
+      target: options?.target,
+      outcome,
+    })
+  }
+
+  /** Records a Back navigation step and flags `quick_back_navigation` if within 5s of entering the current screen. */
+  recordBackNavigation(options?: {
+    screen?: string
+    project?: string | null
+    chat?: string | null
+    target?: string | null
+    outcome?: string | null
+  }): RemoteUIActionEvent {
+    const ts = this.now()
+    const quickBack = this.lastScreenChangedAt !== null && ts - this.lastScreenChangedAt <= QUICK_BACK_MS
+    return this.record({
+      screen: options?.screen,
+      element: UIElementID.navBack,
+      action: 'click',
+      category: 'navigation',
+      friction: quickBack ? 'quick_back_navigation' : undefined,
+      project: options?.project,
+      chat: options?.chat,
+      target: options?.target,
+      outcome: options?.outcome,
+    })
+  }
+
   record(input: UIActionInput): RemoteUIActionEvent {
     const ts = this.now()
     const screen = sanitize(input.screen, MAX_TOKEN_LEN) ?? this.currentScreen
@@ -197,6 +313,8 @@ export class UIActionTracker {
     this.lastActionTs = ts
     if (input.action === 'screen_view') {
       this.currentScreen = screen
+      this.hasScreenView = true
+      this.lastScreenChangedAt = ts
     } else {
       this.lastClickedElement = element
       this.lastClickedTs = ts

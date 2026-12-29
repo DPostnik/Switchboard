@@ -4,6 +4,7 @@ import { commands, coordinatorStartChat, coordinatorStartText, limits, utf8Lengt
 import { chatKey } from '../protocol/receipts'
 import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
+import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { returnToDraft, useAutosize, useDraft } from './Composer'
 import { DeliveryNotice } from './Dock'
 import { EmptyState } from './EmptyState'
@@ -93,6 +94,7 @@ export function useCoordinatorStart({ engine, state, device, current, adopts, on
     // `isBlocked` reads the engine itself, so a second tap before the next render sends nothing.
     if (!canSend || engine.isBlocked(key)) return
     let id = ''
+    uiActions.record({ element: UIElementID.overviewCoordinatorNew, action: 'submit', category: 'navigation', project: home.id, chat: current?.id })
     const result = await engine.perform((owner) => {
       const value = commands.startCoordinator({ owner, device: device.id, project: home.id }, text, current?.id)
       id = value.id

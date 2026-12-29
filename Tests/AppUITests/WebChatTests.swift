@@ -280,3 +280,34 @@ import AppCore
     // Re-resolving an already resolved item fails closed.
     await #expect(throws: RemoteFailure.self) { try await model.executeRemote(resolve) }
 }
+
+@Test func remoteMessageAndChatTimestampsRoundTripAndMergeWithWebTranscript() throws {
+    let at = "2026-12-29T14:35:00.000Z"
+    let userAt = "2026-12-29T14:34:00.000Z"
+    let stalledAt = "2026-12-29T14:38:00.000Z"
+    var chat = RemoteChat(id: "c", project: "p", title: "Chat", running: true, messages: [
+        RemoteMessage(id: "u1", role: "user", text: "Hi", at: userAt),
+        RemoteMessage(id: "a1", role: "assistant", text: "Short", at: at, duration: 60),
+    ], approvals: [], turn: "t1")
+    chat.runningSince = userAt
+    chat.lastActivityAt = at
+    chat.stalledSince = stalledAt
+
+    let data = try JSONEncoder().encode(chat)
+    let decoded = try JSONDecoder().decode(RemoteChat.self, from: data)
+    #expect(decoded.lastActivityAt == at)
+    #expect(decoded.stalledSince == stalledAt)
+    #expect(decoded.messages[0].at == userAt && decoded.messages[0].duration == nil)
+    #expect(decoded.messages[1].at == at && decoded.messages[1].duration == 60)
+
+    let merged = decoded.transcript(full: [
+        RemoteWebMessage(id: "u1", seq: 0, role: "user", fullText: "Hi"),
+        RemoteWebMessage(id: "a1", seq: 1, role: "assistant", fullText: "Full reply text from web table"),
+    ])
+    #expect(merged[0].at == userAt && merged[0].duration == nil)
+    #expect(merged[1].text == "Full reply text from web table")
+    #expect(merged[1].at == at && merged[1].duration == 60)
+
+    let timing = ResponseTiming(startedAt: Date(timeIntervalSince1970: 100), completedAt: Date(timeIntervalSince1970: 142))
+    #expect(timing.resolvedDurationSeconds == 42)
+}

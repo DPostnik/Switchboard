@@ -13,11 +13,12 @@ import { agentTitle, expiryDate, findProject, isChatUnread } from '../protocol/s
 import type { RemoteChat, RemoteCommand, RemoteCrossReview, RemoteCrossReviewStage, RemoteDevice, RemoteTurnProgress } from '../protocol/types'
 import { dismissChatTurnNotifications } from '../pwa'
 import type { EngineState } from '../sync/engine'
+import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { Composer, returnToDraft } from './Composer'
 import { AgentPlanCard } from './AgentPlanCard'
 import { DeliveryNotice, Dock, isActivePlan } from './Dock'
 import type { EngineLike } from './engineLike'
-import { commandStatusText, formatDate, formatElapsed, formatRelative, statusTone } from './format'
+import { commandStatusText, formatClockTime, formatDate, formatElapsed, formatFullDateTime, formatRelative, formatWorked, statusTone } from './format'
 import { HandoffPlanCard } from './HandoffPlanCard'
 import { Icon } from './Icon'
 import { ChatMinimap } from './ChatMinimap'
@@ -623,7 +624,10 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
     <section className="chat">
       <Toolbar title={chat.title || s('newChat')} subtitle={project?.name}>
         {endedPlan && (
-          <button type="button" className="icon-button" onClick={() => setPlanOpen(true)} aria-haspopup="dialog" aria-label={s('endedPlan')} title={s('endedPlan')}>
+          <button type="button" className="icon-button" onClick={() => {
+            uiActions.record({ element: UIElementID.chatPlanSheetOpen, action: 'open', category: 'plan', project: chat.project, chat: chat.id, target: endedPlan.id })
+            setPlanOpen(true)
+          }} aria-haspopup="dialog" aria-label={s('endedPlan')} title={s('endedPlan')}>
             <Icon name="document" size={16} />
           </button>
         )}
@@ -711,7 +715,10 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
         <button
           type="button"
           className={'jump-button' + (away ? ' visible' : '')}
-          onClick={jump}
+          onClick={() => {
+            uiActions.record({ element: UIElementID.chatScrollBottom, action: 'click', category: 'chat', project: chat.project, chat: chat.id })
+            jump()
+          }}
           aria-label={s('jumpToLatest')}
           title={s('jumpToLatest')}
           aria-hidden={!away || undefined}
@@ -832,6 +839,7 @@ const CrossReviewCard = memo(function CrossReviewCard({ engine, device, chat, re
 
   const resume = async () => {
     if (acting || chat.running || !review.resumable) return
+    uiActions.record({ element: UIElementID.chatCrossReviewResume, action: 'click', category: 'chat', project: chat.project, chat: chat.id, target: review.id })
     setActing(true)
     try {
       await engine.perform((owner) => commands.send({ owner, device: device.id, project: chat.project }, chat.id, '/cross-review --resume', chat.turn))
@@ -842,6 +850,7 @@ const CrossReviewCard = memo(function CrossReviewCard({ engine, device, chat, re
 
   const dismiss = async () => {
     if (acting || isRunning) return
+    uiActions.record({ element: UIElementID.chatCrossReviewDismiss, action: 'dismiss', category: 'chat', friction: 'cross_review_dismissed', project: chat.project, chat: chat.id, target: review.id })
     setActing(true)
     try {
       await engine.perform((owner) => commands.dismissCrossReview({ owner, device: device.id, project: chat.project }, chat.id, review.id))
@@ -853,7 +862,10 @@ const CrossReviewCard = memo(function CrossReviewCard({ engine, device, chat, re
   return (
     <section className={'cross-review ' + review.status + (open ? ' open' : '')} aria-label={s('crossReviewTitle')}>
       <div className="turn-progress-head">
-        <button type="button" className="turn-progress-toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        <button type="button" className="turn-progress-toggle" aria-expanded={open} onClick={() => {
+          uiActions.record({ element: UIElementID.chatTurnProgressToggle, action: 'toggle', category: 'chat', project: chat.project, chat: chat.id, outcome: open ? 'collapse' : 'expand' })
+          setOpen((value) => !value)
+        }}>
           <span className="turn-progress-icon" aria-hidden="true">
             {isRunning ? <span className="pulse-dot" /> : <Icon name={review.status === 'completed' ? 'check' : 'sparkle'} size={14} />}
           </span>
@@ -985,14 +997,25 @@ const TurnProgressCard = memo(function TurnProgressCard({ engine, device, chat, 
     }
   }
 
+  const updatedClock = formatClockTime(progress.updatedAt)
+  const updatedFull = formatFullDateTime(progress.updatedAt)
+
   return (
     <section className={'turn-progress' + (open ? ' open' : '')} aria-label={s('progressTitle')}>
       <div className="turn-progress-head">
-        <button type="button" className="turn-progress-toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        <button type="button" className="turn-progress-toggle" aria-expanded={open} onClick={() => {
+          uiActions.record({ element: UIElementID.chatTurnProgressToggle, action: 'toggle', category: 'chat', project: chat.project, chat: chat.id, outcome: open ? 'collapse' : 'expand' })
+          setOpen((value) => !value)
+        }}>
           <span className="turn-progress-icon" aria-hidden="true">
             {refreshing ? <span className="pulse-dot" /> : <Icon name="sparkle" size={14} />}
           </span>
           <span className="turn-progress-headline">{headline}</span>
+          {updatedClock && (
+            <time className="turn-progress-time" dateTime={progress.updatedAt ?? undefined} title={updatedFull ?? undefined}>
+              {updatedClock}
+            </time>
+          )}
           {steps.length > 0 && (
             <span className="turn-progress-badge">{completedSteps}/{steps.length}</span>
           )}
@@ -1017,6 +1040,11 @@ const TurnProgressCard = memo(function TurnProgressCard({ engine, device, chat, 
               <p className="turn-progress-text">{progress.current}</p>
               {progress.next && (
                 <p className="turn-progress-next"><strong>{s('progressNext')}:</strong> {progress.next}</p>
+              )}
+              {updatedClock && (
+                <p className="turn-progress-updated">
+                  {t(`Обновлено в ${updatedClock}`, `Updated at ${updatedClock}`)}
+                </p>
               )}
             </div>
           )}
@@ -1056,12 +1084,21 @@ const TurnProgressCard = memo(function TurnProgressCard({ engine, device, chat, 
             <div className="turn-progress-block">
               <div className="turn-progress-label">{s('progressHistory')} ({history.length})</div>
               <ul className="turn-progress-history">
-                {[...history].reverse().map((entry) => (
-                  <li key={entry.id} className="turn-progress-history-item">
-                    <span className="turn-progress-elapsed">{formatElapsed(entry.elapsedSeconds)}</span>
-                    <span className="turn-progress-history-text">{entry.current}</span>
-                  </li>
-                ))}
+                {[...history].reverse().map((entry) => {
+                  const entryClock = formatClockTime(entry.generatedAt)
+                  const entryFull = formatFullDateTime(entry.generatedAt)
+                  return (
+                    <li key={entry.id} className="turn-progress-history-item">
+                      <span className="turn-progress-elapsed">{formatElapsed(entry.elapsedSeconds)}</span>
+                      {entryClock && (
+                        <time className="turn-progress-history-time" dateTime={entry.generatedAt} title={entryFull ?? undefined}>
+                          {entryClock}
+                        </time>
+                      )}
+                      <span className="turn-progress-history-text">{entry.current}</span>
+                    </li>
+                  )
+                })}
               </ul>
             </div>
           )}
@@ -1071,12 +1108,49 @@ const TurnProgressCard = memo(function TurnProgressCard({ engine, device, chat, 
   )
 })
 
-/** The last row of the transcript while the agent works: pulsing dot and latest activity. */
+/** The last row of the transcript while the agent works: pulsing dot, latest activity, elapsed turn time, and last-activity/stall timestamp. */
 const WorkingRow = memo(function WorkingRow({ chat }: { chat: RemoteChat }) {
+  const now = useNow(1000, true)
+  const startMs = chat.runningSince ? Date.parse(chat.runningSince) : Number.NaN
+  const elapsedSeconds = Number.isFinite(startMs) ? Math.max(0, Math.floor((now - startMs) / 1000)) : null
+  const stalledMs = chat.stalledSince ? Date.parse(chat.stalledSince) : Number.NaN
+  const isStalled = Number.isFinite(stalledMs)
+  const stalledSeconds = isStalled ? Math.max(0, Math.floor((now - stalledMs) / 1000)) : null
+  const stalledClock = isStalled ? formatClockTime(chat.stalledSince, now) : null
+  const stalledFull = isStalled ? formatFullDateTime(chat.stalledSince) : null
+
+  const lastActivityISO = chat.lastActivityAt ?? chat.progress?.updatedAt ?? null
+  const lastActivityMs = lastActivityISO ? Date.parse(lastActivityISO) : Number.NaN
+  const hasLastActivity = Number.isFinite(lastActivityMs)
+  const quietSeconds = hasLastActivity ? Math.max(0, Math.floor((now - lastActivityMs) / 1000)) : null
+  const lastActivityClock = hasLastActivity ? formatClockTime(lastActivityISO, now) : null
+  const lastActivityFull = hasLastActivity ? formatFullDateTime(lastActivityISO) : null
+  const isQuietWarning = !isStalled && quietSeconds !== null && quietSeconds >= 120
+
   return (
-    <div className="working-row" role="status">
-      <span className="pulse-dot" aria-hidden="true" />
-      <span className="working-text">{chat.activity || s('agentWorking')}</span>
+    <div className={'working-row' + (isStalled ? ' stalled' : '')} role="status">
+      <div className="working-main">
+        {isStalled
+          ? <Icon name="warning" size={14} className="working-stall-icon" />
+          : <span className="pulse-dot" aria-hidden="true" />}
+        <span className="working-text">{chat.activity || s('agentWorking')}</span>
+        {elapsedSeconds !== null && (
+          <span className="working-elapsed" title={formatFullDateTime(chat.runningSince) ?? undefined}>
+            {formatElapsed(elapsedSeconds)}
+          </span>
+        )}
+      </div>
+      {isStalled && stalledClock && stalledSeconds !== null ? (
+        <span className="working-activity-time stalled" title={stalledFull ?? undefined}>
+          {t(`Нет активности с ${stalledClock} (${formatElapsed(stalledSeconds)})`, `No activity since ${stalledClock} (${formatElapsed(stalledSeconds)})`)}
+        </span>
+      ) : hasLastActivity && lastActivityClock && quietSeconds !== null ? (
+        <span className={'working-activity-time' + (isQuietWarning ? ' attention' : '')} title={lastActivityFull ?? undefined}>
+          {quietSeconds >= 30
+            ? t(`тихо ${formatElapsed(quietSeconds)} · с ${lastActivityClock}`, `quiet ${formatElapsed(quietSeconds)} · since ${lastActivityClock}`)
+            : t(`активность ${lastActivityClock}`, `active ${lastActivityClock}`)}
+        </span>
+      ) : null}
     </div>
   )
 })
@@ -1154,6 +1228,8 @@ function areMessagePropsEqual(prev: MessageProps, next: MessageProps): boolean {
     prev.message.role === next.message.role &&
     prev.message.text === next.message.text &&
     prev.message.origin === next.message.origin &&
+    prev.message.at === next.message.at &&
+    prev.message.duration === next.message.duration &&
     prev.message.truncated === next.message.truncated &&
     prev.message.full === next.message.full &&
     prev.message.imageError === next.message.imageError &&
@@ -1249,6 +1325,11 @@ const Message = memo(function Message({ message, links: allLinks = null, author 
     () => (onOpenImage ? (index: number) => onOpenImage(message.id, index) : undefined),
     [onOpenImage, message.id],
   )
+  const clockTime = formatClockTime(message.at)
+  const fullTime = formatFullDateTime(message.at)
+  const durationLabel = !user && typeof message.duration === 'number' && Number.isFinite(message.duration) && message.duration >= 0
+    ? formatWorked(message.duration)
+    : null
   return (
     <article className={'message ' + (user ? 'user' : 'assistant')} data-message-id={message.id}>
       <h3 className="sr-only">{fromCoordinator ? coordinatorLabel : user ? s('you') : author ?? s('agent')}</h3>
@@ -1291,10 +1372,23 @@ const Message = memo(function Message({ message, links: allLinks = null, author 
       />
       {message.truncated && <div className="message-note">{s('messageTruncated')}</div>}
       {delivery}
-      <div className="message-tools">
-        <button type="button" className="icon-button small" onClick={copy} aria-label={copied ? s('copied') : s('copyMessage')} title={copied ? s('copied') : s('copyMessage')}>
-          <Icon name={copied ? 'check' : 'copy'} size={14} />
-        </button>
+      <div className="message-footer">
+        {(clockTime || durationLabel) && (
+          <div className="message-meta">
+            {durationLabel && <span className="message-duration">{durationLabel}</span>}
+            {durationLabel && clockTime && <span className="message-meta-sep" aria-hidden="true">·</span>}
+            {clockTime && (
+              <time className="message-time" dateTime={message.at ?? undefined} title={fullTime ?? undefined}>
+                {clockTime}
+              </time>
+            )}
+          </div>
+        )}
+        <div className="message-tools">
+          <button type="button" className="icon-button small" onClick={copy} aria-label={copied ? s('copied') : s('copyMessage')} title={copied ? s('copied') : s('copyMessage')}>
+            <Icon name={copied ? 'check' : 'copy'} size={14} />
+          </button>
+        </div>
       </div>
     </article>
   )

@@ -94,6 +94,16 @@ function localizedStepStatus(step: RemoteHandoffPlanStep): string {
   }
 }
 
+function hasStepDetails(step: RemoteHandoffPlanStep): boolean {
+  return Boolean(step.prompt.trim() || step.acceptanceCriteria?.trim())
+}
+
+function activePlanStep(steps: readonly RemoteHandoffPlanStep[]): RemoteHandoffPlanStep | undefined {
+  return steps.find((step) => step.status === 'running' || step.status === 'launching' || step.status === 'preparing')
+    ?? steps.find((step) => step.status === 'staged' || step.status === 'uncertain')
+    ?? steps.find((step) => step.status === 'pending')
+}
+
 interface StepReviewDraft {
   agent: string
   model: string
@@ -171,6 +181,7 @@ function CountdownBanner({ countdown, disabled, onPause }: CountdownProps) {
 /** Multi-step `/handoff-plan` tracker synced from the Mac: a one-row pill, with the steps and auto-advance review in a sheet. */
 export const HandoffPlanCard = memo(function HandoffPlanCard({ engine, device, chat, plan }: Props) {
   const [open, setOpen] = useState(false)
+  const [expandedSteps, setExpandedSteps] = useState<Set<string>>(() => new Set())
   const [reviewMode, setReviewMode] = useState<'enable' | 'reapprove' | null>(null)
   const [confirmCancel, setConfirmCancel] = useState(false)
   const [acting, setActing] = useState(false)
@@ -463,6 +474,20 @@ export const HandoffPlanCard = memo(function HandoffPlanCard({ engine, device, c
   }
 
   const currentStep = finished ? plan.totalSteps : remainingSteps[0]?.position ?? Math.min(plan.completedCount + 1, plan.totalSteps)
+  const activeStep = useMemo(() => (withdrawn || finished ? undefined : activePlanStep(plan.steps)), [plan.steps, withdrawn, finished])
+  const expandableStepIDs = useMemo(() => plan.steps.filter(hasStepDetails).map((step) => step.id), [plan.steps])
+  const allExpanded = expandableStepIDs.length > 0 && expandableStepIDs.every((id) => expandedSteps.has(id))
+  const toggleStepExpanded = (stepID: string) => {
+    setExpandedSteps((prev) => {
+      const next = new Set(prev)
+      if (next.has(stepID)) next.delete(stepID)
+      else next.add(stepID)
+      return next
+    })
+  }
+  const toggleExpandAll = () => {
+    setExpandedSteps(allExpanded ? new Set() : new Set(expandableStepIDs))
+  }
   const autoActive = !withdrawn && !finished && plan.autoAdvanceEnabled === true
   const closeSheet = () => {
     setOpen(false)
@@ -493,6 +518,9 @@ export const HandoffPlanCard = memo(function HandoffPlanCard({ engine, device, c
             <span className={'handoff-plan-pill ' + (plan.pausedReason ? 'warn' : 'good')}>
               {plan.pausedReason ? s('handoffPlanPausedBadge') : s('handoffPlanAutoBadge')}
             </span>
+          )}
+          {!countdown && activeStep && (
+            <span className="ellipsis handoff-plan-current-step" title={activeStep.title}>{activeStep.title}</span>
           )}
         </div>
       </div>
@@ -838,6 +866,20 @@ export const HandoffPlanCard = memo(function HandoffPlanCard({ engine, device, c
             </div>
           )}
 
+          <div className="handoff-plan-steps-header">
+            <div className="handoff-plan-steps-title">
+              <strong>{s('handoffPlanStepsHeading')}</strong>
+              <span className="muted">
+                {t(`${plan.completedCount} из ${plan.totalSteps} готово`, `${plan.completedCount} of ${plan.totalSteps} done`)}
+              </span>
+            </div>
+            {expandableStepIDs.length > 0 && (
+              <button type="button" className="button small handoff-plan-expand-all" onClick={toggleExpandAll}>
+                {allExpanded ? s('handoffPlanCollapseAll') : s('handoffPlanExpandAll')}
+              </button>
+            )}
+          </div>
+
           <div className="handoff-plan-steps">
             {plan.steps.map((step) => {
               const stepProject = findProject(device, step.targetProjectID) ?? sourceProject
@@ -850,15 +892,40 @@ export const HandoffPlanCard = memo(function HandoffPlanCard({ engine, device, c
               const stepEffortValue = step.effort ?? ''
               const stepEffectiveAddOns = canonicalRoleAddOns(step.effectiveRoleAddOns ?? step.roleAddOns ?? [])
               const editablePending = !withdrawn && step.status === 'pending'
+              const stepHasDetails = hasStepDetails(step)
+              const expanded = stepHasDetails && expandedSteps.has(step.id)
+              const detailsID = `handoff-step-details-${plan.id}-${step.id}`
+              const isCurrent = activeStep?.id === step.id
               return (
-                <div key={step.id} className={'handoff-plan-step status-' + step.status}>
-                  <div className="handoff-plan-step-head">
-                    <strong>{step.position}. {step.title}</strong>
-                    <span className={'handoff-plan-step-status' + (isNotDone(step) ? ' not-done' : '')}>{localizedStepStatus(step)}</span>
-                  </div>
+                <div key={step.id} className={'handoff-plan-step status-' + step.status + (isCurrent ? ' current' : '') + (expanded ? ' expanded' : '')}>
+                  {stepHasDetails ? (
+                    <button
+                      type="button"
+                      className="handoff-plan-step-head handoff-plan-step-toggle"
+                      aria-expanded={expanded}
+                      aria-controls={detailsID}
+                      onClick={() => toggleStepExpanded(step.id)}
+                    >
+                      <span className="handoff-plan-step-title">
+                        <Icon name="chevronRight" size={13} className={'handoff-plan-step-chevron' + (expanded ? ' chevron-down' : '')} />
+                        <strong>{step.position}. {step.title}</strong>
+                      </span>
+                      <span className={'handoff-plan-step-status' + (isNotDone(step) ? ' not-done' : '')}>{localizedStepStatus(step)}</span>
+                    </button>
+                  ) : (
+                    <div className="handoff-plan-step-head">
+                      <strong>{step.position}. {step.title}</strong>
+                      <span className={'handoff-plan-step-status' + (isNotDone(step) ? ' not-done' : '')}>{localizedStepStatus(step)}</span>
+                    </div>
+                  )}
                   <div className="handoff-plan-step-meta">
                     <span>{step.targetProjectName}</span>
                     {step.useWorktree && <span className="handoff-plan-pill">worktree</span>}
+                    {step.effectiveRoleName && (
+                      <span className={step.isOperatorRole ? 'handoff-plan-warn' : undefined}>
+                        · {step.effectiveRoleName}
+                      </span>
+                    )}
                     {!editablePending && (step.model || step.effort) && (
                       <span>
                         · {formatHandoffModelSummary({
@@ -879,6 +946,26 @@ export const HandoffPlanCard = memo(function HandoffPlanCard({ engine, device, c
                     )}
                     {step.commitSHA && <code>{step.commitSHA}</code>}
                   </div>
+                  {step.selectionIssue && (
+                    <p className="handoff-plan-warn">{handoffSelectionIssueText(step.selectionIssue)}</p>
+                  )}
+                  {step.summary && <p className="handoff-plan-step-summary">{step.summary}</p>}
+                  {expanded && (
+                    <div id={detailsID} className="handoff-plan-step-details">
+                      {step.prompt.trim() && (
+                        <div className="handoff-plan-detail-block">
+                          <div className="handoff-plan-detail-label">{s('handoffPlanStepPrompt')}</div>
+                          <pre className="handoff-plan-step-prompt">{step.prompt}</pre>
+                        </div>
+                      )}
+                      {step.acceptanceCriteria?.trim() && (
+                        <div className="handoff-plan-detail-block">
+                          <div className="handoff-plan-detail-label">{s('handoffPlanCriteria')}</div>
+                          <pre className="handoff-plan-step-criteria">{step.acceptanceCriteria}</pre>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {editablePending && (
                     <div className="handoff-plan-review-controls">
                       <ChoiceMenu
@@ -929,10 +1016,6 @@ export const HandoffPlanCard = memo(function HandoffPlanCard({ engine, device, c
                       )}
                     </div>
                   )}
-                  {step.selectionIssue && (
-                    <p className="handoff-plan-warn">{handoffSelectionIssueText(step.selectionIssue)}</p>
-                  )}
-                  {step.summary && <p className="handoff-plan-step-summary">{step.summary}</p>}
                   {step.canStageNext && !withdrawn && (
                     <div className="handoff-plan-step-actions">
                       <button

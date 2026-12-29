@@ -21,6 +21,34 @@ export function formatDateTime(date: Date): string {
   return date.toLocaleString(locale(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 }
 
+/** Clock time ("14:35") when on the same local calendar day as `now`, otherwise short date + time ("Dec 28, 14:35"). */
+export function formatClockTime(iso: string | Date | null | undefined, now = Date.now()): string | null {
+  if (!iso) return null
+  const date = iso instanceof Date ? iso : new Date(iso)
+  const ms = date.getTime()
+  if (!Number.isFinite(ms)) return null
+  const ref = new Date(now)
+  const sameDay = date.getFullYear() === ref.getFullYear()
+    && date.getMonth() === ref.getMonth()
+    && date.getDate() === ref.getDate()
+  if (sameDay) return date.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })
+  return formatDateTime(date)
+}
+
+/** Full date and time for tooltips. */
+export function formatFullDateTime(iso: string | Date | null | undefined): string | null {
+  if (!iso) return null
+  const date = iso instanceof Date ? iso : new Date(iso)
+  if (!Number.isFinite(date.getTime())) return null
+  return formatDateTime(date)
+}
+
+/** Finished response duration label matching macOS `ResponseTiming.label`. */
+export function formatWorked(seconds: number): string {
+  const duration = formatElapsed(Math.max(0, Math.floor(seconds)))
+  return t(`Работал ${duration}`, `Worked for ${duration}`)
+}
+
 /** "5 min ago", "yesterday", or a date. */
 export function formatRelative(iso: string | null | undefined, now = Date.now()): string | null {
   if (!iso) return null

@@ -9,6 +9,8 @@ struct RemoteChatCacheKey: Equatable {
         var kind: String
         var text: String
         var origin: MessageOrigin?
+        var at: String?
+        var duration: Int?
     }
     var chat: Chat
     var isWebVisible: Bool
@@ -19,6 +21,8 @@ struct RemoteChatCacheKey: Equatable {
     var approvals: [RemoteApproval]
     var activityStatus: String?
     var runningSince: Date?
+    var lastActivityAt: Date?
+    var stalledSince: Date?
     var turnProgress: TurnProgressState?
     var plan: RemoteChatPlan?
     var crossReviewTitles: [String: String]
@@ -109,12 +113,41 @@ struct RemoteChatCacheKey: Equatable {
             }
             let allApprovals = (projectApprovals[chat.id] ?? []) + approvals
             let shown = phoneIDs.contains(chat.id) ? 20 : WebChats.snapshotMessages
-            let visibleMessages = messages.filter { ["user", "assistant"].contains($0.kind) }.suffix(shown)
-            let messageInputs = visibleMessages.map { RemoteChatCacheKey.MessageInput(id: $0.id, kind: $0.kind, text: $0.text, origin: $0.origin) }
+            let visibleMessages = Array(messages.filter { ["user", "assistant"].contains($0.kind) }.suffix(shown))
             let running = isChatWorking(chat.id)
             let run = runs[chat.id]
             let isWebVisible = chat.isWebVisible
             let (activityStatus, runningSince) = runActivity(threadID: chat.id)
+            let lastActivityAt: Date? = running ? (turnStallClock.turns[chat.id]?.lastEventAt ?? runningSince) : nil
+            let stalledSince: Date? = running ? activity.turnStalls[chat.id]?.since : nil
+            var turnStartByID: [String: Date] = [:]
+            for item in visibleMessages {
+                if let turnID = item.turnID, let startedAt = item.timing?.startedAt, turnStartByID[turnID] == nil {
+                    turnStartByID[turnID] = startedAt
+                }
+            }
+            if running, let turnID = run?.turnID, let runningSince, turnStartByID[turnID] == nil {
+                turnStartByID[turnID] = runningSince
+            }
+            let messageInputs: [RemoteChatCacheKey.MessageInput] = visibleMessages.enumerated().map { index, item in
+                let at: String?
+                let duration: Int?
+                if item.kind == "assistant", let timing = item.timing {
+                    at = Self.remoteTimestampFormatter.string(from: timing.completedAt)
+                    duration = timing.resolvedDurationSeconds
+                } else if item.kind == "user" {
+                    let started: Date? = item.turnID.flatMap { turnStartByID[$0] }
+                        ?? (index + 1 < visibleMessages.count && visibleMessages[index + 1].kind == "assistant"
+                            ? visibleMessages[index + 1].timing?.startedAt : nil)
+                        ?? (running && index == visibleMessages.count - 1 ? runningSince : nil)
+                    at = started.map { Self.remoteTimestampFormatter.string(from: $0) }
+                    duration = nil
+                } else {
+                    at = nil
+                    duration = nil
+                }
+                return RemoteChatCacheKey.MessageInput(id: item.id, kind: item.kind, text: item.text, origin: item.origin, at: at, duration: duration)
+            }
             let turnProgress: TurnProgressState?
             if let run, run.running {
                 if let progress = activity.turnProgress[chat.id], progress.turnID == run.turnID, progress.hasVisibleContent {
@@ -200,6 +233,8 @@ struct RemoteChatCacheKey: Equatable {
                 approvals: allApprovals,
                 activityStatus: activityStatus,
                 runningSince: runningSince,
+                lastActivityAt: lastActivityAt,
+                stalledSince: stalledSince,
                 turnProgress: turnProgress,
                 plan: plan,
                 crossReviewTitles: crossReviewTitles,
@@ -223,7 +258,7 @@ struct RemoteChatCacheKey: Equatable {
             }
             var remote = RemoteChat(id: chat.id, project: chat.projectID.uuidString, title: chat.title,
                 running: running, messages: messageInputs.map {
-                    RemoteMessage(id: $0.id, role: $0.kind, fullText: $0.text, origin: $0.origin)
+                    RemoteMessage(id: $0.id, role: $0.kind, fullText: $0.text, origin: $0.origin, at: $0.at, duration: $0.duration)
                 }, approvals: allApprovals, turn: run?.turnID)
             if isWebVisible { remote.web = true }
             if chat.chatSearch == true { remote.chatSearch = true }
@@ -246,6 +281,8 @@ struct RemoteChatCacheKey: Equatable {
                 // The host replaces this with the current tool call when it saw one.
                 remote.activity = activityStatus.map { String($0.prefix(RemoteChat.activityLimit)) }
                 remote.runningSince = runningSince.map { Self.remoteTimestampFormatter.string(from: $0) }
+                remote.lastActivityAt = lastActivityAt.map { Self.remoteTimestampFormatter.string(from: $0) }
+                remote.stalledSince = stalledSince.map { Self.remoteTimestampFormatter.string(from: $0) }
                 if let turnProgress {
                     remote.progress = RemoteTurnProgress(state: turnProgress, formatDate: Self.remoteTimestampFormatter.string(from:))
                 }

@@ -319,7 +319,10 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
                 type="button"
                 className="attach-button"
                 disabled={blocked || attachments.loading || !attachments.canPickMore}
-                onClick={() => attachments.picker.current?.click()}
+                onClick={() => {
+                  uiActions.record({ element: UIElementID.chatAttachOpen, action: 'open', category: 'chat', project: chat.project, chat: chat.id })
+                  attachments.picker.current?.click()
+                }}
                 aria-label={attachLabel}
                 title={attachLabel}
               >
@@ -343,7 +346,10 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
               active={voiceActiveHere}
               disabled={!canDictate}
               macOnline={macOnline}
-              onClick={() => void engine.toggleVoice(device.id, chat.id, appendDraft)}
+              onClick={() => {
+                uiActions.record({ element: UIElementID.chatVoiceToggle, action: 'toggle', category: 'chat', project: chat.project, chat: chat.id, outcome: voiceActiveHere ? 'stop' : 'start' })
+                void engine.toggleVoice(device.id, chat.id, appendDraft)
+              }}
             />
             {!voiceActiveHere && (stops ? (
               <button type="button" className="round-button stop-button" onClick={stop} disabled={blocked} aria-label={s('stopResponse')} title={s('stopResponse')}>
@@ -393,6 +399,7 @@ const ChatChips = memo(function ChatChips({ engine, device, chat, disabled }: { 
 
   const onRoleChange = (nextRole: string) => {
     if (nextRole === roleID) return
+    uiActions.record({ element: UIElementID.chatRoleSelect, action: 'click', category: 'chat', project: chat.project, chat: chat.id, outcome: nextRole })
     if (nextRole === settings.projectRole) {
       configure({ role: null, access: null })
     } else {
@@ -405,6 +412,8 @@ const ChatChips = memo(function ChatChips({ engine, device, chat, disabled }: { 
     const modelChanged = Boolean(nextModel) && nextModel !== modelID
     const effortChanged = nextEffort !== null && nextEffort !== currentEffort
     if (!modelChanged && !effortChanged) return
+    if (modelChanged) uiActions.record({ element: UIElementID.chatModelSelect, action: 'click', category: 'chat', project: chat.project, chat: chat.id, outcome: nextModel })
+    if (effortChanged && nextEffort) uiActions.record({ element: UIElementID.chatEffortSelect, action: 'click', category: 'chat', project: chat.project, chat: chat.id, outcome: nextEffort })
     configure({
       model: modelChanged ? nextModel : modelID,
       effort: effortChanged ? nextEffort : (modelChanged ? null : settings.options.effort ?? null),
@@ -430,33 +439,35 @@ const ChatChips = memo(function ChatChips({ engine, device, chat, disabled }: { 
 
   return (
     <>
-      {editableRole ? (
-        <RoleMenu
-          roles={roles}
-          value={roleID}
-          onChange={onRoleChange}
-          addOns={addOns}
-          selectedAddOns={activeAddOns}
-          onToggleAddOn={onToggleAddOn}
-          disabled={disabled}
-        />
-      ) : role ? (
-        <span className={'chip' + (full ? ' is-elevated' : '')} title={readOnlyRoleTitle}>
-          <Icon name={full ? 'lockOpen' : 'lock'} size={13} label={full ? s('accessFull') : s('accessStandard')} />
-          <span className="ellipsis">{role.name}</span>
-          {activeAddOnOptions.map((item) => (
-            <Icon key={item.id} name={addOnIcon(item)} size={12} />
-          ))}
-        </span>
-      ) : null}
-      {editableModel ? (
-        <ModelMenu models={models} value={modelID} effort={currentEffort} onApply={onModelApply} disabled={disabled} />
-      ) : modelID ? (
-        <span className="chip chip-model" title={hint}>
-          <ProviderIcon provider={provider} size={13} tinted />
-          <span className="ellipsis">{readOnlyModelLabel}</span>
-        </span>
-      ) : null}
+      <div className="composer-chip-pair">
+        {editableRole ? (
+          <RoleMenu
+            roles={roles}
+            value={roleID}
+            onChange={onRoleChange}
+            addOns={addOns}
+            selectedAddOns={activeAddOns}
+            onToggleAddOn={onToggleAddOn}
+            disabled={disabled}
+          />
+        ) : role ? (
+          <span className={'chip' + (full ? ' is-elevated' : '')} title={readOnlyRoleTitle}>
+            <Icon name={full ? 'lockOpen' : 'lock'} size={13} label={full ? s('accessFull') : s('accessStandard')} />
+            <span className="ellipsis">{role.name}</span>
+            {activeAddOnOptions.map((item) => (
+              <Icon key={item.id} name={addOnIcon(item)} size={12} />
+            ))}
+          </span>
+        ) : null}
+        {editableModel ? (
+          <ModelMenu models={models} value={modelID} effort={currentEffort} onApply={onModelApply} disabled={disabled} />
+        ) : modelID ? (
+          <span className="chip chip-model" title={hint}>
+            <ProviderIcon provider={provider} size={13} tinted />
+            <span className="ellipsis">{readOnlyModelLabel}</span>
+          </span>
+        ) : null}
+      </div>
       {project?.supportsVerifyBuild && !chat.readOnly && (
         <button
           type="button"

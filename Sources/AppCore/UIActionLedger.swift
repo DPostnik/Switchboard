@@ -60,6 +60,7 @@ public enum UIElementID {
     public static let screenJobs = "jobs"
     public static let screenArchive = "archive"
     public static let screenSearch = "search"
+    public static let screenLimits = "limits"
     public static let screenSettings = "settings"
 
     // Navigation elements
@@ -67,6 +68,9 @@ public enum UIElementID {
     public static let navBack = "nav.back"
     public static let navForward = "nav.forward"
     public static let navOverview = "nav.overview"
+    public static let navNewChat = "nav.new_chat"
+    public static let navLimits = "nav.limits"
+    public static let navSettings = "nav.settings"
     public static let navOverviewTabProjects = "overview.tab.projects"
     public static let navOverviewTabNeedsYou = "overview.tab.needs_you"
     public static let navOverviewProject = "overview.project.open"
@@ -76,6 +80,7 @@ public enum UIElementID {
     public static let navJobs = "nav.jobs"
     public static let navArchive = "nav.archive"
     public static let navSidebarToggle = "nav.sidebar.toggle"
+    public static let navSidebarProjectToggle = "nav.sidebar.project_toggle"
 
     // Command palette
     public static let paletteOpen = "palette.open"

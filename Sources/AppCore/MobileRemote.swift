@@ -637,6 +637,10 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var activity: String?
     /// ISO 8601 start of the running turn; nil when idle or on older hosts.
     public var runningSince: String?
+    /// ISO 8601 timestamp of the running turn's last observed event; nil when idle or on older hosts.
+    public var lastActivityAt: String?
+    /// ISO 8601 timestamp when the running turn became stalled on the Mac; nil when progressing, idle, or on older hosts.
+    public var stalledSince: String?
     /// Pending questions and tool forms (not approvals); nil on older hosts. At most `RemoteInteraction.chatLimit`.
     public var interactions: [RemoteInteraction]?
     /// The chat's desktop queue in delivery order, at most `RemoteQueuedMessage.chatLimit`; nil on older hosts or when empty.
@@ -722,9 +726,8 @@ extension RemoteChat {
         var result = full.sorted { $0.seq < $1.seq }.map { row -> RemoteMessage in
             let live = latest[row.id]
             if let live, live.truncated != true, live.text.count > row.text.count { return live }
-            var message = RemoteMessage(id: row.id, role: row.role, text: row.text)
+            var message = RemoteMessage(id: row.id, role: row.role, text: row.text, origin: row.origin ?? live?.origin, at: live?.at, duration: live?.duration)
             message.truncated = row.truncated
-            message.origin = row.origin ?? live?.origin
             message.images = row.images ?? live?.images
             message.imageError = live?.imageError ?? row.imageError
             return message
@@ -984,12 +987,16 @@ public struct RemoteMessage: Codable, Identifiable, Sendable, Equatable {
     public var imageError: Bool?
     /// Who wrote a user message; nil means the user or an older host.
     public var origin: MessageOrigin?
-    public init(id: String, role: String, text: String, origin: MessageOrigin? = nil) {
-        self.id = id; self.role = role; self.text = text; self.origin = origin
+    /// ISO 8601 timestamp of the message (reply completion time or turn start time); nil when unknown or on older hosts.
+    public var at: String?
+    /// Elapsed turn duration in whole seconds for assistant replies; nil when unknown or on older hosts.
+    public var duration: Int?
+    public init(id: String, role: String, text: String, origin: MessageOrigin? = nil, at: String? = nil, duration: Int? = nil) {
+        self.id = id; self.role = role; self.text = text; self.origin = origin; self.at = at; self.duration = duration
     }
     /// Clips the full message text to the phone limit and records whether anything was cut.
-    public init(id: String, role: String, fullText: String, origin: MessageOrigin? = nil) {
-        self.init(id: id, role: role, text: Self.clip(fullText), origin: origin)
+    public init(id: String, role: String, fullText: String, origin: MessageOrigin? = nil, at: String? = nil, duration: Int? = nil) {
+        self.init(id: id, role: role, text: Self.clip(fullText), origin: origin, at: at, duration: duration)
         if fullText.count > Self.textLimit { truncated = true }
     }
     /// Appends streamed text within the limit.
