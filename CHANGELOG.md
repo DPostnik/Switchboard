@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Check the web client in a real browser on every push: Playwright opens Overview, chats, decisions and settings on phone and desktop screens and fails on console errors, sideways scrolling or broken buttons.
+
 - Remove duplicate legacy Self-Healing delivery code from `AutonomySelfHealingEngine` and the temporary `unifiedSelfHealing` rollout flag so all incident repairs run through `AutonomyBacklogExecutor` while preserving P0/P1 priority, non-delivery incident dispatch, and stalled-task cleanup.
 
 - Repair serious (P0/P1) incidents through the same verified delivery as backlog tasks and before them, mark these repairs with a Self-healing badge and urgent notices when they need your decision, and check this order with the new `self_healing_priority` self-check scenario.

@@ -24,3 +24,7 @@ Web/.env.*
 Web/*.tsbuildinfo
 Web/.vercel
 Web/.vercel/**
+Web/playwright-report
+Web/playwright-report/**
+Web/test-results
+Web/test-results/**

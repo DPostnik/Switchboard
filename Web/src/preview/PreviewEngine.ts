@@ -3,11 +3,23 @@ import type { EngineLike } from '../components/engineLike'
 import type { AttachmentUpload } from '../protocol/attachment'
 import { commands, isQueueControlText, validateCommand } from '../protocol/commands'
 import { chatKey, receiptKey } from '../protocol/receipts'
-import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard, RemoteWorkDetail } from '../protocol/types'
+import type { RemoteBacklogCard, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard, RemoteWorkDetail } from '../protocol/types'
 import { mergeTranscript } from '../protocol/messages'
 import { isMessageCommand, retryCommand, trackOutgoing } from '../protocol/outgoing'
 import { idleVoice, settledOutgoing, type EngineState } from '../sync/engine'
 import { previewOwner, previewState } from './fixtures'
+
+/** Backlog actions that start work on the Mac; the others settle the card. */
+const startingActions = new Set(['deliver', 'retry', 'fixMerge', 'resume', 'retryPublish'])
+
+/** The card after the Mac took the action, or nothing when the action settles it. */
+function afterBacklogAction(card: RemoteBacklogCard, action: string): RemoteBacklogCard[] {
+  if (!startingActions.has(action)) return []
+  return [{
+    ...card, category: 'working', tag: 'Выполняется', warns: null, digest: card.digest + ':' + action, actions: [], secondaryActions: ['stop'],
+    confirmation: null, reasonCode: null, matchedFiles: null, error: null, texts: { ...card.texts, en: { ...card.texts?.en, tag: 'In progress' } },
+  }]
+}
 
 export class PreviewEngine implements EngineLike {
   readonly owner = previewOwner
@@ -235,7 +247,33 @@ export class PreviewEngine implements EngineLike {
         }
         break
       case 'control': {
-        const { action, job, card, cardAction } = JSON.parse(command.text) as { action: string; job?: string; card?: string; cardAction?: string }
+        const { action, job, card, cardAction, chat: target, digest: seen } = JSON.parse(command.text) as { action: string; job?: string; card?: string; cardAction?: string; chat?: string; digest?: string }
+        if (action === 'retry_queue' && target) {
+          this.updateChat(target, (chat) => ({ ...chat, queuePaused: null, queueWaitReasonCode: null, queueWaitingSince: null }))
+          break
+        }
+        if (action === 'clear_queue' && target) {
+          this.updateChat(target, (chat) => ({ ...chat, queue: null, queueCount: null, queuePaused: null, queueWaitReasonCode: null, queueWaitingSince: null }))
+          break
+        }
+        if (action === 'archive_chat' && target) {
+          this.updateChat(target, (chat) => (chat.worktreeMissing ? null : chat))
+          break
+        }
+        if (action === 'backlog_action') {
+          this.set({
+            devices: this.state.devices.map((device) => ({
+              ...device,
+              snapshot: {
+                ...device.snapshot,
+                projects: device.snapshot.projects.map((project) => (project.id === command.project && project.backlogCards
+                  ? { ...project, backlogCards: project.backlogCards.flatMap((value) => (value.id === card && value.digest === seen ? afterBacklogAction(value, cardAction ?? '') : [value])) }
+                  : project)),
+              },
+            })),
+          })
+          break
+        }
         const digest = command.chat.slice('card:'.length)
         const runs = (value: RemoteOverviewCard): RemoteOverviewCard => (action === 'card_action' && value.id === card
           ? { ...value, run: { id: command.id, state: 'running', label: value.actions?.find((entry) => entry.id === cardAction)?.label ?? '' } }

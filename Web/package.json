@@ -7,7 +7,12 @@
     "dev": "vite",
     "build": "tsc --noEmit -p tsconfig.json && vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "test:e2e:overview": "playwright test e2e/overview.spec.ts",
+    "test:e2e:chat": "playwright test e2e/chat.spec.ts",
+    "test:e2e:decisions": "playwright test e2e/decisions.spec.ts",
+    "test:e2e:settings": "playwright test e2e/settings.spec.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.119.0",
@@ -19,6 +24,7 @@
     "web-remarq": "0.13.2"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.1",
     "@types/node": "24.19.2",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",

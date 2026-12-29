@@ -5,3 +5,5 @@ dist
 *.tsbuildinfo
 .vercel
 !.env.example
+playwright-report
+test-results

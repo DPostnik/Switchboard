@@ -1,0 +1,61 @@
+import { captureScreen, expect, expectNoOverflowX, openCategory, openPreview, test } from './helpers.ts'
+
+test('the review answers, skips and goes back', async ({ page }, testInfo) => {
+  await openPreview(page)
+  await openCategory(page, 'decisions')
+  await page.getByRole('button', { name: 'Start', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toHaveAccessibleName('Decisions: 1 of 9')
+  await expectNoOverflowX(page)
+  await captureScreen(page, testInfo, 'decisions-review')
+
+  await dialog.getByText('Один общий звук').click()
+  await dialog.getByRole('button', { name: 'Approve' }).click()
+  await expect(dialog).toHaveAccessibleName('Decisions: 2 of 9')
+  await expect(dialog.getByRole('heading', { name: 'Change the sandbox profile for scheduled runs' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Skip' }).click()
+  await expect(dialog).toHaveAccessibleName('Decisions: 3 of 9')
+  await dialog.getByRole('button', { name: 'Back' }).click()
+  await expect(dialog).toHaveAccessibleName('Decisions: 2 of 9')
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Decisions · 8' })).toBeVisible()
+})
+
+test('the recommended answers are accepted together', async ({ page }) => {
+  await openPreview(page)
+  await openCategory(page, 'decisions')
+  await page.getByRole('button', { name: 'Accept 5' }).click()
+  await expect(page.getByRole('heading', { name: 'Decisions · 4' })).toBeVisible({ timeout: 15_000 })
+  await expectNoOverflowX(page)
+})
+
+test('+2 opens every protected file, and the branch is delivered after a confirmation', async ({ page }, testInfo) => {
+  await openPreview(page)
+  await openCategory(page, 'merge')
+  const card = page.getByRole('article', { name: 'Clarify the role rules' })
+  await expect(card.locator('.backlog-reason')).toHaveText('Changes files that publish only after your decision')
+  await expect(card.getByRole('link', { name: /View diff/ })).toHaveAttribute('href', 'https://github.com/example/site/compare/main...autonomy/role-rules')
+  const more = card.getByRole('button', { name: 'Show all files: 6' })
+  await expect(more).toHaveText('+2')
+  await card.scrollIntoViewIfNeeded()
+  await expectNoOverflowX(page)
+  await captureScreen(page, testInfo, 'yellow-protected-paths')
+
+  await more.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('heading', { name: 'Clarify the role rules' })).toBeVisible()
+  await expect(dialog.getByRole('list', { name: 'Protected files' }).getByRole('listitem')).toHaveCount(6)
+  await expectNoOverflowX(page)
+  await captureScreen(page, testInfo, 'yellow-protected-paths-review')
+
+  await dialog.getByRole('button', { name: 'Deliver the branch' }).click()
+  await expect(dialog.getByText('Publish the protected files?')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Build and publish' }).click()
+  // The delivered card gives way to the next one.
+  await expect(dialog.getByRole('heading', { name: 'Restore message delivery after a restart' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Skip' }).click()
+  await expect(dialog.getByText('You have gone through all cards')).toBeVisible()
+  await dialog.locator('.modal-sheet-footer').getByRole('button', { name: 'Close' }).click()
+  await expect(card).toHaveCount(0)
+})

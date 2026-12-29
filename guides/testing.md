@@ -23,6 +23,18 @@ Run `zsh scripts/test.sh --changed --paths FILE...` (or `--base REV`, `--filter 
 - Use `--verbose` only when passing output is needed.
 - `scripts/swift-task.py` coordinates heavy slots and checkout/app-build locks via `ChatDirectoryRuntime/host_locks.py` (`~/Library/Caches/Switchboard/locks/`, driven by `host-resources.json`, with `SWITCHBOARD_LEGACY_BUILD_LOCK=1` break-glass) and passes clamped `-j` and `--disable-index-store` (`SWITCHBOARD_INDEX_STORE=1` opts in).
 
+## Web E2E (Playwright)
+
+`Web/e2e/` drives the real web client in Chromium on the offline preview (`/?preview=1`, sample data from `Web/src/preview/`): no Supabase, no Mac.
+
+- Run from `Web/`: `npm run test:e2e`, or one suite with `test:e2e:overview`, `test:e2e:chat`, `test:e2e:decisions`, `test:e2e:settings`. Add `-- --project=mobile` (390x844) or `-- --project=desktop` (1440x900) for one screen size.
+- Playwright starts its own Vite server on `127.0.0.1:4177`; set `PLAYWRIGHT_PORT` when the port is busy.
+- First run on a machine: `npx playwright install chromium`. Both projects use Chromium only.
+- After a change of `Web/package.json` or `Web/package-lock.json` (also one that you pull), run `npm ci` in `Web/` before tests or a build. `npm run build` type-checks the specs, so it fails without `@playwright/test`, and `verify-project.py` accepts only a `node_modules` that matches the lockfile.
+- Import `test` from `e2e/helpers.ts`: it fails a test on any console or page error. Call `expectNoOverflowX` and `captureScreen` for each new screen; screenshots are attached to `playwright-report/`.
+- A new state of the UI needs a fixture in `fixtures.ts` and, when a button changes it, a simulated result in `PreviewEngine.ts`. Vitest runs only `src/**`, never `e2e/`.
+- CI runs the suites in the `Web E2E (Playwright)` job and uploads the report on failure.
+
 ## Tags & Failure Triage
 
 Shared tags live in `Tests/TestSupport/TestTags.swift`:

@@ -3,6 +3,7 @@
 Workflow: `.github/workflows/ci.yml` (`cancel-in-progress: true` on all branches).
 
 - **`Web tests & build`** (`ubuntu-latest`: Web, Chrome extension, Supabase Postgres) runs on every `push` and `pull_request`.
+- **`Web E2E (Playwright)`** (`ubuntu-latest`: offline `/?preview=1` Chromium tests across 390x844 and 1440x900 with `~/.cache/ms-playwright` caching) runs on every `push` and `pull_request`.
 - **`macOS headless tests & app build`** (`xcode-27` / Swift 6.4) runs only on `workflow_dispatch` and `pull_request`. `main` pushes rely on the local verification queue and nightly run.
 - CI skips GUI and live checks; final `main` publication still requires local build, signing, and live verification.
 

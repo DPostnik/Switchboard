@@ -152,6 +152,22 @@ const backlog: RemoteBacklogCard[] = [
     confirmation: { title: 'Собрать и опубликовать?', message: 'Соберёт и проверит ветку в очереди, затем опубликует её в main и закроет задачу.', button: 'Собрать и опубликовать' } },
   { id: 'run-stopped:s-1', category: 'attention', tag: 'Остановлено', title: 'Rename the log categories', detail: 'Проверки не прошли.\nОшибка: test suite failed.', chips: ['Код в рабочей копии', 'autonomy/rename-logs'], digest: '5', actions: ['fixMerge'], secondaryActions: ['discard'], questions: [], error: 'Свободного места для автономной задачи нет.' },
   { id: 'run-active:a-1', category: 'working', tag: 'Проверяется', title: 'Refine mobile drawer animation', detail: 'Код написан. Идут сборка и тесты.', chips: ['autonomy/mobile-drawer', 'Опубликуется сама'], digest: 'verifying', actions: [], secondaryActions: ['stop'], questions: [] },
+  { id: 'run-ready:y-1', category: 'merge', tag: 'Ждёт твоего решения', title: 'Уточнить правила ролей', detail: 'Код написан и проверен. Ветка меняет файлы, которые публикуются только после твоего решения.',
+    chips: ['autonomy/role-rules'], digest: '6', actions: ['deliver'], secondaryActions: ['discard'], questions: [], reasonCode: 'yellowProtectedPaths',
+    matchedFiles: ['PERMISSIONS.md', 'guides/permissions/roles.md', 'guides/permissions/sandbox.md', 'Sources/AppCore/AccessPresets.swift', 'Sources/AppCore/AgentRuntimeEvents.swift', 'scripts/verify-project.py'],
+    diffURL: 'https://github.com/example/site/compare/main...autonomy/role-rules',
+    confirmation: { title: 'Опубликовать защищённые файлы?', message: 'Соберёт и проверит ветку в очереди, затем опубликует её в main.', button: 'Собрать и опубликовать' },
+    texts: { en: { tag: 'Waits for your decision', title: 'Clarify the role rules', detail: 'The code is written and verified. The branch changes files that publish only after your decision.',
+      confirmation: { title: 'Publish the protected files?', message: 'Builds and verifies the branch in the queue, then publishes it to main.', button: 'Build and publish' } } } },
+  // The long branch name must wrap inside a 390 px wide card.
+  { id: 'run-ready:h-1', category: 'merge', tag: 'Нужно решение', warns: true, title: 'Восстановить доставку сообщений после перезапуска', detail: 'Исправление инцидента проверено и готово к публикации.',
+    chips: ['switchboard/self-healing-incident-message-delivery-stalls-after-app-restart-20261229'], digest: '7', actions: ['deliver'], secondaryActions: ['discard'], questions: [], sourceCode: 'self_healing',
+    confirmation: { title: 'Опубликовать исправление?', message: 'Соберёт и проверит исправление в очереди, затем опубликует его в main.', button: 'Опубликовать исправление' },
+    texts: { en: { tag: 'Needs a decision', title: 'Restore message delivery after a restart', detail: 'The incident repair is verified and ready to publish.',
+      confirmation: { title: 'Publish the repair?', message: 'Builds and verifies the repair in the queue, then publishes it to main.', button: 'Publish the repair' } } } },
+  { id: 'run-stopped:v-1', category: 'attention', tag: 'Остановлено', title: 'Упростить проверку доступа', detail: 'Агент вышел за рамки задачи. Ничего не опубликовано.', chips: ['autonomy/access-check'], digest: '8',
+    actions: ['coordinator'], secondaryActions: ['discard'], questions: [], reasonCode: 'protectedPathViolation', matchedFiles: ['AGENTS.md', 'Sources/AppCore/AccessPresets.swift'],
+    texts: { en: { tag: 'Stopped', title: 'Simplify the access check', detail: 'The agent went beyond the task. Nothing was published.' } } },
 ]
 
 const overview: RemoteOverview = {
@@ -306,6 +322,28 @@ const chats: RemoteChat[] = [
       { id: 'h2', role: 'assistant', text: 'The copy is ready. Two headings need a shorter version.' },
     ],
     approvals: [], settings: settings('claude-opus'),
+  },
+  {
+    id: 'web:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', project: switchboard, title: 'Queue waits for the agent', running: false, state: { section: 'progress', reason: 'queued' },
+    messages: [
+      { id: 'o1', role: 'user', text: 'Check the release notes.' },
+      { id: 'o2', role: 'assistant', text: 'The release notes are complete.' },
+    ],
+    approvals: [], queuePaused: true, queueWaitReasonCode: 'agentOffline', queueWaitingSince: ago(900),
+    queue: [
+      { id: 'queue-4', text: 'Add the missing changelog line.' },
+      { id: 'queue-5', text: 'Then run the web tests.', command: 'cmd-phone-2' },
+    ],
+    queueCount: 2, canQueue: true, settings: settings(), web: true, webMessages: 2,
+  },
+  {
+    id: 'web:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', project: switchboard, title: 'Chat with a deleted worktree', running: false,
+    messages: [
+      { id: 'g1', role: 'user', text: 'Update the search page in a separate worktree.' },
+      { id: 'g2', role: 'assistant', text: 'The search page is updated and merged.' },
+    ],
+    approvals: [], worktreeMissing: true, queueWaitReasonCode: 'worktreeMissing', worktreeMissingText: 'Add a filter by project to the search page.',
+    settings: settings(), web: true, webMessages: 2,
   },
 ]
 
