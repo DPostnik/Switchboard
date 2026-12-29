@@ -104,7 +104,7 @@ extension AutonomyVerificationFailure {
     }
     var detail: String? {
         switch self {
-        case .testsFailed(let log), .commandFailed(_, let log): Self.detail(of: log)
+        case .testsFailed(let log), .environmentFailure(_, let log), .commandFailed(_, let log): Self.detail(of: log)
         default: nil
         }
     }
@@ -126,6 +126,7 @@ extension AutonomyVerificationFailure {
         case .slotDisplaced: L10n.text("Очередь выпуска заняла другая сборка. Повтори позже.", "Another build took the release slot. Try again later.", language: language)
         case .remoteUnreachable: L10n.text("Удалённый репозиторий не ответил. Проверь сеть и вход в GitHub.", "The remote repository did not answer. Check the network and the GitHub sign-in.", language: language)
         case .testsFailed: with(L10n.text("Проверки не прошли.", "The checks failed.", language: language))
+        case .environmentFailure: with(L10n.text("Среда проверки завершилась аварийно.", "The verification environment failed.", language: language))
         case .commandFailed: with(L10n.text("Сборка или публикация завершилась с ошибкой.", "The build or the publication ended with an error.", language: language))
         case .timedOut: L10n.text("Шаг не закончился вовремя.", "The step did not finish in time.", language: language)
         case .processesAlive: L10n.text("Процессы проверки не завершились, поэтому результат не принят.", "Processes of the check did not end, so its result does not count.", language: language)
@@ -309,6 +310,7 @@ extension AutonomyVerificationFailure {
         case dropped
         case wait(WaitReason, State, until: Date?)
         case quarantine(Reason)
+        case quarantineDetail(Reason, String)
         case stopped(StopReason)
         case notPrepared
         /// The app quits; the next start settles the run.
@@ -1143,6 +1145,8 @@ extension AutonomyVerificationFailure {
                     gates[item.itemKey] = "ineligible:" + (Self.ineligibilityReason(byKey[item.itemKey], item: item, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) ?? "unknown")
                 }
                 guard let reason = Self.confirmationReason(item, byKey[item.itemKey], in: snapshot), !runs.contains(where: { $0.itemKey == item.itemKey }),
+                      AutonomyBacklogGroomer.protectedPathAssessment(item: (item.title, item.details), spec: byKey[item.itemKey]?.spec,
+                                                                     protectedPaths: try? protectedList(project), isHost: isSwitchboard(project)) != .confirmedProtected,
                       (try? await intake.ledger.completedBacklogOutcome(itemKey: item.itemKey, contentHash: item.contentHash)) == .some(nil) else { continue }
                 reasons.append(.init(itemKey: item.itemKey, projectID: project.id, title: item.title, reason: reason, contentHash: item.contentHash))
             }
@@ -1294,9 +1298,17 @@ extension AutonomyVerificationFailure {
         let found = try await requireEligible(first, project), spec = found.row.spec
         try requireGoing(id)
         if first.clonePath == nil {
-            let assessment = AutonomyBacklogGroomer.protectedPathAssessment(item: (found.item.title, found.item.details), spec: spec, protectedPaths: try? protectedList(project),
+            let list = try? protectedList(project)
+            let assessment = AutonomyBacklogGroomer.protectedPathAssessment(item: (found.item.title, found.item.details), spec: spec, protectedPaths: list,
                                                                             isHost: isSwitchboard(project))
-            if assessment == .confirmedProtected { throw Halt.quarantine(.protectedPathsPredicted) }
+            if assessment == .confirmedProtected {
+                let matched = AutonomyBacklogGroomer.matchedProtectedFiles(spec?.predictedFiles ?? [], protectedPaths: list)
+                if !matched.isEmpty {
+                    let detail = L10n.text("Защищённые файлы: ", "Protected files: ") + matched.joined(separator: ", ")
+                    throw Halt.quarantineDetail(.protectedPathsPredicted, detail)
+                }
+                throw Halt.quarantine(.protectedPathsPredicted)
+            }
             let hasSecrets = project.keychainItems?.isEmpty == false || project.proxyCredentials?.isEmpty == false
             if let spec, hasSecrets, !spec.keychainHints.isEmpty || spec.requiresDevEnvFiles {
                 await record(first, first.itemKey, .denied, "autonomyNarrowAccessBlocked")
@@ -1607,7 +1619,11 @@ extension AutonomyVerificationFailure {
         guard !violations.isEmpty else { return }
         let protected = violations.filter { if case .protected = $0.reason { true } else { false } }
         await model.recordProtectedPathBlock(violations, incidentID: nil, projectID: run.projectID, chatID: run.chatID)
-        throw Halt.quarantine(protected.isEmpty ? .unsafeFiles : .protectedPathViolation)
+        guard !protected.isEmpty else { throw Halt.quarantine(.unsafeFiles) }
+        var seen: Set<String> = []
+        let files = protected.map(\.path).filter { seen.insert($0).inserted }
+        let detail = L10n.text("Защищённые файлы: ", "Protected files: ") + files.joined(separator: ", ")
+        throw Halt.quarantineDetail(.protectedPathViolation, detail)
     }
 
     /// After a conflict the worker moves its work to a newer base commit, and its files are compared with that one from then on. The checkout
@@ -1698,6 +1714,7 @@ extension AutonomyVerificationFailure {
             AppLog.lifecycle.notice("Backlog run \(run.runID.uuidString.prefix(8), privacy: .public) (\(run.itemKey.prefix(8), privacy: .public)) waits in \(state.rawValue, privacy: .public): \(String(describing: reason), privacy: .public)")
             await wait(run, reason, state, until: until)
         case .quarantine(let why): await quarantine(id, reason == .pendingAction && why == .uncertainOutcome ? .pendingAction : why)
+        case .quarantineDetail(let why, let detail): await quarantine(id, why, detail: detail)
         case .stopped(let reason): await finishStopped(id, reason)
         case .notPrepared:
             AppLog.lifecycle.notice("Backlog run \(run.runID.uuidString.prefix(8), privacy: .public) (\(run.itemKey.prefix(8), privacy: .public)) not prepared")
@@ -1737,7 +1754,8 @@ extension AutonomyVerificationFailure {
                     $0.actualChangedFiles = found.files; $0.actualTouchedModules = Self.modules(found.files); $0.candidateTree = found.files.isEmpty ? nil : found.tree
                     $0.baseSHA = $0.workerBaseSHA
                 }
-            } catch Halt.quarantine(let why) where why == .cloneTampered || why == .protectedPathViolation || why == .unsafeFiles { return await quarantine(id, why) } catch {}
+            } catch Halt.quarantine(let why) where why == .cloneTampered || why == .protectedPathViolation || why == .unsafeFiles { return await quarantine(id, why) }
+            catch Halt.quarantineDetail(let why, let detail) where why == .cloneTampered || why == .protectedPathViolation || why == .unsafeFiles { return await quarantine(id, why, detail: detail) } catch {}
         }
         switch reason {
         case .pendingAction: await quarantine(id, .pendingAction)
@@ -1761,7 +1779,7 @@ extension AutonomyVerificationFailure {
         AppLog.lifecycle.notice("Backlog run waits for the user: \(reason.rawValue, privacy: .public)")
         if provisional.contains(id) {
             // Stored as well, or the item would be tried at every look.
-            run.state = .quarantined; run.quarantineReason = reason
+            run.state = .quarantined; run.quarantineReason = reason; run.lastFailureDetail = detail ?? run.lastFailureDetail
             let stored = run
             let allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
             guard await intake.commit({ try await $0.claimBacklogRun(stored, allowAutoReadyLight: allowAutoReady, autoReadyLightEnabledAt: enabledAt) }) == .claimed else { return }
@@ -1772,7 +1790,26 @@ extension AutonomyVerificationFailure {
         }
         if run.state.holdsDeploymentLane { await releaseSlot(run, reason.rawValue) }
         await record(run, reason.rawValue, .denied, AgentCapabilityRecord.Reason.autonomyBacklogExecQuarantined)
-        if run.isAutoReadyLight == true {
+        if reason == .protectedPathViolation {
+            let episodeKey = "protected-path-violation:\(run.itemKey):\(run.contentHash)"
+            if (try? await intake.ledger.overviewEvent(episodeKey: episodeKey)) == .some(nil) {
+                let itemTitle = CodingWorkerRedaction.redact(title(of: run))
+                let parts = [
+                    reason.localizedDescription(),
+                    detail ?? run.lastFailureDetail,
+                    L10n.text("Открой в Обзоре и запусти через координатора.", "Open in Overview and run via Coordinator."),
+                ].compactMap { $0 }.filter { !$0.isEmpty }
+                let event = OverviewAutonomyEvent(
+                    episodeKey: episodeKey,
+                    kind: .queueBlocked, tone: .warning,
+                    title: L10n.text("Задача «\(itemTitle)» затронула защищённые файлы", "Task \"\(itemTitle)\" touched protected files"),
+                    detail: parts.joined(separator: " "),
+                    projectID: run.projectID, chatID: run.chatID, needsAttention: true, createdAt: Date()
+                )
+                _ = await intake.recordOverviewEvent(event)
+                model.refreshDockBadge()
+            }
+        } else if run.isAutoReadyLight == true {
             let itemTitle = CodingWorkerRedaction.redact(title(of: run))
             let event = OverviewAutonomyEvent(
                 episodeKey: "auto-ready-violation:\(run.runID.uuidString)",
@@ -1983,6 +2020,7 @@ extension AutonomyVerificationFailure {
         if let reason = stops.removeValue(forKey: id) { return await finishStopped(id, reason) }
         switch error {
         case Halt.quarantine(let reason): await quarantine(id, reason)
+        case Halt.quarantineDetail(let reason, let detail): await quarantine(id, reason, detail: detail)
         // The item is not to blame, so it keeps its place and its attempts.
         case ActionFailure.baseTestsFailing: await move(id, to: .queuedForVerify)
         case AutonomyVerificationFailure.revoked:
@@ -1990,6 +2028,9 @@ extension AutonomyVerificationFailure {
             await move(id, to: .queuedForVerify)
             lookAgain(after: retryInterval)
         case AutonomyVerificationFailure.testsFailed(let log): await tryAgain(id, .init(reason: "tests_failed", text: log), spent: .testsFailed, detail: AutonomyVerificationFailure.detail(of: log))
+        case AutonomyVerificationFailure.environmentFailure(let status, let log):
+            let detail = AutonomyVerificationFailure.detail(of: log) ?? L10n.text("Код завершения \(status)", "Exit status \(status)")
+            await quarantine(id, .verificationEnvironmentFailed, detail: detail)
         case AutonomyVerificationFailure.timedOut: await tryAgain(id, .init(reason: "checks_timed_out"), spent: .verifyTimedOut)
         default:
             // The machinery failed. After a few tries the branch goes to the user as what it is: unverified.
@@ -2171,7 +2212,7 @@ extension AutonomyVerificationFailure {
             guard chat?.turnInFlightID == nil, chat?.lastTurnOutcome != .uncertain else { return await quarantine(id, .uncertainOutcome) }
             guard chat?.lastTurnOutcome == .completed, chat?.lastTurnFailed != true, !found.files.isEmpty, found.strayChangelog.isEmpty else { return await quarantine(id, .interruptedByRestart) }
             await move(id, to: .queuedForVerify)
-        } catch Halt.quarantine(let reason) { await quarantine(id, reason) } catch { await quarantine(id, .uncertainOutcome) }
+        } catch Halt.quarantine(let reason) { await quarantine(id, reason) } catch Halt.quarantineDetail(let reason, let detail) { await quarantine(id, reason, detail: detail) } catch { await quarantine(id, .uncertainOutcome) }
     }
     private func recoverStagedBuild(_ run: Run) async {
         let watchdog = model.autonomyWatchdog.watchdog
@@ -2941,8 +2982,15 @@ extension AutonomyVerificationFailure {
     private func act<Output>(_ id: UUID, _ body: () async throws -> Output) async throws -> Output {
         guard isReady, acting.insert(id).inserted else { throw ActionFailure.unavailable }
         defer { acting.remove(id); reconcile() }
-        do { return try await body() } catch let failure as ActionFailure { throw failure } catch Halt.quarantine(let reason) {
+        do { return try await body() } catch let failure as ActionFailure { throw failure } catch let failure as ClientFailure { throw failure } catch Halt.quarantine(let reason) {
             await quarantine(id, reason)
+            switch reason {
+            case .protectedPathViolation, .cloneTampered, .unsafeFiles: throw ActionFailure.protectedFiles
+            case .mergeConflict: throw ActionFailure.mergeConflict
+            default: throw ActionFailure.failed(reason.rawValue)
+            }
+        } catch Halt.quarantineDetail(let reason, let detail) {
+            await quarantine(id, reason, detail: detail)
             switch reason {
             case .protectedPathViolation, .cloneTampered, .unsafeFiles: throw ActionFailure.protectedFiles
             case .mergeConflict: throw ActionFailure.mergeConflict
@@ -3160,6 +3208,10 @@ extension AutonomyVerificationFailure {
             // Edited content counts only after the user confirmed it again.
             let allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
             guard let row = await workItem(old), let item = Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) else { throw ActionFailure.notConfirmed }
+            if old.state == .quarantined, old.contentHash == item.contentHash,
+               old.quarantineReason == .protectedPathsPredicted || old.quarantineReason == .protectedPathViolation {
+                throw ActionFailure.protectedFiles
+            }
             var next = Run(itemKey: old.itemKey, projectID: old.projectID, contentHash: item.contentHash, baseBranch: old.baseBranch, baseSHA: old.workerBaseSHA, createdAt: Date())
             next.isAutoReadyLight = row.statusProvenance == .groomerReadyLight ? true : nil
             let new = next
@@ -3170,6 +3222,31 @@ extension AutonomyVerificationFailure {
             }
             notBefore[old.itemKey] = nil; refusals[old.itemKey] = nil
             await reload()
+        }
+    }
+
+    /// Hands a run quarantined for predicted or actual protected-path hits to the Overview Coordinator and releases the quarantined run.
+    @discardableResult
+    func routeQuarantinedRunToCoordinator(_ id: UUID) async throws -> Bool {
+        try await act(id) {
+            guard let run = run(id), run.state == .quarantined,
+                  run.quarantineReason == .protectedPathsPredicted || run.quarantineReason == .protectedPathViolation,
+                  tasks[id] == nil, let project = activeProject(run.projectID) else { throw ActionFailure.unavailable }
+            await model.coordinator.load()
+            guard model.coordinator.canDeliver else {
+                throw ClientFailure(L10n.text("Задача не передана: координатор сейчас недоступен.", "The item was not handed over: the coordinator is unavailable now."))
+            }
+            guard let snapshot = try? await list(project) else { throw ActionFailure.backlogUnreadable }
+            guard let row = await workItem(run), let item = snapshot.items.first(where: { $0.itemKey == run.itemKey && row.covers($0.contentHash) }) else {
+                throw ActionFailure.itemChanged
+            }
+            guard await move(id, to: .superseded, from: .quarantined) else { throw ActionFailure.unavailable }
+            if let path = run.clonePath { await deleteFolder(path) }
+            let candidateFiles = (run.actualChangedFiles ?? []) + (row.spec?.predictedFiles ?? [])
+            let matched = AutonomyBacklogGroomer.matchedProtectedFiles(candidateFiles, protectedPaths: try? protectedList(project))
+            let entry = AutonomyBacklogDecisionEntry(projectID: project.id, projectName: project.name, item: item, spec: row.spec,
+                                                     isUnconfirmedReady: item.fileTag == .ready, protection: .confirmedProtected, protectedFiles: matched)
+            return try await model.runBacklogItemViaCoordinator(entry)
         }
     }
 

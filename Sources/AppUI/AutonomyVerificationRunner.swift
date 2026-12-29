@@ -28,7 +28,7 @@ enum AutonomyVerificationFailure: Error, Equatable, Sendable {
     case nodeModulesMismatch
     /// Another batch took the release slot, or the remote could not be read. Both may pass.
     case slotDisplaced, remoteUnreachable
-    case testsFailed(log: String), commandFailed(status: Int32, log: String)
+    case testsFailed(log: String), environmentFailure(status: Int32, log: String), commandFailed(status: Int32, log: String)
     case timedOut, processesAlive
     case bundle(String)
     /// The push may have reached the remote. Never repeat it without a look at the remote.
@@ -50,6 +50,7 @@ enum AutonomyVerificationFailure: Error, Equatable, Sendable {
         case .slotDisplaced: "slot_displaced"
         case .remoteUnreachable: "remote_unreachable"
         case .testsFailed: "tests_failed"
+        case .environmentFailure: "environment_failure"
         case .commandFailed: "command_failed"
         case .timedOut: "timed_out"
         case .processesAlive: "processes_alive"
@@ -395,13 +396,25 @@ enum AutonomyGit {
         let label = "autonomy:" + plan.workerID, log = plan.worker.appendingPathComponent("output.log")
         let child = Process()
         defer { plan.removeWorkerFolder() }
+        let pipe = Pipe()
+        let writer: FileHandle
         do {
             try plan.materialize()
             try Data().write(to: log)
-            // A file outside the sandbox's grants: the process can only append to it.
-            let output = try FileHandle(forWritingTo: log)
-            child.standardOutput = output; child.standardError = output
+            writer = try FileHandle(forWritingTo: log)
         } catch { throw .files(error.localizedDescription) }
+        // A pipe keeps `plan.worker/output.log` outside the sandbox while letting runtimes such as Node 24
+        // call `fstat(1/2)` without hitting Seatbelt `EPERM` on an ungranted vnode.
+        child.standardOutput = pipe; child.standardError = pipe
+        let reader = pipe.fileHandleForReading
+        let drain = Task.detached(priority: .utility) {
+            defer { try? reader.close(); try? writer.close() }
+            while true {
+                let chunk = reader.availableData
+                if chunk.isEmpty { break }
+                try? writer.write(contentsOf: chunk)
+            }
+        }
         let launch = command.sandbox.command(command.executable, command.arguments)
         child.executableURL = launch.executable; child.arguments = launch.arguments
         child.currentDirectoryURL = URL(fileURLWithPath: command.directory)
@@ -414,7 +427,14 @@ enum AutonomyGit {
         child.environment = environment
         ProcessSweeper.shared.begin(chat: label)
         defer { ProcessSweeper.shared.end(chat: label) }
-        do { try child.run() } catch { throw .files(error.localizedDescription) }
+        do {
+            try child.run()
+            try? pipe.fileHandleForWriting.close()
+        } catch {
+            try? pipe.fileHandleForWriting.close()
+            await drain.value
+            throw .files(error.localizedDescription)
+        }
         let group = child.processIdentifier, deadline = Date().addingTimeInterval(command.timeout)
         var failure: AutonomyVerificationFailure?, checked = settings
         while child.isRunning {
@@ -430,10 +450,32 @@ enum AutonomyGit {
             await Task.detached { try? await Task.sleep(for: .milliseconds(100)) }.value
         }
         guard await Self.confirmExit(of: child, group: group, label: label) else { throw .processesAlive }
+        await drain.value
         if let failure { throw failure }
         return Completion(status: child.terminationReason == .exit ? child.terminationStatus : 128 + child.terminationStatus, log: Self.tail(log),
                           provesTests: command.stage == .tests ? await Task.detached { (try? Data(contentsOf: log)).map { Self.provesTests(String(decoding: $0, as: UTF8.self)) } ?? false }.value : nil)
     }
+    /// Distinguishes runtime/sandbox startup crashes (e.g. `SIGABRT` before tests load, missing tool, `dyld` or `nono` errors)
+    /// from genuine test or build failures so environment crashes never burn a worker attempt.
+    nonisolated static func isEnvironmentFailure(_ completion: Completion) -> Bool {
+        guard completion.status != 0 else { return false }
+        let clean = completion.log.replacing(#/\u{1B}\[[0-9;]*m/#, with: "")
+        let explicitMarkers = [
+            "InitializeOncePerProcessInternal", "../src/node.cc:", "Abort trap:",
+            "sandbox-exec: sandbox_apply", "nono: error", "dyld[", "dyld: Library not loaded",
+            "env: npm: No such file or directory", "env: node: No such file or directory", "bad CPU type",
+        ]
+        if explicitMarkers.contains(where: clean.contains) { return true }
+        // Fatal signal exits (128 + SIGILL/SIGTRAP/SIGABRT/SIGKILL/SIGBUS/SIGSEGV/SIGSYS) without any test or compiler output.
+        let fatalSignalStatuses: Set<Int32> = [132, 133, 134, 137, 138, 139, 140]
+        guard fatalSignalStatuses.contains(completion.status) else { return false }
+        let testOrBuildMarkers = ["FAIL ", "AssertionError", "Expectation failed", "✘ Test", "Test Case ", "error: ", "failed | "]
+        return !testOrBuildMarkers.contains(where: clean.contains) && clean.firstMatch(of: #/\bTS\d{4}:/#) == nil
+    }
+    nonisolated static func failure(for completion: Completion) -> AutonomyVerificationFailure {
+        isEnvironmentFailure(completion) ? .environmentFailure(status: completion.status, log: completion.log) : .testsFailed(log: completion.log)
+    }
+
     /// The summary of a test run with at least one test, from Swift Testing, XCTest or Vitest. XCTest calls the whole run `Selected tests` when it has a filter.
     nonisolated static func provesTests(_ output: String) -> Bool {
         var followsAggregate = false
@@ -585,7 +627,7 @@ enum AutonomyGit {
         let cachePath = await Self.prepareOfflineSwiftPMCache(repository: repository, in: folder, defaultCache: swiftPMCache)
         let workspace = Workspace(stage: .tests, path: folder.path, reads: [], workerID: Self.workerID())
         let result = try await run(workspace, "/usr/bin/xcrun", Self.swiftTestArguments(filter: filter, cachePath: cachePath), timeout: Self.testTimeout, session: session)
-        guard result.status == 0 else { throw .testsFailed(log: result.log) }
+        guard result.status == 0 else { throw Self.failure(for: result) }
         guard result.provesTests ?? Self.provesTests(result.log) else { throw .noTests }
         return result.log
     }
@@ -692,7 +734,7 @@ enum AutonomyGit {
             // The default loader writes the bundled configuration into node_modules, which is read-only here.
             let result = try await run(workspace, "/usr/bin/env", ["npm"] + arguments + ["--", "--configLoader", "runner"] + (arguments == ["test"] ? filters : []),
                                        timeout: Self.projectCheckTimeout, session: session)
-            guard result.status == 0 else { throw .testsFailed(log: result.log) }
+            guard result.status == 0 else { throw Self.failure(for: result) }
             return result
         }
         let tests = try await npm(["test"])
@@ -723,7 +765,7 @@ enum AutonomyGit {
                                           environment: ["GIT_CEILING_DIRECTORIES": folder.deletingLastPathComponent().path])
         }
         let result = try await runShell(check.command, in: folder, subfolder: check.subfolder, opensNetwork: false, session: session)
-        guard result.status == 0 else { throw .testsFailed(log: result.log) }
+        guard result.status == 0 else { throw Self.failure(for: result) }
         return result.log
     }
     /// The base commit with its dependencies, made once. The user's command runs there with network, before any change of an agent exists in it.

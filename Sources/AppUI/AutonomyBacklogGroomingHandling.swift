@@ -12,8 +12,10 @@ struct AutonomyBacklogDecisionEntry: Identifiable, Equatable, Sendable {
     let spec: AutonomyTaskSpec?
     /// The file says `[ready]`, but the app did not see the user decide it.
     let isUnconfirmedReady: Bool
-    /// Only for Switchboard's own items; always `clear` in another project.
+    /// Protected-paths verdict for this item (`suspectedFromText` is only used for Switchboard itself).
     var protection = AutonomyBacklogGroomer.ProtectedPathAssessment.clear
+    /// Normalized predicted files that matched `protected-paths.json` (or universal/project protected patterns).
+    var protectedFiles: [String] = []
     var id: String { item.itemKey }
 }
 
@@ -270,10 +272,11 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
         }
         // A run that still holds its item, or a chat that works on it, already answers what to do with it.
         let resolvingKeys = Set(autonomyBacklogExecutor.runs.filter { !$0.state.releasesItem }.map(\.itemKey) + activeChats.compactMap(\.autonomyBacklogItemKey))
-        var hosts: [UUID: AutonomyProtectedPaths?] = [:]
-        for project in state.projects where groomableProject(project.id) != nil && autonomyBacklogExecutor.isSwitchboard(project) {
+        var protectedLists: [UUID: (list: AutonomyProtectedPaths?, isHost: Bool)] = [:]
+        for project in state.projects where groomableProject(project.id) != nil {
+            let isHost = autonomyBacklogExecutor.isSwitchboard(project)
             let list = await backlogProtectedPaths(project)
-            hosts.updateValue(list, forKey: project.id)
+            protectedLists[project.id] = (list, isHost)
             guard let list else { continue }
             for row in rows.values where row.projectID == project.id && !resolvingKeys.contains(row.itemKey) {
                 guard let old = row.spec, let new = AutonomyBacklogGroomer.reassessed(old, protectedPaths: list) else { continue }
@@ -288,6 +291,7 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
         runtime.candidates = [:]; runtime.regroomCandidates = [:]
         for project in state.projects where groomableProject(project.id) != nil {
             let chatTitles = Set(activeChats.filter { $0.projectID == project.id && !$0.isCoordinator && !$0.isWakeupAudit }.map { Self.backlogTitleKey($0.title) })
+            let protectedInfo = protectedLists[project.id]
             for (key, items) in runtime.snapshots[project.id]?.items.groupedByKey() ?? [] {
                 let item = items[0]
                 if items.count > 1 || item.duplicateTitle {
@@ -300,13 +304,14 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
                 guard !item.pendingClose else { continue }
                 let row = rows[key].flatMap { $0.covers(item.contentHash) ? $0 : nil }
                 guard row?.routedToCoordinatorAt == nil else { continue }
-                let protection = hosts[project.id].map {
-                    AutonomyBacklogGroomer.protectedPathAssessment(item: (item.title, item.details), spec: row?.spec, protectedPaths: $0, isHost: true)
+                let protection = protectedInfo.map {
+                    AutonomyBacklogGroomer.protectedPathAssessment(item: (item.title, item.details), spec: row?.spec, protectedPaths: $0.list, isHost: $0.isHost)
                 } ?? .clear
+                let matchedProtected = AutonomyBacklogGroomer.matchedProtectedFiles(row?.spec?.predictedFiles ?? [], protectedPaths: protectedInfo?.list)
                 let titleKey = Self.backlogTitleKey(item.title)
                 let isBeingResolved = resolvingKeys.contains(key) || (titleKey.count >= Self.minimumMatchedTitleLength && chatTitles.contains(titleKey))
                 let hasQuestions = !(row?.spec?.decisionQuestions.isEmpty ?? true)
-                if hosts[project.id] != nil, !isBeingResolved, item.fileTag == .raw, let row, let spec = row.spec, row.phase == .groomed, row.statusProvenance == .fileTag,
+                if protectedInfo?.isHost == true, !isBeingResolved, item.fileTag == .raw, let row, let spec = row.spec, row.phase == .groomed, row.statusProvenance == .fileTag,
                    row.attemptCount < AutonomyLedger.maximumGroomingAttempts, spec.isOutdated && spec.predictedFiles.isEmpty || protection == .suspectedFromText {
                     runtime.regroomCandidates[project.id, default: []].append(item)
                 }
@@ -317,17 +322,22 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
                         runtime.candidates[project.id, default: []].append(item)
                     }
                 case .ready where row?.statusProvenance == .groomerReadyLight:
-                    autoReady.append(AutonomyBacklogDecisionEntry(projectID: project.id, projectName: project.name, item: item, spec: row?.spec, isUnconfirmedReady: false))
+                    if protection == .confirmedProtected {
+                        decisions.append(AutonomyBacklogDecisionEntry(projectID: project.id, projectName: project.name, item: item, spec: row?.spec,
+                                                                      isUnconfirmedReady: false, protection: protection, protectedFiles: matchedProtected))
+                    } else {
+                        autoReady.append(AutonomyBacklogDecisionEntry(projectID: project.id, projectName: project.name, item: item, spec: row?.spec, isUnconfirmedReady: false))
+                    }
                 case .needsDecision where item.fileTag != nil && !isBeingResolved:
                     let entry = AutonomyBacklogDecisionEntry(projectID: project.id, projectName: project.name, item: item, spec: row?.spec,
-                                                             isUnconfirmedReady: item.fileTag == .ready, protection: protection)
+                                                             isUnconfirmedReady: item.fileTag == .ready, protection: protection, protectedFiles: matchedProtected)
                     switch item.fileTag {
                     case .needsDecision: decisions.append(entry)
-                    // Hidden here, but still not allowed to run: the executor asks `effectiveStatus` itself.
-                    case .ready where hasQuestions: decisions.append(entry)
+                    // Hidden here unless it has questions or hits protected paths: the executor asks `effectiveStatus` itself.
+                    case .ready where hasQuestions || protection == .confirmedProtected: decisions.append(entry)
                     // An item that is prepared again stays visible meanwhile.
                     case .raw where row?.phase == .groomed || row?.phase == .grooming:
-                        if row?.statusProvenance == .groomerReady { ready.append(entry) }
+                        if row?.statusProvenance == .groomerReady && protection != .confirmedProtected { ready.append(entry) }
                         // The user took it back from auto-ready to decide about it (`demoteAutoReadyBacklogItem`).
                         // The executor never starts one with protected files, so only the user can.
                         else if hasQuestions || row?.statusProvenance == .userUI || protection == .confirmedProtected { decisions.append(entry) }

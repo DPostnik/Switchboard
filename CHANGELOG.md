@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fix Node 24 `SIGABRT` in `AutonomyVerificationRunner` under `nono` by piping stdout/stderr into `output.log` instead of passing an ungranted log file descriptor, and classify verification environment crashes separately from `testsFailed` without burning worker attempts or looping.
+
+- Surface predicted and actual protected-path files with lock indicators and one-click "Run via Coordinator" in Backlog Decisions and Overview, route protected-path tasks before quarantine, and prevent automatic or accidental retries of `protectedPathViolation` runs while item and policy are unchanged.
+
 - Fixed phone and web access staying off until a manual restart after an expired token, a locked Keychain or a failed launch, and My Chrome staying disconnected after a Mac or Switchboard restart; one click on Reconnect in the extension popup is now enough. Update the extension files in Settings > Browser > My Chrome and reload the extension in Chrome.
 - Fixed autonomous backlog runs stalling behind unreviewed branches: waiting branches no longer deadlock unpredicted items, auto-reconcile ignores folded `changelog.d/` fragments when detecting landed changes, and the executor now logs per-item gate decisions.
 - Documented Phase 1 Web UX inventory of all 12 current phone and browser screens, user workflows, redesign decisions, and 23 PNG screenshots (`media/web-inventory/`) in `design/WEB_UX_INVENTORY.md`.

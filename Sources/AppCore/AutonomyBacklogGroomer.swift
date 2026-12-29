@@ -192,19 +192,34 @@ public enum AutonomyBacklogGroomer {
         return touchesProtectedPaths(pathsNamed(in: [item.title, item.details ?? ""].joined(separator: "\n")), protectedPaths) ? .suspectedFromText : .clear
     }
 
-    /// Judges the files of an outdated spec again, without a model. Nil when nothing is outdated, or when only a new preparation can name the files.
+    /// Judges the files of an outdated spec or one newly covered by `protectedPaths` again, without a model.
+    /// Nil when nothing changed, or when only a new preparation can name the files.
     public static func reassessed(_ spec: AutonomyTaskSpec, protectedPaths: AutonomyProtectedPaths) -> AutonomyTaskSpec? {
-        guard spec.isOutdated, !spec.predictedFiles.isEmpty else { return nil }
-        var spec = spec
+        guard !spec.predictedFiles.isEmpty else { return nil }
         // The old verdict may rest on a file that was refused and is not in the spec, so it is never taken back.
-        spec.touchesProtectedPaths = spec.touchesProtectedPaths || touchesProtectedPaths(spec.predictedFiles, protectedPaths)
+        let touches = spec.touchesProtectedPaths || touchesProtectedPaths(spec.predictedFiles, protectedPaths)
+        guard spec.isOutdated || touches != spec.touchesProtectedPaths else { return nil }
+        var spec = spec
+        spec.touchesProtectedPaths = touches
         spec.specVersion = AutonomyTaskSpec.currentSpecVersion
         return spec
     }
 
+    /// Predicted paths that intersect `protectedPaths`, normalized and deduplicated in their original order.
+    public static func matchedProtectedFiles(_ paths: [String], protectedPaths: AutonomyProtectedPaths?) -> [String] {
+        guard let protectedPaths else { return [] }
+        var matched: [String] = []
+        for path in paths {
+            let normalized = OverviewModule.components(path)?.joined(separator: "/") ?? path
+            if protectedPaths.pattern(covering: normalized) != nil, !matched.contains(normalized) {
+                matched.append(normalized)
+            }
+        }
+        return matched
+    }
+
     private static func touchesProtectedPaths(_ paths: [String], _ list: AutonomyProtectedPaths?) -> Bool {
-        guard let list else { return false }
-        return paths.contains { list.pattern(covering: OverviewModule.components($0)?.joined(separator: "/") ?? $0) != nil }
+        !matchedProtectedFiles(paths, protectedPaths: list).isEmpty
     }
     /// Words with a dot or a slash, without the punctuation around them and a line number behind them.
     private static func pathsNamed(in text: String) -> [String] {

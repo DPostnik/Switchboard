@@ -159,9 +159,13 @@ struct AutonomyDecisionsModalView: View {
     }
 
     /// Unlike `OverviewChip`, a long name is cut instead of pushing the others away.
-    private func pill(_ text: String, ink: Color = AppPalette.inkSoft, fill: Color = AppPalette.subtle) -> some View {
-        Text(verbatim: text).font(.ui(.caption).weight(.medium)).foregroundStyle(ink).lineLimit(1).truncationMode(.middle)
-            .padding(.horizontal, .ui(8)).padding(.vertical, .ui(2)).background(fill, in: Capsule()).help(Text(verbatim: text))
+    private func pill(_ text: String, systemImage: String? = nil, ink: Color = AppPalette.inkSoft, fill: Color = AppPalette.subtle) -> some View {
+        HStack(spacing: .ui(4)) {
+            if let systemImage { Image(systemName: systemImage).font(.ui(.caption2)) }
+            Text(verbatim: text).font(.ui(.caption).weight(.medium)).lineLimit(1).truncationMode(.middle)
+        }
+        .foregroundStyle(ink)
+        .padding(.horizontal, .ui(8)).padding(.vertical, .ui(2)).background(fill, in: Capsule()).help(Text(verbatim: text))
     }
 
     private func projectName(_ incident: AutonomyIncident) -> String { incident.projectID.flatMap(model.project)?.name ?? "Switchboard" }
@@ -191,6 +195,7 @@ struct AutonomyDecisionsModalView: View {
             }
         }
         let badges = AutonomyDecisionsView.badges(entry), files = entry.spec?.predictedFiles ?? []
+        let protectedSet = Set(entry.protectedFiles)
         if !badges.isEmpty || !files.isEmpty {
             VStack(alignment: .leading, spacing: .ui(6)) {
                 if !badges.isEmpty {
@@ -198,7 +203,17 @@ struct AutonomyDecisionsModalView: View {
                 }
                 if !files.isEmpty {
                     Text(L10n.text("Файлы", "Files")).font(.ui(.caption).weight(.semibold)).foregroundStyle(AppPalette.muted)
-                    WrapLayout(spacing: .ui(6)) { ForEach(files, id: \.self) { pill($0) } }
+                    WrapLayout(spacing: .ui(6)) {
+                        ForEach(files, id: \.self) { file in
+                            if protectedSet.contains(file) {
+                                pill(file, systemImage: "lock.fill", ink: AppPalette.attentionInk, fill: AppPalette.attentionWash)
+                                    .help(L10n.text("Защищённый файл: автономный агент не может менять его без пользователя.",
+                                                    "Protected file: an autonomous agent cannot change it without the user."))
+                            } else {
+                                pill(file)
+                            }
+                        }
+                    }
                 }
             }
         }

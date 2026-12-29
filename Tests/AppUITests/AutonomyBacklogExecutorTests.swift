@@ -385,10 +385,45 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         try await fixture.start()
         let run = try await fixture.reach(.quarantined)
         try await fixture.look()
-        #expect(run.quarantineReason == .protectedPathsPredicted && executor.runs.count == 1 && fixture.worked.isEmpty)
+        #expect(run.quarantineReason == .protectedPathsPredicted && run.clonePath == nil && executor.runs.count == 1 && fixture.worked.isEmpty)
+        #expect(run.lastFailureDetail?.contains("AGENTS.md") == true)
         #expect(!executor.waiting.contains { $0.itemKey == routed.itemKey })
         let own = Run(itemKey: routed.itemKey, projectID: fixture.project.id, contentHash: routed.contentHash, baseBranch: "main", baseSHA: fixture.base, createdAt: Date())
         #expect(try await fixture.ledger.claimBacklogRun(own) == .notConfirmed)
+        // A run quarantined for predicted protected files can be handed directly to the coordinator without retrying into quarantine again.
+        let routedRun = try await executor.routeQuarantinedRunToCoordinator(run.runID)
+        #expect(!routedRun && executor.runs.isEmpty)
+        #expect(try await fixture.ledger.backlogWorkItem(key: run.itemKey)?.routedToCoordinatorAt != nil)
+        await fixture.finish()
+    }
+
+    @Test func protectedPathViolationSurfacesOnceRefusesRetryAndRoutesToCoordinator() async throws {
+        let fixture = try await Fixture(["TouchProtected"]), executor = fixture.executor
+        let row = try await fixture.confirm("TouchProtected", files: ["Sources/AppCore/Normal.swift"])
+        fixture.work = { run in
+            let clone = try #require(run.clonePath)
+            try Data("changed\n".utf8).write(to: URL(fileURLWithPath: clone).appendingPathComponent("AGENTS.md"))
+            return .finished
+        }
+        try await fixture.start()
+        let run = try await fixture.reach(.quarantined)
+        #expect(run.quarantineReason == .protectedPathViolation)
+        #expect(run.lastFailureDetail?.contains("AGENTS.md") == true)
+        #expect(fixture.worked.count == 1)
+
+        // Surfaced once to Overview and never relaunched automatically while item & policy are unchanged.
+        let episodeKey = "protected-path-violation:\(row.itemKey):\(row.contentHash)"
+        let event = try #require(try await fixture.ledger.overviewEvent(episodeKey: episodeKey))
+        #expect(event.detail?.contains("AGENTS.md") == true)
+        try await fixture.look()
+        try await fixture.look()
+        #expect(fixture.worked.count == 1 && executor.runs.count == 1)
+
+        // Retrying unchanged item is refused; user routes it to Coordinator instead.
+        await #expect(throws: Failure.protectedFiles) { try await executor.retryRun(run.runID) }
+        let routedRun = try await executor.routeQuarantinedRunToCoordinator(run.runID)
+        #expect(!routedRun && executor.runs.isEmpty)
+        #expect(try await fixture.ledger.backlogWorkItem(key: run.itemKey)?.routedToCoordinatorAt != nil)
         await fixture.finish()
     }
 

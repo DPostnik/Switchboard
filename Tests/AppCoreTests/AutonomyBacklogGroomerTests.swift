@@ -218,6 +218,11 @@ private typealias Groomer = AutonomyBacklogGroomer
         #expect(again.touchesProtectedPaths && !again.isOutdated && Groomer.reassessed(again, protectedPaths: paths) == nil)
         #expect(Groomer.reassessed(.init(summary: "S", predictedFiles: ["Sources/A.swift"]), protectedPaths: paths)?.touchesProtectedPaths == false)
         #expect(Groomer.reassessed(.init(summary: "S"), protectedPaths: paths) == nil)
+        // A current-version spec whose predicted files now intersect an updated protected-paths list is also updated without a model.
+        let newlyProtected = try #require(Groomer.reassessed(.init(summary: "S", predictedFiles: ["Sources/A.swift", "./Package.swift"], touchesProtectedPaths: false, specVersion: AutonomyTaskSpec.currentSpecVersion), protectedPaths: paths))
+        #expect(newlyProtected.touchesProtectedPaths && Groomer.reassessed(newlyProtected, protectedPaths: paths) == nil)
+        #expect(Groomer.matchedProtectedFiles(["Sources/A.swift", "./Package.swift", "Package.swift", "scripts/test.sh"], protectedPaths: paths) == ["Package.swift", "scripts/test.sh"])
+        #expect(Groomer.matchedProtectedFiles(["Sources/A.swift"], protectedPaths: nil).isEmpty)
         let old = try JSONDecoder().decode(AutonomyTaskSpec.self, from: Data(#"{"summary":"S","predictedFiles":[],"touchedModules":[],"decisionQuestions":[],"keychainHints":[],"requiresDevEnvFiles":false,"touchesProtectedPaths":false}"#.utf8))
         #expect(old.specVersion == nil && old.isOutdated)
     }

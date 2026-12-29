@@ -434,7 +434,9 @@ private let everyStatus = """
         fixture.answer { _ in Outcome(action: .groomed, summary: "Pin\nit", predictedFiles: ["Package.swift"], effort: "light") }
         try await fixture.enable()
         let entry = try #require(fixture.runtime.decisions.first)
-        #expect(entry.protection == .confirmedProtected && AutonomyDecisionsView.badges(entry, language: .english) == ["Protected files"] && fixture.runtime.groomerReady.isEmpty)
+        #expect(entry.protection == .confirmedProtected && entry.protectedFiles == ["Package.swift"] && AutonomyDecisionsView.badges(entry, language: .english) == ["Protected files"] && fixture.runtime.groomerReady.isEmpty)
+        #expect(OverviewCoordinator.protectedItemText(entry, note: nil, language: .english).contains("Protected files: Package.swift"))
+        #expect(OverviewCoordinator.protectedItemText(entry, note: nil, language: .russian).contains("Защищённые файлы: Package.swift"))
 
         // Nothing is lost while the coordinator cannot take it.
         let boss = try #require(model.state.chats.firstIndex { $0.isCoordinator }), session = model.state.chats[boss].nativeSession
@@ -487,6 +489,28 @@ private let everyStatus = """
         let failed = try #require(try await fixture.row("Empty 1"))
         #expect(failed.spec?.summary == "S" && failed.phase == .groomed)
         #expect(try await fixture.row("Empty 3")?.spec?.specVersion == 2)
+        await fixture.remove()
+    }
+
+    @Test func readyAndNonHostItemsWithProtectedFilesSurfaceInDecisions() async throws {
+        // Non-host project with a `[ready]` file tag whose predicted files hit universal protected paths (`AGENTS.md`).
+        let fixture = try await Fixture("- [ ] **ReadyProtected** [ready]\n- [ ] **RawProtected** [raw]\n"), model = fixture.model
+        try await fixture.pass()
+        for title in ["ReadyProtected", "RawProtected"] {
+            var row = try #require(try await fixture.row(title))
+            row.phase = .groomed; row.groomedAt = Date()
+            row.backlogStatus = title == "RawProtected" ? .ready : .needsDecision
+            row.statusProvenance = title == "RawProtected" ? .groomerReadyLight : .fileTag
+            row.spec = .init(summary: "S", predictedFiles: ["AGENTS.md"], touchesProtectedPaths: false, effort: "light", specVersion: AutonomyTaskSpec.currentSpecVersion)
+            try await fixture.ledger.upsertBacklogWorkItem(row)
+        }
+        await model.refreshBacklogDecisions()
+        #expect(Set(fixture.runtime.decisions.map(\.item.title)) == ["ReadyProtected", "RawProtected"])
+        #expect(fixture.runtime.autoReadyLight.isEmpty && fixture.runtime.groomerReady.isEmpty)
+        for entry in fixture.runtime.decisions {
+            #expect(entry.protection == .confirmedProtected && entry.protectedFiles == ["AGENTS.md"])
+            #expect(AutonomyDecisionsView.badges(entry, language: .english).contains("Protected files"))
+        }
         await fixture.remove()
     }
 

@@ -289,8 +289,40 @@ private let realHelper: ExternalSandboxHelper? = {
         #expect(commands == [["npm", "test", "--", "--configLoader", "runner"]])
         fixture.runner.execute = { command in .init(status: command.arguments.contains("build") ? 2 : 0, log: " Tests  1 passed (1)") }
         await #expect(throws: Failure.testsFailed(log: " Tests  1 passed (1)")) { try await fixture.runner.runWebChecks(plain) }
+        // A runtime/sandbox abort (e.g. Node 24 SIGABRT in init) is classified as an environment failure, not testsFailed.
+        fixture.runner.execute = { _ in .init(status: 134, log: "") }
+        await #expect(throws: Failure.environmentFailure(status: 134, log: "")) { try await fixture.runner.runWebChecks(plain) }
         fixture.model.state.projects[0].accessPresets?.removeAll { $0 == "node" }
         await #expect(throws: Failure.notAllowed("node")) { try await fixture.runner.runWebChecks(plain) }
+        await fixture.finish()
+    }
+
+    @Test func environmentFailuresAreClassifiedSeparatelyFromTestFailures() {
+        #expect(Runner.isEnvironmentFailure(.init(status: 134, log: "")))
+        #expect(Runner.isEnvironmentFailure(.init(status: 134, log: "Abort trap: 6")))
+        #expect(Runner.isEnvironmentFailure(.init(status: 1, log: "dyld[123]: Library not loaded: libnode.137.dylib")))
+        #expect(Runner.isEnvironmentFailure(.init(status: 1, log: "nono: error: sandbox failed")))
+        #expect(Runner.isEnvironmentFailure(.init(status: 127, log: "env: npm: No such file or directory")))
+        #expect(!Runner.isEnvironmentFailure(.init(status: 0, log: "")))
+        #expect(!Runner.isEnvironmentFailure(.init(status: 1, log: "FAIL src/a.test.ts\nAssertionError: expected 1 to be 2")))
+        #expect(!Runner.isEnvironmentFailure(.init(status: 134, log: "✘ Test example failed\nExpectation failed")))
+        #expect(Runner.failure(for: .init(status: 134, log: "")) == .environmentFailure(status: 134, log: ""))
+        #expect(Runner.failure(for: .init(status: 1, log: "FAIL src/a.test.ts")) == .testsFailed(log: "FAIL src/a.test.ts"))
+    }
+
+    @Test func verificationProcessesInheritPipeStdioNotUngrantedLogFile() async throws {
+        let fixture = try await RunnerFixture()
+        let check = AutonomyProjectCheck(
+            projectID: fixture.model.state.projects[0].id,
+            repository: fixture.repair.repository.path,
+            subfolder: nil,
+            baseSHA: fixture.repair.base,
+            tree: nil,
+            command: "\(fixturePython) -c 'import os, stat, sys; assert stat.S_ISFIFO(os.fstat(1).st_mode) and stat.S_ISFIFO(os.fstat(2).st_mode); print(\"pipe-stdout\"); print(\"pipe-stderr\", file=sys.stderr)'",
+            prepareCommand: nil
+        )
+        let log = try await fixture.runner.runProjectCheck(check)
+        #expect(log.contains("pipe-stdout") && log.contains("pipe-stderr"))
         await fixture.finish()
     }
 

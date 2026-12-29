@@ -483,7 +483,7 @@ public enum AutonomyBacklogExecutionState: String, Codable, Hashable, Sendable, 
 public enum AutonomyBacklogQuarantineReason: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
     case protectedPathsPredicted, protectedPathViolation, narrowAccessRequired, pendingAction, userTookOver
     case cloneTampered, unsafeFiles, directChangelogEdit, realDiffConflict, mergeConflict
-    case diffTooLarge, diffTooLargeForAutoPublish, autoReadyScopeExceeded, testsFailed, verifyTimedOut, evaluationRejected
+    case diffTooLarge, diffTooLargeForAutoPublish, autoReadyScopeExceeded, testsFailed, verificationEnvironmentFailed, verifyTimedOut, evaluationRejected
     case attemptsSpent, preparingFailed, uncertainOutcome, interruptedByRestart, mainKeepsMoving, watchdogRolledBack, revertedByUser, quotaUnknown
     /// Also a run that this build cannot read.
     case unknown
@@ -505,6 +505,7 @@ public enum AutonomyBacklogQuarantineReason: String, Codable, Hashable, Sendable
         case .diffTooLargeForAutoPublish: L10n.text("Изменений слишком много для автоматической публикации.", "The changes are too large to publish automatically.", language: language)
         case .autoReadyScopeExceeded: L10n.text("Авто-ready задача изменила больше 5 файлов и переведена на решение пользователя.", "The auto-ready task changed more than 5 files and waits for your decision.", language: language)
         case .testsFailed: L10n.text("Проверки не прошли.", "The checks failed.", language: language)
+        case .verificationEnvironmentFailed: L10n.text("Среда проверки завершилась аварийно. Попытка агента не потрачена.", "The verification environment failed. No worker attempt was spent.", language: language)
         case .verifyTimedOut: L10n.text("Проверки не закончились вовремя.", "The checks did not finish in time.", language: language)
         case .evaluationRejected: L10n.text("Независимая проверка отклонила изменения.", "The independent review rejected the changes.", language: language)
         case .attemptsSpent: L10n.text("Попытки выполнить задачу без пользователя исчерпаны.", "No attempts to do the task without the user are left.", language: language)

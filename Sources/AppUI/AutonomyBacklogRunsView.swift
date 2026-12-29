@@ -222,7 +222,12 @@ struct AutonomyBacklogRunsView: View {
                     .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id) || run.revertNonce != nil).fixedSize()
                     .help(L10n.text("Сначала проверит, не дошла ли прошлая публикация.", "First checks whether the earlier publication arrived."))
             }
-            if run.state.isRetryable {
+            if run.state == .quarantined && (run.quarantineReason == .protectedPathsPredicted || run.quarantineReason == .protectedPathViolation) {
+                Button(L10n.text("Запустить через координатора", "Run via Coordinator")) { perform(id) { _ = try await executor.routeQuarantinedRunToCoordinator(id) } }
+                    .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id)).fixedSize()
+                    .help(L10n.text("Задача меняет защищённые файлы, поэтому сама она не запустится. Координатор получит её и подготовит запуск.",
+                                    "The item changes protected files, so it does not start by itself. The coordinator gets it and prepares the launch."))
+            } else if run.state.isRetryable {
                 Button(Self.retryTitle(run)) { perform(id) { try await executor.retryRun(id) } }
                     .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id)).fixedSize()
                     .help(L10n.text("Начнёт заново в новой копии от текущей основной ветки.", "Starts again in a new checkout from the current base branch."))

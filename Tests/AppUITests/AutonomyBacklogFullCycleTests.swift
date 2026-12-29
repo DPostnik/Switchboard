@@ -375,6 +375,21 @@ private typealias State = AutonomyBacklogExecutionState
         await fixture.finish()
     }
 
+    @Test func webEnvironmentFailureQuarantinesWithoutBurningWorkerAttemptOrLooping() async throws {
+        let fixture = try await Fixture()
+        fixture.edits = Fixture.webEdits; fixture.stages.webFailure = .environmentFailure(status: 134, log: "")
+        fixture.model.state.projects[0].accessPresets = ["github", "node"]
+        try await fixture.confirm(files: ["Web/src/value.ts"])
+        try await fixture.start()
+        let run = try await fixture.reach(.quarantined)
+        try await fixture.look()
+        try await fixture.look()
+        #expect(run.quarantineReason == .verificationEnvironmentFailed)
+        #expect(run.lastFailureDetail?.contains("134") == true)
+        #expect(fixture.worked == 1 && fixture.stages.log == ["web"])
+        await fixture.finish()
+    }
+
     @Test func dependenciesThatChangedBeforeThePublicationStopIt() async throws {
         let fixture = try await Fixture()
         fixture.edits = Fixture.webEdits; fixture.stages.webBuildFailure = .nodeModulesMismatch

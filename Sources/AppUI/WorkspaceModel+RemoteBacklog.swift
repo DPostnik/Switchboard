@@ -77,8 +77,11 @@ extension WorkspaceModel {
             return RemoteBacklogCard(id: item.id, category: category, tag: L10n.text("Слито локально", "Merged locally", language: language), title: merge.title,
                                      detail: L10n.text("Ветка есть только на этом Mac. Отправь её там.", "The branch is only on this Mac. Push it there.", language: language), chips: [merge.branch], digest: merge.commit)
         case .stopped(let run):
+            let actions: [RemoteBacklogCard.Action] = run.state == .quarantined
+                && (run.quarantineReason == .protectedPathsPredicted || run.quarantineReason == .protectedPathViolation)
+                ? [.coordinator] : (run.state.isRetryable ? [.retry] : [])
             return RemoteBacklogCard(id: item.id, category: category, tag: View.stateTitle(run.state, language: language), title: executor.title(of: run), detail: View.stopReason(run, language: language),
-                                     chips: run.isSupersededContent ? [View.supersededTitle(language: language)] : [], digest: run.state.rawValue, actions: run.state.isRetryable ? [.retry] : [],
+                                     chips: run.isSupersededContent ? [View.supersededTitle(language: language)] : [], digest: run.state.rawValue, actions: actions,
                                      busy: executor.acting.contains(run.runID) ? true : nil, chatID: run.chatID)
         }
     }
@@ -131,6 +134,7 @@ extension WorkspaceModel {
         case (.active(let entry)?, .confirm): return { try await executor.confirmWaitingItem(entry.id) }
         case (.ready(let branch)?, .deliver): return { try await AutonomyBacklogRunsView.deliver(branch, confirmed: true, executor: executor) }
         case (.stopped(let run)?, .retry): return { try await executor.retryRun(run.runID) }
+        case (.stopped(let run)?, .coordinator): return { _ = try await executor.routeQuarantinedRunToCoordinator(run.runID) }
         default: throw RemoteFailure.invalidCommand
         }
     }
