@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Removed the "Remove the chat's worktree?" confirmation alert on chat archive and delete, so worktree chats never open a blocking macOS modal; the worktree and its branch stay on disk.
+
 - Added Bors-style release train batching (`train-run`, `--commit-message` opt-in with `--solo` opt-out) and automated culprit finding (infra/flake/base-health checks, fast-path eviction, parallel 2-slot binary split, and mandatory final combined verification on `HEAD`) in the verification queue (SQLite schema v3 with fail-fast version gate).
 
 - Enabled autonomous backlog deployment trains (`Owner.backlogTrain`) that group up to `maxBatchSize` compatible Switchboard branches into one build and one restart, with single out-of-process watchdog rollback (`reverted`) or critical Overview escalation (`escalated`) on soak failure, and raised `maxPendingBranchReady` to 6 on high-tier Macs (4 medium, 2 low).

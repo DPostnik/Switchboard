@@ -49,7 +49,6 @@ import Foundation
     private var wake: (at: Date, task: Task<Void, Never>)?
     private var evaluator: AgentGenerationRunner?
     private var runs: [UUID: AutonomyFixRun] = [:]
-    func ownsWorktree(at path: String) -> Bool { runs.values.contains { $0.worktreePath == path } }
     /// Set once the runs of earlier starts are loaded and settled.
     private(set) var started = false
     /// The worker's chat asked for a decision, which nobody may give in the user's place.

@@ -552,13 +552,8 @@ import AppCore
         await fixture.finish()
     }
 
-    @Test(.tags(.critical)) func pendingRestartDismissesWorktreeOffersAndSurfacesBlockingModals() async throws {
+    @Test(.tags(.critical)) func pendingRestartSurfacesBlockingModals() async throws {
         let fixture = try await RestartDeadlockFixture(), model = fixture.model
-        let project = try #require(model.state.projects.first)
-        model.worktreeRemovalOffers = [
-            WorktreeRemovalOffer(chatTitle: "Chat", worktree: ChatWorktree(path: fixture.root.path, branch: "switchboard/test"), projectPath: project.path)
-        ]
-
         var modalOpen = true
         var alertDismissCalls = 0
         var terminateCalls = 0
@@ -571,9 +566,8 @@ import AppCore
 
         fixture.restart.enqueueRestart(now: fixture.start)
         fixture.restart.restartIfIdle(now: fixture.start.addingTimeInterval(2))
-        // Non-destructive worktree offers are dismissed, but the remaining open modal blocks termination
+        // Non-destructive alert sheets are dismissed, but the remaining open modal blocks termination
         // and is surfaced in blockers while mobile Web stays on `.pending` (never `.restarting`).
-        #expect(model.worktreeRemovalOffers.isEmpty)
         #expect(alertDismissCalls == 1)
         #expect(fixture.restart.blockers.contains(AppRestartController.modalBlockerText))
         #expect(model.mobileRemote.restart == .pending)

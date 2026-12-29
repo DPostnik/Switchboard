@@ -139,8 +139,6 @@ struct ChatRunState: Equatable {
     @Published var newChatWorkspaces: [UUID: NewChatWorkspace] = [:]
     /// A new chat's worktree is being created; sending waits for it.
     @Published var creatingWorktree = false
-    /// Worktrees of archived or deleted chats waiting for the user's answer.
-    @Published var worktreeRemovalOffers: [WorktreeRemovalOffer] = []
     var worktrees = GitWorktrees()
     /// Chat ID -> PID of its running Chrome for Testing; refreshed by `startBrowserActivityMonitor`.
     @Published var runningBrowserChats: [String: Int32] = [:] {
@@ -1927,7 +1925,6 @@ struct ChatRunState: Equatable {
             loadedThreads.remove(id)
             if archived { cancelTurnCheck(id) }
             if archived {
-                offerWorktreeRemoval(state.chats[index])
                 if let projectPath = project(state.chats[index].projectID)?.path {
                     verificationObserver.cleanupOrphanedWaitlist(for: state.chats[index], projectPath: projectPath)
                 }
@@ -1986,7 +1983,6 @@ struct ChatRunState: Equatable {
                     _ = BrowserProfileStore().pruneDeletedSession(session)
                 }
             }
-            offerWorktreeRemoval(removed)
             if let projectPath = project(removed.projectID)?.path {
                 verificationObserver.cleanupOrphanedWaitlist(for: removed, projectPath: projectPath)
             }
@@ -3476,7 +3472,7 @@ struct ChatRunState: Equatable {
         return [
             watch($configuringBrowserChats, "configuringBrowserChats"), watch($newChatBrowserProfiles, "newChatBrowserProfiles"),
             watch($newChatRoles, "newChatRoles"), watch($newChatAddOns, "newChatAddOns"), watch($newChatWorkspaces, "newChatWorkspaces"), watch($creatingWorktree, "creatingWorktree"),
-            watch($worktreeRemovalOffers, "worktreeRemovalOffers"), watch($runningBrowserChats, "runningBrowserChats"),
+            watch($runningBrowserChats, "runningBrowserChats"),
             watch($composerFocusRequest, "composerFocusRequest"), watch($state, "state"), watch($projectID, "projectID"),
             watch($chatID, "chatID"), watch($showingArchive, "showingArchive"), watch($archiveViewingChat, "archiveViewingChat"),
             watch($archiveSummaries, "archiveSummaries"),

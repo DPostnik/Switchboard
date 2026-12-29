@@ -13,14 +13,6 @@ enum NewChatWorkspace: Hashable {
     case worktree(ChatWorktree)
 }
 
-/// A worktree whose chat was archived or deleted; the user decides whether it goes.
-struct WorktreeRemovalOffer: Identifiable, Equatable {
-    let chatTitle: String
-    let worktree: ChatWorktree
-    let projectPath: String
-    var id: String { worktree.path }
-}
-
 enum WorktreeText {
     static let symbol = "square.on.square"
 
@@ -127,56 +119,6 @@ enum WorktreeText {
         }
     }
 
-    /// After archiving or deleting a chat: offers to remove its worktree when the app created it under its own
-    /// folder, it still exists and no other chat uses it. Autonomous backlog/incident clones and worktrees are
-    /// lifecycle-managed by the autonomy engines and never trigger the manual removal prompt.
-    func offerWorktreeRemoval(_ chat: Chat) {
-        guard let worktree = chat.worktree,
-              !isAutonomyManagedWorktree(chat, worktree: worktree),
-              worktrees.contains(worktree.path),
-              FileManager.default.fileExists(atPath: worktree.path),
-              !state.chats.contains(where: { $0.id != chat.id && $0.worktree?.path == worktree.path }),
-              !worktreeRemovalOffers.contains(where: { $0.worktree.path == worktree.path }),
-              let project = state.projects.first(where: { $0.id == chat.projectID }) else { return }
-        worktreeRemovalOffers.append(WorktreeRemovalOffer(chatTitle: chat.title, worktree: worktree, projectPath: project.path))
-    }
-
-    private func isAutonomyManagedWorktree(_ chat: Chat, worktree: ChatWorktree) -> Bool {
-        if chat.autonomyBacklogItemKey != nil || chat.autonomyIncidentID != nil { return true }
-        if autonomyBacklogExecutor.runs.contains(where: { $0.clonePath == worktree.path }) { return true }
-        if autonomyEngine.ownsWorktree(at: worktree.path) { return true }
-        return false
-    }
-
-    /// Dismisses pending manual worktree removal prompts without deleting any worktree on disk so an unattended
-    /// restart is not blocked by an open alert sheet.
-    @discardableResult func dismissWorktreeRemovalOffersForRestart() -> Bool {
-        guard !worktreeRemovalOffers.isEmpty else { return false }
-        let count = worktreeRemovalOffers.count
-        worktreeRemovalOffers.removeAll()
-        AppLog.lifecycle.notice("Dismissed \(count, privacy: .public) pending worktree removal prompt(s) for restart (keeping worktrees)")
-        return true
-    }
-
-    func answerWorktreeRemoval(_ offer: WorktreeRemovalOffer, remove: Bool) {
-        worktreeRemovalOffers.removeAll { $0.id == offer.id }
-        guard remove else { return }
-        let engine = worktrees
-        Task {
-            let outcome = await Task.detached { await engine.remove(offer.worktree, projectPath: offer.projectPath) }.value
-            switch outcome {
-            case .removed:
-                worktreeLog.info("Removed worktree \(offer.worktree.path, privacy: .public)")
-                gitStatus.refresh(offer.projectPath)
-            case .keptWithChanges(let detail):
-                error = L10n.text("В worktree есть незакоммиченные изменения, он оставлен: \(offer.worktree.path)",
-                                  "The worktree has uncommitted changes and was kept: \(offer.worktree.path)") + "\n" + detail
-            case .refused(let detail):
-                error = L10n.text("Worktree не удалён: ", "The worktree was not removed: ") + detail
-            }
-        }
-    }
-
     func revealWorktree(_ worktree: ChatWorktree) {
         if FileManager.default.fileExists(atPath: worktree.path) {
             NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: worktree.path)
@@ -214,24 +156,5 @@ struct NewChatWorkspaceChip: View {
         Toggle(WorktreeText.choice(workspace), isOn: Binding(
             get: { model.newChatWorkspaces[project.id] == workspace },
             set: { if $0 { model.newChatWorkspaces[project.id] = workspace } }))
-    }
-}
-
-/// Asks once per archived or deleted chat whether its worktree goes; git refuses a worktree with changes.
-struct WorktreeRemovalAlert: ViewModifier {
-    @ObservedObject var model: WorkspaceModel
-
-    func body(content: Content) -> some View {
-        let offer = model.worktreeRemovalOffers.first
-        content.alert(L10n.text("Удалить worktree чата?", "Remove the chat's worktree?"),
-                      isPresented: Binding(get: { offer != nil }, set: { if !$0, let offer { model.answerWorktreeRemoval(offer, remove: false) } }),
-                      presenting: offer) { offer in
-            Button(L10n.text("Удалить worktree", "Remove worktree"), role: .destructive) { model.answerWorktreeRemoval(offer, remove: true) }
-            Button(L10n.text("Оставить", "Keep"), role: .cancel) { model.answerWorktreeRemoval(offer, remove: false) }
-        } message: { offer in
-            let branch = offer.worktree.branch.map { L10n.text(" Ветка \($0) остаётся в репозитории.", " The branch \($0) stays in the repository.") } ?? ""
-            Text(L10n.text("Чат «\(offer.chatTitle)» работал в \(offer.worktree.path). Папка удаляется командой git worktree remove без --force: если в ней есть незакоммиченные изменения, она останется.",
-                           "The chat “\(offer.chatTitle)” worked in \(offer.worktree.path). The folder is removed with git worktree remove without --force: if it has uncommitted changes, it stays.") + branch)
-        }
     }
 }

@@ -194,7 +194,7 @@ private struct Sandbox {
     #expect(restored.chats[0].worktree == worktree)
 }
 
-@Test @MainActor func modelRoutesChatFoldersAndOffersOnlyItsOwnWorktrees() async throws {
+@Test @MainActor func modelRoutesChatFoldersAndReusesTheNewChatWorktree() async throws {
     let sandbox = try await Sandbox.make()
     defer { sandbox.remove() }
     let data = sandbox.folder.appendingPathComponent("data")
@@ -213,17 +213,6 @@ private struct Sandbox {
     #expect(model.workingDirectory(forChat: "plain") == project.path)
     #expect(model.workingDirectory(forChat: "missing") == nil)
     #expect(model.trackedGitPaths == [project.path, worktree.path, "/tmp/elsewhere"])
-
-    // A worktree outside the app's root is never offered for removal; the app's own one is, once.
-    model.offerWorktreeRemoval(shared)
-    #expect(model.worktreeRemovalOffers.isEmpty)
-    model.state.chats.removeAll { $0.id == "own" }
-    model.offerWorktreeRemoval(own)
-    model.offerWorktreeRemoval(own)
-    #expect(model.worktreeRemovalOffers.map(\.worktree) == [worktree])
-    model.answerWorktreeRemoval(model.worktreeRemovalOffers[0], remove: false)
-    #expect(model.worktreeRemovalOffers.isEmpty)
-    #expect(FileManager.default.fileExists(atPath: worktree.path))
 
     // A new chat's worktree is created once and reused by a send that did not go out.
     model.newChatWorkspaces[project.id] = .newWorktree
@@ -291,8 +280,8 @@ private struct Sandbox {
     #expect(argsAfterTimeout == baseArgs)
 }
 
-@Test @MainActor func autonomousBacklogAndIncidentChatsSkipManualWorktreeRemovalPrompt() async throws {
-    let sandbox = try await Sandbox.make(name: "autonomy-wt")
+@Test @MainActor func archivingAndDeletingAWorktreeChatKeepsItsWorktree() async throws {
+    let sandbox = try await Sandbox.make(name: "archive-wt")
     defer { sandbox.remove() }
     let data = sandbox.folder.appendingPathComponent("data")
     let model = WorkspaceModel(store: AppStore(file: data.appendingPathComponent("state.sqlite")),
@@ -300,26 +289,22 @@ private struct Sandbox {
     model.worktrees = sandbox.engine
     let project = Project(path: sandbox.repo.path)
     model.state.projects = [project]
+    let worktree = try await sandbox.engine.create(projectPath: project.path)
+    let branch = try #require(worktree.branch)
+    var chat = Chat(id: "worktree-chat", projectID: project.id, title: "Worktree chat", model: "")
+    chat.worktree = worktree
+    chat.scheduledRecord = UUID() // Archiving and deleting a scheduled-run record need no engine.
+    model.state.chats = [chat]
 
-    let backlogWorktree = try await sandbox.engine.create(projectPath: project.path)
-    var backlogChat = Chat(id: "backlog-chat", projectID: project.id, title: "Backlog worker", model: "")
-    backlogChat.worktree = backlogWorktree
-    backlogChat.autonomyBacklogItemKey = "item-c19d559e"
+    #expect(await model.setChatArchived(chat.id, archived: true, revealArchive: false))
+    #expect(model.isArchived(chat.id))
+    #expect(model.error == nil)
+    #expect(FileManager.default.fileExists(atPath: worktree.path + "/app/tracked.txt"))
 
-    let incidentWorktree = try await sandbox.engine.create(projectPath: project.path)
-    var incidentChat = Chat(id: "incident-chat", projectID: project.id, title: "Incident worker", model: "")
-    incidentChat.worktree = incidentWorktree
-    incidentChat.autonomyIncidentID = UUID()
-
-    let manualWorktree = try await sandbox.engine.create(projectPath: project.path)
-    var manualChat = Chat(id: "manual-chat", projectID: project.id, title: "Manual chat", model: "")
-    manualChat.worktree = manualWorktree
-
-    model.offerWorktreeRemoval(backlogChat)
-    model.offerWorktreeRemoval(incidentChat)
-    #expect(model.worktreeRemovalOffers.isEmpty)
-
-    // Regular user-created worktree chats still offer manual removal.
-    model.offerWorktreeRemoval(manualChat)
-    #expect(model.worktreeRemovalOffers.map(\.worktree) == [manualWorktree])
+    await model.deleteChat(chat.id)
+    #expect(model.state.chats.isEmpty)
+    #expect(model.error == nil)
+    #expect(FileManager.default.fileExists(atPath: worktree.path + "/app/tracked.txt"))
+    #expect(try await sandbox.branches().contains(branch))
+    #expect(try await sandbox.engine.list(projectPath: project.path).map(\.path) == [worktree.path])
 }

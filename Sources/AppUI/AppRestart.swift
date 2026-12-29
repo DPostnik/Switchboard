@@ -389,7 +389,6 @@ struct PlannedRestartIntent: Codable, Equatable {
         for chatID in continuationChatIDs { recoverInitiator(chatID, model: model, now: now) }
         model.autonomyEngine.stopStalledTasksForRestart(now: now)
         if model.readyForRestart {
-            _ = model.dismissWorktreeRemovalOffersForRestart()
             _ = dismissNonDestructiveAlertSheets()
         } else {
             terminationBlocked = false

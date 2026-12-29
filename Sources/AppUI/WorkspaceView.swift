@@ -161,7 +161,6 @@ struct WorkspaceView: View {
         } message: { chat in
             Text(L10n.text("Чат «\(chat.title)» и его сообщения в очереди будут удалены. Отменить это действие нельзя. Файлы проекта останутся на месте.", "The chat “\(chat.title)” and its queued messages will be deleted. This cannot be undone. Project files will be kept."))
         }
-        .modifier(WorktreeRemovalAlert(model: model))
     }
     private func open(_ request: WorkspaceViewRequest) {
         switch request {
