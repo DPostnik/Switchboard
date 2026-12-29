@@ -114,7 +114,7 @@ describe('autonomy events', () => {
   const device: RemoteDevice = { id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project, other], snapshot: { version: 1, chats: [
     { id: 'listed', project, title: 'Listed chat', running: false, messages: [], approvals: [] }], projects: [
     { id: project, name: 'First', waiting: [{ id: 'e1', kind: 'autonomyEvent', title: 'Plan stopped', detail: 'The step failed.', state: 'critical', chat: 'listed' }],
-      autonomyEvents: [{ id: 'e1', kind: 'queueBlocked', tone: 'critical', title: 'Plan stopped', chatID: 'listed', needsAttention: true, occurrences: 3, at },
+      autonomyEvents: [{ id: 'e1', kind: 'userDecision', tone: 'critical', title: 'Plan stopped', chatID: 'listed', needsAttention: true, occurrences: 3, at },
         { id: 'e3', kind: 'queueBlocked', tone: 'warning', title: 'Settled', chatID: 'listed', needsAttention: true, resolved: true, occurrences: 3, at: '2026-12-27T11:00:00Z' }] },
     { id: other, name: 'Second', autonomyEvents: [{ id: 'e2', kind: 'digest', tone: 'success', title: 'Work finished', chatID: 'gone', needsAttention: false, occurrences: 1, at }] },
   ] } }
@@ -241,6 +241,18 @@ describe('auto-ready section and wakeupAudit chat links', () => {
     expect(sent[0]!.kind).toBe('control')
     expect(sent[0]!.chat).toBe('auto-ready:item-key-1')
     expect(JSON.parse(sent[0]!.text)).toEqual({ action: 'cancel_auto_ready', itemKey: 'item-key-1' })
+  })
+
+  it('lists the operational events of a cached snapshot as done, not as something to decide', async () => {
+    const event = (id: string, kind: string) => ({ id, kind, tone: 'warning', title: id, needsAttention: true, occurrences: 1, at })
+    const events = [event('stopped', 'queueBlocked'), event('failed', 'routineFailed'), event('breaker', 'breakerOpened'), event('asked', 'userDecision')]
+    await mountWith({ id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project], snapshot: { version: 1, chats: [], projects: [{
+      id: project, name: 'Shop', autonomyEvents: events, waiting: events.map(({ id, title }) => ({ id, kind: 'autonomyEvent', title, state: 'warning' })),
+    }] } })
+    expect([tileCount(container, 'attention'), tileCount(container, 'done')]).toEqual(['1', '3'])
+    await openTile(container, 'attention')
+    expect(cards()).toHaveLength(1)
+    expect(cards()[0]!.textContent).toContain('asked')
   })
 
   it('dismisses deliverables one by one or all at once instead of offering their chat', async () => {

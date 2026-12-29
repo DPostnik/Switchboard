@@ -99,7 +99,8 @@ public struct AutonomyIncident: Identifiable, Hashable, Sendable {
 /// One line of what the app did or could not do without the user, for Overview. Repeats of one episode share a row.
 public struct OverviewAutonomyEvent: Identifiable, Codable, Hashable, Sendable {
     public enum Kind: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
-        case digest, deliverables, queueBlocked, queueWaiting, dailyLimit, routineFailed, breakerOpened, unknown
+        /// Only `userDecision` waits for the user; every other kind is operational and only informs.
+        case digest, deliverables, queueBlocked, queueWaiting, dailyLimit, routineFailed, breakerOpened, userDecision, unknown
         public static var unknownFallback: Self { .unknown }
     }
     public enum Tone: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
@@ -125,7 +126,7 @@ public struct OverviewAutonomyEvent: Identifiable, Codable, Hashable, Sendable {
     public var occurrences: Int
     public var createdAt: Date
     public var updatedAt: Date
-    public var isOpen: Bool { needsAttention && resolvedAt == nil }
+    public var isOpen: Bool { needsAttention && resolvedAt == nil && kind == .userDecision }
 
     /// Redacts the texts.
     public init(id: UUID = UUID(), episodeKey: String, kind: Kind, tone: Tone, title: String, detail: String? = nil, projectID: UUID? = nil, chatID: String? = nil,

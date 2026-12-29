@@ -751,6 +751,17 @@ private typealias State = AutonomyBacklogExecutionState
         await fixture.finish()
     }
 
+    @Test func aChangeOfAProtectedFileIsCheckedReviewedAndDelivered() async throws {
+        let fixture = try await Fixture()
+        fixture.edits["Sources/AppCore/Models.swift"] = "let model = 2\n"
+        let id = try await fixture.store(.queuedForVerify)
+        try await fixture.start()
+        let run = try await fixture.reach(.restartIssued, id)
+        #expect(run.quarantineReason == nil && run.skippedReview != true && fixture.stages.log.contains("review"))
+        #expect(fixture.reviewInputs.first?.contains("Sources/AppCore/Models.swift") == true)
+        await fixture.finish()
+    }
+
     @Test func aDifferingListHoldsTheChecksUntilTheBaseMoves() async throws {
         let fixture = try await Fixture(), id = try await fixture.store(.queuedForVerify), list = "guides/permissions/protected-paths.json"
         let original = try String(contentsOf: fixture.repository.appendingPathComponent(list), encoding: .utf8), key = "protected-list-differs:" + fixture.project.id.uuidString
@@ -764,18 +775,18 @@ private typealias State = AutonomyBacklogExecutionState
         let before = checks
         for _ in 0..<3 { try await Task.sleep(for: .milliseconds(300)); try await fixture.look() }
         #expect(checks == before && fixture.executor.run(id)?.state == .queuedForVerify && fixture.stages.log.isEmpty)
-        #expect(!fixture.model.autonomyIntake.openOverviewEvents.contains { $0.episodeKey == key })
+        #expect(!fixture.model.autonomyIntake.unsettledOverviewEvents.contains { $0.episodeKey == key })
 
         fixture.executor.differingListLimit = 0
         for _ in 0..<2 { try await fixture.look() }
         let event = try #require(try await fixture.ledger.overviewEvent(episodeKey: key))
-        #expect(event.kind == .queueBlocked && event.isOpen && event.occurrences == 1)
+        #expect(event.kind == .queueBlocked && !event.isOpen && event.resolvedAt == nil && event.occurrences == 1)
 
         try fixture.write(list, original)
         try await fixture.commit("list again")
         fixture.executor.reconcile()
         try await fixture.reach(.restartIssued, id)
-        try await fixture.eventually { try await fixture.ledger.overviewEvent(episodeKey: key)?.isOpen == false }
+        try await fixture.eventually { try await fixture.ledger.overviewEvent(episodeKey: key)?.resolvedAt != nil }
         await fixture.finish()
     }
 

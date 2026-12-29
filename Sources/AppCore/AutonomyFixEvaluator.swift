@@ -37,9 +37,11 @@ public enum AutonomyFixEvaluator {
     public enum Check: Equatable, Sendable { case passed(CheckedDiff), quarantined([Refusal]) }
 
     /// Checks the change from `baseSHA` to `candidate` (a commit or tree). An error also means that the fix must not go on.
+    /// Without `enforceProtectedPaths` a file on the list is allowed; links, submodules, mode changes and unreadable names are still refused.
     public static func check(from baseSHA: String, to candidate: String, in repository: String,
-                             protectedPaths: AutonomyProtectedPaths, maxDiffBytes: Int = maximumDiffBytes) async throws(AutonomyProtectedPaths.Failure) -> Check {
-        let violations = try await protectedPaths.violations(from: baseSHA, to: candidate, in: repository)
+                             protectedPaths: AutonomyProtectedPaths, enforceProtectedPaths: Bool = true,
+                             maxDiffBytes: Int = maximumDiffBytes) async throws(AutonomyProtectedPaths.Failure) -> Check {
+        let violations = try await protectedPaths.violations(from: baseSHA, to: candidate, in: repository).filter { enforceProtectedPaths || !$0.isListed }
         // Repository settings and attributes must not change the format or hide a file.
         let diff = try await AutonomyProtectedPaths.git(
             ["-c", "core.quotePath=false", "diff", "--no-color", "--no-renames", "--text", "--unified=3", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/",

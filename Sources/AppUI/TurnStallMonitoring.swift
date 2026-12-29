@@ -192,7 +192,7 @@ import AppCore
         await autonomyIntake.recordOverviewEvent(OverviewAutonomyEvent(
             episodeKey: "turn-watchdog:\(chatID):\(turnID)", kind: .routineFailed, tone: .critical,
             title: L10n.text("Ход прерван: процесс агента завершился", "Turn interrupted: the agent process ended"), detail: message,
-            projectID: chat(chatID)?.projectID, chatID: chatID, needsAttention: true, createdAt: now))
+            projectID: chat(chatID)?.projectID, chatID: chatID, createdAt: now))
         guard runningTurnID(for: chatID) == turnID else { return }
         await receive(AgentEvent(session: session, payload: .completed(AgentTurnCompletion(
             id: turnID, status: .failed, hasError: true, error: message, history: Self.emptyHistory(turnID)))), from: session.connection)
@@ -212,7 +212,7 @@ import AppCore
         autonomyIntake.collect(.turnStalled, .p1, code: "turn-watchdog.stalled-no-reply", chatID: chatID, now: now) { detail }
         await autonomyIntake.recordOverviewEvent(OverviewAutonomyEvent(
             episodeKey: identifier, kind: .routineFailed, tone: .warning, title: title, detail: detail,
-            projectID: chat(chatID)?.projectID, chatID: chatID, needsAttention: true, createdAt: now))
+            projectID: chat(chatID)?.projectID, chatID: chatID, createdAt: now))
     }
 
     private func resolveWatchdogAlert(_ chatID: String) {

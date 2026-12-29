@@ -328,9 +328,9 @@ public actor AutonomyLedger {
     public func recentOverviewEvents(limit: Int = 30) throws -> [OverviewAutonomyEvent] {
         try withDatabase { try Self.overviewEvents($0, where: "1 ORDER BY updated_at DESC, id LIMIT ?", [.int(limit)]) }
     }
-    /// Everything that waits for the user, latest first, however old it is. Deliverables only inform.
+    /// Everything that waits for the user, latest first, however old it is. Operational events only inform.
     public func unresolvedAttentionOverviewEvents() throws -> [OverviewAutonomyEvent] {
-        try withDatabase { try Self.overviewEvents($0, where: "needs_attention = 1 AND resolved_at IS NULL AND kind != 'deliverables' ORDER BY updated_at DESC, id", []) }
+        try withDatabase { try Self.overviewEvents($0, where: "needs_attention = 1 AND resolved_at IS NULL AND kind = 'userDecision' ORDER BY updated_at DESC, id", []) }
     }
     public func overviewEvent(episodeKey: String) throws -> OverviewAutonomyEvent? {
         try withDatabase { try Self.overviewEvents($0, where: "episode_key = ?", [.text(episodeKey)]).first }
@@ -965,6 +965,8 @@ public actor AutonomyLedger {
             try Self.run(db, "DELETE FROM overview_autonomy_events WHERE updated_at < ? AND (needs_attention = 0 OR resolved_at IS NOT NULL)", [cutoff])
             // An older build asked the user about the deliverables of every finished plan.
             try Self.run(db, "DELETE FROM overview_autonomy_events WHERE kind = 'deliverables' AND needs_attention = 1", [])
+            // An older build also asked the user about operational events; they stay as recent ones.
+            try Self.run(db, "UPDATE overview_autonomy_events SET needs_attention = 0 WHERE needs_attention = 1 AND kind != 'userDecision'", [])
             // An unfinished claim stays for `recoverPendingWakeupClaims`.
             try Self.run(db, "DELETE FROM wakeup_claims WHERE phase IN ('done', 'parked') AND updated_at < ?", [cutoff])
             // `backlog_completed_tombstones` is never swept: a finished item must not run again.

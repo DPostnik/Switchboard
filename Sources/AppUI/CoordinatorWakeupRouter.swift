@@ -377,7 +377,7 @@ import Foundation
         case .nothingToDo: L10n.text("Сбой в чате «\(title)» не требует действий", "The failure in the chat \"\(title)\" needs no action")
         case .chatWentOn: L10n.text("Чат «\(title)» изменился, разбор сбоя закрыт", "The chat \"\(title)\" changed, so its failure was closed")
         }
-        await finish(claim, to: .done, title: outcome, cause: nil, evidence: evidence, needsAttention: false)
+        await finish(claim, to: .done, title: outcome, cause: nil, evidence: evidence)
     }
 
     private func park(_ claim: CoordinatorWakeupClaim, _ cause: ParkCause, evidence: String? = nil) async {
@@ -385,18 +385,17 @@ import Foundation
         model.recordPlanDecision(tool: Self.tool, reason: AgentCapabilityRecord.Reason.autonomyWakeupParked, target: "\(cause.code) \(claim.sourceID)", allowed: false,
                                  projectID: claim.projectID, requestID: claim.id.uuidString, turnID: nil, source: "autonomy")
         AppLog.lifecycle.notice("The failure of \(claim.sourceID, privacy: .public) waits for the user: \(cause.code, privacy: .public)")
-        // The queued plan that waits for this chat has its own entry (`AutonomyPlanQueueReconciler`).
         await finish(claim, to: .parked, title: L10n.text("Чат «\(title)» остановился и ждёт тебя", "The chat \"\(title)\" stopped and waits for you"),
-                     cause: cause.localizedDescription(), evidence: evidence, needsAttention: claim.trigger != .predecessorFailed)
+                     cause: cause.localizedDescription(), evidence: evidence)
     }
 
     /// The log, the entry in Overview and then the claim: after a crash the same records are written again under the same IDs.
-    private func finish(_ claim: CoordinatorWakeupClaim, to phase: CoordinatorWakeupClaim.Phase, title: String, cause: String?, evidence: String?, needsAttention: Bool) async {
+    private func finish(_ claim: CoordinatorWakeupClaim, to phase: CoordinatorWakeupClaim.Phase, title: String, cause: String?, evidence: String?) async {
         let detail = [cause, claim.verdict?.explanation].compactMap(\.self).joined(separator: "\n\n"), date = now
         let auditID = await saveAudit(claim, title: title, detail: detail, evidence: evidence)
         // An existing kind: this event has no plan ID, so the plan queue never closes it.
         let event = OverviewAutonomyEvent(episodeKey: claim.idempotencyKey, kind: phase == .parked ? .queueBlocked : .digest, tone: phase == .parked ? .warning : .info, title: title,
-                                          detail: detail.isEmpty ? nil : detail, projectID: claim.projectID, chatID: auditID, needsAttention: needsAttention, createdAt: date)
+                                          detail: detail.isEmpty ? nil : detail, projectID: claim.projectID, chatID: auditID, createdAt: date)
         guard await model.autonomyIntake.recordOverviewEvent(event) != nil else { return }
         _ = await model.autonomyIntake.commit {
             try await $0.moveWakeupClaim(claim.id, from: claim.phase, to: phase, verdict: claim.verdict, auditChatID: auditID, now: date)
@@ -456,14 +455,14 @@ import Foundation
     func resolveEvents(ofChat chatID: String) {
         let wakeupPrefix = CoordinatorWakeupClaim.key(sourceID: Self.sourcePrefix + chatID, failureFingerprint: "")
         let takeoverPrefix = Self.takeoverEpisodePrefix + chatID + ":"
-        for event in model.autonomyIntake.openOverviewEvents where event.episodeKey.hasPrefix(wakeupPrefix) || event.episodeKey.hasPrefix(takeoverPrefix) {
+        for event in model.autonomyIntake.unsettledOverviewEvents where event.episodeKey.hasPrefix(wakeupPrefix) || event.episodeKey.hasPrefix(takeoverPrefix) {
             model.autonomyIntake.resolveOverviewEvent(id: event.id)
         }
     }
 
     /// The same for the log of the failure or takeover.
     func resolveEvents(ofAudit auditID: String) {
-        for event in model.autonomyIntake.openOverviewEvents where event.chatID == auditID { model.autonomyIntake.resolveOverviewEvent(id: event.id) }
+        for event in model.autonomyIntake.unsettledOverviewEvents where event.chatID == auditID { model.autonomyIntake.resolveOverviewEvent(id: event.id) }
     }
 
     // MARK: - 5-Minute Idle Chat Takeover
@@ -740,7 +739,7 @@ import Foundation
         let event = OverviewAutonomyEvent(
             episodeKey: key, kind: delivered ? .digest : .queueBlocked, tone: delivered ? .info : .warning,
             title: title, detail: detail.isEmpty ? nil : detail, projectID: currentChat.projectID,
-            chatID: auditID, needsAttention: !delivered, createdAt: date
+            chatID: auditID, createdAt: date
         )
         _ = await model.autonomyIntake.recordOverviewEvent(event)
         let record = CoordinatorTakeoverTriageRecord(chatID: chatID, turnID: turnID, status: .decided, verdict: verdict, decidedAt: date, attemptCount: attempt, auditChatID: auditID)
@@ -825,7 +824,7 @@ import Foundation
         let auditID = await saveTakeoverAudit(chat: chat, auditUUID: UUID(), title: title, detail: detail, verdict: verdict, evidence: evidence)
         let date = now
         let event = OverviewAutonomyEvent(
-            episodeKey: key, kind: .queueBlocked, tone: .warning,
+            episodeKey: key, kind: .userDecision, tone: .warning,
             title: title, detail: detail.isEmpty ? nil : detail,
             projectID: chat.projectID, chatID: auditID, needsAttention: true, createdAt: date
         )
@@ -907,7 +906,7 @@ import Foundation
 
     private func deleteOldAudits() async {
         let cutoff = now.addingTimeInterval(-Self.auditRetention)
-        let open = Set(model.autonomyIntake.openOverviewEvents.compactMap(\.chatID))
+        let open = Set(model.autonomyIntake.unsettledOverviewEvents.compactMap(\.chatID))
         for chat in model.state.chats where chat.isWakeupAudit && chat.updated < cutoff && !open.contains(chat.id) { await model.deleteChat(chat.id) }
     }
 }

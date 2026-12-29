@@ -4,7 +4,7 @@ import { s, type StringKey } from '../i18n/strings'
 import { APP_NAME } from '../identity'
 import { allDeliverables, attentionChatPrefix, autonomyEventChatPrefix, autoReadyChatPrefix, backlogChatPrefix, cardChatPrefix, chatAnswerPrefix, chatWaitingPrefix, commands, jobChatPrefix } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
-import { autonomyEvents, autoReadyItems, backlogCards, doneChats, entryCategory, isRunBannerCard, isStale, needsUser, overviewCategories, progressChats, waitingEntries, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
+import { autonomyEvents, autoReadyItems, backlogCards, doneChats, entryCategory, isOpenEvent, isRunBannerCard, isStale, needsUser, overviewCategories, progressChats, waitingEntries, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
 import { chatKey } from '../protocol/receipts'
 import { isChatUnread } from '../protocol/snapshot'
 import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogCard, RemoteChat, RemoteChatState, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject } from '../protocol/types'
@@ -379,7 +379,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
   const inScope = (entry: { project: RemoteProject | undefined }) => projectID === undefined || entry.project?.id === projectID
   const backlog = allBacklog.filter(inScope)
   // An open event is already among what waits.
-  const events = autonomyEvents(device, projectID).filter(({ event }) => !event.needsAttention || event.resolved === true)
+  const events = autonomyEvents(device, projectID).filter(({ event }) => !isOpenEvent(event))
   const deliverables = events.filter(({ event }) => event.kind === 'deliverables')
   const items = [
     ...everything.filter(inScope).map(waitingItem),

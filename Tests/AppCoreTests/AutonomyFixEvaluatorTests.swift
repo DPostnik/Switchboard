@@ -198,6 +198,13 @@ private func checked(_ diff: String = source + test) throws -> Evaluator.Checked
         let protected = try await commit()
         #expect(try await Evaluator.check(from: base, to: protected, in: root.path, protectedPaths: paths)
             == .quarantined([.protectedPath(.init(path: "AGENTS.md", reason: .protected(pattern: "AGENTS.md")))]))
+        // A backlog run may change files on the list, but not what kind of file they are.
+        guard case .passed = try await Evaluator.check(from: base, to: protected, in: root.path, protectedPaths: paths, enforceProtectedPaths: false) else { Issue.record("Refused"); return }
+        try FileManager.default.removeItem(at: root.appendingPathComponent("AGENTS.md"))
+        try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("AGENTS.md").path, withDestinationPath: "/etc/hosts")
+        let linked = try await commit()
+        #expect(try await Evaluator.check(from: base, to: linked, in: root.path, protectedPaths: paths, enforceProtectedPaths: false)
+            == .quarantined([.protectedPath(.init(path: "AGENTS.md", reason: .symlink))]))
     }
 
     // MARK: Provider

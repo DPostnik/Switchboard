@@ -56,6 +56,15 @@ export function isStale(overview: RemoteOverview, now: number): boolean {
   return overview.generatedAt != null && now - Date.parse(overview.generatedAt) > staleAfter
 }
 
+/** Only a decision waits for the user. A cached snapshot or one of an older Mac also marks operational events. */
+export const isOpenEvent = (event: RemoteAutonomyEvent): boolean => event.kind === 'userDecision' && event.needsAttention && event.resolved !== true
+
+/** The project's waiting items without operational autonomy events. */
+function waitingItems(project: RemoteProject): RemoteWaitingItem[] {
+  const operational = new Set((project.autonomyEvents ?? []).filter((event) => event.kind !== 'userDecision').map((event) => event.id))
+  return (project.waiting ?? []).filter((item) => item.kind !== 'autonomyEvent' || !operational.has(item.id))
+}
+
 /** Everything that waits for the user outside hidden projects, in the order of the Mac's page. */
 export function waitingEntries(device: RemoteDevice | undefined, now: number): WaitingEntry[] {
   if (!device) return []
@@ -64,7 +73,7 @@ export function waitingEntries(device: RemoteDevice | undefined, now: number): W
     .sort((a, b) => reasonOrder.indexOf(a.state.reason ?? '') - reasonOrder.indexOf(b.state.reason ?? ''))
   return [
     ...projects.flatMap((project) => activeCards(project.overview, now).map((card): WaitingEntry => ({ kind: 'card', project, card }))),
-    ...projects.flatMap((project) => (project.waiting ?? []).map((item): WaitingEntry => ({ kind: 'item', project, item }))),
+    ...projects.flatMap((project) => waitingItems(project).map((item): WaitingEntry => ({ kind: 'item', project, item }))),
     ...chats.map((entry): WaitingEntry => ({ kind: 'chat', ...entry })),
     ...openAttentionItems(device).map((entry): WaitingEntry => ({ kind: 'important', ...entry })),
   ]

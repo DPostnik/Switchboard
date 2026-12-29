@@ -443,10 +443,11 @@ import Testing
         let control = fixture.control(b)
         #expect(control.queueState == .predecessorFailed && control.pausedReason == .queuedPredecessorFailed && control.pausedDetail != nil && fixture.isFree(b))
         let alerts = await fixture.alerts()
-        #expect(alerts.count == 1 && alerts.first?.needsAttention == true && alerts.first?.detail?.contains("Plan B") == true && alerts.first?.planID == b.id)
+        #expect(alerts.count == 1 && alerts.first?.needsAttention == false && alerts.first?.kind == .queueBlocked && alerts.first?.detail?.contains("Plan B") == true && alerts.first?.planID == b.id)
         #expect(model.queueBlockedHandoffPlans.map(\.id) == [b.id])
-        // The stopped plan and its event are one thing to decide.
-        #expect(model.overviewAutonomyDecisions.map(\.planID) == [b.id] && model.needsYouCount == model.overviewWaiting.count)
+        // Only the stopped plan waits for the user; its event informs the coordinator.
+        #expect(model.overviewAutonomyDecisions.isEmpty && model.needsYouCount == model.overviewWaiting.count + 1)
+        #expect(model.coordinatorQueueSnapshot().recentEvents.items.contains { $0.status == "queueBlocked" })
         let rows = try await fixture.plans.ledger("autonomyPlanQueueBlocked")
         #expect(rows.count == 1 && rows.first?.decision == .denied && rows.first?.tool == "autonomy_plan_queue" && rows.first?.source == "autonomy")
 
@@ -455,7 +456,7 @@ import Testing
         #expect(await fixture.plans.ask(.resumePlan, plan: b).status == .refused)
         #expect(await fixture.plans.ask(.dequeuePlan, plan: b).status == .done)
         #expect(model.queueBlockedHandoffPlans.isEmpty && fixture.control(b).queueState == nil && fixture.control(b).pausedReason == nil)
-        try await fixture.base.eventually { model.autonomyIntake.openOverviewEvents.isEmpty }
+        try await fixture.base.eventually { model.autonomyIntake.unsettledOverviewEvents.isEmpty }
         await fixture.base.remove()
     }
 
@@ -808,7 +809,7 @@ import Testing
         await fixture.reconcile()
         #expect(fixture.isFree(b) && fixture.control(b).pausedReason == expected.0 && fixture.control(b).queueState == expected.1)
         let alerts = await fixture.alerts()
-        #expect(alerts.count == 1 && alerts.first?.isOpen == true && alerts.first?.occurrences == 1)
+        #expect(alerts.count == 1 && alerts.first?.isOpen == false && alerts.first?.resolvedAt == nil && alerts.first?.occurrences == 1)
         await fixture.base.remove()
     }
 
@@ -887,10 +888,10 @@ import Testing
         model.jobLedger.runs = []
         await run(.failed); await run(.blocked)
         let event = try #require(await fixture.events().first)
-        #expect(event.kind == .routineFailed && event.isOpen && event.occurrences == 2 && event.chatID == "a" && model.autonomyIntake.overviewEventChatIDs == ["a"])
+        #expect(event.kind == .routineFailed && !event.isOpen && event.resolvedAt == nil && event.occurrences == 2 && event.chatID == "a" && model.autonomyIntake.overviewEventChatIDs == ["a"])
         #expect(model.state.autonomyCircuitBreaker?.isOpen != true)
         await run(.completed, "")
-        try await fixture.base.eventually { model.autonomyIntake.openOverviewEvents.isEmpty }
+        try await fixture.base.eventually { model.autonomyIntake.unsettledOverviewEvents.isEmpty }
         await run(.failed); await run(.failed)
         #expect(model.state.autonomyCircuitBreaker?.isOpen != true)
         model.jobLedger.runs.removeAll { $0.status == .completed }

@@ -240,7 +240,7 @@ import Testing
         let fixture = try await IdleTakeoverFixture(answer: IdleTakeoverFixture.answer("escalate_to_decisions", reason: "irreversible_action", explanation: "Dropping the production table cannot be undone."))
         try await fixture.reconcileAndWait()
         #expect(await fixture.base.agent.submitted.isEmpty)
-        #expect(fixture.decisions.count == 1 && fixture.decisions.first?.chatID == fixture.takeoverAudits.first?.id)
+        #expect(fixture.decisions.count == 1 && fixture.decisions.first?.kind == .userDecision && fixture.decisions.first?.chatID == fixture.takeoverAudits.first?.id)
         let record = try #require(try await fixture.triageRecord())
         #expect(record.status == .decided && record.verdict?.action == .escalateToDecisions)
 

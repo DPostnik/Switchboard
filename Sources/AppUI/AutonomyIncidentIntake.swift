@@ -15,6 +15,10 @@ import Observation
     private(set) var overviewEvents: [OverviewAutonomyEvent] = []
     /// Every event that waits for the user, however old it is.
     private(set) var openOverviewEvents: [OverviewAutonomyEvent] = []
+    /// What waits for the user and the latest operational troubles that are not over yet.
+    var unsettledOverviewEvents: [OverviewAutonomyEvent] {
+        openOverviewEvents + overviewEvents.filter { $0.resolvedAt == nil && [.queueBlocked, .routineFailed, .breakerOpened].contains($0.kind) }
+    }
     /// The chats that these events link to; the automatic archive leaves them alone.
     private(set) var overviewEventChatIDs: Set<String> = []
     @ObservationIgnored let ledger: AutonomyLedger

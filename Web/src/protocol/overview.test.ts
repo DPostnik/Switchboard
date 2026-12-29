@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { HandoffPlanCard } from '../components/HandoffPlanCard'
 import { setLanguage } from '../i18n'
 import type { EngineLike } from '../components/engineLike'
-import { actionBlocker, autonomyEvents, chatState, doneChats, isStale, progressChats, safeLink, waitingCount, waitingEntries } from './overview'
+import { actionBlocker, autonomyEvents, chatState, doneChats, isOpenEvent, isStale, progressChats, safeLink, waitingCount, waitingEntries } from './overview'
 import type { RemoteAutonomyEvent, RemoteChat, RemoteDevice, RemoteHandoffPlan, RemoteOverview } from './types'
 
 /** Also read by RemoteOverviewTests.swift: the Mac must publish exactly this. */
@@ -62,7 +62,7 @@ describe('overview data', () => {
 
   it('lists the latest autonomy events once and counts only the open ones', () => {
     const event = (id: string, minute: number): RemoteAutonomyEvent =>
-      ({ id, kind: 'digest', tone: 'success', title: id, needsAttention: false, occurrences: 1, at: new Date(now - minute * 60_000).toISOString() })
+      ({ id, kind: id === 'e0' ? 'userDecision' : 'digest', tone: 'success', title: id, needsAttention: id === 'e0', occurrences: 1, at: new Date(now - minute * 60_000).toISOString() })
     const many = Array.from({ length: 40 }, (_, index) => event(`e${index}`, index + 1))
     const shown = { ...device, snapshot: { ...device.snapshot, projects: [
       { id: 'a', name: 'A', autonomyEvents: many, waiting: [{ id: 'e0', kind: 'autonomyEvent', title: 'e0', state: 'warning' }] },
@@ -73,6 +73,19 @@ describe('overview data', () => {
     expect(listed).toEqual(['latest', ...many.slice(0, 29).map(({ id }) => id)])
     expect(autonomyEvents(shown, 'b').map(({ event }) => event.id)).toEqual(['latest', 'e0'])
     expect(waitingCount(shown, now)).toBe(1)
+  })
+
+  it('leaves operational events of a cached or older snapshot out of what waits', () => {
+    const event = (id: string, kind: string): RemoteAutonomyEvent => ({ id, kind, tone: 'warning', title: id, needsAttention: true, occurrences: 1, at: '2026-12-23T12:00:00Z' })
+    const events = ['queueBlocked', 'routineFailed', 'breakerOpened', 'userDecision'].map((kind) => event(kind, kind))
+    const item = (id: string, kind = 'autonomyEvent') => ({ id, kind, title: id })
+    const shown = { ...device, snapshot: { ...device.snapshot, chats: [], projects: [
+      { id: 'a', name: 'A', autonomyEvents: events, waiting: [...events.map(({ id }) => item(id)), item('unlisted'), item('queueBlocked', 'notice')] },
+    ] } } as RemoteDevice
+    expect(waitingEntries(shown, now).map((entry) => entry.kind === 'item' && [entry.item.kind, entry.item.id]))
+      .toEqual([['autonomyEvent', 'userDecision'], ['autonomyEvent', 'unlisted'], ['notice', 'queueBlocked']])
+    expect(autonomyEvents(shown).filter(({ event }) => isOpenEvent(event)).map(({ event }) => event.id)).toEqual(['userDecision'])
+    expect(autonomyEvents(shown)).toHaveLength(4)
   })
 
   it('drops an expired card and calls day-old data out of date', () => {

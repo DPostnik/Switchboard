@@ -111,8 +111,8 @@ struct AutonomyLedgerTests {
         }
     }
 
-    private func event(_ key: String, attention: Bool = false, at date: Date, chat: String? = nil) -> OverviewAutonomyEvent {
-        .init(episodeKey: key, kind: .routineFailed, tone: .warning, title: "Title " + key, detail: "Detail", projectID: project, chatID: chat, needsAttention: attention, createdAt: date)
+    private func event(_ key: String, _ kind: OverviewAutonomyEvent.Kind = .userDecision, attention: Bool = false, at date: Date, chat: String? = nil) -> OverviewAutonomyEvent {
+        .init(episodeKey: key, kind: kind, tone: .warning, title: "Title " + key, detail: "Detail", projectID: project, chatID: chat, needsAttention: attention, createdAt: date)
     }
 
     @Test func anOverviewEventIsOneRowPerEpisode() async throws {
@@ -144,6 +144,20 @@ struct AutonomyLedgerTests {
             try await ledger.recordOverviewEvent(event("new", at: now))
             try await ledger.sweep(now: now)
             #expect(try await Set(ledger.recentOverviewEvents().map(\.episodeKey)) == ["open", "new"])
+        }
+    }
+
+    @Test func operationalEventsOfAnOlderBuildStopWaitingButStayRecent() async throws {
+        try await withLedger { ledger, _ in
+            let kinds: [OverviewAutonomyEvent.Kind] = [.queueBlocked, .routineFailed, .breakerOpened, .dailyLimit, .userDecision]
+            for kind in kinds { try await ledger.recordOverviewEvent(event(kind.rawValue, kind, attention: true, at: now)) }
+            // Also before the sweep of the next start.
+            #expect(try await ledger.unresolvedAttentionOverviewEvents().map(\.kind) == [.userDecision])
+            #expect(try await ledger.recentOverviewEvents().filter(\.isOpen).map(\.kind) == [.userDecision])
+            try await ledger.sweep(now: now)
+            let recent = try await ledger.recentOverviewEvents()
+            #expect(Set(recent.map(\.kind)) == Set(kinds) && recent.filter(\.needsAttention).map(\.kind) == [.userDecision] && recent.allSatisfy { $0.resolvedAt == nil })
+            #expect(try await ledger.unresolvedAttentionOverviewEvents().map(\.kind) == [.userDecision])
         }
     }
 

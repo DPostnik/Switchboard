@@ -506,7 +506,7 @@ extension AutonomyVerificationFailure {
     /// Full access may open the checkout unless its files or git's own files were attacked.
     func canLaunchManually(_ run: Run) -> Bool {
         guard run.clonePath != nil, [.quarantined, .cancelled, .branchReadyUnverified].contains(run.state) else { return false }
-        return run.quarantineReason != .protectedPathViolation && run.quarantineReason != .cloneTampered
+        return run.quarantineReason != .cloneTampered
     }
 
     // MARK: - Schedule
@@ -763,7 +763,7 @@ extension AutonomyVerificationFailure {
 
     /// A list that stays different holds every check of the project, which the user could not see otherwise.
     private func tellDifferingList(_ project: Project) async {
-        let key = "protected-list-differs:" + project.id.uuidString, open = intake.openOverviewEvents.contains { $0.episodeKey == key }
+        let key = "protected-list-differs:" + project.id.uuidString, open = intake.unsettledOverviewEvents.contains { $0.episodeKey == key }
         guard let base = differingLists[project.id], base == tips[project.id] else {
             differingSince[project.id] = nil
             if open { intake.resolveOverviewEvent(episodeKey: key) }
@@ -775,7 +775,7 @@ extension AutonomyVerificationFailure {
         _ = await intake.recordOverviewEvent(.init(
             episodeKey: key, kind: .queueBlocked, tone: .warning, title: L10n.text("Проверки бэклога «\(project.name)» остановлены", "Backlog checks of \"\(project.name)\" are on hold"),
             detail: ProjectBlocker.protectedListDiffers.localizedDescription() + " " + L10n.text("Установи сборку из текущей основной ветки, и проверки продолжатся.", "Install a build of the current base branch, and the checks go on."),
-            projectID: project.id, needsAttention: true))
+            projectID: project.id))
         model.refreshDockBadge()
         model.mobileRemote.requestPublication(immediate: true)
     }
@@ -1678,15 +1678,12 @@ extension AutonomyVerificationFailure {
             throw Halt.quarantine(.uncertainOutcome)
         }
     }
+    /// A file on the protected list does not stop the run. Links, submodules, mode changes and unreadable names do.
     private func refuse(_ violations: [AutonomyProtectedPaths.Violation], _ run: Run) async throws {
-        guard !violations.isEmpty else { return }
-        let protected = violations.filter { if case .protected = $0.reason { true } else { false } }
-        await model.recordProtectedPathBlock(violations, incidentID: nil, projectID: run.projectID, chatID: run.chatID)
-        guard !protected.isEmpty else { throw Halt.quarantine(.unsafeFiles) }
-        var seen: Set<String> = []
-        let files = protected.map(\.path).filter { seen.insert($0).inserted }
-        let detail = L10n.text("Защищённые файлы: ", "Protected files: ") + files.joined(separator: ", ")
-        throw Halt.quarantineDetail(.protectedPathViolation, detail)
+        let unsafe = violations.filter { !$0.isListed }
+        guard !unsafe.isEmpty else { return }
+        await model.recordProtectedPathBlock(unsafe, incidentID: nil, projectID: run.projectID, chatID: run.chatID)
+        throw Halt.quarantine(.unsafeFiles)
     }
 
     /// After a conflict the worker moves its work to a newer base commit, and its files are compared with that one from then on. The checkout
@@ -1817,8 +1814,8 @@ extension AutonomyVerificationFailure {
                     $0.actualChangedFiles = found.files; $0.actualTouchedModules = Self.modules(found.files); $0.candidateTree = found.files.isEmpty ? nil : found.tree
                     $0.baseSHA = $0.workerBaseSHA
                 }
-            } catch Halt.quarantine(let why) where why == .cloneTampered || why == .protectedPathViolation || why == .unsafeFiles { return await quarantine(id, why) }
-            catch Halt.quarantineDetail(let why, let detail) where why == .cloneTampered || why == .protectedPathViolation || why == .unsafeFiles { return await quarantine(id, why, detail: detail) } catch {}
+            } catch Halt.quarantine(let why) where why == .cloneTampered || why == .unsafeFiles { return await quarantine(id, why) }
+            catch Halt.quarantineDetail(let why, let detail) where why == .cloneTampered || why == .unsafeFiles { return await quarantine(id, why, detail: detail) } catch {}
         }
         switch reason {
         case .pendingAction: await quarantine(id, .pendingAction)
@@ -1853,33 +1850,14 @@ extension AutonomyVerificationFailure {
         }
         if run.state.holdsDeploymentLane { await releaseSlot(run, reason.rawValue) }
         await record(run, reason.rawValue, .denied, AgentCapabilityRecord.Reason.autonomyBacklogExecQuarantined)
-        if reason == .protectedPathViolation {
-            let episodeKey = "protected-path-violation:\(run.itemKey):\(run.contentHash)"
-            if (try? await intake.ledger.overviewEvent(episodeKey: episodeKey)) == .some(nil) {
-                let itemTitle = CodingWorkerRedaction.redact(title(of: run))
-                let parts = [
-                    reason.localizedDescription(),
-                    detail ?? run.lastFailureDetail,
-                    L10n.text("Открой в Обзоре и запусти через координатора.", "Open in Overview and run via Coordinator."),
-                ].compactMap { $0 }.filter { !$0.isEmpty }
-                let event = OverviewAutonomyEvent(
-                    episodeKey: episodeKey,
-                    kind: .queueBlocked, tone: .warning,
-                    title: L10n.text("Задача «\(itemTitle)» затронула защищённые файлы", "Task \"\(itemTitle)\" touched protected files"),
-                    detail: parts.joined(separator: " "),
-                    projectID: run.projectID, chatID: run.chatID, needsAttention: true, createdAt: Date()
-                )
-                _ = await intake.recordOverviewEvent(event)
-                model.refreshDockBadge()
-            }
-        } else if run.isAutoReadyLight == true {
+        if run.isAutoReadyLight == true {
             let itemTitle = CodingWorkerRedaction.redact(title(of: run))
             let event = OverviewAutonomyEvent(
                 episodeKey: "auto-ready-violation:\(run.runID.uuidString)",
                 kind: .queueBlocked, tone: .warning,
                 title: L10n.text("Авто-ready задача «\(itemTitle)» требует решения", "Auto-ready task \"\(itemTitle)\" needs your decision"),
                 detail: reason.localizedDescription(),
-                projectID: run.projectID, chatID: run.chatID, needsAttention: true, createdAt: Date()
+                projectID: run.projectID, chatID: run.chatID, createdAt: Date()
             )
             _ = await intake.recordOverviewEvent(event)
             model.refreshDockBadge()
@@ -2028,7 +2006,8 @@ extension AutonomyVerificationFailure {
             let isHost = isSwitchboard(project)
             let result: AutonomyFixEvaluator.Check
             do {
-                result = try await AutonomyFixEvaluator.check(from: run.baseSHA, to: tree, in: place.repository, protectedPaths: protectedList(project), maxDiffBytes: AutonomyFixEvaluator.backlogMaxDiffBytes)
+                result = try await AutonomyFixEvaluator.check(from: run.baseSHA, to: tree, in: place.repository, protectedPaths: protectedList(project),
+                                                                  enforceProtectedPaths: false, maxDiffBytes: AutonomyFixEvaluator.backlogMaxDiffBytes)
             } catch AutonomyProtectedPaths.Failure.listDiffersFromCommit {
                 differingLists[project.id] = run.baseSHA
                 throw AutonomyVerificationFailure.revoked
@@ -2196,7 +2175,7 @@ extension AutonomyVerificationFailure {
         model.overviewChanges.send()
     }
 
-    /// Re-verifies real git diff (`protectedPaths` + `<= 5` changed files) for `.groomerReadyLight` runs before verify/merge/deploy.
+    /// Re-verifies real git diff (no unsafe files, `<= 5` changed files) for `.groomerReadyLight` runs before verify/merge/deploy.
     private func enforceAutoReadyDiffGate(_ run: Run, base: String, tree: String, repository: String, project: Project) async throws {
         guard run.isAutoReadyLight == true else { return }
         try await refuse(violations(project, from: base, to: tree, in: repository), run)
@@ -2233,7 +2212,7 @@ extension AutonomyVerificationFailure {
         do {
             let repository = try await AutonomyBacklogClone.locate(project).repository
             guard case .passed(let diff) = try await AutonomyFixEvaluator.check(from: run.baseSHA, to: tree, in: repository, protectedPaths: protectedList(project),
-                                                                               maxDiffBytes: AutonomyFixEvaluator.backlogMaxEvaluatorDiffBytes) else { return await finish(id, verified: true, skippedReview: true) }
+                                                                               enforceProtectedPaths: false, maxDiffBytes: AutonomyFixEvaluator.backlogMaxEvaluatorDiffBytes) else { return await finish(id, verified: true, skippedReview: true) }
             let reviewers = await reviewers(project)
             // Nobody else may judge it, now or later. The user looks at the branch anyway.
             guard !reviewers.connected.subtracting([worker.agent]).isEmpty else { return await finish(id, verified: true, skippedReview: true) }
@@ -3355,7 +3334,7 @@ extension AutonomyVerificationFailure {
         let allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
         guard let row = await workItem(old), let item = Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) else { throw ActionFailure.notConfirmed }
         if old.state == .quarantined, old.contentHash == item.contentHash,
-           old.quarantineReason == .protectedPathsPredicted || old.quarantineReason == .protectedPathViolation {
+           old.quarantineReason == .protectedPathsPredicted {
             throw ActionFailure.protectedFiles
         }
         var next = Run(itemKey: old.itemKey, projectID: old.projectID, contentHash: item.contentHash, baseBranch: old.baseBranch, baseSHA: old.workerBaseSHA, createdAt: Date())

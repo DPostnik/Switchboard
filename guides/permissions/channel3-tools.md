@@ -467,7 +467,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   - Capability ledger: `source: autonomy`, tool `autonomy_backlog_groom`, capability `read`, reasons
     `autonomyBacklogGroomed` and `autonomyBacklogAutoReadyPromoted`, one row per item asked about.
 - **Backlog execution (E4.2-E4.4, 2026-12-27, `AutonomyBacklogExecutor`, `AutonomyDeploymentCoordinator`, `AutonomyConflictGraph`, `AutonomyLedger`, `AutonomyLaunchGate`):**
-  in a project with `autonomyMode` of `branchOnly` or higher, one worker per item that the user made `ready` or that passed rollout-safe `.groomerReadyLight` (gated by `backlogAutoReadyLightEnabled` + `groomedAt >= autoReadyLightEnabledAt`). For `.groomerReadyLight` runs, the real `git diff` is re-checked for `protectedPaths` and `<= 5` changed files before verify, merge and deploy (violations quarantine and open a Decisions event). The result is a branch
+  in a project with `autonomyMode` of `branchOnly` or higher, one worker per item that the user made `ready` or that passed rollout-safe `.groomerReadyLight` (gated by `backlogAutoReadyLightEnabled` + `groomedAt >= autoReadyLightEnabledAt`). For `.groomerReadyLight` runs, the real `git diff` is re-checked for unsafe files and `<= 5` changed files before verify, merge and deploy (violations quarantine and leave an operational event). The result is a branch
   that waits in Overview; only `fullCycle` goes on without the user (below).
   - **Standalone clone (`AutonomyBacklogClone`):** a repository of its own with the last 50 commits and no remote, under the worktrees
     folder. `accessProject` makes it the project folder of the chat, so the worker reaches neither the user's repository nor its `.git`.
@@ -479,8 +479,8 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     `autonomyIncidentID`. Any `PendingAction` of the worker is refused, stops it and quarantines the run; the clone stays.
     The file is in `protected-paths.json`.
   - **Security gate after every turn:** the app reads git's own files in the clone first (hooks, config, alternates, replaced refs) and
-    runs git there only when they are untouched. Then it checks the real diff: protected paths, links, submodules, mode changes and
-    secret files quarantine the run. Checks and an independent review follow; without `Project.autonomyVerifyCommand` a branch of
+    runs git there only when they are untouched. Then it checks the real diff: links, submodules, mode changes, unreadable names and
+    secret files quarantine the run. Since 2026-12-29 a changed file on the protected list does not (`enforceProtectedPaths: false`). Checks and an independent review follow; without `Project.autonomyVerifyCommand` a branch of
     another project stays unverified.
   - **Delivery is the user's click (`branchOnly`):** Switchboard goes through `verify-project.py`; another project gets a local merge, and a push is a
     separate click that needs the `github` set (D3). An unverified branch needs a second confirmation, and an edited item blocks the merge.
@@ -493,7 +493,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     conflict the app fetches the new base commit into the clone as `autonomy-base`, without a remote. The worker's files are compared
     with that commit only when the user's repository has it on the base branch.
   - **Texts and media of Switchboard:** `isNonCodeDiff` (`design/`, `media/`, `guides/`, `docs/`, `changelog.d/`, top-level `*.md`; never
-    `protected-paths.json`) needs no test and no restart. The review, the protected paths and the `github` and `apple-signing` sets still apply.
+    `protected-paths.json`) needs no test and no restart. The review and the `github` and `apple-signing` sets still apply.
   - **`fullCycle` of Switchboard (E4.4):** only for the project this app is built from, and only while `autonomyWatchdogStatus()` is `current`.
     Otherwise the branch waits for the user, and Overview says why. The security gate, the checks and the independent review pass before the build.
     - **Independent review:** only a provider other than the worker's judges a change. Without one, or after 24 hours without its quota, the branch
@@ -513,7 +513,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
       Previous Build stages the build that the watchdog kept. Both are clicks in Overview; no tool or agent has them.
   - **Blockers (D2):** switches, breaker, role, sandbox, failing base checks, 5 branches that wait and less than 2 GiB of free disk give one
     banner per project in Overview (`AutonomyBacklogRunsView`) and in the project settings; no item is quarantined for them.
-  - **Manual launch:** a new chat with the project's full role in the kept clone, never after `protectedPathViolation` or `cloneTampered`.
+  - **Manual launch:** a new chat with the project's full role in the kept clone, never after `cloneTampered`.
   - **Role `autonomy-backlog-worker` (user decision D1):** internal, compiled only in `AgentRole.profile(for:)` from the project's
     chat role. It drops the `github` and `apple-signing` sets and trusted commands that match theirs, denies `git push`, `gh` and
     `codesign`, and has no connectors, add-ons, user's Chrome or shared roots. The project's own folders stay. A project with Keychain
@@ -534,7 +534,8 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     handoff plan, an item runs alone. A finished branch keeps the locks of its real changes; a cancelled or quarantined run keeps them
     only while its worker runs and for 60 seconds after. If two runs change one file, the earlier claim stays. Projects take turns.
     The user's own chats do not hold the backlog. A queued plan that could start at once keeps one slot free for at most 90 seconds.
-  - **Protected files:** Switchboard uses `protected-paths.json`; other projects use `AutonomyProtectedPaths.universal` with
+  - **Protected files:** they decide only before the start (`protectedPathsPredicted`) and in the conflict graph, not about a finished change.
+    `protectedPathViolation` stays for runs of older builds, which can be retried. Switchboard uses `protected-paths.json`; other projects use `AutonomyProtectedPaths.universal` with
     `Project.autonomyProtectedPaths`. An empty or impossible pattern stops the check.
   - Capability ledger, `source: autonomy`, tool `autonomy_backlog_exec`: `autonomyBacklogExecLaunched`,
     `autonomyBacklogExecBranchReady`, `autonomyBacklogExecPublished`, `autonomyBacklogAutoReadyCancelled`, and `denied` `autonomyBacklogExecQuarantined` and

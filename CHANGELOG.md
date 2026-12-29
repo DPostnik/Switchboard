@@ -4,6 +4,7 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Needs attention (Mac and Web) now lists only autonomy events that need your decision; stopped queues, failed routines and other operational events stay under Done and in the coordinator's state. Autonomous backlog runs that change protected files are no longer quarantined; links, submodules, mode changes and secret files still are.
 - Fix autonomous verification `verify-scripts` extraction to include `ChatDirectoryRuntime/host_locks.py` and `host_resources.py` when present in the base commit.
 
 - Web: add expandable detailed view for handoff plan steps with prompts, acceptance criteria, project, role, worktree flag, and Expand all / Collapse all controls.
@@ -13,7 +14,6 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 - Web: keep the composer role badge and model picker on one row in narrow windows, truncating long labels instead of wrapping.
 
 - Web: track UI clicks, navigation flows, and quick-back friction over a non-blocking telemetry path for `query_ui_actions(surface="web")` parity with macOS.
-
 - Fixed Needs Attention quarantined run actions: **Fix & Merge with Agent** now launches a takeover chat in the checkout with an auto-sent prompt, logs UI actions, and surfaces errors clearly, and **Launch Manually (Full Access)** prefills the composer with full branch, worktree, commit, and quarantine context.
 - Prevent `AutonomyBacklogExecutor` from starving queued and active plans waiting in `queuedCapacityWait` by resetting expired slot reservations while no slot is free and waking the plan queue whenever a backlog run, check, or review frees a slot.
 - Switchboard Web: assign and toggle Mail and connectors (Gmail) and My Chrome directly from the role menu in existing and new chat composers, mirroring Mac settings.

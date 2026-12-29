@@ -12,6 +12,8 @@ public struct AutonomyProtectedPaths: Sendable {
     public struct Violation: Equatable, Sendable {
         public let path: String
         public let reason: Reason
+        /// The list covers the path; every other reason is about the kind of the file.
+        public var isListed: Bool { if case .protected = reason { true } else { false } }
     }
 
     private struct List: Decodable {

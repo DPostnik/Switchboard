@@ -511,7 +511,7 @@ struct RemoteChatCacheKey: Equatable {
             result[entry.project, default: []].append(RemoteAutonomyEvent(
                 id: event.id.uuidString.lowercased(), kind: event.kind.rawValue, tone: event.tone.rawValue, title: event.title, detail: event.detail,
                 chatID: chatID, canRestoreChat: chatID.flatMap(chat).flatMap { remoteCanRestore($0, in: entry.project) }, planID: event.planID,
-                needsAttention: event.needsAttention, resolved: event.resolvedAt == nil ? nil : true, occurrences: event.occurrences,
+                needsAttention: event.isOpen, resolved: event.resolvedAt == nil ? nil : true, occurrences: event.occurrences,
                 at: Self.remoteTimestampFormatter.string(from: event.updatedAt)))
         }
     }

@@ -743,7 +743,7 @@ import Foundation
         model.mobileRemote.requestPublication(immediate: true)
 
         // Told before a restart. The same block after the user's answer to the first one is new.
-        if let told = try? await model.autonomyIntake.ledger.overviewEvent(episodeKey: key), told.updatedAt >= since, told.isOpen || reason.isAutoResumableByQueue { return }
+        if let told = try? await model.autonomyIntake.ledger.overviewEvent(episodeKey: key), told.updatedAt >= since, told.resolvedAt == nil || reason.isAutoResumableByQueue { return }
         let plan = load(planKey), projectID = plan.flatMap { model.remainingStepsForAutoAdvanceReview(plan: $0).first?.targetProjectID } ?? control.queuedForProjectID
         model.recordPlanDecision(tool: Self.tool, reason: reason == .queuedExpired ? AgentCapabilityRecord.Reason.autonomyPlanQueueExpired : AgentCapabilityRecord.Reason.autonomyPlanQueueBlocked,
                                  target: "\(reason.rawValue) \(planKey)", allowed: false, projectID: projectID, requestID: UUID().uuidString, turnID: nil, source: "autonomy")
@@ -753,7 +753,7 @@ import Foundation
         guard await model.autonomyIntake.recordOverviewEvent(.init(
             episodeKey: key, kind: .queueBlocked, tone: .warning, title: Self.alertTitle(plan: title, reason: reason), detail: text, projectID: projectID,
             chatID: chat?.id ?? before.flatMap { plan in plan.steps.last { model.stepChat($0, of: plan) != nil }.flatMap { model.stepChat($0, of: plan)?.id } },
-            planID: planKey, needsAttention: true)) != nil else { return }
+            planID: planKey)) != nil else { return }
         enrich(key, title: (before ?? plan)?.title ?? title, chats: chat.map { [$0] } ?? (before ?? plan).map { plan in plan.steps.compactMap { model.stepChat($0, of: plan) } } ?? [])
     }
 
@@ -776,7 +776,7 @@ import Foundation
     /// Closes the alerts whose plan is no longer stopped for that reason.
     private func settleEvents() {
         let now = model.coordinatorAutomation.clock()
-        for event in model.autonomyIntake.openOverviewEvents where event.kind == .queueBlocked {
+        for event in model.autonomyIntake.unsettledOverviewEvents where event.kind == .queueBlocked {
             guard let planID = event.planID, let reason = event.episodeKey.split(separator: ":").last else { continue }
             let control = model.handoffPlanControl(for: planID), isUncertain = reason == HandoffPlanPauseReason.uncertainLaunch.rawValue
             let isOver = control.isWithdrawn || control.finishedAt != nil || model.handoffPlan(id: planID)?.isFinished(control: control) == true

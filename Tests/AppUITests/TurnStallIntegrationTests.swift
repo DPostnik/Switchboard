@@ -254,8 +254,8 @@ import TestSupport
         #expect(model.runningTurnID(for: id) == nil && !model.isBusy(threadID: id))
         #expect(model.completedTurns[id + ":stuck"]?.status == .failed && model.chat(id)?.lastTurnFailed == true)
         #expect(fixture.watchdogIncidents.map(\.code) == ["turn-watchdog.process-gone-no-reply"] && fixture.watchdogIncidents.first?.severity == .p1)
-        let event = try #require(model.autonomyIntake.openOverviewEvents.first)
-        #expect(event.episodeKey == "turn-watchdog:\(id):stuck" && event.tone == .critical && event.chatID == id)
+        let event = try #require(model.autonomyIntake.unsettledOverviewEvents.first)
+        #expect(event.episodeKey == "turn-watchdog:\(id):stuck" && event.tone == .critical && event.chatID == id && model.overviewAutonomyDecisions.isEmpty)
         #expect(model.notices.filter { $0.threadID == id }.count == 1)
         #expect(await fixture.agent.submitted.isEmpty)
     }
@@ -275,13 +275,13 @@ import TestSupport
         #expect(model.runningTurnID(for: id) == "stuck" && model.activity.turnStalls[id] != nil)
         #expect(fixture.watchdogIncidents.map(\.code) == ["turn-watchdog.stalled-no-reply"] && fixture.watchdogIncidents.first?.severity == .p1)
         #expect(fixture.watchdogIncidents.first?.occurrences == 1)
-        let event = try #require(model.autonomyIntake.openOverviewEvents.first)
-        #expect(event.episodeKey == "turn-watchdog-stalled:\(id):stuck" && event.tone == .warning && event.occurrences == 1)
+        let event = try #require(model.autonomyIntake.unsettledOverviewEvents.first)
+        #expect(event.episodeKey == "turn-watchdog-stalled:\(id):stuck" && event.tone == .warning && event.occurrences == 1 && model.overviewAutonomyDecisions.isEmpty)
         #expect(model.notices.filter { $0.threadID == id }.count == 1)
         #expect(await fixture.agent.cancelled.isEmpty)
         await fixture.end(.completed)
         await model.autonomyIntake.settle()
-        #expect(model.autonomyIntake.openOverviewEvents.isEmpty && model.autonomyIntake.overviewEvents.first?.resolvedAt != nil)
+        #expect(model.autonomyIntake.unsettledOverviewEvents.isEmpty && model.autonomyIntake.overviewEvents.first?.resolvedAt != nil)
     }
 
     @Test(.tags(.critical)) func activityDuringTheCheckKeepsTheTurn() async throws {

@@ -546,7 +546,7 @@ import Testing
     }
     func keys() async throws -> Set<String> { Set(try await ledger.recentOverviewEvents().map(\.episodeKey)) }
     _ = try await record("legacy", attention: true)
-    _ = try await record("question", .queueBlocked, attention: true)
+    _ = try await record("question", .userDecision, attention: true)
     let first = try await record("a")
     for key in ["b", "c", "d"] { _ = try await record(key) }
     #expect(try await ledger.unresolvedAttentionOverviewEvents().map(\.episodeKey) == ["question"])

@@ -399,33 +399,46 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         await fixture.finish()
     }
 
-    @Test func protectedPathViolationSurfacesOnceRefusesRetryAndRoutesToCoordinator() async throws {
+    @Test func aRunThatChangesAProtectedFileIsNotQuarantined() async throws {
         let fixture = try await Fixture(["TouchProtected"]), executor = fixture.executor
-        let row = try await fixture.confirm("TouchProtected", files: ["Sources/AppCore/Normal.swift"])
+        fixture.model.state.projects[0].autonomyProtectedPaths = ["Sources/AppCore/Models.swift"]
+        try await fixture.confirm("TouchProtected", files: ["Sources/AppCore/Normal.swift"])
+        fixture.work = { [weak fixture] in try fixture?.edit($0, "Sources/AppCore/Models.swift"); return .finished }
+        try await fixture.start()
+        let run = try await fixture.reach(.branchReadyUnverified)
+        #expect(run.quarantineReason == nil && run.actualChangedFiles == ["Sources/AppCore/Models.swift"] && executor.canLaunchManually(run))
+        #expect(try await fixture.ledger.recentOverviewEvents().isEmpty)
+        #expect(try await !fixture.reasons().contains("autonomyProtectedPathBlocked"))
+        await fixture.finish()
+    }
+
+    @Test func aLinkAtAProtectedPathIsStillQuarantined() async throws {
+        let fixture = try await Fixture()
+        try await fixture.confirm()
         fixture.work = { run in
-            let clone = try #require(run.clonePath)
-            try Data("changed\n".utf8).write(to: URL(fileURLWithPath: clone).appendingPathComponent("AGENTS.md"))
+            try FileManager.default.createSymbolicLink(atPath: #require(run.clonePath) + "/AGENTS.md", withDestinationPath: "/etc/hosts")
             return .finished
         }
         try await fixture.start()
         let run = try await fixture.reach(.quarantined)
-        #expect(run.quarantineReason == .protectedPathViolation)
-        #expect(run.lastFailureDetail?.contains("AGENTS.md") == true)
-        #expect(fixture.worked.count == 1)
+        #expect(run.quarantineReason == .unsafeFiles)
+        #expect(try await fixture.reasons().contains("autonomyProtectedPathBlocked"))
+        await fixture.finish()
+    }
 
-        // Surfaced once to Overview and never relaunched automatically while item & policy are unchanged.
-        let episodeKey = "protected-path-violation:\(row.itemKey):\(row.contentHash)"
-        let event = try #require(try await fixture.ledger.overviewEvent(episodeKey: episodeKey))
-        #expect(event.detail?.contains("AGENTS.md") == true)
-        try await fixture.look()
-        try await fixture.look()
-        #expect(fixture.worked.count == 1 && executor.runs.count == 1)
-
-        // Retrying unchanged item is refused; user routes it to Coordinator instead.
-        await #expect(throws: Failure.protectedFiles) { try await executor.retryRun(run.runID) }
-        let routedRun = try await executor.routeQuarantinedRunToCoordinator(run.runID)
-        #expect(!routedRun && executor.runs.isEmpty)
-        #expect(try await fixture.ledger.backlogWorkItem(key: run.itemKey)?.routedToCoordinatorAt != nil)
+    /// Runs that an older build stopped for protected files.
+    @Test(arguments: [true, false]) func anOldProtectedPathQuarantineCanBeRetriedOrRouted(_ retries: Bool) async throws {
+        let fixture = try await Fixture(), executor = fixture.executor
+        let old = try await fixture.store(.quarantined, clone: true) { $0.quarantineReason = .protectedPathViolation }
+        try await fixture.start()
+        #expect(executor.canLaunchManually(old))
+        if retries {
+            try await executor.retryRun(old.runID)
+            #expect(try await fixture.reach(.branchReadyUnverified).epoch == 1)
+        } else {
+            #expect(try await !executor.routeQuarantinedRunToCoordinator(old.runID) && executor.runs.isEmpty)
+            #expect(try await fixture.ledger.backlogWorkItem(key: old.itemKey)?.routedToCoordinatorAt != nil)
+        }
         await fixture.finish()
     }
 
@@ -595,18 +608,16 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         await fixture.finish()
     }
 
-    @Test(arguments: [("AGENTS.md", true), (".github/workflows/ci.yml", true), ("BACKLOG.md", true), ("infra/main.tf", true), ("docs/guide.md", false)])
-    func protectedFilesOfAForeignProjectStopTheRun(_ path: String, isProtected: Bool) async throws {
+    @Test(arguments: ["AGENTS.md", ".github/workflows/ci.yml", "BACKLOG.md", "infra/main.tf", "docs/guide.md"])
+    func protectedFilesOfAForeignProjectDoNotStopTheRun(_ path: String) async throws {
         let fixture = try await Fixture(), executor = fixture.executor
         fixture.model.state.projects[0].autonomyProtectedPaths = ["infra/**"]
         try await fixture.confirm()
         fixture.work = { [weak fixture] in try fixture?.edit($0, path, "text\n"); return .finished }
         try await fixture.start()
-        let run = try await fixture.reach(isProtected ? .quarantined : .branchReadyUnverified)
-        #expect(run.quarantineReason == (isProtected ? .protectedPathViolation : nil) && fixture.worked.count == 1)
-        #expect(executor.canLaunchManually(run) == !isProtected)
-        #expect(try await fixture.reasons().contains("autonomyProtectedPathBlocked") == isProtected)
-        if isProtected { #expect(await failure { try await executor.launchManuallyFullAccess(run.runID) } == .unavailable) }
+        let run = try await fixture.reach(.branchReadyUnverified)
+        #expect(run.quarantineReason == nil && run.actualChangedFiles == [path] && fixture.worked.count == 1 && executor.canLaunchManually(run))
+        #expect(try await !fixture.reasons().contains("autonomyProtectedPathBlocked"))
         await fixture.finish()
     }
 
@@ -1513,7 +1524,7 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
             groomedAt: groomedAt, updatedAt: groomedAt
         ))
 
-        // Worker edits 6 files (> 5 cap) -> must quarantine with `.autoReadyScopeExceeded` and raise a Decisions event.
+        // Worker edits 6 files (> 5 cap) -> must quarantine with `.autoReadyScopeExceeded` and tell the coordinator without asking the user.
         fixture.work = { run in
             for i in 1...6 { try fixture.edit(run, "Extra\(i).swift", "let x = \(i)\n") }
             return .finished
@@ -1521,7 +1532,8 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         try await fixture.start()
         let run = try await fixture.reach(.quarantined)
         #expect(run.isAutoReadyLight == true && run.quarantineReason == .autoReadyScopeExceeded)
-        try await fixture.eventually { fixture.model.autonomyIntake.openOverviewEvents.contains { $0.episodeKey == "auto-ready-violation:\(run.runID.uuidString)" && $0.needsAttention } }
+        try await fixture.eventually { fixture.model.autonomyIntake.unsettledOverviewEvents.contains { $0.episodeKey == "auto-ready-violation:\(run.runID.uuidString)" } }
+        #expect(fixture.model.overviewAutonomyDecisions.isEmpty)
         await fixture.finish()
     }
 

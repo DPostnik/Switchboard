@@ -69,8 +69,7 @@ extension WorkspaceModel {
 
     /// Use the same entries for the mode switch, the Dock badge and the Overview page.
     var needsYouCount: Int {
-        // A stopped plan has an event of its own soon after it stops; until then only the plan counts.
-        let told = Set(overviewAutonomyDecisions.compactMap { $0.planID?.lowercased() })
-        return overviewWaiting.count + queueBlockedHandoffPlans.count { !told.contains($0.id.lowercased()) }
+        // The event of a stopped plan only informs, so the plan itself counts.
+        overviewWaiting.count + queueBlockedHandoffPlans.count
     }
 }
