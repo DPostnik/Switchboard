@@ -30,7 +30,7 @@ import {
 } from '../protocol/outgoing'
 import { channelName, parseInvalidation, presenceRole, presentMacs, type MacRestart } from '../protocol/realtime'
 import { changedChats, mergeFetched, pruneReadCompletions, replaceDevice } from '../protocol/snapshot'
-import type { RemoteChat, RemoteCommand, RemoteDevice, WebMessage } from '../protocol/types'
+import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteWorkDetail, WebMessage } from '../protocol/types'
 import { dismissChatTurnNotifications } from '../pwa'
 import { DictationCapture, DictationCaptureError } from './dictationCapture'
 import { describeError } from './errors'
@@ -327,6 +327,7 @@ export class Engine {
   private liveRetryTimer: ReturnType<typeof setTimeout> | null = null
   private liveTimer: ReturnType<typeof setTimeout> | null = null
   private liveGapTimer: ReturnType<typeof setTimeout> | null = null
+  private workDetailWaiters = new Map<string, { resolve: (detail: RemoteWorkDetail) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null
   private stopped = true
   private cleanup: (() => void)[] = []
@@ -448,6 +449,7 @@ export class Engine {
     if (this.hiddenTimer) clearTimeout(this.hiddenTimer)
     this.clearLiveTimers()
     this.clearLiveRetry()
+    this.rejectWorkDetailWaiters('stopped')
     this.clearProbeTimer()
     this.resolveReplicationReady?.()
     this.resolveReplicationReady = null
@@ -1127,9 +1129,55 @@ export class Engine {
     this.liveGapTimer = null
   }
 
+  private rejectWorkDetailWaiters(reason: string): void {
+    for (const waiter of this.workDetailWaiters.values()) {
+      clearTimeout(waiter.timer)
+      waiter.reject(new Error(reason))
+    }
+    this.workDetailWaiters.clear()
+  }
+
+  /** Requests on-demand transcript or output for one sub-agent or background task over the live channel. */
+  fetchWorkDetail(device: string, chat: string, target: 'subagent' | 'task', id: string): Promise<RemoteWorkDetail> {
+    const channel = this.voiceChannel
+    const deviceID = device.toLowerCase()
+    if (!channel || !this.voiceSubscribed || !this.state.macs.has(deviceID)) {
+      return Promise.reject(new Error('mac_offline'))
+    }
+    const req = newCommandID()
+    return new Promise<RemoteWorkDetail>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.workDetailWaiters.delete(req)
+        reject(new Error('timeout'))
+      }, 6000)
+      this.workDetailWaiters.set(req, { resolve, reject, timer })
+      void channel.send({
+        type: 'broadcast',
+        event: 'live',
+        payload: { kind: 'work_detail', phone: this.tab, device: deviceID, chat, req, target, id },
+      }).catch((error) => {
+        const waiter = this.workDetailWaiters.get(req)
+        if (!waiter) return
+        clearTimeout(waiter.timer)
+        this.workDetailWaiters.delete(req)
+        reject(error instanceof Error ? error : new Error('send_failed'))
+      })
+    })
+  }
+
   private receiveLive(payload: unknown): void {
     const packet = parseLivePacket(payload)
-    if (!packet || !this.isWatched(packet.device, packet.chat)) return
+    if (!packet) return
+    if (packet.kind === 'work_detail') {
+      if (packet.phone !== this.tab.toLowerCase()) return
+      const waiter = this.workDetailWaiters.get(packet.req)
+      if (!waiter) return
+      clearTimeout(waiter.timer)
+      this.workDetailWaiters.delete(packet.req)
+      waiter.resolve(packet.detail)
+      return
+    }
+    if (!this.isWatched(packet.device, packet.chat)) return
     if (this.liveTimer) clearTimeout(this.liveTimer)
     this.liveTimer = null
     this.liveUnanswered = 0
@@ -1143,7 +1191,9 @@ export class Engine {
     const live = this.state.live[key] ?? emptyLive
     const next = packet.kind === 'text'
       ? applyLiveText(live, packet)
-      : { ...live, activity: { turn: packet.turn, text: packet.text, tool: packet.tool } }
+      : packet.kind === 'work'
+        ? { ...live, work: { subagents: packet.subagents, backgroundTasks: packet.backgroundTasks } }
+        : { ...live, activity: { turn: packet.turn, text: packet.text, tool: packet.tool } }
     this.set({ live: { [key]: next } })
     if (hasLiveGap(next) && !this.liveGapTimer) {
       this.liveGapTimer = setTimeout(() => {

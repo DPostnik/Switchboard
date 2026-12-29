@@ -64,6 +64,7 @@ Chrome uses a separate profile; no login is needed for the included loopback fix
 - **Dependency download fails:** check GitHub connectivity. The direct-compiler fallback requires an existing clean TOMLDecoder checkout at the locked revision, so it cannot bootstrap a fresh checkout offline.
 - **Compiler/test failure:** report the exact failure. The scripts do not hide a real compilation failure behind the fallback.
 - **Codex missing or sign-in unavailable:** check discovery/version separately from build success. Do not copy `auth.json` from another client.
+- **Chrome profiles denied (macOS 27):** turn on System Settings > Privacy & Security > Files & Folders > Switchboard > Google Chrome. If the toggle turns itself off, macOS may hold a grant for an older signature, for example after a switch from ad-hoc to Apple Development signing. Run `tccutil reset SystemPolicyAppDataDetailed local.daniil.switchboard`, click Refresh profiles in Import cookies only, then turn the toggle on again. The command removes only Switchboard's grants for other apps' data.
 - **Browser runtime unavailable:** check Chrome installation, Node version and runtime installation. Reapply settings only when work is idle. Do not retry an uncertain action automatically.
 
 No Apple Developer Program membership is required for this local ad-hoc build. Developer ID signing and notarization are separate distribution work. A DMG is not a prerequisite for trying the source.

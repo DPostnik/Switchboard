@@ -34,6 +34,10 @@ RETRY_LIMIT = 8
 # Shared by every checkout, worktree and project (see the shared AGENTS.md): heavy builds
 # and test runs execute one at a time, which limits peak memory, swap and SSD writes.
 BUILD_LOCK = Path.home() / 'Library/Caches/Switchboard/build.lock'
+DIAGNOSTIC_REPORTS_DIR = Path('/Library/Logs/DiagnosticReports')
+LAST_FIXTURE_FILE = Path.home() / 'Library/Caches/Switchboard/last-fixture.txt'
+SYSPOLICYD_CRASH_THRESHOLD = 3
+SYSPOLICYD_CRASH_WINDOW_SECONDS = 3600
 # Shorter than the 3 s after which Switchboard kills a stopped worker's processes, this script included.
 STOP_GRACE = 2.0
 
@@ -94,6 +98,70 @@ def signal_group(group, number):
         return True
     except (ProcessLookupError, PermissionError):
         return False
+
+
+def format_fixture_display(raw):
+    cleaned = ''.join(ch for ch in raw if ord(ch) >= 32 and ch != '\x7f').strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith('/'):
+        parts = [part for part in cleaned.split('/') if part]
+        if len(parts) >= 3 and parts[-2] == 'MacOS':
+            display = '/'.join(parts[-3:])
+        elif len(parts) >= 2:
+            display = '/'.join(parts[-2:])
+        else:
+            display = cleaned
+    else:
+        display = cleaned
+    return display[:159] + '…' if len(display) > 160 else display
+
+
+def read_last_fixture(fixture_file=None):
+    target = Path(fixture_file or os.environ.get('SWITCHBOARD_LAST_FIXTURE_FILE') or LAST_FIXTURE_FILE)
+    try:
+        data = target.read_bytes()
+        if len(data) > 4096:
+            return None
+        return format_fixture_display(data.decode('utf-8', 'replace'))
+    except OSError:
+        return None
+
+
+def recent_syspolicyd_crashes(reports_dir=None, now=None, window=SYSPOLICYD_CRASH_WINDOW_SECONDS):
+    folder = Path(reports_dir or os.environ.get('SWITCHBOARD_DIAGNOSTIC_REPORTS_DIR') or DIAGNOSTIC_REPORTS_DIR)
+    cutoff = (time.time() if now is None else now) - window
+    crashes = []
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if not (entry.name.startswith('syspolicyd-') and entry.name.endswith('.ips')):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if info.st_mtime >= cutoff:
+                    crashes.append((info.st_mtime, entry.name))
+    except OSError:
+        return []
+    crashes.sort()
+    return [name for _, name in crashes]
+
+
+def check_host_health(reports_dir=None, fixture_file=None, now=None):
+    """Refuse new builds and test runs when syspolicyd is in a crash loop (3+ crashes in 1 hour)."""
+    if os.environ.get('SWITCHBOARD_IGNORE_HOST_HEALTH') == '1':
+        return
+    crashes = recent_syspolicyd_crashes(reports_dir=reports_dir, now=now)
+    if len(crashes) < SYSPOLICYD_CRASH_THRESHOLD:
+        return
+    fixture = read_last_fixture(fixture_file=fixture_file) or 'none recorded'
+    raise SystemExit(
+        f'Host health hold: syspolicyd crashed {len(crashes)} times in the last hour '
+        f'(threshold: {SYSPOLICYD_CRASH_THRESHOLD}). Pausing new builds and test runs. '
+        f'Last launched fixture: {fixture}.'
+    )
 
 
 def take_build_lock():
@@ -316,6 +384,7 @@ def main():
         return
     skips = [] if args.task != 'test' or args.quarantine or args.include_quarantine else tagged_test_patterns('quarantine')
     os.chdir(ROOT)
+    check_host_health()
     lock = take_build_lock()  # noqa: F841 - kept open for the whole task
     OUT.mkdir(parents=True, exist_ok=True)
     changed = []

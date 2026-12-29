@@ -335,7 +335,9 @@ public struct RemoteBacklogCard: Codable, Identifiable, Sendable, Equatable {
         public var tag: String?, title: String?, detail: String?, chips: [String]?, confirmation: Confirmation?
     }
     /// What a click on the web may do. `WorkspaceModel` checks it again when the click arrives.
-    public enum Action: String, Codable, Sendable { case approve, coordinator, postpone, confirm, deliver, retry, resume }
+    public enum Action: String, Codable, Sendable {
+        case approve, coordinator, postpone, confirm, deliver, retry, fixMerge, resume, stop, closePending, retryPublish, discard
+    }
 
     public var id: String
     /// `OverviewCategory` raw value; a string, so a future one never breaks decoding.
@@ -351,8 +353,10 @@ public struct RemoteBacklogCard: Codable, Identifiable, Sendable, Equatable {
     public var questions: [Question]
     /// The version the user sees. An action names it, and the Mac refuses an older one.
     public var digest: String
-    /// `Action` raw values, the main one first.
+    /// Primary `Action` raw values, the main one first.
     public var actions: [String]
+    /// Secondary `Action` raw values shown inside an overflow menu (`…`).
+    public var secondaryActions: [String]?
     public var confirmation: Confirmation?
     /// True when it may be approved together with others: every question has a recommendation and nothing needs a closer look.
     public var batch: Bool?
@@ -362,12 +366,13 @@ public struct RemoteBacklogCard: Codable, Identifiable, Sendable, Equatable {
     public var chatID: String?
     public var canRestoreChat: Bool?
     public init(id: String, category: String, tag: String, warns: Bool? = nil, title: String, detail: String? = nil, chips: [String] = [], questions: [Question] = [],
-                digest: String, actions: [Action] = [], confirmation: Confirmation? = nil, batch: Bool? = nil, busy: Bool? = nil, error: String? = nil,
+                digest: String, actions: [Action] = [], secondaryActions: [Action] = [], confirmation: Confirmation? = nil, batch: Bool? = nil, busy: Bool? = nil, error: String? = nil,
                 chatID: String? = nil, canRestoreChat: Bool? = nil) {
         func cut(_ text: String) -> String { String(text.prefix(Self.textLimit)) }
         self.id = id; self.category = category; self.tag = cut(tag); self.warns = warns; self.title = cut(title); self.detail = detail.map(cut)
         self.chips = chips.map(cut); self.questions = Array(questions.prefix(Self.questionLimit)); self.digest = digest
-        self.actions = actions.map(\.rawValue); self.confirmation = confirmation; self.batch = batch; self.busy = busy; self.error = error.map(cut)
+        self.actions = actions.map(\.rawValue); self.secondaryActions = secondaryActions.isEmpty ? nil : secondaryActions.map(\.rawValue)
+        self.confirmation = confirmation; self.batch = batch; self.busy = busy; self.error = error.map(cut)
         self.chatID = chatID; self.canRestoreChat = canRestoreChat
     }
     /// Takes the texts of the same card built in another language.
@@ -399,6 +404,28 @@ public struct RemoteWaitingItem: Codable, Identifiable, Sendable, Equatable {
         self.detail = detail.map { String($0.prefix(Self.textLimit)) }; self.state = state; self.chat = chat; self.url = url
     }
 }
+/// A chat's open question from `TurnCheck`, ready for quick-reply buttons on remote clients.
+public struct RemoteChatQuestion: Codable, Sendable, Equatable {
+    public static let textLimit = TurnTriage.maximumQuestionLength
+    public static let contextLimit = TurnTriage.maximumContextLength
+    public static let optionLimit = TurnTriage.maximumOptionLength
+    public var text: String
+    public var context: String?
+    public var options: [String]
+    /// ISO 8601 timestamp of `TurnCheck.checkedUpdatedAt`, echoed back when answering an option.
+    public var checkedAt: String
+    /// Non-nil when an option was already sent with an unknown outcome.
+    public var reply: String?
+
+    public init(text: String, context: String? = nil, options: [String] = [], checkedAt: String, reply: String? = nil) {
+        self.text = String(text.prefix(Self.textLimit))
+        let trimmedContext = context?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.context = trimmedContext.isEmpty ? nil : String(trimmedContext.prefix(Self.contextLimit))
+        self.options = Array(options.prefix(TurnTriage.maximumOptions)).map { String($0.prefix(Self.optionLimit)) }
+        self.checkedAt = checkedAt
+        self.reply = reply.map { String($0.prefix(Self.optionLimit)) }
+    }
+}
 /// The Mac's one answer about where a chat stands (`ChatState`), so clients do not compute their own.
 public struct RemoteChatState: Codable, Sendable, Equatable {
     public static let summaryLimit = 300
@@ -408,12 +435,15 @@ public struct RemoteChatState: Codable, Sendable, Equatable {
     public var reason: String?
     /// What the chat waits for, or how its last turn ended.
     public var summary: String?
+    /// Concrete question and quick-reply options for `.waiting(.reply)` chats; nil otherwise or on older hosts.
+    public var question: RemoteChatQuestion?
     /// The reason has its own card on the page, so the chat is not listed or counted a second time.
     public var ownCard: Bool?
     /// A routine's chat that the sidebar leaves to the project's routines block.
     public var routine: Bool?
-    public init(section: String, reason: String? = nil, summary: String? = nil, ownCard: Bool? = nil, routine: Bool? = nil) {
-        self.section = section; self.reason = reason; self.ownCard = ownCard; self.routine = routine
+    public init(section: String, reason: String? = nil, summary: String? = nil, ownCard: Bool? = nil, routine: Bool? = nil,
+                question: RemoteChatQuestion? = nil) {
+        self.section = section; self.reason = reason; self.ownCard = ownCard; self.routine = routine; self.question = question
         self.summary = summary.map { String($0.prefix(Self.summaryLimit)) }
     }
 }
@@ -600,6 +630,10 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var handoffs: [RemoteHandoffProposal]?
     /// Multi-step `/handoff-plan` tracker associated with this chat (step chat or creator chat); nil on older hosts or when absent.
     public var handoffPlan: RemoteHandoffPlan?
+    /// Compact current state of sub-agents in this chat; nil when empty or on older hosts.
+    public var subagents: [RemoteSubagent]?
+    /// Compact current state of background tasks in this chat; nil when empty or on older hosts.
+    public var backgroundTasks: [RemoteBackgroundTask]?
     /// Nil on older hosts.
     public var state: RemoteChatState?
     public static let activityLimit = 160
@@ -828,8 +862,25 @@ public struct RemoteMessageImage: Codable, Sendable, Hashable, Identifiable {
     public var name: String
     public var mimeType: String
     public var data: String
-    public init(id: String, name: String, mimeType: String, data: String) {
-        self.id = id; self.name = name; self.mimeType = mimeType; self.data = data
+    /// Opaque 64-bit FNV-1a hex digests of normalized Markdown targets (`![alt](href)` or `[label](href)`)
+    /// that resolved to this image, so Web can render inline local images without exposing host paths.
+    public var refs: [String]?
+    public init(id: String, name: String, mimeType: String, data: String, refs: [String]? = nil) {
+        self.id = id; self.name = name; self.mimeType = mimeType; self.data = data; self.refs = refs
+    }
+    /// Opaque 16-char lowercase hex FNV-1a 64-bit hash of a normalized Markdown target.
+    public static func refHash(_ source: String) -> String {
+        var normalized = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        if normalized.hasPrefix("<"), normalized.hasSuffix(">"), normalized.count >= 2 {
+            normalized = String(normalized.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        normalized = normalized.removingPercentEncoding ?? normalized
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in normalized.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100000001b3
+        }
+        return String(format: "%016llx", hash)
     }
 }
 public struct RemoteMessage: Codable, Identifiable, Sendable, Equatable {
@@ -1085,6 +1136,8 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
     public var selectionIssue: String?
     /// True when the defaults come from a named model or effort, an approval or a manual override, not from remembered settings.
     public var hasSuggestedSelection: Bool?
+    /// True when the user collapsed ("Hide") the full card while keeping the proposal open.
+    public var hidden: Bool?
     public init(id: String, targetProjectID: String, targetProjectName: String, title: String, prompt: String,
                 useWorktree: Bool? = nil, createdAt: String, defaultAgent: String? = nil,
                 defaultModel: String? = nil, defaultEffort: String? = nil, defaultRoleAddOns: [String]? = nil,
@@ -1092,7 +1145,7 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
                 launching: Bool? = nil,
                 planID: String? = nil, stepID: String? = nil, stepPosition: Int? = nil, totalSteps: Int? = nil,
                 countdownSeconds: Int? = nil, countdownFireAt: String? = nil,
-                selectionIssue: String? = nil, hasSuggestedSelection: Bool? = nil) {
+                selectionIssue: String? = nil, hasSuggestedSelection: Bool? = nil, hidden: Bool? = nil) {
         self.id = id
         self.targetProjectID = targetProjectID
         self.targetProjectName = targetProjectName
@@ -1115,6 +1168,7 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
         self.countdownFireAt = countdownFireAt
         self.selectionIssue = selectionIssue
         self.hasSuggestedSelection = hasSuggestedSelection
+        self.hidden = hidden
     }
     public static func isValidID(_ id: String) -> Bool {
         !id.isEmpty && id.count <= maximumIDLength && !id.hasPrefix(".") && !id.contains("/") && !id.contains("\\") && !id.contains("..")
@@ -2139,6 +2193,18 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.autonomyEventChatPrefix + eventID, kind: controlKind,
                     text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
     }
+    /// Dismisses a waiting chat prompt (`reply`, `failed`, or `coordinatorPaused`) without sending a message to the chat.
+    public static func dismissChatWaiting(owner: String, device: String, project: String, chat: String, resolved: Bool = true) throws -> Self {
+        let control = RemoteControl(action: RemoteControl.dismissChatWaiting, chat: chat, resolved: resolved)
+        return Self(owner: owner, device: device, project: project, chat: RemoteControl.chatWaitingPrefix + chat, kind: controlKind,
+                    text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
+    }
+    /// Sends a quick-reply option from `TurnCheck.question` to a waiting chat, guarded by `checkedAt`.
+    public static func answerChatQuestion(owner: String, device: String, project: String, chat: String, option: String, checkedAt: String) throws -> Self {
+        let control = RemoteControl(action: RemoteControl.answerChatQuestion, digest: checkedAt, input: option, chat: chat)
+        return Self(owner: owner, device: device, project: project, chat: RemoteControl.chatAnswerPrefix + chat, kind: controlKind,
+                    text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
+    }
     /// Reports Web/mobile focus or typing presence so idle chat takeover stays paused while the user is active remotely.
     public static func presenceHeartbeat(owner: String, device: String, project: String, chat: String? = nil, typing: Bool = false) throws -> Self {
         let control = RemoteControl(action: RemoteControl.presenceHeartbeat, chat: chat, typing: typing)
@@ -2149,6 +2215,13 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static func setIdleTakeoverOptOut(owner: String, device: String, project: String, chat: String, disabled: Bool) throws -> Self {
         let control = RemoteControl(action: RemoteControl.setIdleTakeoverOptOut, chat: chat, disabled: disabled)
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.takeoverOptOutChatPrefix + chat, kind: controlKind,
+                    text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
+    }
+    /// Collapses or expands a staged handoff card (`HandoffProposal`) without dismissing it.
+    public static func setHandoffHidden(owner: String, device: String, project: String, chat: String, proposalID: String, hidden: Bool) throws -> Self {
+        guard RemoteHandoffProposal.isValidID(proposalID), !chat.isEmpty else { throw RemoteFailure.invalidCommand }
+        let control = RemoteControl(action: RemoteControl.setHandoffHidden, chat: chat, proposalID: proposalID, hidden: hidden)
+        return Self(owner: owner, device: device, project: project, chat: RemoteControl.handoffHiddenChatPrefix + proposalID, kind: controlKind,
                     text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
     }
     public static func uiActions(owner: String, device: String, project: String, session: String, events: [RemoteUIActionEvent]) throws -> Self {
@@ -2396,6 +2469,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let setIdleTakeoverOptOut = "set_idle_takeover_opt_out"
     /// Synthetic chat column prefix for idle takeover opt-out commands (`takeover-opt-out:<chatID>`).
     public static let takeoverOptOutChatPrefix = "takeover-opt-out:"
+    /// Collapses or expands a staged handoff card without dismissing the proposal.
+    public static let setHandoffHidden = "set_handoff_hidden"
+    /// Synthetic chat column prefix for handoff visibility commands (`handoff-hidden:<proposalID>`).
+    public static let handoffHiddenChatPrefix = "handoff-hidden:"
     /// Batched privacy-safe Web UI interaction events for local UX friction analysis.
     public static let uiActions = "ui_actions"
     /// Synthetic chat column prefix for Web UI action batches (`ui-actions:<sessionID>`).
@@ -2406,6 +2483,14 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     /// Synthetic chat column prefix, followed by `newCoordinatorChat`.
     public static let coordinatorChatPrefix = "coordinator:"
     public static let newCoordinatorChat = "new"
+    /// Dismisses a waiting chat prompt (`reply`, `failed`, `coordinatorPaused`) from Overview / Decisions modal.
+    public static let dismissChatWaiting = "dismiss_chat_waiting"
+    /// Synthetic chat column prefix for dismissing a waiting chat (`chat-waiting:<chatID>`).
+    public static let chatWaitingPrefix = "chat-waiting:"
+    /// Sends one offered quick-reply option from `TurnCheck.question` to a waiting chat (`chat`, `input`, `digest` = `checkedAt`).
+    public static let answerChatQuestion = "answer_chat_question"
+    /// Synthetic chat column prefix for answering a waiting chat question (`chat-answer:<chatID>`).
+    public static let chatAnswerPrefix = "chat-answer:"
     public var action: String
     public var job: String?
     public var card: String?
@@ -2416,20 +2501,26 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var request: String?
     /// `AutonomyBacklogWorkItem.itemKey`.
     public var itemKey: String?
-    /// Target chat ID for `presence_heartbeat` or `set_idle_takeover_opt_out`; the replaced chat for `start_coordinator`.
+    /// Target chat ID for `presence_heartbeat`, `set_idle_takeover_opt_out`, `dismiss_chat_waiting`, or `answer_chat_question`; the replaced chat for `start_coordinator`.
     public var chat: String?
     /// True when the remote user is actively typing in `chat`.
     public var typing: Bool?
     /// Target opt-out flag for `set_idle_takeover_opt_out`.
     public var disabled: Bool?
+    /// Whether `dismiss_chat_waiting` marks the question as resolved so repeats stay dismissed (defaults to true).
+    public var resolved: Bool?
     /// Batched UI interaction events for `ui_actions`.
     public var events: [RemoteUIActionEvent]?
     /// `OverviewAutonomyEvent.id` or `allDeliverables`.
     public var eventID: String?
     /// The option chosen for each question of a backlog decision, -1 for none.
     public var answers: [Int]?
-    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil) {
-        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.events = events; self.eventID = eventID; self.answers = answers
+    /// Target staged handoff proposal ID for `set_handoff_hidden`.
+    public var proposalID: String?
+    /// Target collapsed state for `set_handoff_hidden`.
+    public var hidden: Bool?
+    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil) {
+        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.resolved = resolved; self.events = events; self.eventID = eventID; self.answers = answers; self.proposalID = proposalID; self.hidden = hidden
     }
 }
 public enum RemoteFailure: Error, LocalizedError {
@@ -2514,6 +2605,12 @@ public enum RemoteVault {
             } else { try check(result) }
         } else { try check(SecItemDelete(query as CFDictionary), missingAllowed: true) }
     }
+    public static func readCheckedAsync(_ account: String, service: String = defaultService) async throws -> Data? {
+        try await KeychainOffMain.run { try readChecked(account, service: service) }
+    }
+    public static func saveAsync(_ data: Data?, account: String, service: String = defaultService) async throws {
+        try await KeychainOffMain.run { try save(data, account: account, service: service) }
+    }
 }
 /// Injectable storage keeps authentication tests independent of real Keychain sessions.
 public struct RemoteSessionStorage: Sendable {
@@ -2539,6 +2636,8 @@ public actor RemoteAPI {
     private let account: String
     private let storage: RemoteSessionStorage
     private var session: Session?
+    private var sessionLoaded = false
+    private var sessionLoadTask: Task<Session?, Error>?
     private var refreshTask: Task<Session, Error>?
     private var authGeneration = UUID()
     public init(url: String, key: String, transport: URLSession? = nil, storage: RemoteSessionStorage = .keychain) throws {
@@ -2558,12 +2657,30 @@ public actor RemoteAPI {
         self.transport = transport ?? URLSession(configuration: configuration)
         self.storage = storage
         self.base = base; self.key = key; account = base.absoluteString
-        session = try storage.read(account).flatMap { try? JSONDecoder().decode(Session.self, from: $0) }
+    }
+    /// Loads the persisted session off-actor on first use so `init` never blocks `@MainActor` on a Keychain prompt.
+    private func ensureSessionLoaded() async throws -> Session? {
+        if sessionLoaded { return session }
+        if let sessionLoadTask { return try await sessionLoadTask.value }
+        let generation = authGeneration
+        let storage = self.storage
+        let account = self.account
+        let task = Task<Session?, Error> {
+            let raw = try await KeychainOffMain.run { try storage.read(account) }
+            return raw.flatMap { try? JSONDecoder().decode(Session.self, from: $0) }
+        }
+        sessionLoadTask = task
+        defer { if authGeneration == generation { sessionLoadTask = nil } }
+        let loaded = try await task.value
+        guard authGeneration == generation else { return session }
+        session = loaded
+        sessionLoaded = true
+        return loaded
     }
     public func owner() async throws -> String {
         // Identity lookup must not initiate a token refresh before network
         // reachability is known (e.g. opening the phone in airplane mode).
-        if let session { return session.user.id }
+        if let session = try await ensureSessionLoaded() { return session.user.id }
         guard let refreshTask else { throw RemoteFailure.signedOut }
         let generation = authGeneration
         let value = try await refreshTask.value
@@ -2573,11 +2690,20 @@ public actor RemoteAPI {
     public func signIn(email: String, password: String) async throws {
         let data = try await request("auth/v1/token?grant_type=password", method: "POST", body: JSONEncoder().encode(["email": email, "password": password]), auth: false)
         let value = try JSONDecoder().decode(Session.self, from: data)
-        try storage.write(JSONEncoder().encode(value), account); session = value
+        let encoded = try JSONEncoder().encode(value)
+        let storage = self.storage
+        let account = self.account
+        try await KeychainOffMain.run { try storage.write(encoded, account) }
+        authGeneration = UUID(); sessionLoadTask?.cancel(); sessionLoadTask = nil
+        session = value; sessionLoaded = true
     }
-    public func signOut() throws {
+    public func signOut() async throws {
         authGeneration = UUID(); refreshTask?.cancel(); refreshTask = nil
-        session = nil; try storage.write(nil, account)
+        sessionLoadTask?.cancel(); sessionLoadTask = nil
+        session = nil; sessionLoaded = true
+        let storage = self.storage
+        let account = self.account
+        try await KeychainOffMain.run { try storage.write(nil, account) }
     }
     /// The request provably never left this Mac, so the server cannot have consumed the refresh token.
     private static func isLocalPreSendError(_ error: Error) -> Bool {
@@ -2592,32 +2718,47 @@ public actor RemoteAPI {
             guard authGeneration == generation else { throw RemoteFailure.signedOut }
             return value
         }
-        guard let current = session else { throw RemoteFailure.signedOut }
+        guard let current = try await ensureSessionLoaded() else { throw RemoteFailure.signedOut }
+        // Re-check after awaiting initial load in case another caller already started a refresh.
+        if let refreshTask {
+            let generation = authGeneration
+            let value = try await refreshTask.value
+            guard authGeneration == generation else { throw RemoteFailure.signedOut }
+            return value
+        }
         guard (current.expires_at ?? 0) < Date().timeIntervalSince1970 + 120 else { return current }
         // One refresh for concurrent REST and socket requests. Never retry an
         // uncertain refresh, and never restore a session after sign-out. Only a
         // refresh that was never sent gives the old session back.
         let generation = authGeneration
-        // Invalidate the old refresh token before sending, but preserve the
-        // Keychain item and its user-granted ACL. Delete/re-add loses that ACL.
-        // Empty data restores as signed out after a crash or uncertain refresh.
-        // If this write fails (a locked Keychain), nothing was sent and the session stays usable.
-        try storage.write(Data(), account)
-        session = nil
+        let storage = self.storage
+        let account = self.account
         let task = Task<Session, Error> {
+            // Invalidate the old refresh token before sending, but preserve the
+            // Keychain item and its user-granted ACL. Delete/re-add loses that ACL.
+            // Empty data restores as signed out after a crash or uncertain refresh.
+            // If this write fails (a locked Keychain), nothing was sent and the session stays usable.
+            try await KeychainOffMain.run { try storage.write(Data(), account) }
+            try Task.checkCancellation()
+            guard self.authGeneration == generation else { throw RemoteFailure.signedOut }
+            self.session = nil
             do {
                 let data = try await self.request("auth/v1/token?grant_type=refresh_token", method: "POST",
                     body: JSONEncoder().encode(["refresh_token": current.refresh_token]), auth: false)
                 let value = try JSONDecoder().decode(Session.self, from: data)
                 try Task.checkCancellation()
                 guard self.authGeneration == generation else { throw RemoteFailure.signedOut }
-                try self.storage.write(JSONEncoder().encode(value), self.account)
+                let encoded = try JSONEncoder().encode(value)
+                try await KeychainOffMain.run { try storage.write(encoded, account) }
+                guard self.authGeneration == generation else { throw RemoteFailure.signedOut }
                 self.session = value
                 return value
             } catch {
                 if case RemoteFailure.keychain = error { throw error }
                 guard Self.isLocalPreSendError(error), self.authGeneration == generation else { throw RemoteFailure.signedOut }
-                try self.storage.write(JSONEncoder().encode(current), self.account)
+                let encoded = try JSONEncoder().encode(current)
+                try await KeychainOffMain.run { try storage.write(encoded, account) }
+                guard self.authGeneration == generation else { throw RemoteFailure.signedOut }
                 self.session = current
                 throw error
             }

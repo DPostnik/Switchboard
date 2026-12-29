@@ -264,6 +264,15 @@ enum AppSettingsCatalog {
                 keywords: ["кодер", "worker", "opus", "claude", "gemini", "antigravity", "делегирование", "subagent", "подагент", "max-turns"]
             ),
             .init(
+                id: "general.visualTaskRouting",
+                target: .init(tab: .general, anchor: "general.visualTaskRouting"),
+                title: L10n.text("Маршрутизация визуальных задач", "Visual task routing"),
+                subtitle: L10n.text("Направлять изображения, макеты и UI-редизайн в Claude", "Route images, visual mockups, and UI redesign to Claude"),
+                location: general,
+                icon: "paintpalette",
+                keywords: ["визуал", "редизайн", "дизайн", "макет", "изображение", "картинка", "ui", "visual", "redesign", "design", "mockup", "image", "claude", "opus", "маршрутизация", "routing", "координатор", "автономия", "antigravity"]
+            ),
+            .init(
                 id: "general.coordinatorAutonomy",
                 target: .init(tab: .general, anchor: "general.coordinatorAutonomy"),
                 title: L10n.text("Автономия координатора", "Coordinator autonomy"),

@@ -96,7 +96,9 @@ export interface RemoteProject {
   overview?: RemoteOverview | null
 }
 
-export type RemoteBacklogActionID = 'approve' | 'coordinator' | 'postpone' | 'confirm' | 'deliver' | 'retry' | 'resume'
+export type RemoteBacklogActionID =
+  | 'approve' | 'coordinator' | 'postpone' | 'confirm' | 'deliver'
+  | 'retry' | 'fixMerge' | 'resume' | 'stop' | 'closePending' | 'retryPublish' | 'discard'
 
 export interface RemoteBacklogQuestion {
   question: string
@@ -131,8 +133,10 @@ export interface RemoteBacklogCard {
   questions: RemoteBacklogQuestion[]
   /** The version the user sees; an action names it. */
   digest: string
-  /** `RemoteBacklogActionID`s, the main one first; an unknown one gets no button. */
+  /** Primary `RemoteBacklogActionID`s, the main one first; an unknown one gets no button. */
   actions: string[]
+  /** Secondary `RemoteBacklogActionID`s placed inside the `…` overflow menu. */
+  secondaryActions?: string[] | null
   confirmation?: { title: string; message: string; button: string } | null
   /** It may be approved together with others. */
   batch?: boolean | null
@@ -187,12 +191,24 @@ export interface RemoteWaitingItem {
   url?: string | null
 }
 
+/** Concrete question and quick-reply options from `TurnCheck` for a `.waiting(.reply)` chat. */
+export interface RemoteChatQuestion {
+  text: string
+  context?: string | null
+  options: string[]
+  /** ISO 8601 timestamp of `TurnCheck.checkedUpdatedAt`, echoed back when answering an option. */
+  checkedAt: string
+  /** Non-null when an option was already sent with an unknown outcome. */
+  reply?: string | null
+}
+
 /** Where a chat stands, decided by the Mac (`ChatState`). */
 export interface RemoteChatState {
   /** `waiting`, `progress` or `done`. */
   section: string
   reason?: string | null
   summary?: string | null
+  question?: RemoteChatQuestion | null
   /** The reason has its own card on the page, so the chat is not listed or counted a second time. */
   ownCard?: boolean | null
   /** A routine's chat that belongs to the project's routines block, not to the sidebar. */
@@ -299,6 +315,8 @@ export interface RemoteImage {
   name: string
   mimeType: string
   data: string
+  /** Opaque FNV-1a hashes of Markdown targets (`![alt](href)` or `[label](href)`) that resolved to this image. */
+  refs?: string[] | null
 }
 
 /** Who wrote a user message; absent means the user or an older Mac app. */
@@ -456,6 +474,7 @@ export interface RemoteHandoffProposal {
   countdownFireAt?: string | null
   selectionIssue?: string | null
   hasSuggestedSelection?: boolean | null
+  hidden?: boolean | null
 }
 
 export interface RemoteHandoffPlanStep {
@@ -593,6 +612,64 @@ export interface RemoteHandoffLaunch {
   worktree?: boolean | null
 }
 
+export type RemoteWorkStatus = 'running' | 'completed' | 'failed' | 'stopped'
+
+export interface RemoteSubagent {
+  id: string
+  title: string
+  type?: string | null
+  status: RemoteWorkStatus | string
+  stalled?: boolean | null
+  background?: boolean | null
+  startedAt: string
+  endedAt?: string | null
+  activity?: string | null
+  toolUses?: number | null
+  tokens?: number | null
+  pendingTools?: string[] | null
+}
+
+export type RemoteBackgroundTaskKind = 'shell' | 'monitor' | 'workflow' | 'mcp' | 'other'
+
+export interface RemoteBackgroundTask {
+  id: string
+  kind: RemoteBackgroundTaskKind | string
+  title: string
+  command?: string | null
+  status: RemoteWorkStatus | string
+  stalled?: boolean | null
+  parentID?: string | null
+  startedAt: string
+  endedAt?: string | null
+  activity?: string | null
+  hasOutput?: boolean | null
+}
+
+export interface RemoteWorkDetailStep {
+  id: string
+  kind: 'message' | 'tool' | 'result' | string
+  title?: string | null
+  text?: string | null
+  command?: string | null
+  resultText?: string | null
+  status?: 'running' | 'completed' | 'failed' | string | null
+  isError?: boolean | null
+}
+
+export interface RemoteWorkDetail {
+  prompt?: string | null
+  report?: string | null
+  droppedSteps?: number | null
+  steps?: RemoteWorkDetailStep[] | null
+  command?: string | null
+  output?: string | null
+  outputTotalBytes?: number | null
+  outputTruncated?: boolean | null
+  outputError?: string | null
+  truncated?: boolean | null
+  notFound?: boolean | null
+}
+
 export interface RemoteChat {
   /** The Overview coordinator started this chat. */
   launchedByCoordinator?: boolean | null
@@ -636,6 +713,10 @@ export interface RemoteChat {
   crossReview?: RemoteCrossReview | null
   handoffs?: RemoteHandoffProposal[] | null
   handoffPlan?: RemoteHandoffPlan | null
+  /** Compact current state of sub-agents in this chat; absent when empty or on older hosts. */
+  subagents?: RemoteSubagent[] | null
+  /** Compact current state of background tasks in this chat; absent when empty or on older hosts. */
+  backgroundTasks?: RemoteBackgroundTask[] | null
   /** Absent on older hosts. */
   state?: RemoteChatState | null
 }

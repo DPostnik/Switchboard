@@ -184,6 +184,7 @@ import AppTranscript
         guard !restartRequested else {
             AppLog.lifecycle.notice("Coding worker request \(request.id, privacy: .public) of chat \(chatID, privacy: .public) refused: a restart is pending")
             ChatEventLog.append(chat: chatID, kind: "coding-worker", text: "Refused \(request.id): a restart is pending")
+            registerRestartContinuation?(chatID)
             queueContinuation(chatID, text: CodingWorkerWake.restartPendingRefusedMessage(), localID: "coding-worker-restart:\(request.id)")
             return
         }
@@ -455,5 +456,19 @@ import AppTranscript
               ChatDirectory.codingWorkerAllowed(roleID: roleID) else { return nil }
         let settings = resolvedCodingWorker(for: project)
         return settings.enabled ? settings.targetLabel : nil
+    }
+
+    /// Optional per-turn visual/UI task routing instruction passed into `<switchboard-current-turn-context>`.
+    func visualRoutingGuidance(connection: AgentConnectionID?, isCoordinator: Bool,
+                               useSubagents: Bool?, isInteractive: Bool,
+                               codingWorkerTarget: String?) -> String? {
+        guard isInteractive else { return nil }
+        let settings = state.resolvedVisualTaskRouting
+        guard settings.enabled else { return nil }
+        if isCoordinator {
+            return VisualTaskRouting.coordinatorGuidance(settings: settings)
+        }
+        guard connection?.agent == .antigravity, useSubagents != false else { return nil }
+        return VisualTaskRouting.antigravityDelegationGuidance(settings: settings, codingWorkerTarget: codingWorkerTarget)
     }
 }

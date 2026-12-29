@@ -84,7 +84,8 @@ function MenuPortal({
       const margin = 12
       const clampedWidth = Math.min(width, window.innerWidth - margin * 2)
       const left = Math.max(margin, Math.min(rect.left, window.innerWidth - clampedWidth - margin))
-      if (direction === 'down') {
+      const preferDown = direction === 'down' && rect.bottom + 140 <= window.innerHeight
+      if (preferDown) {
         setStyle({ position: 'fixed', left, top: rect.bottom + 6, width: clampedWidth })
       } else {
         setStyle({ position: 'fixed', left, bottom: window.innerHeight - rect.top + 8, width: clampedWidth })
@@ -474,6 +475,77 @@ export function ModelMenu({
           </div>
         </MenuPortal>
       )}
+    </div>
+  )
+}
+
+export interface ActionMenuItem {
+  id: string
+  label: string
+  danger?: boolean
+  disabled?: boolean
+  onSelect: () => void
+}
+
+/** Compact `…` overflow menu using `MenuPortal` (dropdown on desktop, bottom sheet on phone). */
+export function ActionMenu({
+  label,
+  items,
+  disabled = false,
+}: {
+  label: string
+  items: readonly ActionMenuItem[]
+  disabled?: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  const popover = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const menuID = useId()
+  usePopoverDismiss(open, root, popover, trigger, () => setOpen(false))
+
+  if (items.length === 0) return null
+
+  return (
+    <div className="composer-menu action-overflow-menu" ref={root}>
+      <button
+        ref={trigger}
+        type="button"
+        className={'button small icon-only action-overflow-trigger' + (open ? ' open' : '')}
+        disabled={disabled}
+        onClick={() => {
+          blurActiveInputOnTouch()
+          setOpen((shown) => !shown)
+        }}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuID : undefined}
+        aria-label={label}
+        title={label}
+      >
+        <Icon name="more" size={14} />
+      </button>
+      <MenuPortal open={open} trigger={trigger} popoverRef={popover} className="composer-popover-choice" id={menuID} label={label} direction="down" width={220} onClose={() => setOpen(false)}>
+        <div className="composer-popover-head">{label}</div>
+        <div className="composer-popover-list">
+          {items.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="menuitem"
+              disabled={item.disabled}
+              className={'composer-menu-row' + (item.danger ? ' danger' : '')}
+              onClick={() => {
+                setOpen(false)
+                item.onSelect()
+                if (!isCoarsePointer()) trigger.current?.focus()
+              }}
+            >
+              <span className="composer-menu-row-title ellipsis">{item.label}</span>
+            </button>
+          ))}
+        </div>
+      </MenuPortal>
     </div>
   )
 }

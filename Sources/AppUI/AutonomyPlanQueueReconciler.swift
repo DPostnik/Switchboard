@@ -88,7 +88,7 @@ import Foundation
         guard isReady else { return }
         model.wakeups.reconcileIdleTakeovers()
         if mayWork { wakeFailedSteps() }
-        guard mayWork, hasWork else { return settleEvents() }
+        guard (mayWork && hasWork) || hasRestartedWork else { return settleEvents() }
         needsAnotherPass = true
         guard !isReconciling else { return }
         isReconciling = true
@@ -126,6 +126,14 @@ import Foundation
         !model.shuttingDown && model.state.coordinatorMayLaunch && !model.isRestartPending
             && model.state.autonomyCircuitBreaker?.isOpen != true && !model.autonomyDeployment.isDrainingForAutonomousRestart
     }
+    private var canResumeRestarted: Bool {
+        !model.shuttingDown && !model.isRestartPending && !model.autonomyDeployment.isDrainingForAutonomousRestart
+    }
+    private var hasRestartedWork: Bool {
+        canResumeRestarted && restarted.contains { planKey in
+            mayWork || model.handoffPlanControl(for: planKey).coordinatorManagedAutoAdvance != true
+        }
+    }
 
     /// A plan that the coordinator runs stopped because the last turn of a step failed.
     private func wakeFailedSteps() {
@@ -147,12 +155,14 @@ import Foundation
     // MARK: - Pass
 
     private func pass() async {
-        guard isReady, mayWork else { return }
+        guard isReady, mayWork || hasRestartedWork else { return }
         await model.refreshHandoffProposalsAsync()
         await model.refreshHandoffPlansAsync()
         for planKey in queuedPlans() where mayWork { await checkPredecessor(planKey) }
         for planKey in waitingActivePlans() where mayWork { await resumeActive(planKey) }
-        for planKey in restarted.sorted() where mayWork { await goOnAfterRestart(planKey) }
+        for planKey in restarted.sorted() where mayWork || (canResumeRestarted && model.handoffPlanControl(for: planKey).coordinatorManagedAutoAdvance != true) {
+            await goOnAfterRestart(planKey)
+        }
         for entry in deferredCards where mayWork { await launchDeferredCard(entry.proposalID) }
         for planKey in queuedPlans() where mayWork { await launch(planKey) }
         guard mayWork else { return }

@@ -180,7 +180,119 @@ struct HandoffProposalCard: View {
             .background(AppPalette.accentWash, in: Capsule())
     }
 
+    private var isHidden: Bool { model.isHandoffProposalHidden(proposal.id) }
+
+    private var compactMetaText: String {
+        var parts: [String] = []
+        if let projectName = targetProject?.name, !projectName.isEmpty { parts.append(projectName) }
+        parts.append(model.handoffProviderName(agent))
+        if let pos = proposal.stepPosition, let total = proposal.totalSteps {
+            parts.append(L10n.text("Шаг \(pos)/\(total)", "Step \(pos)/\(total)"))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var collapsedCard: some View {
+        HStack(spacing: .ui(10)) {
+            Image(systemName: proposal.isPlanStep ? "list.number" : "arrow.up.right.square")
+                .font(.ui(.callout).weight(.semibold))
+                .foregroundStyle(AppPalette.accentDeep)
+                .frame(width: .ui(26), height: .ui(26))
+                .background(AppPalette.accentWash, in: RoundedRectangle(cornerRadius: 7))
+
+            VStack(alignment: .leading, spacing: .ui(2)) {
+                Text(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                     ? L10n.text("Хендофф в новый чат", "Handoff to a new chat")
+                     : title)
+                    .font(.ui(.callout).weight(.medium))
+                    .foregroundStyle(AppPalette.ink)
+                    .lineLimit(1)
+                HStack(spacing: .ui(6)) {
+                    if let countdown = model.handoffPlanCountdown(forProposalID: proposal.id) {
+                        Button {
+                            model.pauseHandoffPlanAutoAdvance(planID: countdown.planID, reason: .userPaused)
+                        } label: {
+                            HStack(spacing: .ui(4)) {
+                                Image(systemName: "pause.fill").font(.system(size: .ui(8)))
+                                Text(L10n.text("\(countdown.remainingSeconds) с", "\(countdown.remainingSeconds)s"))
+                                    .font(.ui(.caption).weight(.semibold))
+                            }
+                            .foregroundStyle(AppPalette.accentDeep)
+                            .padding(.horizontal, .ui(7))
+                            .padding(.vertical, .ui(1))
+                            .background(AppPalette.accentWash, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .pointingHandCursor()
+                        .help(L10n.text("Пауза автозапуска", "Pause auto-launch"))
+                    }
+                    if launching {
+                        ProgressView().controlSize(.mini)
+                        Text(L10n.text("Запускаю чат…", "Launching chat…"))
+                            .font(.ui(.caption))
+                            .foregroundStyle(AppPalette.muted)
+                            .lineLimit(1)
+                    } else {
+                        Text(compactMetaText)
+                            .font(.ui(.caption))
+                            .foregroundStyle(AppPalette.muted)
+                            .lineLimit(1)
+                    }
+                    if proposal.stepPosition == nil && remainingCount > 1 {
+                        headerBadge(L10n.text("1 из \(remainingCount)", "1 of \(remainingCount)"))
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: .ui(6)) {
+                Button {
+                    model.setHandoffProposalHidden(proposal.id, hidden: false)
+                } label: {
+                    HStack(spacing: .ui(4)) {
+                        Text(L10n.text("Показать", "Show"))
+                        Image(systemName: "chevron.up").font(.ui(.caption2).weight(.semibold))
+                    }
+                }
+                .buttonStyle(AppButtonStyle(compact: true))
+                .help(L10n.text("Показать карточку хендоффа", "Show the handoff card"))
+
+                Button(L10n.text("Запустить", "Launch")) {
+                    Task { await launch() }
+                }
+                .buttonStyle(AppButtonStyle(kind: .primary, compact: true))
+                .disabled(!canLaunch)
+            }
+        }
+        .padding(.horizontal, .ui(12))
+        .padding(.vertical, .ui(8))
+        .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AppPalette.borderStrong, lineWidth: 1))
+    }
+
     var body: some View {
+        Group {
+            if isHidden {
+                collapsedCard
+            } else {
+                expandedCard
+            }
+        }
+        .task(id: "\(proposal.id):\(projectID.uuidString):\(useWorktree)") {
+            guard !useWorktree,
+                  let planID = proposal.planID,
+                  let stepID = proposal.stepID,
+                  let plan = model.handoffPlan(id: planID),
+                  let targetProject else {
+                unmergedWorktreeBranch = nil
+                return
+            }
+            let info = await model.previousWorktreeInfoForPlanStep(plan: plan, stepID: stepID, targetProject: targetProject)
+            unmergedWorktreeBranch = info.unmergedIntoHead ? info.branch : nil
+        }
+    }
+
+    private var expandedCard: some View {
         VStack(alignment: .leading, spacing: .ui(10)) {
             HStack(alignment: .firstTextBaseline, spacing: .ui(8)) {
                 Label {
@@ -201,6 +313,17 @@ struct HandoffProposalCard: View {
                 headerBadge(model.handoffProviderName(agent))
                     .accessibilityLabel(L10n.text("Агент: ", "Agent: ") + model.handoffProviderName(agent))
                 Spacer(minLength: 0)
+                Button {
+                    model.setHandoffProposalHidden(proposal.id, hidden: true)
+                } label: {
+                    HStack(spacing: .ui(4)) {
+                        Text(L10n.text("Скрыть", "Hide"))
+                        Image(systemName: "chevron.down").font(.ui(.caption2).weight(.semibold))
+                    }
+                }
+                .buttonStyle(AppButtonStyle(compact: true))
+                .help(L10n.text("Свернуть карточку с экрана — хендофф останется открытым",
+                                "Hide the card for now — the handoff stays open"))
             }
 
             if let planID = proposal.planID, let plan = model.handoffPlan(id: planID) {
@@ -428,6 +551,8 @@ struct HandoffProposalCard: View {
                 }
                 .buttonStyle(AppButtonStyle())
                 .disabled(launching)
+                .help(L10n.text("Отклонить и удалить предложение хендоффа",
+                                "Decline and remove this handoff proposal"))
 
                 Button(remainingCount > 1
                        ? L10n.text("Запустить", "Launch")
@@ -441,18 +566,6 @@ struct HandoffProposalCard: View {
         .padding(16)
         .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(AppPalette.borderStrong, lineWidth: 1))
-        .task(id: "\(proposal.id):\(projectID.uuidString):\(useWorktree)") {
-            guard !useWorktree,
-                  let planID = proposal.planID,
-                  let stepID = proposal.stepID,
-                  let plan = model.handoffPlan(id: planID),
-                  let targetProject else {
-                unmergedWorktreeBranch = nil
-                return
-            }
-            let info = await model.previousWorktreeInfoForPlanStep(plan: plan, stepID: stepID, targetProject: targetProject)
-            unmergedWorktreeBranch = info.unmergedIntoHead ? info.branch : nil
-        }
     }
 }
 

@@ -502,6 +502,34 @@ private enum RevocationSite: CaseIterable {
     #expect(text.contains("did not start") && text.contains("`docs/missing.md` is not an existing regular file"))
 }
 
+@Test(.tags(.critical)) @MainActor func aRefusedWorkerDuringPendingRestartQueuesAutoContinuation() async throws {
+    // Offline, so the refusal message stays in the queue for inspection.
+    let fixture = try await WorkerFixture(connected: false), model = fixture.model, id = fixture.id
+    defer { fixture.remove() }
+    fixture.isolateInbox()
+    model.state.chats[0].roleID = AgentRoleID.developer
+    let delegate = AppDelegate()
+    delegate.model = model
+    let restart = delegate.restart
+    restart.start(delegate: delegate)
+    model.registerRestartContinuation = { [weak restart, weak model] chatID in
+        guard let model else { return }
+        restart?.registerContinuation(chatID: chatID, chats: model.state.chats)
+    }
+    restart.enqueueRestart()
+    #expect(model.restartRequested)
+
+    let request = try fixture.writeRequest("cw-pending-restart")
+    await model.processCodingWorkerRequestsAsync()
+    #expect(!exists(request) && !model.isCodingWorkerActive(chatID: id) && fixture.chat.codingWorker == nil)
+    #expect(model.queuedMessages.map(\.id) == ["coding-worker-restart:cw-pending-restart"])
+    #expect(model.queuedMessages.first?.text == CodingWorkerWake.restartPendingRefusedMessage())
+    #expect(restart.continuationChatIDs == [id] && model.restartWaitingChatIDs == [id])
+
+    restart.cancel()
+    await model.shutdown()
+}
+
 @Test @MainActor func aWorktreeChatFollowsItsProjectsWorkerSettingsFromTheFirstTurn() async throws {
     let fixture = try await WorkerFixture(), model = fixture.model
     defer { fixture.remove() }

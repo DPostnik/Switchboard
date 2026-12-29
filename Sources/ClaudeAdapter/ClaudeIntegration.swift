@@ -559,7 +559,8 @@ public actor ClaudeIntegration: AgentIntegration {
             let command = UUID().uuidString.lowercased()
             commands[id] = (command, false, false)
             let prepared = modelContextCache.prepare(session: id, model: selection.model, provider: .claude,
-                                                     useSubagents: request.useSubagents, skipVerifyBuild: request.skipVerifyBuild)
+                                                     useSubagents: request.useSubagents, skipVerifyBuild: request.skipVerifyBuild,
+                                                     visualRoutingGuidance: request.visualRoutingGuidance)
             var content: [JSONValue] = [.object(["type": .string("text"), "text": .string(request.prompt)])]
             if let contextBlock = prepared.block {
                 content.append(.object(["type": .string("text"), "text": .string(contextBlock)]))

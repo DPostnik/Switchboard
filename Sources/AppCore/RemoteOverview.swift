@@ -78,11 +78,12 @@ extension ProjectOverviewFile.Failure {
 }
 
 extension RemoteChatState {
-    public init(_ state: ChatState, summary: String?, routine: Bool) {
+    public init(_ state: ChatState, summary: String?, routine: Bool, question: RemoteChatQuestion? = nil) {
         let hidden: Bool? = routine ? true : nil
         switch state {
         case .waiting(let reason):
-            self.init(section: "waiting", reason: "\(reason)", summary: summary, ownCard: reason.hasOwnCard ? true : nil, routine: hidden)
+            self.init(section: "waiting", reason: "\(reason)", summary: summary, ownCard: reason.hasOwnCard ? true : nil, routine: hidden,
+                      question: reason == .reply ? question : nil)
         case .inProgress(let reason): self.init(section: "progress", reason: "\(reason)", routine: hidden)
         case .done: self.init(section: "done", summary: summary, routine: hidden)
         }

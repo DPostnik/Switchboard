@@ -91,6 +91,7 @@ public enum UIElementID {
 
     // Handoff proposals & plans
     public static let handoffLaunch = "handoff.launch"
+    public static let handoffHide = "handoff.hide"
     public static let handoffDismiss = "handoff.dismiss"
     public static let planStepLaunch = "plan.step.launch"
     public static let planStepRetry = "plan.step.retry"

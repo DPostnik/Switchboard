@@ -3,7 +3,7 @@
 // the text (`at`, in UTF-16 units) and its `run`; a newer run repeats a message from the start or begins the next one.
 import { isUUID } from './commands'
 import type { TranscriptMessage } from './messages'
-import type { RemoteChat, WebMessage } from './types'
+import type { RemoteBackgroundTask, RemoteChat, RemoteSubagent, RemoteWorkDetail, WebMessage } from './types'
 
 interface LivePart {
   at: number
@@ -27,7 +27,33 @@ export interface LiveActivity {
   tool: string
 }
 
-export type LivePacket = LiveTextPacket | (LiveActivity & { kind: 'activity'; device: string; chat: string })
+export interface LiveWork {
+  subagents: RemoteSubagent[]
+  backgroundTasks: RemoteBackgroundTask[]
+}
+
+export interface LiveWorkPacket extends LiveWork {
+  kind: 'work'
+  device: string
+  chat: string
+}
+
+export interface LiveWorkDetailPacket {
+  kind: 'work_detail'
+  device: string
+  chat: string
+  phone: string
+  req: string
+  target: 'subagent' | 'task'
+  id: string
+  detail: RemoteWorkDetail
+}
+
+export type LivePacket =
+  | LiveTextPacket
+  | (LiveActivity & { kind: 'activity'; device: string; chat: string })
+  | LiveWorkPacket
+  | LiveWorkDetailPacket
 
 export interface LiveText {
   message: string
@@ -42,26 +68,55 @@ export interface LiveChat {
   /** Messages the database may not hold yet, oldest run first. */
   texts: readonly LiveText[]
   activity: LiveActivity | null
+  work?: LiveWork | null
 }
 
 export const emptyLive: LiveChat = { texts: [], activity: null }
 
 const maxTexts = 8
 const maxEarly = 64
+const maxLiveJSONBytes = 48_000
 
 /** Parses a `live` broadcast of the Mac; malformed or unknown payloads return null. */
 export function parseLivePacket(payload: unknown): LivePacket | null {
   if (!payload || typeof payload !== 'object') return null
-  const { device, chat, kind, text, message, run, at, done, turn, tool } = payload as Record<string, unknown>
-  if (typeof device !== 'string' || !isUUID(device) || typeof chat !== 'string' || !chat || typeof text !== 'string') return null
-  const target = { device: device.toLowerCase(), chat }
+  const { device, chat, kind, text, message, run, at, done, turn, tool, data, phone, req, target, id } = payload as Record<string, unknown>
+  if (typeof device !== 'string' || !isUUID(device) || typeof chat !== 'string' || !chat) return null
+  const targetChat = { device: device.toLowerCase(), chat }
+  if (kind === 'work') {
+    if (typeof data !== 'string' || data.length > maxLiveJSONBytes) return null
+    if (data === '') return { kind, ...targetChat, subagents: [], backgroundTasks: [] }
+    try {
+      const parsed = JSON.parse(data) as { subagents?: unknown; backgroundTasks?: unknown }
+      if (!parsed || typeof parsed !== 'object') return null
+      const subagents = Array.isArray(parsed.subagents) ? parsed.subagents as RemoteSubagent[] : []
+      const backgroundTasks = Array.isArray(parsed.backgroundTasks) ? parsed.backgroundTasks as RemoteBackgroundTask[] : []
+      return { kind, ...targetChat, subagents, backgroundTasks }
+    } catch {
+      return null
+    }
+  }
+  if (kind === 'work_detail') {
+    if (typeof phone !== 'string' || !isUUID(phone) || typeof req !== 'string' || !req || req.length > 64) return null
+    if (target !== 'subagent' && target !== 'task') return null
+    if (typeof id !== 'string' || !id || id.length > 200) return null
+    if (typeof data !== 'string' || !data || data.length > maxLiveJSONBytes) return null
+    try {
+      const detail = JSON.parse(data) as RemoteWorkDetail
+      if (!detail || typeof detail !== 'object') return null
+      return { kind, ...targetChat, phone: phone.toLowerCase(), req, target, id, detail }
+    } catch {
+      return null
+    }
+  }
+  if (typeof text !== 'string') return null
   if (kind === 'activity') {
-    return { kind, ...target, text, turn: typeof turn === 'string' ? turn : '', tool: typeof tool === 'string' ? tool : '' }
+    return { kind, ...targetChat, text, turn: typeof turn === 'string' ? turn : '', tool: typeof tool === 'string' ? tool : '' }
   }
   const place = Number(at)
   const number = Number(run)
   if (kind !== 'text' || typeof message !== 'string' || !message || at === '' || !Number.isSafeInteger(place) || place < 0 || !Number.isSafeInteger(number)) return null
-  return { kind, ...target, message, run: number, at: place, text, done: done === '1' }
+  return { kind, ...targetChat, message, run: number, at: place, text, done: done === '1' }
 }
 
 /** Adds one packet. A text with `early` parts afterwards misses something before them. */
@@ -129,5 +184,15 @@ export function withLiveActivity(chat: RemoteChat, activity: LiveActivity | null
   return {
     ...chat, activity: activity.text || null,
     ...(chat.progress ? { progress: { ...chat.progress, activeTool: activity.tool || null } } : {}),
+  }
+}
+
+/** Applies frequent live sub-agent and background-task progress over the database snapshot copy. */
+export function withLiveWork(chat: RemoteChat, work: LiveWork | null | undefined): RemoteChat {
+  if (!work) return chat
+  return {
+    ...chat,
+    subagents: work.subagents.length > 0 ? work.subagents : null,
+    backgroundTasks: work.backgroundTasks.length > 0 ? work.backgroundTasks : null,
   }
 }

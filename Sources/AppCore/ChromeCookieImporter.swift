@@ -22,10 +22,10 @@ public struct ChromeCookieImportReceipt: Codable, Sendable {
 public enum ChromeCookieImporter {
     public static func run(profile: String, environment: URL, runtime: URL, maxBrowsers: Int,
                            grant: BrowserProfileGrant? = nil,
-                           sourceIsRunning: @Sendable () -> Bool) async throws -> ChromeCookieImportResult {
+                           sourceIsRunning: @escaping @Sendable () -> Bool) async throws -> ChromeCookieImportResult {
         guard let id = UUID(uuidString: environment.lastPathComponent) else { throw ChromeCookieError.missingEnvironment }
         try BrowserProfileStore().validate(grant, environment: id, allowHuman: true)
-        let read = try ChromeCookieSource.read(profile: profile, sourceIsRunning: sourceIsRunning)
+        let read = try await KeychainOffMain.run { try ChromeCookieSource.read(profile: profile, sourceIsRunning: sourceIsRunning) }
         do { return try await transfer(read, environment: environment, runtime: runtime, maxBrowsers: maxBrowsers, grant: grant) }
         catch let error as ChromeCookieError { throw error }
         catch let error as BrowserProfileError { throw error }

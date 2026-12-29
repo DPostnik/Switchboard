@@ -475,6 +475,16 @@ describe('handoff plan commands', () => {
     expect(JSON.parse(optOut.text)).toEqual({ action: 'set_idle_takeover_opt_out', chat: 'chat-1', disabled: true })
     validateCommand(optOut)
 
+    const hide = commands.setHandoffHidden(base, 'chat-1', 'handoff_1-abc', true)
+    expect(hide.kind).toBe('control')
+    expect(hide.chat).toBe('handoff-hidden:handoff_1-abc')
+    expect(JSON.parse(hide.text)).toEqual({ action: 'set_handoff_hidden', chat: 'chat-1', proposalID: 'handoff_1-abc', hidden: true })
+    validateCommand(hide)
+    invalid({ ...hide, chat: 'handoff-hidden:other' })
+    invalid(commands.setHandoffHidden(base, 'chat-1', '../escape', true))
+    invalid({ ...hide, text: JSON.stringify({ action: 'set_handoff_hidden', chat: '', proposalID: 'handoff_1-abc', hidden: true }) })
+    invalid({ ...hide, text: JSON.stringify({ action: 'set_handoff_hidden', chat: 'chat-1', proposalID: 'handoff_1-abc', hidden: 'yes' }) })
+
     const uiBatch = commands.uiActions(base, 'web-sess-1', [{
       ts: 1760000000000,
       session: 'web-sess-1',

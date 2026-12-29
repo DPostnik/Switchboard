@@ -124,7 +124,12 @@ import AppCore
             + task
             + (resumeBlock.isEmpty ? "" : "\n\n" + resumeBlock)
 
-        directory = Locations.root.appendingPathComponent("plan-review-" + UUID().uuidString, isDirectory: true)
+        let reviewRoot = artifactsRoot ?? Locations.root
+        if artifactsRoot != nil {
+            try FileManager.default.createDirectory(at: reviewRoot, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+        }
+        directory = reviewRoot.appendingPathComponent("plan-review-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                  attributes: [.posixPermissions: 0o700])
         if let resuming, let durableDir {

@@ -43,6 +43,10 @@ private final class RemoteAuthFixture: @unchecked Sendable {
         }
         return lock.withLock { deviceReads += 1; return (deviceStatus, Data("[]".utf8)) }
     }
+    func waitForRefreshError() {
+        _ = refreshErrorSent.wait(timeout: .now() + 5)
+        Thread.sleep(forTimeInterval: 0.1)
+    }
     var storage: RemoteSessionStorage {
         RemoteSessionStorage(read: { _ in self.lock.withLock { self.saved } }, write: { data, _ in
             try self.lock.withLock {
@@ -180,10 +184,9 @@ func remoteRefreshThatMayHaveBeenSentStaysSignedOut(code: URLError.Code) async t
 
 private extension RemoteAPI {
     /// Holds the actor until the transport has failed the refresh, so the sign-out runs before the refresh handles that error.
-    func signOut(afterErrorOf fixture: RemoteAuthFixture) throws {
-        _ = fixture.refreshErrorSent.wait(timeout: .now() + 5)
-        Thread.sleep(forTimeInterval: 0.1)
-        try signOut()
+    func signOut(afterErrorOf fixture: RemoteAuthFixture) async throws {
+        fixture.waitForRefreshError()
+        try await signOut()
     }
 }
 

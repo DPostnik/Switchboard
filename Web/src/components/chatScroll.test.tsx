@@ -8,6 +8,7 @@ import { idleVoice, type EngineState } from '../sync/engine'
 import { ChatView } from './ChatView'
 import {
   UNREAD_TOP_OFFSET_PX,
+  captureViewportAnchor,
   computeAnchoredScrollTop,
   computeOpenScrollTop,
   findUnreadAnchorMessageID,
@@ -200,6 +201,19 @@ describe('chatScroll helpers', () => {
     expect(computeAnchoredScrollTop(4880, 5976, 600, 4400, 4376)).toBe(4856)
     expect(computeAnchoredScrollTop(880, 6000, 600, 400, 400)).toBeNull()
     expect(computeAnchoredScrollTop(880, 2000, 600, 400, 4000)).toBe(1400)
+  })
+
+  it('ignores unmeasured 0x0 message nodes when capturing a viewport anchor', () => {
+    const scroller = document.createElement('div')
+    const msg = document.createElement('article')
+    msg.dataset.messageId = 'm-0'
+    scroller.appendChild(msg)
+    scroller.scrollTop = 1200
+    scroller.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 600, left: 0, right: 800, width: 800, height: 600, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+    msg.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+    expect(captureViewportAnchor(scroller)).toBeNull()
   })
 })
 
@@ -555,5 +569,199 @@ describe('ChatView scroll behavior on open, hydration, and manual scroll', () =>
     resize(3300)
     expect(scroller.scrollTop).toBe(2700)
     close()
+  })
+
+  it('keeps position anchored when user starts scrolling up before scroll event arrives and older history prepends', () => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const triggerResize = setupResizeObserverMock()
+    globalThis.requestAnimationFrame = () => 1
+    globalThis.cancelAnimationFrame = () => {}
+
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+
+    const chatID = 'chat-pending-scroll-prepend'
+    const recentMsgs: WebMessage[] = [
+      { id: 'tail-1', seq: 21, role: 'user', text: 'Recent question 1' },
+      { id: 'tail-2', seq: 22, role: 'assistant', text: 'Recent answer 1' },
+      { id: 'tail-3', seq: 23, role: 'user', text: 'Recent question 2' },
+      { id: 'tail-4', seq: 24, role: 'assistant', text: 'Recent answer 2' },
+    ]
+    const chat = makeChat(chatID, {
+      webMessages: 24,
+      messages: recentMsgs.map(({ id, role, text }) => ({ id, role, text })),
+    })
+    const device = makeDevice(chat)
+    let state = makeState(device, chatID, { messages: null, loading: true })
+    const engine = makeEngine(() => state)
+
+    act(() => {
+      root.render(<ChatView engine={engine} state={state} device={device} chatID={chatID} onOpen={() => {}} />)
+    })
+
+    const scroller = container.querySelector<HTMLElement>('.transcript')!
+    mockScrollMetrics(
+      scroller,
+      { scrollHeight: 1600, clientHeight: 600 },
+      { 'tail-1': 0, 'tail-2': 400, 'tail-3': 800, 'tail-4': 1200 },
+    )
+    act(() => { triggerResize() })
+    expect(scroller.scrollTop).toBe(1000)
+
+    // User starts slowly scrolling up (40 px), but the browser has not delivered `scroll` yet.
+    scroller.scrollTop = 960
+
+    // Older history (+8000 px) hydrates and prepends above the snapshot tail.
+    const olderMsgs = makeMessages(
+      Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? 'user' : 'assistant')),
+      'older',
+    )
+    const allMsgs = [...olderMsgs, ...recentMsgs]
+    state = makeState(device, chatID, { messages: allMsgs, loading: false })
+    const prependedOffset = 8000
+    const nextAnchorTops: Record<string, number> = {
+      'tail-1': prependedOffset,
+      'tail-2': prependedOffset + 400,
+      'tail-3': prependedOffset + 800,
+      'tail-4': prependedOffset + 1200,
+    }
+    olderMsgs.forEach((msg, index) => {
+      nextAnchorTops[msg.id] = index * 400
+    })
+
+    act(() => {
+      mockScrollMetrics(scroller, { scrollHeight: 1600 + prependedOffset, clientHeight: 600 }, nextAnchorTops)
+      root.render(<ChatView engine={engine} state={state} device={device} chatID={chatID} onOpen={() => {}} />)
+      mockScrollMetrics(scroller, { scrollHeight: 1600 + prependedOffset, clientHeight: 600 }, nextAnchorTops)
+      triggerResize()
+    })
+
+    // Must stay 40 px above the bottom (8960), NOT trapped at 960 (the beginning of the conversation).
+    expect(scroller.scrollTop).toBe(960 + prependedOffset)
+
+    // Async scroll event from programmatic compensation preserves the anchored position.
+    act(() => { scroller.dispatchEvent(new Event('scroll')) })
+    expect(scroller.scrollTop).toBe(960 + prependedOffset)
+
+    act(() => { root.unmount() })
+  })
+
+  it('stays at the bottom when iOS rubber-band overscroll coincides with older history prepending', () => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const triggerResize = setupResizeObserverMock()
+    globalThis.requestAnimationFrame = () => 1
+    globalThis.cancelAnimationFrame = () => {}
+
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+
+    const chatID = 'chat-rubber-band-prepend'
+    const recentMsgs: WebMessage[] = [
+      { id: 'tail-1', seq: 21, role: 'user', text: 'Recent question 1' },
+      { id: 'tail-2', seq: 22, role: 'assistant', text: 'Recent answer 1' },
+      { id: 'tail-3', seq: 23, role: 'user', text: 'Recent question 2' },
+      { id: 'tail-4', seq: 24, role: 'assistant', text: 'Recent answer 2' },
+    ]
+    const chat = makeChat(chatID, {
+      webMessages: 24,
+      messages: recentMsgs.map(({ id, role, text }) => ({ id, role, text })),
+    })
+    const device = makeDevice(chat)
+    let state = makeState(device, chatID, { messages: null, loading: true })
+    const engine = makeEngine(() => state)
+
+    act(() => {
+      root.render(<ChatView engine={engine} state={state} device={device} chatID={chatID} onOpen={() => {}} />)
+    })
+
+    const scroller = container.querySelector<HTMLElement>('.transcript')!
+    mockScrollMetrics(
+      scroller,
+      { scrollHeight: 1600, clientHeight: 600 },
+      { 'tail-1': 0, 'tail-2': 400, 'tail-3': 800, 'tail-4': 1200 },
+    )
+    act(() => { triggerResize() })
+    expect(scroller.scrollTop).toBe(1000)
+
+    // iOS rubber-band overscroll slightly past the bottom before `scroll` fires.
+    scroller.scrollTop = 1015
+
+    const olderMsgs = makeMessages(
+      Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? 'user' : 'assistant')),
+      'older',
+    )
+    state = makeState(device, chatID, { messages: [...olderMsgs, ...recentMsgs], loading: false })
+    const prependedOffset = 8000
+    const nextAnchorTops: Record<string, number> = {
+      'tail-1': prependedOffset,
+      'tail-2': prependedOffset + 400,
+      'tail-3': prependedOffset + 800,
+      'tail-4': prependedOffset + 1200,
+    }
+    olderMsgs.forEach((msg, index) => {
+      nextAnchorTops[msg.id] = index * 400
+    })
+
+    act(() => {
+      mockScrollMetrics(scroller, { scrollHeight: 1600 + prependedOffset, clientHeight: 600 }, nextAnchorTops)
+      root.render(<ChatView engine={engine} state={state} device={device} chatID={chatID} onOpen={() => {}} />)
+      mockScrollMetrics(scroller, { scrollHeight: 1600 + prependedOffset, clientHeight: 600 }, nextAnchorTops)
+      triggerResize()
+    })
+
+    expect(scroller.scrollTop).toBe(1000 + prependedOffset)
+    act(() => { root.unmount() })
+  })
+
+  it('compensates layout growth above even when scroll fires before ResizeObserver', () => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const triggerResize = setupResizeObserverMock()
+    globalThis.requestAnimationFrame = () => 1
+    globalThis.cancelAnimationFrame = () => {}
+
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+
+    const chatID = 'chat-scroll-before-resize'
+    const msgs = makeMessages(['user', 'assistant', 'user', 'assistant'])
+    const chat = makeChat(chatID, { webMessages: msgs.length })
+    const device = makeDevice(chat)
+    const state = makeState(device, chatID, { messages: msgs, loading: false })
+    const engine = makeEngine(() => state)
+
+    act(() => {
+      root.render(<ChatView engine={engine} state={state} device={device} chatID={chatID} onOpen={() => {}} />)
+    })
+
+    const scroller = container.querySelector<HTMLElement>('.transcript')!
+    mockScrollMetrics(
+      scroller,
+      { scrollHeight: 1600, clientHeight: 600 },
+      { 'm-0': 0, 'm-1': 400, 'm-2': 800, 'm-3': 1200 },
+    )
+    act(() => { triggerResize() })
+    expect(scroller.scrollTop).toBe(1000)
+
+    // User scrolls up slightly from the bottom.
+    scroller.scrollTop = 880
+    act(() => { scroller.dispatchEvent(new Event('scroll')) })
+
+    // Content above grows by +1200 px AND user slowly scrolls up another 20 px;
+    // `scroll` fires before `ResizeObserver` (per the HTML rendering pipeline).
+    const growth = 1200
+    scroller.scrollTop = 860
+    mockScrollMetrics(
+      scroller,
+      { scrollHeight: 1600 + growth, clientHeight: 600 },
+      { 'm-0': 0, 'm-1': 400 + growth, 'm-2': 800 + growth, 'm-3': 1200 + growth },
+    )
+    act(() => { scroller.dispatchEvent(new Event('scroll')) })
+    expect(scroller.scrollTop).toBe(860 + growth)
+
+    // Subsequent ResizeObserver does not double-compensate.
+    act(() => { triggerResize() })
+    expect(scroller.scrollTop).toBe(860 + growth)
+
+    act(() => { root.unmount() })
   })
 })

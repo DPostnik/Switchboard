@@ -144,6 +144,24 @@ public enum MailKeychain {
         let status = SecItemDelete(query as CFDictionary)
         return status == errSecSuccess || status == errSecItemNotFound
     }
+
+    public static func isStoredAsync(account: String) async -> Bool {
+        await KeychainOffMain.run { isStored(account: account) }
+    }
+
+    public static func loadAsync(account: String) async -> String? {
+        await KeychainOffMain.run { load(account: account) }
+    }
+
+    @discardableResult
+    public static func saveAsync(password: String, account: String) async -> Bool {
+        await KeychainOffMain.run { save(password: password, account: account) }
+    }
+
+    @discardableResult
+    public static func deleteAsync(account: String) async -> Bool {
+        await KeychainOffMain.run { delete(account: account) }
+    }
 }
 
 /// A pending mail write request (`mail_send` or `mail_draft`) waiting for user approval in Switchboard.
@@ -205,15 +223,17 @@ public actor MailBroker {
         self.writeApprover = handler
     }
 
-    public func hasUsableAccount() -> Bool {
+    public func hasUsableAccount() async -> Bool {
         guard let account, account.isComplete else { return false }
-        return passwordStored(account.normalizedEmail)
+        let email = account.normalizedEmail
+        let stored = passwordStored
+        return await KeychainOffMain.run { stored(email) }
     }
 
     /// Issues or updates a per-chat capability file for `MailRuntime/server.py`, or revokes it when
     /// mail is disabled, unconfigured, or the role's connectors are off.
-    public func grant(chat: String, connectors: AgentPermissionProfile.Connectors, scheduled: Bool) throws -> AgentMailGrant? {
-        guard connectors != .off, hasUsableAccount() else {
+    public func grant(chat: String, connectors: AgentPermissionProfile.Connectors, scheduled: Bool) async throws -> AgentMailGrant? {
+        guard connectors != .off, await hasUsableAccount(), account?.isComplete == true else {
             revoke(chat: chat)
             return nil
         }
@@ -255,7 +275,7 @@ public actor MailBroker {
                 NSLocalizedDescriptionKey: L10n.text("Заполни адрес почты и IMAP-сервер.", "Fill in the email address and IMAP host.")
             ])
         }
-        guard passwordStored(account.normalizedEmail) else {
+        guard await hasUsableAccount() else {
             throw NSError(domain: AppIdentity.keychainMailService, code: 2, userInfo: [
                 NSLocalizedDescriptionKey: L10n.text("Пароль приложения не сохранён в Связке ключей.", "App password is not saved in Keychain.")
             ])
@@ -267,7 +287,7 @@ public actor MailBroker {
             ])
         }
         let checkID = "check-\(UUID().uuidString)"
-        guard let grant = try grant(chat: checkID, connectors: .read, scheduled: false) else {
+        guard let grant = try await grant(chat: checkID, connectors: .read, scheduled: false) else {
             throw NSError(domain: AppIdentity.keychainMailService, code: 4, userInfo: [
                 NSLocalizedDescriptionKey: L10n.text("Не удалось выдать временный доступ для проверки.", "Could not issue a temporary check grant.")
             ])
@@ -382,8 +402,14 @@ public actor MailBroker {
         }
         switch op {
         case "credentials":
-            guard let account, account.isComplete,
-                  let password = passwordLoader(account.normalizedEmail) else {
+            guard let account, account.isComplete else {
+                Self.writeFrame(fd, ["ok": false, "error": "Mail account is not configured in Switchboard App Settings."])
+                return
+            }
+            let email = account.normalizedEmail
+            let loader = passwordLoader
+            // Run Keychain read off the actor so a macOS password prompt never blocks `grant(...)` for other chats.
+            guard let password = await KeychainOffMain.run({ loader(email) }) else {
                 Self.writeFrame(fd, ["ok": false, "error": "Mail account is not configured in Switchboard App Settings."])
                 return
             }

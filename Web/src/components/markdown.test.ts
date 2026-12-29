@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest'
 import { s } from '../i18n/strings'
-import { renderMarkdown, type ChatLinkRender } from './markdown'
+import { collectInlineImageIndices, imageRefHash, renderMarkdown, type ChatLinkRender, type InlineImageLookup } from './markdown'
 
 const mac = 'switchboard-chat:8730D1AB-25C4-4835-897B-A22A3CC707A5'
 const web = 'switchboard-chat:web:1d41b3cb-0b14-4da5-888f-bf0e8a300fb2'
@@ -62,5 +62,37 @@ describe('chat references in messages', () => {
     expect(rendered).toContain('approvedSteps[stepKey]==nil')
     expect(rendered).toContain('==text==')
     expect(rendered).not.toContain('<mark')
+  })
+
+  it('computes normalized FNV-1a ref hashes matching Swift RemoteMessageImage.refHash', () => {
+    expect(imageRefHash('')).toBe('cbf29ce484222325')
+    expect(imageRefHash('  </a/b%20c.png> ')).toBe(imageRefHash('/a/b c.png'))
+  })
+
+  it('renders host-delivered local inline images and image file links safely without raw img tags', () => {
+    const first = '/Users/me/project/docs/01-overview.png'
+    const second = 'file:///Users/me/project/docs/02-sidebar.png'
+    const lookup: InlineImageLookup = {
+      match(href) {
+        const hash = imageRefHash(href)
+        if (hash === imageRefHash(first)) return { index: 0, name: '01-overview.png' }
+        if (hash === imageRefHash(second)) return { index: 1, name: '02-sidebar.png' }
+        return null
+      },
+    }
+    const md = [
+      `![Overview caption](${first})`,
+      `See [Sidebar file](${second}) and ![Remote](https://example.com/pic.png) and ![Unknown](/other/missing.png).`,
+    ].join('\n\n')
+    const html = renderMarkdown(md, null, lookup)
+    // DOMPurify still forbids <img> tags in sanitized HTML.
+    expect(html).not.toContain('<img')
+    expect(html).toContain('data-inline-image="0"')
+    expect(html).toContain('data-inline-image-slot="0"')
+    expect(html).toContain('Overview caption')
+    expect(html).toContain('class="md-image-link" data-inline-image="1"')
+    expect(html).toContain('https://example.com/pic.png')
+    expect(html).toContain('Unknown')
+    expect([...collectInlineImageIndices(html)]).toEqual([0])
   })
 })

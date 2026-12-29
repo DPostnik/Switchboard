@@ -567,6 +567,7 @@ private func outcome(_ status: CodingWorkerStatus, files: [String] = [], changed
     #expect(CodingWorkerWake.message(for: outcome(.authError)).contains("git diff"))
     let refused = CodingWorkerWake.restartPendingRefusedMessage()
     #expect(refused.hasPrefix("Switchboard: the Claude coding worker did not start.") && refused.contains("restart is pending"))
+    #expect(refused.contains("queued to continue automatically after the restart") && !refused.contains("request_app_restart"))
 }
 
 private let refreshRequest = "out({'type':'control_request','request_id':'oauth','request':{'subtype':'oauth_token_refresh'}})\n"

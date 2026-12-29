@@ -42,6 +42,9 @@ const defaultRoleValue = ''
 /** A staged `prepare_handoff` proposal: a one-row pill above the composer, with every setting in a sheet. */
 export function HandoffCard({ engine, state, device, chat, proposal, position, total }: Props) {
   const [editing, setEditing] = useState(false)
+  const remoteHidden = proposal.hidden === true
+  const [optimisticHidden, setOptimisticHidden] = useState<{ base: boolean; value: boolean } | null>(null)
+  const hidden = optimisticHidden && optimisticHidden.base === remoteHidden ? optimisticHidden.value : remoteHidden
   const [projectID, setProjectID] = useState(proposal.targetProjectID)
   const [roleID, setRoleID] = useState(defaultRoleValue)
   const [title, setTitle] = useState(proposal.title)
@@ -166,6 +169,21 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
     void engine.perform(() => commands.handoffPlanPause(base, chat.id, proposal.planID!))
   }
 
+  const toggleHidden = (next: boolean) => {
+    setEditing(false)
+    setOptimisticHidden({ base: remoteHidden, value: next })
+    uiActions.record({
+      element: UIElementID.handoffHide,
+      action: 'toggle',
+      category: 'handoff',
+      project: chat.project,
+      chat: chat.id,
+      target: proposal.id,
+      outcome: next ? 'hide' : 'show',
+    })
+    void engine.perform(() => commands.setHandoffHidden(base, chat.id, proposal.id, next))
+  }
+
   const dismiss = () => {
     if (locked) return
     setEditing(false)
@@ -199,6 +217,33 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
   const projectLabel = projectOptions.find((item) => item.id === activeProjectID)?.label
   const problem = activeSelectionIssue ? handoffSelectionIssueText(activeSelectionIssue) : promptTooLong ? s('handoffPromptTooLong') : null
 
+  if (hidden) {
+    return (
+      <div className="handoff-chip handoff-card" role="group" aria-label={s('handoffCardTitle')}>
+        <span className="handoff-chip-icon"><Icon name="external" size={14} /></span>
+        <span className="handoff-chip-title ellipsis" title={trimmedTitle}>{trimmedTitle || s('handoffCardTitle')}</span>
+        {countdownRemaining != null && (
+          <button type="button" className="handoff-countdown-badge" onClick={pauseCountdown} title={s('handoffPlanPause')}
+            aria-label={t(`Автозапуск через ${countdownRemaining} с. Поставить на паузу`, `Auto-launching in ${countdownRemaining}s. Pause`)}>
+            <span aria-hidden="true">❚❚</span> {t(`${countdownRemaining} с`, `${countdownRemaining}s`)}
+          </button>
+        )}
+        {total > 1 && <span className="card-counter">{t(`${position} из ${total}`, `${position} of ${total}`)}</span>}
+        <button
+          type="button"
+          className="button small handoff-chip-expand"
+          aria-expanded={false}
+          aria-label={s('handoffShow')}
+          title={s('handoffShowHint')}
+          onClick={() => toggleHidden(false)}
+        >
+          {s('handoffShow')}
+          <Icon name="chevronRight" size={12} className="chevron-up" />
+        </button>
+      </div>
+    )
+  }
+
   return (
     <div className="dock-pill handoff-card" role="group" aria-label={s('handoffCardTitle')}>
       <span className="dock-pill-icon"><Icon name="external" size={16} /></span>
@@ -229,7 +274,10 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
         <button type="button" className="icon-button" onClick={() => setEditing(true)} aria-haspopup="dialog" aria-label={s('handoffConfigure')} title={s('handoffConfigure')}>
           <Icon name="pencil" size={15} />
         </button>
-        <button type="button" className="icon-button" disabled={locked} onClick={dismiss} aria-label={s('handoffDismiss')} title={s('handoffDismiss')}>
+        <button type="button" className="icon-button" aria-expanded onClick={() => toggleHidden(true)} aria-label={s('handoffHide')} title={s('handoffHideHint')}>
+          <Icon name="chevronRight" size={15} className="chevron-down" />
+        </button>
+        <button type="button" className="icon-button" disabled={locked} onClick={dismiss} aria-label={s('handoffDismiss')} title={s('handoffDismissHint')}>
           <Icon name="close" size={15} />
         </button>
       </div>
@@ -242,7 +290,7 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
           onClose={() => setEditing(false)}
           footer={(
             <>
-              <button type="button" className="button" disabled={locked} onClick={dismiss}>{s('handoffDismiss')}</button>
+              <button type="button" className="button" disabled={locked} onClick={dismiss} title={s('handoffDismissHint')}>{s('handoffDismiss')}</button>
               <button type="button" className="button primary" disabled={!canLaunch} onClick={launch}>
                 {total > 1 ? s('handoffLaunch') : s('handoffLaunchChat')}
               </button>

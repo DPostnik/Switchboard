@@ -396,6 +396,37 @@ describe('delivery of a message in the open chat', () => {
     expect(sent()[0]!.text).toContain('"title":"Phase 3"')
   })
 
+  it('hides and expands a handoff card without dismissing it, and keeps Dismiss separate', async () => {
+    cloud.chat = { ...cloud.chat, handoffs: [{ id: 'h1', targetProjectID: project, targetProjectName: 'p', title: 'Phase 2', prompt: 'Do it', createdAt: '' }] }
+    await open()
+    expect(container.querySelector('.dock-pill.handoff-card')).not.toBeNull()
+    expect(container.querySelector('.handoff-chip')).toBeNull()
+
+    await click(button(s('handoffHide')))
+    expect(container.querySelector('.handoff-chip')!.textContent).toContain('Phase 2')
+    expect(container.querySelector('.dock-pill.handoff-card')).toBeNull()
+    expect(sent()).toHaveLength(1)
+    expect(sent()[0]!.kind).toBe('control')
+    expect(JSON.parse(sent()[0]!.text)).toEqual({ action: 'set_handoff_hidden', chat: 'chat-delivery', proposalID: 'h1', hidden: true })
+
+    await click(button(s('handoffShow')))
+    expect(container.querySelector('.dock-pill.handoff-card')).not.toBeNull()
+    expect(container.querySelector('.handoff-chip')).toBeNull()
+    expect(sent()).toHaveLength(2)
+    expect(JSON.parse(sent()[1]!.text)).toEqual({ action: 'set_handoff_hidden', chat: 'chat-delivery', proposalID: 'h1', hidden: false })
+
+    // Remote hidden state from Mac collapses the card immediately.
+    cloud.chat = { ...cloud.chat, handoffs: [{ id: 'h1', targetProjectID: project, targetProjectName: 'p', title: 'Phase 2', prompt: 'Do it', createdAt: '', hidden: true }] }
+    await refresh()
+    expect(container.querySelector('.handoff-chip')).not.toBeNull()
+
+    // Expanding and clicking Dismiss sends dismissHandoff (queue), not set_handoff_hidden.
+    await click(button(s('handoffShow')))
+    await click(button(s('handoffDismiss')))
+    expect(sent()[3]!.kind).toBe('queue')
+    expect(sent()[3]!.text).toBe('handoff-dismiss:h1')
+  })
+
   it('keeps a paused plan as a pill: Resume resumes, or opens the review when the plan needs approval', async () => {
     const plan = {
       id: '66666666-6666-4666-8666-666666666666', title: 'Redesign', sourceChatID: 'chat-delivery', completedCount: 1, totalSteps: 3,

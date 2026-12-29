@@ -13,6 +13,7 @@ import plistlib
 import re
 import stat
 import subprocess
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -296,6 +297,10 @@ def diagnostic_scalar(value):
 
 DIAGNOSTICS_OPERATIONS = ("load", "heavy_tasks", "app", "preflight", "all")
 DIAGNOSTICS_COMPOSITE_MAX_BYTES = 8000
+DIAGNOSTIC_REPORTS_DIR = Path("/Library/Logs/DiagnosticReports")
+LAST_FIXTURE_FILE = Path.home() / "Library/Caches/Switchboard/last-fixture.txt"
+SYSPOLICYD_CRASH_THRESHOLD = 3
+SYSPOLICYD_CRASH_WINDOW_SECONDS = 3600
 HEAVY_TASK_SEVERITY = {
     "xcodebuild": 0,
     "swift-task": 1,
@@ -308,6 +313,62 @@ HEAVY_TASK_SEVERITY = {
 
 def _diag_load():
     return {"cores": os.cpu_count(), "loadAverage": list(os.getloadavg())}
+
+
+def _format_fixture_display(raw):
+    cleaned = "".join(ch for ch in raw if ord(ch) >= 32 and ch != "\x7f").strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith("/"):
+        parts = [part for part in cleaned.split("/") if part]
+        if len(parts) >= 3 and parts[-2] == "MacOS":
+            display = "/".join(parts[-3:])
+        elif len(parts) >= 2:
+            display = "/".join(parts[-2:])
+        else:
+            display = cleaned
+    else:
+        display = cleaned
+    return display[:159] + "…" if len(display) > 160 else display
+
+
+def _read_last_fixture():
+    try:
+        data = LAST_FIXTURE_FILE.read_bytes()
+        if len(data) > 4096:
+            return None
+        return _format_fixture_display(data.decode("utf-8", "replace"))
+    except OSError:
+        return None
+
+
+def _diag_host_health(now=None):
+    cutoff = (time.time() if now is None else now) - SYSPOLICYD_CRASH_WINDOW_SECONDS
+    count = 0
+    try:
+        with os.scandir(DIAGNOSTIC_REPORTS_DIR) as entries:
+            for entry in entries:
+                if not (entry.name.startswith("syspolicyd-") and entry.name.endswith(".ips")):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISREG(info.st_mode) and info.st_mtime >= cutoff:
+                    count += 1
+    except OSError:
+        return {"readable": False, "paused": False}
+    paused = count >= SYSPOLICYD_CRASH_THRESHOLD
+    health = {
+        "readable": True,
+        "syspolicydCrashesLastHour": count,
+        "threshold": SYSPOLICYD_CRASH_THRESHOLD,
+        "windowSeconds": SYSPOLICYD_CRASH_WINDOW_SECONDS,
+        "paused": paused,
+    }
+    if paused:
+        health["lastFixture"] = _read_last_fixture()
+    return health
 
 
 def _parse_ps_line(line):
@@ -460,7 +521,7 @@ def project_diagnostics(project, arguments):
     elif operation == "app":
         result.update(_diag_app(root))
     else:
-        sections = [("load", _diag_load), ("heavy_tasks", lambda: _diag_heavy_tasks(composite=True))]
+        sections = [("load", _diag_load), ("heavy_tasks", lambda: _diag_heavy_tasks(composite=True)), ("host_health", _diag_host_health)]
         if operation == "all":
             sections.append(("app", lambda: _diag_app(root)))
         complete = True
@@ -477,7 +538,11 @@ def project_diagnostics(project, arguments):
             load_1m = float(load_avg[0]) if load_avg else 0.0
             heavy_total = int(result["heavy_tasks"].get("total", len(result["heavy_tasks"].get("tasks", []))))
             live_cpu = result["heavy_tasks"].get("liveCpuPercent")
-            if heavy_total >= 2:
+            host_health = result.get("host_health") if isinstance(result.get("host_health"), dict) else {}
+            if host_health.get("paused"):
+                result["canStartHeavy"] = False
+                result["heavyWorkReason"] = "syspolicyd_crash_loop"
+            elif heavy_total >= 2:
                 result["canStartHeavy"] = False
                 result["heavyWorkReason"] = "two_or_more_heavy_tasks_running"
             elif live_cpu is not None:

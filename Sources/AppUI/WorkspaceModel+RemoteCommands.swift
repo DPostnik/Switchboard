@@ -156,6 +156,28 @@ import AgentContract
                 throw error
             }
             return "submitted"
+        case RemoteControl.setHandoffHidden:
+            guard let targetChatID = control.chat, !targetChatID.isEmpty,
+                  let proposalID = control.proposalID, RemoteHandoffProposal.isValidID(proposalID),
+                  let hidden = control.hidden,
+                  command.chat == RemoteControl.handoffHiddenChatPrefix + proposalID,
+                  state.remoteProjectIDs.contains(command.project),
+                  state.chats.contains(where: { $0.id == targetChatID && $0.projectID.uuidString == command.project && !$0.isArchived }) else {
+                throw RemoteFailure.invalidCommand
+            }
+            await refreshHandoffProposalsAsync()
+            guard handoffProposals.contains(where: { $0.id == proposalID && $0.sourceChatID == targetChatID }) else {
+                throw RemoteFailure.invalidCommand
+            }
+            let previous = state.hiddenHandoffProposalIDs
+            if applyHandoffProposalHidden(proposalID, hidden: hidden) {
+                do { try await store.save(state) }
+                catch {
+                    state.hiddenHandoffProposalIDs = previous
+                    throw error
+                }
+            }
+            return "submitted"
         case RemoteControl.uiActions:
             guard command.chat.hasPrefix(RemoteControl.uiActionsChatPrefix),
                   state.remoteProjectIDs.contains(command.project),
@@ -176,6 +198,34 @@ import AgentContract
             let outcome = try await coordinator.startFromRemote(text: text, expectedChatID: control.chat, chatID: WebChats.prefix + command.id.lowercased(),
                                                                 localID: "local-user:remote:" + command.id)
             return outcome.isAcceptedOrQueued ? "submitted" : "uncertain"
+        case RemoteControl.dismissChatWaiting:
+            guard let targetChatID = control.chat, !targetChatID.isEmpty,
+                  command.chat == RemoteControl.chatWaitingPrefix + targetChatID,
+                  state.remoteProjectIDs.contains(command.project),
+                  let targetChat = state.chats.first(where: {
+                      $0.id == targetChatID && $0.projectID.uuidString == command.project && !$0.isArchived && !$0.isCoordinator && !$0.isWakeupAudit
+                  }),
+                  case .waiting(let waiting) = chatState(targetChat, chatStateContext()),
+                  waiting == .reply || waiting == .failed || waiting == .coordinatorPaused else { throw RemoteFailure.invalidCommand }
+            clearChatWaiting(targetChatID, resolved: control.resolved ?? true)
+            return "submitted"
+        case RemoteControl.answerChatQuestion:
+            guard let targetChatID = control.chat, !targetChatID.isEmpty,
+                  let option = control.input, !option.isEmpty,
+                  let checkedAt = control.digest, !checkedAt.isEmpty,
+                  command.chat == RemoteControl.chatAnswerPrefix + targetChatID,
+                  state.remoteProjectIDs.contains(command.project),
+                  let targetChat = state.chats.first(where: {
+                      $0.id == targetChatID && $0.projectID.uuidString == command.project && !$0.isArchived && !$0.isCoordinator && !$0.isWakeupAudit
+                  }),
+                  let check = targetChat.currentTurnCheck,
+                  Self.remoteTimestampFormatter.string(from: check.checkedUpdatedAt) == checkedAt else { throw RemoteFailure.invalidCommand }
+            let outcome = await answerQuestion(targetChatID, option: option, checkedAt: check.checkedUpdatedAt)
+            switch outcome {
+            case .accepted, .queued: return "submitted"
+            case .unknown: return "uncertain"
+            case .rejected: throw RemoteFailure.invalidCommand
+            }
         default: throw RemoteFailure.invalidCommand
         }
     }

@@ -46,6 +46,13 @@ public enum ScheduledBrowserImport {
         let grant = try store.ownedGrant(session: session, allowHuman: false)
         try ChromeSessionImportPolicy.save(checked, environment: environment, grant: grant, browserRoot: root)
     }
+
+    public static func installAsync(_ policy: ChromeSessionImportPolicy, session: AgentSessionReference, browserEnabled: Bool,
+                                    root: URL = BrowserEnvironmentStore.directory) async throws {
+        try await KeychainOffMain.run {
+            try install(policy, session: session, browserEnabled: browserEnabled, root: root)
+        }
+    }
 }
 
 /// Result of the app-side sign-in transfer that runs before the first model turn of a scheduled run.
@@ -76,7 +83,8 @@ extension ScheduledBrowserImport {
             guard let profile = try store.current(session: session) else { return .blocked(.missingEnvironment) }
             let environment = store.environment(profile.id)
             let grant = try store.ownedGrant(session: session, allowHuman: false)
-            let cookies = try (read ?? { try ChromeCookieSource.read(profile: $0, site: $1, sourceIsRunning: sourceIsRunning) })(policy.profile, policy.site)
+            let reader = read ?? { try ChromeCookieSource.read(profile: $0, site: $1, sourceIsRunning: sourceIsRunning) }
+            let cookies = try await KeychainOffMain.run { try reader(policy.profile, policy.site) }
             guard !cookies.cookies.isEmpty else { return .blocked(.empty) }
             let send = transfer ?? { read, environment, grant in
                 try await ChromeCookieImporter.transfer(read, environment: environment, runtime: runtime, maxBrowsers: maxBrowsers,

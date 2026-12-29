@@ -76,10 +76,23 @@ describe('message images', () => {
     expect(host.querySelector('.message-note.error')).not.toBeNull()
   })
 
-  it('leaves browser shortcuts alone', () => {
-    const key = { altKey: false, ctrlKey: false, metaKey: false }
+  it('leaves browser shortcuts alone and supports macOS parity keys', () => {
+    const key = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false }
     expect(lightboxKey({ ...key, code: 'Digit0' })).toBe('fit')
     expect(lightboxKey({ ...key, code: 'Digit0', metaKey: true })).toBeNull()
     expect(lightboxKey({ ...key, code: 'KeyA' })).toBeNull()
+    expect(lightboxKey({ ...key, code: 'Space' })).toBe('close')
+    expect(lightboxKey({ ...key, code: 'ArrowLeft', shiftKey: true })).toBe('panLeft')
+    expect(lightboxKey({ ...key, code: 'ArrowDown', shiftKey: true })).toBe('panDown')
+  })
+
+  it('omits inline-rendered images from the footer strip and delegates open to parent', () => {
+    const onOpen = vi.fn()
+    act(() => root.render(<MessageImages images={images(3)} hiddenIndices={new Set([0, 2])} onOpen={onOpen} />))
+    expect(host.querySelector('.message-image')).not.toBeNull()
+    expect(host.querySelector('.message-gallery')).toBeNull()
+    act(() => host.querySelector<HTMLButtonElement>('.message-image-frame')!.click())
+    expect(onOpen).toHaveBeenCalledWith(1)
+    expect(document.querySelector('.lightbox')).toBeNull()
   })
 })

@@ -2423,6 +2423,78 @@ func coordinatorHandoffsStartWithTheTargetProjectsDefault(coordinatorAgent: Agen
         #expect(await fixture.incidents().count == 1)
         await fixture.plans.base.remove()
     }
+
+    @Test func aPlanPausedForPendingRestartSurvivesPlannedRestart() async throws {
+        let fixture = try await RestartFixture(completed: true), model = fixture.model, plan = fixture.plan
+        model.handoffPlanCountdownDuration = 60
+        model.planQueue.settleDelay = .zero; model.planQueue.safetyInterval = .seconds(3600)
+
+        // When a pending restart pauses auto-advance with .restartPending, it is still carried over a planned restart.
+        model.pauseHandoffPlanAutoAdvance(planID: plan.id, reason: .restartPending)
+        #expect(fixture.reason == .restartPending)
+        #expect(model.activeAutoAdvancePlanIDsForPlannedRestart() == [plan.id])
+        try fixture.intent(.plannedRestart)
+        fixture.boot()
+        #expect(fixture.reason == nil)
+        model.planQueue.start()
+        try await fixture.plans.base.eventually { model.handoffPlanCountdowns[plan.id] != nil || fixture.reason != nil }
+        #expect(model.handoffPlanCountdowns[plan.id]?.nextStepID == plan.steps[1].id && fixture.reason == nil, "\(String(describing: fixture.reason))")
+        model.cancelHandoffPlanCountdown(planID: plan.id)
+        model.planQueue.stop()
+
+        // A clean quit with a stale .restartPending transitions cleanly to .appRestarted rather than staying .restartPending.
+        model.pauseHandoffPlanAutoAdvance(planID: plan.id, reason: .restartPending)
+        try fixture.intent(.cleanQuit)
+        fixture.boot()
+        #expect(fixture.reason == .appRestarted)
+        await fixture.plans.base.remove()
+    }
+
+    @Test func aUserApprovedPlanResumesAfterPlannedRestartEvenWithCoordinatorAutonomyOff() async throws {
+        let fixture = try await RestartFixture(completed: true), model = fixture.model, plan = fixture.plan
+        model.handoffPlanCountdownDuration = 60
+        model.planQueue.settleDelay = .zero; model.planQueue.safetyInterval = .seconds(3600)
+        // Mark the plan as user-approved (not coordinator-managed) and turn coordinator autonomy off.
+        model.mutateHandoffPlanControl(for: plan.id) { $0.coordinatorManagedAutoAdvance = nil }
+        model.setCoordinatorAutonomyEnabled(false)
+        #expect(!model.state.coordinatorMayLaunch)
+
+        try fixture.intent(.plannedRestart)
+        fixture.boot()
+        #expect(fixture.reason == nil)
+        model.planQueue.start()
+        try await fixture.plans.base.eventually { model.handoffPlanCountdowns[plan.id] != nil || fixture.reason != nil }
+        #expect(model.handoffPlanCountdowns[plan.id]?.nextStepID == plan.steps[1].id && fixture.reason == nil, "\(String(describing: fixture.reason))")
+        model.cancelHandoffPlanCountdown(planID: plan.id)
+        model.planQueue.stop()
+        await fixture.plans.base.remove()
+    }
+
+    @Test func aManuallyCompletedStepWithAnEarlierFailureDoesNotPoisonPlannedRestart() async throws {
+        let fixture = try await RestartFixture(completed: false), model = fixture.model, plan = fixture.plan
+        try fixture.plans.base.change("a") { $0.lastTurnFailed = true }
+        model.mutateHandoffPlanControl(for: plan.id) {
+            $0.manualStepCompletions[plan.steps[0].id.lowercased()] = HandoffPlanManualCompletion(summary: "Resolved manually", completedAt: Date())
+        }
+        try fixture.intent(.plannedRestart)
+        fixture.boot()
+        #expect(fixture.reason == nil)
+        await fixture.plans.base.remove()
+    }
+
+    @Test func topLevelAutonomySettingsPersistAcrossStoreReload() async throws {
+        let fixture = try await RestartFixture(), model = fixture.model
+        model.setCoordinatorAutonomyEnabled(true)
+        model.setCoordinatorLaunchMandateEnabled(true)
+        model.setAutonomySelfHealingMode(.shadow)
+        await model.flushPersist()
+
+        let reloaded = try await model.store.load()
+        #expect(reloaded.isCoordinatorAutonomyEnabled)
+        #expect(reloaded.isCoordinatorLaunchMandateEnabled)
+        #expect(reloaded.autonomySelfHealingMode == .shadow)
+        await fixture.plans.base.remove()
+    }
 }
 
 @MainActor

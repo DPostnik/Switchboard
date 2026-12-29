@@ -13,6 +13,7 @@ struct MailSettingsView: View {
     @State private var statusMessage: String?
     @State private var statusIsError = false
     @State private var isTesting = false
+    @State private var passwordCheckTask: Task<Void, Never>?
 
     var body: some View {
         AppSettingsCard(L10n.text("Почтовый коннектор (IMAP/SMTP)", "Mail connector (IMAP/SMTP)")) {
@@ -124,21 +125,36 @@ struct MailSettingsView: View {
             }
         }
         .onAppear { loadFromModel() }
+        .onDisappear { passwordCheckTask?.cancel() }
         .onChange(of: config.email) { _, newValue in
-            hasStoredPassword = MailKeychain.isStored(account: newValue)
+            refreshStoredPassword(for: newValue)
         }
     }
 
     private func loadFromModel() {
         config = model.state.mailAccount ?? MailAccountConfig()
-        hasStoredPassword = MailKeychain.isStored(account: config.normalizedEmail)
+        refreshStoredPassword(for: config.normalizedEmail)
+    }
+
+    private func refreshStoredPassword(for email: String) {
+        passwordCheckTask?.cancel()
+        let normalized = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else {
+            hasStoredPassword = false
+            return
+        }
+        passwordCheckTask = Task {
+            let stored = await MailKeychain.isStoredAsync(account: normalized)
+            guard !Task.isCancelled, config.normalizedEmail == normalized else { return }
+            hasStoredPassword = stored
+        }
     }
 
     private func save() async {
         let trimmedPassword = passwordInput.trimmingCharacters(in: .whitespacesAndNewlines)
         await model.saveMailAccount(config, password: trimmedPassword.isEmpty ? nil : trimmedPassword)
         passwordInput = ""
-        hasStoredPassword = MailKeychain.isStored(account: config.normalizedEmail)
+        hasStoredPassword = await MailKeychain.isStoredAsync(account: config.normalizedEmail)
         statusIsError = false
         statusMessage = L10n.text("Настройки почты сохранены.", "Mail settings saved.")
     }

@@ -340,6 +340,24 @@ class HostToolsTests(unittest.TestCase):
         self.assertTrue(again["alreadyRequested"])
         self.assertEqual(len(calls), 1)
 
+    def test_preflight_pauses_heavy_work_on_syspolicyd_crash_loop(self):
+        reports = self.root / "DiagnosticReports"
+        reports.mkdir()
+        fixture_file = self.root / "last-fixture.txt"
+        fixture_file.write_text("/tmp/run-42/fake-claude\n")
+        for idx in range(3):
+            (reports / f"syspolicyd-2026-12-28-150{idx}00.ips").write_text("{}")
+        with patch.object(host_tools, "DIAGNOSTIC_REPORTS_DIR", reports), \
+             patch.object(host_tools, "LAST_FIXTURE_FILE", fixture_file), \
+             patch.object(host_tools, "diagnostic_command", return_value="10 0.5 /bin/zsh\n"):
+            result = runtime.project_diagnostics(str(self.root), {"operation": "preflight"})
+        self.assertTrue(result["complete"])
+        self.assertFalse(result["canStartHeavy"])
+        self.assertEqual(result["heavyWorkReason"], "syspolicyd_crash_loop")
+        self.assertTrue(result["host_health"]["paused"])
+        self.assertEqual(result["host_health"]["syspolicydCrashesLastHour"], 3)
+        self.assertEqual(result["host_health"]["lastFixture"], "run-42/fake-claude")
+
     def test_redaction(self):
         for secret, line in [("s3cr3t-value", "password=s3cr3t-value"), ("abcdefghijklmnopqrstuvwx", "Authorization: Bearer abcdefghijklmnopqrstuvwx"),
                              ("hunter2", "https://user:hunter2@example.com/x"), ("ghp_" + "a" * 36, "gh ghp_" + "a" * 36),

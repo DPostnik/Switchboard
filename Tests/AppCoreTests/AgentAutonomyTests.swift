@@ -230,15 +230,21 @@ private func section(_ heading: String, in text: String) -> String {
 }
 
 @Test func onlyTheCoordinatorIsToldToLaunchRequestedWork() {
-    func handoff(coordinator: Bool) -> String {
+    func handoff(coordinator: Bool, compact: Bool = false) -> String {
         var capabilities = ChatDirectory.Capabilities.all
         capabilities.coordinator = coordinator
-        return section("Handoff to a new chat", in: AgentAutonomy.instructions(.init(chatDirectory: capabilities)))
+        return section("Handoff to a new chat", in: AgentAutonomy.instructions(.init(chatDirectory: capabilities, compactToolGuidance: compact)))
     }
-    #expect(handoff(coordinator: true).contains("launch requested work yourself with `launch_handoff` or `launch_plan`"))
-    #expect(!handoff(coordinator: false).contains("launch_handoff") && handoff(coordinator: false).contains("launch nothing on their own"))
+    for compact in [false, true] {
+        #expect(handoff(coordinator: true, compact: compact).contains("launch requested work yourself with `launch_handoff` or `launch_plan`"))
+        #expect(!handoff(coordinator: true, compact: compact).contains("agents never enable auto-advance"))
+        #expect(!handoff(coordinator: false, compact: compact).contains("launch_handoff"))
+        #expect(handoff(coordinator: false, compact: compact).contains("launch nothing on their own"))
+        #expect(handoff(coordinator: false, compact: compact).contains("agents never enable auto-advance"))
+    }
     let prompt = CoordinatorNote.systemPrompt
-    for rule in ["launch it yourself in the same turn", "only to prepare or to see it first, do not launch", "is never a request to launch", "restart is pending",
+    for rule in ["launch it yourself in the same turn", "only to prepare or to see it first, do not launch", "is never a request to launch",
+                 "later steps start by themselves", "auto_advance: false", "restart is pending",
                  "leave the card for the user", "record in the backlog only"] {
         #expect(prompt.contains(rule), "missing \(rule)")
     }

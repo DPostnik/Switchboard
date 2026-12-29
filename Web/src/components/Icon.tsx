@@ -3,7 +3,7 @@ export type IconName =
   | 'sidebar' | 'compose' | 'search' | 'folder' | 'folderFill' | 'chevronRight' | 'arrowUp' | 'stop' | 'globe'
   | 'signOut' | 'copy' | 'check' | 'sparkle' | 'lock' | 'lockOpen' | 'desktop' | 'bubbles' | 'warning' | 'diamond'
   | 'hourglass' | 'close' | 'arrowDown' | 'tray' | 'cpu' | 'person' | 'phone' | 'interrupt'
-  | 'sun' | 'moon' | 'paperclip' | 'audio' | 'image' | 'download' | 'external' | 'pencil' | 'pin' | 'bell' | 'bellOff' | 'link' | 'mic' | 'refresh' | 'calendar' | 'play' | 'document' | 'more' | 'gear'
+  | 'sun' | 'moon' | 'paperclip' | 'audio' | 'image' | 'download' | 'external' | 'pencil' | 'pin' | 'bell' | 'bellOff' | 'link' | 'mic' | 'refresh' | 'calendar' | 'play' | 'document' | 'more' | 'gear' | 'terminal'
 
 const paths: Record<IconName, string> = {
   sidebar: 'M2.5 3.5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1ZM6 3.5v9M3.3 5.6h1.3M3.3 7.4h1.3',
@@ -52,6 +52,7 @@ const paths: Record<IconName, string> = {
   play: 'M5 3.2v9.6L12.5 8 5 3.2Z',
   gear: 'M8 10.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4ZM6.9 1.8h2.2l.4 1.8 1.2.7 1.8-.6 1.1 1.9-1.4 1.3v1.4l1.4 1.3-1.1 1.9-1.8-.6-1.2.7-.4 1.8H6.9l-.4-1.8-1.2-.7-1.8.6-1.1-1.9 1.4-1.3V6.9L2.4 5.6l1.1-1.9 1.8.6 1.2-.7.4-1.8Z',
   more: 'M3.5 8h.01M8 8h.01M12.5 8h.01',
+  terminal: 'M2.2 3.2h11.6a1 1 0 0 1 1 1v7.6a1 1 0 0 1-1 1H2.2a1 1 0 0 1-1-1V4.2a1 1 0 0 1 1-1ZM4.5 6.3 6.8 8 4.5 9.7M8.2 9.8h3.2',
 }
 
 const filled = new Set<IconName>(['folderFill', 'stop', 'sparkle', 'moon', 'play'])

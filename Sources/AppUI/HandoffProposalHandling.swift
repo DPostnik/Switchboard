@@ -61,6 +61,7 @@ import AppCore
         }
         let known = Set(handoffProposals.map(\.id))
         handoffProposals = current
+        pruneHiddenHandoffProposalIDs(keeping: Set(current.map(\.id)))
         if announce {
             for proposal in current where !known.contains(proposal.id) {
                 postNotice(threadID: proposal.sourceChatID,
@@ -158,6 +159,40 @@ import AppCore
             slotHolderChatID: RestartContinuation.chatID(requestedBy: slot?.holder_requester, in: state.chats),
             forceReleasedSlotIDs: snapshot?.forceReleasedSlotIDs ?? [], now: now
         )
+    }
+
+    func isHandoffProposalHidden(_ id: String) -> Bool {
+        state.hiddenHandoffProposalIDs?.contains(id) == true
+    }
+
+    func setHandoffProposalHidden(_ id: String, hidden: Bool) {
+        let changed = applyHandoffProposalHidden(id, hidden: hidden)
+        guard changed else { return }
+        recordUIAction(elementID: UIElementID.handoffHide, action: .toggle, category: .handoff,
+                       targetID: id, outcome: hidden ? "hide" : "show")
+        persist()
+    }
+
+    @discardableResult
+    func applyHandoffProposalHidden(_ id: String, hidden: Bool) -> Bool {
+        var ids = state.hiddenHandoffProposalIDs ?? []
+        if hidden {
+            guard !ids.contains(id) else { return false }
+            ids.append(id)
+        } else {
+            guard let index = ids.firstIndex(of: id) else { return false }
+            ids.remove(at: index)
+        }
+        state.hiddenHandoffProposalIDs = ids.isEmpty ? nil : ids
+        return true
+    }
+
+    private func pruneHiddenHandoffProposalIDs(keeping activeIDs: Set<String>) {
+        guard let existing = state.hiddenHandoffProposalIDs, !existing.isEmpty else { return }
+        let kept = existing.filter { activeIDs.contains($0) }
+        guard kept.count != existing.count else { return }
+        state.hiddenHandoffProposalIDs = kept.isEmpty ? nil : kept
+        persist()
     }
 
     func dismissHandoffProposal(_ id: String) {

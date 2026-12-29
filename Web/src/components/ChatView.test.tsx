@@ -9,6 +9,7 @@ import { mergeTranscript } from '../protocol/messages'
 import type { RemoteChat, RemoteCommand, RemoteDevice } from '../protocol/types'
 import { Engine } from '../sync/engine'
 import { ChatView } from './ChatView'
+import { imageRefHash } from './markdown'
 import type { ThemeController } from './theme'
 import { WorkspaceShell } from './Workspace'
 
@@ -294,5 +295,95 @@ describe('clean chat and explicit project of a new chat', () => {
     expect(picker().textContent).toBe('switchboard')
     expect(field().value).toBe('Fix it')
     expect(localStorage.getItem('switchboard.project')).toBe(other)
+  })
+})
+
+describe('inline local markdown images and gallery parity', () => {
+  it('renders inline local markdown images and opens the gallery lightbox across message and chat', async () => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    setLanguage('en')
+    const urls = { n: 0 }
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:test-${urls.n++}`)
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    try {
+      const p1 = '/Users/me/proj/docs/01-overview.png'
+      const p2 = 'file:///Users/me/proj/docs/02-sidebar.png'
+      const multiChat: RemoteChat = {
+        id: 'mockups',
+        project,
+        title: 'Mockups',
+        running: false,
+        approvals: [],
+        messages: [
+          {
+            id: 'm1',
+            role: 'assistant',
+            text: `Here are the mockups:\n\n![Overview](${p1})\n\nSee also [Sidebar](${p2}).`,
+            images: [
+              { id: 'img-1', name: '01-overview.png', mimeType: 'image/png', data: btoa('png1'), refs: [imageRefHash(p1)] },
+              { id: 'img-2', name: '02-sidebar.png', mimeType: 'image/png', data: btoa('png2'), refs: [imageRefHash(p2)] },
+            ],
+          },
+        ],
+      }
+      const singlePairChat: RemoteChat = {
+        id: 'pair',
+        project,
+        title: 'Pair',
+        running: false,
+        approvals: [],
+        messages: [
+          { id: 's1', role: 'assistant', text: 'First', images: [{ id: 'a1', name: 'first.png', mimeType: 'image/png', data: btoa('a1') }] },
+          { id: 's2', role: 'assistant', text: 'Second', images: [{ id: 'a2', name: 'second.png', mimeType: 'image/png', data: btoa('a2') }] },
+        ],
+      }
+      const localStored = new Map<string, RemoteCommand>()
+      const localChats = [multiChat, singlePairChat]
+      const localEngine = testEngine(() => localChats, localStored)
+      await act(() => (localEngine as unknown as { synchronize(): Promise<void> }).synchronize())
+      const host = document.createElement('div')
+      document.body.appendChild(host)
+      const localRoot = createRoot(host)
+      try {
+        await act(async () => {
+          localRoot.render(<ChatView engine={localEngine} device={localEngine.getState().devices[0]} chatID="mockups" onOpen={() => {}} />)
+        })
+        // Inline image is hydrated inside .markdown and not duplicated in footer gallery.
+        const inlineImg = host.querySelector<HTMLImageElement>('.markdown img.md-inline-img')
+        expect(inlineImg).not.toBeNull()
+        expect(inlineImg!.getAttribute('src')).toMatch(/^blob:test-/)
+        expect(host.querySelector('.message-image img')?.getAttribute('alt')).toBe('02-sidebar.png')
+
+        // Clicking inline image opens gallery lightbox at 1 / 2.
+        await act(async () => { host.querySelector<HTMLButtonElement>('button.md-image-button')!.click() })
+        expect(document.querySelector('.lightbox-count')?.textContent).toBe('1 / 2')
+        await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowRight', key: 'ArrowRight', cancelable: true })) })
+        expect(document.querySelector('.lightbox-count')?.textContent).toBe('2 / 2')
+        await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', cancelable: true })) })
+        expect(document.querySelector('.lightbox')).toBeNull()
+
+        // Clicking the image file link opens the lightbox directly at 2 / 2.
+        await act(async () => { host.querySelector<HTMLButtonElement>('button.md-image-link')!.click() })
+        expect(document.querySelector('.lightbox-count')?.textContent).toBe('2 / 2')
+        await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', cancelable: true })) })
+
+        // Single-image messages step through all images in the chat (macOS parity).
+        await act(async () => {
+          localRoot.render(<ChatView engine={localEngine} device={localEngine.getState().devices[0]} chatID="pair" onOpen={() => {}} />)
+        })
+        const frames = host.querySelectorAll<HTMLButtonElement>('.message-image-frame')
+        expect(frames).toHaveLength(2)
+        await act(async () => { frames[0].click() })
+        expect(document.querySelector('.lightbox-count')?.textContent).toBe('1 / 2')
+        await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowRight', key: 'ArrowRight', cancelable: true })) })
+        expect(document.querySelector('.lightbox-count')?.textContent).toBe('2 / 2')
+      } finally {
+        act(() => localRoot.unmount())
+        host.remove()
+      }
+    } finally {
+      createSpy.mockRestore()
+      revokeSpy.mockRestore()
+    }
   })
 })

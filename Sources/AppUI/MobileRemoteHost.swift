@@ -154,6 +154,7 @@ import UniformTypeIdentifiers
         var limit: Int
         var projectID: UUID
         var nativeSession: AgentSessionReference?
+        var allowedRootPaths: [String]
         var attachmentsEnabled: Bool
         var attachmentsReady: Bool
         var webImagesReady: Bool
@@ -176,6 +177,8 @@ import UniformTypeIdentifiers
     private var endedReplies: [String: [[String: String]]] = [:]
     /// Thread ID -> the activity packet the phones have.
     private var sentActivity: [String: [String: String]] = [:]
+    /// Thread ID -> last JSON payload of sub-agents and background tasks sent over the live channel.
+    private var sentWork: [String: String] = [:]
     /// Phone -> the chat it shows; counts only while that phone is present.
     private var phoneChats: [String: String] = [:]
     /// Grows across app launches too, so a phone never takes a new launch's text for an old run.
@@ -360,7 +363,10 @@ import UniformTypeIdentifiers
             }
             let transcriptChanges = model.transcript.objectWillChange.filter { [weak self] _ in self?.transcriptOnlyExtendsLiveReply != true }
             let backlogChanges = model.autonomyBacklogGrooming.objectWillChange.merge(with: model.autonomyBacklogExecutor.objectWillChange)
-            modelChanges = model.changes.merge(with: transcriptChanges.map { _ in () }, model.overviewChanges, backlogChanges.map { _ in () }).sink { [weak self] _ in self?.requestPublication() }
+            modelChanges = model.changes.merge(with: transcriptChanges.map { _ in () }, model.overviewChanges, backlogChanges.map { _ in () }).sink { [weak self] _ in
+                self?.requestLiveForWatchedWork()
+                self?.requestPublication()
+            }
             observePowerAndSleep()
             updateSleepAssertion()
             updateActivity()
@@ -454,6 +460,11 @@ import UniformTypeIdentifiers
         push.post(PushEvent(id: id, subject: subject, chat: thread, project: project.name,
                             chatTitle: chat.title, text: text, created: Date()))
     }
+    func postHostHealthPush(id: String, crashes: Int, fixture: String?) {
+        guard enabled, pushEnabled else { return }
+        push.post(PushEvent(id: id, subject: .hostHealth(crashes: crashes, fixture: fixture),
+                            chat: nil, project: AppIdentity.displayName, created: Date()))
+    }
     func withdrawPushChat(_ chat: String) {
         guard let model else { return }
         let events = Set(model.pending.filter { $0.threadID == chat }.map(\.id))
@@ -541,6 +552,8 @@ import UniformTypeIdentifiers
         var imageBudget = 512 * 1024
         for index in snapshot.chats.indices {
             let chat = model.chat(snapshot.chats[index].id)
+            let projectRecord = chat.flatMap { model.project($0.projectID) }
+            let imageAccess: (roots: [URL], baseDirectory: URL?) = chat.map { allowedImageRoots(for: $0, project: projectRecord) } ?? (roots: [], baseDirectory: nil)
             let session = chat?.nativeSession
             let scope = attachmentsEnabled && attachmentsReady ? chat.map { $0.projectID.uuidString + "/" + $0.id } : nil
             for messageIndex in snapshot.chats[index].messages.indices.reversed() {
@@ -548,9 +561,11 @@ import UniformTypeIdentifiers
                 let previews: RemoteGeneratedImagePreviews.Result
                 if message.role == "user", let project = UUID(uuidString: snapshot.chats[index].project) {
                     previews = await imagePreviews.received(text: message.text, project: project, chat: snapshot.chats[index].id,
-                                                            originals: attachmentsEnabled)
+                                                            originals: attachmentsEnabled,
+                                                            allowedRoots: imageAccess.roots, baseDirectory: imageAccess.baseDirectory)
                 } else if message.role == "assistant" {
                     previews = await imagePreviews.previews(text: message.text, session: session, scope: scope,
+                                                            allowedRoots: imageAccess.roots, baseDirectory: imageAccess.baseDirectory,
                                                             maxCount: 4, maxPerImageBytes: 64 * 1024)
                 } else { continue }
                 try Task.checkCancellation()
@@ -583,12 +598,23 @@ import UniformTypeIdentifiers
         // Before the snapshot check: a long message keeps growing after its clipped snapshot copy stopped changing.
         try await publishWeb(&snapshot, model: model, api: api, generation: generation, targetDevice: targetDevice, unfinished: unfinished)
         guard generation == publishGeneration, enabled, !sleeping else { return }
-        // A chat where only the agent's current action changed is not written again: phones get the action live.
+        // A chat where only the agent's current action or sub-agent/task progress changed is not written again:
+        // phones get frequent progress over the live channel, and the database gets status/lifecycle changes.
         if keepsLocal, let previousPublished {
             for index in snapshot.chats.indices {
                 guard let old = previousPublished.chats.first(where: { $0.id == snapshot.chats[index].id }) else { continue }
                 var chat = snapshot.chats[index]
                 chat.activity = old.activity; chat.progress?.activeTool = old.progress?.activeTool
+                if let current = chat.subagents, let prior = old.subagents,
+                   current.count == prior.count,
+                   zip(current, prior).allSatisfy({ $0.sameLifecycle(as: $1) }) {
+                    chat.subagents = prior
+                }
+                if let current = chat.backgroundTasks, let prior = old.backgroundTasks,
+                   current.count == prior.count,
+                   zip(current, prior).allSatisfy({ $0.sameLifecycle(as: $1) }) {
+                    chat.backgroundTasks = prior
+                }
                 if chat == old { snapshot.chats[index] = old }
             }
         }
@@ -665,10 +691,13 @@ import UniformTypeIdentifiers
             let liveInputs: [WebMessageInput] = (id != model.chatID ? webLive[id] : nil)?.filter { $0.id != omitted }.map {
                 WebMessageInput(id: $0.id, role: $0.role, text: $0.text, turnID: nil, origin: $0.origin)
             } ?? []
+            let projectRecord = model.project(chat.projectID)
+            let imageAccess = allowedImageRoots(for: chat, project: projectRecord)
             let cacheKey = WebChatCacheKey(
                 limit: limit,
                 projectID: chat.projectID,
                 nativeSession: chat.nativeSession,
+                allowedRootPaths: imageAccess.roots.map(\.path),
                 attachmentsEnabled: attachmentsEnabled,
                 attachmentsReady: attachmentsReady,
                 webImagesReady: webImagesReady,
@@ -693,10 +722,13 @@ import UniformTypeIdentifiers
                     let previews: RemoteGeneratedImagePreviews.Result
                     if message.role == "user" {
                         previews = await imagePreviews.received(text: prepared.list[messageIndex].text, project: chat.projectID, chat: id,
-                                                                originals: attachmentsEnabled)
+                                                                originals: attachmentsEnabled,
+                                                                allowedRoots: imageAccess.roots, baseDirectory: imageAccess.baseDirectory,
+                                                                maxCount: 16, maxPerImageBytes: 160 * 1024)
                     } else if message.role == "assistant" {
                         previews = await imagePreviews.previews(text: message.text, session: chat.nativeSession,
                                                               scope: scope, turn: prepared.turnByMessage[message.id],
+                                                              allowedRoots: imageAccess.roots, baseDirectory: imageAccess.baseDirectory,
                                                               maxCount: scope == nil ? 4 : 16, maxPerImageBytes: 160 * 1024)
                     } else { continue }
                     try Task.checkCancellation()
@@ -880,9 +912,14 @@ import UniformTypeIdentifiers
         endedReplies[thread, default: []] += reply.packets(finished: true)
         AppLog.remote.info("Live message ended: chat \(thread, privacy: .public)")
     }
-    /// A phone shows another chat, or missed a packet of this one.
+    /// A phone shows another chat, missed a packet, or asks for one sub-agent/task's details on demand.
     private func receiveLive(_ packet: [String: String]) {
-        guard enabled, !sleeping, packet["kind"] == "watch", let phone = packet["phone"], UUID(uuidString: phone) != nil else { return }
+        guard enabled, !sleeping else { return }
+        if packet["kind"] == "work_detail" {
+            receiveWorkDetailRequest(packet)
+            return
+        }
+        guard packet["kind"] == "watch", let phone = packet["phone"], UUID(uuidString: phone) != nil else { return }
         guard packet["device"]?.lowercased() == device.lowercased(), let chat = packet["chat"],
               let record = model?.chat(chat), record.takesMessages, projects.contains(record.projectID.uuidString) else { phoneChats[phone] = nil; return }
         if phoneChats.count >= 50, let present = realtime?.presence.phones { phoneChats = phoneChats.filter { present.contains($0.key) } }
@@ -890,13 +927,87 @@ import UniformTypeIdentifiers
         AppLog.remote.info("Phone shows chat \(chat, privacy: .public), live text \(self.keepsLiveTextLocal ? "only" : "and cloud", privacy: .public)")
         restartLive(chat)
     }
+    private func receiveWorkDetailRequest(_ packet: [String: String]) {
+        guard realtime?.canSendPackets == true,
+              packet["device"]?.lowercased() == device.lowercased(),
+              let phone = packet["phone"], UUID(uuidString: phone) != nil,
+              let chat = packet["chat"],
+              let req = packet["req"], !req.isEmpty, req.count <= 64,
+              let target = packet["target"], target == "subagent" || target == "task",
+              let id = packet["id"], !id.isEmpty, id.count <= 200,
+              let model, let record = model.chat(chat), record.takesMessages,
+              projects.contains(record.projectID.uuidString) else { return }
+        let targetDevice = device
+        Task { [weak self] in
+            guard let self, self.enabled, !self.sleeping, let model = self.model, let realtime = self.realtime, realtime.canSendPackets else { return }
+            let detail: RemoteWorkDetail
+            if target == "subagent" {
+                if let agent = model.subagents[chat]?.first(where: { $0.id == id }) {
+                    detail = RemoteWorkDetail.forSubagent(agent)
+                } else {
+                    detail = RemoteWorkDetail(notFound: true)
+                }
+            } else {
+                if let task = model.backgroundTasks[chat]?.first(where: { $0.id == id }) {
+                    var output: AgentTaskOutput?
+                    var outputError: String?
+                    if task.hasOutput {
+                        do {
+                            output = try await model.taskOutput(threadID: chat, task: id)
+                        } catch {
+                            outputError = task.status == .running
+                                ? error.localizedDescription
+                                : L10n.text("Вывод больше недоступен: процесс завершён.", "The output is no longer available: the process has ended.")
+                        }
+                    }
+                    detail = RemoteWorkDetail.forBackgroundTask(task, output: output, outputError: outputError)
+                } else {
+                    detail = RemoteWorkDetail(notFound: true)
+                }
+            }
+            guard self.enabled, !self.sleeping, let realtime = self.realtime, realtime.canSendPackets else { return }
+            let reply: [String: String] = [
+                "kind": "work_detail",
+                "device": targetDevice,
+                "chat": chat,
+                "phone": phone,
+                "req": req,
+                "target": target,
+                "id": id,
+                "data": detail.encodedJSON(),
+            ]
+            try? await realtime.sendLive(reply)
+        }
+    }
     private func restartLive(_ chat: String) {
         // The packets also answer the phone's request, so it knows that the channel works.
         sentActivity[chat] = nil
+        sentWork[chat] = nil
         if let reply = replies[chat], let text = webLive[chat]?.last(where: { $0.id == reply.message })?.text {
             replies[chat]?.restart(run: nextRun(), text: text)
         }
         requestLive(chat, delay: .zero)
+    }
+    private func liveWorkPayload(for chat: String, model: WorkspaceModel, now: Date = Date()) -> String {
+        let format = WorkspaceModel.remoteTimestampFormatter.string(from:)
+        let subagents = RemoteSubagent.compact(model.subagents[chat] ?? [], stalled: model.stalledSubagents[chat] ?? [], now: now, formatDate: format)
+        let tasks = RemoteBackgroundTask.compact(model.backgroundTasks[chat] ?? [], stalled: model.activity.stalledBackgroundTasks[chat] ?? [], now: now, formatDate: format)
+        let work = RemoteLiveWork(subagents: subagents, backgroundTasks: tasks)
+        return work.isEmpty ? "" : (work.encodedJSON() ?? "")
+    }
+    private func requestLiveForWatchedWork() {
+        guard enabled, !sleeping, realtime?.canSendPackets == true, let model else { return }
+        let watched = Set(phoneChats.values).filter { isWatched($0) }
+        guard !watched.isEmpty else { return }
+        let now = Date()
+        for chat in watched {
+            let next = liveWorkPayload(for: chat, model: model, now: now)
+            let previous = sentWork[chat]
+            if (previous == nil && !next.isEmpty) || (previous != nil && previous != next) {
+                requestLive(chat)
+                return
+            }
+        }
     }
     private func requestLive(_ chat: String, delay: Duration? = nil) {
         guard enabled, !sleeping, realtime?.canSendPackets == true, isWatched(chat) else { return }
@@ -911,6 +1022,7 @@ import UniformTypeIdentifiers
     func sendLive() async throws {
         guard let realtime, let model else { return }
         var packets: [[String: String]] = []
+        let now = Date()
         for chat in Set(phoneChats.values) where isWatched(chat) {
             var own = endedReplies[chat] ?? []
             own += replies[chat]?.packets() ?? []
@@ -921,6 +1033,11 @@ import UniformTypeIdentifiers
                 activity["tool"] = model.activity.turnProgress[chat].flatMap { $0.turnID == turn ? $0.activeToolTitle : nil }.map { String($0.prefix(140)) }
             }
             if sentActivity[chat] != activity { sentActivity[chat] = activity; own.append(activity) }
+            let workJSON = liveWorkPayload(for: chat, model: model, now: now)
+            if (sentWork[chat] == nil && !workJSON.isEmpty) || (sentWork[chat] != nil && sentWork[chat] != workJSON) {
+                sentWork[chat] = workJSON
+                own.append(["kind": "work", "data": workJSON])
+            }
             packets += own.map { $0.merging(["device": device, "chat": chat]) { own, _ in own } }
         }
         endedReplies = [:]
@@ -997,6 +1114,28 @@ import UniformTypeIdentifiers
             self?.realtime?.recover(from: error)
         })
     }
+    /// Directories a chat is allowed to serve local inline images from: its working directory (or worktree),
+    /// the project root, explicitly granted extra roots, and Switchboard's dropped-files directory.
+    private func allowedImageRoots(for chat: Chat, project: Project?) -> (roots: [URL], baseDirectory: URL?) {
+        let baseDirectory = project.map { URL(fileURLWithPath: chat.workingDirectory(in: $0), isDirectory: true) }
+        var roots: [URL] = []
+        var seen = Set<String>()
+        func add(_ url: URL?) {
+            guard let url else { return }
+            let path = url.standardizedFileURL.path
+            if seen.insert(path).inserted { roots.append(url) }
+        }
+        add(baseDirectory)
+        if let project {
+            add(URL(fileURLWithPath: project.path, isDirectory: true))
+            for extra in project.extraRoots ?? [] {
+                add(URL(fileURLWithPath: extra.path, isDirectory: true))
+            }
+        }
+        add(DroppedFiles.directory)
+        return (roots, baseDirectory)
+    }
+
     /// Publishes an archived generated-image original for Switchboard Web (`original:<id>`); the agent is not involved.
     private func answerFile(_ command: RemoteCommand, model: WorkspaceModel, api: RemoteAPI) async throws -> String {
         guard let project = UUID(uuidString: command.project).flatMap({ model.project($0) }),
@@ -1026,7 +1165,7 @@ import UniformTypeIdentifiers
         if let powerSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSource, .commonModes) }
         powerSource = nil; liveMessages = [:]; liveActivity = [:]
         webLive = [:]; webCloud = []
-        replies = [:]; endedReplies = [:]; sentActivity = [:]; phoneChats = [:]
+        replies = [:]; endedReplies = [:]; sentActivity = [:]; sentWork = [:]; phoneChats = [:]
         invalidatePublishState()
         phonePresent = false; phoneActiveUntil = nil
         releaseSleepAssertion(); updateActivity()

@@ -208,8 +208,17 @@ import Foundation
         if let ref { attempts = try? await autonomyIntake.ledger.launchAttemptCount(planID: ref.planID, stepID: ref.stepID) }
         let unknownLaunches = try? await autonomyIntake.ledger.unknownQuotaLaunches(), clock = coordinatorAutomation.clock
         await loadQuotaMemory()
+        let isVisualTask = approved.routingMode == .autoQuota && VisualTaskRouting.matches(
+            title: step?.title ?? plan?.title ?? "",
+            details: step?.prompt
+        )
+        let order = VisualTaskRouting.providerOrder(
+            base: AutonomyQuotaRouter.order(state.autonomyProviderOrder),
+            settings: state.resolvedVisualTaskRouting,
+            matchesVisualTask: isVisualTask
+        )
         let decision = await AutonomyLaunchGate.evaluate(
-            entryPoint, step: approved, order: AutonomyQuotaRouter.order(state.autonomyProviderOrder), now: clock(),
+            entryPoint, step: approved, order: order, now: clock(),
             conditions: {
                 // Before a restart for an autonomous change no slot is free; a launch that the user asks for goes on.
                 let isDraining = entryPoint != .coordinator && autonomyDeployment.isDrainingForAutonomousRestart

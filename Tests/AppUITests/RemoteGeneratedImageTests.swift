@@ -97,3 +97,113 @@ import AppCore
     let jsonSize = try JSONEncoder().encode(sixteen).count
     #expect(jsonSize <= RemoteGeneratedImagePreviews.maxEncodedImagesJSONBytes)
 }
+
+@Test func localMarkdownImagesResolveSafelyInsideAllowedRootsOnly() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let project = root.appendingPathComponent("project")
+    let mockups = project.appendingPathComponent("docs/mockups")
+    try FileManager.default.createDirectory(at: mockups, withIntermediateDirectories: true)
+    let img = mockups.appendingPathComponent("01 overview.png")
+    try Data([1, 2, 3]).write(to: img)
+    let note = mockups.appendingPathComponent("notes.txt")
+    try Data("hi".utf8).write(to: note)
+
+    let outside = root.appendingPathComponent("outside.png")
+    try Data([4, 5, 6]).write(to: outside)
+    let symlinkToOutside = mockups.appendingPathComponent("escaped.png")
+    try FileManager.default.createSymbolicLink(at: symlinkToOutside, withDestinationURL: outside)
+    let symlinkDir = project.appendingPathComponent("linked-dir")
+    try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: root)
+
+    // Allowed: absolute, file://, relative, percent-encoded, escaped space.
+    #expect(RemoteGeneratedImagePreviews.allowedLocalFile(source: img.path, roots: [project], baseDirectory: project) == img)
+    #expect(RemoteGeneratedImagePreviews.allowedLocalFile(source: img.absoluteString, roots: [project], baseDirectory: project) == img)
+    #expect(RemoteGeneratedImagePreviews.allowedLocalFile(source: "docs/mockups/01 overview.png", roots: [project], baseDirectory: project) == img)
+    #expect(RemoteGeneratedImagePreviews.allowedLocalFile(source: "docs/mockups/01%20overview.png", roots: [project], baseDirectory: project) == img)
+    #expect(RemoteGeneratedImagePreviews.allowedLocalFile(source: "docs/mockups/01\\ overview.png", roots: [project], baseDirectory: project) == img)
+
+    // Rejected: outside roots, symlinks, non-images, remote URLs, traversal.
+    #expect(RemoteGeneratedImagePreviews.allowedLocalFile(source: outside.path, roots: [project], baseDirectory: project) == nil)
+    #expect(RemoteGeneratedImagePreviews.allowedLocalFile(source: "../outside.png", roots: [project], baseDirectory: project) == nil)
+    #expect(RemoteGeneratedImagePreviews.allowedLocalFile(source: symlinkToOutside.path, roots: [project], baseDirectory: project) == nil)
+    #expect(RemoteGeneratedImagePreviews.allowedLocalFile(source: symlinkDir.appendingPathComponent("outside.png").path, roots: [project], baseDirectory: project) == nil)
+    #expect(RemoteGeneratedImagePreviews.allowedLocalFile(source: note.path, roots: [project], baseDirectory: project) == nil)
+    #expect(RemoteGeneratedImagePreviews.allowedLocalFile(source: "https://example.com/a.png", roots: [project], baseDirectory: project) == nil)
+    #expect(RemoteGeneratedImagePreviews.allowedLocalFile(source: "data:image/png;base64,AAAA", roots: [project], baseDirectory: project) == nil)
+}
+
+@Test func extractImageReferencesSkipsCodeAndCollectsMarkdownAndBarePaths() {
+    let text = """
+    Here are two mockups:
+    ![Overview](/proj/docs/01-overview.png)
+    See also [Sidebar](file:///proj/docs/02-sidebar.png "Sidebar") and [/proj/docs/03.jpg].
+    Inline code `![ignored](/proj/docs/ignored.png)` is skipped.
+    ```markdown
+    ![fenced](/proj/docs/fenced.png)
+    ```
+    """
+    let refs = RemoteGeneratedImagePreviews.extractImageReferences(in: text)
+    #expect(refs.map(\.source) == [
+        "/proj/docs/01-overview.png",
+        "file:///proj/docs/02-sidebar.png",
+        "/proj/docs/03.jpg",
+    ])
+    #expect(refs.map(\.isMarkdown) == [true, true, false])
+}
+
+@Test func previewsServesInlineLocalMarkdownImagesWithOpaqueRefHashes() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let mockups = root.appendingPathComponent("docs/mockups")
+    try FileManager.default.createDirectory(at: mockups, withIntermediateDirectories: true)
+
+    func writePNG(_ name: String) throws -> URL {
+        let url = mockups.appendingPathComponent(name)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let ctx = try #require(CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 64,
+                                         space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.setFillColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        let cgImage = try #require(ctx.makeImage())
+        let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        #expect(CGImageDestinationFinalize(dest))
+        return url
+    }
+
+    let first = try writePNG("01-overview.png")
+    let second = try writePNG("02-sidebar.png")
+    let text = """
+    ![Overview](\(first.path))
+    ![Sidebar](\(second.absoluteString))
+    [Again](docs/mockups/01-overview.png)
+    """
+    let actor = RemoteGeneratedImagePreviews()
+    let result = await actor.previews(text: text, session: nil, allowedRoots: [root], baseDirectory: root, maxCount: 16)
+    #expect(!result.failed)
+    #expect(result.images.count == 2)
+    #expect(result.images[0].name == "01-overview.png")
+    #expect(!result.images[0].id.contains("/"))
+    #expect(result.images[0].refs == [
+        RemoteMessageImage.refHash(first.path),
+        RemoteMessageImage.refHash("docs/mockups/01-overview.png"),
+    ])
+    #expect(result.images[1].name == "02-sidebar.png")
+    #expect(result.images[1].refs == [RemoteMessageImage.refHash(second.absoluteString)])
+
+    // User message with local dropped/project image also produces a bounded preview.
+    let userResult = await actor.received(text: "Look at [\(first.path)]", project: UUID(), chat: "c1",
+                                          originals: false, allowedRoots: [root], baseDirectory: root)
+    #expect(userResult.images.count == 1)
+    #expect(userResult.images[0].name == "01-overview.png")
+    #expect(!userResult.images[0].id.contains("/"))
+}
+
+@Test func refHashNormalizesAndMatchesCrossPlatformVectors() {
+    #expect(RemoteMessageImage.refHash("") == "cbf29ce484222325")
+    #expect(RemoteMessageImage.refHash("  </a/b%20c.png> ") == RemoteMessageImage.refHash("/a/b c.png"))
+}

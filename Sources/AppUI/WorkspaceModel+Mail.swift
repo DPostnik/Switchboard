@@ -6,14 +6,14 @@ import AgentContract
     func saveMailAccount(_ config: MailAccountConfig, password: String?) async {
         state.mailAccount = config
         if let password, !password.isEmpty {
-            _ = MailKeychain.save(password: password, account: config.normalizedEmail)
+            _ = await MailKeychain.saveAsync(password: password, account: config.normalizedEmail)
         }
         await MailBroker.shared.configure(account: config)
         persist()
     }
 
     func removeMailPassword(for email: String) async {
-        _ = MailKeychain.delete(account: email)
+        _ = await MailKeychain.deleteAsync(account: email)
         await MailBroker.shared.configure(account: state.mailAccount)
     }
 

@@ -435,6 +435,106 @@ describe('decisions and the coordinator', () => {
     await act(async () => button(container, 'Merge branch').click())
     expect(controls()).toEqual([{ action: 'backlog_action', card: 'branch', cardAction: 'deliver', digest: 'v1' }])
   })
+
+  it('shows autonomous run blocker banners, plain-language statuses, 1 primary action + Open chat, and secondary actions in an overflow menu without batch merge', async () => {
+    const plain = { questions: [], batch: null }
+    const runChat: RemoteChat = { id: 'run-chat-1', project, title: 'Fix tests chat', running: false, messages: [], approvals: [], state: { section: 'done' } }
+    const blockedBanner: RemoteBacklogCard = {
+      id: `run-blocked:${project}`, category: 'attention', tag: 'Autonomy', warns: true,
+      title: 'New backlog tasks do not start', detail: 'Too many finished and stopped branches wait.\nThe checks fail on the base branch itself.',
+      chips: [], digest: '', actions: [], ...plain,
+    }
+    const watchdogNotice: RemoteBacklogCard = {
+      id: `run-notice:${project}`, category: 'attention', tag: 'Autonomy', warns: true,
+      title: 'Finished branches wait for you', detail: 'The Watchdog is not installed, so finished branches wait for you.',
+      chips: [], digest: '', actions: [], ...plain,
+    }
+    const quarantinedRun: RemoteBacklogCard = {
+      id: 'run-stopped:r-1', category: 'attention', tag: 'Stopped', title: 'Fix protected check',
+      detail: 'The agent changed protected files.\nThese changes cannot be published automatically.',
+      chips: ['Code in checkout', 'switchboard/fix-protected'], digest: 'quarantined:protectedPathViolation',
+      actions: ['retry'], secondaryActions: ['discard'], chatID: runChat.id, ...plain,
+    }
+    const fixableRun: RemoteBacklogCard = {
+      id: 'run-stopped:r-2', category: 'attention', tag: 'Stopped', title: 'Repair failing tests',
+      detail: 'The checks failed.\nError: UnitTests failed.',
+      chips: ['Code in checkout', 'switchboard/repair-tests'], digest: 'quarantined:testsFailed',
+      actions: ['fixMerge'], secondaryActions: ['discard'], chatID: runChat.id, ...plain,
+    }
+    const activeRun: RemoteBacklogCard = {
+      id: 'run-active:a-1', category: 'working', tag: 'Checking', title: 'Refine mobile drawer',
+      detail: 'Code is written. Running build and tests.',
+      chips: ['switchboard/mobile-drawer', 'Publishes by itself'], digest: 'verifying',
+      actions: [], secondaryActions: ['stop'], chatID: runChat.id, ...plain,
+    }
+    const readyA: RemoteBacklogCard = {
+      id: 'run-ready:m-1', category: 'merge', tag: 'Verified', title: 'Auto branch A',
+      detail: 'Code is written and verified. This branch merges and publishes automatically.',
+      chips: ['Publishes by itself', 'switchboard/a'], digest: 'tree-a',
+      actions: ['deliver'], secondaryActions: ['discard'],
+      confirmation: { title: 'Build and publish?', message: 'Publishes to main.', button: 'Build and publish' }, ...plain,
+    }
+    const readyB: RemoteBacklogCard = { ...readyA, id: 'run-ready:m-2', title: 'Auto branch B', digest: 'tree-b' }
+
+    await act(async () => {
+      const device: RemoteDevice = {
+        ...deviceWith([coordinator, runChat]),
+        snapshot: { version: 1, chats: [coordinator, runChat], projects: [{ id: project, name: 'Shop', backlogCards: [blockedBanner, watchdogNotice, quarantinedRun, fixableRun, activeRun, readyA, readyB] }] },
+      }
+      root.render(<OverviewPage engine={engine} state={{ ...engine.getState(), macs: new Map([[deviceID, null]]), commands: [...stored.values()] }} device={device} onOpen={() => {}} />)
+    })
+
+    // Overview home shows the blocker & Watchdog fallback banners immediately.
+    const homeBanners = container.querySelectorAll('.autonomy-banner')
+    expect(homeBanners).toHaveLength(2)
+    expect(container.textContent).toContain('New backlog tasks do not start')
+    expect(container.textContent).toContain('Too many finished and stopped branches wait.')
+    expect(container.textContent).toContain('The Watchdog is not installed')
+
+    // Needs attention shows banners above cards, 1 primary action + Open chat + overflow menu (`…`).
+    await openTile(container, 'attention')
+    expect(container.querySelectorAll('.autonomy-banner')).toHaveLength(2)
+    const attentionCards = [...container.querySelectorAll('.item-card')]
+    expect(attentionCards).toHaveLength(2)
+    expect(attentionCards[0]!.textContent).toContain('The agent changed protected files.')
+    expect(attentionCards[0]!.textContent).toContain('Code in checkout')
+    expect([...attentionCards[0]!.querySelectorAll('.attention-card-actions > button')].map((b) => b.textContent)).toEqual([s('backlogRetry'), s('openChat')])
+    expect([...attentionCards[1]!.querySelectorAll('.attention-card-actions > button')].map((b) => b.textContent)).toEqual([s('backlogFixMerge'), s('openChat')])
+
+    // Triggering primary action sends fixMerge.
+    await act(async () => button(attentionCards[1]!, s('backlogFixMerge')).click())
+    expect(controls()).toEqual([{ action: 'backlog_action', card: 'run-stopped:r-2', cardAction: 'fixMerge', digest: 'quarantined:testsFailed' }])
+
+    // Triggering Discard from the `…` overflow menu asks for confirmation first, then sends discard.
+    stored.clear()
+    await act(async () => button(attentionCards[0]!, s('moreActions')).click())
+    const menuItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((el) => el.textContent === s('backlogDiscard'))!
+    expect(menuItem).toBeDefined()
+    await act(async () => menuItem.click())
+    expect(controls()).toEqual([])
+    expect(attentionCards[0]!.textContent).toContain(s('backlogDiscardConfirmMessage'))
+    await act(async () => button(attentionCards[0]!, s('backlogDiscardConfirmButton')).click())
+    expect(controls()).toEqual([{ action: 'backlog_action', card: 'run-stopped:r-1', cardAction: 'discard', digest: 'quarantined:protectedPathViolation' }])
+
+    // In progress shows the blocker banner, plain-language active run, Open chat, and Stop inside `…` menu.
+    stored.clear()
+    await act(async () => container.querySelector<HTMLButtonElement>('.overview-back')!.click())
+    await openTile(container, 'working')
+    expect(container.querySelectorAll('.autonomy-banner')).toHaveLength(1)
+    const activeCard = container.querySelector('.item-card')!
+    expect(activeCard.textContent).toContain('Code is written. Running build and tests.')
+    await act(async () => button(activeCard, s('moreActions')).click())
+    const stopItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((el) => el.textContent === s('backlogStop'))!
+    await act(async () => stopItem.click())
+    expect(controls()).toEqual([{ action: 'backlog_action', card: 'run-active:a-1', cardAction: 'stop', digest: 'verifying' }])
+
+    // Branches to merge shows Watchdog notice banner and NO batch-merge button.
+    await act(async () => container.querySelector<HTMLButtonElement>('.overview-back')!.click())
+    await openTile(container, 'merge')
+    expect(container.querySelectorAll('.autonomy-banner')).toHaveLength(1)
+    expect(container.querySelector('.overview-batch')).toBeNull()
+    expect(container.textContent).not.toContain('Deliver all')
+  })
 })
 
 describe('a new coordinator conversation', () => {
@@ -562,5 +662,76 @@ describe('a new coordinator conversation', () => {
     chats = [chat(created, 'New talk')]
     await render('old')
     expect(opened).toEqual([created])
+  })
+})
+
+describe('waiting-for-reply chat cards and Decisions modal', () => {
+  let root: Root, container: HTMLElement
+  let stored: Map<string, RemoteCommand>, engine: Engine, chats: RemoteChat[]
+
+  const render = () => act(async () => {
+    const device: RemoteDevice = {
+      id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project],
+      snapshot: { version: 1, projects: [{ id: project, name: 'super-wiki' }], chats },
+    }
+    const state = { ...engine.getState(), macs: new Map([[deviceID, null]]), devices: [device], commands: [...stored.values()] }
+    root.render(<OverviewPage engine={engine} state={state} device={device} onOpen={() => {}} />)
+  })
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    localStorage.clear()
+    setLanguage('en')
+    stored = new Map()
+    chats = [{
+      id: 'reply-chat', project, title: 'Диагностика зависания Mac Studio', running: false, messages: [], approvals: [],
+      state: {
+        section: 'waiting', reason: 'reply', summary: 'Vague summary',
+        question: {
+          text: 'Add the 4 backlog items?',
+          context: 'Items: A, B, C, and D.',
+          options: ['Add all 4', 'Skip for now'],
+          checkedAt: '2026-12-28T10:00:00Z',
+        },
+      },
+    }]
+    engine = new Engine({} as SupabaseClient, owner)
+    Object.assign(engine, { stopped: false, requestUpdates() {}, loadWeb() {}, watch() {} })
+    Object.assign(engine.api, {
+      checkRealtimeSchema: async () => {},
+      commands: async () => [...stored.values()],
+      command: async (id: string) => stored.get(id) ?? null,
+      submit: async (command: RemoteCommand) => { stored.set(command.id, command) },
+    })
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove(); vi.useRealTimers() })
+
+  it('shows concrete question, quick-reply options, and Dismiss in Decisions modal', async () => {
+    vi.useFakeTimers()
+    await render()
+    await openTile(container, 'questions')
+    expect(container.textContent).toContain('Add the 4 backlog items?')
+    const answerBtn = [...container.querySelectorAll('button')].find((b) => b.textContent === s('answerCard'))!
+    await act(async () => answerBtn.click())
+    await act(async () => { vi.advanceTimersByTime(armDelay + 50) })
+
+    const modal = container.querySelector('.decision')!
+    expect(modal.textContent).toContain('Add the 4 backlog items?')
+    expect(modal.textContent).toContain('Items: A, B, C, and D.')
+    const optionBtn = [...modal.querySelectorAll('button')].find((b) => b.textContent === 'Add all 4')!
+    const dismissBtn = [...modal.querySelectorAll('button')].find((b) => b.textContent === s('dismiss'))!
+    expect(optionBtn).toBeTruthy()
+    expect(dismissBtn).toBeTruthy()
+
+    await act(async () => optionBtn.click())
+    await act(async () => dismissBtn.click())
+    const cmds = [...stored.values()].map((c) => [c.kind, c.chat, JSON.parse(c.text)])
+    expect(cmds).toEqual([
+      ['control', 'chat-answer:reply-chat', { action: 'answer_chat_question', chat: 'reply-chat', input: 'Add all 4', digest: '2026-12-28T10:00:00Z' }],
+      ['control', 'chat-waiting:reply-chat', { action: 'dismiss_chat_waiting', chat: 'reply-chat', resolved: true }],
+    ])
   })
 })

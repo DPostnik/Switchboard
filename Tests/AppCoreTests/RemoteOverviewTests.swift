@@ -62,9 +62,25 @@ private func bytes(_ overview: RemoteOverview) throws -> Int { try JSONEncoder()
     #expect(field.problem == "missingField" && field.problemDetail == "version")
 
     #expect(RemoteChatState(.waiting(.reply), summary: "Which one?", routine: false) == .init(section: "waiting", reason: "reply", summary: "Which one?"))
+    let question = RemoteChatQuestion(text: "Добавить 4 задачи в бэклог?", context: "A, B, C и D.", options: ["Добавить все 4", "Только A и B"], checkedAt: "2026-12-28T10:00:00Z")
+    #expect(RemoteChatState(.waiting(.reply), summary: "Добавить 4 задачи?", routine: false, question: question).question == question)
+    #expect(RemoteChatState(.done, summary: "Done", routine: false, question: question).question == nil)
     #expect(RemoteChatState(.waiting(.pullRequest), summary: nil, routine: true) == .init(section: "waiting", reason: "pullRequest", ownCard: true, routine: true))
     #expect(RemoteChatState(.inProgress(.limit), summary: "old", routine: false) == .init(section: "progress", reason: "limit"))
     #expect(RemoteChatState(.done, summary: String(repeating: "s", count: 400), routine: false).summary?.count == RemoteChatState.summaryLimit)
+}
+
+@Test func dismissAndAnswerChatWaitingCommandsValidateAndDecode() throws {
+    let project = UUID().uuidString, chatID = "chat-1"
+    let dismiss = try RemoteCommand.dismissChatWaiting(owner: "o", device: "d", project: project, chat: chatID, resolved: true)
+    try dismiss.validate()
+    #expect(dismiss.chat == RemoteControl.chatWaitingPrefix + chatID && !dismiss.createsChat)
+    #expect(try dismiss.control() == RemoteControl(action: RemoteControl.dismissChatWaiting, chat: chatID, resolved: true))
+
+    let answer = try RemoteCommand.answerChatQuestion(owner: "o", device: "d", project: project, chat: chatID, option: "Добавить все 4", checkedAt: "2026-12-28T10:00:00Z")
+    try answer.validate()
+    #expect(answer.chat == RemoteControl.chatAnswerPrefix + chatID && !answer.createsChat)
+    #expect(try answer.control() == RemoteControl(action: RemoteControl.answerChatQuestion, digest: "2026-12-28T10:00:00Z", input: "Добавить все 4", chat: chatID))
 }
 
 @Test func projectListStaysHomeOnlyWhenTheSchemaAllowsItAndNothingChanged() throws {

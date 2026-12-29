@@ -175,7 +175,9 @@ public struct WebPushRequest: Sendable, Equatable {
         let language = subscription.language
         var title = Self.clip(event.subject.title(language: language), 200)
         var body = Self.clip(event.project, 200)
-        if detail {
+        if case .hostHealth(_, let fixture) = event.subject {
+            body = Self.clip(HostHealthAlert.localizedBody(fixture: fixture, language: language), detailLimit)
+        } else if detail {
             var parts: [String] = []
             if let chatTitle = event.chatTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !chatTitle.isEmpty {
                 parts.append(Self.clip(event.project, 80) + " · " + Self.clip(chatTitle, 120))
@@ -196,7 +198,7 @@ public struct WebPushRequest: Sendable, Equatable {
         }
         let tag: String? = switch event.kind {
         case .turn: event.chat.map { "turn:" + $0 }
-        case .action, .attention: event.id
+        case .action, .attention, .hostHealth: event.id
         case .test: "switchboard:test"
         case .withdraw: nil
         }
@@ -224,11 +226,11 @@ public struct WebPushRequest: Sendable, Equatable {
 
         let topic: String? = switch event.kind {
         case .turn: event.chat.map { shortTopic("turn:\($0)") }
-        case .action, .attention: shortTopic(event.id)
+        case .action, .attention, .hostHealth: shortTopic(event.id)
         case .test, .withdraw: nil
         }
         let ttl = event.lifetime > 0 ? Int(event.lifetime) : 60
-        let urgency = (event.kind == .action || event.kind == .test) ? "high" : "normal"
+        let urgency = (event.kind == .action || event.kind == .hostHealth || event.kind == .test) ? "high" : "normal"
         return WebPushRequest(ttl: ttl, urgency: urgency, topic: topic, payload: data)
     }
 

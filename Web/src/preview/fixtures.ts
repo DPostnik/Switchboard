@@ -87,9 +87,10 @@ const backlog: RemoteBacklogCard[] = [
   ...Array.from({ length: 7 }, (_, index): RemoteBacklogCard => ({
     id: `b-1${index}`, category: 'decisions', tag: 'Нужно решение', title: `Задача бэклога ${index + 3}`, detail: 'Короткое описание задачи.', chips: [], digest: '3', actions: ['approve', 'postpone'], batch: index < 4 || null,
     questions: [{ question: 'Какой вариант выбрать?', options: ['Простой', 'Полный'], recommended: index < 4 ? 0 : null }] })),
-  { id: 'm-1', category: 'merge', tag: 'Проверено', title: 'Tidy the button padding', detail: 'Independent review: the change is small and matches the task.', chips: ['autonomy/tidy-button-padding', 'Основная ветка ушла вперёд'], digest: '4', actions: ['deliver'], questions: [],
+  { id: 'run-ready:m-1', category: 'merge', tag: 'Проверено', title: 'Tidy the button padding', detail: 'Код написан и проверен. Ветка сольётся и опубликуется автоматически.\nНезависимая проверка: the change is small and matches the task.', chips: ['Опубликуется сама', 'autonomy/tidy-button-padding', 'Основная ветка ушла вперёд'], digest: '4', actions: ['deliver'], secondaryActions: ['discard'], questions: [],
     confirmation: { title: 'Собрать и опубликовать?', message: 'Соберёт и проверит ветку в очереди, затем опубликует её в main и закроет задачу.', button: 'Собрать и опубликовать' } },
-  { id: 's-1', category: 'attention', tag: 'Остановлено', title: 'Rename the log categories', detail: 'Проверки не прошли.', chips: [], digest: '5', actions: ['retry'], questions: [], error: 'Свободного места для автономной задачи нет.' },
+  { id: 'run-stopped:s-1', category: 'attention', tag: 'Остановлено', title: 'Rename the log categories', detail: 'Проверки не прошли.\nОшибка: test suite failed.', chips: ['Код в рабочей копии', 'autonomy/rename-logs'], digest: '5', actions: ['fixMerge'], secondaryActions: ['discard'], questions: [], error: 'Свободного места для автономной задачи нет.' },
+  { id: 'run-active:a-1', category: 'working', tag: 'Проверяется', title: 'Refine mobile drawer animation', detail: 'Код написан. Идут сборка и тесты.', chips: ['autonomy/mobile-drawer', 'Опубликуется сама'], digest: 'verifying', actions: [], secondaryActions: ['stop'], questions: [] },
 ]
 
 const overview: RemoteOverview = {
@@ -144,6 +145,13 @@ const chats: RemoteChat[] = [
       },
     ],
     audioJobs: [{ id: 'job-preview-1', stage: 'request-started', path: 'notes/2026-12-12-voice-memo.m4a' }],
+    subagents: [
+      { id: 'sub-1', title: 'Audit AppPalette color tokens', type: 'research', status: 'running', startedAt: ago(45), activity: 'Grep prefers-color-scheme in Web/src/styles.css', toolUses: 4, tokens: 12_400, pendingTools: ['grep_search'] },
+      { id: 'sub-2', title: 'Verify sidebar badges', type: 'Explore', status: 'completed', startedAt: ago(180), endedAt: ago(90), activity: 'Done', toolUses: 6 },
+    ],
+    backgroundTasks: [
+      { id: 'task-1', kind: 'shell', title: 'Web unit tests', command: 'npm test -- --run', status: 'running', startedAt: ago(30), activity: 'Running vitest suite', hasOutput: true },
+    ],
     approvals: [], settings: settings(), web: true, webMessages: 2, canQueue: true, canInterrupt: true,
   },
   {

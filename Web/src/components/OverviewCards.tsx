@@ -3,6 +3,7 @@ import { t } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { actionBlocker, safeLink, type OverviewCategory } from '../protocol/overview'
 import type { RemoteAttentionItem, RemoteBacklogActionID, RemoteBacklogCard, RemoteBacklogQuestion, RemoteChat, RemoteOverviewAction, RemoteOverviewCard, RemoteProject, RemoteWaitingItem } from '../protocol/types'
+import { ActionMenu } from './ComposerMenus'
 import { formatDateTime, formatRelative } from './format'
 import { Icon } from './Icon'
 
@@ -25,8 +26,41 @@ export interface OverviewItem {
   /** The chat it belongs to, if it is on the list. */
   chat?: RemoteChat
   busy?: boolean
+  /** True for project-wide autonomy blocker/notice banners rendered above cards. */
+  banner?: boolean
   /** `review`: it stands alone, so it shows its whole form. */
   actions: (review: boolean) => ReactNode
+}
+
+export interface AutonomyBannerEntry {
+  id: string
+  projectName: string | null
+  title: string
+  lines: string[]
+}
+
+/** Prominent warning banners explaining why autonomous backlog tasks cannot start or auto-deliver. */
+export function AutonomyBanners({ banners }: { banners: readonly AutonomyBannerEntry[] }) {
+  if (banners.length === 0) return null
+  return (
+    <div className="autonomy-banners" role="status">
+      {banners.map((banner) => (
+        <div key={banner.id} className="autonomy-banner">
+          <div className="autonomy-banner-head">
+            <Icon name="warning" size={15} />
+            <strong>{[banner.projectName, banner.title].filter(Boolean).join(' · ')}</strong>
+          </div>
+          {banner.lines.length === 1 ? (
+            <p className="autonomy-banner-text">{banner.lines[0]}</p>
+          ) : banner.lines.length > 1 ? (
+            <ul className="autonomy-banner-list">
+              {banner.lines.map((line, index) => <li key={index}>{line}</li>)}
+            </ul>
+          ) : null}
+        </div>
+      ))}
+    </div>
+  )
 }
 
 export type Progress = 'idle' | 'busy' | 'failed'
@@ -90,10 +124,27 @@ export function recommendationText(card: RemoteBacklogCard): string | null {
 }
 
 const backlogActionTexts: Record<RemoteBacklogActionID, StringKey> = {
-  approve: 'backlogApprove', coordinator: 'backlogCoordinator', postpone: 'backlogPostpone', confirm: 'backlogConfirm', deliver: 'backlogDeliver', retry: 'backlogRetry', resume: 'backlogResume',
+  approve: 'backlogApprove',
+  coordinator: 'backlogCoordinator',
+  postpone: 'backlogPostpone',
+  confirm: 'backlogConfirm',
+  deliver: 'backlogDeliver',
+  retry: 'backlogRetry',
+  fixMerge: 'backlogFixMerge',
+  resume: 'backlogResume',
+  stop: 'backlogStop',
+  closePending: 'backlogClosePending',
+  retryPublish: 'backlogRetryPublish',
+  discard: 'backlogDiscard',
 }
 
-/** The buttons of a backlog card. A decision with questions is answered in the review, where its options are. */
+function backlogActionLabel(card: RemoteBacklogCard, action: RemoteBacklogActionID): string {
+  if (action === 'discard' && card.id.startsWith('run-ready:')) return s('backlogDiscardBranch')
+  return s(backlogActionTexts[action])
+}
+
+/** The buttons of a backlog card. A decision with questions is answered in the review, where its options are.
+ *  Run cards show at most one primary action plus Open chat, with secondary actions tucked in the `…` overflow menu. */
 export function BacklogActions({ card, review, unavailable, send, onAction, onReview, children }: {
   card: RemoteBacklogCard
   review: boolean
@@ -106,15 +157,19 @@ export function BacklogActions({ card, review, unavailable, send, onAction, onRe
   const name = useId()
   const [answers, setAnswers] = useState(() => recommendedAnswers(card))
   const [own, setOwn] = useState('')
-  // The version the question was asked about: a card that changed asks again.
-  const [confirming, setConfirming] = useState<string | null>(null)
+  // The action and card version the confirmation was asked about: a changed card resets it.
+  const [confirming, setConfirming] = useState<{ action: 'deliver' | 'discard'; digest: string } | null>(null)
   const actions = card.actions.filter((action): action is RemoteBacklogActionID => action in backlogActionTexts)
+  const secondary = (card.secondaryActions ?? []).filter((action): action is RemoteBacklogActionID => action in backlogActionTexts)
   const disabled = unavailable || send === 'busy' || card.busy === true
   const asks = card.questions.length > 0
   const decides = (action: RemoteBacklogActionID) => action === 'approve' || action === 'coordinator'
   const answered = own.trim() !== '' || card.questions.every((question, index) => !hasOptions(question) || (answers[index] ?? -1) >= 0)
   const press = (action: RemoteBacklogActionID) => {
-    if (action === 'deliver' && confirming !== card.digest) return setConfirming(card.digest)
+    if ((action === 'deliver' || action === 'discard') && (confirming?.action !== action || confirming.digest !== card.digest)) {
+      setConfirming({ action, digest: card.digest })
+      return
+    }
     setConfirming(null)
     if (decides(action)) onAction(action, answers, own.trim())
     else onAction(action)
@@ -136,7 +191,13 @@ export function BacklogActions({ card, review, unavailable, send, onAction, onRe
       </div>
     )
   }
-  const confirmation = confirming === card.digest ? card.confirmation : null
+  const activeConfirm = confirming && confirming.digest === card.digest
+    ? confirming.action === 'discard'
+      ? { action: 'discard' as const, title: s('backlogDiscardConfirmTitle'), message: s('backlogDiscardConfirmMessage'), button: s('backlogDiscardConfirmButton'), danger: true }
+      : card.confirmation
+        ? { action: 'deliver' as const, title: card.confirmation.title, message: card.confirmation.message, button: card.confirmation.button, danger: false }
+        : null
+    : null
   return (
     <>
       {asks && card.questions.map((question, index) => (
@@ -155,16 +216,39 @@ export function BacklogActions({ card, review, unavailable, send, onAction, onRe
       {review && actions.some(decides) && (
         <textarea className="overview-card-input" rows={2} maxLength={1_000} value={own} placeholder={s('ownAnswer')} aria-label={s('ownAnswer')} onChange={(event) => setOwn(event.target.value)} />
       )}
-      {confirmation && <div className="item-confirm" role="status"><strong>{confirmation.title}</strong><span>{confirmation.message}</span></div>}
+      {activeConfirm && <div className="item-confirm" role="status"><strong>{activeConfirm.title}</strong><span>{activeConfirm.message}</span></div>}
       <div className="attention-card-actions">
-        {(confirmation ? actions.filter((action) => action === 'deliver') : actions).map((action, index) => (
-          <button key={action} type="button" className={'button small' + (index === 0 ? ' primary' : '')} data-answer={(action === 'approve' && review) || undefined}
-            disabled={disabled || (decides(action) && !answered)} onClick={() => press(action)}>
-            {action === 'deliver' && confirmation ? confirmation.button : s(backlogActionTexts[action])}
-          </button>
-        ))}
-        {confirmation && <button type="button" className="button text small" onClick={() => setConfirming(null)}>{s('cancel')}</button>}
-        {!confirmation && children}
+        {activeConfirm ? (
+          <>
+            <button type="button" className={'button small' + (activeConfirm.danger ? ' danger' : ' primary')} disabled={disabled} onClick={() => press(activeConfirm.action)}>
+              {activeConfirm.button}
+            </button>
+            <button type="button" className="button text small" onClick={() => setConfirming(null)}>{s('cancel')}</button>
+          </>
+        ) : (
+          <>
+            {actions.map((action, index) => (
+              <button key={action} type="button" className={'button small' + (index === 0 ? ' primary' : '')} data-answer={(action === 'approve' && review) || undefined}
+                disabled={disabled || (decides(action) && !answered)} onClick={() => press(action)}>
+                {backlogActionLabel(card, action)}
+              </button>
+            ))}
+            {children}
+            {secondary.length > 0 && (
+              <ActionMenu
+                label={s('moreActions')}
+                disabled={disabled}
+                items={secondary.map((action) => ({
+                  id: action,
+                  label: backlogActionLabel(card, action),
+                  danger: action === 'discard',
+                  disabled,
+                  onSelect: () => press(action),
+                }))}
+              />
+            )}
+          </>
+        )}
         {note}
       </div>
     </>

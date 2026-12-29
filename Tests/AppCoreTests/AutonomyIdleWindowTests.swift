@@ -31,6 +31,13 @@ import Testing
         #expect(!isOpen(at(14), idle: 86_400, ready: false) && !isOpen(at(3), idle: 86_400, ready: false))
     }
 
+    @Test func nightWindowClosesWhenNotReadyForRestart() {
+        let now = at(3)
+        let window = AutonomyIdleWindow(calendar: calendar)
+        #expect(window.isNight(now))
+        #expect(!window.isOpen(now: now, lastActivityAt: now, readyForRestart: false))
+    }
+
     @Test func theCalendarDecidesTheLocalHour() {
         var utc = calendar; utc.timeZone = TimeZone(identifier: "UTC")!
         // 01:30 in Warsaw is 00:30 UTC.

@@ -801,7 +801,7 @@ HANDOFF_PLAN_MAX_STEPS = 15
 CREATE_HANDOFF_PLAN_TOOL = {
     "name": "create_handoff_plan",
     "description": "Create a sequential multi-step handoff plan (1-15 steps) and stage a confirmation card for Step 1 in this chat. "
-                   "Never launches chats and never enables auto-advance: the user or the Overview coordinator launches each step. "
+                   "Never launches chats or auto-advance: the user or coordinator launches it (`launch_plan` auto-advances). "
                    "When the user names a model or effort for a step, pass its `model` (ID or alias such as `neon`, `opus`, `sol`) and "
                    "`effort`; otherwise leave them empty and do not choose a model for the user. The result reports each step's "
                    "provider, model, effort and any `selection_issue`: tell the user about issues. `replaces` and `open_cards` work "

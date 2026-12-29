@@ -93,7 +93,7 @@ public struct PushOutbox: Sendable, Equatable {
         for index in held.indices where !held[index].sending {
             let entry = held[index]
             if let notBefore = entry.notBefore, notBefore > now { continue }
-            let released = !onlyWhileAway || away || entry.event.kind == .test || entry.attempts > 0
+            let released = !onlyWhileAway || away || entry.event.kind == .test || entry.event.kind == .hostHealth || entry.attempts > 0
             guard released else { continue }
             held[index].attempts += 1; held[index].sending = true; held[index].notBefore = nil
             result.append(entry.event)

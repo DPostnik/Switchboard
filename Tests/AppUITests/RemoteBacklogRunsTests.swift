@@ -1,0 +1,216 @@
+import Foundation
+import Testing
+@testable import AppCore
+@testable import AppUI
+
+@Suite("RemoteBacklogRuns")
+struct RemoteBacklogRunsTests {
+    @MainActor
+    private static func makeModel(folder: URL) -> (model: WorkspaceModel, project: Project) {
+        let model = WorkspaceModel(
+            store: AppStore(file: folder.appendingPathComponent("meta.sqlite")),
+            capabilityLedger: CapabilityLedger(file: folder.appendingPathComponent("cap.sqlite")),
+            summaryResources: nil,
+            jobStore: JobStore(file: folder.appendingPathComponent("jobs.json"))
+        )
+        model.worktrees = GitWorktrees(root: folder.appendingPathComponent("worktrees"))
+        model.autonomyBacklogExecutor.bootSettleDelay = .zero
+        model.autonomyBacklogExecutor.safetyInterval = .seconds(3600)
+        var project = Project(path: folder.appendingPathComponent("Repo").path)
+        project.autonomyMode = .fullCycle
+        model.state.projects = [project]
+        model.state.browserEnabled = false
+        return (model, project)
+    }
+
+    @MainActor
+    private static func seedRun(
+        model: WorkspaceModel,
+        project: Project,
+        title: String,
+        configure: (inout AutonomyBacklogRun) -> Void
+    ) async throws -> AutonomyBacklogRun {
+        let now = Date()
+        let itemKey = AutonomyBacklogKey.itemKey(projectID: project.id, source: "local", section: nil, title: title)
+        let contentHash = AutonomyBacklogKey.contentHash(title: title, details: "details")
+        let workItem = AutonomyBacklogWorkItem(
+            itemKey: itemKey, projectID: project.id, source: "local", section: nil, title: title,
+            contentHash: contentHash, backlogStatus: .ready, statusProvenance: .userUI, phase: .groomed,
+            updatedAt: now
+        )
+        try await model.autonomyIntake.ledger.upsertBacklogWorkItem(workItem)
+        var run = AutonomyBacklogRun(
+            itemKey: itemKey, projectID: project.id, contentHash: contentHash,
+            state: .queued, baseBranch: "main", baseSHA: "abc1234", deliveryMode: .fullCycle, createdAt: now
+        )
+        let claim = try await model.autonomyIntake.ledger.claimBacklogRun(run)
+        #expect(claim == .claimed)
+        configure(&run)
+        let updated = try await model.autonomyIntake.ledger.updateBacklogRun(run, from: .queued, now: now)
+        #expect(updated)
+        return run
+    }
+
+    @Test @MainActor func remoteRunCardsExposePlainStatusesAndPrimaryPlusSecondaryActions() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-runs-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let (model, project) = Self.makeModel(folder: folder)
+
+        // 1. Active run (queuedForVerify -> stoppable in secondary menu, plain-language detail, branch chip).
+        let activeRun = try await Self.seedRun(model: model, project: project, title: "Verify UI") { run in
+            run.state = .queuedForVerify
+            run.branch = "switchboard/verify-ui"
+        }
+        // 2. Active run waiting for quota (queuedQuotaWait -> stoppable, plain-language quota explanation).
+        let quotaRun = try await Self.seedRun(model: model, project: project, title: "Quota UI") { run in
+            run.state = .queuedQuotaWait
+            run.branch = "switchboard/quota-ui"
+        }
+        // 3. Quarantined due to protectedPathViolation (code in checkout, cannot auto-publish, retry + discard).
+        let protectedRun = try await Self.seedRun(model: model, project: project, title: "Touch protected") { run in
+            run.state = .quarantined
+            run.quarantineReason = .protectedPathViolation
+            run.clonePath = folder.appendingPathComponent("clone-protected").path
+            run.branch = "switchboard/touch-protected"
+        }
+        // 4. Quarantined due to testsFailed (fixMerge primary + discard secondary, failure + review details).
+        let failedRun = try await Self.seedRun(model: model, project: project, title: "Fix tests") { run in
+            run.state = .quarantined
+            run.quarantineReason = .testsFailed
+            run.lastFailureDetail = "OverviewTests failed"
+            run.evaluationSummary = "Missing edge case"
+            run.branch = "switchboard/fix-tests"
+        }
+        // 5. Published but close pending (closePending primary, no discard).
+        let closePendingRun = try await Self.seedRun(model: model, project: project, title: "Close item") { run in
+            run.state = .publishedClosePending
+        }
+        // 6. Installed unpublished (retryPublish primary + discard secondary, plain reason).
+        let unpublishedRun = try await Self.seedRun(model: model, project: project, title: "Retry pub") { run in
+            run.state = .installedUnpublished
+            run.unpublishedReason = "remote_main_moved"
+        }
+        // 7. Verified full-cycle ready branch (plain auto-merge explanation + discard in secondary menu).
+        let readyRun = try await Self.seedRun(model: model, project: project, title: "Ready branch") { run in
+            run.state = .branchReady
+            run.candidateTree = "deadbeef"
+            run.branch = "switchboard/ready-branch"
+            run.deliveryMode = .fullCycle
+        }
+
+        await model.autonomyBacklogExecutor.recover()
+        let cards = model.remoteBacklogCards(projectID: project.id)
+        func card(_ id: String) throws -> RemoteBacklogCard {
+            try #require(cards.first { $0.id == id })
+        }
+
+        let active = try card("run-active:\(activeRun.runID.uuidString)")
+        #expect(active.category == "working")
+        #expect(active.actions.isEmpty)
+        #expect(active.secondaryActions == ["stop"])
+        #expect(active.chips.contains("switchboard/verify-ui"))
+        #expect(active.detail != nil && !(active.detail?.isEmpty ?? true))
+        #expect(active.texts != nil)
+
+        let quota = try card("run-active:\(quotaRun.runID.uuidString)")
+        #expect(quota.secondaryActions == ["stop"])
+        #expect(quota.detail?.contains("quota") == true || quota.texts?["en"]?.detail?.contains("quota") == true)
+
+        let protected = try card("run-stopped:\(protectedRun.runID.uuidString)")
+        #expect(protected.category == "attention")
+        #expect(protected.actions == ["coordinator"])
+        #expect(protected.secondaryActions == ["discard"])
+        #expect(protected.warns == nil)
+        #expect(protected.chips.contains("switchboard/touch-protected"))
+        #expect(protected.chips.count == 2)
+        #expect(protected.detail?.contains("protected") == true || protected.texts?["en"]?.detail?.contains("protected") == true)
+        #expect(protected.detail?.contains("автоматически") == true || protected.texts?["ru"]?.detail?.contains("автоматически") == true)
+
+        let failed = try card("run-stopped:\(failedRun.runID.uuidString)")
+        #expect(failed.actions == ["fixMerge"])
+        #expect(failed.secondaryActions == ["discard"])
+        #expect(failed.detail?.contains("OverviewTests failed") == true)
+        #expect(failed.detail?.contains("Missing edge case") == true)
+        #expect(failed.chips.contains("switchboard/fix-tests"))
+
+        let closePending = try card("run-stopped:\(closePendingRun.runID.uuidString)")
+        #expect(closePending.actions == ["closePending"])
+        #expect(closePending.secondaryActions == nil)
+        #expect(closePending.warns == true)
+
+        let unpublished = try card("run-stopped:\(unpublishedRun.runID.uuidString)")
+        #expect(unpublished.actions == ["retryPublish"])
+        #expect(unpublished.secondaryActions == ["discard"])
+        #expect(unpublished.warns == true)
+        #expect(unpublished.detail?.contains("main") == true)
+
+        let ready = try card("run-ready:\(readyRun.runID.uuidString)")
+        #expect(ready.category == "merge")
+        #expect(ready.actions == ["deliver"])
+        #expect(ready.secondaryActions == ["discard"])
+        #expect(ready.detail?.contains("automatically") == true || ready.texts?["en"]?.detail?.contains("automatically") == true)
+    }
+
+    @Test @MainActor func remoteBacklogActionsExecuteDiscardAndStopWithDigestChecks() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-runs-act-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let (model, project) = Self.makeModel(folder: folder)
+        let cloneDir = model.worktrees.root.appendingPathComponent("repo/backlog-discard")
+        try FileManager.default.createDirectory(at: cloneDir, withIntermediateDirectories: true)
+
+        let stoppedRun = try await Self.seedRun(model: model, project: project, title: "Discard me") { run in
+            run.state = .quarantined
+            run.quarantineReason = .testsFailed
+            run.clonePath = cloneDir.path
+        }
+        let queuedRun = try await Self.seedRun(model: model, project: project, title: "Stop me") { run in
+            run.state = .queuedForVerify
+        }
+
+        model.autonomyBacklogExecutor.start()
+        for _ in 0..<500 where !model.autonomyBacklogExecutor.isReady {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.autonomyBacklogExecutor.isReady)
+        let cards = model.remoteBacklogCards(projectID: project.id)
+        let stoppedCard = try #require(cards.first { $0.id == "run-stopped:\(stoppedRun.runID.uuidString)" })
+        let queuedCard = try #require(cards.first { $0.id == "run-active:\(queuedRun.runID.uuidString)" })
+
+        // Wrong digest must be refused.
+        await #expect(throws: RemoteFailure.self) {
+            try await model.executeRemote(.backlogAction(
+                owner: "o", device: "d", project: project.id.uuidString,
+                card: stoppedCard.id, action: .discard, digest: "stale"
+            ))
+        }
+        // Unlisted action must be refused.
+        await #expect(throws: RemoteFailure.self) {
+            try await model.executeRemote(.backlogAction(
+                owner: "o", device: "d", project: project.id.uuidString,
+                card: stoppedCard.id, action: .closePending, digest: stoppedCard.digest
+            ))
+        }
+
+        // Valid discard dismisses the run and deletes its checkout.
+        let discardResult = try await model.executeRemote(.backlogAction(
+            owner: "o", device: "d", project: project.id.uuidString,
+            card: stoppedCard.id, action: .discard, digest: stoppedCard.digest
+        ))
+        #expect(discardResult == "submitted")
+        #expect(!model.autonomyBacklogExecutor.runs.contains { $0.runID == stoppedRun.runID })
+        #expect(!FileManager.default.fileExists(atPath: cloneDir.path))
+
+        // Valid stop transitions an active run to cancelled.
+        let stopResult = try await model.executeRemote(.backlogAction(
+            owner: "o", device: "d", project: project.id.uuidString,
+            card: queuedCard.id, action: .stop, digest: queuedCard.digest
+        ))
+        #expect(stopResult == "submitted")
+        #expect(model.autonomyBacklogExecutor.runs.first { $0.runID == queuedRun.runID }?.state == .cancelled)
+        await model.autonomyBacklogExecutor.stop()
+    }
+}

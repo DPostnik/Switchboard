@@ -9,8 +9,12 @@ import Foundation
     @Published private(set) var webPushReady = false
     static let webPushKeyService = AppIdentity.keychainWebPushService
     // App operations are injectable so tests never touch the real Keychain or cloud.
-    var readWebPushKey: () throws -> Data? = { try RemoteVault.readChecked("vapid-key", service: webPushKeyService) }
-    var saveWebPushKey: (Data) throws -> Void = { try RemoteVault.save($0, account: "vapid-key", service: webPushKeyService) }
+    var readWebPushKey: @MainActor () async throws -> Data? = {
+        try await RemoteVault.readCheckedAsync("vapid-key", service: webPushKeyService)
+    }
+    var saveWebPushKey: @MainActor (Data) async throws -> Void = {
+        try await RemoteVault.saveAsync($0, account: "vapid-key", service: webPushKeyService)
+    }
     var supportsWebPush: @MainActor (RemoteAPI) async throws -> Bool = { try await $0.supportsWebPush() }
     var publishWebPushKey: @MainActor (RemoteAPI, String) async throws -> Void = { try await $0.publishWebPushConfig(publicKey: $1) }
     var fetchWebSubscriptions: @MainActor (RemoteAPI) async throws -> [RemoteWebPushSubscription] = { try await $0.webPushSubscriptions() }
@@ -46,7 +50,8 @@ import Foundation
         do {
             if try await supportsWebPush(api) {
                 guard epoch == generation else { return }
-                let credentials = try loadOrCreateWebPushCredentials()
+                let credentials = try await loadOrCreateWebPushCredentials()
+                guard epoch == generation else { return }
                 try await publishWebPushKey(api, credentials.publicKeyBase64URL)
                 guard epoch == generation else { return }
                 webClient = makeWebPushSender(credentials)
@@ -71,12 +76,12 @@ import Foundation
         }
     }
 
-    private func loadOrCreateWebPushCredentials() throws -> WebPushCredentials {
-        if let raw = try readWebPushKey(), let existing = try? WebPushCredentials(rawRepresentation: raw) {
+    private func loadOrCreateWebPushCredentials() async throws -> WebPushCredentials {
+        if let raw = try await readWebPushKey(), let existing = try? WebPushCredentials(rawRepresentation: raw) {
             return existing
         }
         let created = WebPushCredentials.generate()
-        try saveWebPushKey(created.rawRepresentation)
+        try await saveWebPushKey(created.rawRepresentation)
         return created
     }
 
@@ -87,7 +92,7 @@ import Foundation
     }
 
     func post(_ event: PushEvent) {
-        guard isActive, event.kind == .test || valid(event) else { return }
+        guard isActive, event.kind == .test || event.kind == .hostHealth || valid(event) else { return }
         outbox.post(event, now: Date()); pump()
     }
 
@@ -114,7 +119,7 @@ import Foundation
             let events = outbox.due(now: Date(), away: away())
             for event in events {
                 guard epoch == generation, !Task.isCancelled else { return }
-                guard event.kind == .test || valid(event) else { outbox.drop(event.id); continue }
+                guard event.kind == .test || event.kind == .hostHealth || valid(event) else { outbox.drop(event.id); continue }
                 let webRows = await webSubscriptions(api)
                 guard epoch == generation else { return }
                 if webRows.isEmpty {

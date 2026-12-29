@@ -3,7 +3,7 @@ import type { EngineLike } from '../components/engineLike'
 import type { AttachmentUpload } from '../protocol/attachment'
 import { commands, isQueueControlText, validateCommand } from '../protocol/commands'
 import { chatKey, receiptKey } from '../protocol/receipts'
-import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard } from '../protocol/types'
+import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard, RemoteWorkDetail } from '../protocol/types'
 import { mergeTranscript } from '../protocol/messages'
 import { isMessageCommand, retryCommand, trackOutgoing } from '../protocol/outgoing'
 import { idleVoice, settledOutgoing, type EngineState } from '../sync/engine'
@@ -158,6 +158,27 @@ export class PreviewEngine implements EngineLike {
   async downloadOriginal(): Promise<Blob> {
     await new Promise((resolve) => setTimeout(resolve, 300))
     return new Blob(['preview-original'], { type: 'image/png' })
+  }
+
+  async fetchWorkDetail(_device: string, _chat: string, target: 'subagent' | 'task', id: string): Promise<RemoteWorkDetail> {
+    if (!this.state.macs.size) throw new Error('mac_offline')
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    if (target === 'subagent') {
+      return {
+        prompt: 'Inspect AppPalette.swift and list color tokens that differ between light and dark themes.',
+        steps: [
+          { id: 's1', kind: 'tool', title: 'Read Sources/AppTranscript/AppPalette.swift', status: 'completed', resultText: 'Read 142 lines.' },
+          { id: 's2', kind: 'tool', title: 'Grep prefers-color-scheme in Web/src/styles.css', status: 'running' },
+        ],
+      }
+    }
+    return {
+      command: 'npm test -- --run',
+      output: 'RUN  v2.1.8\n ✓ src/protocol/live.test.ts (7 tests) 18ms\n ✓ src/components/ChatView.test.tsx (12 tests) 144ms\n',
+      outputTotalBytes: 120,
+      outputTruncated: false,
+      report: id === 'task-2' ? 'Exit code 0' : null,
+    }
   }
 
   /** What the Mac would do with the command, simulated on the sample data. */

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type PointerEvent, type WheelEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { s } from '../i18n/strings'
 import type { RemoteImage } from '../protocol/types'
@@ -20,7 +20,33 @@ function imageURL(image: RemoteImage): string | null {
 }
 
 type Original = (id: string) => Promise<Blob>
-type Shown = { image: RemoteImage; url: string }
+export type ShownImage = { image: RemoteImage; url: string }
+type Shown = ShownImage
+
+/** Converts host-delivered base64 previews into stable object URLs, revoking them on change or unmount. */
+export function useMessageImageURLs(images?: RemoteImage[] | null, imageError?: boolean | null) {
+  const list = (Array.isArray(images) ? images : []).slice(0, 16).filter((image) => image && typeof image.data === 'string')
+  // The same bytes keep their object URLs when a poll delivers the message again.
+  const signature = list.map((image) => `${image.id}:${image.mimeType}:${image.data.length}:${image.data.slice(-32)}:${(image.refs ?? []).join(',')}`).join('|')
+  const latest = useMemo(() => list, [signature])
+  const [items, setItems] = useState<Shown[] | null>(null)
+  const [broken, setBroken] = useState<string[]>([])
+
+  useEffect(() => {
+    const next = latest.flatMap((image) => {
+      const url = imageURL(image)
+      return url ? [{ image, url }] : []
+    })
+    setItems(next)
+    setBroken([])
+    return () => next.forEach((item) => URL.revokeObjectURL(item.url))
+  }, [latest])
+
+  const shown = (items ?? []).filter((item) => !broken.includes(item.url))
+  const failed = Boolean(imageError) || broken.length > 0 || (items !== null && items.length < latest.length)
+  const fail = (url: string) => { setBroken((all) => (all.includes(url) ? all : [...all, url])) }
+  return { shown, failed, fail, signature }
+}
 
 const previewName = (image: RemoteImage) => 'preview.' + (extensions[image.mimeType] ?? 'jpg')
 const hasOriginal = (image: RemoteImage) => /^[a-f0-9]{64}\.(png|jpe?g|webp)$/.test(image.id)
@@ -69,10 +95,22 @@ function ImageActions({ image, url, original }: Shown & { original?: Original })
 }
 
 /** What a key does in the viewer; codes, not characters, so it works in every keyboard layout. */
-export function lightboxKey(event: Pick<KeyboardEvent, 'code' | 'altKey' | 'ctrlKey' | 'metaKey'>): 'close' | 'previous' | 'next' | 'first' | 'last' | 'in' | 'out' | 'fit' | 'actual' | null {
+export type LightboxAction = 'close' | 'previous' | 'next' | 'first' | 'last' | 'in' | 'out' | 'fit' | 'actual' | 'panLeft' | 'panRight' | 'panUp' | 'panDown'
+
+export function lightboxKey(event: Pick<KeyboardEvent, 'code' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>): LightboxAction | null {
   if (event.altKey || event.ctrlKey || event.metaKey) return null
+  if (event.shiftKey) {
+    switch (event.code) {
+      case 'ArrowLeft': return 'panLeft'
+      case 'ArrowRight': return 'panRight'
+      case 'ArrowUp': return 'panUp'
+      case 'ArrowDown': return 'panDown'
+      case 'Equal': return 'in'
+      default: return null
+    }
+  }
   switch (event.code) {
-    case 'Escape': return 'close'
+    case 'Escape': case 'Space': return 'close'
     case 'ArrowLeft': case 'ArrowUp': case 'PageUp': return 'previous'
     case 'ArrowRight': case 'ArrowDown': case 'PageDown': return 'next'
     case 'Home': return 'first'
@@ -89,19 +127,23 @@ type View = { scale: number; x: number; y: number }
 const fitted: View = { scale: 1, x: 0, y: 0 }
 
 /** Scale 1 is the image fitted to the canvas; `x` and `y` move its centre in CSS pixels. */
-function Lightbox({ items, index, onIndex, onClose, original }: {
+export function ImageLightbox({ items, index, onIndex, onClose, original }: {
   items: Shown[]; index: number; onIndex: (index: number) => void; onClose: () => void; original?: Original
 }) {
   const [view, setView] = useState<View>(fitted)
   const [percent, setPercent] = useState<number | null>(null)
+  const [dragging, setDragging] = useState(false)
   const dialog = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLDivElement>(null)
   const picture = useRef<HTMLImageElement>(null)
   const strip = useRef<HTMLDivElement>(null)
   const pointers = useRef(new Map<number, { x: number; y: number }>())
   const gesture = useRef<{ x: number; y: number; distance: number; view: View; pinched: boolean } | null>(null)
-  const { image, url } = items[index]
-  const title = image.name || s('attachedPhoto')
+  const safeIndex = Math.min(Math.max(0, index), Math.max(0, items.length - 1))
+  const current = items[safeIndex]
+  const image = current?.image
+  const url = current?.url ?? ''
+  const title = image?.name || s('attachedPhoto')
 
   /** Fitted scale 1 in percent of the actual size (one image pixel per CSS pixel). */
   const base = () => {
@@ -116,15 +158,26 @@ function Lightbox({ items, index, onIndex, onClose, original }: {
     setView({ scale, x: Math.min(maxX, Math.max(-maxX, next.x)), y: Math.min(maxY, Math.max(-maxY, next.y)) })
     setPercent(Math.round(base() * scale * 100))
   }
-  const step = (delta: number) => onIndex((index + delta + items.length) % items.length)
+  const step = (delta: number) => {
+    if (items.length <= 1) return
+    onIndex((safeIndex + delta + items.length) % items.length)
+  }
   const actual = () => change({ ...view, scale: 1 / base() })
+  const panBy = (dx: number, dy: number) => {
+    if (view.scale <= 1) return
+    const area = canvas.current
+    const stepX = (area?.clientWidth || 400) * 0.2
+    const stepY = (area?.clientHeight || 400) * 0.2
+    change({ ...view, x: view.x - dx * stepX, y: view.y - dy * stepY })
+  }
 
   useEffect(() => {
     setView(fitted)
+    setDragging(false)
     pointers.current.clear()
     gesture.current = null
-    strip.current?.children[index]?.scrollIntoView?.({ block: 'nearest', inline: 'center' })
-  }, [index])
+    strip.current?.children[safeIndex]?.scrollIntoView?.({ block: 'nearest', inline: 'center' })
+  }, [safeIndex])
 
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null
@@ -144,6 +197,10 @@ function Lightbox({ items, index, onIndex, onClose, original }: {
         }
         return
       }
+      // Space activates a focused button/link rather than closing the viewer.
+      if (event.code === 'Space' && document.activeElement && document.activeElement !== dialog.current && document.activeElement.matches('button, a[href]')) {
+        return
+      }
       const action = lightboxKey(event)
       if (!action) return
       event.preventDefault()
@@ -158,11 +215,17 @@ function Lightbox({ items, index, onIndex, onClose, original }: {
         case 'out': return change({ ...view, scale: view.scale * 0.8 })
         case 'fit': return change(fitted)
         case 'actual': return actual()
+        case 'panLeft': return panBy(-1, 0)
+        case 'panRight': return panBy(1, 0)
+        case 'panUp': return panBy(0, -1)
+        case 'panDown': return panBy(0, 1)
       }
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
   })
+
+  if (!current || !image) return null
 
   const measure = () => {
     const [a, b] = [...pointers.current.values()]
@@ -177,6 +240,7 @@ function Lightbox({ items, index, onIndex, onClose, original }: {
     if ((event.target as Element).closest('button')) return
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
     canvas.current?.setPointerCapture?.(event.pointerId)
+    if (view.scale > 1) setDragging(true)
     restart()
   }
   const onPointerMove = (event: PointerEvent) => {
@@ -192,6 +256,7 @@ function Lightbox({ items, index, onIndex, onClose, original }: {
   const onPointerUp = (event: PointerEvent) => {
     const start = gesture.current
     if (!pointers.current.delete(event.pointerId)) return
+    if (pointers.current.size === 0) setDragging(false)
     if (start && !start.pinched && start.view.scale === 1 && event.type === 'pointerup') {
       const x = event.clientX - start.x, y = event.clientY - start.y
       if (items.length > 1 && Math.abs(x) > 50 && Math.abs(x) > Math.abs(y) * 1.5) step(x < 0 ? 1 : -1)
@@ -199,28 +264,35 @@ function Lightbox({ items, index, onIndex, onClose, original }: {
     }
     restart()
   }
+  const onWheel = (event: WheelEvent) => {
+    if (!event.ctrlKey && !event.metaKey) return
+    event.preventDefault()
+    const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15
+    change({ ...view, scale: view.scale * factor })
+  }
 
   return (
     <div ref={dialog} className="lightbox" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
       <div className="lightbox-head">
         <span className="lightbox-title ellipsis" title={title}>{title}</span>
-        {items.length > 1 && <span className="lightbox-count" aria-live="polite">{index + 1} / {items.length}</span>}
+        {items.length > 1 && <span className="lightbox-count" aria-live="polite">{safeIndex + 1} / {items.length}</span>}
         <div className="lightbox-actions">
           <div className="lightbox-zoom">
             <button type="button" className="image-action" onClick={() => change({ ...view, scale: view.scale * 0.8 })} aria-label={s('zoomOut')} title={s('zoomOut') + ' (−)'}>−</button>
             <span className="lightbox-percent">{percent === null ? '' : percent + '%'}</span>
             <button type="button" className="image-action" onClick={() => change({ ...view, scale: view.scale * 1.25 })} aria-label={s('zoomIn')} title={s('zoomIn') + ' (+)'}>+</button>
             <button type="button" className="image-action" aria-pressed={view.scale === 1} onClick={() => change(fitted)} title={s('zoomFit') + ' (0)'}>{s('zoomFit')}</button>
-            <button type="button" className="image-action" onClick={actual} aria-label={s('zoomActual')} title={s('zoomActual') + ' (1)'}>1:1</button>
+            <button type="button" className="image-action" aria-pressed={view.scale > 1 && percent === 100} onClick={actual} aria-label={s('zoomActual')} title={s('zoomActual') + ' (1)'}>1:1</button>
           </div>
-          <ImageActions key={image.id || index} image={image} url={url} original={original} />
+          <ImageActions key={image.id || safeIndex} image={image} url={url} original={original} />
           <button type="button" className="icon-button" onClick={onClose} aria-label={s('close')} title={s('close') + ' (Esc)'}>
             <Icon name="close" size={16} />
           </button>
         </div>
       </div>
-      <div ref={canvas} className={'lightbox-canvas' + (view.scale > 1 ? ' zoomed' : '')}
+      <div ref={canvas} className={'lightbox-canvas' + (view.scale > 1 ? ' zoomed' : '') + (dragging ? ' dragging' : '')}
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
+        onWheel={onWheel}
         onDoubleClick={() => (view.scale > 1 ? change(fitted) : change({ ...view, scale: Math.max(2, 1 / base()) }))}>
         <img ref={picture} src={url} alt={title} draggable={false} onLoad={() => setPercent(Math.round(base() * 100))}
           style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }} />
@@ -234,7 +306,7 @@ function Lightbox({ items, index, onIndex, onClose, original }: {
       {items.length > 1 && (
         <div ref={strip} className="lightbox-strip">
           {items.map((item, position) => (
-            <button key={item.image.id || position} type="button" aria-current={position === index} aria-label={item.image.name || s('attachedPhoto')} onClick={() => onIndex(position)}>
+            <button key={item.image.id || position} type="button" aria-current={position === safeIndex} aria-label={item.image.name || s('attachedPhoto')} onClick={() => onIndex(position)}>
               <img src={item.url} alt="" draggable={false} />
             </button>
           ))}
@@ -244,50 +316,57 @@ function Lightbox({ items, index, onIndex, onClose, original }: {
   )
 }
 
-export function MessageImages({ images, imageError, onLoad, original }: { original?: Original; images?: RemoteImage[] | null; imageError?: boolean | null; onLoad?: () => void }) {
-  const list = (Array.isArray(images) ? images : []).slice(0, 16).filter((image) => image && typeof image.data === 'string')
-  // The same bytes keep their object URLs when a poll delivers the message again.
-  const signature = list.map((image) => `${image.id}:${image.mimeType}:${image.data.length}:${image.data.slice(-32)}`).join('|')
-  const latest = useMemo(() => list, [signature])
-  const [items, setItems] = useState<Shown[] | null>(null)
-  const [broken, setBroken] = useState<string[]>([])
+export function MessageImages({ images, imageError, onLoad, original, hiddenIndices, onOpen, resolved }: {
+  original?: Original
+  images?: RemoteImage[] | null
+  imageError?: boolean | null
+  onLoad?: () => void
+  /** Indices already rendered inline in the message's Markdown; omitted from the footer strip (matching macOS). */
+  hiddenIndices?: Set<number>
+  /** Opens the image at its index in `shown` in a parent-managed gallery lightbox. */
+  onOpen?: (index: number) => void
+  /** Optional pre-resolved object URLs from `useMessageImageURLs` to avoid creating duplicate blobs. */
+  resolved?: { shown: Shown[]; failed: boolean; fail: (url: string) => void }
+}) {
+  const own = useMessageImageURLs(resolved ? null : images, resolved ? false : imageError)
+  const shown = resolved ? resolved.shown : own.shown
+  const failed = resolved ? resolved.failed : own.failed
+  const failUrl = resolved ? resolved.fail : own.fail
   const [open, setOpen] = useState<number | null>(null)
 
   useEffect(() => {
-    const next = latest.flatMap((image) => {
-      const url = imageURL(image)
-      return url ? [{ image, url }] : []
-    })
-    setItems(next)
-    setBroken([])
     setOpen(null)
-    return () => next.forEach((item) => URL.revokeObjectURL(item.url))
-  }, [latest])
+  }, [own.signature])
 
-  const shown = (items ?? []).filter((item) => !broken.includes(item.url))
-  const failed = imageError || broken.length > 0 || (items !== null && items.length < latest.length)
-  const fail = (url: string) => { setBroken((all) => [...all, url]); setOpen(null) }
-  const visible = shown.length > GRID_LIMIT ? shown.slice(0, GRID_LIMIT) : shown
+  const fail = (url: string) => { failUrl(url); setOpen(null) }
+  const openAt = (index: number) => {
+    if (onOpen) onOpen(index)
+    else setOpen(index)
+  }
+  const footerItems = shown
+    .map((item, index) => ({ item, index }))
+    .filter(({ index }) => !hiddenIndices?.has(index))
+  const visible = footerItems.length > GRID_LIMIT ? footerItems.slice(0, GRID_LIMIT) : footerItems
 
   return (
     <>
-      {shown.length === 1 && (
+      {footerItems.length === 1 && (
         <figure className="message-image">
-          <button type="button" className="message-image-frame" onClick={() => setOpen(0)} aria-label={s('zoomImage')} title={s('zoomImage')}>
-            <img src={shown[0].url} alt={shown[0].image.name || s('attachedPhoto')} onLoad={onLoad} onError={() => fail(shown[0].url)} />
+          <button type="button" className="message-image-frame" onClick={() => openAt(footerItems[0].index)} aria-label={s('zoomImage')} title={s('zoomImage')}>
+            <img src={footerItems[0].item.url} alt={footerItems[0].item.image.name || s('attachedPhoto')} onLoad={onLoad} onError={() => fail(footerItems[0].item.url)} />
           </button>
           <figcaption className="message-image-bar">
-            <span className="message-image-name ellipsis" title={shown[0].image.name}>{shown[0].image.name || s('attachedPhoto')}</span>
-            <span className="message-image-actions"><ImageActions {...shown[0]} original={original} /></span>
+            <span className="message-image-name ellipsis" title={footerItems[0].item.image.name}>{footerItems[0].item.image.name || s('attachedPhoto')}</span>
+            <span className="message-image-actions"><ImageActions {...footerItems[0].item} original={original} /></span>
           </figcaption>
         </figure>
       )}
-      {shown.length > 1 && (
-        <div className="message-gallery" role="group" aria-label={s('images') + ': ' + shown.length}>
-          {visible.map((item, position) => {
-            const hidden = position === visible.length - 1 ? shown.length - visible.length : 0
+      {footerItems.length > 1 && (
+        <div className="message-gallery" role="group" aria-label={s('images') + ': ' + footerItems.length}>
+          {visible.map(({ item, index }, position) => {
+            const hidden = position === visible.length - 1 ? footerItems.length - visible.length : 0
             return (
-              <button key={item.url} type="button" onClick={() => setOpen(position)} aria-label={(item.image.name || s('attachedPhoto')) + (hidden ? ` +${hidden + 1}` : '')} title={s('zoomImage')}>
+              <button key={item.url} type="button" onClick={() => openAt(index)} aria-label={(item.image.name || s('attachedPhoto')) + (hidden ? ` +${hidden + 1}` : '')} title={s('zoomImage')}>
                 <img src={item.url} alt="" onLoad={onLoad} onError={() => fail(item.url)} />
                 {hidden > 0 && <span className="message-gallery-more" aria-hidden="true">+{hidden + 1}</span>}
               </button>
@@ -297,8 +376,8 @@ export function MessageImages({ images, imageError, onLoad, original }: { origin
       )}
       {failed && <p className="message-note error" role="status">{s('imageUnavailable')}</p>}
       {/* A message is a containing block of its own (`content-visibility`), so a fixed viewer inside it would not cover the window. */}
-      {open !== null && shown[open] && createPortal(
-        <Lightbox items={shown} index={open} onIndex={setOpen} onClose={() => setOpen(null)} original={original} />, document.body)}
+      {!onOpen && open !== null && shown[open] && createPortal(
+        <ImageLightbox items={shown} index={open} onIndex={setOpen} onClose={() => setOpen(null)} original={original} />, document.body)}
     </>
   )
 }

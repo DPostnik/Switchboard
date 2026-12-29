@@ -1,0 +1,173 @@
+import Foundation
+import Testing
+import TestSupport
+import AgentContract
+@testable import AppCore
+import AppTranscript
+@testable import AppUI
+
+@MainActor private final class RemoteWorkBench {
+    static let owner = "11111111-1111-1111-1111-111111111111"
+    static let phone = UUID().uuidString.lowercased()
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-work-" + UUID().uuidString)
+    let model: WorkspaceModel
+    let host: MobileRemoteHost
+    let chat: Chat
+    let device = UUID().uuidString.lowercased()
+    let recorder = PushRecorder()
+    let hostName = UUID().uuidString.lowercased() + ".invalid"
+    let socket = ScriptedRemoteSocket()
+    let channel: RemoteRealtime
+
+    init() async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        model = WorkspaceModel(store: AppStore(file: folder.appendingPathComponent("metadata.sqlite")), summaryResources: nil)
+        let project = Project(path: folder.path)
+        chat = Chat(session: .init(connection: .appClaude, nativeID: "native"), projectID: project.id, title: "Work", model: "claude")
+        model.state.projects = [project]
+        model.state.chats = [chat]
+        model.chatID = chat.id
+        model.items = [
+            TranscriptItem(id: "u1", kind: "user", text: "Run tests and audit files"),
+            TranscriptItem(id: "a1", kind: "assistant", text: "Starting sub-agent and background test runner."),
+        ]
+        host = model.mobileRemote
+        let api = try pushAPI(recorder, host: hostName)
+        let socket = socket
+        channel = RemoteRealtime(role: "mac", device: device, credentials: {
+            RemoteRealtimeCredentials(url: URL(string: "wss://example.invalid")!, owner: Self.owner, token: "test")
+        }, ready: {}, factory: { _ in socket }, monitorNetwork: false)
+        host.attachForTesting(model: model, api: api, device: device, overviewReady: true, realtime: channel)
+        channel.start()
+        try await wait { self.channel.canSendPackets }
+        try await host.publishCurrentNow()
+        try await presentLivePhone()
+    }
+
+    func close() {
+        channel.stop()
+        PushURLProtocol.registry.set(hostName, nil)
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    func wait(_ predicate: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !predicate(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(predicate())
+    }
+
+    func presentLivePhone() async throws {
+        let meta = ["role": "phone", "device": Self.phone, "phx_ref": UUID().uuidString, "live": "1"]
+        try socket.push(event: "presence_state", payload: ["phone:" + Self.phone: ["metas": [meta]]], topic: "realtime:remote:" + Self.owner)
+        try await wait { self.channel.presence.livePhones == [Self.phone] }
+        try await watch()
+    }
+
+    func watch() async throws {
+        let before = livePackets.count
+        try socket.push(event: "broadcast", payload: ["event": "live", "payload": ["kind": "watch", "phone": Self.phone, "device": device, "chat": chat.id]],
+                        topic: "realtime:dictation:" + Self.owner)
+        try await wait { self.livePackets.count > before }
+    }
+
+    func requestDetail(req: String, target: String, id: String) async throws -> [String: String]? {
+        let before = livePackets.count
+        try socket.push(event: "broadcast", payload: ["event": "live", "payload": [
+            "kind": "work_detail", "phone": Self.phone, "device": device, "chat": chat.id, "req": req, "target": target, "id": id,
+        ]], topic: "realtime:dictation:" + Self.owner)
+        try await wait { self.livePackets.count > before }
+        return livePackets.dropFirst(before).first { $0["kind"] == "work_detail" && $0["req"] == req }
+    }
+
+    var livePackets: [[String: String]] {
+        socket.sent.compactMap { value in
+            let payload = value["payload"] as? [String: Any]
+            return payload?["event"] as? String == "live" ? payload?["payload"] as? [String: String] : nil
+        }
+    }
+
+    var snapshotRequests: [(url: String, body: Data)] {
+        recorder.lock.withLock {
+            recorder.requests
+                .filter { $0.url.hasSuffix("patch_remote_snapshot") }
+                .map { ($0.url, $0.body ?? Data()) }
+        }
+    }
+}
+
+@Test @MainActor func workProgressStreamsOverLiveChannelWithoutExtraDatabaseWrites() async throws {
+    let bench = try await RemoteWorkBench()
+    defer { bench.close() }
+
+    let baselineBytes = try JSONEncoder().encode(bench.host.lastPublishedSnapshot).count
+    let writesBefore = bench.snapshotRequests.count
+    let now = Date()
+
+    // Start one sub-agent and one background task -> 1 DB write on status appearance.
+    var sub = AgentSubagent(
+        id: "sub-1", title: "Audit snapshot layer", type: "research",
+        prompt: "Check snapshot diffing and live packets.", background: false, depth: 1,
+        status: .running, activity: "Reading MobileRemote.swift", startedAt: now, toolUses: 1, tokens: 400,
+        steps: [AgentSubagent.Step(id: "st1", kind: .text, text: "Inspecting MobileRemote.swift")],
+        pendingTools: [.init(id: "t1", name: "Read")]
+    )
+    var task = AgentBackgroundTask(
+        id: "task-1", kind: .shell, title: "Run Swift tests", command: "swift test --filter RemoteWork",
+        status: .running, activity: "Compiling…", startedAt: now
+    )
+    bench.model.activity.replaceSubagents([bench.chat.id: [sub]])
+    bench.model.activity.replaceBackgroundTasks([bench.chat.id: [task]])
+    try await bench.host.publishCurrentNow()
+    try await bench.host.sendLive()
+
+    let withWorkBytes = try JSONEncoder().encode(bench.host.lastPublishedSnapshot).count
+    let writesAfterStart = bench.snapshotRequests.count
+    #expect(writesAfterStart == writesBefore + 1)
+    #expect(withWorkBytes - baselineBytes < 1200)
+    print("[remote-work] snapshot bytes baseline=\(baselineBytes) B, with 1 sub-agent + 1 task=\(withWorkBytes) B (delta=+\(withWorkBytes - baselineBytes) B)")
+
+    // 10 frequent progress updates (activity/toolUses/tokens/pendingTools): 0 DB writes, live packets carry every update.
+    let liveBefore = bench.livePackets.filter { $0["kind"] == "work" }.count
+    for step in 2...11 {
+        sub.activity = "Reading file \(step).swift"
+        sub.toolUses = step
+        sub.tokens = step * 500
+        sub.pendingTools = [.init(id: "p\(step)", name: "Read")]
+        task.activity = "Running test \(step)/20"
+        bench.model.activity.replaceSubagents([bench.chat.id: [sub]])
+        bench.model.activity.replaceBackgroundTasks([bench.chat.id: [task]])
+        try await bench.host.publishCurrentNow()
+        try await bench.host.sendLive()
+    }
+    let writesAfterProgress = bench.snapshotRequests.count
+    let liveAfterProgress = bench.livePackets.filter { $0["kind"] == "work" }.count
+    #expect(writesAfterProgress == writesAfterStart)
+    #expect(liveAfterProgress - liveBefore == 10)
+    print("[remote-work] 10 progress ticks -> db writes=\(writesAfterProgress - writesAfterStart), live work packets=\(liveAfterProgress - liveBefore)")
+
+    // Status change (running -> completed) triggers 1 DB write.
+    sub.status = .completed
+    sub.endedAt = now.addingTimeInterval(25)
+    sub.report = "All checks passed."
+    bench.model.activity.replaceSubagents([bench.chat.id: [sub]])
+    try await bench.host.publishCurrentNow()
+    #expect(bench.snapshotRequests.count == writesAfterProgress + 1)
+    #expect(bench.host.lastPublishedSnapshot?.chats.first?.subagents?.first?.status == "completed")
+
+    // Reconnect (`watch`) resends current live work immediately.
+    let workCountBeforeWatch = bench.livePackets.filter { $0["kind"] == "work" }.count
+    try await bench.watch()
+    #expect(bench.livePackets.filter { $0["kind"] == "work" }.count > workCountBeforeWatch)
+
+    // On-demand `work_detail` returns sub-agent transcript and `notFound` for missing IDs.
+    let detailPacket = try await bench.requestDetail(req: "req-1", target: "subagent", id: "sub-1")
+    #expect(detailPacket != nil)
+    let decoded = try JSONDecoder().decode(RemoteWorkDetail.self, from: Data((detailPacket?["data"] ?? "{}").utf8))
+    #expect(decoded.prompt == "Check snapshot diffing and live packets.")
+    #expect(decoded.report == "All checks passed.")
+    #expect(decoded.steps?.count == 1)
+
+    let missingPacket = try await bench.requestDetail(req: "req-2", target: "subagent", id: "does-not-exist")
+    let missing = try JSONDecoder().decode(RemoteWorkDetail.self, from: Data((missingPacket?["data"] ?? "{}").utf8))
+    #expect(missing.notFound == true)
+}

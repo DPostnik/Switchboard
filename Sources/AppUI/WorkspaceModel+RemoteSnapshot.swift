@@ -25,6 +25,8 @@ struct RemoteChatCacheKey: Equatable {
     var settings: RemoteChatSettings?
     var handoffs: [RemoteHandoffProposal]
     var handoffPlan: RemoteHandoffPlan?
+    var subagents: [RemoteSubagent]?
+    var backgroundTasks: [RemoteBackgroundTask]?
     var interactions: [RemoteInteraction]?
     var queue: [RemoteQueuedMessage]?
     var queueCount: Int?
@@ -75,6 +77,7 @@ struct RemoteChatCacheKey: Equatable {
         })
         let audits = remoteWakeupAudits(projects)
         let listedChats = Array(phoneChats) + additionalChats.prefix(WebChats.snapshotLimit - audits.count) + audits
+        let snapshotNow = Date()
         chats.reserveCapacity(listedChats.count)
         var activeSnapshotIDs = Set<String>(minimumCapacity: listedChats.count)
         for chat in listedChats {
@@ -159,10 +162,25 @@ struct RemoteChatCacheKey: Equatable {
                     countdownSeconds: countdown?.remainingSeconds,
                     countdownFireAt: countdown.map { Self.remoteTimestampFormatter.string(from: $0.fireAt) },
                     selectionIssue: selection.issue?.code,
-                    hasSuggestedSelection: suggested == nil ? nil : true
+                    hasSuggestedSelection: suggested == nil ? nil : true,
+                    hidden: isHandoffProposalHidden(proposal.id) ? true : nil
                 )
             }
             let handoffPlan = remoteHandoffPlan(for: chat)
+            let compactSubagents = RemoteSubagent.compact(
+                activity.subagents[chat.id] ?? [],
+                stalled: activity.stalledSubagents[chat.id] ?? [],
+                now: snapshotNow,
+                formatDate: Self.remoteTimestampFormatter.string(from:)
+            )
+            let remoteSubagents = compactSubagents.isEmpty ? nil : compactSubagents
+            let compactTasks = RemoteBackgroundTask.compact(
+                activity.backgroundTasks[chat.id] ?? [],
+                stalled: activity.stalledBackgroundTasks[chat.id] ?? [],
+                now: snapshotNow,
+                formatDate: Self.remoteTimestampFormatter.string(from:)
+            )
+            let remoteBackgroundTasks = compactTasks.isEmpty ? nil : compactTasks
             let state = remoteState(chat, stateContext)
             let work = remoteWorkState(chat, pending: chatPending, queued: chatQueued, claimed: claimed, run: run ?? ChatRunState())
             let cacheKey = RemoteChatCacheKey(
@@ -181,6 +199,8 @@ struct RemoteChatCacheKey: Equatable {
                 settings: settings,
                 handoffs: chatHandoffs,
                 handoffPlan: handoffPlan,
+                subagents: remoteSubagents,
+                backgroundTasks: remoteBackgroundTasks,
                 interactions: work.interactions,
                 queue: work.queue,
                 queueCount: work.queueCount,
@@ -234,6 +254,8 @@ struct RemoteChatCacheKey: Equatable {
             remote.settings = settings
             if !chatHandoffs.isEmpty { remote.handoffs = chatHandoffs }
             remote.handoffPlan = handoffPlan
+            remote.subagents = remoteSubagents
+            remote.backgroundTasks = remoteBackgroundTasks
             remote.interactions = work.interactions
             remote.queue = work.queue
             remote.queueCount = work.queueCount
@@ -347,7 +369,11 @@ struct RemoteChatCacheKey: Equatable {
         case .inProgress: nil
         case .done: chat.currentTurnCheck?.summary ?? chat.recap
         }
-        return RemoteChatState(state, summary: summary, routine: !chat.isCoordinator && self.state.sidebarHides(chat))
+        let question: RemoteChatQuestion? = if state == .waiting(.reply), let check = chat.currentTurnCheck, let asked = check.question {
+            RemoteChatQuestion(text: asked.text, context: asked.context, options: asked.options,
+                               checkedAt: Self.remoteTimestampFormatter.string(from: check.checkedUpdatedAt), reply: check.reply)
+        } else { nil }
+        return RemoteChatState(state, summary: summary, routine: !chat.isCoordinator && self.state.sidebarHides(chat), question: question)
     }
     func remoteCanRestore(_ chat: Chat, in project: UUID) -> Bool? {
         chat.projectID == project && !chat.isScheduledRecord && chat.chatSearch != true ? true : nil

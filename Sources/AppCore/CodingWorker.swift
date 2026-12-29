@@ -943,7 +943,7 @@ public enum CodingWorkerWake {
 
     /// Tells the chat that no worker starts while an app restart waits for the running ones to end.
     public static func restartPendingRefusedMessage() -> String {
-        "Switchboard: the Claude coding worker did not start. An app restart is pending, and a new worker would delay it. End this turn without a new `run_coding_worker` call; call it again after the restart. If this chat has `request_app_restart` and has not called it for this restart, call it once first: the chat then continues after the restart."
+        "Switchboard: the Claude coding worker did not start. An app restart is pending, and a new worker would delay it. End this turn without a new `run_coding_worker` call; this chat is queued to continue automatically after the restart, where you can call it again."
     }
 
     private static let buildOnlyHint = "For compile errors, run `python3 scripts/swift-task.py test --build-only` first (in a project that has it): it compiles without running tests."

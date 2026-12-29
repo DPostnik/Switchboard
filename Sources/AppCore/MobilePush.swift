@@ -8,12 +8,14 @@ public enum PushSubject: Sendable, Hashable {
     case approval, question, accessRequest
     case turnReady, turnStopped, turnFailed
     case blocker(job: String), taskProblem(job: String), quotaWait(job: String)
+    case hostHealth(crashes: Int, fixture: String?)
     case test
     public var kind: PushMarker.Kind {
         switch self {
         case .approval, .question, .accessRequest: .action
         case .turnReady, .turnStopped, .turnFailed: .turn
         case .blocker, .taskProblem, .quotaWait: .attention
+        case .hostHealth: .hostHealth
         case .test: .test
         }
     }
@@ -33,6 +35,7 @@ public enum PushSubject: Sendable, Hashable {
         case .blocker(let job): L10n.text("Задача «\(name(job))» заблокирована", "Task “\(name(job))” is blocked", language: language)
         case .taskProblem(let job): L10n.text("Проблема в задаче «\(name(job))»", "Problem in task “\(name(job))”", language: language)
         case .quotaWait(let job): L10n.text("Задача «\(name(job))» ждёт лимита", "Task “\(name(job))” is waiting for usage limits", language: language)
+        case .hostHealth(let crashes, _): HostHealthAlert.localizedTitle(crashes: crashes, language: language)
         case .test: L10n.text("Тестовое уведомление Switchboard", "Switchboard test notification", language: language)
         }
     }
@@ -54,9 +57,9 @@ public struct PushEvent: Sendable, Equatable, Identifiable {
         self.chatTitle = chatTitle; self.text = text; self.created = created
     }
     public var kind: PushMarker.Kind { subject.kind }
-    /// Push TTL lifetime: actions 1 hour, turns and attention 15 minutes, test 0 (one attempt, not stored).
+    /// Push TTL lifetime: actions and host health 1 hour, turns and attention 15 minutes, test 0 (one attempt, not stored).
     public var lifetime: TimeInterval {
-        switch kind { case .action: 3600; case .turn, .attention: 900; case .test, .withdraw: 0 }
+        switch kind { case .action, .hostHealth: 3600; case .turn, .attention: 900; case .test, .withdraw: 0 }
     }
     public static func turnID(chat: String, turn: String) -> String { "turn:\(chat):\(turn)" }
     public static func attentionID(_ id: UUID) -> String { "attention:\(id.uuidString.lowercased())" }
@@ -66,7 +69,7 @@ public struct PushEvent: Sendable, Equatable, Identifiable {
 /// the phone treats the payload as untrusted data and `init?(userInfo:)` validates every field.
 public struct PushMarker: Sendable, Equatable {
     public enum Kind: String, Sendable, CaseIterable {
-        case action, turn, attention, test, withdraw
+        case action, turn, attention, hostHealth, test, withdraw
     }
     public static let key = "sb"
     /// Upper bound of `w` and `wc` entries in one withdrawal.
@@ -141,6 +144,8 @@ public struct PushMarker: Sendable, Equatable {
             guard !withdrawn.isEmpty || !withdrawnChats.isEmpty else { return nil }
         case .test:
             guard withdrawn.isEmpty, withdrawnChats.isEmpty else { return nil }
+        case .hostHealth:
+            guard event != nil, withdrawn.isEmpty, withdrawnChats.isEmpty else { return nil }
         case .action, .turn, .attention:
             guard chat != nil, event != nil, withdrawn.isEmpty, withdrawnChats.isEmpty else { return nil }
         }

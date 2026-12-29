@@ -11,6 +11,7 @@ struct ChromeCookieImportView: View {
     @State private var selection = ""
     @State private var loading = true
     @State private var importing = false
+    @State private var savingPolicy = false
     @State private var error: String?
     @State private var result: ChromeCookieImportResult?
     @State private var receipt: ChromeCookieImportReceipt?
@@ -62,7 +63,7 @@ struct ChromeCookieImportView: View {
                     Text(L10n.text("Разрешено в этом чате: ", "Enabled in this chat: ") + siteLabel(automaticPolicy) + " · " + automaticPolicy.profile).font(.ui(.callout))
                     Button(L10n.text("Отключить", "Disable")) { saveAutomaticPolicy(enabled: false, shared: false) }
                         .buttonStyle(AppButtonStyle(compact: true))
-                        .disabled(importing)
+                        .disabled(importing || savingPolicy)
                 }
             }
             if let sharedPolicy {
@@ -70,12 +71,12 @@ struct ChromeCookieImportView: View {
                     Text(L10n.text("Разрешено во всех чатах: ", "Enabled in every chat: ") + siteLabel(sharedPolicy) + " · " + sharedPolicy.profile).font(.ui(.callout))
                     Button(L10n.text("Отключить", "Disable")) { saveAutomaticPolicy(enabled: false, shared: true) }
                         .buttonStyle(AppButtonStyle(compact: true))
-                        .disabled(importing)
+                        .disabled(importing || savingPolicy)
                 }
             }
             Button(L10n.text("Разрешить импорт агенту", "Enable agent import")) { saveAutomaticPolicy(enabled: true, shared: automaticAllChats) }
                 .buttonStyle(AppButtonStyle(compact: true))
-                .disabled(importing || loading || selection.isEmpty)
+                .disabled(importing || savingPolicy || loading || selection.isEmpty)
             if let receipt, result == nil {
                 Text(L10n.text("Последний импорт: ", "Last import: ") + receipt.date.formatted(date: .abbreviated, time: .shortened) + " · " +
                      L10n.text("Проверено cookies: \(receipt.result.verified). Вход на сайте не проверен.",
@@ -125,10 +126,10 @@ struct ChromeCookieImportView: View {
             // A failure below concerns this chat's saved data, so the Chrome profile list stays usable:
             // an unconfirmed permission can only be repaired by enabling it again here.
             do {
-                sharedPolicy = try ChromeSessionImportPolicy.loadShared()
+                sharedPolicy = try await ChromeSessionImportPolicy.loadSharedAsync()
                 if let environment = try BrowserEnvironmentStore.existingEnvironment(session: session) {
                     receipt = try ChromeCookieImportReceipt.last(environment: environment)
-                    automaticPolicy = try ChromeSessionImportPolicy.load(environment: environment)
+                    automaticPolicy = try await ChromeSessionImportPolicy.loadAsync(environment: environment)
                 }
                 if let current = automaticPolicy ?? sharedPolicy {
                     automaticAnySite = current.coversAnySite
@@ -151,25 +152,32 @@ struct ChromeCookieImportView: View {
     }
 
     private func saveAutomaticPolicy(enabled: Bool, shared: Bool) {
+        guard !savingPolicy else { return }
+        savingPolicy = true
         error = nil
-        do {
-            let site = automaticAnySite ? ChromeSessionImportPolicy.anySite : automaticSite
-            if shared {
-                let policy = enabled ? try ChromeSessionImportPolicy(profile: selection, site: site) : nil
-                try ChromeSessionImportPolicy.saveShared(policy)
-                sharedPolicy = policy
-                return
+        let site = automaticAnySite ? ChromeSessionImportPolicy.anySite : automaticSite
+        let profile = selection
+        let reference = session
+        Task {
+            defer { savingPolicy = false }
+            do {
+                if shared {
+                    let policy = enabled ? try ChromeSessionImportPolicy(profile: profile, site: site) : nil
+                    try await ChromeSessionImportPolicy.saveSharedAsync(policy)
+                    sharedPolicy = policy
+                    return
+                }
+                guard let root = try BrowserEnvironmentStore.existingEnvironment(session: reference) else { throw ChromeCookieError.missingEnvironment }
+                let store = BrowserProfileStore()
+                let grant = try store.current(session: reference) == nil ? nil : store.ownedGrant(session: reference, allowHuman: true)
+                let policy = enabled ? try ChromeSessionImportPolicy(profile: profile, site: site) : nil
+                try await ChromeSessionImportPolicy.saveAsync(policy, environment: root, grant: grant)
+                automaticPolicy = policy
+            } catch {
+                self.error = (error as? BrowserProfileError)?.localizedDescription ??
+                    L10n.text("Не удалось сохранить разрешение. Проверь домен и профиль Chrome; дождись завершения операции браузера.",
+                              "Could not save permission. Check the domain and Chrome profile; wait for the browser operation to finish.")
             }
-            guard let root = try BrowserEnvironmentStore.existingEnvironment(session: session) else { throw ChromeCookieError.missingEnvironment }
-            let store = BrowserProfileStore(), reference = session
-            let grant = try store.current(session: reference) == nil ? nil : store.ownedGrant(session: reference, allowHuman: true)
-            let policy = enabled ? try ChromeSessionImportPolicy(profile: selection, site: site) : nil
-            try ChromeSessionImportPolicy.save(policy, environment: root, grant: grant)
-            automaticPolicy = policy
-        } catch {
-            self.error = (error as? BrowserProfileError)?.localizedDescription ??
-                L10n.text("Не удалось сохранить разрешение. Проверь домен и профиль Chrome; дождись завершения операции браузера.",
-                          "Could not save permission. Check the domain and Chrome profile; wait for the browser operation to finish.")
         }
     }
 

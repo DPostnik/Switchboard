@@ -155,11 +155,19 @@ class ChatControlTests(unittest.TestCase):
             _, replies = self.server(flags + extra, calls)
             for reply, text in zip(replies, expected):
                 self.assertIn(text, json.loads(reply)["message"])
-        tools, _ = self.server(["--chat-control", str(self.inbox), "--chat-control-token-file", str(self.token)])
+        tools, _ = self.server(flags + ["--chat-control", str(self.inbox), "--chat-control-token-file", str(self.token)])
         described = {tool["name"]: tool["description"] for tool in tools}
         self.assertIn("right after `prepare_handoff`", described["launch_handoff"])
         self.assertIn("right after `create_handoff_plan`", described["launch_plan"])
+        self.assertIn("later steps start by themselves", described["launch_plan"])
+        self.assertIn("auto_advance: false", described["launch_plan"])
+        self.assertIn("`launch_plan` auto-advances", described["create_handoff_plan"])
+        self.assertNotIn("launches each step", described["create_handoff_plan"])
         self.assertIn("pending Switchboard restart", described["launch_handoff"])
+        # Omitting `auto_advance` leaves the key absent so the app enables auto-advance by default in user turns.
+        taken = self.app(status="done", message="Launched", plan_id="p-1", auto_advance_enabled=True)
+        self.assertTrue(self.call("launch_plan", {"plan_id": "p-1", "reason": "Asked"})["auto_advance_enabled"])
+        self.assertNotIn("autoAdvance", taken[0][0])
 
     def test_invalid_arguments_write_nothing(self):
         chat = {"chat_id": "AB-1", "reason": "Asked"}

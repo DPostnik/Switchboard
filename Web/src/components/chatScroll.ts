@@ -88,9 +88,15 @@ export interface ViewportScrollAnchor {
   contentTop: number
 }
 
+/** True when `node` has a laid-out box, so its rect can anchor scroll position. */
+export function hasMeasuredLayout(node: HTMLElement): boolean {
+  const rect = node.getBoundingClientRect()
+  return rect.height > 0 || rect.width > 0
+}
+
 /**
  * Captures the first message intersecting or below the top edge of `scroller`
- * (falling back to the last message when scrolled past all messages) so prepended
+ * (falling back to the last measured message when scrolled past all messages) so prepended
  * history or layout growth above can be compensated without disturbing user scrolling.
  */
 export function captureViewportAnchor(scroller: HTMLElement): ViewportScrollAnchor | null {
@@ -98,15 +104,19 @@ export function captureViewportAnchor(scroller: HTMLElement): ViewportScrollAnch
   if (nodes.length === 0) return null
   const scrollerTop = scroller.getBoundingClientRect().top
   let chosen: HTMLElement | null = null
+  let lastMeasured: HTMLElement | null = null
   for (const node of nodes) {
-    if (node.getBoundingClientRect().bottom > scrollerTop) {
+    const rect = node.getBoundingClientRect()
+    if (rect.height <= 0 && rect.width <= 0) continue
+    lastMeasured = node
+    if (rect.bottom > scrollerTop) {
       chosen = node
       break
     }
   }
-  const target = chosen ?? nodes[nodes.length - 1]!
-  const id = target.dataset.messageId
-  if (!id) return null
+  const target = chosen ?? lastMeasured
+  const id = target?.dataset.messageId
+  if (!target || !id) return null
   return { id, contentTop: measureAnchorTop(scroller, target) }
 }
 

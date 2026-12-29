@@ -1,9 +1,10 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { language, t, tx } from '../i18n'
 import { s } from '../i18n/strings'
 import { commands } from '../protocol/commands'
 import { chatLinkID, chatReferenceLink, chatReferencePattern, extractChatLinkIDs } from '../protocol/links'
-import { mergeLive, withLiveActivity } from '../protocol/live'
+import { mergeLive, withLiveActivity, withLiveWork } from '../protocol/live'
 import { mergeTranscript, type TranscriptMessage } from '../protocol/messages'
 import { canRetry, deliveryPhase, outgoingKey, withOutgoing, type Outgoing } from '../protocol/outgoing'
 import { displayPastedTexts } from '../protocol/pastedText'
@@ -26,17 +27,18 @@ import {
   findMessageElement,
   findUnreadAnchorMessageID,
   followsBottom,
+  hasMeasuredLayout,
   isNearBottom,
   measureAnchorTop,
   type ViewportScrollAnchor,
 } from './chatScroll'
 import { mobileSheetQuery } from './ComposerMenus'
-import { MessageImages } from './MessageImages'
+import { ImageLightbox, MessageImages, useMessageImageURLs } from './MessageImages'
 import { findCoordinatorHome, NewConversationButton, NewCoordinatorView, useCoordinatorStart } from './NewCoordinatorView'
 import { MermaidBlock } from './MermaidBlock'
 import { hasMermaidFence, splitMarkdownMermaid } from './mermaid'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
-import { copyText, renderMarkdown, type ChatLinkRender } from './markdown'
+import { collectInlineImageIndices, copyText, imageRefHash, renderMarkdown, type ChatLinkRender, type InlineImageLookup } from './markdown'
 import { chatOutgoing, deliveryText, pendingCreations } from './selectors'
 import { ChatContextMenu } from './Sidebar'
 import { SheetModal } from './SheetModal'
@@ -99,8 +101,10 @@ export function ChatView({ engine, state: stateProp, device, chatID, covered = f
   const selectedState = useEngineSelector(engine, (s) => s, sameChatViewState(key))
   const state = stateProp ?? selectedState
   const published = device.snapshot.chats.find((value) => value.id === chatID)
-  const activity = state.live[key]?.activity
-  const chat = useMemo(() => published && withLiveActivity(published, activity), [published, activity])
+  const live = state.live[key]
+  const activity = live?.activity
+  const work = live?.work
+  const chat = useMemo(() => published && withLiveWork(withLiveActivity(published, activity), work), [published, activity, work])
   const coordinator = chat?.coordinator === true ? chat : undefined
   const start = useCoordinatorStart({ engine, state, device, current: coordinator, adopts: coordinator !== undefined && !onNewCoordinator, onCreated: onOpen })
 
@@ -234,12 +238,66 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
     setRestoring((value) => ({ ...value, [id]: command.id }))
     setOpening({ id, from: chat.id })
   }
+  // Chat-level image gallery lightbox: messages with >1 image step through their own images;
+  // messages with 1 image step through all images in the chat (matching macOS NativeTranscript.gallery).
+  const [lightbox, setLightbox] = useState<{ scope: 'message' | 'chat'; messageId: string; index: number } | null>(null)
+  useEffect(() => { setLightbox(null) }, [chat.id])
+  const messagesRef = useRef(messages)
+  messagesRef.current = messages
+  const openImage = useCallback((messageId: string, index: number) => {
+    const list = messagesRef.current
+    const target = list.find((m) => m.id === messageId)
+    const own = (target?.images ?? []).filter((img) => img && typeof img.data === 'string')
+    if (own.length === 0) return
+    if (own.length > 1) {
+      setLightbox({ scope: 'message', messageId, index: Math.min(Math.max(0, index), own.length - 1) })
+      return
+    }
+    const all: NonNullable<TranscriptMessage['images']> = []
+    const seen = new Set<string>()
+    for (const m of list) {
+      for (const img of m.images ?? []) {
+        if (!img || typeof img.data !== 'string' || seen.has(img.id)) continue
+        seen.add(img.id)
+        all.push(img)
+      }
+    }
+    const pos = all.findIndex((img) => img.id === own[0].id)
+    setLightbox({ scope: 'chat', messageId, index: pos >= 0 ? pos : 0 })
+  }, [])
+  const lightboxImages = useMemo(() => {
+    if (!lightbox) return null
+    if (lightbox.scope === 'message') {
+      const target = messages.find((m) => m.id === lightbox.messageId)
+      const own = (target?.images ?? []).filter((img) => img && typeof img.data === 'string')
+      return own.length > 0 ? own : null
+    }
+    const all: NonNullable<TranscriptMessage['images']> = []
+    const seen = new Set<string>()
+    for (const m of messages) {
+      for (const img of m.images ?? []) {
+        if (!img || typeof img.data !== 'string' || seen.has(img.id)) continue
+        seen.add(img.id)
+        all.push(img)
+      }
+    }
+    return all.length > 0 ? all : null
+  }, [lightbox, messages])
+
   const onTranscriptClick = (event: MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement
     const copy = target.closest('button[data-copy]') as HTMLButtonElement | null
     if (copy) {
       event.preventDefault()
       void copyText(copy.closest('.code-block')?.querySelector('pre code')?.textContent ?? '', copy)
+      return
+    }
+    const inlineImage = target.closest('button[data-inline-image]') as HTMLButtonElement | null
+    if (inlineImage) {
+      event.preventDefault()
+      const messageID = inlineImage.closest<HTMLElement>('[data-message-id]')?.dataset.messageId
+      const index = Number(inlineImage.dataset.inlineImage)
+      if (messageID && Number.isInteger(index) && index >= 0) openImage(messageID, index)
       return
     }
     const button = target.closest('button[data-restore]') as HTMLButtonElement | null
@@ -304,17 +362,40 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
     if (element.scrollTop !== before) programmaticTop.current = element.scrollTop
     lastTop.current = element.scrollTop
   }, [])
+  const compensateAnchor = useCallback((element: HTMLElement): number => {
+    if (element.clientHeight === 0 && element.scrollHeight === 0) return 0
+    const saved = viewportAnchor.current
+    if (!saved) return 0
+    const anchorNode = findMessageElement(element, saved.id)
+    if (!anchorNode || !hasMeasuredLayout(anchorNode)) return 0
+    const currentContentTop = measureAnchorTop(element, anchorNode)
+    const nextTop = computeAnchoredScrollTop(
+      element.scrollTop,
+      element.scrollHeight,
+      element.clientHeight,
+      saved.contentTop,
+      currentContentTop,
+    )
+    viewportAnchor.current = { id: saved.id, contentTop: currentContentTop }
+    if (nextTop === null) return 0
+    const before = element.scrollTop
+    scrollToTop(element, nextTop)
+    return element.scrollTop - before
+  }, [scrollToTop])
   const readerScrolled = useCallback((element: HTMLElement) => {
+    const previousTop = lastTop.current
+    const appliedDelta = compensateAnchor(element)
+    if (appliedDelta === 0) programmaticTop.current = null
     const top = element.scrollTop
-    const following = followsBottom(lastTop.current, element.scrollHeight, top, element.clientHeight)
-    programmaticTop.current = null
+    const effectivePreviousTop = previousTop !== null ? previousTop + appliedDelta : null
+    const following = followsBottom(effectivePreviousTop, element.scrollHeight, top, element.clientHeight)
     lastTop.current = top
     openUnread.current = false
     userScrolled.current = !following
     atBottom.current = following
-    viewportAnchor.current = following ? null : captureViewportAnchor(element)
+    viewportAnchor.current = captureViewportAnchor(element)
     updateAway(!isNearBottom(element.scrollHeight, top, element.clientHeight))
-  }, [updateAway])
+  }, [compensateAnchor, updateAway])
   const alignScroll = useCallback(() => {
     const element = scroller.current
     if (!element) return
@@ -334,22 +415,11 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
         return
       }
       const anchorNode = findMessageElement(element, saved.id)
-      if (!anchorNode) {
+      if (!anchorNode || !hasMeasuredLayout(anchorNode)) {
         viewportAnchor.current = captureViewportAnchor(element)
         return
       }
-      const currentContentTop = measureAnchorTop(element, anchorNode)
-      const nextTop = computeAnchoredScrollTop(
-        element.scrollTop,
-        element.scrollHeight,
-        element.clientHeight,
-        saved.contentTop,
-        currentContentTop,
-      )
-      if (nextTop !== null) {
-        scrollToTop(element, nextTop)
-      }
-      viewportAnchor.current = { id: saved.id, contentTop: currentContentTop }
+      compensateAnchor(element)
       updateAway(!isNearBottom(element.scrollHeight, element.scrollTop, element.clientHeight))
       return
     }
@@ -368,8 +438,9 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
 
     const nextAtBottom = target.mode === 'bottom'
     atBottom.current = nextAtBottom
+    viewportAnchor.current = captureViewportAnchor(element)
     updateAway(!nextAtBottom)
-  }, [unreadAnchorID, updateAway, readerScrolled, scrollToTop])
+  }, [unreadAnchorID, updateAway, readerScrolled, scrollToTop, compensateAnchor])
 
   const alignScrollRef = useRef(alignScroll)
   alignScrollRef.current = alignScroll
@@ -603,6 +674,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
             {messages.map((message, index) => (
               <Message key={message.id} message={message} links={linkRender} original={downloadOriginal}
                 onImageLoad={onImageLoad}
+                onOpenImage={openImage}
                 streaming={chat.running && index === messages.length - 1 && message.role !== 'user'}
                 author={message.role !== 'user' && (index === 0 || messages[index - 1].role === 'user') ? author : null}
                 authorProvider={authorProvider} lang={currentLang}
@@ -645,6 +717,15 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
         </button>
       </div>
       <ChatDock engine={engine} state={state} device={device} chat={chat} lang={currentLang} />
+      {lightbox && lightboxImages && (
+        <ChatImageLightbox
+          images={lightboxImages}
+          index={lightbox.index}
+          onIndex={(next) => setLightbox((prev) => (prev ? { ...prev, index: next } : null))}
+          onClose={() => setLightbox(null)}
+          original={downloadOriginal}
+        />
+      )}
     </section>
   )
 }
@@ -1024,6 +1105,21 @@ function Delivery({ engine, state, item }: { engine: EngineLike; state: EngineSt
   )
 }
 
+function ChatImageLightbox({ images, index, onIndex, onClose, original }: {
+  images: NonNullable<TranscriptMessage['images']>
+  index: number
+  onIndex: (index: number) => void
+  onClose: () => void
+  original?: (id: string) => Promise<Blob>
+}) {
+  const { shown } = useMessageImageURLs(images, false)
+  if (shown.length === 0) return null
+  return createPortal(
+    <ImageLightbox items={shown} index={Math.min(index, shown.length - 1)} onIndex={onIndex} onClose={onClose} original={original} />,
+    document.body,
+  )
+}
+
 interface MessageProps {
   delivery?: ReactNode
   original?: (id: string) => Promise<Blob>
@@ -1032,6 +1128,7 @@ interface MessageProps {
   author?: string | null
   authorProvider?: ProviderKind
   onImageLoad?: () => void
+  onOpenImage?: (messageId: string, index: number) => void
   streaming?: boolean
   lang?: string
 }
@@ -1045,6 +1142,7 @@ function areMessagePropsEqual(prev: MessageProps, next: MessageProps): boolean {
     prev.authorProvider === next.authorProvider &&
     prev.links === next.links &&
     prev.onImageLoad === next.onImageLoad &&
+    prev.onOpenImage === next.onOpenImage &&
     prev.original === next.original &&
     prev.message.id === next.message.id &&
     prev.message.role === next.message.role &&
@@ -1069,12 +1167,28 @@ function userText(text: string, links: ChatLinkRender | null): ReactNode {
   })
 }
 
-const Message = memo(function Message({ message, links: allLinks = null, author = null, authorProvider = 'openai', onImageLoad, original, streaming = false, lang: langProp, delivery }: MessageProps) {
+const Message = memo(function Message({ message, links: allLinks = null, author = null, authorProvider = 'openai', onImageLoad, onOpenImage, original, streaming = false, lang: langProp, delivery }: MessageProps) {
   const user = message.role === 'user'
   const isAutoReply = user && message.origin === 'coordinatorAutoReply'
   const fromCoordinator = user && (message.origin === 'coordinator' || isAutoReply)
   const coordinatorLabel = isAutoReply ? s('coordinatorAutoReply') : s('coordinator')
   const coordinatorTitle = isAutoReply ? s('coordinatorAutoReply') : s('fromCoordinator')
+  const resolvedImages = useMessageImageURLs(message.images, message.imageError)
+  const inlineImages = useMemo<InlineImageLookup | null>(() => {
+    if (user || resolvedImages.shown.length === 0) return null
+    const byHash = new Map<string, { index: number; name: string }>()
+    resolvedImages.shown.forEach((item, index) => {
+      for (const ref of item.image.refs ?? []) {
+        if (!byHash.has(ref)) byHash.set(ref, { index, name: item.image.name })
+      }
+    })
+    if (byHash.size === 0) return null
+    return {
+      match(href: string) {
+        return byHash.get(imageRefHash(href)) ?? null
+      },
+    }
+  }, [user, resolvedImages.shown])
   // Messages without chat links keep the cached block render.
   const links = allLinks && /switchboard-chat:/i.test(message.text) ? allLinks : null
   // Link and copy labels change with the restore state and the language; the HTML is rebuilt when they do.
@@ -1082,7 +1196,42 @@ const Message = memo(function Message({ message, links: allLinks = null, author 
   const lang = langProp ?? language()
   const hasMermaid = !user && hasMermaidFence(message.text)
   const segments = useMemo(() => (hasMermaid ? splitMarkdownMermaid(message.text) : null), [hasMermaid, message.text])
-  const html = useMemo(() => (user || hasMermaid ? '' : renderMarkdown(message.text, links)), [user, hasMermaid, message.text, labels, links === null, lang])
+  const segmentHtmls = useMemo(
+    () => (segments ? segments.map((segment) => (segment.kind === 'markdown' ? renderMarkdown(segment.text, links, inlineImages) : '')) : null),
+    [segments, links, inlineImages, labels, lang],
+  )
+  const html = useMemo(() => (user || hasMermaid ? '' : renderMarkdown(message.text, links, inlineImages)), [user, hasMermaid, message.text, labels, links === null, inlineImages, lang])
+  const inlineImageIndices = useMemo(() => {
+    if (user || !inlineImages) return undefined
+    const combined = segmentHtmls ? segmentHtmls.join('\n') : html
+    const indices = collectInlineImageIndices(combined)
+    return indices.size > 0 ? indices : undefined
+  }, [user, inlineImages, segmentHtmls, html])
+  const markdownRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const container = markdownRef.current
+    if (!container || !inlineImages) return
+    const slots = container.querySelectorAll<HTMLElement>('[data-inline-image-slot]')
+    slots.forEach((slot) => {
+      const index = Number(slot.dataset.inlineImageSlot)
+      const item = Number.isInteger(index) ? resolvedImages.shown[index] : undefined
+      if (!item) {
+        slot.replaceChildren()
+        return
+      }
+      let img = slot.querySelector<HTMLImageElement>('img.md-inline-img')
+      if (!img) {
+        img = document.createElement('img')
+        img.className = 'md-inline-img'
+        img.draggable = false
+        slot.replaceChildren(img)
+      }
+      img.alt = slot.dataset.inlineImageAlt || item.image.name || s('attachedPhoto')
+      img.onload = () => onImageLoad?.()
+      img.onerror = () => resolvedImages.fail(item.url)
+      if (img.getAttribute('src') !== item.url) img.src = item.url
+    })
+  }, [html, segmentHtmls, inlineImages, resolvedImages.shown, onImageLoad, resolvedImages.fail])
   const [copied, setCopied] = useState(false)
   const copy = () => {
     void navigator.clipboard?.writeText(fromCoordinator ? `${coordinatorLabel}: ${message.text}` : message.text).then(() => {
@@ -1090,6 +1239,10 @@ const Message = memo(function Message({ message, links: allLinks = null, author 
       setTimeout(() => setCopied(false), 1500)
     }, () => {})
   }
+  const openThisMessageImage = useMemo(
+    () => (onOpenImage ? (index: number) => onOpenImage(message.id, index) : undefined),
+    [onOpenImage, message.id],
+  )
   return (
     <article className={'message ' + (user ? 'user' : 'assistant')} data-message-id={message.id}>
       <h3 className="sr-only">{fromCoordinator ? coordinatorLabel : user ? s('you') : author ?? s('agent')}</h3>
@@ -1102,8 +1255,8 @@ const Message = memo(function Message({ message, links: allLinks = null, author 
       {fromCoordinator && <span className="tag message-origin" title={coordinatorTitle} aria-hidden="true">{coordinatorLabel}</span>}
       {user ? (
         <div className="bubble">{userText(message.text, links)}</div>
-      ) : segments ? (
-        <div className="markdown">
+      ) : segments && segmentHtmls ? (
+        <div className="markdown" ref={markdownRef}>
           {segments.map((segment, index) => (
             segment.kind === 'mermaid' ? (
               <MermaidBlock
@@ -1114,14 +1267,22 @@ const Message = memo(function Message({ message, links: allLinks = null, author 
                 lang={lang}
               />
             ) : (
-              <div key={`md-${index}`} dangerouslySetInnerHTML={{ __html: renderMarkdown(segment.text, links) }} />
+              <div key={`md-${index}`} dangerouslySetInnerHTML={{ __html: segmentHtmls[index] }} />
             )
           ))}
         </div>
       ) : (
-        <div className="markdown" dangerouslySetInnerHTML={{ __html: html }} />
+        <div className="markdown" ref={markdownRef} dangerouslySetInnerHTML={{ __html: html }} />
       )}
-      <MessageImages original={original} images={message.images} imageError={message.imageError} onLoad={onImageLoad} />
+      <MessageImages
+        original={original}
+        images={message.images}
+        imageError={message.imageError}
+        onLoad={onImageLoad}
+        hiddenIndices={inlineImageIndices}
+        onOpen={openThisMessageImage}
+        resolved={resolvedImages}
+      />
       {message.truncated && <div className="message-note">{s('messageTruncated')}</div>}
       {delivery}
       <div className="message-tools">

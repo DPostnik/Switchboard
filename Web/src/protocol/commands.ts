@@ -125,9 +125,14 @@ export const uiActionsChatPrefix = 'ui-actions:'
 export const coordinatorChatPrefix = 'coordinator:'
 export const newCoordinatorChat = 'new'
 export const coordinatorStartChat = coordinatorChatPrefix + newCoordinatorChat
+/** Synthetic chat column of a `control` command dismissing a waiting chat prompt. */
+export const chatWaitingPrefix = 'chat-waiting:'
+/** Synthetic chat column of a `control` command answering a waiting chat question option. */
+export const chatAnswerPrefix = 'chat-answer:'
 export const progressRefreshPrefix = 'progress-refresh:'
 export const crossReviewDismissPrefix = 'cross-review-dismiss:'
 export const handoffDismissPrefix = 'handoff-dismiss:'
+export const handoffHiddenChatPrefix = 'handoff-hidden:'
 export const handoffLaunchPrefix = 'handoff-launch:'
 export const handoffPlanAutoPrefix = 'handoff-plan-auto:'
 export const handoffPlanPausePrefix = 'handoff-plan-pause:'
@@ -344,6 +349,14 @@ export const commands = {
   startCoordinator(base: Base, text: string, expectedChatID?: string | null): RemoteCommand {
     return make(base, coordinatorStartChat, 'control', { text: coordinatorStartText(text, expectedChatID) })
   },
+  /** Dismisses a waiting chat prompt (`reply`, `failed`, or `coordinatorPaused`) without sending a message. */
+  dismissChatWaiting(base: Base, chat: string, resolved = true): RemoteCommand {
+    return make(base, chatWaitingPrefix + chat, 'control', { text: JSON.stringify({ action: 'dismiss_chat_waiting', chat, resolved }) })
+  },
+  /** Sends one offered quick-reply option from `TurnCheck.question` to a waiting chat, guarded by `checkedAt`. */
+  answerChatQuestion(base: Base, chat: string, option: string, checkedAt: string): RemoteCommand {
+    return make(base, chatAnswerPrefix + chat, 'control', { text: JSON.stringify({ action: 'answer_chat_question', chat, input: option, digest: checkedAt }) })
+  },
   /** Requests an immediate live progress digest refresh on the Mac for the observed running turn. */
   refreshProgress(base: Base, chat: string, turnID: string): RemoteCommand {
     return make(base, chat, 'queue', { text: progressRefreshPrefix + turnID })
@@ -355,6 +368,12 @@ export const commands = {
   /** Dismisses a staged handoff confirmation card (`HandoffProposal`) on the Mac. */
   dismissHandoff(base: Base, chat: string, proposalID: string): RemoteCommand {
     return make(base, chat, 'queue', { text: handoffDismissPrefix + proposalID })
+  },
+  /** Collapses or expands a staged handoff card (`HandoffProposal`) without dismissing it. */
+  setHandoffHidden(base: Base, chat: string, proposalID: string, hidden: boolean): RemoteCommand {
+    return make(base, handoffHiddenChatPrefix + proposalID, 'control', {
+      text: JSON.stringify({ action: 'set_handoff_hidden', chat, proposalID, hidden }),
+    })
   },
   /** Launches a staged handoff confirmation card (`HandoffProposal`) on the Mac. */
   launchHandoff(base: Base, chat: string, payload: RemoteHandoffLaunch): RemoteCommand {
@@ -536,9 +555,9 @@ export function validateCommand(command: RemoteCommand): void {
     if (total > limits.answersTotalBytes) fail('answers size')
   } else if (answers != null) fail('answers')
   if (kind === 'control') {
-    let action: unknown, input: unknown, chat: unknown
+    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown
     try {
-      ({ action, input, chat } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
+      ({ action, input, chat, proposalID, hidden } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
     } catch {
       fail('control json')
     }
@@ -546,6 +565,10 @@ export function validateCommand(command: RemoteCommand): void {
       || approval != null || turn != null || settings != null || (command.attachment_ids?.length ?? 0) > 0) fail('control')
     if (action === 'start_coordinator' && (command.chat !== coordinatorStartChat || typeof input !== 'string' || input.trim() === ''
       || (chat !== undefined && (typeof chat !== 'string' || chat === '')))) fail('coordinator start')
+    if (action === 'set_handoff_hidden' && (!isValidHandoffID(typeof proposalID === 'string' ? proposalID : null)
+      || command.chat !== handoffHiddenChatPrefix + proposalID
+      || typeof chat !== 'string' || chat === ''
+      || typeof hidden !== 'boolean')) fail('handoff hidden')
   }
   if (kind === 'interrupt' && !turn) fail('interrupt turn')
   if ((kind === 'queue' || kind === 'interrupt') && approval != null) fail('approval')

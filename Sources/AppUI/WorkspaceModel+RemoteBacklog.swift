@@ -3,7 +3,7 @@ import AppTranscript
 import Foundation
 
 /// The backlog autonomy on the web's Overview: the same cards as on the Mac, and the clicks that come back.
-/// Discarding, reverting, full-access launches and the delivery of a branch nobody checked stay on the Mac.
+/// Reverting a build, full-access launches, pushing a local merge, and delivering an unverified branch stay on the Mac.
 extension WorkspaceModel {
     func remoteBacklogCards(projectID: UUID) -> [RemoteBacklogCard] {
         let runtime = autonomyBacklogGrooming, language = L10n.language, other: AppLanguage = language == .russian ? .english : .russian
@@ -52,38 +52,192 @@ extension WorkspaceModel {
         let executor = autonomyBacklogExecutor, category = OverviewCategory(item).rawValue
         switch item {
         case .blocked(_, _, let blockers):
-            return RemoteBacklogCard(id: item.id, category: category, tag: L10n.text("Автономия", "Autonomy", language: language), title: AutonomyBlockerBanner.title(language: language),
+            return RemoteBacklogCard(id: item.id, category: category, tag: L10n.text("Автономия", "Autonomy", language: language), warns: true,
+                                     title: AutonomyBlockerBanner.title(language: language),
                                      detail: blockers.map { $0.localizedDescription(language: language) }.joined(separator: "\n"), digest: "")
         case .notice(_, _, let notice):
-            return RemoteBacklogCard(id: item.id, category: category, tag: L10n.text("Автономия", "Autonomy", language: language),
-                                     title: L10n.text("Готовые ветки ждут тебя", "Finished branches wait for you", language: language), detail: notice.localizedDescription(language: language), digest: "")
+            return RemoteBacklogCard(id: item.id, category: category, tag: L10n.text("Автономия", "Autonomy", language: language), warns: true,
+                                     title: L10n.text("Готовые ветки ждут тебя", "Finished branches wait for you", language: language),
+                                     detail: notice.localizedDescription(language: language), digest: "")
         case .active(let entry):
             // Without the hash the Mac could not tell which version the user confirms.
             let hash = entry.run == nil && entry.reason?.waitsForConfirmation == true ? executor.waiting.first { $0.itemKey == entry.id }?.contentHash : nil
-            return RemoteBacklogCard(id: item.id, category: category, tag: hash == nil ? View.stateTitle(entry.run?.state ?? .queued, language: language) : L10n.text("Ждёт подтверждения", "Needs confirmation", language: language),
-                                     title: entry.title, detail: entry.reason?.localizedDescription(language: language), digest: hash ?? "", actions: hash == nil ? [] : [.confirm],
-                                     busy: entry.run.map { executor.acting.contains($0.runID) } == true ? true : nil, chatID: entry.run?.chatID)
+            let run = entry.run
+            let canStop = run.map { !$0.state.isPastPointOfNoReturn } ?? false
+            let chips = [run?.branch, run?.deliveryMode == .fullCycle ? View.automaticDeliveryTitle(
+                isSwitchboard: project(entry.projectID).map { $0.path == Bundle.main.bundlePath || ChatDirectory.supportsVerifyBuild(projectPath: $0.path) } ?? false,
+                language: language) : nil].compactMap(\.self)
+            let detail = Self.remoteActiveDetail(entry, language: language)
+            return RemoteBacklogCard(id: item.id, category: category,
+                                     tag: hash == nil ? View.stateTitle(run?.state ?? .queued, language: language) : L10n.text("Ждёт подтверждения", "Needs confirmation", language: language),
+                                     warns: hash != nil ? true : nil, title: entry.title, detail: detail, chips: chips,
+                                     digest: hash ?? run?.state.rawValue ?? "", actions: hash == nil ? [] : [.confirm],
+                                     secondaryActions: canStop ? [.stop] : [],
+                                     busy: run.map { executor.acting.contains($0.runID) } == true ? true : nil, chatID: run?.chatID)
         case .ready(let branch):
             let tree = branch.run.candidateTree, canDeliver = branch.canDeliver && branch.isVerified && tree != nil
-            let chips = [branch.run.branch, branch.isStaleBase ? View.staleBaseTitle(language: language) : nil, branch.skippedReview ? View.skippedReviewTitle(language: language) : nil].compactMap(\.self)
-            let detail = !branch.canDeliver ? View.supersededTitle(language: language) : branch.run.unpublishedReason.map { View.unpublishedReason($0, language: language) }
-                ?? (canDeliver ? branch.run.evaluationSummary : L10n.text("Проверки не прошли или не закончились. Прими ветку на Mac.", "The checks did not pass or did not finish. Deliver the branch on the Mac.", language: language))
+            let chips = [
+                branch.run.deliveryMode == .fullCycle ? View.automaticDeliveryTitle(isSwitchboard: branch.isSwitchboard, isWebOnly: branch.isWebOnly, language: language) : nil,
+                branch.run.branch,
+                branch.isStaleBase ? View.staleBaseTitle(language: language) : nil,
+                branch.skippedReview ? View.skippedReviewTitle(language: language) : nil,
+            ].compactMap(\.self)
+            let detail = Self.remoteReadyDetail(branch, language: language)
             return RemoteBacklogCard(id: item.id, category: category, tag: View.verificationTitle(branch.isVerified, language: language),
                                      warns: branch.isVerified ? nil : true, title: branch.title, detail: detail, chips: chips,
-                                     digest: tree ?? "", actions: canDeliver ? [.deliver] : [],
+                                     digest: tree ?? branch.run.state.rawValue, actions: canDeliver ? [.deliver] : [],
+                                     secondaryActions: [.discard],
                                      confirmation: canDeliver ? .init(title: View.confirmTitle(branch, language: language), message: View.confirmMessage(branch, language: language), button: View.confirmButton(branch, language: language)) : nil,
                                      busy: executor.acting.contains(branch.id) ? true : nil, chatID: branch.run.chatID)
         case .unpushed(let merge):
             return RemoteBacklogCard(id: item.id, category: category, tag: L10n.text("Слито локально", "Merged locally", language: language), title: merge.title,
                                      detail: L10n.text("Ветка есть только на этом Mac. Отправь её там.", "The branch is only on this Mac. Push it there.", language: language), chips: [merge.branch], digest: merge.commit)
         case .stopped(let run):
-            let actions: [RemoteBacklogCard.Action] = run.state == .quarantined
-                && (run.quarantineReason == .protectedPathsPredicted || run.quarantineReason == .protectedPathViolation)
-                ? [.coordinator] : (run.state.isRetryable ? [.retry] : [])
-            return RemoteBacklogCard(id: item.id, category: category, tag: View.stateTitle(run.state, language: language), title: executor.title(of: run), detail: View.stopReason(run, language: language),
-                                     chips: run.isSupersededContent ? [View.supersededTitle(language: language)] : [], digest: run.state.rawValue, actions: actions,
+            let (actions, secondary) = Self.remoteStoppedActions(run)
+            let chips = Self.remoteStoppedChips(run, language: language)
+            return RemoteBacklogCard(id: item.id, category: category, tag: View.stateTitle(run.state, language: language),
+                                     warns: run.state == .quarantined ? nil : true, title: executor.title(of: run),
+                                     detail: Self.remoteStoppedDetail(run, language: language), chips: chips,
+                                     digest: Self.remoteStoppedDigest(run), actions: actions, secondaryActions: secondary,
                                      busy: executor.acting.contains(run.runID) ? true : nil, chatID: run.chatID)
         }
+    }
+
+    /// Plain-language status for an active or queued autonomous backlog run.
+    private static func remoteActiveDetail(_ entry: AutonomyBacklogRunsView.ActiveEntry, language: AppLanguage) -> String? {
+        typealias View = AutonomyBacklogRunsView
+        var parts: [String] = []
+        if let reason = entry.reason {
+            parts.append(reason.localizedDescription(language: language))
+        } else if let state = entry.run?.state {
+            switch state {
+            case .preparing:
+                parts.append(L10n.text("Готовится изолированная рабочая копия и ветка.", "Preparing an isolated checkout and branch.", language: language))
+            case .running:
+                parts.append(L10n.text("Агент пишет код и запускает локальные проверки.", "The agent is writing code and running local checks.", language: language))
+            case .queuedForVerify:
+                parts.append(L10n.text("Код написан. Задача ждёт очереди на автоматическую проверку.", "Code is written. Waiting for its turn in automatic checks.", language: language))
+            case .verifying:
+                parts.append(L10n.text("Код написан. Идут сборка и тесты.", "Code is written. Running build and tests.", language: language))
+            case .queuedForEvaluation:
+                parts.append(L10n.text("Проверки прошли. Ждёт независимой проверки изменений.", "Checks passed. Waiting for independent review of the changes.", language: language))
+            case .evaluating:
+                parts.append(L10n.text("Проверки прошли. Идёт независимая проверка изменений.", "Checks passed. Running independent review of the changes.", language: language))
+            case .awaitingWindow:
+                parts.append(View.drainNote(language: language))
+            case .installing:
+                parts.append(L10n.text("Код проверен. Устанавливается новая сборка для наблюдения.", "Code verified. Installing the new build for observation.", language: language))
+            case .restartIssued:
+                parts.append(L10n.text("Перезапуск приложения в новую сборку.", "Restarting the app into the new build.", language: language))
+            case .postRestartSoak:
+                parts.append(L10n.text("Новая сборка запущена. Идёт наблюдение перед автоматической публикацией.", "The new build is running. Observing before automatic publication.", language: language))
+            case .publishing:
+                parts.append(L10n.text("Проверки пройдены. Изменения публикуются в main автоматически.", "Checks passed. Publishing changes to main automatically.", language: language))
+            case .queued, .queuedCapacityWait:
+                parts.append(L10n.text("Задача в очереди и начнётся автоматически, когда освободится слот.", "Queued and starts automatically when a slot is free.", language: language))
+            case .queuedConflict:
+                parts.append(L10n.text("Задача ждёт завершения другой задачи, которая меняет те же файлы.", "Waiting for another task that changes the same files.", language: language))
+            case .queuedQuotaWait:
+                parts.append(L10n.text("Задача ждёт восстановления лимита и продолжится автоматически.", "Waiting for quota to reset; it will continue automatically.", language: language))
+            default:
+                break
+            }
+        }
+        if entry.run?.suppressHostClose == true {
+            parts.append(View.keepsItemNote(language: language))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n")
+    }
+
+    /// Plain-language status for a finished branch: whether code is verified, auto-merging, or why it waits.
+    private static func remoteReadyDetail(_ branch: AutonomyBacklogExecutor.ReadyBranch, language: AppLanguage) -> String {
+        typealias View = AutonomyBacklogRunsView
+        var parts: [String] = []
+        if !branch.canDeliver {
+            parts.append(View.supersededTitle(language: language))
+        } else if !branch.isVerified {
+            parts.append(L10n.text("Код написан, но проверки не прошли или не закончились. Прими ветку на Mac или удали её.",
+                                   "Code is written, but checks did not pass or finish. Deliver on the Mac or discard it.", language: language))
+        } else if let reason = branch.run.unpublishedReason {
+            parts.append(View.unpublishedReason(reason, language: language))
+        } else if let wait = branch.mergeWait {
+            parts.append(View.mergeWaitNote(wait, language: language))
+        } else if branch.run.deliveryMode == .fullCycle {
+            parts.append(L10n.text("Код написан и проверен. Ветка сольётся и опубликуется автоматически.",
+                                   "Code is written and verified. This branch merges and publishes automatically.", language: language))
+        } else {
+            parts.append(L10n.text("Код написан и проверен; ветка готова к слиянию.",
+                                   "Code is written and verified; the branch is ready to merge.", language: language))
+        }
+        if branch.canDeliver, branch.isVerified, let summary = branch.run.evaluationSummary, !summary.isEmpty {
+            parts.append(View.reviewNote(summary, language: language))
+        }
+        if let detail = branch.run.lastFailureDetail, !detail.isEmpty {
+            parts.append(View.failureNote(detail, language: language))
+        }
+        return parts.joined(separator: "\n")
+    }
+
+    private static let nonAutoFixReasons: Set<AutonomyBacklogQuarantineReason> = [
+        .protectedPathsPredicted, .protectedPathViolation, .cloneTampered, .unsafeFiles,
+    ]
+    private static let policyBlockedPublishReasons: Set<AutonomyBacklogQuarantineReason> = [
+        .protectedPathsPredicted, .protectedPathViolation, .cloneTampered, .unsafeFiles, .directChangelogEdit,
+    ]
+
+    private static func remoteStoppedActions(_ run: AutonomyBacklogRun) -> (primary: [RemoteBacklogCard.Action], secondary: [RemoteBacklogCard.Action]) {
+        switch run.state {
+        case .publishedClosePending:
+            return ([.closePending], [])
+        case .installedUnpublished:
+            return run.revertNonce == nil ? ([.retryPublish], [.discard]) : ([], [])
+        case .quarantined:
+            if run.quarantineReason == .protectedPathsPredicted || run.quarantineReason == .protectedPathViolation {
+                return ([.coordinator], [.discard])
+            }
+            let primary: RemoteBacklogCard.Action = run.quarantineReason.map(nonAutoFixReasons.contains) == true ? .retry : .fixMerge
+            return ([primary], [.discard])
+        case .cancelled:
+            return ([.retry], [.discard])
+        default:
+            return ([], [])
+        }
+    }
+
+    private static func remoteStoppedChips(_ run: AutonomyBacklogRun, language: AppLanguage) -> [String] {
+        var chips: [String] = []
+        if run.state == .quarantined {
+            chips.append(run.clonePath != nil
+                ? L10n.text("Код в рабочей копии", "Code in checkout", language: language)
+                : L10n.text("Код не написан", "No code written", language: language))
+        }
+        if let branch = run.branch, !branch.isEmpty { chips.append(branch) }
+        if run.isSupersededContent { chips.append(AutonomyBacklogRunsView.supersededTitle(language: language)) }
+        return chips
+    }
+
+    /// Plain-language status for a stopped run: why it failed or cannot be published, plus error/review details.
+    private static func remoteStoppedDetail(_ run: AutonomyBacklogRun, language: AppLanguage) -> String {
+        typealias View = AutonomyBacklogRunsView
+        var parts = [View.stopReason(run, language: language)]
+        if run.state == .quarantined, let reason = run.quarantineReason, policyBlockedPublishReasons.contains(reason) {
+            parts.append(L10n.text("Изменения нельзя опубликовать автоматически.", "These changes cannot be published automatically.", language: language))
+        }
+        if let detail = run.lastFailureDetail, !detail.isEmpty {
+            parts.append(View.failureNote(detail, language: language))
+        }
+        if run.state == .quarantined, let summary = run.evaluationSummary, !summary.isEmpty {
+            parts.append(View.reviewNote(summary, language: language))
+        }
+        if run.state == .installedUnpublished, run.suppressHostClose {
+            parts.append(View.keepsItemNote(language: language))
+        }
+        return parts.joined(separator: "\n")
+    }
+
+    private static func remoteStoppedDigest(_ run: AutonomyBacklogRun) -> String {
+        [run.state.rawValue, run.quarantineReason?.rawValue ?? run.unpublishedReason ?? "", run.revertNonce == nil ? "" : "reverting"]
+            .filter { !$0.isEmpty }.joined(separator: ":")
     }
 
     /// A click counts only for a card that the Mac would show now, in the version that the user saw, with an action that it offers.
@@ -92,7 +246,7 @@ extension WorkspaceModel {
         guard let id = control.card, !id.isEmpty, command.chat == RemoteControl.backlogChatPrefix + id, let action = control.cardAction.flatMap(RemoteBacklogCard.Action.init),
               let project = state.projects.first(where: { $0.id.uuidString == command.project && !$0.isRemoved }), state.remoteProjectIDs.contains(command.project),
               let card = remoteBacklogCards(projectID: project.id).first(where: { $0.id == id }), card.digest == control.digest,
-              card.actions.contains(action.rawValue), card.busy != true else { throw RemoteFailure.invalidCommand }
+              (card.actions + (card.secondaryActions ?? [])).contains(action.rawValue), card.busy != true else { throw RemoteFailure.invalidCommand }
         let work = try remoteBacklogWork(id, action, control, project: project.id)
         runtime.remoteActionErrors[id] = nil
         runtime.remoteActionsUnderWay.insert(id)
@@ -101,8 +255,8 @@ extension WorkspaceModel {
             runtime.remoteActionErrors[id] = error?.localizedDescription
         }
         AppLog.remote.notice("Remote client acts on a backlog card: \(action.rawValue, privacy: .public)")
-        // A delivery builds and checks for minutes; the card reports its end.
-        if action == .deliver {
+        // A delivery or publish builds and checks for minutes; the card reports its end.
+        if action == .deliver || action == .retryPublish {
             Task { do { try await work(); finish(nil) } catch { finish(error) } }
             return "submitted"
         }
@@ -132,9 +286,16 @@ extension WorkspaceModel {
         }
         switch (AutonomyBacklogRunsView.items(model: self, executor: executor, projectID: project).first { $0.id == id }, action) {
         case (.active(let entry)?, .confirm): return { try await executor.confirmWaitingItem(entry.id) }
+        case (.active(let entry)?, .stop):
+            guard let run = entry.run, !run.state.isPastPointOfNoReturn else { throw RemoteFailure.invalidCommand }
+            return { await executor.stopRun(run.runID) }
         case (.ready(let branch)?, .deliver): return { try await AutonomyBacklogRunsView.deliver(branch, confirmed: true, executor: executor) }
-        case (.stopped(let run)?, .retry): return { try await executor.retryRun(run.runID) }
+        case (.ready(let branch)?, .discard): return { try await executor.discardRun(branch.id) }
+        case (.stopped(let run)?, .retry), (.stopped(let run)?, .fixMerge): return { try await executor.retryRun(run.runID) }
         case (.stopped(let run)?, .coordinator): return { _ = try await executor.routeQuarantinedRunToCoordinator(run.runID) }
+        case (.stopped(let run)?, .closePending): return { try await executor.closeBacklogItemPending(run.runID) }
+        case (.stopped(let run)?, .retryPublish): return { try await executor.retryUnpublishedPublish(run.runID) }
+        case (.stopped(let run)?, .discard): return { try await executor.discardRun(run.runID) }
         default: throw RemoteFailure.invalidCommand
         }
     }

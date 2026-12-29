@@ -158,12 +158,15 @@ enum HandoffModelValidationOutcome: Equatable {
         state.handoffPlanControls = controls
     }
 
-    /// Plans whose auto-advance is on and not paused; `PlannedRestartIntent` carries them over a restart.
+    /// Plans whose auto-advance is active (or paused only because a restart is pending); `PlannedRestartIntent` carries them over a restart.
     func activeAutoAdvancePlanIDsForPlannedRestart() -> [String] {
         (state.handoffPlanControls ?? [:]).filter { Self.isAutoAdvanceActive($0.value) }.map { $0.key.lowercased() }.sorted()
     }
     private static func isAutoAdvanceActive(_ control: HandoffPlanControl) -> Bool {
-        control.autoAdvanceEnabled && control.pausedReason == nil && !control.isWithdrawn && control.finishedAt == nil
+        control.autoAdvanceEnabled
+            && (control.pausedReason == nil || control.pausedReason == .restartPending)
+            && !control.isWithdrawn
+            && control.finishedAt == nil
     }
 
     private static let unexpectedRestartCodePrefix = "plan.unexpected_restart."
@@ -242,7 +245,7 @@ enum HandoffModelValidationOutcome: Equatable {
                 let stepKey = ref.stepID.lowercased()
                 guard let control = controls[planKey] ?? controls[ref.planID],
                       control.autoAdvanceEnabled,
-                      control.pausedReason == nil,
+                      control.pausedReason == nil || control.pausedReason == .restartPending,
                       control.cancelledAt == nil,
                       control.finishedAt == nil else {
                     continue
@@ -320,7 +323,7 @@ enum HandoffModelValidationOutcome: Equatable {
                     changed = true
                 }
             } else if control.autoAdvanceEnabled,
-                      control.pausedReason == nil,
+                      control.pausedReason == nil || control.pausedReason == .restartPending,
                       control.cancelledAt == nil,
                       control.finishedAt == nil {
                 if intendedPlanIDs.contains(planKey) {
@@ -336,6 +339,11 @@ enum HandoffModelValidationOutcome: Equatable {
                         changed = true
                         AppLog.lifecycle.notice("Handoff plan \(planKey, privacy: .public) auto-advance paused (.appRestarted): a step failed or its launch is uncertain")
                     } else {
+                        if control.pausedReason == .restartPending {
+                            control.pausedReason = nil
+                            control.pausedDetail = nil
+                            changed = true
+                        }
                         if survivingPlanRequesters[planKey] == nil {
                             survivingPlanRequesters[planKey] = activeChats.first {
                                 !$0.isScheduledRecord && $0.handoffPlanRef?.planID.lowercased() == planKey && normalizedRestartChatIDs.contains($0.id.lowercased())
@@ -346,6 +354,11 @@ enum HandoffModelValidationOutcome: Equatable {
                         AppLog.lifecycle.notice("Handoff plan \(planKey, privacy: .public) auto-advance survived planned restart")
                     }
                 } else if let requesterChatID = survivingPlanRequesters[planKey] {
+                    if control.pausedReason == .restartPending {
+                        control.pausedReason = nil
+                        control.pausedDetail = nil
+                        changed = true
+                    }
                     AppLog.lifecycle.notice("Handoff plan \(planKey, privacy: .public) auto-advance survived planned restart via chat \(requesterChatID, privacy: .public)")
                 } else {
                     control.pausedReason = .appRestarted
@@ -365,13 +378,28 @@ enum HandoffModelValidationOutcome: Equatable {
         return survivingPlanRequesters
     }
 
-    /// No step has an uncertain launch, and no step's chat ended its last turn with an error or an unknown result.
+    /// No step has an uncertain launch, and no active step's current chat ended its last turn with an error or an unknown result.
+    /// Skipped steps, manually completed steps, and archived/replaced chats of earlier attempts do not block a clean restart.
     private func isAtCleanStepBoundary(planKey: String, control: HandoffPlanControl) -> Bool {
-        !control.stepLaunchStates.values.contains { $0 == .launching || $0 == .uncertain }
-            && !state.chats.contains { chat in
-                chat.handoffPlanRef?.planID.lowercased() == planKey && !chat.isWakeupAudit
-                    && (chat.lastTurnFailed == true || chat.lastTurnOutcome == .failed || chat.lastTurnOutcome == .uncertain)
+        guard !control.stepLaunchStates.values.contains(where: { $0 == .launching || $0 == .uncertain }) else {
+            return false
+        }
+        if let plan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory) {
+            for step in plan.steps {
+                let stepKey = step.id.lowercased()
+                if control.skippedStepIDs.contains(stepKey) || control.skippedStepIDs.contains(step.id) { continue }
+                if control.manualStepCompletions[stepKey] != nil || control.manualStepCompletions[step.id] != nil { continue }
+                guard let chat = stepChat(step, of: plan), !chat.isWakeupAudit else { continue }
+                if chat.lastTurnFailed == true || chat.lastTurnOutcome == .failed || chat.lastTurnOutcome == .uncertain {
+                    return false
+                }
             }
+            return true
+        }
+        return !state.chats.contains { chat in
+            !chat.isArchived && chat.handoffPlanRef?.planID.lowercased() == planKey && !chat.isWakeupAudit
+                && (chat.lastTurnFailed == true || chat.lastTurnOutcome == .failed || chat.lastTurnOutcome == .uncertain)
+        }
     }
 
     private func plannedRestartDrift(planKey: String, control: HandoffPlanControl) -> (reason: HandoffPlanPauseReason, detail: String?)? {

@@ -1315,7 +1315,13 @@ extension AutonomyVerificationFailure {
                 throw Halt.quarantine(.narrowAccessRequired)
             }
         }
-        let decision = await decide(first, project, effort: spec?.effort)
+        let isVisualTask = VisualTaskRouting.matches(
+            title: found.item.title,
+            details: found.item.details,
+            summary: spec?.summary,
+            files: spec?.predictedFiles ?? []
+        )
+        let decision = await decide(first, project, effort: spec?.effort, isVisualTask: isVisualTask)
         try requireGoing(id)
         guard let route = decision.route, let modelName = route.model else {
             let refusal = decision.refusal ?? .noApprovedRoute
@@ -1416,18 +1422,31 @@ extension AutonomyVerificationFailure {
     }
 
     /// `AutonomyLaunchGate` with what the app knows now. A new refusal leaves one row in the ledger.
-    private func decide(_ run: Run, _ project: Project, effort: String?) async -> AutonomyLaunchGate.Decision {
+    private func decide(_ run: Run, _ project: Project, effort: String?, isVisualTask: Bool = false) async -> AutonomyLaunchGate.Decision {
         let used = Set(model.state.chats.filter { $0.projectID == project.id && !$0.isCoordinator && !$0.isWakeupAudit }.compactMap { $0.nativeSession?.connection.agent })
+        let visualSettings = model.state.resolvedVisualTaskRouting
         let routes = model.agentIDs.compactMap { agent -> AutonomyLaunchGate.BacklogRoute? in
             let status = model.agentState(agent)
             guard status.connected, status.authenticated, model.client(agent) != nil else { return nil }
-            let choice = model.resolveValidatedHandoffModelAndEffort(agent: agent, model: nil, effort: reasoningEffort(effort, agent, project), project: project.id)
+            let preferredModel: String?
+            if let target = VisualTaskRouting.preferredModel(for: agent.agent, settings: visualSettings, matchesVisualTask: isVisualTask),
+               status.models.isEmpty || status.models.contains(where: { $0.id == target }) {
+                preferredModel = target
+            } else {
+                preferredModel = nil
+            }
+            let choice = model.resolveValidatedHandoffModelAndEffort(agent: agent, model: preferredModel, effort: reasoningEffort(effort, agent, project), project: project.id)
             return .init(agent: agent, model: choice.model, effort: choice.effort)
         }
         let attempts = await attempts(run), unknownLaunches = try? await intake.ledger.unknownQuotaLaunches()
         await model.loadQuotaMemory()
+        let order = VisualTaskRouting.providerOrder(
+            base: AutonomyQuotaRouter.order(model.state.autonomyProviderOrder),
+            settings: visualSettings,
+            matchesVisualTask: isVisualTask
+        )
         let decision = await AutonomyLaunchGate.evaluateBacklog(
-            routes: routes, chatAgents: used, order: AutonomyQuotaRouter.order(model.state.autonomyProviderOrder), now: model.coordinatorAutomation.clock(),
+            routes: routes, chatAgents: used, order: order, now: model.coordinatorAutomation.clock(),
             project: { model.project(project.id) },
             conditions: { .init(state: model.state, liveSlots: model.autonomousSlotsInUse(backlogRun: run.runID), realAttempts: attempts, reserveSlotForSeriousIncident: reservesSlot,
                                 unknownQuotaLaunches: unknownLaunches) },
@@ -1876,6 +1895,7 @@ extension AutonomyVerificationFailure {
             }
         }
         guard next() != nil else { return }
+        guard !model.isHostHealthPaused else { return lookAgain(after: min(retryInterval, 30)) }
         guard model.autonomousSlotsInUse() < model.state.resolvedMaxConcurrentAutonomousWorkers, await heavyTasks() < 2 else { return lookAgain(after: min(retryInterval, 30)) }
         guard checkTask == nil, !isStopping, let run = next() else { return }
         checkedProject = run.projectID

@@ -17,6 +17,43 @@ export interface ChatLinkRender {
   inline?: boolean
 }
 
+export interface InlineImageLookup {
+  /** Matches a Markdown image/link target against host-delivered images for this message. */
+  match(href: string): { index: number; name: string } | null
+}
+
+/** Opaque 16-char lowercase hex FNV-1a 64-bit hash of a normalized Markdown target.
+ *  Matches Swift `RemoteMessageImage.refHash(_:)` byte-for-byte. */
+export function imageRefHash(source: string): string {
+  let normalized = source.trim()
+  if (normalized.startsWith('<') && normalized.endsWith('>') && normalized.length >= 2) {
+    normalized = normalized.slice(1, -1).trim()
+  }
+  try {
+    normalized = decodeURIComponent(normalized)
+  } catch {
+    // Keep raw string when percent-encoding is malformed.
+  }
+  const bytes = new TextEncoder().encode(normalized)
+  let hash = 0xcbf29ce484222325n
+  for (const byte of bytes) {
+    hash ^= BigInt(byte)
+    hash = BigInt.asUintN(64, hash * 0x100000001b3n)
+  }
+  return hash.toString(16).padStart(16, '0')
+}
+
+/** Extracts indices of host-delivered images already rendered inline in Markdown HTML. */
+export function collectInlineImageIndices(html: string): Set<number> {
+  const indices = new Set<number>()
+  const re = /data-inline-image-slot="(\d+)"/g
+  let match: RegExpExecArray | null
+  while ((match = re.exec(html)) !== null) {
+    indices.add(Number(match[1]))
+  }
+  return indices
+}
+
 function openChatButton(id: string, label: string): string {
   return `<button type="button" class="chat-open" data-restore="${escapeHTML(id)}" title="${escapeHTML(s('open'))}">${label}</button>`
 }
@@ -30,6 +67,7 @@ function chatLinkHTML(id: string, label: string, links: ChatLinkRender): string 
 
 /** Per-render options; parsing is synchronous, so a module slot is safe. */
 let chatLinks: ChatLinkRender | null = null
+let inlineImages: InlineImageLookup | null = null
 
 const marked = new Marked({ gfm: true, breaks: false, async: false })
 marked.use({
@@ -53,15 +91,28 @@ marked.use({
       return escapeHTML(token.text)
     },
     link(token: Tokens.Link) {
-      if (!token.href.trim().toLowerCase().startsWith(chatLinkScheme)) return false
-      // A reference in inline code inside this link must not become a nested button.
-      const links = chatLinks
-      chatLinks = null
-      const label = this.parser.parseInline(token.tokens)
-      chatLinks = links
-      const id = chatLinkID(token.href)
-      if (!id || !chatLinks) return `<span class="chat-link">${label}</span>`
-      return chatLinkHTML(id, label, chatLinks)
+      if (token.href.trim().toLowerCase().startsWith(chatLinkScheme)) {
+        // A reference in inline code inside this link must not become a nested button.
+        const links = chatLinks
+        chatLinks = null
+        const label = this.parser.parseInline(token.tokens)
+        chatLinks = links
+        const id = chatLinkID(token.href)
+        if (!id || !chatLinks) return `<span class="chat-link">${label}</span>`
+        return chatLinkHTML(id, label, chatLinks)
+      }
+      const matchedImage = inlineImages?.match(token.href) ?? null
+      if (matchedImage) {
+        const links = chatLinks
+        const images = inlineImages
+        chatLinks = null
+        inlineImages = null
+        const label = this.parser.parseInline(token.tokens)
+        chatLinks = links
+        inlineImages = images
+        return `<button type="button" class="md-image-link" data-inline-image="${matchedImage.index}" title="${escapeHTML(s('openImage'))}">${label}</button>`
+      }
+      return false
     },
     // Agents often cite chats in inline code.
     codespan(token: Tokens.Codespan) {
@@ -77,8 +128,18 @@ marked.use({
         + `<button type="button" class="code-copy" data-copy="1">${escapeHTML(s('copy'))}</button></div>`
         + `<pre><code>${escapeHTML(text)}</code></pre></div>\n`
     },
-    // Remote images are not loaded: shown as a link.
+    // Host-delivered local images render inline via safe placeholder slots; remote images stay links.
     image(token: Tokens.Image) {
+      const matched = inlineImages?.match(token.href) ?? null
+      if (matched) {
+        const alt = token.text.trim()
+        const label = alt || matched.name || s('attachedPhoto')
+        const caption = alt ? `<span class="md-image-caption">${escapeHTML(alt)}</span>` : ''
+        return `<span class="md-image-wrap">`
+          + `<button type="button" class="md-image-button" data-inline-image="${matched.index}" aria-label="${escapeHTML(label)}" title="${escapeHTML(s('zoomImage'))}">`
+          + `<span class="md-image-slot" data-inline-image-slot="${matched.index}" data-inline-image-alt="${escapeHTML(label)}"></span>`
+          + `</button>${caption}</span>`
+      }
       const text = escapeHTML(token.text || token.href)
       return /^https?:/i.test(token.href) ? `<a href="${escapeHTML(token.href)}">${text}</a>` : text
     },
@@ -138,13 +199,15 @@ function wrapTablesAndSanitize(html: string): string {
   return purifier().sanitize(wrapped, SANITIZE_OPTIONS)
 }
 
-/** Uncached full-document Markdown render; used as fallback for def/html/footnotes/chatLinks and for differential tests. */
-export function renderMarkdownFull(text: string, links: ChatLinkRender | null = null): string {
+/** Uncached full-document Markdown render; used as fallback for def/html/footnotes/chatLinks/inlineImages and for differential tests. */
+export function renderMarkdownFull(text: string, links: ChatLinkRender | null = null, images: InlineImageLookup | null = null): string {
   chatLinks = links
+  inlineImages = images
   try {
     return wrapTablesAndSanitize(marked.parse(text) as string)
   } finally {
     chatLinks = null
+    inlineImages = null
   }
 }
 
@@ -176,10 +239,10 @@ function needsFullRender(text: string, tokens: ReturnType<Marked['lexer']>): boo
   return false
 }
 
-export function renderMarkdown(text: string, links: ChatLinkRender | null = null): string {
+export function renderMarkdown(text: string, links: ChatLinkRender | null = null, images: InlineImageLookup | null = null): string {
   if (!text) return ''
-  // Dynamic archive-search restore buttons depend on live command state; skip block cache.
-  if (links !== null) return renderMarkdownFull(text, links)
+  // Dynamic archive-search restore buttons and message-scoped inline images skip the shared block cache.
+  if (links !== null || images !== null) return renderMarkdownFull(text, links, images)
 
   const tokens = marked.lexer(text)
   if (needsFullRender(text, tokens)) return renderMarkdownFull(text, null)

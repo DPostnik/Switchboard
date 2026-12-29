@@ -175,6 +175,47 @@ import AppCore
     #expect(restart.continuationChatIDs.isEmpty)
 }
 
+@Test(.tags(.critical)) @MainActor func registerContinuationQueuesChatsOnlyWhileRestartIsPending() async {
+    let project = UUID()
+    let active = Chat(id: "active-chat", projectID: project, title: "Active", model: "")
+    var archived = Chat(id: "archived-chat", projectID: project, title: "Archived", model: "")
+    archived.archived = true
+    let chats = [active, archived]
+    let model = WorkspaceModel(), delegate = AppDelegate()
+    delegate.model = model
+    let restart = delegate.restart
+    restart.start(delegate: delegate)
+
+    // Without a pending restart, nothing is queued and no restart is started.
+    restart.registerContinuation(chatID: active.id, chats: chats)
+    #expect(!restart.requested && restart.continuationChatIDs.isEmpty && model.restartWaitingChatIDs.isEmpty)
+
+    // While an autonomous restart is pending, registering a chat queues it without replacing the restart kind.
+    let autonomous = AutonomousRestart(bootNonce: "nonce-1", incidentID: nil, batchID: "b1", treeSHA: "tree", bundleSHA256: "sha")
+    #expect(restart.enqueueAutonomousRestart(autonomous))
+    let firstTime = Date()
+    restart.registerContinuation(chatID: active.id, chats: chats, now: firstTime)
+    restart.registerContinuation(chatID: active.id, chats: chats, now: firstTime.addingTimeInterval(30))
+    restart.registerContinuation(chatID: archived.id, chats: chats, now: firstTime)
+    restart.registerContinuation(chatID: "missing-chat", chats: chats, now: firstTime)
+    #expect(restart.kind == .autonomousWatchdog(autonomous))
+    #expect(restart.continuationChatIDs == [active.id] && model.restartWaitingChatIDs == [active.id])
+    #expect(restart.continuationTitles == [active.id: "Active"])
+    #expect(restart.continuationRequestedAt[active.id] == firstTime)
+
+    restart.cancel()
+    #expect(restart.continuationChatIDs.isEmpty && model.restartWaitingChatIDs.isEmpty)
+
+    // Terminating ignores late registrations.
+    restart.enqueueRestart()
+    restart.terminating = true
+    restart.registerContinuation(chatID: active.id, chats: chats)
+    #expect(restart.continuationChatIDs.isEmpty)
+    restart.terminating = false
+    restart.cancel()
+    await model.shutdown()
+}
+
 @Test(.tags(.critical)) @MainActor func restartContinuationIsDeliveredToEveryRequestingChat() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

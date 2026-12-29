@@ -243,6 +243,19 @@ class BoundaryTests(unittest.TestCase):
             with self.assertRaisesRegex(self.deferred, 'heavy jobs 2'):
                 self.preflight(load, two)
 
+    def test_syspolicyd_crash_loop_defers_preflight(self):
+        with tempfile.TemporaryDirectory() as directory:
+            reports = Path(directory) / 'reports'
+            reports.mkdir()
+            fixture = Path(directory) / 'last-fixture.txt'
+            fixture.write_text('/tmp/suite/fake-codex\n')
+            for idx in range(3):
+                (reports / f'syspolicyd-2026-12-28-150{idx}00.ips').write_text('{}')
+            with patch.object(module, 'DIAGNOSTIC_REPORTS_DIR', reports), \
+                 patch.object(module, 'LAST_FIXTURE_FILE', fixture):
+                with self.assertRaisesRegex(self.deferred, 'syspolicyd crashed 3 times.*suite/fake-codex'):
+                    self.preflight(1.0, lambda argv, **kwargs: '')
+
     def test_high_load_alone_never_defers(self):
         one = lambda argv, **kwargs: '1 python3 scripts/swift-task.py build\n'
         for ps in (lambda argv, **kwargs: '', one):

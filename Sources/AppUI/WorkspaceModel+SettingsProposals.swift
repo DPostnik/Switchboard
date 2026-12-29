@@ -294,4 +294,15 @@ import AgentContract
         stopCodingWorkers(forProject: id, reason: .permissionRevoked)
         persist()
     }
+
+    var visualTaskRoutingSettings: VisualTaskRoutingSettings {
+        state.resolvedVisualTaskRouting
+    }
+
+    func updateVisualTaskRoutingSettings(_ settings: VisualTaskRoutingSettings) {
+        let clamped = settings.clamped
+        guard state.resolvedVisualTaskRouting != clamped else { return }
+        state.visualTaskRouting = clamped
+        persist()
+    }
 }

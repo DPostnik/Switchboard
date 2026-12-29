@@ -210,3 +210,34 @@ enum KeychainPresence {
                              kSecAttrAccount as String: account, kSecMatchLimit as String: kSecMatchLimitOne] as CFDictionary, nil)
     }
 }
+
+/// Runs blocking Security framework (`SecItem*`) calls on a dedicated concurrent queue so a macOS
+/// Keychain password or ACL prompt never blocks `@MainActor`, an actor executor, or Swift's
+/// cooperative thread pool.
+public enum KeychainOffMain {
+    private static let queue = DispatchQueue(
+        label: "switchboard.keychain",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    public static func run<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: work())
+            }
+        }
+    }
+
+    public static func run<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do {
+                    continuation.resume(returning: try work())
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+}

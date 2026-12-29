@@ -4,6 +4,16 @@
 # interpreter. macOS assesses every freshly written executable on first exec
 # (syspolicyd, including an online notarization lookup); in a parallel test run
 # those assessments queue up for longer than the adapters' process deadlines.
+_sb_fixture_file="${SWITCHBOARD_LAST_FIXTURE_FILE:-${HOME:+$HOME/Library/Caches/Switchboard/last-fixture.txt}}"
+if [ -n "$_sb_fixture_file" ]; then
+  case "$_sb_fixture_file" in
+    */*)
+      _sb_fixture_dir="${_sb_fixture_file%/*}"
+      [ -d "$_sb_fixture_dir" ] || mkdir -p "$_sb_fixture_dir" 2>/dev/null || true
+      ;;
+  esac
+  printf '%s\n' "$0" > "$_sb_fixture_file" 2>/dev/null || true
+fi
 script="$0.fixture"
 IFS= read -r first < "$script" || exit 127
 case $first in

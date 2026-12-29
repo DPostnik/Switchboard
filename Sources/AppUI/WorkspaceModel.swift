@@ -89,6 +89,10 @@ struct ChatRunState: Equatable {
     let mobileRemote = MobileRemoteHost()
     /// Stops processes that chats leave behind (labelled through the launch environment).
     let orphanProcesses = OrphanProcessController()
+    /// Watches `/Library/Logs/DiagnosticReports/syspolicyd-*.ips` for crash loops (`HostHealthWatching`).
+    let hostHealthWatcher = HostHealthWatcher()
+    @Published var hostHealthAlert: HostHealthAlert?
+    var isHostHealthPaused: Bool { hostHealthAlert != nil }
     /// Wall-clock checks for armed "continue after limit reset" requests (`LimitResumeScheduling`).
     let limitResumeClock = LimitResumeClock()
     let scheduledQuota = ScheduledQuotaState()
@@ -486,6 +490,8 @@ struct ChatRunState: Equatable {
     lazy var autonomyDeployment = AutonomyDeploymentCoordinator(model: self)
     /// Starts a restart into a self-made build; false when another one waits. Set by the app delegate.
     var requestAutonomousWatchdogRestart: ((AutonomousRestart) -> Bool)?
+    /// Registers a chat to be automatically continued after the currently pending restart completes. Set by the app delegate.
+    var registerRestartContinuation: ((String) -> Void)?
     /// Why the last installation of the watchdog failed; shown in Settings.
     @Published var autonomyWatchdogError: String?
     var turnTriageOverride: (@MainActor (Chat) async -> TurnTriage.Outcome)?
@@ -1030,9 +1036,9 @@ struct ChatRunState: Equatable {
             }
         }
         // Sign the cookie-import consent files off-main once, when the signing key is first created (audit H2).
-        chromePolicyReadyTask = Task.detached(priority: .utility) {
+        chromePolicyReadyTask = Task(priority: .utility) {
             do {
-                let signed = try ChromeSessionImportPolicy.adoptExistingPolicies()
+                let signed = try await ChromeSessionImportPolicy.adoptExistingPoliciesAsync()
                 if !signed.isEmpty { AppLog.browser.notice("Signed \(signed.count, privacy: .public) existing cookie-import permission files") }
             } catch { AppLog.browser.error("Could not sign cookie-import permission files: \(error.localizedDescription, privacy: .public)") }
         }
@@ -1078,6 +1084,7 @@ struct ChatRunState: Equatable {
         step("state"); startBrowserActivityMonitor()
         if isAppBundle {
             orphanProcesses.start()
+            startHostHealthWatcher()
             let activeBrowserSessions = Set(state.chats.filter { !$0.isArchived }.compactMap { $0.nativeSession.map(BrowserProfileStore.key) })
             Task.detached(priority: .utility) {
                 let dropped = DroppedFiles.sweep()
@@ -2518,7 +2525,7 @@ struct ChatRunState: Equatable {
             if scheduledRun == nil && handoffContext == nil { noteChatReferences(chatID: id, text: text) }
             if let scheduledBrowserImport, scheduledRun != nil, state.browserEnabled == true {
                 let session = try sessionForChat(id)
-                try ScheduledBrowserImport.install(scheduledBrowserImport, session: session, browserEnabled: state.browserEnabled == true)
+                try await ScheduledBrowserImport.installAsync(scheduledBrowserImport, session: session, browserEnabled: state.browserEnabled == true)
                 if let resources = Bundle.main.resourceURL {
                     let limit = UserDefaults.standard.object(forKey: "parallelBrowserLimit") as? Int ?? 2
                     let preflight = await Task.detached {
@@ -2608,13 +2615,21 @@ struct ChatRunState: Equatable {
             } else if reviewChat != nil { throw CancellationError() }
             let targetConnection = threadID.flatMap { connectionOfChat($0) } ?? newConnection
             let targetRoleID = chat(id)?.resolvedRole(in: project, catalog: roleCatalog).id ?? project.chatRole(roleCatalog).id
+            let isInteractiveChat = scheduledRun == nil && chat(id)?.chatSearch != true
             let codingWorkerTarget = codingWorkerTargetLabel(
                 chatID: id,
                 connection: targetConnection,
                 project: project,
                 roleID: targetRoleID,
                 useSubagents: useSubagents,
-                isInteractive: scheduledRun == nil && chat(id)?.chatSearch != true && chat(id)?.isStrictReader != true
+                isInteractive: isInteractiveChat && chat(id)?.isStrictReader != true
+            )
+            let visualRouting = visualRoutingGuidance(
+                connection: targetConnection,
+                isCoordinator: chat(id)?.isCoordinator == true,
+                useSubagents: useSubagents,
+                isInteractive: isInteractiveChat,
+                codingWorkerTarget: codingWorkerTarget
             )
             // Before the message leaves: the agent may call a tool before the send returns.
             coordinator.beginTurn(chatID: id, localID: localID)
@@ -2627,7 +2642,8 @@ struct ChatRunState: Equatable {
                                                           chatDirectory: chatDirectoryArguments(for: id, scheduled: scheduledRun != nil), userChromeGrant: userChromeGrant,
                                                           mailGrant: mailGrant, memoryGrant: self.memoryGrant(for: id, scheduled: scheduledRun != nil),
                                                           useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild,
-                                                          codingWorkerTarget: codingWorkerTarget)
+                                                          codingWorkerTarget: codingWorkerTarget,
+                                                          visualRoutingGuidance: visualRouting)
             } catch { outcome = DeliveryOutcome(sendFailure: error); throw error }
             timing.mark("submit")
             timing.log("send.timing agent=\(targetConnection.agent.rawValue) chat=\(id) \(threadID == nil ? "new" : "existing")")
@@ -3028,6 +3044,7 @@ struct ChatRunState: Equatable {
         step("ui action ledger"); await uiActionLedger.flush()
         step("autonomy ledger"); await autonomyIntake.flush()
         step("orphan processes"); await orphanProcesses.shutdown()
+        hostHealthWatcher.stop()
         step("done")
     }
     func saveAgentChoice() { persist() }

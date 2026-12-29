@@ -124,6 +124,10 @@ def full_native_scope_reason(checks, paths, allow=False, scope_reason=None):
 
 
 HEAVY_JOB = re.compile(r'(?:python[0-9.]* (?:-I )?\S*(?:swift-task\.py|scripts/perf/)|(?:^|/)xcodebuild(?: |$))', re.I)
+DIAGNOSTIC_REPORTS_DIR = Path('/Library/Logs/DiagnosticReports')
+LAST_FIXTURE_FILE = Path.home() / 'Library/Caches/Switchboard/last-fixture.txt'
+SYSPOLICYD_CRASH_THRESHOLD = 3
+SYSPOLICYD_CRASH_WINDOW_SECONDS = 3600
 JOBS_NOT_COUNTED = ('heavy jobs not counted: ps cannot run here (for example under the external boundary) and Switchboard '
                     'reported no fresh count; the shared build lock still runs builds and tests one at a time')
 
@@ -151,11 +155,61 @@ def app_heavy_job_count(state_dir, since=0.0):
     return count if type(count) is int and count >= 0 else None
 
 
+def syspolicyd_crash_hold(reports_dir=None, fixture_file=None, now=None):
+    """Returns `(count, last_fixture)` when syspolicyd crashed >= 3 times in the last hour, else None."""
+    if os.environ.get('SWITCHBOARD_IGNORE_HOST_HEALTH') == '1':
+        return None
+    folder = Path(reports_dir or os.environ.get('SWITCHBOARD_DIAGNOSTIC_REPORTS_DIR') or DIAGNOSTIC_REPORTS_DIR)
+    cutoff = (time.time() if now is None else now) - SYSPOLICYD_CRASH_WINDOW_SECONDS
+    count = 0
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if not (entry.name.startswith('syspolicyd-') and entry.name.endswith('.ips')):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if entry.is_file(follow_symlinks=False) and info.st_mtime >= cutoff:
+                    count += 1
+    except OSError:
+        return None
+    if count < SYSPOLICYD_CRASH_THRESHOLD:
+        return None
+    fixture = None
+    target = Path(fixture_file or os.environ.get('SWITCHBOARD_LAST_FIXTURE_FILE') or LAST_FIXTURE_FILE)
+    try:
+        data = target.read_bytes()
+        if len(data) <= 4096:
+            cleaned = ''.join(ch for ch in data.decode('utf-8', 'replace') if ord(ch) >= 32 and ch != '\x7f').strip()
+            if cleaned:
+                parts = [p for p in cleaned.split('/') if p]
+                if cleaned.startswith('/') and len(parts) >= 3 and parts[-2] == 'MacOS':
+                    fixture = '/'.join(parts[-3:])
+                elif cleaned.startswith('/') and len(parts) >= 2:
+                    fixture = '/'.join(parts[-2:])
+                else:
+                    fixture = cleaned
+                fixture = fixture[:159] + '…' if len(fixture) > 160 else fixture
+    except OSError:
+        pass
+    return count, fixture or 'none recorded'
+
+
 def preflight(state_dir=None, since=0.0):
     """A courtesy check before heavy checks, not a security control: at most two heavy jobs on this Mac. The 1-minute
     load is reported but never defers, because it stays high for a minute after the last job ends."""
     if platform.system() != 'Darwin':
         raise ValueError('heavy verification requires the configured macOS host')
+    hold = syspolicyd_crash_hold()
+    if hold is not None:
+        from verification_queue import VerificationDeferred
+        count, fixture = hold
+        raise VerificationDeferred(
+            f'host health hold: syspolicyd crashed {count} times in 1h '
+            f'(threshold: {SYSPOLICYD_CRASH_THRESHOLD}); last fixture: {fixture}; no check launched'
+        )
     host = f'load {os.getloadavg()[0]:.2f}, cores {os.cpu_count() or 1}'
     count = heavy_job_count(state_dir, since)
     if count is None:

@@ -87,6 +87,7 @@ export const UIElementID = {
 
   // Handoff proposals & plans
   handoffLaunch: 'handoff.launch',
+  handoffHide: 'handoff.hide',
   handoffDismiss: 'handoff.dismiss',
   planStepLaunch: 'plan.step.launch',
   planStepRetry: 'plan.step.retry',

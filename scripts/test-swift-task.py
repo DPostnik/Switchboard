@@ -265,6 +265,53 @@ def test_a_stop_during_the_start_still_ends_the_child():
         child.process = child.stop_signal = None
 
 
+def test_host_health_hold_and_fixture_launcher_recording():
+    with tempfile.TemporaryDirectory() as root:
+        reports = Path(root) / 'reports'
+        reports.mkdir()
+        fixture_file = Path(root) / 'cache/last-fixture.txt'
+        now = 1_800_000_000.0
+
+        def touch(name, age):
+            path = reports / name
+            path.write_text('{}')
+            mtime = now - age
+            os.utime(path, (mtime, mtime))
+
+        # Verify fixture-launcher records its launched path into SWITCHBOARD_LAST_FIXTURE_FILE.
+        launcher = ROOT / 'Tests/Fixtures/fixture-launcher'
+        fixture_bin = Path(root) / 'my-suite/fake-codex'
+        fixture_bin.parent.mkdir(parents=True)
+        (fixture_bin.parent / 'fake-codex.fixture').write_text('#!/bin/sh\necho ok\n')
+        fixture_bin.symlink_to(launcher)
+        env = dict(os.environ, SWITCHBOARD_LAST_FIXTURE_FILE=str(fixture_file))
+        out = subprocess.check_output([str(fixture_bin)], env=env, text=True).strip()
+        assert out == 'ok'
+        assert fixture_file.read_text().strip() == str(fixture_bin)
+
+        # Below threshold (2 recent + 1 old + 1 unrelated) -> allowed.
+        touch('syspolicyd-2026-12-28-150500.ips', 200)
+        touch('syspolicyd-2026-12-28-151000.ips', 100)
+        touch('syspolicyd-2026-12-28-130000.ips', 3700)
+        touch('Google Chrome-2026-12-28-151100.ips', 10)
+        swift_task.check_host_health(reports_dir=reports, fixture_file=fixture_file, now=now)
+
+        # 3rd recent crash -> blocked, naming the last launched fixture.
+        touch('syspolicyd-2026-12-28-151500.ips', 5)
+        try:
+            swift_task.check_host_health(reports_dir=reports, fixture_file=fixture_file, now=now)
+        except SystemExit as error:
+            message = str(error)
+            assert 'syspolicyd crashed 3 times' in message, message
+            assert 'my-suite/fake-codex' in message, message
+        else:
+            raise AssertionError('expected host health hold at 3 crashes')
+
+        # Explicit override allows bypass when set.
+        with mock.patch.dict(os.environ, {'SWITCHBOARD_IGNORE_HOST_HEALTH': '1'}):
+            swift_task.check_host_health(reports_dir=reports, fixture_file=fixture_file, now=now)
+
+
 if __name__ == '__main__':
     test_targets_for_filters()
     test_tagged_test_patterns()
@@ -274,4 +321,5 @@ if __name__ == '__main__':
     test_invalid_option_combinations_are_refused()
     test_a_stop_ends_the_build_and_frees_the_lock()
     test_a_stop_during_the_start_still_ends_the_child()
+    test_host_health_hold_and_fixture_launcher_recording()
     print('swift-task selection tests passed.')

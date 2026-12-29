@@ -198,6 +198,9 @@ import Testing
     #expect(try TurnTriage.encode(TurnTriage.excerpt(title: "Build", turns: [])).contains("\"backgroundWork\":false"))
     #expect(TurnTriage.instructions(language: .english).contains("in English, even when the conversation is in another language"))
     #expect(TurnTriage.instructions(language: .russian).contains("in Russian, even when the conversation is in another language"))
+    #expect(TurnTriage.instructions(language: .russian).hasPrefix("Required output language: Russian."))
+    #expect(TurnTriage.instructions(language: .english).hasPrefix("Required output language: English."))
+    #expect(TurnTriage.instructions.contains("never write a vague meta-summary"))
 }
 
 /// One answer of the light model to a chat whose final message offers two steps.

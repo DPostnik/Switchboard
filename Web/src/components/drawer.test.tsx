@@ -111,3 +111,52 @@ it('keeps signing out within reach before the first sync', async () => {
   await tap('.nav-row', s('settings'))
   expect(host.querySelector('.settings-sign-out')).not.toBeNull()
 })
+
+it('opens the sidebar drawer immediately when swiping back from a chat on mobile', async () => {
+  await toggle()
+  await tap('.chat-row')
+  expect(location.hash.startsWith('#/chat/')).toBe(true)
+  expect(isOpen()).toBe(false)
+
+  act(() => history.back())
+  await settle()
+  expect(location.hash).toBe('')
+  expect(isOpen()).toBe(true)
+
+  await tap('.chat-row')
+  expect(location.hash.startsWith('#/chat/')).toBe(true)
+  expect(isOpen()).toBe(false)
+})
+
+it('opens the sidebar drawer when swiping back from a deep-linked chat on mobile', async () => {
+  const chatID = engine.getState().devices[0].snapshot.chats[0].id
+  act(() => root.unmount())
+  happyDOM.setURL(`http://localhost/#/chat/${encodeURIComponent(chatID)}`)
+  root = createRoot(host)
+  act(() => root.render(<WorkspaceShell engine={engine} lang="en" theme={theme} onToggleLanguage={noop} onSignOut={noop} />))
+  await settle()
+
+  expect(location.hash).toBe(`#/chat/${encodeURIComponent(chatID)}`)
+  expect(isOpen()).toBe(false)
+
+  act(() => history.back())
+  await settle()
+  expect(location.hash).toBe('')
+  expect(isOpen()).toBe(true)
+})
+
+it('does not open the mobile drawer when navigating back from a chat on desktop', async () => {
+  act(() => happyDOM.setViewport({ width: 1280, height: 800 }))
+  await settle()
+
+  await tap('.chat-row')
+  expect(location.hash.startsWith('#/chat/')).toBe(true)
+
+  act(() => history.back())
+  await settle()
+  expect(location.hash).toBe('')
+
+  act(() => happyDOM.setViewport({ width: 390, height: 844 }))
+  await settle()
+  expect(isOpen()).toBe(false)
+})

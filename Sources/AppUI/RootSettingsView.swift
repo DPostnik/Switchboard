@@ -181,6 +181,9 @@ struct SettingsView: View {
             CodingWorkerSettingsCard(model: model)
                 .settingsAnchor("general.codingWorker", highlighted: highlightedAnchor)
 
+            VisualTaskRoutingSettingsCard(model: model)
+                .settingsAnchor("general.visualTaskRouting", highlighted: highlightedAnchor)
+
             CoordinatorAutonomySettings(model: model)
                 .settingsAnchor("general.coordinatorAutonomy", highlighted: highlightedAnchor)
 
@@ -715,6 +718,63 @@ private struct CodingWorkerSettingsCard: View {
                         }
                     ),
                     options: timeoutOptions
+                )
+            }
+        }
+    }
+}
+
+private struct VisualTaskRoutingSettingsCard: View {
+    @ObservedObject var model: WorkspaceModel
+
+    private var current: VisualTaskRoutingSettings { model.visualTaskRoutingSettings }
+
+    private var modelOptions: [AppSelectOption<String>] {
+        var options: [AppSelectOption<String>]
+        if let catalog = model.modelCatalog(AgentIntegrationFactory.codingWorkerConnection) {
+            options = catalog.runnable.map { AppSelectOption(value: $0.id, title: $0.menuTitle) }
+        } else {
+            options = [AppSelectOption(value: VisualTaskRoutingSettings.defaultModel, title: "Opus 5.6")]
+        }
+        if !options.contains(where: { $0.value == current.model }) {
+            options.append(AppSelectOption(value: current.model, title: current.model))
+        }
+        return options
+    }
+
+    var body: some View {
+        AppSettingsCard(L10n.text("Маршрутизация визуальных задач", "Visual task routing")) {
+            Toggle(
+                L10n.text("Направлять изображения, макеты и UI-редизайн в Claude", "Route images, visual mockups, and UI redesign to Claude"),
+                isOn: Binding(
+                    get: { current.enabled },
+                    set: { value in
+                        var next = current
+                        next.enabled = value
+                        model.updateVisualTaskRoutingSettings(next)
+                    }
+                )
+            )
+            .toggleStyle(.switch).pointingHandCursor()
+            Text(L10n.text(
+                "Во всех проектах координатор и автономия запускают профильные визуальные задачи сразу на Claude, а чаты Antigravity (Gemini) делегируют работу с изображениями, макетами и UI-редизайном в Claude CLI (при включённом кодере). Явный выбор модели в запросе всегда имеет приоритет.",
+                "Across all projects, the coordinator and autonomy spawn visual/UI tasks directly on Claude, while Antigravity (Gemini) chats delegate image, mockup, and UI redesign work to Claude CLI (when the coding worker is enabled). An explicit model in your prompt always takes precedence."
+            ))
+            .font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+
+            if current.enabled {
+                Divider()
+                AppLabeledSelect(
+                    title: L10n.text("Модель Claude", "Claude model"),
+                    selection: Binding(
+                        get: { current.model },
+                        set: { value in
+                            var next = current
+                            next.model = value
+                            model.updateVisualTaskRoutingSettings(next)
+                        }
+                    ),
+                    options: modelOptions
                 )
             }
         }

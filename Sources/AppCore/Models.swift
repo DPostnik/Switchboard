@@ -602,11 +602,16 @@ public struct SavedState: Codable, Sendable {
     public var coordinatorAccessTrialStats: CoordinatorAccessTrialStats?
     /// App-owned control state for multi-step `/handoff-plan` workflows, keyed by lowercase `planID`.
     public var handoffPlanControls: [String: HandoffPlanControl]?
+    /// Staged handoff proposal IDs that the user collapsed ("Hide") while keeping the proposal open; synced with Web.
+    public var hiddenHandoffProposalIDs: [String]?
     /// Cards that the coordinator launched while a restart of Switchboard was pending, oldest first; one per card.
     public var deferredCoordinatorCardLaunches: [DeferredCoordinatorCardLaunch]?
     /// Global default for delegating Antigravity (Gemini) coding tasks to a Claude CLI worker (`run_coding_worker`).
     public var codingWorker: CodingWorkerSettings?
     public var resolvedCodingWorker: CodingWorkerSettings { (codingWorker ?? .default).clamped }
+    /// Global rule for routing image, visual mockup, and UI design/redesign tasks to Claude across all projects.
+    public var visualTaskRouting: VisualTaskRoutingSettings?
+    public var resolvedVisualTaskRouting: VisualTaskRoutingSettings { (visualTaskRouting ?? .default).clamped }
     /// Whether the app may repair itself; absent means off.
     public var autonomySelfHealingMode: AutonomySelfHealingMode?
     /// Whether incidents are diagnosed. This build only diagnoses, also when a newer one stored `.live`.

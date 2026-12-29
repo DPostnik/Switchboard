@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { t, tx, type Language } from '../i18n'
 import { s } from '../i18n/strings'
 import { useWebPush, type WebPushController } from '../protocol/webPush'
@@ -92,6 +92,8 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   useVisualViewportHeight(narrow, narrow || phoneLandscape)
   const [sidebarHidden, setSidebarHidden] = useState(() => stored('switchboard.sidebar') === 'hidden')
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const narrowRef = useRef(narrow)
+  narrowRef.current = narrow
   const sidebarVisible = narrow ? drawerOpen : !sidebarHidden
   const toggleSidebar = useCallback(() => {
     uiActions.record({ element: UIElementID.navSidebarToggle, action: 'toggle', category: 'navigation' })
@@ -106,12 +108,17 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   }, [narrow])
 
   const [view, setViewState] = useState<View>(() => parseHash(location.hash))
+  const viewRef = useRef(view)
+  viewRef.current = view
   useEffect(() => {
     ensureRootHistoryEntry(history, location)
     const changed = () => {
+      const previous = viewRef.current
       const next = parseHash(location.hash)
+      viewRef.current = next
       setViewState(next)
       if (next.kind !== 'none') setDrawerOpen(false)
+      else if (narrowRef.current && previous.kind === 'chat') setDrawerOpen(true)
     }
     window.addEventListener('popstate', changed)
     window.addEventListener('hashchange', changed)
@@ -122,6 +129,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   }, [])
   const setView = useCallback((next: View) => {
     navigateToView(next, history, location)
+    viewRef.current = next
     setViewState(next)
     if (next.kind !== 'none') setDrawerOpen(false)
   }, [])

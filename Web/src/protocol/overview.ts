@@ -105,6 +105,11 @@ export function entryCategory(entry: WaitingEntry): OverviewCategory {
   return 'attention'
 }
 
+/** Project-wide autonomy blocker or delivery-fallback notice (`AutonomyBacklogRunsView.Item.blocked` / `.notice`). */
+export function isRunBannerCard(card: Pick<RemoteBacklogCard, 'id'>): boolean {
+  return card.id.startsWith('run-blocked:') || card.id.startsWith('run-notice:')
+}
+
 /** Backlog cards outside hidden projects; `projectID` keeps those of one project. */
 export function backlogCards(device: RemoteDevice, projectID?: string): Array<{ card: RemoteBacklogCard; category: OverviewCategory; project: RemoteProject }> {
   return device.snapshot.projects

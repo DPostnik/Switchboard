@@ -23,7 +23,8 @@ public enum AgentModelContext {
 
     public static func instructions(model: String, provider: Provider, useSubagents: Bool? = nil,
                                     skipVerifyBuild: Bool? = nil,
-                                    codingWorkerTarget: String? = nil) -> String {
+                                    codingWorkerTarget: String? = nil,
+                                    visualRoutingGuidance: String? = nil) -> String {
         // Quote identifiers as data, including user-saved custom model names.
         let identifier = String(decoding: (try? JSONEncoder().encode(model)) ?? Data(), as: UTF8.self)
         let selected = model.isEmpty
@@ -66,11 +67,17 @@ public enum AgentModelContext {
         } else {
             codingWorkerGuidance = ""
         }
+        let visualGuidance: String
+        if let guidance = visualRoutingGuidance?.trimmingCharacters(in: .whitespacesAndNewlines), !guidance.isEmpty {
+            visualGuidance = "\n" + guidance
+        } else {
+            visualGuidance = ""
+        }
         let progressGuidance = provider == .antigravity
             ? "\nDuring long multi-step tasks, keep your update_steps checklist in the user's language and update it as stages change."
             : ""
         return openingMarker + "\nSwitchboard current-turn context:\n" + selected + "\n"
-            + "This selection describes the primary chat, not a verified provider backend model. In this chat, new current-turn context replaces older model-selection and subagent settings. Subagents do not inherit this identity or role: if you are a subagent, execute your assigned task directly. Permissions and approval requirements do not change." + "\n" + role + "\n" + precedence + verifyBuildGuidance + codingWorkerGuidance + progressGuidance + "\n" + closingMarker
+            + "This selection describes the primary chat, not a verified provider backend model. In this chat, new current-turn context replaces older model-selection and subagent settings. Subagents do not inherit this identity or role: if you are a subagent, execute your assigned task directly. Permissions and approval requirements do not change." + "\n" + role + "\n" + precedence + verifyBuildGuidance + codingWorkerGuidance + visualGuidance + progressGuidance + "\n" + closingMarker
     }
 }
 
@@ -111,9 +118,10 @@ public struct AgentModelContextCache<Session: Hashable & Sendable>: Sendable {
         provider: AgentModelContext.Provider,
         useSubagents: Bool? = nil,
         skipVerifyBuild: Bool? = nil,
-        codingWorkerTarget: String? = nil
+        codingWorkerTarget: String? = nil,
+        visualRoutingGuidance: String? = nil
     ) -> Prepared {
-        let block = AgentModelContext.instructions(model: model, provider: provider, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild, codingWorkerTarget: codingWorkerTarget)
+        let block = AgentModelContext.instructions(model: model, provider: provider, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild, codingWorkerTarget: codingWorkerTarget, visualRoutingGuidance: visualRoutingGuidance)
         let digest = Self.digest(block)
         var entry = entries[session] ?? Entry()
         entry.transcriptConfirmed = false

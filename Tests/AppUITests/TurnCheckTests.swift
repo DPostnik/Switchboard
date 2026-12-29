@@ -249,3 +249,36 @@ import AgentContract
     model.observeTurnActivityItem(item, chatID: id)
     #expect(model.turnStallClock.prompts[id]?.origin == .coordinator)
 }
+
+@Test @MainActor func remoteSnapshotPublishesTurnQuestionAndDismissChatWaitingClearsReply() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = try turnCheckModel(root, chats: ["asks", "done"])
+    let project = model.state.projects[0]
+    let asks = model.state.chats[0], done = model.state.chats[1]
+    let question = AgentTurnQuestion(text: "Добавить 4 пункта в бэклог?", context: "A, B, C и D готовы к записи.", options: ["Добавить все", "Пропустить"])
+    model.state.chats[0].turnCheck = TurnCheck(checkedUpdatedAt: asks.updated, waits: true, summary: "Добавить 4 пункта?", question: question)
+    model.state.chats[1].turnCheck = TurnCheck(checkedUpdatedAt: done.updated, waits: false, summary: "Готово.")
+
+    let snapshot = await model.remoteSnapshot(projects: [project.id.uuidString])
+    let remoteAsks = try #require(snapshot.chats.first { $0.id == asks.id })
+    #expect(remoteAsks.state?.section == "waiting" && remoteAsks.state?.reason == "reply")
+    #expect(remoteAsks.state?.question == RemoteChatQuestion(
+        text: "Добавить 4 пункта в бэклог?",
+        context: "A, B, C и D готовы к записи.",
+        options: ["Добавить все", "Пропустить"],
+        checkedAt: WorkspaceModel.remoteTimestampFormatter.string(from: asks.updated)
+    ))
+
+    // Dismissing a done chat is rejected.
+    let badDismiss = try RemoteCommand.dismissChatWaiting(owner: "o", device: UUID().uuidString, project: project.id.uuidString, chat: done.id)
+    await #expect(throws: RemoteFailure.self) { _ = try await model.executeRemote(badDismiss) }
+
+    // Dismissing a waiting(.reply) chat marks the question resolved and moves state to done.
+    let dismiss = try RemoteCommand.dismissChatWaiting(owner: "o", device: UUID().uuidString, project: project.id.uuidString, chat: asks.id, resolved: true)
+    #expect(try await model.executeRemote(dismiss) == "submitted")
+    let updated = try #require(model.chat(asks.id))
+    #expect(updated.currentTurnCheck?.waits == false)
+    #expect(updated.resolvedQuestion == "Добавить 4 пункта в бэклог?")
+    #expect(model.chatState(updated, model.chatStateContext()) == .done)
+}

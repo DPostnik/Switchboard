@@ -31,7 +31,7 @@ public struct TurnCheck: Codable, Hashable, Sendable {
 /// does the finished turn wait for the user. The same answer carries the chat's short summary and the question itself.
 public enum TurnTriage {
     /// Increased when saved checks must be made again.
-    public static let version = 2
+    public static let version = 3
 
     public enum Decision: String, Codable, Equatable, Sendable {
         case waiting
@@ -109,7 +109,9 @@ public enum TurnTriage {
     /// Without the explicit "even when" the light models answer in the language of the conversation.
     public static func instructions(language: AppLanguage) -> String {
         let name = language == .russian ? "Russian" : "English"
-        return instructions + "\nAlways write the summary, question, context and option texts in \(name), even when the conversation is in another language; translate what it says."
+        return "Required output language: \(name). Write \"summary\", \"question\", \"context\", and every \"options[].text\" strictly in \(name), translating any other language; keep \"options[].quote\" verbatim from the final message.\n"
+            + instructions
+            + "\nAlways write the summary, question, context and option texts in \(name), even when the conversation is in another language; translate what it says."
     }
 
     static let instructions = """
@@ -123,10 +125,10 @@ public enum TurnTriage {
     An assistant that will continue by itself (after its own command, build, timer, restart, or another chat) does not wait for the user: choose "done" and say what it is waiting for. The same holds when "backgroundWork" is true, because its own tasks are still running. Only a direct question or request to the user in the final message makes such a chat "waiting".
     Messages with the role "event" at the end are facts recorded by the app; the assistant's final message is the one before them. When an event says that the user marked a question as resolved, that question needs no reply: a final message that only repeats or rewords it is "done", and the summary does not present it as open. Choose "waiting" only when the final message also asks something else that blocks the chat, and then "question" is that other question. When an event says that the user launched the prepared chat, every request in the final message to launch, start, confirm or check that card or its first step is already done, and the work goes on in the other chat: choose "done", and say in the summary that it was launched. Offers of optional extra work do not change this. Choose "waiting" only when the final message also asks a separate question that blocks this chat.
     A user message with "origin" "coordinator" was sent by the Switchboard Overview coordinator on the user's behalf. It sets the task like any user message, but the user did not write it: do not say that the user wrote, confirmed or approved it.
-    Write a summary of one or two short sentences, under 200 characters in total, no Markdown. When waiting, say what the user must decide or do. When done, say what was achieved or what still runs.
+    Write a summary of one or two short sentences, under 200 characters in total, no Markdown. When waiting, state the concrete question and key proposed items or choices — never write a vague meta-summary like "proposed four changes" or "offered several options" without naming them. When done, say what was achieved or what still runs.
     When waiting, also fill "question", "context" and "options" for a person who does not remember this chat and will not open it:
     - "question": the one thing to decide or do, as one direct question under 100 characters. Name the subject, not "this" or "the plan".
-    - "context": one or two short sentences, under 250 characters in total: what happened and why the decision matters, with a deadline if there is one. Use everyday words. Leave out file names, commit and chat IDs, code and internal terms, and do not repeat the question.
+    - "context": one or two short sentences, under 250 characters in total: what happened, the concrete proposed items or choices, and why the decision matters, with a deadline if there is one. Use everyday words. Leave out file names, commit and chat IDs, code and internal terms, and do not repeat the question.
     - "options": up to 3 replies that the assistant itself offered in its final message, most recommended first. A next step it proposes and asks to approve is one option. "text" is the user's complete reply, under 60 characters, clear without the question, for example "Start with the long chats". "quote" is a short exact copy of the words in the final message that offer it. Never invent an option, a refusal or a delay that the final message does not offer. Use an empty list when it offers none, offers more than 3, or needs the user's own words, a file, a secret, or an action outside the chat such as a click, a sign-in or a launch.
     When done, "question" and "context" are empty strings and "options" is an empty list.
     Return only the JSON object required by the schema.

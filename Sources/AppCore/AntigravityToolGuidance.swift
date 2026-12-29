@@ -184,17 +184,25 @@ public enum AntigravityToolGuidance {
                     "group_by": ["chat", "project", "agent", "day", "hour"],
                     "sort_by": ["tokens", "turns", "duration", "time"],
                 ],
-                shape: #"usage_summary: {"since":"YYYY-MM-DD","until":"","project":"","agent":"","chat_id":"","group_by":"chat|project|agent|day|hour","sort_by":"tokens|turns|duration|time","include_claude_subagents":false,"limit":20,"offset":0}"#
+                shape: #"usage_summary: {"since":"","until":"","group_by":"chat|project|agent|day|hour","sort_by":"tokens|turns|duration|time","include_claude_subagents":false}"#
             ))
             specs.append(ToolSpec(
                 tool: "query_capability_ledger",
                 enums: ["mode": ["events", "summary", "daily"]],
-                shape: #"query_capability_ledger: {"mode":"events|summary|daily","since":"","until":"","project":"","chat_id":"","role":"","agent":"","tool":"","capability":"","decision":"","only_non_allowed":false,"reason":"","limit":20,"offset":0}"#
+                shape: #"query_capability_ledger: {"mode":"events|summary|daily","only_non_allowed":false,"reason":"","limit":20,"offset":0}"#
             ))
             specs.append(ToolSpec(
                 tool: "get_account_limits",
                 enums: ["agent": ["claude", "codex", "antigravity"]],
                 shape: #"get_account_limits: {"agent":"claude|codex|antigravity","refresh":false}"#
+            ))
+            specs.append(ToolSpec(
+                tool: "query_ui_actions",
+                enums: [
+                    "mode": ["summary", "events", "flows"],
+                    "surface": ["mac", "web"],
+                ],
+                shape: #"query_ui_actions: {"mode":"summary|events|flows","surface":"mac|web"}"#
             ))
         }
         if capabilities.scheduleWrite {

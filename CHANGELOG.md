@@ -4,6 +4,15 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Show live sub-agents and running background tasks in Switchboard Web chats with on-demand transcripts and output.
+- Web: render inline local Markdown images (`![alt](/path)` and `file://`) and clickable local image file links safely from the Mac host (scoped to the chat's allowed project roots), and upgrade the in-page image gallery lightbox to macOS parity.
+- Web Overview: add autonomy blocker and delivery fallback banners, plain-language autonomous backlog run statuses with failure details and checkout status, overflow menus for secondary actions, and concrete turn-triage questions/quick-reply options/Dismiss on "Waits for your reply" cards.
+- Web mobile: keep chat transcript scroll position anchored when scrolling up from the latest message, and open the sidebar drawer immediately on back swipe from a chat.
+- Added a separate Hide/Show action on handoff cards on Mac and Web (synced across devices) while Dismiss continues to decline the proposal.
+- Host health alert: detect `syspolicyd` crash loops (3+ reports in 1 hour), notify on Mac and phone with the last launched test fixture, and pause new builds and test runs without restarting system processes.
+- Move blocking macOS Keychain reads and writes off the main thread and `MailBroker` actor so Keychain password prompts no longer freeze unrelated chats or Coordinator.
+- Add a configurable global routing rule in General Settings to route visual, image, and UI design/redesign tasks to Claude across all projects.
+- Automatically resume chats after an app restart when their coding worker start was refused due to the pending restart, preserve handoff plan Auto-advance across planned restarts, and align `create_handoff_plan` tool copy with default `auto_advance` on coordinator-launched plans.
 - Import cookies only: the window now names the real reason when Chrome profiles cannot be loaded (macOS denied access, the profile list is missing or damaged), and a problem with the chat's saved browser data no longer hides the Chrome profile list.
 - Web settings: add an on/off switch for the WebRemarq design feedback overlay in Tools (persisted per browser, synced with `?remarq=1`/`?remarq=0`, and preserving saved annotations).
 

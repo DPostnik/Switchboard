@@ -252,15 +252,28 @@ struct PlannedRestartIntent: Codable, Equatable {
         guard !terminating else { return }
         let requester = RestartContinuation.chatID(requestedBy: info, in: chats)
         AppLog.lifecycle.notice("Restart requested by chat \(requester ?? "unknown", privacy: .public)")
-        if let chat = requester, !continuationChatIDs.contains(chat) {
-            continuationTitles[chat] = chats.first { $0.id == chat }?.title
-            continuationChatIDs.append(chat)
-            continuationRequestedAt[chat] = now
-            if let tasks = delegate?.model?.runningBackgroundTaskLabels(for: chat) {
-                AppLog.lifecycle.warning("Chat \(chat, privacy: .public) requested a restart while its background work runs: \(tasks.joined(separator: "; "), privacy: .public)")
-            }
+        if let chat = requester {
+            addContinuationChat(chat, chats: chats, now: now, warnOnBackgroundWork: true)
         }
         enqueueRestart(now: now)
+    }
+
+    /// Queues an unarchived chat to be continued after an already-pending restart without starting a new restart.
+    func registerContinuation(chatID: String, chats: [Chat], now: Date = Date()) {
+        guard requested, !terminating else { return }
+        guard let chat = RestartContinuation.chatID(requestedBy: [RestartContinuation.chatKey: chatID], in: chats) else { return }
+        AppLog.lifecycle.notice("Chat \(chat, privacy: .public) queued for continuation after pending restart")
+        addContinuationChat(chat, chats: chats, now: now, warnOnBackgroundWork: false)
+    }
+
+    private func addContinuationChat(_ chat: String, chats: [Chat], now: Date, warnOnBackgroundWork: Bool) {
+        guard !continuationChatIDs.contains(chat) else { return }
+        continuationTitles[chat] = chats.first { $0.id == chat }?.title
+        continuationChatIDs.append(chat)
+        continuationRequestedAt[chat] = now
+        if warnOnBackgroundWork, let tasks = delegate?.model?.runningBackgroundTaskLabels(for: chat) {
+            AppLog.lifecycle.warning("Chat \(chat, privacy: .public) requested a restart while its background work runs: \(tasks.joined(separator: "; "), privacy: .public)")
+        }
     }
 
     /// A restart that a person or a chat asked for. It takes the place of a waiting autonomous one, whose files stay as they are.

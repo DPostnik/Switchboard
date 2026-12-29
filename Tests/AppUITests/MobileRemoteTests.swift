@@ -403,16 +403,37 @@ import AppCore
     await #expect(throws: RemoteFailure.self) { _ = try await model.executeRemote(badTarget) }
     #expect(FileManager.default.fileExists(atPath: file.path))
 
-    // Dismiss removes the staged file and clears the snapshot.
+    // Hide collapses the card and syncs hidden state without consuming the proposal file.
+    let hide = try RemoteCommand.setHandoffHidden(owner: owner, device: device, project: project.id.uuidString, chat: chat.id, proposalID: proposal.id, hidden: true)
+    #expect(try await model.executeRemote(hide) == "submitted")
+    #expect(FileManager.default.fileExists(atPath: file.path))
+    #expect(model.isHandoffProposalHidden(proposal.id))
+    let hiddenSnap = await model.remoteSnapshot(projects: [project.id.uuidString])
+    #expect(hiddenSnap.chats.first { $0.id == chat.id }?.handoffs?.first?.hidden == true)
+
+    let show = try RemoteCommand.setHandoffHidden(owner: owner, device: device, project: project.id.uuidString, chat: chat.id, proposalID: proposal.id, hidden: false)
+    #expect(try await model.executeRemote(show) == "submitted")
+    #expect(!model.isHandoffProposalHidden(proposal.id))
+    let shownSnap = await model.remoteSnapshot(projects: [project.id.uuidString])
+    #expect(shownSnap.chats.first { $0.id == chat.id }?.handoffs?.first?.hidden == nil)
+
+    // Hide again before dismissing so we verify dismiss prunes hiddenHandoffProposalIDs.
+    model.setHandoffProposalHidden(proposal.id, hidden: true)
+    #expect(model.isHandoffProposalHidden(proposal.id))
+
+    // Dismiss removes the staged file, clears the snapshot, and prunes hidden state.
     let dismiss = RemoteCommand.dismissHandoff(owner: owner, device: device, project: project.id.uuidString, chat: chat.id, proposalID: proposal.id)
     let result = try await model.executeRemote(dismiss)
     #expect(result == "submitted")
     #expect(!FileManager.default.fileExists(atPath: file.path))
+    #expect(!model.isHandoffProposalHidden(proposal.id))
+    #expect(model.state.hiddenHandoffProposalIDs == nil)
     let after = await model.remoteSnapshot(projects: [project.id.uuidString])
     #expect(after.chats.first { $0.id == chat.id }?.handoffs == nil)
 
-    // Repeating dismiss after consumption is rejected.
+    // Repeating dismiss or hide after consumption is rejected.
     await #expect(throws: RemoteFailure.self) { _ = try await model.executeRemote(dismiss) }
+    await #expect(throws: RemoteFailure.self) { _ = try await model.executeRemote(hide) }
 }
 
 @MainActor

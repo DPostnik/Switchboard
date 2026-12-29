@@ -59,9 +59,11 @@ import UserNotifications
                     guard let model else { throw RestartFailure.unavailable }
                     let prepared = try await model.prepareAutonomousRestart(autonomous)
                     handOver = prepared
+                    restart.saveContinuation()
                     restart.savePlannedRestartIntent(kind: .plannedRestart, activeAutoAdvancePlanIDs: model.activeAutoAdvancePlanIDsForPlannedRestart())
                     armShutdownDeadline { try? prepared.launch() }
                 } catch {
+                    try? FileManager.default.removeItem(at: RestartContinuation.file)
                     try? FileManager.default.removeItem(at: PlannedRestartIntent.file)
                     await model?.abandonAutonomousRestart(autonomous)
                     stayOpen(after: error)
@@ -267,6 +269,10 @@ private struct MainWindowContent: View {
                 model.verificationObserver.onCancelPendingRestart = { [weak delegate] in delegate?.restart.cancel() }
                 model.restartRequested = delegate.restart.requested
                 model.requestAutonomousWatchdogRestart = { [weak delegate] in delegate?.restart.enqueueAutonomousRestart($0) ?? false }
+                model.registerRestartContinuation = { [weak delegate, weak model] chatID in
+                    guard let model else { return }
+                    delegate?.restart.registerContinuation(chatID: chatID, chats: model.state.chats)
+                }
                 model.mobileRemote.requestRestart = { [weak delegate] in delegate?.restart.enqueueRestart() }
                 TranscriptFlushTriggers.install(model)
                 MemoryPressureRelief.install(model)

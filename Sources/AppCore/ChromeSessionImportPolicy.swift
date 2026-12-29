@@ -96,6 +96,28 @@ extension ChromeSessionImportPolicy {
         try load(environment: browserRoot)
     }
 
+    public static func loadAsync(environment: URL) async throws -> Self? {
+        try await KeychainOffMain.run { try load(environment: environment) }
+    }
+
+    public static func loadSharedAsync(browserRoot: URL = BrowserEnvironmentStore.directory) async throws -> Self? {
+        try await KeychainOffMain.run { try loadShared(browserRoot: browserRoot) }
+    }
+
+    public static func saveAsync(_ policy: Self?, environment: URL, grant: BrowserProfileGrant?,
+                                 browserRoot: URL = BrowserEnvironmentStore.directory) async throws {
+        try await KeychainOffMain.run { try save(policy, environment: environment, grant: grant, browserRoot: browserRoot) }
+    }
+
+    public static func saveSharedAsync(_ policy: Self?, browserRoot: URL = BrowserEnvironmentStore.directory) async throws {
+        try await KeychainOffMain.run { try saveShared(policy, browserRoot: browserRoot) }
+    }
+
+    @discardableResult
+    public static func adoptExistingPoliciesAsync(browserRoot: URL = BrowserEnvironmentStore.directory) async throws -> [String] {
+        try await KeychainOffMain.run { try adoptExistingPolicies(browserRoot: browserRoot) }
+    }
+
     public static func saveShared(_ policy: Self?, browserRoot: URL = BrowserEnvironmentStore.directory) throws {
         let file = browserRoot.appendingPathComponent("chrome-session-import.json")
         guard browserRoot.resolvingSymlinksInPath().path == browserRoot.path,
@@ -195,19 +217,23 @@ extension ChromeCookieImporter {
     /// The executor holds operation.lock and has verified the lease and owned endpoint.
     /// Secrets stay inside this native process and the destination CDP connection.
     public static func importSession(environment: URL, site: String, endpoint: URL,
-                                     sourceIsRunning: @Sendable () -> Bool) async throws -> ChromeSessionImportResult {
+                                     sourceIsRunning: @escaping @Sendable () -> Bool) async throws -> ChromeSessionImportResult {
         let root = BrowserEnvironmentStore.directory.standardizedFileURL
         guard environment.deletingLastPathComponent().standardizedFileURL.path == root.appendingPathComponent("environments").path,
               environment.resolvingSymlinksInPath().path == environment.path,
               UUID(uuidString: environment.lastPathComponent) != nil,
-              let scope = try ChromeSessionImportPolicy.resolve(site: site, environment: environment, browserRoot: root),
               endpoint.scheme == "ws", endpoint.host == "127.0.0.1", let port = endpoint.port,
               (1024...65535).contains(port), endpoint.path.hasPrefix("/devtools/browser/"),
               endpoint.user == nil, endpoint.password == nil, endpoint.query == nil, endpoint.fragment == nil
         else { throw ChromeCookieError.invalidProfile }
+        guard let scope = try await KeychainOffMain.run({
+            try ChromeSessionImportPolicy.resolve(site: site, environment: environment, browserRoot: root)
+        }) else { throw ChromeCookieError.invalidProfile }
         // Counted before any cookie is read, so an uncertain outcome also uses up the attempt (audit M7).
         try ChromeImportLedger.admit(environment: environment, site: scope.site ?? scope.pageHost ?? site)
-        let read = try ChromeCookieSource.read(profile: scope.profile, site: scope.site, pageHost: scope.pageHost, sourceIsRunning: sourceIsRunning)
+        let read = try await KeychainOffMain.run {
+            try ChromeCookieSource.read(profile: scope.profile, site: scope.site, pageHost: scope.pageHost, sourceIsRunning: sourceIsRunning)
+        }
         guard !read.cookies.isEmpty else { throw ChromeCookieError.empty }
         let connection = try CookieCDP(endpoint: endpoint)
         defer { connection.close() }

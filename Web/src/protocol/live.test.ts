@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { applyLiveText, clearLiveTexts, emptyLive, hasLiveGap, mergeLive, parseLivePacket, settleLive, withLiveActivity, type LiveChat, type LiveTextPacket } from './live'
+import { applyLiveText, clearLiveTexts, emptyLive, hasLiveGap, mergeLive, parseLivePacket, settleLive, withLiveActivity, withLiveWork, type LiveChat, type LiveTextPacket } from './live'
 import type { TranscriptMessage } from './messages'
 import type { RemoteChat, WebMessage } from './types'
 
@@ -83,5 +83,39 @@ describe('live text', () => {
     expect([next.activity, next.progress?.activeTool]).toEqual(['npm test', 'Bash'])
     expect(withLiveActivity(chat, { turn: 'earlier', text: 'x', tool: '' })).toBe(chat)
     expect(withLiveActivity({ ...chat, running: false }, { turn: 't', text: 'x', tool: '' }).activity).toBe('Old')
+  })
+
+  it('parses and merges live work and work_detail packets', () => {
+    const phone = '33333333-3333-4333-8333-333333333333'
+    const workData = JSON.stringify({
+      subagents: [{ id: 's1', title: 'Audit', status: 'running', startedAt: '2026-12-29T10:00:00Z', activity: 'Reading live.ts' }],
+      backgroundTasks: [{ id: 't1', kind: 'shell', title: 'Tests', status: 'running', startedAt: '2026-12-29T10:00:05Z', hasOutput: true }],
+    })
+    const parsedWork = parseLivePacket({ device, chat: 'c', kind: 'work', data: workData })
+    expect(parsedWork?.kind).toBe('work')
+    if (parsedWork?.kind === 'work') {
+      const chat = { id: 'c', running: true, subagents: [{ id: 's1', title: 'Audit', status: 'running', startedAt: '2026-12-29T10:00:00Z', activity: 'Old' }] } as unknown as RemoteChat
+      const merged = withLiveWork(chat, parsedWork)
+      expect(merged.subagents?.[0]?.activity).toBe('Reading live.ts')
+      expect(merged.backgroundTasks?.[0]?.id).toBe('t1')
+      const cleared = withLiveWork(merged, { subagents: [], backgroundTasks: [] })
+      expect(cleared.subagents).toBeNull()
+      expect(cleared.backgroundTasks).toBeNull()
+    }
+    expect(parseLivePacket({ device, chat: 'c', kind: 'work', data: '' })).toEqual({
+      kind: 'work', device, chat: 'c', subagents: [], backgroundTasks: [],
+    })
+    expect(parseLivePacket({ device, chat: 'c', kind: 'work', data: '{bad-json' })).toBeNull()
+
+    const detailPacket = parseLivePacket({
+      device, chat: 'c', kind: 'work_detail', phone, req: 'r1', target: 'task', id: 't1',
+      data: JSON.stringify({ command: 'npm test', output: 'ok\n', outputTotalBytes: 3 }),
+    })
+    expect(detailPacket).toEqual({
+      kind: 'work_detail', device, chat: 'c', phone, req: 'r1', target: 'task', id: 't1',
+      detail: { command: 'npm test', output: 'ok\n', outputTotalBytes: 3 },
+    })
+    expect(parseLivePacket({ device, chat: 'c', kind: 'work_detail', phone: 'not-uuid', req: 'r1', target: 'task', id: 't1', data: '{}' })).toBeNull()
+    expect(parseLivePacket({ device, chat: 'c', kind: 'work_detail', phone, req: 'r1', target: 'unknown', id: 't1', data: '{}' })).toBeNull()
   })
 })

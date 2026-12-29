@@ -13,6 +13,7 @@ import type { EngineLike } from './engineLike'
 import { commandStatusText, statusTone } from './format'
 import { HandoffCard } from './HandoffCard'
 import { HandoffPlanCard } from './HandoffPlanCard'
+import { ChatWorkBar } from './ChatWorkBar'
 import { Icon } from './Icon'
 import { shouldSubmitOnEnter } from './keys'
 import { approvalCommand, chatOutgoing, deliveryText, handoffCommand, unlistedQueueCommands } from './selectors'
@@ -50,6 +51,7 @@ export function Dock({ engine, state, device, chat, children }: { engine: Engine
         <HandoffPlanCard engine={engine} device={device} chat={chat} plan={chat.handoffPlan}
           locked={engine.isBlocked(key)} sentCommands={state.commands} lang={language()} />
       )}
+      <ChatWorkBar engine={engine} state={state} device={device} chat={chat} />
       <QueueList engine={engine} state={state} device={device} chat={chat} />
       {children}
     </div>
