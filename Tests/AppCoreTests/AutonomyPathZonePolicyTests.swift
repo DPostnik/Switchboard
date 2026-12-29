@@ -7,7 +7,7 @@ struct AutonomyPathZonePolicyTests {
     private typealias Groomer = AutonomyBacklogGroomer
     private let one: AutonomyProtectedPaths, three: AutonomyProtectedPaths
     private let red = "AGENTS.md", yellow = "Sources/AppCore/AutonomyQuotaRouter.swift", green = "Sources/AppCore/Models.swift"
-    init() throws { one = try .universal(extraPatterns: ["Sources/AppCore"]); three = try AutonomyProtectedPathsTests.zoned() }
+    init() throws { one = try .universal(extraPatterns: ["Sources/AppCore"]); three = try AutonomyProtectedPathsTests.live() }
 
     private func run(_ state: AutonomyBacklogExecutionState = .running, change: (inout AutonomyBacklogRun) -> Void = { _ in }) -> AutonomyBacklogRun {
         var run = AutonomyBacklogRun(itemKey: "k", projectID: UUID(), contentHash: "h", state: state, baseBranch: "main", baseSHA: "s", createdAt: Date(timeIntervalSince1970: 0))

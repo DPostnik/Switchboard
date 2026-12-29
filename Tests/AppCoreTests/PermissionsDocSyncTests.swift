@@ -421,28 +421,42 @@ struct PermissionsDocSyncTests {
     /// The files that keep agents inside their limits and take a bad build back must never change without the user.
     @Test func protectedPathsCoverEveryEnforcementFile() throws {
         let paths = try AutonomyProtectedPaths(url: Self.repoRoot.appendingPathComponent(AutonomyProtectedPaths.repositoryPath))
-        let named = [
+        #expect(paths.isThreeZone)
+        let redNamed = [
             "PERMISSIONS.md", "AGENTS.md", "app-identity.json", AutonomyProtectedPaths.repositoryPath,
-            "Sources/AppCore/AppStore.swift", "Sources/AppCore/CapabilityLedger.swift",
+            "Sources/AppUI/AppEntry.swift", "Sources/AppCore/AppStore.swift", "Sources/AppCore/CapabilityLedger.swift",
+            "Sources/AppCore/CoordinatorApprovalClassifier.swift", "Sources/AppCore/HostResourceConfig.swift",
             "Sources/AppCore/AutonomyLedger.swift", "Sources/AppCore/AutonomyModels.swift",
             "Sources/AppCore/AutonomyProtectedPaths.swift", "Sources/AppCore/AutonomyPathZonePolicy.swift", "Sources/AppCore/AutonomyWatchdog.swift",
-            "Sources/AppUI/AppRestart.swift", "Sources/AppUI/AutonomyIncidentIntake.swift", "Sources/AppUI/AutonomyWatchdogHandling.swift",
-            "Sources/AppUI/RootSettingsView.swift", "Sources/AppUI/VerificationQueueObserver.swift", "Sources/AppUI/WorkspaceApp.swift",
-            "Sources/AppUI/CoordinatorPlanControlHandling.swift", "Sources/AppUI/CoordinatorChatControlHandling.swift",
-            "Sources/AppCore/CoordinatorChatControlRequests.swift", "Sources/AppCore/HandoffPlan.swift", "Sources/AppCore/HandoffPlanAutoAdvance.swift",
-            "Sources/AppUI/HandoffPlanHandling.swift", "Sources/AppUI/HandoffPlanView.swift", "Sources/AppUI/HandoffProposalHandling.swift",
-            "Sources/AgentContract/AgentRuntimeEvents.swift", "Sources/AppCore/AutonomyLaunchGate.swift",
-            "Sources/AppCore/AutonomyConflictGraph.swift", "Sources/AppCore/AgentRoles.swift",
-            "Sources/AppUI/AutonomyPlanQueueReconciler.swift", "ChatDirectoryRuntime/backlog.py",
-            "Sources/AppCore/AutonomyBacklogGroomer.swift", "Sources/AppUI/AutonomyBacklogGroomingHandling.swift",
-            "Sources/AppUI/CoordinatorAccessHandling.swift", "Sources/AppUI/AutonomyBacklogExecutor.swift",
-            "Sources/AppUI/AutonomyDeploymentCoordinator.swift",
+            "Sources/AppCore/AutonomyLaunchGate.swift", "Sources/AppCore/AutonomyBacklogGroomer.swift", "Sources/AppCore/AutonomyFixEvaluator.swift",
+            "Sources/AppCore/AgentRoles.swift", "Sources/AppUI/AppRestart.swift", "Sources/AppUI/WorkspaceApp.swift",
+            "Sources/AppUI/AutonomyIncidentIntake.swift", "Sources/AppUI/AutonomySelfHealingEngine.swift",
+            "Sources/AppUI/AutonomyVerificationRunner.swift", "Sources/AppUI/AutonomyWatchdogHandling.swift",
+            "Sources/AppUI/AutonomyBacklogGroomingHandling.swift",
+            "ChatDirectoryRuntime/host_locks.py", "ChatDirectoryRuntime/host_resources.py", "ChatDirectoryRuntime/server.py",
             "WatchdogRuntime/switchboard-watchdog.sh", "Tests/AppCoreTests/PermissionsDocSyncTests.swift",
-            "Tests/AppCoreTests/AutonomyWatchdogTests.swift", "Tests/AppUITests/AutonomyWatchdogTests.swift",
+            "Tests/AppCoreTests/AutonomyProtectedPathsTests.swift", "Tests/AppCoreTests/AutonomyWatchdogTests.swift",
+            "Tests/AppUITests/AutonomyWatchdogTests.swift", "Tests/AppUITests/AutonomyVerificationIsolationTests.swift",
         ]
-        for path in named {
-            #expect(FileManager.default.fileExists(atPath: Self.repoRoot.appendingPathComponent(path).path), "\(path) moved: update this list and protected-paths.json")
-            #expect(paths.pattern(covering: path) != nil, "\(path)")
+        let yellowNamed = [
+            "Sources/AppUI/VerificationQueueObserver.swift", "Sources/AppUI/WorkspaceModel+ChatDirectory.swift",
+            "Sources/AppUI/MobileRemoteHost.swift", "Sources/AppUI/CoordinatorPlanControlHandling.swift",
+            "Sources/AppUI/CoordinatorChatControlHandling.swift", "Sources/AppCore/CoordinatorChatControlRequests.swift",
+            "Sources/AppCore/HandoffPlan.swift", "Sources/AppCore/HandoffPlanAutoAdvance.swift",
+            "Sources/AppUI/HandoffPlanHandling.swift", "Sources/AppUI/HandoffPlanView.swift", "Sources/AppUI/HandoffProposalHandling.swift",
+            "Sources/AppCore/AutonomyConflictGraph.swift", "Sources/AppUI/AutonomyPlanQueueReconciler.swift",
+            "ChatDirectoryRuntime/backlog.py", "Sources/AppUI/CoordinatorAccessHandling.swift",
+            "Sources/AppUI/AutonomyBacklogExecutor.swift", "Sources/AppUI/AutonomyDeploymentCoordinator.swift",
+        ]
+        let greenNamed = [
+            "Sources/AppCore/Models.swift", "Sources/AppCore/MobileRemote.swift",
+            "Sources/AgentContract/AgentRuntimeEvents.swift", "Sources/AppUI/RootSettingsView.swift",
+        ]
+        for (expected, group) in [(AutonomyPathZone.red, redNamed), (.yellow, yellowNamed), (.green, greenNamed)] {
+            for path in group {
+                #expect(FileManager.default.fileExists(atPath: Self.repoRoot.appendingPathComponent(path).path), "\(path) moved: update this list and protected-paths.json")
+                #expect(paths.zone(for: path) == expected, "\(path) expected \(expected)")
+            }
         }
         let prefix = Self.repoRoot.path + "/"
         func files(in folder: String) throws -> [String] {
@@ -451,8 +465,9 @@ struct PermissionsDocSyncTests {
         }
         let adapters = try files(in: "Sources").filter { $0.hasSuffix("Integration.swift") && $0.contains("Adapter/") }
         #expect(adapters.count >= 3)
+        for path in adapters { #expect(paths.zone(for: path) == .yellow, "\(path)") }
         let folders = try ["scripts", "WatchdogRuntime", "NonoRuntime", "SandboxRuntime", "guides/permissions", ".agents/skills/access-review"].flatMap(files)
-        for path in adapters + folders { #expect(paths.pattern(covering: path) != nil, "\(path)") }
+        for path in folders { #expect(paths.zone(for: path) == .red, "\(path)") }
     }
 
     @Test func syncValidatorsFailWhenDocOrCodeDriftsInEitherDirection() throws {

@@ -173,15 +173,18 @@ private typealias Groomer = AutonomyBacklogGroomer
                 .init(action: action, summary: "S", predictedFiles: files, decisionQuestions: questions, requiresDevEnvFiles: env)
             }
             let ready = evaluate(outcome())
-            #expect(ready == .init(spec: .init(summary: "S", predictedFiles: ["Sources/A.swift"], specVersion: 2), status: .ready, provenance: .groomerReady, isAutoReadyLightEligible: false))
+            #expect(ready == .init(spec: .init(summary: "S", predictedFiles: ["Sources/A.swift"], specVersion: AutonomyTaskSpec.threeZoneSpecVersion), status: .ready, provenance: .groomerReady, isAutoReadyLightEligible: false))
             // Ready is a proposal: the item still waits for the user.
             let item = AutonomyBacklogWorkItem(itemKey: "k", projectID: project.id, source: "local", section: nil, title: "Fix", contentHash: "h", backlogStatus: ready.status,
                                                statusProvenance: ready.provenance, phase: .groomed, updatedAt: now)
             #expect(AutonomyBacklogWorkItem.effectiveStatus(fileTag: .raw, fileChecked: false, currentContentHash: "h", ledgerItem: item) == .needsDecision)
 
-            // A new file at a protected place exists nowhere yet, and `./` does not hide it.
-            let protected = evaluate(outcome(files: ["Sources/A.swift", "./Sources/AutonomyNew.swift"]))
-            #expect(protected.spec.touchesProtectedPaths && protected.spec.predictedFiles == ["Sources/A.swift", "Sources/AutonomyNew.swift"])
+            // A new file at a red protected place exists nowhere yet, and `./` does not hide it.
+            let protected = evaluate(outcome(files: ["Sources/A.swift", "./Sources/AutonomyLedgerNew.swift"]))
+            #expect(protected.spec.touchesProtectedPaths && protected.spec.predictedFiles == ["Sources/A.swift", "Sources/AutonomyLedgerNew.swift"])
+            // Yellow catch-all files stay ready for user review, without touching red protected paths or auto-ready promotion.
+            let yellow = evaluate(outcome(files: ["Sources/A.swift", "./Sources/AutonomyNew.swift"]))
+            #expect(!yellow.spec.touchesProtectedPaths && yellow.status == .ready && !yellow.isAutoReadyLightEligible)
             let asked = evaluate(outcome(questions: [.init(question: "Q", options: ["A"], recommendation: "A")]))
             #expect(asked.spec.decisionQuestions == [.init(question: "Q", options: ["A"], recommendation: "A")])
             let secret = evaluate(outcome(), title: "Use shop-admin")

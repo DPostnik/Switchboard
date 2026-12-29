@@ -474,7 +474,7 @@ private let everyStatus = """
         }
         await model.refreshBacklogDecisions()
         let known = try #require(try await fixture.row("Known"))
-        #expect(known.spec?.touchesProtectedPaths == true && known.spec?.specVersion == 2 && known.backlogStatus == .needsDecision && fixture.asked.isEmpty)
+        #expect(known.spec?.touchesProtectedPaths == true && known.spec?.specVersion == AutonomyTaskSpec.threeZoneSpecVersion && known.backlogStatus == .needsDecision && fixture.asked.isEmpty)
         #expect(fixture.runtime.decisions.count == 4 && fixture.runtime.groomerReady.isEmpty)
 
         // A failure keeps what was known, and nobody asks again.
@@ -488,7 +488,7 @@ private let everyStatus = """
         #expect(fixture.asked.count == 3 && fixture.runtime.decisions.count == 4)
         let failed = try #require(try await fixture.row("Empty 1"))
         #expect(failed.spec?.summary == "S" && failed.phase == .groomed)
-        #expect(try await fixture.row("Empty 3")?.spec?.specVersion == 2)
+        #expect(try await fixture.row("Empty 3")?.spec?.specVersion == AutonomyTaskSpec.threeZoneSpecVersion)
         await fixture.remove()
     }
 

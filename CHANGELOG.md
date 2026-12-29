@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Switch `guides/permissions/protected-paths.json` to `schemaVersion: 2` (Red/Yellow/Green zones), keeping security, enforcement, verification, `scripts/**`, `**/AppEntry.swift`, and `**/AppStore.swift` in Red, routing `**/Autonomy*.swift`, provider adapters, and coordinator/handoff orchestration to Yellow, and opening `Web/**`, `Models.swift`, `MobileRemote.swift`, and regular UI/tests to Green.
+
 - Add a 3-zone protected-paths policy engine (`AutonomyPathZonePolicy`, backward-compatible with `schemaVersion: 1` and ready for `schemaVersion: 2` Red/Yellow/Green) with Red prompt injection, separate 1-retry post-turn Red recovery, Yellow `branchReady` routing with a 6-branch cap and `rebaseConflict` handling, and RU/EN Web Overview cards showing structured zone reasons, matched files, and safe diff links.
 
 - Wake unpaused chat queues on agent connect/auth (retrying deferred connects after busy turns while preserving paused/uncertain turns), publish explicit `queueWaitReasonCode` hints with 60 s alerts and Web Retry/Clear actions, mark/archive chats atomically on backlog clone deletion, and handle `worktreeMissing` chats without swallowing messages via safe Archive and New Chat recovery actions.

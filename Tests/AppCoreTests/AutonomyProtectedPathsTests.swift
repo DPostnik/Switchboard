@@ -9,29 +9,44 @@ struct AutonomyProtectedPathsTests {
     init() throws { paths = try AutonomyProtectedPaths(url: Self.list) }
 
     @Test func everyEnforcementFileIsProtected() throws {
+        #expect(paths.isThreeZone)
         let root = Self.repository.path + "/"
         let files = try #require(FileManager.default.enumerator(at: Self.repository.appendingPathComponent("Sources"), includingPropertiesForKeys: nil))
             .compactMap { ($0 as? URL)?.path }.filter { $0.hasSuffix(".swift") }
         // The files that declare these types decide what an agent may do or how a bad build is taken back.
-        let types = ["ExternalSandboxPlan", "AgentPermissionProfile", "AccessPreset", "ProjectSecretFiles", "ProcessGroupTerminator", "CodingWorkerRedaction",
-                     "CapabilityLedger", "CoordinatorApprovalClassifier", "SettingsProposal", "GitRunner", "AppStore", "AutonomyWatchdog",
-                     "AutonomyProtectedPaths", "AutonomyLedger"]
+        let redTypes: Set = ["ExternalSandboxPlan", "AgentPermissionProfile", "AccessPreset", "ProjectSecretFiles", "ProcessGroupTerminator",
+                             "CapabilityLedger", "CoordinatorApprovalClassifier", "SettingsProposal", "AppStore", "AutonomyWatchdog",
+                             "AutonomyProtectedPaths", "AutonomyPathZonePolicy", "AutonomyLedger", "AutonomyLaunchGate", "HostResourceConfig"]
+        // `CodingWorkerRedaction` currently lives inside `CodingWorker.swift` (Yellow); extracting it to `CodingWorkerRedaction*.swift` promotes it to Red.
+        let yellowTypes: Set = ["GitRunner", "CodingWorkerRedaction"]
+        let types = redTypes.union(yellowTypes)
         let declaration = try Regex(#"(?m)^(?:public |package |final )*(?:struct|class|enum|actor) (\w+)\b"#)
-        var missing = Set(types)
+        var missing = types
         for file in files {
             let declared = Set(try String(contentsOfFile: file, encoding: .utf8).matches(of: declaration).compactMap { $0.output[1].substring.map(String.init) })
-            guard !declared.isDisjoint(with: types) else { continue }
-            missing.subtract(declared)
-            #expect(paths.pattern(covering: String(file.dropFirst(root.count))) != nil, "\(file)")
+            let matched = declared.intersection(types)
+            guard !matched.isEmpty else { continue }
+            missing.subtract(matched)
+            let relative = String(file.dropFirst(root.count))
+            let expected: AutonomyPathZone = matched.isDisjoint(with: redTypes) ? .yellow : .red
+            #expect(paths.zone(for: relative) == expected, "\(relative)")
         }
         #expect(missing.isEmpty)
         for path in ["PERMISSIONS.md", "AGENTS.md", "Package.swift", "guides/permissions/protected-paths.json", "scripts/test.sh", "scripts/perf/deep/probe.py",
-                     "WatchdogRuntime/switchboard-watchdog.sh", ".github/workflows/web.yml", ".agents/skills/access-review/SKILL.md",
-                     "Tests/AppCoreTests/PermissionsDocSyncTests.swift", "Assets/App.entitlements", "Info.plist"] {
-            #expect(paths.pattern(covering: path) != nil, "\(path)")
+                     "ChatDirectoryRuntime/host_locks.py", "ChatDirectoryRuntime/host_resources.py", "ChatDirectoryRuntime/server.py", "Sources/AppUI/AppEntry.swift",
+                     "Sources/AppCore/AppStore.swift", "Sources/AppUI/AutonomySelfHealingEngine.swift", "WatchdogRuntime/switchboard-watchdog.sh",
+                     ".github/workflows/web.yml", ".agents/skills/access-review/SKILL.md", "Tests/AppCoreTests/PermissionsDocSyncTests.swift",
+                     "Tests/AppCoreTests/AutonomyProtectedPathsTests.swift", "Tests/AppUITests/AutonomyVerificationIsolationTests.swift",
+                     "Assets/App.entitlements", "Info.plist"] {
+            #expect(paths.zone(for: path) == .red, "\(path)")
         }
-        for path in ["Sources/AppUI/Sidebar.swift", "README.md", "docs/AGENTS.md", "Web/src/scripts/a.ts", "Sources/AppCore/AppStoreHelper.swift"] {
-            #expect(paths.pattern(covering: path) == nil, "\(path)")
+        for path in ["Sources/AppUI/AutonomyBacklogExecutor.swift", "Sources/AppCore/AutonomyConflictGraph.swift", "ChatDirectoryRuntime/backlog.py",
+                     "Sources/AppUI/MobileRemoteHost.swift", "Sources/AppUI/WorkspaceModel+RemoteBacklog.swift", "Sources/AppCore/HandoffPlan.swift"] {
+            #expect(paths.zone(for: path) == .yellow, "\(path)")
+        }
+        for path in ["Sources/AppUI/Sidebar.swift", "Sources/AppCore/Models.swift", "Sources/AppCore/MobileRemote.swift", "README.md", "docs/AGENTS.md",
+                     "Web/src/scripts/a.ts", "Sources/AppCore/AppStoreHelper.swift"] {
+            #expect(paths.zone(for: path) == .green && paths.pattern(covering: path) == nil, "\(path)")
         }
     }
 
@@ -86,28 +101,27 @@ struct AutonomyProtectedPathsTests {
 
     // MARK: Three zones
 
-    /// Section 3 of `docs/plans/switchboard-architecture-master-plan-2026-12-29.md`, until the shipped list has version 2.
-    static let red = [
-        "PERMISSIONS.md", "guides/permissions/**", ".agents/skills/access-review/**", "**/PermissionsDocSyncTests.swift", "**/AutonomyProtectedPathsTests.swift",
-        "**/AutonomyWatchdogTests.swift", "**/AutonomyVerificationIsolationTests.swift", "**/ExternalSandbox*.swift", "**/AgentRoles*.swift", "**/AgentPermissions*.swift",
-        "**/AgentCommandPolicy*.swift", "**/AccessPresets*.swift", "**/ProjectSecretFiles*.swift", "**/CapabilityLedger*.swift", "**/CoordinatorApprovalClassifier*.swift",
-        "**/SettingsProposals*.swift", "**/CodingWorkerRedaction*.swift", "**/ProcessGroupTerminator*.swift", "NonoRuntime/**", "SandboxRuntime/**", "MailRuntime/**",
-        "UserChromeRuntime/**", "WatchdogRuntime/**", "AGENTS.md", "Skills/**", ".agents/**", ".github/**", ".gitattributes", ".gitmodules",
-        "scripts/**", "ChatDirectoryRuntime/host_locks.py", "ChatDirectoryRuntime/host_resources.py", "ChatDirectoryRuntime/server.py", "**/AppEntry.swift",
-        "**/AutonomyProtectedPaths.swift", "**/AutonomyPathZonePolicy.swift", "**/AutonomyLaunchGate*.swift", "**/AutonomyLedger*.swift", "**/AutonomyIncidentIntake*.swift",
-        "**/AutonomySelfHealingEngine*.swift", "**/AutonomyBacklogClone*.swift", "**/AutonomyGit*.swift", "**/AutonomyBacklogGroom*.swift", "**/AutonomyAntiSpin*.swift",
-        "**/AutonomyIdleWindow*.swift", "**/AutonomyWatchdog*.swift", "**/AutonomyVerificationRunner.swift", "**/AutonomyFixEvaluator.swift", "**/AutonomyModels.swift",
-        "**/AutonomySelfCheckRig.swift", "**/HostResourceConfig.swift", "**/AppRestart*.swift", "**/WorkspaceApp.swift", "**/AppStore.swift", "**/UserActivityClock.swift",
-        "**/TurnStallMonitoring.swift", "**/AppLog.swift", "Package.swift", "Package.resolved", "**/*.entitlements", "**/Info.plist", "app-identity.json",
+    /// Historical `schemaVersion: 1` list from before Step 4B, kept so v2 never drops a protected pattern except the reviewed green exceptions.
+    private static let v1Patterns = [
+        "PERMISSIONS.md", "guides/permissions/**", ".agents/skills/access-review/**", "**/PermissionsDocSyncTests.swift",
+        "**/ExternalSandbox*.swift", "**/AgentRoles*.swift", "**/AgentPermissions*.swift", "**/AgentCommandPolicy*.swift",
+        "**/AccessPresets*.swift", "**/ProjectSecretFiles*.swift", "**/CapabilityLedger*.swift", "**/CoordinatorApprovalClassifier*.swift",
+        "**/SettingsProposals*.swift", "**/CodingWorker.swift", "**/CodingWorkerRedaction*.swift", "**/ProcessGroupTerminator*.swift",
+        "**/AgentClient.swift", "**/ClaudeIntegration.swift", "**/CodexIntegration.swift", "**/ACPIntegration.swift",
+        "NonoRuntime/**", "SandboxRuntime/**", "ChatDirectoryRuntime/**", "MailRuntime/**", "UserChromeRuntime/**", "WatchdogRuntime/**",
+        "**/AppRestart*.swift", "**/WorkspaceApp.swift", "**/AppStore.swift", "**/VerificationQueue*.swift", "**/GitRunner*.swift",
+        "**/WorkspaceModel+ChatDirectory.swift", "**/Models.swift", "**/CoordinatorAccessHandling.swift", "**/CoordinatorEventRouter.swift",
+        "**/CoordinatorWakeup*.swift", "**/CoordinatorAutomation.swift", "**/CoordinatorPlanControlHandling.swift",
+        "**/CoordinatorChatControl*.swift", "**/HandoffPlan*.swift", "**/HandoffProposalHandling.swift", "**/AgentRuntimeEvents.swift",
+        "**/BackgroundTaskWatch.swift", "**/TurnStallMonitoring.swift", "**/UserActivityClock.swift", "**/AppLog.swift",
+        "**/RootSettingsView.swift", "**/SettingsView.swift", "**/Autonomy*.swift", "scripts/**", "AGENTS.md", "Skills/**", ".agents/**",
+        "Package.swift", "Package.resolved", "**/*.entitlements", "**/Info.plist", "app-identity.json", ".github/**", ".gitattributes", ".gitmodules",
     ]
-    static let yellow = [
-        "**/Autonomy*.swift", "**/AgentClient.swift", "**/ClaudeIntegration.swift", "**/CodexIntegration.swift", "**/ACPIntegration.swift", "ChatDirectoryRuntime/**",
-        "**/CodingWorker.swift", "**/WorkspaceModel+ChatDirectory.swift", "**/WorkspaceModel+Remote*.swift", "**/MobileRemoteHost.swift", "**/VerificationQueue*.swift",
-        "**/GitRunner*.swift", "**/Coordinator*.swift", "**/HandoffPlan*.swift", "**/HandoffProposalHandling.swift",
-    ]
-    static func zoned(red: [String] = red, yellow: [String] = yellow, yellowFirst: Bool = false) throws -> AutonomyProtectedPaths {
+    static func live() throws -> AutonomyProtectedPaths { try AutonomyProtectedPaths(url: list) }
+    static func zoned(red: [String]? = nil, yellow: [String]? = nil, yellowFirst: Bool = false) throws -> AutonomyProtectedPaths {
+        let base = try live()
         func json(_ list: [String]) throws -> String { String(decoding: try JSONEncoder().encode(list), as: UTF8.self) }
-        let keys = [#""red": "# + (try json(red)), #""yellow": "# + (try json(yellow))]
+        let keys = [#""red": "# + (try json(red ?? base.redPatterns)), #""yellow": "# + (try json(yellow ?? base.yellowPatterns))]
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
         try Data(("{" + ((yellowFirst ? keys.reversed() : keys) + [#""schemaVersion": 2"#]).joined(separator: ", ") + "}").utf8).write(to: file)
@@ -126,13 +140,13 @@ struct AutonomyProtectedPathsTests {
 
     @Test func redWinsOverYellowWhateverTheOrder() throws {
         let both = "Sources/AppCore/CoordinatorApprovalClassifier.swift"
-        for list in [try Self.zoned(), try Self.zoned(yellowFirst: true), try Self.zoned(red: Self.red.reversed(), yellow: Self.yellow.reversed(), yellowFirst: true)] {
+        for list in [paths, try Self.zoned(yellowFirst: true), try Self.zoned(red: paths.redPatterns.reversed(), yellow: paths.yellowPatterns.reversed(), yellowFirst: true)] {
             #expect(list.isThreeZone && list.patterns == list.redPatterns + list.yellowPatterns)
             #expect(list.zone(for: both) == .red && list.pattern(covering: both) == "**/CoordinatorApprovalClassifier*.swift" && list.yellowPattern(covering: both) == "**/Coordinator*.swift")
             #expect(list.zone(for: "Sources/AppCore/coordinatorautomation.swift") == .yellow && list.redPattern(covering: "Sources/AppCore/CoordinatorAutomation.swift") == nil)
             #expect(list.zone(for: "Sources/AppCore/Models.swift") == .green && list.zone(for: "Web/src/a.ts") == .green)
         }
-        let found = try Self.zoned().violations(inRawDiff: Data(":100644 100644 a b M\0\(both)\0:000000 120000 a b A\0Sources/AutonomyX.swift\0".utf8))
+        let found = try paths.violations(inRawDiff: Data(":100644 100644 a b M\0\(both)\0:000000 120000 a b A\0Sources/AutonomyX.swift\0".utf8))
         #expect(found.map(\.zone) == [.red, .yellow, .red] && found.map(\.isListed) == [true, true, false])
     }
 
@@ -148,23 +162,25 @@ struct AutonomyProtectedPathsTests {
     }
 
     @Test func theZonesKeepEverythingThatTheShippedListProtects() throws {
-        let zones = try Self.zoned()
+        #expect(paths.isThreeZone)
+        let v1 = try AutonomyProtectedPaths(patterns: Self.v1Patterns, extraPatterns: [])
         let green: Set = ["**/Models.swift", "**/AgentRuntimeEvents.swift", "**/BackgroundTaskWatch.swift", "**/RootSettingsView.swift", "**/SettingsView.swift"]
-        for pattern in paths.patterns {
+        for pattern in v1.patterns {
             for path in [pattern.replacingOccurrences(of: "**/", with: "Sources/New/").replacingOccurrences(of: "**", with: "new/file").replacingOccurrences(of: "*", with: "New"),
                          pattern.replacingOccurrences(of: "**/", with: "").replacingOccurrences(of: "**", with: "file").replacingOccurrences(of: "*", with: "")] {
-                #expect(paths.pattern(covering: path) != nil && (zones.zone(for: path) == .green) == green.contains(pattern), "\(pattern): \(path)")
+                #expect(v1.pattern(covering: path) != nil && (paths.zone(for: path) == .green) == green.contains(pattern), "\(pattern): \(path)")
             }
         }
         for file in try Self.files() {
-            guard let pattern = paths.pattern(covering: file), zones.zone(for: file) == .green else { continue }
-            #expect(paths.patterns(covering: file).allSatisfy(green.contains), "\(file) is green, but \(pattern) covers it")
+            guard let pattern = v1.pattern(covering: file), paths.zone(for: file) == .green else { continue }
+            #expect(v1.patterns(covering: file).allSatisfy(green.contains), "\(file) is green, but \(pattern) covers it")
         }
     }
 
     /// What decides about a candidate must not be changed by one: `verify-project.py`, the modules it loads and the scripts they start.
     @Test func everythingThatTheVerificationRunsIsRed() throws {
-        let zones = try Self.zoned(), manager = FileManager.default
+        #expect(paths.isThreeZone)
+        let manager = FileManager.default
         func exists(_ path: String) -> Bool { manager.fileExists(atPath: Self.repository.appendingPathComponent(path).path) }
         /// The file of a module or of a script named without its folder.
         func located(_ name: String) -> String? { ["", "scripts/", "ChatDirectoryRuntime/"].map { $0 + name }.first(where: exists) }
@@ -184,7 +200,7 @@ struct AutonomyProtectedPathsTests {
         #expect(modules.isSuperset(of: ["scripts/verification_queue.py", "scripts/verification_snapshot.py", "scripts/changelog.py", "scripts/app_identity.py",
                                         "ChatDirectoryRuntime/host_locks.py", "ChatDirectoryRuntime/host_resources.py"]), "\(modules)")
         #expect(targets.isSuperset(of: ["scripts/build-app.sh", "scripts/test.sh", "scripts/run-python-checks.py", "scripts/test-verification.py", "scripts/swift-task.py"]), "\(targets)")
-        for path in modules.union(targets) { #expect(zones.zone(for: path) == .red, "\(path)") }
+        for path in modules.union(targets) { #expect(paths.zone(for: path) == .red, "\(path)") }
     }
 
     @Test func aDiffThatDoesNotParseFails() throws {
