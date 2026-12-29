@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Repair serious (P0/P1) incidents through the same verified delivery as backlog tasks and before them, mark these repairs with a Self-healing badge and urgent notices when they need your decision, and check this order with the new `self_healing_priority` self-check scenario.
+
 - Add `run_autonomy_self_check` for Developer and Operator chats in the Switchboard project: it runs the green, yellow and red autonomous delivery scenarios of the installed build in a temporary data folder, without model tokens, and reports each step.
 
 - Speed up autonomous delivery: Web-only and text changes publish before waiting Mac builds and defer with a visible reason and deadline while a staged build holds their branch, independent reviews run in parallel (`maxConcurrentReviews`), backlog restarts keep 8 minutes of distance and 3 minutes of observation, and trouble after several recent installations stops autonomy and asks the user instead of blaming one build.

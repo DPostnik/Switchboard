@@ -59,6 +59,8 @@ import Testing
         model.state.projects[0].autonomyMode = .fullCycle
         model.state.coordinatorAutonomyEnabled = true
         model.state.autonomySelfHealingMode = .live
+        // These tests keep the delivery of this engine alive until step 7B.
+        model.state.unifiedSelfHealing = false
         model.requestAutonomousWatchdogRestart = { [weak self] in self?.restarts.append($0); return true }
         engine.verification = verification
         engine.hostProject = { [weak model] in model?.state.projects.first }
@@ -151,12 +153,19 @@ import Testing
         try write("Tests/AppTests/ValueTests.swift", "import Testing\n\n@Test func valueIsTwo() {\n    #expect(value == 2)\n}\n", in: folder)
     }
 
+    /// The executor for the same project; its worker never finishes anything here.
+    func useExecutor(_ isUnified: Bool) {
+        let id = automation.project.id, executor = model.autonomyBacklogExecutor
+        model.state.unifiedSelfHealing = isUnified
+        executor.hostProjectID = { id }; executor.bootSettleDelay = .zero
+        executor.workerOverride = { _, _ in .uncertain }
+    }
     /// A diagnosed incident, stored in one step so that no triage starts for it.
     @discardableResult func report(_ code: String = "x", chatID: String? = nil, action: AgentIncidentDiagnosis.Action = .fix, closeTail: Bool = false,
-                                   rootCause: String = "wrong value") async throws -> UUID {
+                                   rootCause: String = "wrong value", severity: AutonomySeverity = .p2) async throws -> UUID {
         let project = automation.project.id
         return try #require(await model.autonomyIntake.commit { ledger in
-            let id = try await ledger.record(AutonomySignal(kind: .turnFailed, severity: .p2, code: code, projectID: project, chatID: chatID, detail: code)).id
+            let id = try await ledger.record(AutonomySignal(kind: .turnFailed, severity: severity, code: code, projectID: project, chatID: chatID, detail: code)).id
             _ = try await ledger.beginTriage(id)
             try await ledger.finishTriage(id, .init(outcome: .init(action: action, closeTail: closeTail, rootCause: rootCause), agent: "claude", model: "m", date: Date()))
             return id
@@ -220,6 +229,38 @@ import Testing
         try await fixture.reach(id, .resolved)
         #expect(fixture.verification.published == ["batch-1"] && fixture.engine.run(id)?.publishedCommit == "published-commit")
         #expect(try await fixture.decisions() == ["autonomyFixLaunched", "autonomyAutoPublishAllowed"])
+        await fixture.finish()
+    }
+
+    /// Only a serious fix leaves this engine, and only while the switch is on.
+    @Test(arguments: [(AutonomySeverity.p1, true), (.p1, false), (.p2, true)]) func aSeriousFixGoesToTheExecutor(_ severity: AutonomySeverity, isUnified: Bool) async throws {
+        let fixture = try await Fixture { $0.useExecutor(isUnified) }, executor = fixture.model.autonomyBacklogExecutor
+        let id = try await fixture.report(severity: severity)
+        if severity == .p1, isUnified {
+            for _ in 0..<500 where !executor.ownsIncident(id) { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(executor.ownsIncident(id) && fixture.engine.run(id) == nil && fixture.prompts.isEmpty && fixture.restarts.isEmpty)
+        } else {
+            try await fixture.reach(id, .restartIssued)
+            #expect(!executor.ownsIncident(id) && fixture.engine.run(id) != nil && fixture.restarts.map(\.incidentID) == [id])
+        }
+        await fixture.finish()
+    }
+
+    /// A build that this engine installed before the switch came is still watched and published by it.
+    @Test func aFixUnderWayStaysWithThisEngine() async throws {
+        var stored: UUID?
+        let fixture = try await Fixture {
+            $0.useExecutor(true)
+            let id = try await $0.report(severity: .p1)
+            try await $0.storeRun(id, state: .restartIssued)
+            try await $0.ledger.recordDeployment(.init(bootNonce: "nonce-1", incidentID: id, batchID: "batch-1", treeSHA: "t", bundleSHA256: "hash", issued: Date()))
+            stored = id
+        }
+        let id = try #require(stored)
+        #expect(fixture.engine.hasActiveLegacyRun(id) && !fixture.model.autonomyBacklogExecutor.ownsIncident(id) && fixture.model.autonomyDeployment.holder == .incident(id))
+        await fixture.engine.deploymentHealthy("nonce-1")
+        try await fixture.reach(id, .resolved)
+        #expect(fixture.verification.published == ["batch-1"] && !fixture.engine.hasActiveLegacyRun(id))
         await fixture.finish()
     }
 

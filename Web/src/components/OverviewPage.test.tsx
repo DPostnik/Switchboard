@@ -499,6 +499,36 @@ describe('decisions and the coordinator', () => {
     }
   })
 
+  it.each([['en', 390], ['ru', 390], ['en', 1440], ['ru', 1440]] as const)('marks a repair of the app and takes the decision on its card in %s at %i px', async (lang, width) => {
+    const style = document.head.appendChild(document.createElement('style'))
+    style.textContent = readFileSync('src/styles.css', 'utf8')
+    setLanguage(lang)
+    setViewport(width)
+    const badge = lang === 'ru' ? 'Самолечение' : 'Self-healing', repair = { sourceCode: 'self_healing', warns: true, chips: ['switchboard/' + 'x'.repeat(200)] }
+    await renderBacklog(
+      run('run-ready:y', { ...repair, category: 'merge', actions: ['deliver'], reasonCode: 'yellowProtectedPaths', matchedFiles: ['b.swift'], confirmation: { title: 'Deliver it?', message: 'm', button: 'Yes, deliver' } }),
+      run('run-ready:plain', { category: 'merge', actions: ['deliver'], sourceCode: 'from_a_newer_mac' }),
+      run('run-stopped:r', { ...repair, category: 'attention', actions: ['coordinator'], secondaryActions: ['discard'], reasonCode: 'protectedPathViolation', matchedFiles: ['AGENTS.md'] }),
+    )
+    for (const [category, id, action, label] of [['merge', 'run-ready:y', 'deliver', s('backlogDeliver')], ['attention', 'run-stopped:r', 'coordinator', s('backlogCoordinator')]] as const) {
+      stored.clear()
+      await openTile(container, category)
+      const cards = [...container.querySelectorAll('.item-card')], chip = cards[0]!.querySelector('.item-chips > .self-healing')!
+      expect(cards.map((card) => card.querySelector('.self-healing')?.textContent)).toEqual(category === 'merge' ? [badge, undefined] : [badge])
+      expect(chip.classList.contains('warning')).toBe(true)
+      // The row wraps and no chip is wider than the card, so a long branch name pushes nothing out.
+      expect(getComputedStyle(chip.parentElement!).flexWrap).toBe('wrap')
+      for (const one of chip.parentElement!.children) expect([getComputedStyle(one).maxWidth, getComputedStyle(one).minWidth, getComputedStyle(one).overflowWrap]).toEqual(['100%', '0', 'anywhere'])
+      await act(async () => button(cards[0]!, label).click())
+      if (action === 'deliver') await act(async () => button(cards[0]!, 'Yes, deliver').click())
+      expect(controls()).toEqual([{ action: 'backlog_action', card: id, cardAction: action, digest: 'v1' }])
+      act(() => root.unmount())
+      root = createRoot(container)
+      await renderBacklog(run('run-stopped:r', { ...repair, category: 'attention', actions: ['coordinator'], reasonCode: 'protectedPathViolation' }))
+    }
+    style.remove()
+  })
+
   it('words a wait for yellow branches and falls back for a code it does not know', async () => {
     await renderBacklog(run('run-active:w', { category: 'working', reasonCode: 'yellowBranchesWaitForUser' }), run('run-active:n', { category: 'working' }))
     await openTile(container, 'working')

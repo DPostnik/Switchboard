@@ -206,6 +206,8 @@ export interface RemoteBacklogCard {
   matchedFiles?: string[] | null
   /** A page with the change of the branch; only `https` opens. */
   diffURL?: string | null
+  /** What started the run when it was no backlog item; `self_healing` is the repair of an incident. */
+  sourceCode?: string | null
 }
 
 /** One rollout-safe auto-ready light backlog item shown in the Overview Auto-ready section. */

@@ -76,7 +76,7 @@ extension WorkspaceModel {
                                      digest: hash ?? run?.state.rawValue ?? "", actions: hash == nil ? [] : [.confirm],
                                      secondaryActions: canStop ? [.stop] : [],
                                      busy: run.map { executor.acting.contains($0.runID) } == true ? true : nil, chatID: run?.chatID,
-                                     reasonCode: entry.reason == .yellowBranchesWaitForUser ? "yellowBranchesWaitForUser" : nil)
+                                     reasonCode: entry.reason == .yellowBranchesWaitForUser ? "yellowBranchesWaitForUser" : nil, sourceCode: run.flatMap(Self.remoteSourceCode))
         case .ready(let branch):
             let tree = branch.run.candidateTree, canDeliver = branch.canDeliver && branch.isVerified && tree != nil
             let chips = [
@@ -88,13 +88,14 @@ extension WorkspaceModel {
             let detail = Self.remoteReadyDetail(branch, language: language)
             let isYellow = branch.run.isYellowBranch
             return RemoteBacklogCard(id: item.id, category: category, tag: View.verificationTitle(branch.isVerified, language: language),
-                                     warns: branch.isVerified ? nil : true, title: branch.title, detail: detail, chips: chips,
+                                     warns: !branch.isVerified || branch.run.source.isIncident && branch.run.awaitsYellowApproval ? true : nil, title: branch.title, detail: detail, chips: chips,
                                      digest: tree ?? branch.run.state.rawValue, actions: canDeliver ? [.deliver] : [],
                                      secondaryActions: [.discard],
                                      confirmation: canDeliver ? .init(title: View.confirmTitle(branch, language: language), message: View.confirmMessage(branch, language: language), button: View.confirmButton(branch, language: language)) : nil,
                                      busy: executor.acting.contains(branch.id) ? true : nil, chatID: branch.run.chatID,
                                      reasonCode: isYellow ? "yellowProtectedPaths" : branch.fastLaneDeferral?.reasonCode, matchedFiles: isYellow ? branch.run.yellowProtectedFiles : nil,
-                                     diffURL: isYellow ? project(branch.run.projectID).flatMap { Self.remoteDiffURL(branch.run, repository: $0.path) } : nil)
+                                     diffURL: isYellow ? project(branch.run.projectID).flatMap { Self.remoteDiffURL(branch.run, repository: $0.path) } : nil,
+                                     sourceCode: Self.remoteSourceCode(branch.run))
         case .unpushed(let merge):
             return RemoteBacklogCard(id: item.id, category: category, tag: L10n.text("Слито локально", "Merged locally", language: language), title: merge.title,
                                      detail: L10n.text("Ветка есть только на этом Mac. Отправь её там.", "The branch is only on this Mac. Push it there.", language: language), chips: [merge.branch], digest: merge.commit)
@@ -102,14 +103,16 @@ extension WorkspaceModel {
             let (actions, secondary) = Self.remoteStoppedActions(run)
             let chips = Self.remoteStoppedChips(run, language: language)
             return RemoteBacklogCard(id: item.id, category: category, tag: View.stateTitle(run.state, language: language),
-                                     warns: run.state == .quarantined ? nil : true, title: executor.title(of: run),
+                                     warns: run.state == .quarantined && !run.source.isIncident ? nil : true, title: executor.title(of: run),
                                      detail: Self.remoteStoppedDetail(run, language: language), chips: chips,
                                      digest: Self.remoteStoppedDigest(run), actions: actions, secondaryActions: secondary,
                                      busy: executor.acting.contains(run.runID) ? true : nil, chatID: run.chatID,
                                      reasonCode: View.goesToCoordinator(run) ? run.quarantineReason?.rawValue : nil,
-                                     matchedFiles: View.goesToCoordinator(run) ? executor.protectedFiles(of: run) : nil)
+                                     matchedFiles: View.goesToCoordinator(run) ? executor.protectedFiles(of: run) : nil, sourceCode: Self.remoteSourceCode(run))
         }
     }
+
+    private static func remoteSourceCode(_ run: AutonomyBacklogRun) -> String? { run.source.isIncident ? "self_healing" : nil }
 
     /// The change on GitHub, only when `origin` already has the branch: the app itself keeps unaccepted branches on this Mac.
     /// Reads files instead of running git, because every snapshot asks. A packed ref only means no link.

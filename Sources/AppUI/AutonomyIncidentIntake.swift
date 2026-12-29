@@ -49,6 +49,17 @@ import Observation
 
     func dismiss(_ id: UUID) { write { try await $0.transition(id, to: .ignored, reason: "dismissed by the user") } }
 
+    /// The state of an incident follows its run in `AutonomyBacklogExecutor`. Whoever asks right after sees the new state; the ledger gets
+    /// it in the order of all writes.
+    func mirrorIncidentState(_ id: UUID, to state: AutonomyIncidentState, reason: String? = nil) {
+        if let index = incidents.firstIndex(where: { $0.id == id }) {
+            if state.isTerminal { incidents.remove(at: index) } else { incidents[index].state = state }
+        }
+        write { try await $0.transition(id, to: state, reason: reason) }
+    }
+    /// `AutonomyBacklogExecutor` repairs it, so its run shows what the user has to decide.
+    func hasRepairRun(_ id: UUID) -> Bool { model?.autonomyBacklogExecutor.repairRun(id) != nil }
+
     // MARK: - Diagnosis
 
     func beginTriage(_ id: UUID) async -> Bool { await write { try await $0.beginTriage(id) }.value ?? false }

@@ -67,7 +67,8 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   `nono --block-net` tests and `git merge --ff-only` on a local fixture repository are real. One run at a
   time (`rig_busy`) in one heavy slot (`heavy_slot_busy`); a restart request aborts it. Scheduled runs,
   autonomous workers, the coordinator, `Reader`, `Editor`, `Routine operator`, custom roles and other
-  projects never get it.
+  projects never get it. Scenarios: `green_pipeline`, `yellow_branch_ready`, `red_non_blocking`,
+  `self_healing_priority` (a P1 incident and a confirmed backlog item at once: the repair starts, restarts and merges first) and `all`.
 - **Cross-project / task handoff staging (2026-12-17):** `list_projects` and `prepare_handoff`
   (`--handoff-inbox`, outside every sandbox) create no chat, execute nothing, and grant no
   cross-project access (invariants 1 and 5); the user clicks Launch or Dismiss on
@@ -584,7 +585,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
       without a new counted attempt (at most 2 returns per `epoch`); the next time the run ends with `protectedPathViolation`. Red files are never delivered.
     - Yellow: tests and review run, but the branch waits as `branchReady` for the user's click. From 6 such branches on, new items with predicted
       yellow files wait; they do not count toward the limit of unreviewed branches. After a click on an outdated branch it is rebased and checked
-      again, then delivered; a conflict ends in `rebaseConflict`, which only the user's click hands to the coordinator. Self-repair refuses red and yellow files.
+      again, then delivered; a conflict ends in `rebaseConflict`, which only the user's click hands to the coordinator. A P0 or P1 repair follows these zones too (see the self-healing engine); the older engine refuses red and yellow files.
   - Capability ledger, `source: autonomy`, tool `autonomy_backlog_exec`: `autonomyBacklogExecLaunched`,
     `autonomyBacklogExecBranchReady`, `autonomyBacklogExecPublished`, `autonomyBacklogAutoReadyCancelled`, and `denied` `autonomyBacklogExecQuarantined` and
     `autonomyCircuitBreakerTripped`. Tool `autonomy_publish`: `autonomyAutoPublishAllowed` before each push of `fullCycle`.
@@ -624,6 +625,14 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     16 384 bytes (`sameProviderFallback`).
 - **Autonomous self-healing engine (E2.2, 2026-12-26, `AutonomyVerificationRunner`, `AutonomyFixEvaluator`, `AutonomyIdleWindow`, `UserActivityClock`, `AutonomySelfHealingEngine`):**
   opt-in (`SavedState.autonomySelfHealingMode == .live` together with `coordinatorAutonomyEnabled`, Switchboard project `autonomyMode` in `.branchOnly` or `.fullCycle`, circuit breaker closed).
+  - **P0/P1 repairs go through `AutonomyBacklogExecutor` (2026-12-29, `RunSource.incident`):** a serious incident with a `fix` diagnosis gets a run there, with the role
+    `autonomy-fix-worker`, its own clone, V1-V3, the review and the shared lane. It starts, is checked and is installed before backlog work, never joins a train, waits for no
+    backlog cooldown, names its restart with `incidentID` only and closes no backlog item. The incident state mirrors the run. Lower severities stay in this engine.
+    - Rollback flag: `SavedState.unifiedSelfHealing` (absent means on); `false` returns all repairs to this engine. The mode `live` is a separate switch, and both ways need it.
+    - Drain: a fix that this engine already has in flight at launch is finished and published by it, whatever the flag says; the executor never takes such an incident.
+    - Zones: Green is delivered by itself. Yellow waits in `branchReady` for one click. Red is returned once and then quarantined (`protectedPathViolation`); one click hands it
+      to the coordinator, and the incident stays open. Waiting for the user frees the backlog at once and sends an urgent notice, a push and a critical Overview event.
+    - Web: the cards of such runs carry `sourceCode: "self_healing"` and get a badge; a waiting Yellow branch and a quarantined run also set `warns`. The code grants nothing.
   - **Narrow internal role (`autonomy-fix-worker`):** built-in internal role in `AgentRoles.swift` (excluded from presets/pickers; unknown `autonomy-*` IDs and unreadable profiles fail closed to `unreadableProfile` on downgrade). Strictly narrower than `Developer`: no `github`, `apple-signing`, extra roots, Keychain items, proxy credentials, add-ons, connectors, browser, web search, subagents, project MCP servers, or development `.env` files; `WorkspaceModel+ChatDirectory.swift` forces `--no-restart` and strips handoff, plan, cross-review, coding-worker, app-state, schedule-control, archive and chat-control flags in both functions. Any `PendingAction` opened by the worker stops it and quarantines the incident.
   - **3-stage deterministic verification (`AutonomyVerificationRunner`):** non-LLM host runner executing scripts materialized from `git archive <baseSHA>` into `watchdog/verify-scripts/<baseSHA>/` (`0700`) under 3 separate `nono` sandboxes compiled from live project settings before each stage (instant `ProcessGroupTerminator` revocation on settings/role/switch change):
     - **V1 (candidate tests):** clean `<baseSHA>` + patch in `$TMPDIR`, no network, no `apple-signing`, no `github`, zero writes to `.build/verification/` or `build/`; host reads exit status and redacted log (`<= 8 KiB`) only after process group exit.

@@ -482,6 +482,50 @@ struct AutonomyLedgerTests {
         sqlite3_close(db)
     }
 
+    @Test func aRepairNeedsAnOpenIncidentAndNoItem() async throws {
+        try await withLedger { ledger, _ in
+            let incident = try await ledger.record(signal("x", project: project, severity: .p0), now: now)
+            let first = AutonomyBacklogRun(incident: incident, projectID: project, createdAt: now), second = AutonomyBacklogRun(incident: incident, projectID: project, createdAt: now)
+            #expect(first.source == .incident(incidentID: incident.id, severity: .p0) && first.source.isSeriousIncident && first.itemKey == AutonomyBacklogRun.incidentItemKey(incident.id))
+            var foreign = first
+            foreign.itemKey = "k"
+            #expect(try await ledger.claimBacklogRun(foreign) == .notConfirmed)
+            #expect(try await ledger.claimBacklogRun(first) == .claimed)
+            #expect(try await ledger.claimBacklogRun(second) != .claimed)
+            #expect(try await ledger.backlogRun(first.runID)?.source == first.source)
+            var stopped = first
+            stopped.state = .quarantined
+            #expect(try await ledger.updateBacklogRun(stopped, from: .queued))
+            #expect(try await ledger.replaceBacklogRun(first.runID, with: second) == .claimed)
+            #expect(try await ledger.backlogRun(first.runID)?.state == .superseded)
+            var published = second
+            published.state = .published
+            #expect(try await ledger.updateBacklogRun(published, from: .queued))
+            #expect(try await ledger.completedBacklogOutcome(itemKey: second.itemKey, contentHash: second.contentHash) == nil)
+            try await ledger.transition(incident.id, to: .resolved)
+            #expect(try await ledger.claimBacklogRun(AutonomyBacklogRun(incident: incident, projectID: project, createdAt: now)) == .notConfirmed)
+        }
+    }
+
+    @Test func rowsOfOlderBuildsAreBacklogRuns() throws {
+        let old = run(entry("Fix", .ready))
+        var row = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as? [String: Any])
+        row["runSource"] = nil
+        let decoded = try JSONDecoder().decode(AutonomyBacklogRun.self, from: JSONSerialization.data(withJSONObject: row))
+        #expect(decoded.runSource == nil && decoded.source == .backlog(itemKey: old.itemKey, contentHash: old.contentHash) && !decoded.source.isIncident)
+        #expect(SavedState().unifiedSelfHealing == nil && SavedState().isUnifiedSelfHealingEnabled)
+    }
+
+    @Test func aDeploymentKnowsWhatItIsFor() {
+        func deployment(_ incidentID: UUID?, _ item: String?) -> AutonomyDeployment {
+            .init(bootNonce: "n", incidentID: incidentID, batchID: "b", treeSHA: "t", bundleSHA256: "h", issued: now, backlogItemKey: item)
+        }
+        let id = UUID(), item = deployment(nil, "k"), repair = deployment(id, nil), back = deployment(nil, nil)
+        #expect([item, repair, back].map(\.isBacklogDeployment) == [true, false, false] && [item, repair, back].map(\.isIncidentDeployment) == [false, true, false])
+        #expect([item, repair, back].map(\.isForwardDeployment) == [true, true, false] && [item, repair, back].map(\.isRollbackDeployment) == [false, false, true])
+        #expect([item, repair, back].map(\.deploymentKey) == ["k", AutonomyBacklogRun.incidentItemKey(id), "rollback:n"])
+    }
+
     @Test func onlyAnItemThatTheUserConfirmedIsClaimed() async throws {
         try await withLedger { ledger, _ in
             let fix = entry("Fix", .ready), edited = entry("Fix", .ready, details: "new")

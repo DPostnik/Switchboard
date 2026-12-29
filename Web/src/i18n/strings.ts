@@ -674,6 +674,7 @@ export const strings = {
   backlogReasonYellowWait: ['Сначала реши, что делать с готовыми ветками', 'Decide on the finished branches first'],
   backlogReasonFastLaneDeferred: ['Ждёт завершения текущей сборки в ту же ветку', 'Waiting for the active build on this branch'],
   backlogReasonUnknown: ['Другая причина, смотри описание', 'Another reason, see the description'],
+  backlogSourceSelfHealing: ['Самолечение', 'Self-healing'],
   backlogMatchedFiles: ['Защищённые файлы', 'Protected files'],
   viewDiff: ['Посмотреть diff', 'View diff'],
   moreActions: ['Другие действия', 'More actions'],

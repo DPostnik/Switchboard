@@ -15,7 +15,7 @@ import stat
 import time
 
 ACTIONS = ("run", "status")
-SCENARIOS = ("all", "green_pipeline", "yellow_branch_ready", "red_non_blocking")
+SCENARIOS = ("all", "green_pipeline", "yellow_branch_ready", "red_non_blocking", "self_healing_priority")
 RUN_ID = re.compile(r"[0-9a-f-]{8,64}")
 MAX_STATUS_BYTES = 262_144
 # Together with the longest wait this stays below the 90 s after which the agent CLIs give up on a tool.
@@ -33,7 +33,7 @@ TOOL = {
     "name": "run_autonomy_self_check",
     "description": "Check the autonomous delivery of the running Switchboard build on a small temporary repository: real executor, "
                    "tests in the sandbox without network, protected paths and local git; scripted worker and reviewer, no model "
-                   "tokens. action=run starts one check in one heavy slot and waits up to wait_seconds; while status is running, "
+                   "tokens. action=run starts one check in a heavy slot and waits up to wait_seconds; while it is running, "
                    "call action=status with its run_id. A restart aborts it.",
     "inputSchema": {"type": "object", "properties": {
         "action": {"type": "string", "enum": list(ACTIONS), "description": "Default run"},

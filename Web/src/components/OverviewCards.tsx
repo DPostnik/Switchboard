@@ -14,6 +14,8 @@ export interface OverviewItem {
   kind: string
   /** `kind` is a warning. */
   warns?: boolean
+  /** The app repairs an incident of its own. */
+  selfHealing?: boolean
   title: string
   detail?: string | null
   /** What a card says instead of `detail`. */
@@ -146,8 +148,8 @@ export function ItemHead({ item, projectName, now, children }: { item: OverviewI
 }
 
 export function ItemChips({ item }: { item: OverviewItem }) {
-  if (!item.chips?.length) return null
-  return <div className="item-chips">{item.chips.map((chip) => <span key={chip} className="item-chip plain">{chip}</span>)}</div>
+  if (!item.chips?.length && !item.selfHealing) return null
+  return <div className="item-chips">{item.selfHealing && <span className="item-chip warning self-healing">{s('backlogSourceSelfHealing')}</span>}{item.chips?.map((chip) => <span key={chip} className="item-chip plain">{chip}</span>)}</div>
 }
 
 export function ItemCard({ item, projectName, now }: { item: OverviewItem; projectName: string | null; now: number }) {

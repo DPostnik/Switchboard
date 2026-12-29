@@ -89,6 +89,18 @@ private func temporaryFolder(_ name: String) throws -> URL {
         }
     }
 
+    @Test func aSeriousIncidentGoesBeforeTheBacklog() async throws {
+        try await check(.selfHealingPriority) { result, tests, repository in
+            for name in ["incidentLaunchedFirst", "incidentRestartHasIncidentID", "warmSlotReused"] { #expect(result.metrics[name] == "true", "\(name)") }
+            #expect(result.metrics["isSeriousRepairPendingAfter"] == "false" && result.metrics["ffOnlyMerges"] == "2")
+            #expect(tests.hadBuild.first == false && tests.hadBuild.count >= 2 && tests.hadBuild.dropFirst().allSatisfy(\.self))
+            #expect(try await commits(repository) == 3)
+            let alpha = try text("Sources/AppCore/Alpha.swift", in: repository), value = try text("Sources/AppCore/Value.swift", in: repository)
+            #expect(alpha.contains("repaired") && value.contains("greenOne"))
+        }
+        #expect(AutonomySelfCheckScenario.all.scenarios == AutonomySelfCheckScenario.allCases.filter { $0 != .all })
+    }
+
     // MARK: Command line
 
     @Test func theCommandTakesOnlyAFixedScenarioAndAForeignDataFolder() async throws {

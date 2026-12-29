@@ -52,17 +52,54 @@ import Foundation
     private static let incidentLane: Set<AutonomyIncidentState> = [.awaitingWindow, .installing, .restartIssued, .postRestartSoak, .publishing]
     var holder: Owner? {
         if let building { return building }
-        if let incident = model.autonomyIntake.incidents.first(where: { Self.incidentLane.contains($0.state) }) { return .incident(incident.id) }
+        if let incident = legacyIncident(in: Self.incidentLane) { return .incident(incident.id) }
         let runs = executor.runs.filter(\.state.holdsDeploymentLane)
         guard let run = runs.first else { return nil }
-        guard let train = run.trainID else { return .backlog(run.runID) }
+        guard let train = run.trainID else { return Self.owner(of: run) }
         return .backlogTrain(trainID: train, runIDs: runs.filter { $0.trainID == train }.map(\.runID))
     }
+    /// An incident that `AutonomySelfHealingEngine` repairs. The state of any other one only mirrors its run.
+    private func legacyIncident(in states: Set<AutonomyIncidentState>) -> AutonomyIncident? {
+        model.autonomyIntake.incidents.first { states.contains($0.state) && executor.repairRun($0.id) == nil }
+    }
+    static func owner(of run: AutonomyBacklogRun) -> Owner { run.source.incidentID.map(Owner.incident) ?? .backlog(run.runID) }
+
     /// A repair of a serious incident is ready or under way, so backlog work leaves the lane to it.
     var isSeriousRepairPending: Bool {
-        engine.project != nil && model.autonomyIntake.incidents.contains { incident in
-            Self.isSerious(incident) && (incident.state == .detected ? incident.diagnosis != nil : [.fixing, .verifying, .evaluating].contains(incident.state))
+        // The run decides, not the mirror: whatever ends it or waits for the user frees the backlog at once.
+        if executor.runs.contains(where: executor.isRepairUnderWay) { return true }
+        guard let project = engine.project else { return false }
+        return model.autonomyIntake.incidents.contains { incident in
+            Self.isSerious(incident) && executor.repairRun(incident.id) == nil && (incident.projectID == nil || incident.projectID == project.id)
+                && (incident.state == .detected ? incident.diagnosis?.outcome.action == .fix : [.fixing, .verifying, .evaluating].contains(incident.state))
         }
+    }
+
+    /// What the incident of a repair shows while its run is in this state; nil when another run takes its place. Every state is named, so
+    /// a new one cannot leave an incident under repair forever.
+    nonisolated static func incidentState(for run: AutonomyBacklogRun) -> AutonomyIncidentState? {
+        switch run.state {
+        case .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait: .detected
+        case .preparing, .running: .fixing
+        case .queuedForVerify, .verifying: .verifying
+        case .queuedForEvaluation, .evaluating: .evaluating
+        case .branchReady: run.deliveryMode == .fullCycle && !run.awaitsYellowApproval ? .evaluating : .quarantined
+        case .branchReadyUnverified, .quarantined, .cancelled: .quarantined
+        case .awaitingWindow: .awaitingWindow
+        case .installing: .installing
+        case .restartIssued: .restartIssued
+        case .postRestartSoak: .postRestartSoak
+        case .publishing: .publishing
+        case .installedUnpublished: .installedUnpublished
+        case .published, .publishedClosePending, .mergedByUser: .resolved
+        case .dismissed: .ignored
+        case .superseded: nil
+        }
+    }
+    func mirrorIncidentState(for run: AutonomyBacklogRun, reason: String? = nil) {
+        guard let id = run.source.incidentID, let state = Self.incidentState(for: run),
+              model.autonomyIntake.incidents.first(where: { $0.id == id })?.state != state else { return }
+        model.autonomyIntake.mirrorIncidentState(id, to: state, reason: reason)
     }
     nonisolated static func isSerious(_ incident: AutonomyIncident) -> Bool { incident.severity == .p0 || incident.severity == .p1 }
 
@@ -80,15 +117,16 @@ import Foundation
 
     /// Lets a change without a restart pass a build of another project or branch. It keeps new builds away while the lane is free.
     func claimFastLane(_ run: AutonomyBacklogRun) -> Bool {
-        guard !isSeriousRepairPending, fastLaneDeferral(projectID: run.projectID, branch: run.baseBranch, excludingRunID: run.runID) == nil else { return false }
-        if building == nil { building = .backlog(run.runID) }
+        guard run.source.isIncident || !isSeriousRepairPending,
+              fastLaneDeferral(projectID: run.projectID, branch: run.baseBranch, excludingRunID: run.runID) == nil else { return false }
+        if building == nil { building = Self.owner(of: run) }
         return true
     }
     /// What holds the lane on this branch; nil when a change without a restart may be published now.
     func fastLaneDeferral(projectID: UUID, branch: String, excludingRunID: UUID? = nil, now: Date = Date()) -> FastLaneDeferral? {
         func deferral(_ laneState: String, _ deadline: Date) -> FastLaneDeferral { .init(reasonCode: Self.fastLaneDeferredCode, laneState: laneState, deadline: deadline) }
         let step = now.addingTimeInterval(AutonomyDeployment.recoveryLimit), holdsIncidentBranch = projectID == executor.hostProject && branch == "main"
-        if holdsIncidentBranch, let incident = model.autonomyIntake.incidents.first(where: { Self.incidentLane.contains($0.state) }) {
+        if holdsIncidentBranch, let incident = legacyIncident(in: Self.incidentLane) {
             let run = engine.run(incident.id)
             let deadline = switch incident.state {
             case .awaitingWindow: (run?.awaitingWindowSince ?? now).addingTimeInterval(incidentDrain)
@@ -99,15 +137,15 @@ import Foundation
         }
         if let run = executor.runs.first(where: { $0.runID != excludingRunID && $0.state.holdsDeploymentLane && $0.projectID == projectID && $0.baseBranch == branch }) {
             let deadline = switch run.state {
-            case .awaitingWindow: (run.awaitingWindowSince ?? now).addingTimeInterval(backlogDrain)
-            case .postRestartSoak: (run.soakStartedAt ?? now).addingTimeInterval(executor.soak)
+            case .awaitingWindow: (run.awaitingWindowSince ?? now).addingTimeInterval(drain(of: run))
+            case .postRestartSoak: (run.soakStartedAt ?? now).addingTimeInterval(run.source.isIncident ? engine.soak : executor.soak)
             default: step
             }
             return deferral(run.state.rawValue, deadline)
         }
         let holdsBuild = switch building {
         case nil: false
-        case .incident: holdsIncidentBranch
+        case .incident(let id): holdsIncidentBranch && (excludingRunID == nil || executor.repairRun(id)?.runID != excludingRunID)
         case .backlog(let id): id != excludingRunID && executor.run(id).map { $0.projectID == projectID && $0.baseBranch == branch } == true
         case .backlogTrain(_, let ids): ids.contains { id in executor.run(id).map { $0.projectID == projectID && $0.baseBranch == branch } == true }
         }
@@ -117,7 +155,7 @@ import Foundation
     /// When the next restart for backlog work may follow the last one; nil when it may now. Restarts that never began do not count.
     func backlogCooldownEnd(now: Date = Date()) async -> Date? {
         guard let deployments = try? await model.autonomyIntake.ledger.deployments(limit: 100) else { return now.addingTimeInterval(backlogCooldown) }
-        guard let last = deployments.first(where: { $0.backlogItemKey != nil && $0.state != .aborted }) else { return nil }
+        guard let last = deployments.first(where: { $0.isBacklogDeployment && $0.state != .aborted }) else { return nil }
         let end = last.issued.addingTimeInterval(backlogCooldown)
         return end > now ? end : nil
     }
@@ -126,15 +164,14 @@ import Foundation
     /// ledger that cannot be read allows none.
     func mayRestart(trainBatch batchID: String, rollsBack: Bool) async -> Bool {
         guard let deployments = try? await model.autonomyIntake.ledger.deployments(limit: 100) else { return false }
-        // Only the way into a build names the item.
-        return !deployments.contains { $0.batchID == batchID && ($0.backlogItemKey == nil) == rollsBack && $0.state != .aborted }
+        return !deployments.contains { $0.batchID == batchID && $0.isRollbackDeployment == rollsBack && $0.state != .aborted }
     }
 
     /// The autonomous builds that were confirmed so recently that new trouble may come from any of them. Ways back do not count.
     func attributionWindowDeploymentNonces(including currentBootNonce: String? = nil, now: Date = Date()) async -> [String] {
         let start = now.addingTimeInterval(-AutonomyFixRun.attribution), deployments = (try? await model.autonomyIntake.ledger.deployments(limit: 100)) ?? []
         var nonces: [String] = []
-        for deployment in deployments where deployment.state == .healthy && (deployment.backlogItemKey != nil || deployment.incidentID != nil) && deployment.updated > start
+        for deployment in deployments where deployment.state == .healthy && deployment.isForwardDeployment && deployment.updated > start
             && !nonces.contains(deployment.bootNonce) { nonces.append(deployment.bootNonce) }
         if let currentBootNonce, !nonces.contains(currentBootNonce) { nonces.insert(currentBootNonce, at: 0) }
         return nonces
@@ -142,14 +179,15 @@ import Foundation
 
     // MARK: - Drain
 
+    private func drain(of run: AutonomyBacklogRun) -> TimeInterval { run.source.isIncident ? incidentDrain : backlogDrain }
     /// Until when new autonomous work waits; nil while no staged build waits for its restart.
     var drainDeadline: Date? {
-        if let incident = model.autonomyIntake.incidents.first(where: { $0.state == .awaitingWindow }) {
+        if let incident = legacyIncident(in: [.awaitingWindow]) {
             guard engine.project?.resolvedAutonomyMode == .fullCycle else { return nil }
             return engine.run(incident.id)?.awaitingWindowSince?.addingTimeInterval(incidentDrain)
         }
         guard let run = executor.runs.first(where: { $0.state == .awaitingWindow }), executor.wantsFullCycle(run.projectID) else { return nil }
-        return run.awaitingWindowSince?.addingTimeInterval(backlogDrain)
+        return run.awaitingWindowSince?.addingTimeInterval(drain(of: run))
     }
     /// Work that runs goes on to its end; nothing new starts.
     var isDrainingForAutonomousRestart: Bool { drainDeadline.map { $0 > Date() } ?? false }

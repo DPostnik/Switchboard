@@ -568,6 +568,17 @@ public enum AutonomyBacklogDeliveryMode: String, Codable, Hashable, Sendable, Ca
     }
 }
 
+/// What a run of `AutonomyBacklogExecutor` works on: an item of a backlog, or a serious incident of the app itself.
+public enum RunSource: Codable, Hashable, Sendable {
+    case backlog(itemKey: String, contentHash: String)
+    case incident(incidentID: UUID, severity: AutonomySeverity)
+
+    public var incidentID: UUID? { if case .incident(let id, _) = self { id } else { nil } }
+    public var incidentSeverity: AutonomySeverity? { if case .incident(_, let severity) = self { severity } else { nil } }
+    public var isIncident: Bool { incidentID != nil }
+    public var isSeriousIncident: Bool { incidentSeverity == .p0 || incidentSeverity == .p1 }
+}
+
 /// Everything one autonomous run of a backlog item must remember over a restart (`AutonomyLedger`, table `backlog_executions`).
 public struct AutonomyBacklogRun: Codable, Hashable, Sendable {
     public let runID: UUID
@@ -655,6 +666,12 @@ public struct AutonomyBacklogRun: Codable, Hashable, Sendable {
     public var userApprovedYellowDelivery: Bool?
     public var isYellowBranch: Bool { !(yellowProtectedFiles ?? []).isEmpty }
     public var awaitsYellowApproval: Bool { isYellowBranch && userApprovedYellowDelivery != true }
+    /// Nil in the rows of older builds, which knew only backlog items.
+    public var runSource: RunSource?
+    public var source: RunSource { runSource ?? .backlog(itemKey: itemKey, contentHash: contentHash) }
+    /// The code of the incident, and its kind with the code; identifiers, never free text.
+    public var incidentCode: String?
+    public var incidentTitle: String?
     public let createdAt: Date
     public var updatedAt: Date
     public init(runID: UUID = UUID(), itemKey: String, projectID: UUID, contentHash: String, epoch: Int = 0, state: AutonomyBacklogExecutionState = .queued,
@@ -663,6 +680,20 @@ public struct AutonomyBacklogRun: Codable, Hashable, Sendable {
         self.baseBranch = baseBranch; self.baseSHA = baseSHA; self.workerBaseSHA = baseSHA; self.deliveryMode = deliveryMode
         isSupersededContent = false; suppressHostClose = false; cleanQuitRequested = false
         self.createdAt = createdAt; self.updatedAt = createdAt
+    }
+    /// The repair of an incident. Its problem stands for the content, so a problem that comes back is known again.
+    public init(runID: UUID = UUID(), incident: AutonomyIncident, projectID: UUID, baseBranch: String = "", baseSHA: String = "", createdAt: Date) {
+        self.init(runID: runID, itemKey: Self.incidentItemKey(incident.id), projectID: projectID, contentHash: incident.fingerprint, baseBranch: baseBranch, baseSHA: baseSHA, createdAt: createdAt)
+        runSource = .incident(incidentID: incident.id, severity: incident.severity)
+        incidentCode = incident.code; incidentTitle = "\(incident.kind.rawValue) (\(incident.code))"
+    }
+
+    private static let incidentKeyPrefix = "incident:"
+    /// The key of an incident in `itemKey`; the key of a backlog item is a hash without a colon.
+    public static func incidentItemKey(_ incidentID: UUID) -> String { incidentKeyPrefix + incidentID.uuidString.lowercased() }
+    /// The part of `itemKey` that names branches and changelog fragments.
+    public static func shortKey(_ itemKey: String) -> String {
+        itemKey.hasPrefix(incidentKeyPrefix) ? "incident-" + itemKey.dropFirst(incidentKeyPrefix.count).prefix(8) : String(itemKey.prefix(8))
     }
 }
 

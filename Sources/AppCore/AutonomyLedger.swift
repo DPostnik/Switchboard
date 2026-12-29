@@ -646,13 +646,13 @@ public actor AutonomyLedger {
         case alreadyActive
         /// This very content was delivered or dismissed before.
         case alreadyCompleted
-        /// The user has not confirmed this content as `ready`, or the item left its file.
+        /// The user has not confirmed this content as `ready`, the item left its file, or the incident is closed.
         case notConfirmed
         /// The run to replace is gone or not one that the user may replace.
         case notReplaceable
     }
 
-    /// Stores a new run if the item may have one. The caller compared the item with its file right before.
+    /// Stores a new run if the item or the open incident may have one. The caller compared an item with its file right before.
     public func claimBacklogRun(_ run: AutonomyBacklogRun, allowAutoReadyLight: Bool = true, autoReadyLightEnabledAt: Date? = nil) throws -> BacklogClaim {
         try transaction { try Self.claim($0, run, allowAutoReadyLight: allowAutoReadyLight, autoReadyLightEnabledAt: autoReadyLightEnabledAt) }
     }
@@ -679,7 +679,8 @@ public actor AutonomyLedger {
             // The key moves with a renamed item (`reconcileBacklogSnapshot`), and the caller may still have the old one.
             run.itemKey = stored.itemKey; run.contentHash = stored.contentHash; run.updatedAt = now
             try Self.store(db, run)
-            if run.state.completesContent {
+            // The same problem may come back, and then it is repaired again.
+            if run.state.completesContent, !stored.source.isIncident {
                 try Self.run(db, """
                     INSERT INTO backlog_completed_tombstones (item_key, content_hash, outcome, completed_at) VALUES (?,?,?,?)
                     ON CONFLICT(item_key, content_hash) DO UPDATE SET outcome = excluded.outcome, completed_at = excluded.completed_at
@@ -740,6 +741,11 @@ public actor AutonomyLedger {
     private static func refusal(_ db: OpaquePointer, _ run: AutonomyBacklogRun, replacing oldID: UUID?, allowAutoReadyLight: Bool, autoReadyLightEnabledAt: Date?) throws -> BacklogClaim? {
         let active = try backlogRuns(db, where: "item_key = ? AND state NOT IN (\(releasedStates))", [.text(run.itemKey)])
         guard active.allSatisfy({ $0.runID == oldID }) else { return .alreadyActive }
+        if let incidentID = run.source.incidentID {
+            guard run.itemKey == AutonomyBacklogRun.incidentItemKey(incidentID),
+                  let incident = try incidents(db, where: "id = ?", [.text(incidentID.uuidString)]).first, !incident.state.isTerminal else { return .notConfirmed }
+            return nil
+        }
         guard try completedOutcome(db, itemKey: run.itemKey, contentHash: run.contentHash) == nil else { return .alreadyCompleted }
         let item = try backlogItems(db, where: "item_key = ? AND project_id = ? AND orphaned_at IS NULL", [.text(run.itemKey), .text(run.projectID.uuidString)]).first
         guard let item, item.covers(run.contentHash), item.backlogStatus == .ready, item.routedToCoordinatorAt == nil else { return .notConfirmed }

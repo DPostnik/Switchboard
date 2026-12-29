@@ -88,14 +88,14 @@ public enum AutonomyConflictGraph {
     }
 
     /// The changelog fragment that the app gives to a task in Switchboard, the only file it does not share with other tasks.
-    public static func changelogFragment(itemKey: String) -> String { "changelog.d/e4-\(itemKey.prefix(8)).md" }
+    public static func changelogFragment(itemKey: String) -> String { "changelog.d/e4-\(AutonomyBacklogRun.shortKey(itemKey)).md" }
 
     // MARK: Locks
 
     /// What an item will hold according to its prediction.
     public static func locks(predictedBy spec: AutonomyTaskSpec?, itemKey: String, policy: AutonomyHotspotPolicy) -> Locks {
         guard let spec, !spec.predictedFiles.isEmpty || !spec.touchedModules.isEmpty else { return Locks(projectWide: true) }
-        return locks(files: spec.predictedFiles, modules: spec.touchedModules, itemKey: itemKey, policy: policy)
+        return locks(files: spec.predictedFiles, modules: spec.touchedModules, fragment: changelogFragment(itemKey: itemKey), policy: policy)
     }
     /// What a run holds: its prediction and its real changes while it works, and only the real changes once its branch waits for the
     /// user. Nil when it holds nothing.
@@ -104,7 +104,7 @@ public enum AutonomyConflictGraph {
         /// Nil when the run changed nothing that another task may touch.
         func actual() -> Locks? {
             guard let files = run.actualChangedFiles else { return Locks(projectWide: true) }
-            let held = locks(files: files, modules: run.actualTouchedModules ?? [], itemKey: run.itemKey, policy: policy)
+            let held = locks(files: files, modules: run.actualTouchedModules ?? [], fragment: run.changelogFragmentPath ?? changelogFragment(itemKey: run.itemKey), policy: policy)
             return held == Locks() ? nil : held
         }
         switch run.state {
@@ -126,8 +126,8 @@ public enum AutonomyConflictGraph {
         }
     }
 
-    private static func locks(files: [String], modules: [String], itemKey: String, policy: AutonomyHotspotPolicy) -> Locks {
-        let own = policy.isSwitchboard ? AutonomyProtectedPaths.key(changelogFragment(itemKey: itemKey)) : nil
+    private static func locks(files: [String], modules: [String], fragment: String, policy: AutonomyHotspotPolicy) -> Locks {
+        let own = policy.isSwitchboard ? AutonomyProtectedPaths.key(fragment) : nil
         var result = Locks()
         for file in files {
             guard let path = normalizedPath(file) else { return Locks(projectWide: true) }
@@ -158,14 +158,15 @@ public enum AutonomyConflictGraph {
 
     // MARK: Decisions
 
-    /// Runs of one project whose real changes meet those of an earlier run. The earlier claim wins (`createdAt`, then `itemKey`), and a run
-    /// that is already being installed or published always does.
+    /// Runs of one project whose real changes meet those of an earlier run. The earlier claim wins (`createdAt`, then `itemKey`), but a
+    /// repair goes before the backlog, and a run that is already being installed or published always wins.
     public static func realDiffLosers(_ runs: [AutonomyBacklogRun], policy: AutonomyHotspotPolicy) -> [UUID] {
         let changed = runs.compactMap { run -> (run: AutonomyBacklogRun, files: Set<String>)? in
             guard run.actualChangedFiles?.isEmpty == false, let held = locks(of: Claim(run: run, spec: nil), policy: policy) else { return nil }
             return (run, held.files)
         }.sorted {
-            ($0.run.state.isPastPointOfNoReturn ? 0 : 1, $0.run.createdAt, $0.run.itemKey) < ($1.run.state.isPastPointOfNoReturn ? 0 : 1, $1.run.createdAt, $1.run.itemKey)
+            func rank(_ run: AutonomyBacklogRun) -> Int { run.state.isPastPointOfNoReturn ? 0 : run.source.isIncident ? 1 : 2 }
+            return (rank($0.run), $0.run.createdAt, $0.run.itemKey) < (rank($1.run), $1.run.createdAt, $1.run.itemKey)
         }
         return changed.indices.filter { index in
             let run = changed[index].run

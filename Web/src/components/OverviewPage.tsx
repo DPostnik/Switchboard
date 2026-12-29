@@ -331,7 +331,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
     const key = `backlog:${owner.id}:${card.id}`, commandKey = chatKey(device.id, backlogChatPrefix + card.id)
     const onReview = () => openReview({ category, project: page?.project, key })
     return {
-      key, category, kind: card.tag, warns: card.warns === true, banner: isRunBannerCard(card), title: card.title, detail: card.detail, brief: card.questions.map((question) => question.question).join('\n') || null,
+      key, category, kind: card.tag, warns: card.warns === true, selfHealing: card.sourceCode === 'self_healing', banner: isRunBannerCard(card), title: card.title, detail: card.detail, brief: card.questions.map((question) => question.question).join('\n') || null,
       recommendation: recommendationText(card), chips: card.chips, project: owner, chat: listedChat(card.chatID), busy: card.busy === true || category === 'working',
       meta: backlogMeta(card, onReview), reviewMeta: backlogMeta(card),
       actions: (inReview) => (

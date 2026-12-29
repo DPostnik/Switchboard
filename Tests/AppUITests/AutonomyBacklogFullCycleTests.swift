@@ -903,6 +903,8 @@ private typealias State = AutonomyBacklogExecutionState
         let fixture = try await Fixture(), engine = fixture.model.autonomyEngine
         engine.hostProject = { [weak model = fixture.model] in model?.state.projects.first }
         fixture.model.state.autonomySelfHealingMode = .live
+        // The lane between this executor and the older delivery of `AutonomySelfHealingEngine`.
+        fixture.model.state.unifiedSelfHealing = false
         fixture.executor.idleWindow = AutonomyRepairFixture.window(night: false)
         let id = try await fixture.store(.branchReady), minor = try await fixture.report(.p2)
         try await fixture.start()
@@ -923,6 +925,35 @@ private typealias State = AutonomyBacklogExecutionState
         fixture.executor.reconcile()
         try await fixture.reach(.awaitingWindow)
         #expect(fixture.stages.builds == 2)
+        await fixture.finish()
+    }
+
+    /// The pause after the last restart holds the finished branch of the backlog, but not the repair, which also takes no train.
+    @Test func aSeriousIncidentIsRepairedInstalledAndPublishedFirst() async throws {
+        let (fixture, ids) = try await Fixture.runs(["Alpha"]), executor = fixture.executor
+        fixture.stages.ridesTrains = true; fixture.edits = Fixture.swiftEdits
+        fixture.model.autonomyEngine.hostProject = { [weak model = fixture.model] in model?.state.projects.first }
+        fixture.model.state.autonomySelfHealingMode = .live
+        try await fixture.ledger.recordDeployment(.init(bootNonce: "recent", incidentID: nil, batchID: "b", treeSHA: "t", bundleSHA256: "h", state: .healthy, issued: Date().addingTimeInterval(-300), backlogItemKey: "k"))
+        // Older than that build, so it is not to blame.
+        let incident = try await fixture.report(.p0, now: Date().addingTimeInterval(-600))
+        try await fixture.start()
+        try await fixture.eventually { executor.repairRun(incident)?.state == .restartIssued }
+        let run = try #require(executor.repairRun(incident)), chat = try #require(fixture.model.state.chats.first { $0.id == run.chatID })
+        #expect(run.source == .incident(incidentID: incident, severity: .p0) && run.deliveryMode == .fullCycle && run.trainID == nil && fixture.stages.trains.isEmpty && fixture.worked == 1)
+        #expect(chat.autonomyIncidentID == incident && chat.autonomyBacklogItemKey == nil && chat.roleID == AgentRoleID.autonomyFixWorker && chat.isArchived)
+        #expect(fixture.restarts == [.init(bootNonce: "nonce-1", incidentID: incident, batchID: "batch-1", treeSHA: try #require(run.candidateTree), bundleSHA256: "hash")])
+        #expect(fixture.deployment.holder == .incident(incident) && executor.run(ids[0])?.state == .branchReady)
+        try await fixture.eventually { try await fixture.ledger.incident(incident)?.state == .restartIssued }
+
+        await fixture.deployment.deploymentHealthy("nonce-1")
+        try await fixture.reach(.published, run.runID)
+        try await fixture.eventually { try await fixture.ledger.incident(incident)?.state == .resolved }
+        #expect(!fixture.deployment.isSeriousRepairPending && fixture.stages.publications == 1 && executor.repairRun(incident) == nil)
+        // The same problem may come back, so nothing closes it for good.
+        #expect(try await fixture.ledger.completedBacklogOutcome(itemKey: run.itemKey, contentHash: run.contentHash) == nil)
+        #expect(try await fixture.ledger.overviewEvent(episodeKey: Executor.repairEpisode(incident)) == nil)
+        #expect(try String(contentsOf: fixture.repository.appendingPathComponent("BACKLOG.md"), encoding: .utf8).contains("- [ ] **Alpha**"))
         await fixture.finish()
     }
 

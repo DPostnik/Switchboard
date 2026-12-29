@@ -758,11 +758,11 @@ extension WorkspaceModel {
     func noteUserJoined(_ id: String) {
         guard let index = chatIndex(id) else { return }
         if state.chats[index].resolvedQuestion != nil { state.chats[index].resolvedQuestion = nil; persist() }
-        let isBacklogWorker = state.chats[index].autonomyBacklogItemKey != nil
-        guard state.chats[index].scheduledJobID != nil || state.chats[index].isOverviewHandler || isBacklogWorker, state.chats[index].userJoined != true else { return }
+        let isAutonomyWorker = state.chats[index].autonomyBacklogItemKey != nil || state.chats[index].autonomyIncidentID != nil
+        guard state.chats[index].scheduledJobID != nil || state.chats[index].isOverviewHandler || isAutonomyWorker, state.chats[index].userJoined != true else { return }
         state.chats[index].userJoined = true
         persist()
-        if isBacklogWorker { autonomyBacklogExecutor.userJoined(chatID: id) }
+        if isAutonomyWorker { autonomyBacklogExecutor.userJoined(chatID: id) }
     }
 
     /// The user's choice in the project's settings.

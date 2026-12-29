@@ -97,8 +97,8 @@ public enum AntigravityToolGuidance {
         if capabilities.autonomySelfCheck {
             specs.append(ToolSpec(
                 tool: "run_autonomy_self_check",
-                enums: ["action": ["run", "status"], "scenario": ["all", "green_pipeline", "yellow_branch_ready", "red_non_blocking"]],
-                shape: #"run_autonomy_self_check: {"action":"run|status","scenario":"all|green_pipeline|yellow_branch_ready|red_non_blocking","run_id":"","wait_seconds":45}"#
+                enums: ["action": ["run", "status"], "scenario": ["all", "green_pipeline", "yellow_branch_ready", "red_non_blocking", "self_healing_priority"]],
+                shape: #"run_autonomy_self_check: {"action":"run|status","scenario":"all|green_pipeline|yellow_branch_ready|red_non_blocking|self_healing_priority","run_id":"","wait_seconds":45}"#
             ))
         }
         if capabilities.handoff {

@@ -23,7 +23,7 @@ enum AutonomyDecisionItem: Identifiable, Equatable {
 
     /// Plans paused by a crash first, then the other incidents, then the backlog. Nil `projectID`: all projects.
     @MainActor static func decisionItems(grooming: AutonomyBacklogGroomingRuntime, intake: AutonomyIncidentIntake, projectID: UUID?) -> [AutonomyDecisionItem] {
-        let incidents = intake.incidents.filter { (projectID == nil || $0.projectID == projectID) && isDecisionIncident($0) }
+        let incidents = intake.incidents.filter { (projectID == nil || $0.projectID == projectID) && isDecisionIncident($0) && !intake.hasRepairRun($0.id) }
         func backlog(_ entries: [AutonomyBacklogDecisionEntry], isReady: Bool) -> [AutonomyDecisionItem] {
             entries.filter { projectID == nil || $0.projectID == projectID }.map { .backlog($0, isReady: isReady) }
         }

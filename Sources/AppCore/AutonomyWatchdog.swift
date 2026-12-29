@@ -32,6 +32,14 @@ public struct AutonomyDeployment: Hashable, Sendable {
         self.backlogItemKey = backlogItemKey; self.bootSessionID = bootSessionID; self.issuedUptime = issuedUptime
     }
 
+    /// Only the way into a build names what it holds.
+    public var isBacklogDeployment: Bool { backlogItemKey != nil && incidentID == nil }
+    public var isIncidentDeployment: Bool { incidentID != nil && backlogItemKey == nil }
+    public var isForwardDeployment: Bool { backlogItemKey != nil || incidentID != nil }
+    public var isRollbackDeployment: Bool { !isForwardDeployment }
+    /// What the restart was for: the item, the incident, or the way back itself.
+    public var deploymentKey: String { incidentID.map(AutonomyBacklogRun.incidentItemKey) ?? backlogItemKey ?? "rollback:" + bootNonce }
+
     /// The watchdog needs two attempts of 45 s and 120 s for the old app, so after this awake time it is lost.
     public static let recoveryLimit: TimeInterval = 900
     /// Whether the watchdog of this restart can no longer be at work: the Mac started again, or its time is over.

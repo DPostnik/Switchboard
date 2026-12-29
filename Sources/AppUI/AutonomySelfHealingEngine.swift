@@ -75,13 +75,34 @@ import Foundation
     private var ledger: AutonomyIncidentIntake { model.autonomyIntake }
     func run(_ incidentID: UUID) -> AutonomyFixRun? { runs[incidentID] }
 
+    private static let inFlight: Set<AutonomyIncidentState> = [.fixing, .verifying, .evaluating, .awaitingWindow, .installing, .restartIssued, .postRestartSoak, .publishing]
+    /// A fix of this engine is under way; it ends here whatever `SavedState.unifiedSelfHealing` says.
+    func hasActiveLegacyRun(_ incidentID: UUID) -> Bool {
+        runs[incidentID] != nil && !isExecutors(incidentID) && ledger.incidents.contains { $0.id == incidentID && Self.inFlight.contains($0.state) }
+    }
+    /// `AutonomyBacklogExecutor` repairs the incident, so its state here is only a mirror that this engine must not act on.
+    private func isExecutors(_ incidentID: UUID) -> Bool { model.autonomyBacklogExecutor.ownsIncident(incidentID) }
+    /// Whether `AutonomyBacklogExecutor` repairs the incident instead of this engine.
+    func goesToExecutor(_ incident: AutonomyIncident) -> Bool {
+        incident.diagnosis?.outcome.action == .fix && AutonomyDeploymentCoordinator.isSerious(incident) && model.state.isUnifiedSelfHealingEnabled && !hasActiveLegacyRun(incident.id)
+    }
+    /// Both must mean the same project, or the incident would go back and forth.
+    private func routes(_ incident: AutonomyIncident) -> Bool { goesToExecutor(incident) && project?.id == model.autonomyBacklogExecutor.hostProject }
+    /// A problem of an autonomous fix is never fixed by another one.
+    func isRecursive(_ incident: AutonomyIncident) -> Bool {
+        guard let source = incident.chatID.flatMap(model.chat) else { return false }
+        return source.autonomyIncidentID != nil || source.roleID == AgentRoleID.autonomyFixWorker
+    }
+
     // MARK: - Schedule
 
     /// Launch: runs that the last quit cut off are settled first. Called after the watchdog stored how the last restart ended.
     func start() async {
         guard !started, let stored = await ledger.commit({ try await $0.fixRuns() }) else { return }
         for run in stored { runs[run.incidentID] = run }
-        for incident in ledger.incidents {
+        // The mirrored states belong to the runs of the executor, which settles them itself.
+        await model.autonomyBacklogExecutor.loadRuns()
+        for incident in ledger.incidents where !isExecutors(incident.id) {
             switch incident.state {
             case .fixing, .verifying, .evaluating, .installing: await move(incident.id, .detected, "interrupted by a restart")
             case .publishing: await reconcilePublication(incident.id)
@@ -116,13 +137,14 @@ import Foundation
     }
     /// One fix at a time from the first edit to the publication: a second one would start from a commit that is about to move.
     private func nextIncident() -> AutonomyIncident? {
-        let open = ledger.incidents
-        if let active = open.first(where: { [.fixing, .verifying, .evaluating, .awaitingWindow, .installing, .restartIssued, .postRestartSoak, .publishing].contains($0.state) }) {
+        let open = ledger.incidents.filter { !isExecutors($0.id) }
+        if let active = open.first(where: { Self.inFlight.contains($0.state) }) {
             return [.awaitingWindow, .postRestartSoak].contains(active.state) ? active : nil
         }
         // Only a serious problem starts a repair while a build of the backlog waits for its restart.
-        let isDraining = model.autonomyDeployment.isDrainingForAutonomousRestart
-        return open.filter { $0.state == .detected && $0.diagnosis != nil && ($0.projectID == nil || $0.projectID == project?.id) && (!isDraining || AutonomyDeploymentCoordinator.isSerious($0)) }
+        let isDraining = model.autonomyDeployment.isDrainingForAutonomousRestart, isExecutorBusy = model.autonomyBacklogExecutor.runs.contains(where: model.autonomyBacklogExecutor.isRepairUnderWay)
+        return open.filter { $0.state == .detected && $0.diagnosis != nil && ($0.projectID == nil || $0.projectID == project?.id) && (!isDraining || AutonomyDeploymentCoordinator.isSerious($0))
+            && (!isExecutorBusy || routes($0)) }
             .min { left, right in
                 guard left.severity == right.severity else { return left.severity.mostSevere(right.severity) == left.severity }
                 return left.lastSeen > right.lastSeen
@@ -146,10 +168,12 @@ import Foundation
         verification.stop()
         if let evaluator { Task { await evaluator.stop() } }
         evaluator = nil
+        // It stops its repairs by the same switches.
+        model.autonomyBacklogExecutor.reconcile()
         guard let task else { return }
-        let isPushing = ledger.incidents.contains { $0.state == .publishing }
+        let own = ledger.incidents.filter { !isExecutors($0.id) }, isPushing = own.contains { $0.state == .publishing }
         if !isPushing { task.cancel(); self.task = nil }
-        for incident in ledger.incidents where [.fixing, .verifying, .evaluating].contains(incident.state) {
+        for incident in own where [.fixing, .verifying, .evaluating].contains(incident.state) {
             if let chatID = runs[incident.id]?.chatID, model.isBusy(threadID: chatID) { Task { await model.interruptThread(chatID, pauseOwner: .coordinator) } }
             Task { await move(incident.id, .detected, "stopped") }
         }
@@ -159,7 +183,7 @@ import Foundation
         cancel()
         started = false
         // The push has its own time limit, and the next start asks the remote; the quit does not wait for it.
-        if !ledger.incidents.contains(where: { $0.state == .publishing }) { await running?.value }
+        if !ledger.incidents.contains(where: { $0.state == .publishing && !isExecutors($0.id) }) { await running?.value }
         await ledger.settle()
     }
 
@@ -234,15 +258,16 @@ import Foundation
 
     private func decide(_ incident: AutonomyIncident) async throws {
         guard let diagnosis = incident.diagnosis?.outcome else { return }
-        // A problem of an autonomous fix is never fixed by another one.
+        guard !isRecursive(incident) else { throw Quarantine(reason: "recursion_depth") }
         let source = incident.chatID.flatMap(model.chat)
-        guard source?.autonomyIncidentID == nil, source?.roleID != AgentRoleID.autonomyFixWorker else { throw Quarantine(reason: "recursion_depth") }
         if diagnosis.closeTail, let source, await closeTail(source) {
             await move(incident.id, .resolved, "the work is already on main")
             return
         }
         switch diagnosis.action {
-        case .fix: try await fix(incident, diagnosis)
+        case .fix:
+            if routes(incident) { return model.autonomyBacklogExecutor.enqueueIncident(incident) }
+            try await fix(incident, diagnosis)
         case .retrySameWorkspace: try await retry(incident)
         case .ignoreTransient: await move(incident.id, .ignored, "transient")
         case .needsCodeContext, .quarantine: throw Quarantine(reason: diagnosis.action.rawValue)
@@ -692,7 +717,7 @@ import Foundation
 
     /// Publishes an installed build again. First the remote must show that the earlier push did not arrive.
     func retryUnpublishedPublish(_ id: UUID) async throws(ActionFailure) {
-        guard started, task == nil, let project, project.resolvedAutonomyMode == .fullCycle, let batch = runs[id]?.batchID,
+        guard started, task == nil, !isExecutors(id), let project, project.resolvedAutonomyMode == .fullCycle, let batch = runs[id]?.batchID,
               ledger.incidents.first(where: { $0.id == id })?.state == .installedUnpublished else { throw .unavailable }
         var failure: ActionFailure?
         let work = Task {
@@ -713,7 +738,7 @@ import Foundation
 
     /// Restarts into the build that the watchdog kept from before the installation. Works while autonomy is off.
     func revertToPreviousBuild(_ id: UUID) async throws(ActionFailure) {
-        guard task == nil, let run = runs[id], let nonce = run.bootNonce, let batch = run.batchID, let tree = run.candidateTree, !model.restartRequested,
+        guard task == nil, !isExecutors(id), let run = runs[id], let nonce = run.bootNonce, let batch = run.batchID, let tree = run.candidateTree, !model.restartRequested,
               ledger.incidents.first(where: { $0.id == id })?.state == .installedUnpublished else { throw .unavailable }
         let watchdog = model.autonomyWatchdog.watchdog
         guard let (new, hash) = await model.autonomyDeployment.stagePreviousBuild(before: nonce) else { throw .noPreviousBuild }

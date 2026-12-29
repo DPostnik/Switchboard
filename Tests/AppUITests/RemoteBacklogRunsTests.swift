@@ -215,6 +215,38 @@ struct RemoteBacklogRunsTests {
         #expect(decision(.clear).reasonCode == nil && decision(.clear).matchedFiles == nil)
     }
 
+    @Test @MainActor func cardsOfARepairNameTheirSourceAndStandOut() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-repairs-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (model, project) = Self.makeModel(folder: folder)
+        func run(_ state: AutonomyBacklogExecutionState, isRepair: Bool, _ configure: (inout AutonomyBacklogRun) -> Void = { _ in }) -> AutonomyBacklogRun {
+            var run = AutonomyBacklogRun(itemKey: "k", projectID: project.id, contentHash: "h", state: state, baseBranch: "main", baseSHA: "s", createdAt: Date())
+            run.candidateTree = "tree"
+            if isRepair { run.runSource = .incident(incidentID: UUID(), severity: .p1); run.incidentTitle = "diagnosticError (x)" }
+            configure(&run)
+            return run
+        }
+        func active(_ run: AutonomyBacklogRun?) -> RemoteBacklogCard { model.remoteRunCard(.active(.init(id: "k", projectID: project.id, title: "T", run: run, reason: nil)), .english) }
+        func ready(_ run: AutonomyBacklogRun) -> RemoteBacklogCard {
+            model.remoteRunCard(.ready(.init(run: run, title: "T", isVerified: true, isStaleBase: false, isSwitchboard: true, installs: true)), .english)
+        }
+        func stopped(_ run: AutonomyBacklogRun) -> RemoteBacklogCard { model.remoteRunCard(.stopped(run), .english) }
+        let yellow: (inout AutonomyBacklogRun) -> Void = { $0.deliveryMode = .branchOnly; $0.yellowProtectedFiles = ["Y.swift"] }
+        let red: (inout AutonomyBacklogRun) -> Void = { $0.quarantineReason = .protectedPathViolation; $0.redProtectedFiles = ["AGENTS.md"] }
+
+        for isRepair in [true, false] {
+            let source = isRepair ? "self_healing" : nil, warns = isRepair ? true : nil
+            #expect(active(run(.running, isRepair: isRepair)).sourceCode == source)
+            let branch = ready(run(.branchReady, isRepair: isRepair, yellow)), stop = stopped(run(.quarantined, isRepair: isRepair, red))
+            #expect(branch.sourceCode == source && branch.warns == warns && branch.actions == ["deliver"] && branch.reasonCode == "yellowProtectedPaths")
+            #expect(stop.sourceCode == source && stop.warns == warns && stop.actions == ["coordinator"] && stop.matchedFiles == ["AGENTS.md"])
+            #expect(ready(run(.branchReady, isRepair: isRepair)).warns == nil)
+            #expect(try JSONDecoder().decode(RemoteBacklogCard.self, from: JSONEncoder().encode(stop)) == stop)
+        }
+        #expect(active(nil).sourceCode == nil)
+    }
+
     @Test @MainActor func aDiffLinkNeedsABranchOnGitHubAndNeverCarriesASignIn() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-diff-\(UUID().uuidString)")
         let refs = folder.appendingPathComponent(".git/refs/remotes/origin/autonomy")

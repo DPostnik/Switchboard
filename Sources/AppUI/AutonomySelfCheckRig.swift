@@ -9,8 +9,9 @@ enum AutonomySelfCheckScenario: String, Codable, CaseIterable, Sendable {
     case greenPipeline = "green_pipeline"
     case yellowBranchReady = "yellow_branch_ready"
     case redNonBlocking = "red_non_blocking"
+    case selfHealingPriority = "self_healing_priority"
 
-    var scenarios: [Self] { self == .all ? [.greenPipeline, .yellowBranchReady, .redNonBlocking] : [self] }
+    var scenarios: [Self] { self == .all ? [.greenPipeline, .yellowBranchReady, .redNonBlocking, .selfHealingPriority] : [self] }
 }
 
 struct AutonomySelfCheckReport: Codable, Equatable, Sendable {
@@ -133,6 +134,7 @@ struct AutonomySelfCheckReport: Codable, Equatable, Sendable {
             case .greenPipeline: try await stage.greenPipeline()
             case .yellowBranchReady: try await stage.yellowBranchReady()
             case .redNonBlocking: try await stage.redNonBlocking()
+            case .selfHealingPriority: try await stage.selfHealingPriority()
             }
             stage.result.passed = true
         } catch {
@@ -159,6 +161,7 @@ private struct SelfCheckFailure: Error {
 
     static let value = "Sources/AppCore/Value.swift", alpha = "Sources/AppCore/Alpha.swift", yellow = "Sources/AppCore/AutonomySample.swift"
     static let red = "Sources/AppCore/AppStore.swift", tests = "Tests/AppCoreTests/ValueTests.swift"
+    static let alphaTests = "Tests/AppCoreTests/AlphaTests.swift"
 
     var result: AutonomySelfCheckReport.ScenarioResult
     private let scenario: AutonomySelfCheckScenario, config: AutonomySelfCheckRig.Configuration, deadline: ContinuousClock.Instant
@@ -166,6 +169,8 @@ private struct SelfCheckFailure: Error {
     private var model: WorkspaceModel!, bridge: RigVerificationBridge!
     private var projectID = UUID()
     private var edits: [String: Edit] = [:], turns: [String: Int] = [:], runIDs: [String: UUID] = [:]
+    /// The keys of the runs in the order of their first worker turns, and every restart that the executor asked for.
+    private var launchOrder: [String] = [], restarts: [AutonomousRestart] = []
 
     private var executor: AutonomyBacklogExecutor { model.autonomyBacklogExecutor }
     private var ledger: AutonomyLedger { model.autonomyIntake.ledger }
@@ -230,6 +235,53 @@ private struct SelfCheckFailure: Error {
         try requireIsolation()
     }
 
+    /// A serious incident goes before a backlog item that the user confirmed at the same moment, and both take the same way to `main`.
+    func selfHealingPriority() async throws {
+        let id = projectID, title = "Green Task 1", start = try await head(), backlog = try backlogText()
+        model.state.autonomySelfHealingMode = .live; model.state.unifiedSelfHealing = true; model.state.maxConcurrentAutonomousWorkers = 1
+        model.autonomyEngine.hostProject = { [weak model] in model?.project(id) }
+        await model.autonomyEngine.start()
+        try await wait("a quiet executor") { self.executor.isSettled }
+
+        let item = try await workItem(title, files: [Self.value]) { _ in [Self.value: "public let greenOne = 1\n", Self.tests: Self.test("greenOne")] }
+        // One write, so that no look at the queue finds only the item.
+        let stored = await model.autonomyIntake.commit { ledger in
+            let incident = try await ledger.record(AutonomySignal(kind: .diagnosticError, severity: .p1, code: "self_check.priority", projectID: id, detail: "Scripted incident")).id
+            _ = try await ledger.beginTriage(incident)
+            try await ledger.finishTriage(incident, .init(outcome: .init(action: .fix, rootCause: "Scripted cause", targetFiles: [Self.alpha], regressionTestPlan: "Scripted test"),
+                                                          agent: "self-check", model: "self-check", date: Date()))
+            try await ledger.upsertBacklogWorkItem(item)
+            return incident
+        }
+        guard let incident = stored else { throw SelfCheckFailure("the incident was not stored") }
+        let key = Run.incidentItemKey(incident)
+        edits[key] = { _ in [Self.alpha: "public let repaired = 1\n", Self.alphaTests: Self.test("repaired")] }
+        note("incident and \(title): stored")
+        executor.reconcile()
+
+        let repair = try await reach(.published, key, "Incident")
+        let isBacklogUntouched = try backlogText() == backlog
+        try await wait("the resolved incident") { try await self.ledger.incident(incident)?.state == .resolved }
+        let run = try await reach(.published, item.itemKey, title), isPending = model.autonomyDeployment.isSeriousRepairPending
+        let hasIncidentID = restarts.first.map { $0.incidentID == incident && $0.backlogItemKey == nil } == true
+        result.metrics["incidentLaunchedFirst"] = String(launchOrder == [key, item.itemKey])
+        result.metrics["incidentRestartHasIncidentID"] = String(hasIncidentID)
+        result.metrics["isSeriousRepairPendingAfter"] = String(isPending)
+        result.metrics["warmSlotReused"] = String(bridge.verifies.last?.reusedBuild == true)
+        result.metrics["ffOnlyMerges"] = String(bridge.merges)
+        try require(launchOrder == [key, item.itemKey], "the incident was not launched first")
+        try require(repair.source == .incident(incidentID: incident, severity: .p1) && hasIncidentID, "the first restart does not name the incident alone")
+        try require(restarts.count == 2 && restarts[1].incidentID == nil && restarts[1].backlogItemKey == item.itemKey, "the second restart does not name the item alone")
+        try require(isBacklogUntouched, "the repair changed the backlog")
+        try require(!isPending, "a serious repair is still pending")
+        // `main` is a straight line: the base, the repair, the item.
+        let line = try await AutonomyGit.text(["rev-list", "--parents", "-n", "2", "main"], in: repository.path).split(separator: "\n").map(String.init)
+        try require(bridge.merges == 2 && line == [[run.publishedCommit, repair.publishedCommit], [repair.publishedCommit, start]].map { $0.compactMap(\.self).joined(separator: " ") },
+                    "main did not move from the repair to the item")
+        try require(bridge.verifies.count >= 2 && bridge.verifies.last?.reusedBuild == true, "the verification of the item did not reuse slot-0")
+        try requireIsolation()
+    }
+
     /// Runs one green item to its publication and returns the new `main`.
     private func deliverGreen(_ title: String, name: String) async throws -> String {
         let key = try await confirm(title, files: [Self.value]) { _ in [Self.value: "public let \(name) = 1\n", Self.tests: Self.test(name)] }
@@ -251,6 +303,7 @@ private struct SelfCheckFailure: Error {
     private static func test(_ name: String) -> String { "\n@Test func \(name)IsOne() {\n    #expect(\(name) == 1)\n}\n" }
     private func require(_ condition: Bool, _ text: String) throws { if !condition { throw SelfCheckFailure(text) } }
     private func head() async throws -> String { try await AutonomyGit.main(in: repository.path) }
+    private func backlogText() throws -> String { try String(contentsOf: repository.appendingPathComponent("BACKLOG.md"), encoding: .utf8) }
     private func note(_ text: String) { result.steps.append(text) }
 
     private func wait(_ what: String, _ condition: () async throws -> Bool) async throws {
@@ -265,15 +318,19 @@ private struct SelfCheckFailure: Error {
 
     /// The user's confirmation of an item, as Overview stores it.
     private func confirm(_ title: String, files: [String], _ edit: @escaping Edit) async throws -> String {
+        let item = try await workItem(title, files: files, edit)
+        try await ledger.upsertBacklogWorkItem(item)
+        note("\(title): confirmed")
+        executor.reconcile()
+        return item.itemKey
+    }
+    private func workItem(_ title: String, files: [String], _ edit: @escaping Edit) async throws -> AutonomyBacklogWorkItem {
         guard let script = config.backlogScriptURL, let project = model.project(projectID) else { throw SelfCheckFailure("backlog.py is missing") }
         let snapshot = try await BacklogHostReader(script: script).list(project: project, hub: nil)
         guard let item = snapshot.items.first(where: { $0.title == title }) else { throw SelfCheckFailure("\(title) is not in the backlog") }
         edits[item.itemKey] = edit
-        try await ledger.upsertBacklogWorkItem(.init(itemKey: item.itemKey, projectID: projectID, source: item.source, section: item.section, title: title, contentHash: item.contentHash,
-                                                     backlogStatus: .ready, statusProvenance: .userUI, spec: .init(summary: title, predictedFiles: files), updatedAt: Date()))
-        note("\(title): confirmed")
-        executor.reconcile()
-        return item.itemKey
+        return .init(itemKey: item.itemKey, projectID: projectID, source: item.source, section: item.section, title: title, contentHash: item.contentHash,
+                     backlogStatus: .ready, statusProvenance: .userUI, spec: .init(summary: title, predictedFiles: files), updatedAt: Date())
     }
 
     /// Waits for `state`; any other end of the run fails at once.
@@ -348,6 +405,7 @@ private struct SelfCheckFailure: Error {
         deployment.worksAfterStart = { true }
         model.requestAutonomousWatchdogRestart = { [weak self] restart in
             guard let self else { return false }
+            self.restarts.append(restart)
             self.note("restart into \(restart.batchID)")
             Task { [weak self] in
                 // The new build reports only after the old one has stored that the restart was issued.
@@ -380,6 +438,7 @@ private struct SelfCheckFailure: Error {
             guard let self, let clone = run.clonePath, let edit = self.edits[run.itemKey] else { return .uncertain }
             let turn = (self.turns[run.itemKey] ?? 0) + 1
             self.turns[run.itemKey] = turn
+            if turn == 1 { self.launchOrder.append(run.itemKey) }
             do {
                 let folder = URL(fileURLWithPath: clone, isDirectory: true)
                 for (path, text) in edit(turn) { try Self.append(text, to: folder.appendingPathComponent(path)) }
@@ -421,6 +480,7 @@ private struct SelfCheckFailure: Error {
             Self.value: "public let value = 1\n", Self.alpha: "public let alpha = 1\n",
             Self.yellow: "public let autonomySample = 1\n", Self.red: "public let appStore = 1\n",
             Self.tests: "import Testing\n@testable import AppCore\n\n@Test func valueIsOne() {\n    #expect(value == 1)\n}\n",
+            Self.alphaTests: "import Testing\n@testable import AppCore\n",
             ".gitignore": ".build/\n",
             "BACKLOG.md": ["Green Task 1", "Green Task 2", "Yellow Task", "Red Task", "Green Followup"].map { "- [ ] **\($0)** [ready] — self-check\n" }.joined(),
             // The queue makes its folder with the first build.
@@ -438,6 +498,7 @@ private struct SelfCheckFailure: Error {
     func finish() async {
         guard let model else { return }
         await executor.stop()
+        await model.autonomyEngine.stop()
         await model.stopCoordinatorAutomation(); model.stopTurnChecks(); model.stopAllTurnStallWatches()
         // Tasks that the stop does not wait for still use the model.
         Task { try? await Task.sleep(for: .seconds(5)); withExtendedLifetime(model) {} }

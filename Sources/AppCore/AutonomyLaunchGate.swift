@@ -54,9 +54,11 @@ public enum AutonomyConcurrencyPolicy {
                 steps.insert(step)
             }
         }
-        let fixWorker = fixWorkerActive && !chats.contains { $0.roleID == AgentRoleID.autonomyFixWorker }
         // The chat of a run can exist before the run knows it.
-        let chatItems = Set(chats.compactMap(\.autonomyBacklogItemKey))
+        let chatItems = Set(chats.compactMap { $0.autonomyBacklogItemKey ?? $0.autonomyIncidentID.map(AutonomyBacklogRun.incidentItemKey) })
+        // A repair among the runs has a chat of the same role, which is not the one of `fixWorkerActive`.
+        let repairs = Set(activeBacklogRuns.compactMap(\.source.incidentID))
+        let fixWorker = fixWorkerActive && !chats.contains { $0.roleID == AgentRoleID.autonomyFixWorker && $0.autonomyIncidentID.map(repairs.contains) != true }
         let runs = Set(activeBacklogRuns.filter { run in
             run.state.holdsLiveSlot && !chatItems.contains(run.itemKey) && run.chatID.map(chatIDs.contains) != true
         }.map(\.runID))
@@ -253,8 +255,9 @@ public enum AutonomyLaunchGate {
     /// - Parameters:
     ///   - project: read again after `refreshQuota`, like `conditions`; nil when it is gone.
     ///   - chatAgents: the agents that the project's chats use (`AutonomyBacklogGroomer.allowedProviders`).
+    ///   - isIncident: a repair, whose role `autonomyFixWorker` narrows no other one.
     public static func evaluateBacklog(
-        routes candidates: [BacklogRoute], chatAgents: Set<AgentID>, order: [AgentID] = AutonomyQuotaRouter.defaultOrder, now: Date,
+        routes candidates: [BacklogRoute], chatAgents: Set<AgentID>, isIncident: Bool = false, order: [AgentID] = AutonomyQuotaRouter.defaultOrder, now: Date,
         project: () -> Project?,
         conditions: () -> Conditions,
         access: (AgentConnectionID, _ model: String?) -> RouteAccess?,
@@ -272,7 +275,8 @@ public enum AutonomyLaunchGate {
             var usable: [HandoffPlanApprovedRoute] = [], first: Refusal?
             for route in candidates {
                 guard let access = access(route.agent, route.model) else { first = first ?? .routeUnavailable; continue }
-                guard access.role.id == AgentRoleID.autonomyBacklogWorker, access.baseRoleID != nil else { return .failure(.init(refusal: .roleNotAllowed)) }
+                guard isIncident ? access.role.id == AgentRoleID.autonomyFixWorker && access.baseRoleID == nil
+                    : access.role.id == AgentRoleID.autonomyBacklogWorker && access.baseRoleID != nil else { return .failure(.init(refusal: .roleNotAllowed)) }
                 switch refusal(access) {
                 case .roleNotAllowed?: return .failure(.init(refusal: .roleNotAllowed))
                 case let refusal?: first = first ?? refusal

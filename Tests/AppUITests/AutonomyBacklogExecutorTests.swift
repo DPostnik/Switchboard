@@ -132,6 +132,23 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         executor.reviewers = { _ in .init(connected: [], targets: []) }
         verification.hasTests = true
     }
+    /// `useZones` with self-healing, a full cycle and a reviewer; returns the diagnosed incident.
+    func useRepairs(_ severity: AutonomySeverity = .p1) async throws -> UUID {
+        try await useZones()
+        model.autonomyEngine.hostProject = { [weak model] in model?.state.projects.first }
+        model.state.autonomySelfHealingMode = .live
+        model.state.projects[0].autonomyMode = .fullCycle; model.state.projects[0].accessPresets = ["apple-signing", "github"]
+        model.autonomyDeployment.watchdogStatus = { .current }
+        executor.reviewers = { _ in .init(connected: [.codex], targets: [.init(connection: .originalCodex, model: "m", route: .direct)]) }
+        executor.evaluationOverride = { _ in AgentFixEvaluation(verdict: .approve, fixesRootCause: true, testCoversFix: true, summary: "ok") }
+        let project = project.id
+        return try #require(await model.autonomyIntake.commit { ledger in
+            let id = try await ledger.record(AutonomySignal(kind: .turnFailed, severity: severity, code: "x", projectID: project, detail: "d")).id
+            _ = try await ledger.beginTriage(id)
+            try await ledger.finishTriage(id, .init(outcome: .init(action: .fix, closeTail: false, rootCause: "wrong value"), agent: "claude", model: "m", date: Date()))
+            return id
+        })
+    }
     /// An edit with the test that the checks of this app want.
     func editTested(_ run: Run, _ paths: String...) throws {
         for path in paths { try edit(run, path) }
@@ -1467,6 +1484,15 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
             let russian = text(.russian), english = text(.english)
             #expect(isCyrillic(russian) && !isCyrillic(english) && !english.isEmpty, "\(name): \(russian) / \(english)")
         }
+        var repair = Run(itemKey: "k", projectID: UUID(), contentHash: "h", state: .quarantined, baseBranch: "main", baseSHA: "", createdAt: Date())
+        repair.incidentTitle = "turnFailed (x)"
+        check("repair") { Executor.repairTitle(repair, language: $0) }
+        check("repair waits") { Executor.repairWaitsTitle(repair, language: $0) }
+        check("repair quarantined") { Executor.repairWaitsDetail(repair, language: $0) }
+        repair.state = .branchReadyUnverified
+        check("repair unverified") { Executor.repairWaitsDetail(repair, language: $0) }
+        repair.state = .branchReady; repair.yellowProtectedFiles = ["Yellow.swift"]
+        check("repair yellow") { Executor.repairWaitsDetail(repair, language: $0) }
         let blockers: [Executor.ProjectBlocker] = [.autonomyOff, .launchMandateOff, .breakerOpen, .breakerCorrupt, .sandboxOff, .roleNotAllowed, .noBaseBranch, .protectedListDiffers,
                                                    .baseTestsFailing, .tooManyUnreviewed, .lowDisk]
         for blocker in blockers { check("\(blocker)") { blocker.localizedDescription(language: $0) } }
@@ -1924,6 +1950,16 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         #expect(manualPrompt.contains("manually with full project access"))
         #expect(manualPrompt.contains("mergeConflict"))
         #expect(manualPrompt.contains("Rebase or merge against the latest `main`"))
+        #expect(fixPrompt.contains("close the backlog item") && manualPrompt.contains("close the backlog item"))
+
+        run.runSource = .incident(incidentID: UUID(), severity: .p1)
+        for isSwitchboard in [true, false] {
+            for mode in [Executor.TakeoverMode.fixAndMerge, .manualFullAccess] {
+                let prompt = Executor.quarantinedRunPrompt(run: run, title: "Repair", projectName: "p", clonePath: "/tmp/wt", headSHA: nil, isSwitchboard: isSwitchboard, mode: mode)
+                #expect(prompt.contains("incident repair") && prompt.contains("- Incident: Repair") && prompt.contains("confirm that the incident no longer occurs"))
+                #expect(!prompt.contains("backlog item") && !prompt.contains("backlog run"))
+            }
+        }
     }
 
     @Test func priorityQueuedPlanInCapacityWaitClaimsFreedSlotAheadOfBacklogExecutor() async throws {
@@ -2100,6 +2136,98 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         #expect(late.yellowProtectedFiles == ["Yellow.swift"] && late.deliveryMode == .branchOnly && late.quarantineReason == nil)
         #expect(state(predicted.itemKey) == nil && fixture.worked.count == 2 && executor.blockers.isEmpty)
         #expect(executor.waiting.map(\.reason) == [.yellowBranchesWaitForUser] && executor.waiting.map(\.itemKey) == [predicted.itemKey])
+        await fixture.finish()
+    }
+
+    // MARK: Repairs of incidents
+
+    @Test(arguments: [false, true]) func aRepairThatNeedsTheUserFreesTheBacklogAndSaysSo(isRed: Bool) async throws {
+        let fixture = try await Fixture(), executor = fixture.executor, incident = try await fixture.useRepairs()
+        fixture.work = { [weak fixture] in try fixture?.editTested($0, isRed ? "Red.swift" : "Yellow.swift"); return .finished }
+        #expect(fixture.model.autonomyDeployment.isSeriousRepairPending)
+        try await fixture.start()
+        for incident in fixture.model.autonomyIntake.incidents { executor.enqueueIncident(incident); executor.enqueueIncident(incident) }
+        let run = try await fixture.reach(isRed ? .quarantined : .branchReady)
+        #expect(executor.runs.count == 1 && fixture.worked.count == (isRed ? 2 : 1) && run.source.incidentID == incident)
+        #expect(isRed ? run.quarantineReason == .protectedPathViolation && run.redPathRetried == true : run.deliveryMode == .branchOnly && run.yellowProtectedFiles == ["Yellow.swift"])
+        #expect(fixture.prompts.allSatisfy { $0.contains("wrong value") && $0.contains("`AGENTS.md`, `Red.swift`") } && (!isRed || fixture.prompts[1].contains("red_protected_path")))
+        #expect(!fixture.model.autonomyDeployment.isSeriousRepairPending)
+        let key = Executor.repairEpisode(incident)
+        try await fixture.eventually { try await fixture.ledger.incident(incident)?.state == .quarantined }
+        try await fixture.eventually { try await fixture.ledger.overviewEvent(episodeKey: key) != nil }
+        let event = try #require(try await fixture.ledger.overviewEvent(episodeKey: key))
+        #expect(event.kind == .userDecision && event.tone == .critical && event.needsAttention && event.resolvedAt == nil && event.chatID == run.chatID)
+        #expect(AutonomyDecisionItem.decisionItems(grooming: fixture.model.autonomyBacklogGrooming, intake: fixture.model.autonomyIntake, projectID: nil).allSatisfy { if case .incident = $0 { false } else { true } })
+
+        if isRed {
+            fixture.work = { [weak fixture] in try fixture?.editTested($0, "Yellow.swift"); return .finished }
+            try await executor.retryRun(run.runID)
+            let next = try await fixture.reach(.branchReady)
+            #expect(next.epoch == 1 && next.source == run.source && fixture.worked.count == 3)
+        }
+        try await executor.discardRun(#require(executor.runs.first).runID)
+        try await fixture.eventually { try await fixture.ledger.incident(incident)?.state == .ignored }
+        try await fixture.eventually { try await fixture.ledger.overviewEvent(episodeKey: key)?.resolvedAt != nil }
+        #expect(executor.runs.isEmpty)
+        await fixture.finish()
+    }
+
+    @Test func aRedRepairGoesToTheCoordinatorAndItsIncidentStaysOpen() async throws {
+        let fixture = try await Fixture(), executor = fixture.executor, incident = try await fixture.useRepairs()
+        fixture.work = { [weak fixture] in try fixture?.editTested($0, "Red.swift"); return .finished }
+        try await fixture.start()
+        let run = try await fixture.reach(.quarantined)
+        #expect(run.source.incidentID == incident && run.quarantineReason == .protectedPathViolation && AutonomyBacklogRunsView.goesToCoordinator(run))
+        try await fixture.eventually { try await fixture.ledger.incident(incident)?.state == .quarantined }
+        try await executor.routeQuarantinedRunToCoordinator(run.runID)
+        #expect(executor.runs.isEmpty && fixture.clones().isEmpty)
+        #expect(try await fixture.ledger.backlogRun(run.runID)?.state == .superseded)
+        try await fixture.look()
+        #expect(try await fixture.ledger.incident(incident)?.state == .quarantined && executor.runs.isEmpty && fixture.worked.count == 2)
+        await fixture.finish()
+    }
+
+    @Test func theUsersMessageTakesOverARepair() async throws {
+        let fixture = try await Fixture(), model = fixture.model, gate = Gate(), incident = try await fixture.useRepairs()
+        fixture.work = { [weak fixture] in try fixture?.editTested($0, "A.swift"); await gate.pass(); return .finished }
+        try await fixture.start()
+        try await fixture.eventually { fixture.worked.count == 1 }
+        let chatID = try #require(fixture.executor.repairRun(incident)?.chatID)
+        model.noteUserJoined(chatID)
+        #expect(model.chat(chatID)?.userJoined == true)
+        gate.isOpen = true
+        #expect(try await fixture.reach(.quarantined).quarantineReason == .userTookOver)
+        await fixture.finish()
+    }
+
+    @Test(arguments: ["mode", "unified", "minor"]) func anIncidentWithoutTheUnifiedWayGetsNoRunHere(_ obstacle: String) async throws {
+        let fixture = try await Fixture(), incident = try await fixture.useRepairs(obstacle == "minor" ? .p2 : .p1)
+        if obstacle == "mode" { fixture.model.state.autonomySelfHealingMode = .shadow }
+        if obstacle == "unified" { fixture.model.state.unifiedSelfHealing = false }
+        try await fixture.start()
+        try await fixture.look()
+        #expect(fixture.executor.runs.isEmpty && !fixture.executor.ownsIncident(incident) && fixture.worked.isEmpty)
+        await fixture.finish()
+    }
+
+    /// Only the listed states may hold back the backlog; each one ends by itself or by a click.
+    @Test func everyStateOfARepairIsShownAtItsIncident() async throws {
+        let fixture = try await Fixture(), id = try await fixture.useRepairs()
+        let incident = try #require(try await fixture.ledger.incident(id))
+        let underWay: Set<State> = [.queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .preparing, .running, .queuedForVerify, .verifying, .queuedForEvaluation, .evaluating]
+        let repairing: Set<AutonomyIncidentState> = [.detected, .fixing, .verifying, .evaluating]
+        for state in State.allCases {
+            var run = Run(incident: incident, projectID: fixture.project.id, createdAt: Date())
+            run.state = state
+            #expect(fixture.executor.isRepairUnderWay(run) == underWay.contains(state), "\(state)")
+            let shown = AutonomyDeploymentCoordinator.incidentState(for: run)
+            #expect((shown == nil) == (state == .superseded) && shown.map(repairing.contains) ?? false == underWay.contains(state), "\(state)")
+        }
+        var ready = Run(incident: incident, projectID: fixture.project.id, createdAt: Date())
+        ready.state = .branchReady; ready.deliveryMode = .fullCycle
+        #expect(AutonomyDeploymentCoordinator.incidentState(for: ready) == .evaluating)
+        ready.yellowProtectedFiles = ["Yellow.swift"]
+        #expect(AutonomyDeploymentCoordinator.incidentState(for: ready) == .quarantined && !fixture.executor.isRepairUnderWay(ready))
         await fixture.finish()
     }
 
