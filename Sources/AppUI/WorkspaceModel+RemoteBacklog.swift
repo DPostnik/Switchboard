@@ -26,7 +26,7 @@ extension WorkspaceModel {
         }
     }
 
-    private func remoteDecisionCard(_ item: AutonomyDecisionItem, _ language: AppLanguage) -> RemoteBacklogCard {
+    func remoteDecisionCard(_ item: AutonomyDecisionItem, _ language: AppLanguage) -> RemoteBacklogCard {
         let category = OverviewCategory.decisions.rawValue
         switch item {
         case .incident(let incident):
@@ -43,11 +43,13 @@ extension WorkspaceModel {
             return RemoteBacklogCard(id: item.id, category: category, tag: isReady ? L10n.text("Готово к запуску", "Ready to start", language: language) : L10n.text("Нужно решение", "Needs a decision", language: language),
                                      title: entry.item.title, detail: entry.spec?.summary ?? entry.item.details, chips: AutonomyDecisionsView.badges(entry, language: language) + effort,
                                      questions: questions, digest: entry.item.contentHash, actions: [isProtected ? .coordinator : .approve, .postpone],
-                                     batch: entry.protection == .clear && !questions.isEmpty && questions.allSatisfy { $0.recommended != nil } ? true : nil)
+                                     batch: entry.protection == .clear && !questions.isEmpty && questions.allSatisfy { $0.recommended != nil } ? true : nil,
+                                     reasonCode: isProtected ? AutonomyBacklogQuarantineReason.protectedPathsPredicted.rawValue : nil,
+                                     matchedFiles: isProtected ? entry.protectedFiles : nil)
         }
     }
 
-    private func remoteRunCard(_ item: AutonomyBacklogRunsView.Item, _ language: AppLanguage) -> RemoteBacklogCard {
+    func remoteRunCard(_ item: AutonomyBacklogRunsView.Item, _ language: AppLanguage) -> RemoteBacklogCard {
         typealias View = AutonomyBacklogRunsView
         let executor = autonomyBacklogExecutor, category = OverviewCategory(item).rawValue
         switch item {
@@ -73,7 +75,8 @@ extension WorkspaceModel {
                                      warns: hash != nil ? true : nil, title: entry.title, detail: detail, chips: chips,
                                      digest: hash ?? run?.state.rawValue ?? "", actions: hash == nil ? [] : [.confirm],
                                      secondaryActions: canStop ? [.stop] : [],
-                                     busy: run.map { executor.acting.contains($0.runID) } == true ? true : nil, chatID: run?.chatID)
+                                     busy: run.map { executor.acting.contains($0.runID) } == true ? true : nil, chatID: run?.chatID,
+                                     reasonCode: entry.reason == .yellowBranchesWaitForUser ? "yellowBranchesWaitForUser" : nil)
         case .ready(let branch):
             let tree = branch.run.candidateTree, canDeliver = branch.canDeliver && branch.isVerified && tree != nil
             let chips = [
@@ -83,12 +86,15 @@ extension WorkspaceModel {
                 branch.skippedReview ? View.skippedReviewTitle(language: language) : nil,
             ].compactMap(\.self)
             let detail = Self.remoteReadyDetail(branch, language: language)
+            let isYellow = branch.run.isYellowBranch
             return RemoteBacklogCard(id: item.id, category: category, tag: View.verificationTitle(branch.isVerified, language: language),
                                      warns: branch.isVerified ? nil : true, title: branch.title, detail: detail, chips: chips,
                                      digest: tree ?? branch.run.state.rawValue, actions: canDeliver ? [.deliver] : [],
                                      secondaryActions: [.discard],
                                      confirmation: canDeliver ? .init(title: View.confirmTitle(branch, language: language), message: View.confirmMessage(branch, language: language), button: View.confirmButton(branch, language: language)) : nil,
-                                     busy: executor.acting.contains(branch.id) ? true : nil, chatID: branch.run.chatID)
+                                     busy: executor.acting.contains(branch.id) ? true : nil, chatID: branch.run.chatID,
+                                     reasonCode: isYellow ? "yellowProtectedPaths" : nil, matchedFiles: isYellow ? branch.run.yellowProtectedFiles : nil,
+                                     diffURL: isYellow ? project(branch.run.projectID).flatMap { Self.remoteDiffURL(branch.run, repository: $0.path) } : nil)
         case .unpushed(let merge):
             return RemoteBacklogCard(id: item.id, category: category, tag: L10n.text("Слито локально", "Merged locally", language: language), title: merge.title,
                                      detail: L10n.text("Ветка есть только на этом Mac. Отправь её там.", "The branch is only on this Mac. Push it there.", language: language), chips: [merge.branch], digest: merge.commit)
@@ -99,8 +105,25 @@ extension WorkspaceModel {
                                      warns: run.state == .quarantined ? nil : true, title: executor.title(of: run),
                                      detail: Self.remoteStoppedDetail(run, language: language), chips: chips,
                                      digest: Self.remoteStoppedDigest(run), actions: actions, secondaryActions: secondary,
-                                     busy: executor.acting.contains(run.runID) ? true : nil, chatID: run.chatID)
+                                     busy: executor.acting.contains(run.runID) ? true : nil, chatID: run.chatID,
+                                     reasonCode: View.goesToCoordinator(run) ? run.quarantineReason?.rawValue : nil,
+                                     matchedFiles: View.goesToCoordinator(run) ? executor.protectedFiles(of: run) : nil)
         }
+    }
+
+    /// The change on GitHub, only when `origin` already has the branch: the app itself keeps unaccepted branches on this Mac.
+    /// Reads files instead of running git, because every snapshot asks. A packed ref only means no link.
+    static func remoteDiffURL(_ run: AutonomyBacklogRun, repository: String) -> String? {
+        guard let branch = run.branch, [run.baseBranch, branch].allSatisfy({ $0.wholeMatch(of: /[A-Za-z0-9._\/-]+/) != nil && !$0.contains("..") }) else { return nil }
+        let git = URL(fileURLWithPath: repository).appendingPathComponent(".git")
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: git.appendingPathComponent("refs/remotes/origin/" + branch).path, isDirectory: &isFolder), !isFolder.boolValue,
+              let config = try? String(contentsOf: git.appendingPathComponent("config"), encoding: .utf8),
+              // Only the owner and the name are taken, so a sign-in inside the address never leaves the Mac.
+              let origin = config.firstMatch(of: /\[remote "origin"\][^\[]*?\n\s*url\s*=\s*(?:https:\/\/(?:[^\s\/@]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)\s*(?:\n|$)/)
+        else { return nil }
+        let name = origin.2.hasSuffix(".git") ? origin.2.dropLast(4) : origin.2
+        return "https://github.com/\(origin.1)/\(name)/compare/\(run.baseBranch)...\(branch)"
     }
 
     /// Plain-language status for an active or queued autonomous backlog run.
@@ -178,9 +201,6 @@ extension WorkspaceModel {
         return parts.joined(separator: "\n")
     }
 
-    private static let nonAutoFixReasons: Set<AutonomyBacklogQuarantineReason> = [
-        .protectedPathsPredicted, .protectedPathViolation, .cloneTampered, .unsafeFiles,
-    ]
     private static let policyBlockedPublishReasons: Set<AutonomyBacklogQuarantineReason> = [
         .protectedPathsPredicted, .protectedPathViolation, .cloneTampered, .unsafeFiles, .directChangelogEdit,
     ]
@@ -192,11 +212,10 @@ extension WorkspaceModel {
         case .installedUnpublished:
             return run.revertNonce == nil ? ([.retryPublish], [.discard]) : ([], [])
         case .quarantined:
-            if run.quarantineReason == .protectedPathsPredicted || run.quarantineReason == .protectedPathViolation {
+            if AutonomyBacklogRunsView.goesToCoordinator(run) {
                 return ([.coordinator], [.discard])
             }
-            let primary: RemoteBacklogCard.Action = run.quarantineReason.map(nonAutoFixReasons.contains) == true ? .retry : .fixMerge
-            return ([primary], [.discard])
+            return ([AutonomyBacklogRunsView.isFixAndMerge(run) ? .fixMerge : .retry], [.discard])
         case .cancelled:
             return ([.retry], [.discard])
         default:

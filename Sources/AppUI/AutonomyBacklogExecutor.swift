@@ -184,6 +184,8 @@ extension AutonomyVerificationFailure {
         case needsReconfirmation, needsConfirmation
         /// Enough finished branches of this app wait for their build (`maxPendingBranchReady`).
         case branchesWaitForBuild
+        /// Enough branches with yellow files wait for the user (`AutonomyPathZonePolicy.maxPendingYellowBranches`).
+        case yellowBranchesWaitForUser
 
         /// Only the user's confirmation lets the item start.
         var waitsForConfirmation: Bool { self == .needsReconfirmation || self == .needsConfirmation }
@@ -202,6 +204,8 @@ extension AutonomyVerificationFailure {
             case .needsReconfirmation: L10n.text("Задача изменилась после подтверждения — нужно повторно подтвердить.", "The item changed after confirmation — confirm it again.", language: language)
             case .branchesWaitForBuild: L10n.text("Новая задача начнётся, когда готовые ветки Switchboard будут собраны и опубликованы.",
                                                   "A new task starts after the finished Switchboard branches are built and published.", language: language)
+            case .yellowBranchesWaitForUser: L10n.text("Задача меняет файлы, которые публикуются только после твоего решения. Прими или удали одну из готовых веток с такими файлами.",
+                                                       "The task changes files that are published only after your decision. Accept or discard one of the finished branches with such files.", language: language)
             case .needsConfirmation: L10n.text("Помечено ready в файле — подтверди в Switchboard для автозапуска.", "Marked ready in the file — confirm in Switchboard to run autonomously.", language: language)
             }
         }
@@ -324,7 +328,11 @@ extension AutonomyVerificationFailure {
     }
     private struct Feedback { let reason: String; var text = "" }
     /// The outcome of the check after a turn.
-    private struct Inspection { let tree: String; let files: [String]; let strayChangelog: [String] }
+    private struct Inspection {
+        let tree: String
+        var files: [String] = [], strayChangelog: [String] = [], zones = AutonomyPathZonePolicy.ViolationBreakdown()
+        var yellowFiles: [String]? { zones.yellowListed.isEmpty ? nil : zones.yellowListed.map(\.path) }
+    }
     private struct EligibleItem { let row: AutonomyBacklogWorkItem; let item: BacklogHostItem }
 
     private unowned let model: WorkspaceModel
@@ -759,6 +767,8 @@ extension AutonomyVerificationFailure {
     private func protectedList(_ project: Project) throws -> AutonomyProtectedPaths {
         isSwitchboard(project) ? try protectedPaths() : try .universal(extraPatterns: project.autonomyProtectedPaths ?? [])
     }
+    /// Whether the rules of red and yellow files apply; with one zone a file on the list decides only before the start.
+    private func isThreeZone(_ projectID: UUID) -> Bool { model.project(projectID).flatMap { try? protectedList($0) }?.isThreeZone == true }
     private func baseBranch(_ project: Project) async -> String? {
         if isSwitchboard(project) { return "main" }
         guard let name = try? await AutonomyGit.text(["symbolic-ref", "--short", "-q", "HEAD"], in: project.path), !name.isEmpty else { return nil }
@@ -791,7 +801,7 @@ extension AutonomyVerificationFailure {
             if redBases[project.id] == base { found.append(.baseTestsFailing) }
             if differingLists[project.id] == base { found.append(.protectedListDiffers) }
         } else { found.append(.noBaseBranch) }
-        if runs.count(where: { $0.projectID == project.id && isUnreviewed($0) }) >= Self.maximumUnreviewed { found.append(.tooManyUnreviewed) }
+        if runs.count(where: { $0.projectID == project.id && isUnreviewed($0) && AutonomyPathZonePolicy.countsTowardUnreviewedLimit($0) }) >= Self.maximumUnreviewed { found.append(.tooManyUnreviewed) }
         if let free = freeDisk(clonesRoot), free < Self.minimumFreeBytes { found.append(.lowDisk) }
         return found
     }
@@ -1169,6 +1179,8 @@ extension AutonomyVerificationFailure {
 
             var gates: [String: String] = [:]
             var ready: [AutonomyConflictGraph.Candidate] = []
+            let zones = (try? protectedList(project)).flatMap { $0.isThreeZone ? $0 : nil }
+            let pendingYellow = runs.count { $0.projectID == project.id && AutonomyPathZonePolicy.isPendingYellowBranch($0) }
             for row in confirmed {
                 if let why = Self.ineligibilityReason(row, item: nil, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) {
                     gates[row.itemKey] = "ineligible:" + why
@@ -1190,6 +1202,13 @@ extension AutonomyVerificationFailure {
                     reasons.append(.init(itemKey: row.itemKey, projectID: project.id, title: row.title, reason: waitReason))
                     gates[row.itemKey] = "not_before:\(refusals[row.itemKey].map { String(describing: $0) } ?? "retry")"
                     lookAgain(after: date.timeIntervalSinceNow)
+                    continue
+                }
+                // Work that already has a checkout goes on, and a branch that turns out yellow after its turn is finished as well.
+                if let zones, own?.clonePath == nil, let files = row.spec?.predictedFiles,
+                   AutonomyPathZonePolicy.shouldWaitForYellowBranchCap(AutonomyPathZonePolicy.classify(files, protectedPaths: zones), pendingYellowBranches: pendingYellow) {
+                    reasons.append(.init(itemKey: row.itemKey, projectID: project.id, title: row.title, reason: .yellowBranchesWaitForUser))
+                    gates[row.itemKey] = "yellow_branches_wait_for_user"
                     continue
                 }
                 ready.append(.init(itemKey: row.itemKey, spec: row.spec, queuedAt: row.userDecision?.decidedAt ?? row.groomedAt ?? row.updatedAt))
@@ -1375,7 +1394,9 @@ extension AutonomyVerificationFailure {
     private func prepare(_ id: UUID, _ feedback: Feedback?) async throws -> (chat: Chat, project: Project, prompt: String) {
         guard let first = run(id), let project = activeProject(first.projectID) else { throw Halt.wait(.refused(.mandateOff), .queued, until: nil) }
         try requireNoDrain(id, feedback)
-        let found = try await requireEligible(first, project), spec = found.row.spec
+        let found = try await requireEligible(first, project), spec = found.row.spec, isRedRetry = AutonomyPathZonePolicy.awaitsRedRetry(first)
+        // A wait or a restart may have dropped the words, but not the files.
+        let correction = feedback ?? (isRedRetry ? Self.redFeedback(first.redProtectedFiles ?? []) : nil)
         try requireGoing(id)
         if first.clonePath == nil {
             let list = try? protectedList(project)
@@ -1384,8 +1405,12 @@ extension AutonomyVerificationFailure {
             if assessment == .confirmedProtected {
                 let matched = AutonomyBacklogGroomer.matchedProtectedFiles(spec?.predictedFiles ?? [], protectedPaths: list)
                 if !matched.isEmpty {
-                    let detail = L10n.text("Защищённые файлы: ", "Protected files: ") + matched.joined(separator: ", ")
-                    throw Halt.quarantineDetail(.protectedPathsPredicted, detail)
+                    if list?.isThreeZone == true {
+                        // The ledger gets a provisional run only with its quarantine.
+                        if provisional.contains(id), let index = runs.firstIndex(where: { $0.runID == id }) { runs[index].redProtectedFiles = matched }
+                        else { await move(id) { $0.redProtectedFiles = matched } }
+                    }
+                    throw Halt.quarantineDetail(.protectedPathsPredicted, Self.protectedDetail(matched))
                 }
                 throw Halt.quarantine(.protectedPathsPredicted)
             }
@@ -1401,7 +1426,7 @@ extension AutonomyVerificationFailure {
             summary: spec?.summary,
             files: spec?.predictedFiles ?? []
         )
-        let decision = await decide(first, project, effort: spec?.effort, isVisualTask: isVisualTask)
+        let decision = await decide(first, project, effort: spec?.effort, isVisualTask: isVisualTask, isRedRetry: isRedRetry)
         try requireGoing(id)
         guard let route = decision.route, let modelName = route.model else {
             let refusal = decision.refusal ?? .noApprovedRoute
@@ -1461,14 +1486,16 @@ extension AutonomyVerificationFailure {
         let current = try await requireEligible(first, project)
         try requireGoing(id)
         guard let project = activeProject(first.projectID), model.state.coordinatorMayLaunch, !model.restartRequested else { throw Halt.wait(.refused(.mandateOff), .queued, until: nil) }
-        try requireNoDrain(id, feedback)
+        try requireNoDrain(id, correction)
         run = self.run(id) ?? run
         let counted = run
-        guard await intake.commit({ try await $0.recordBacklogAttempt(counted) }) != nil else { throw Halt.wait(.retry, .queued, until: Date().addingTimeInterval(retryInterval)) }
-        guard await move(id, to: .running, { $0.connection = route.agent }) else { throw Halt.dropped }
+        // The one return for red files belongs to the attempt that touched them.
+        if !isRedRetry, await intake.commit({ try await $0.recordBacklogAttempt(counted) }) == nil { throw Halt.wait(.retry, .queued, until: Date().addingTimeInterval(retryInterval)) }
+        guard await move(id, to: .running, { $0.connection = route.agent; $0.redProtectedFiles = nil }) else { throw Halt.dropped }
         await record(run, [route.agent.agent.rawValue, modelName].joined(separator: " "), .allowed, AgentCapabilityRecord.Reason.autonomyBacklogExecLaunched)
         try requireGoing(id)
-        return (chat, project, Self.prompt(current.item, spec: spec, fragment: run.changelogFragmentPath, feedback: feedback.map { ($0.reason, $0.text) }))
+        let rules = (try? protectedList(project)).flatMap(AutonomyPathZonePolicy.redPromptSection)
+        return (chat, project, Self.prompt(current.item, spec: spec, fragment: run.changelogFragmentPath, redSection: rules, feedback: correction.map { ($0.reason, $0.text) }))
     }
 
     private func claim(_ id: UUID, branch: String, base: String, project: Project) async throws {
@@ -1502,7 +1529,7 @@ extension AutonomyVerificationFailure {
     }
 
     /// `AutonomyLaunchGate` with what the app knows now. A new refusal leaves one row in the ledger.
-    private func decide(_ run: Run, _ project: Project, effort: String?, isVisualTask: Bool = false) async -> AutonomyLaunchGate.Decision {
+    private func decide(_ run: Run, _ project: Project, effort: String?, isVisualTask: Bool = false, isRedRetry: Bool = false) async -> AutonomyLaunchGate.Decision {
         let used = Set(model.state.chats.filter { $0.projectID == project.id && !$0.isCoordinator && !$0.isWakeupAudit }.compactMap { $0.nativeSession?.connection.agent })
         let visualSettings = model.state.resolvedVisualTaskRouting
         let routes = model.agentIDs.compactMap { agent -> AutonomyLaunchGate.BacklogRoute? in
@@ -1518,7 +1545,8 @@ extension AutonomyVerificationFailure {
             let choice = model.resolveValidatedHandoffModelAndEffort(agent: agent, model: preferredModel, effort: reasoningEffort(effort, agent, project), project: project.id)
             return .init(agent: agent, model: choice.model, effort: choice.effort)
         }
-        let attempts = await attempts(run), unknownLaunches = try? await intake.ledger.unknownQuotaLaunches()
+        // An unreadable count stays unreadable.
+        let attempts = await attempts(run).map { isRedRetry ? min($0, AutonomyAntiSpinPolicy.maxRealAttempts - 1) : $0 }, unknownLaunches = try? await intake.ledger.unknownQuotaLaunches()
         await model.loadQuotaMemory()
         let order = VisualTaskRouting.providerOrder(
             base: AutonomyQuotaRouter.order(model.state.autonomyProviderOrder),
@@ -1579,7 +1607,7 @@ extension AutonomyVerificationFailure {
     static let baseReference = "autonomy-base", conflictFeedback = "merge_conflict"
 
     /// The item comes from a file that many can write to, so it stays data.
-    static func prompt(_ item: BacklogHostItem, spec: AutonomyTaskSpec?, fragment: String?, feedback: (reason: String, text: String)?, nonce: String = CoordinatorAccessTriage.nonce()) -> String {
+    static func prompt(_ item: BacklogHostItem, spec: AutonomyTaskSpec?, fragment: String?, redSection: String? = nil, feedback: (reason: String, text: String)?, nonce: String = CoordinatorAccessTriage.nonce()) -> String {
         struct Task: Encodable { let title: String, details: String?, preparedSummary: String?, likelyFiles: [String]? }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -1601,6 +1629,7 @@ extension AutonomyVerificationFailure {
         if let fragment {
             result += "\n- Do not edit CHANGELOG.md. Describe a change that users see in the new file \(fragment), with one to five lines that begin with \"- \"; add no other file in changelog.d."
         }
+        if let redSection { result += "\n" + redSection }
         if let feedback {
             result += """
 
@@ -1694,11 +1723,12 @@ extension AutonomyVerificationFailure {
         do {
             let repository = try await AutonomyBacklogClone.locate(project).repository, protected = try protectedList(project)
             let tree = try await AutonomyGit.snapshot(of: clone, base: base)
-            guard try await AutonomyGit.text(["rev-parse", base + "^{tree}"], in: repository) != tree else { return Inspection(tree: tree, files: [], strayChangelog: []) }
+            guard try await AutonomyGit.text(["rev-parse", base + "^{tree}"], in: repository) != tree else { return Inspection(tree: tree) }
             try await refuse(protected.violations(from: base, to: tree, in: clone), run)
             // The same change on the app's own copy of the base must give the same files.
             guard try await AutonomyGit.rebase(tree, from: base, onto: base, in: repository, source: clone) == tree else { throw Halt.quarantine(.cloneTampered) }
-            try await refuse(protected.violations(from: base, to: tree, in: repository), run)
+            let violations = try await protected.violations(from: base, to: tree, in: repository)
+            try await refuse(violations, run)
             let files = try await AutonomyGit.changedFiles(from: base, to: tree, in: repository)
             guard !files.contains(where: { ProjectSecretFiles.isSecret(($0 as NSString).lastPathComponent) }) else { throw Halt.quarantine(.unsafeFiles) }
             if run.isAutoReadyLight == true, files.count > AutonomyBacklogGroomer.autoReadyLightMaxFiles {
@@ -1708,18 +1738,48 @@ extension AutonomyVerificationFailure {
                 let key = file.lowercased()
                 return (key == "changelog.md" || key.hasPrefix("changelog.d/")) && file != run.changelogFragmentPath
             } : []
-            return Inspection(tree: tree, files: files, strayChangelog: stray)
+            return Inspection(tree: tree, files: files, strayChangelog: stray, zones: AutonomyPathZonePolicy.classifyViolations(violations, isThreeZone: protected.isThreeZone))
         } catch let halt as Halt { throw halt } catch {
             AppLog.lifecycle.error("Backlog changes not readable: \(String(describing: error), privacy: .private)")
             throw Halt.quarantine(.uncertainOutcome)
         }
     }
-    /// A file on the protected list does not stop the run. Links, submodules, mode changes and unreadable names do.
+    /// Links, submodules, mode changes and unreadable names stop the run. A file on the list does not; `refuseRed` stops red ones.
     private func refuse(_ violations: [AutonomyProtectedPaths.Violation], _ run: Run) async throws {
         let unsafe = violations.filter { !$0.isListed }
         guard !unsafe.isEmpty else { return }
         await model.recordProtectedPathBlock(unsafe, incidentID: nil, projectID: run.projectID, chatID: run.chatID)
         throw Halt.quarantine(.unsafeFiles)
+    }
+    /// Ends the run when red files are left in its change. `red` is always empty for a list with one zone.
+    private func refuseRed(_ red: [AutonomyProtectedPaths.Violation], _ run: Run) async throws {
+        guard !red.isEmpty else { return }
+        await model.recordProtectedPathBlock(red, incidentID: nil, projectID: run.projectID, chatID: run.chatID)
+        let files = red.map(\.path)
+        await move(run.runID) { $0.redProtectedFiles = files }
+        throw Halt.quarantineDetail(.protectedPathViolation, Self.protectedDetail(files))
+    }
+    private static func protectedDetail(_ files: [String]) -> String { L10n.text("Защищённые файлы: ", "Protected files: ") + files.joined(separator: ", ") }
+    private static func redFeedback(_ files: [String]) -> Feedback {
+        .init(reason: "red_protected_path", text: "Only the user may change these files, so the app restored them:\n" + files.joined(separator: "\n") + "\nFinish the task without changing them.")
+    }
+    /// The first change of red files in an epoch goes back to the worker without them; the next one ends the run.
+    private func returnRed(_ id: UUID, _ red: [AutonomyProtectedPaths.Violation]) async throws -> Feedback {
+        guard let run = run(id) else { throw Halt.dropped }
+        guard AutonomyPathZonePolicy.postTurnRedAction(run, attempts: await attempts(run)) == .retry else {
+            try await refuseRed(red, run)
+            throw Halt.quarantine(.protectedPathViolation)
+        }
+        await model.recordProtectedPathBlock(red, incidentID: nil, projectID: run.projectID, chatID: run.chatID)
+        let files = red.map(\.path)
+        await resetFiles(files, run)
+        guard await move(id, to: .preparing, { $0.redPathRetried = true; $0.redProtectedFiles = files; $0.epochRetries = ($0.epochRetries ?? 0) + 1 }) else { throw Halt.dropped }
+        return Self.redFeedback(files)
+    }
+    /// Keeps what the check after a turn found. The user accepted an earlier change, not this one.
+    private static func store(_ found: Inspection, in run: inout Run) {
+        run.actualChangedFiles = found.files; run.actualTouchedModules = modules(found.files); run.candidateTree = found.files.isEmpty ? nil : found.tree
+        run.baseSHA = run.workerBaseSHA; run.yellowProtectedFiles = found.yellowFiles; run.userApprovedYellowDelivery = nil
     }
 
     /// After a conflict the worker moves its work to a newer base commit, and its files are compared with that one from then on. The checkout
@@ -1740,11 +1800,9 @@ extension AutonomyVerificationFailure {
         await adoptMovedBase(id)
         guard let run = run(id) else { throw Halt.dropped }
         let found = try await inspect(run)
-        await move(id) {
-            $0.actualChangedFiles = found.files; $0.actualTouchedModules = Self.modules(found.files)
-            $0.candidateTree = found.files.isEmpty ? nil : found.tree; $0.baseSHA = $0.workerBaseSHA
-        }
+        await move(id) { Self.store(found, in: &$0) }
         if let reason = stops[id] { throw Halt.stopped(reason) }
+        if result != .uncertain, !found.zones.redListed.isEmpty { return try await returnRed(id, found.zones.redListed) }
         switch result {
         case .uncertain: throw Halt.quarantine(.uncertainOutcome)
         case .failed(let reason): return try await retry(id, .init(reason: reason), spent: .attemptsSpent)
@@ -1763,9 +1821,13 @@ extension AutonomyVerificationFailure {
     }
     /// The second and last attempt of this epoch goes through the whole gate again.
     private func retry(_ id: UUID, _ feedback: Feedback, spent: Reason) async throws -> Feedback {
-        guard let run = run(id), AutonomyAntiSpinPolicy.allows(attempts: await attempts(run)) else { throw Halt.quarantine(spent) }
-        guard await move(id, to: .preparing) else { throw Halt.dropped }
+        guard let run = run(id), await mayRetry(run) else { throw Halt.quarantine(spent) }
+        let isZoned = isThreeZone(run.projectID)
+        guard await move(id, to: .preparing, { if isZoned { $0.epochRetries = ($0.epochRetries ?? 0) + 1 } }) else { throw Halt.dropped }
         return feedback
+    }
+    private func mayRetry(_ run: Run) async -> Bool {
+        AutonomyAntiSpinPolicy.allows(attempts: await attempts(run)) && (!isThreeZone(run.projectID) || AutonomyPathZonePolicy.allowsRetry(epochRetries: run.epochRetries))
     }
     /// Puts files back as they were in the base; one that the worker added disappears.
     private func resetFiles(_ files: [String], _ run: Run) async {
@@ -1846,10 +1908,7 @@ extension AutonomyVerificationFailure {
         if run.clonePath != nil, reason != .pendingAction || run.actualChangedFiles == nil {
             do {
                 let found = try await inspect(run)
-                await move(id) {
-                    $0.actualChangedFiles = found.files; $0.actualTouchedModules = Self.modules(found.files); $0.candidateTree = found.files.isEmpty ? nil : found.tree
-                    $0.baseSHA = $0.workerBaseSHA
-                }
+                await move(id) { Self.store(found, in: &$0) }
             } catch Halt.quarantine(let why) where why == .cloneTampered || why == .unsafeFiles { return await quarantine(id, why) }
             catch Halt.quarantineDetail(let why, let detail) where why == .cloneTampered || why == .unsafeFiles { return await quarantine(id, why, detail: detail) } catch {}
         }
@@ -1886,7 +1945,9 @@ extension AutonomyVerificationFailure {
         }
         if run.state.holdsDeploymentLane { await releaseSlot(run, reason.rawValue) }
         await record(run, reason.rawValue, .denied, AgentCapabilityRecord.Reason.autonomyBacklogExecQuarantined)
-        if run.isAutoReadyLight == true {
+        // A red stop is a calm card, not a call for attention.
+        let isRedStop = (reason == .protectedPathsPredicted || reason == .protectedPathViolation) && isThreeZone(run.projectID)
+        if run.isAutoReadyLight == true, !isRedStop {
             let itemTitle = CodingWorkerRedaction.redact(title(of: run))
             let event = OverviewAutonomyEvent(
                 episodeKey: "auto-ready-violation:\(run.runID.uuidString)",
@@ -2047,12 +2108,13 @@ extension AutonomyVerificationFailure {
             let place = try await AutonomyBacklogClone.locate(project)
             do { try await moveToCurrentBase(id, project, place.repository) } catch Halt.quarantine(.mergeConflict) { return await resolveConflict(id, project, place.repository) }
             guard let run = self.run(id), let tree = run.candidateTree else { throw Halt.quarantine(.uncertainOutcome) }
-            try await enforceAutoReadyDiffGate(run, base: run.baseSHA, tree: tree, repository: place.repository, project: project)
+            try await enforceDiffGates(run, base: run.baseSHA, tree: tree, repository: place.repository, project: project)
             let isHost = isSwitchboard(project)
             let result: AutonomyFixEvaluator.Check
             do {
-                result = try await AutonomyFixEvaluator.check(from: run.baseSHA, to: tree, in: place.repository, protectedPaths: protectedList(project),
-                                                                  enforceProtectedPaths: false, maxDiffBytes: AutonomyFixEvaluator.backlogMaxDiffBytes)
+                let protected = try protectedList(project)
+                result = try await AutonomyFixEvaluator.check(from: run.baseSHA, to: tree, in: place.repository, protectedPaths: protected,
+                                                                  enforceProtectedPaths: protected.isThreeZone, allowYellow: true, maxDiffBytes: AutonomyFixEvaluator.backlogMaxDiffBytes)
             } catch AutonomyProtectedPaths.Failure.listDiffersFromCommit {
                 differingLists[project.id] = run.baseSHA
                 throw AutonomyVerificationFailure.revoked
@@ -2077,7 +2139,7 @@ extension AutonomyVerificationFailure {
                 }
                 // The reviewer sees the end of each run.
                 let log = logs.count == 1 ? logs[0] : logs.map { String($0.suffix(AutonomyFixEvaluator.maximumLogBytes / 4)) }.joined(separator: "\n")
-                if case .passed(let diff) = result, diff.bytes > AutonomyFixEvaluator.backlogMaxEvaluatorDiffBytes, deliversByItself(run) { throw Halt.quarantine(.diffTooLargeForAutoPublish) }
+                if case .passed(let diff) = result, diff.bytes > AutonomyFixEvaluator.backlogMaxEvaluatorDiffBytes, deliversByItself(run), self.run(id)?.isYellowBranch != true { throw Halt.quarantine(.diffTooLargeForAutoPublish) }
                 guard case .passed(let diff) = result, diff.bytes <= AutonomyFixEvaluator.backlogMaxEvaluatorDiffBytes else { return await finish(id, verified: true, skippedReview: true) }
                 await move(id, to: .queuedForEvaluation) { $0.lastTestLog = AutonomyFixEvaluator.log(log) }
             } else if let command = project.autonomyVerifyCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty {
@@ -2094,15 +2156,35 @@ extension AutonomyVerificationFailure {
         guard let run = run(id), let tree = run.candidateTree else { throw Halt.quarantine(.uncertainOutcome) }
         let base = try await tip(run.baseBranch, project)
         guard base != run.baseSHA else { return }
-        let moved: String
-        do { moved = try await AutonomyGit.rebase(tree, from: run.baseSHA, onto: base, in: repository) } catch { throw Halt.quarantine(.mergeConflict) }
-        try await refuse(violations(project, from: base, to: moved, in: repository), run)
+        // A worker must not rewrite what the user already accepted.
+        let conflict: Reason = run.isYellowBranch && run.userApprovedYellowDelivery == true ? .rebaseConflict : .mergeConflict
+        let moved = try await rebase(tree, of: run, onto: base, project, repository, conflict: conflict)
         await move(id) { $0.candidateTree = moved; $0.baseSHA = base }
+    }
+    private func rebase(_ tree: String, of run: Run, onto base: String, _ project: Project, _ repository: String, conflict: Reason) async throws -> String {
+        let moved: String
+        do { moved = try await AutonomyGit.rebase(tree, from: run.baseSHA, onto: base, in: repository) } catch { throw Halt.quarantine(conflict) }
+        try await refuse(violations(project, from: base, to: moved, in: repository), run)
+        return moved
+    }
+    /// The user accepts a branch with yellow files whose base has moved: it goes on the new base and through the checks and the review again,
+    /// and keeps the user's decision. False when the branch is not yellow or its base is current.
+    private func recheckStaleYellow(_ run: Run, _ project: Project, _ repository: String) async throws -> Bool {
+        // The gate before this may have found the yellow files only now.
+        guard let run = self.run(run.runID), run.isYellowBranch, let tree = run.candidateTree else { return false }
+        let base = try await tip(run.baseBranch, project)
+        guard base != run.baseSHA else { return false }
+        let moved = try await rebase(tree, of: run, onto: base, project, repository, conflict: .rebaseConflict)
+        guard await move(run.runID, to: .queuedForVerify, from: run.state, {
+            $0.candidateTree = moved; $0.baseSHA = base; $0.userApprovedYellowDelivery = true
+            $0.autoReadyManualReview = nil; $0.windowFailureAttempts = nil; $0.windowWaitSince = nil
+        }) else { throw ActionFailure.unavailable }
+        return true
     }
 
     /// The base branch changed the same lines. A worker with an attempt left moves its work to the new base commit; else the user decides.
     private func resolveConflict(_ id: UUID, _ project: Project, _ repository: String) async {
-        guard let run = run(id), let clone = run.clonePath, AutonomyAntiSpinPolicy.allows(attempts: await attempts(run)), AutonomyBacklogClone.tampering(in: clone) == nil else {
+        guard let run = run(id), let clone = run.clonePath, await mayRetry(run), AutonomyBacklogClone.tampering(in: clone) == nil else {
             return await quarantine(id, .mergeConflict)
         }
         do {
@@ -2132,7 +2214,9 @@ extension AutonomyVerificationFailure {
         for refusal in refusals {
             switch refusal {
             case .diffTooLarge: throw Halt.quarantine(.diffTooLarge)
-            case .protectedPath(let violation): try await refuse([violation], run)
+            case .protectedPath(let violation):
+                try await refuse([violation], run)
+                try await refuseRed([violation], run)
             case .secretInDiff, .unreadableDiff: throw Halt.quarantine(.unsafeFiles)
             case .emptyDiff: throw Halt.quarantine(.attemptsSpent)
             case .testMissing: corrections.append("The change has no test.")
@@ -2203,16 +2287,20 @@ extension AutonomyVerificationFailure {
     private func tryAgain(_ id: UUID, _ feedback: Feedback, spent: Reason, detail: String? = nil) async {
         guard let run = run(id) else { return }
         if let reason = stops.removeValue(forKey: id) { return await finishStopped(id, reason) }
-        guard AutonomyAntiSpinPolicy.allows(attempts: await attempts(run)) else { return await quarantine(id, spent, detail: detail) }
-        guard await move(id, to: .preparing, { $0.lastFailureDetail = detail }) else { return }
+        guard await mayRetry(run) else { return await quarantine(id, spent, detail: detail) }
+        let isZoned = isThreeZone(run.projectID)
+        guard await move(id, to: .preparing, {
+            $0.lastFailureDetail = detail
+            if isZoned { $0.epochRetries = ($0.epochRetries ?? 0) + 1 }
+        }) else { return }
         feedbacks[id] = feedback
         begin(id)
     }
     private func finish(_ id: UUID, verified: Bool, skippedReview: Bool = false, unpublishedReason: String? = nil) async {
         if let reason = stops.removeValue(forKey: id) { return await finishStopped(id, reason) }
-        // Only a change that another model judged goes on without the user.
+        // Only a change that another model judged goes on without the user, and one with yellow files only after the user's click.
         guard let run = run(id) else { return }
-        let mode: AutonomyBacklogDeliveryMode = verified && !skippedReview && run.autoReadyManualReview != true && deliversByItself(run) ? .fullCycle : .branchOnly
+        let mode: AutonomyBacklogDeliveryMode = verified && !skippedReview && run.autoReadyManualReview != true && !run.awaitsYellowApproval && deliversByItself(run) ? .fullCycle : .branchOnly
         guard await move(id, to: verified ? .branchReady : .branchReadyUnverified, {
             $0.deliveryMode = mode; $0.skippedReview = skippedReview ? true : nil; $0.reviewQuotaWaitSince = nil; $0.unpublishedReason = unpublishedReason
         }) else { return }
@@ -2220,8 +2308,20 @@ extension AutonomyVerificationFailure {
         model.overviewChanges.send()
     }
 
-    /// Re-verifies real git diff (no unsafe files, `<= 5` changed files) for `.groomerReadyLight` runs before verify/merge/deploy.
-    private func enforceAutoReadyDiffGate(_ run: Run, base: String, tree: String, repository: String, project: Project) async throws {
+    /// Re-verifies real git diff before verify/merge/deploy: the zones of its files, also for a run that an older list judged, and no unsafe
+    /// files and `<= 5` changed files for `.groomerReadyLight` runs. `isDelivery`: the app is about to build or publish by itself.
+    private func enforceDiffGates(_ run: Run, base: String, tree: String, repository: String, project: Project, isDelivery: Bool = false) async throws {
+        if isThreeZone(project.id) {
+            let found = AutonomyPathZonePolicy.classifyViolations(try await violations(project, from: base, to: tree, in: repository), isThreeZone: true)
+            try await refuse(found.structural, run)
+            try await refuseRed(found.redListed, run)
+            let yellow = found.yellowListed.isEmpty ? nil : found.yellowListed.map(\.path)
+            await move(run.runID) { $0.yellowProtectedFiles = yellow }
+            if isDelivery, self.run(run.runID)?.awaitsYellowApproval == true {
+                await move(run.runID) { $0.deliveryMode = .branchOnly }
+                throw AutonomyVerificationFailure.revoked
+            }
+        }
         guard run.isAutoReadyLight == true else { return }
         try await refuse(violations(project, from: base, to: tree, in: repository), run)
         let files = try await AutonomyGit.changedFiles(from: base, to: tree, in: repository)
@@ -2255,9 +2355,10 @@ extension AutonomyVerificationFailure {
             later(AutonomyLaunchGate.quotaRetry)
         }
         do {
-            let repository = try await AutonomyBacklogClone.locate(project).repository
-            guard case .passed(let diff) = try await AutonomyFixEvaluator.check(from: run.baseSHA, to: tree, in: repository, protectedPaths: protectedList(project),
-                                                                               enforceProtectedPaths: false, maxDiffBytes: AutonomyFixEvaluator.backlogMaxEvaluatorDiffBytes) else { return await finish(id, verified: true, skippedReview: true) }
+            let repository = try await AutonomyBacklogClone.locate(project).repository, protected = try protectedList(project)
+            if protected.isThreeZone { try await enforceDiffGates(run, base: run.baseSHA, tree: tree, repository: repository, project: project) }
+            guard case .passed(let diff) = try await AutonomyFixEvaluator.check(from: run.baseSHA, to: tree, in: repository, protectedPaths: protected,
+                                                                               enforceProtectedPaths: protected.isThreeZone, allowYellow: true, maxDiffBytes: AutonomyFixEvaluator.backlogMaxEvaluatorDiffBytes) else { return await finish(id, verified: true, skippedReview: true) }
             let reviewers = await reviewers(project)
             // Nobody else may judge it, now or later. The user looks at the branch anyway.
             guard !reviewers.connected.subtracting([worker.agent]).isEmpty else { return await finish(id, verified: true, skippedReview: true) }
@@ -2289,6 +2390,8 @@ extension AutonomyVerificationFailure {
             guard !isStopping else { return }
             if let reason = stops.removeValue(forKey: id) { return await finishStopped(id, reason) }
             guard self.run(id)?.state == .evaluating || self.run(id)?.state == .queuedForEvaluation else { return }
+            if case Halt.quarantine(let reason) = error { return await quarantine(id, reason) }
+            if case Halt.quarantineDetail(let reason, let detail) = error { return await quarantine(id, reason, detail: detail) }
             let key = id.uuidString + tree
             if !Task.isCancelled {
                 let consumed = await intake.commit { try await $0.consumeAttempt("backlog-review", fingerprint: key, limit: 3) }
@@ -2378,13 +2481,11 @@ extension AutonomyVerificationFailure {
         let run = self.run(id) ?? run
         do {
             let found = try await inspect(run)
-            await move(id) {
-                $0.actualChangedFiles = found.files; $0.actualTouchedModules = Self.modules(found.files); $0.candidateTree = found.files.isEmpty ? nil : found.tree
-                $0.baseSHA = $0.workerBaseSHA
-            }
+            await move(id) { Self.store(found, in: &$0) }
             if chat?.userJoined == true { return await quarantine(id, .userTookOver) }
             guard chat?.turnInFlightID == nil, chat?.lastTurnOutcome != .uncertain else { return await quarantine(id, .uncertainOutcome) }
             guard chat?.lastTurnOutcome == .completed, chat?.lastTurnFailed != true, !found.files.isEmpty, found.strayChangelog.isEmpty else { return await quarantine(id, .interruptedByRestart) }
+            try await refuseRed(found.zones.redListed, run)
             await move(id, to: .queuedForVerify)
         } catch Halt.quarantine(let reason) { await quarantine(id, reason) } catch Halt.quarantineDetail(let reason, let detail) { await quarantine(id, reason, detail: detail) } catch { await quarantine(id, .uncertainOutcome) }
     }
@@ -2518,7 +2619,7 @@ extension AutonomyVerificationFailure {
             let members = aboard.compactMap(run)
             guard members.count > 1, members.count == aboard.count, let first = members.first, let project = activeProject(first.projectID) else { throw AutonomyVerificationFailure.revoked }
             for member in members {
-                do { try await enforceAutoReadyDiffGate(member, base: member.baseSHA, tree: member.candidateTree ?? "", repository: project.path, project: project) } catch {
+                do { try await enforceDiffGates(member, base: member.baseSHA, tree: member.candidateTree ?? "", repository: project.path, project: project, isDelivery: true) } catch {
                     // On its own it gets the answer that this refusal needs.
                     soloRuns.insert(member.runID)
                     throw AutonomyVerificationFailure.revoked
@@ -2568,7 +2669,7 @@ extension AutonomyVerificationFailure {
         guard await move(id, to: .verifying, from: .branchReady) else { return }
         do {
             guard let run = run(id), let tree = run.candidateTree, let project = activeProject(run.projectID) else { throw AutonomyVerificationFailure.revoked }
-            try await enforceAutoReadyDiffGate(run, base: run.baseSHA, tree: tree, repository: project.path, project: project)
+            try await enforceDiffGates(run, base: run.baseSHA, tree: tree, repository: project.path, project: project, isDelivery: true)
             guard try await tip(run.baseBranch, project) == run.baseSHA else { throw AutonomyVerificationFailure.staleBase }
             try await requireRemoteBase(run, project)
             let integrity = try AutonomyGit.integrity(of: project.path)
@@ -2593,7 +2694,7 @@ extension AutonomyVerificationFailure {
         guard await move(id, to: .verifying, from: .branchReady) else { return }
         do {
             guard let run = run(id), let tree = run.candidateTree, let project = activeProject(run.projectID) else { throw AutonomyVerificationFailure.revoked }
-            try await enforceAutoReadyDiffGate(run, base: run.baseSHA, tree: tree, repository: project.path, project: project)
+            try await enforceDiffGates(run, base: run.baseSHA, tree: tree, repository: project.path, project: project, isDelivery: true)
             let files = try await AutonomyGit.changedFiles(from: run.baseSHA, to: tree, in: project.path)
             let isNonCode = AutonomyVerificationRunner.isNonCodeDiff(files, changelogFragment: run.changelogFragmentPath)
             guard isNonCode || AutonomyVerificationRunner.isWebOnlyDiff(files, changelogFragment: run.changelogFragmentPath) else { throw AutonomyVerificationFailure.notAllowed("web_only") }
@@ -2720,6 +2821,8 @@ extension AutonomyVerificationFailure {
         guard !isStopping, let state = run(id)?.state else { return }
         if let reason = stops.removeValue(forKey: id) { return await finishStopped(id, reason) }
         switch error {
+        // Red files in a change that an older list let through.
+        case Halt.quarantineDetail(let reason, let detail): await quarantine(id, reason, detail: detail)
         case AutonomyVerificationFailure.staleBase:
             if await move(id, to: .queuedForVerify, from: state, { $0.batchID = nil }) { await countBaseMove(id) }
         case AutonomyVerificationFailure.queueBusy, AutonomyVerificationFailure.revoked, AutonomyVerificationFailure.remoteUnreachable, AutonomyVerificationFailure.slotDisplaced:
@@ -3335,14 +3438,14 @@ extension AutonomyVerificationFailure {
             await quarantine(id, reason)
             switch reason {
             case .protectedPathViolation, .cloneTampered, .unsafeFiles: throw fail(ActionFailure.protectedFiles)
-            case .mergeConflict: throw fail(ActionFailure.mergeConflict)
+            case .mergeConflict, .rebaseConflict: throw fail(ActionFailure.mergeConflict)
             default: throw fail(ActionFailure.failed(reason.rawValue))
             }
         } catch Halt.quarantineDetail(let reason, let detail) {
             await quarantine(id, reason, detail: detail)
             switch reason {
             case .protectedPathViolation, .cloneTampered, .unsafeFiles: throw fail(ActionFailure.protectedFiles)
-            case .mergeConflict: throw fail(ActionFailure.mergeConflict)
+            case .mergeConflict, .rebaseConflict: throw fail(ActionFailure.mergeConflict)
             default: throw fail(ActionFailure.failed(reason.rawValue))
             }
         } catch let failure as AutonomyVerificationFailure {
@@ -3372,16 +3475,18 @@ extension AutonomyVerificationFailure {
         }
         let found = try await inspect(run), repository = try await AutonomyBacklogClone.locate(project).repository
         guard !found.files.isEmpty else { throw ActionFailure.unavailable }
+        try await refuseRed(found.zones.redListed, run)
         var tree = found.tree
         if run.baseSHA != run.workerBaseSHA {
             do { tree = try await AutonomyGit.rebase(tree, from: run.workerBaseSHA, onto: run.baseSHA, in: repository) } catch { throw Halt.quarantine(.mergeConflict) }
         }
-        try await enforceAutoReadyDiffGate(run, base: run.baseSHA, tree: tree, repository: repository, project: project)
+        try await enforceDiffGates(run, base: run.baseSHA, tree: tree, repository: repository, project: project)
         guard tree == run.candidateTree else {
             // Somebody went on in the checkout, so the old result proves nothing about these files. The user does not read code
             // (Daniil, 2026-12-28): the new files go through the checks and the review again instead of a question to the user.
             let rechecking = await move(id, to: .queuedForVerify, from: run.state) {
                 $0.candidateTree = tree; $0.actualChangedFiles = found.files; $0.actualTouchedModules = Self.modules(found.files)
+                $0.yellowProtectedFiles = found.yellowFiles; $0.userApprovedYellowDelivery = nil
             }
             guard rechecking else { throw ActionFailure.unavailable }
             reconcile()
@@ -3487,8 +3592,9 @@ extension AutonomyVerificationFailure {
     /// Builds and publishes a finished branch of this app through its own queue, the only way to its `main`.
     func verifyAndPublishSwitchboard(_ id: UUID, confirmedUnverified: Bool = false) async throws {
         try await act(id) {
-            let (_, project, repository) = try await requireDeliverable(id, confirmed: confirmedUnverified)
+            let (ready, project, repository) = try await requireDeliverable(id, confirmed: confirmedUnverified)
             guard isSwitchboard(project) else { throw ActionFailure.unavailable }
+            if try await recheckStaleYellow(ready, project, repository) { throw ActionFailure.recheckStarted }
             guard checkTasks[project.id] == nil, !model.autonomyEngine.isFixWorkerActive else { throw ActionFailure.checkRunning }
             let integrity = try AutonomyGit.integrity(of: repository)
             try await moveToCurrentBase(id, project, repository)
@@ -3527,9 +3633,11 @@ extension AutonomyVerificationFailure {
     /// drain, watchdog, observation, publication.
     func installAndPublish(_ id: UUID) async throws {
         try await act(id) {
-            let (run, project, _) = try await requireDeliverable(id, confirmed: false)
+            let (run, project, repository) = try await requireDeliverable(id, confirmed: false)
             guard deliversFullCycle(project.id) else { throw ActionFailure.unavailable }
-            guard await move(run.runID, from: .branchReady, { $0.deliveryMode = .fullCycle; $0.autoReadyManualReview = nil; $0.windowFailureAttempts = nil; $0.windowWaitSince = nil }) else { throw ActionFailure.unavailable }
+            // The checks give it `fullCycle` again, and it goes on by itself.
+            if try await recheckStaleYellow(run, project, repository) { return }
+            guard await move(run.runID, from: .branchReady, { if $0.isYellowBranch { $0.userApprovedYellowDelivery = true }; $0.deliveryMode = .fullCycle; $0.autoReadyManualReview = nil; $0.windowFailureAttempts = nil; $0.windowWaitSince = nil }) else { throw ActionFailure.unavailable }
         }
     }
 
@@ -3615,14 +3723,21 @@ extension AutonomyVerificationFailure {
         }
     }
 
-    /// Hands a run quarantined for predicted or actual protected-path hits to the Overview Coordinator and releases the quarantined run.
+    /// The protected files behind a stopped run or a yellow branch. Runs under a list with one zone do not store them.
+    func protectedFiles(of run: Run, predicted: [String] = []) -> [String] {
+        if let stored = [run.redProtectedFiles, run.yellowProtectedFiles].compactMap(\.self).first(where: { !$0.isEmpty }) { return stored }
+        let files = (run.actualChangedFiles ?? []) + predicted
+        guard !files.isEmpty, let project = model.project(run.projectID) else { return [] }
+        return AutonomyBacklogGroomer.matchedProtectedFiles(files, protectedPaths: try? protectedList(project))
+    }
+
+    /// Hands a run that protected files or a conflict of an accepted yellow branch stopped to the Overview Coordinator and releases it.
     @discardableResult
     func routeQuarantinedRunToCoordinator(_ id: UUID) async throws -> Bool {
         let existing = run(id)
         do {
             let queued = try await act(id) {
-                guard let run = run(id), run.state == .quarantined,
-                      run.quarantineReason == .protectedPathsPredicted || run.quarantineReason == .protectedPathViolation,
+                guard let run = run(id), AutonomyBacklogRunsView.goesToCoordinator(run),
                       tasks[id] == nil, let project = activeProject(run.projectID) else { throw ActionFailure.unavailable }
                 await model.coordinator.load()
                 guard model.coordinator.canDeliver else {
@@ -3635,8 +3750,7 @@ extension AutonomyVerificationFailure {
                 guard await move(id, to: .superseded, from: .quarantined) else { throw ActionFailure.unavailable }
                 if let path = run.clonePath { await deleteClone(path, chatID: run.chatID) }
                 await archive(run.chatID)
-                let candidateFiles = (run.actualChangedFiles ?? []) + (row.spec?.predictedFiles ?? [])
-                let matched = AutonomyBacklogGroomer.matchedProtectedFiles(candidateFiles, protectedPaths: try? protectedList(project))
+                let matched = protectedFiles(of: run, predicted: row.spec?.predictedFiles ?? [])
                 let entry = AutonomyBacklogDecisionEntry(projectID: project.id, projectName: project.name, item: item, spec: row.spec,
                                                          isUnconfirmedReady: item.fileTag == .ready, protection: .confirmedProtected, protectedFiles: matched)
                 return try await model.runBacklogItemViaCoordinator(entry)
@@ -3820,7 +3934,7 @@ extension AutonomyVerificationFailure {
         switch run.quarantineReason {
         case .diffTooLargeForAutoPublish, .diffTooLarge, .autoReadyScopeExceeded:
             lines.append("2. Review the diff thoroughly (it exceeded automatic size/scope limits) and trim any unintended changes.")
-        case .mergeConflict, .realDiffConflict, .mainKeepsMoving:
+        case .mergeConflict, .rebaseConflict, .realDiffConflict, .mainKeepsMoving:
             lines.append("2. Rebase or merge against the latest `\(run.baseBranch)` and resolve any conflicts cleanly.")
         case .testsFailed, .verifyTimedOut, .verificationEnvironmentFailed:
             lines.append("2. Reproduce and fix the failing checks/tests noted above.")

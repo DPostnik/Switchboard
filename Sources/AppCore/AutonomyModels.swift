@@ -329,6 +329,8 @@ public struct AutonomyTaskSpec: Codable, Hashable, Sendable {
     /// The rules that judged the spec. Nil: before version 2, when Switchboard's own list of protected files could be missing.
     public var specVersion: Int?
     public static let currentSpecVersion = 2
+    /// Judged by a list with three zones: `touchesProtectedPaths` then means red files only.
+    static let threeZoneSpecVersion = 3
     public var isOutdated: Bool { (specVersion ?? 1) < Self.currentSpecVersion }
     public init(summary: String, predictedFiles: [String] = [], touchedModules: [String] = [], decisionQuestions: [AutonomyDecisionQuestion] = [],
                 keychainHints: [AutonomyKeychainHint] = [], requiresDevEnvFiles: Bool = false, touchesProtectedPaths: Bool = false, effort: String? = nil,
@@ -483,7 +485,7 @@ public enum AutonomyBacklogExecutionState: String, Codable, Hashable, Sendable, 
 /// Why a run stopped and waits for the user; its checkout stays.
 public enum AutonomyBacklogQuarantineReason: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
     case protectedPathsPredicted, protectedPathViolation, narrowAccessRequired, pendingAction, userTookOver
-    case cloneTampered, unsafeFiles, directChangelogEdit, realDiffConflict, mergeConflict
+    case cloneTampered, unsafeFiles, directChangelogEdit, realDiffConflict, mergeConflict, rebaseConflict
     case diffTooLarge, diffTooLargeForAutoPublish, autoReadyScopeExceeded, testsFailed, verificationEnvironmentFailed, verifyTimedOut, evaluationRejected
     case attemptsSpent, preparingFailed, uncertainOutcome, interruptedByRestart, mainKeepsMoving, watchdogRolledBack, revertedByUser, quotaUnknown
     /// How a build of several runs ended after its restart; the first one names the only run to blame.
@@ -504,6 +506,7 @@ public enum AutonomyBacklogQuarantineReason: String, Codable, Hashable, Sendable
         case .directChangelogEdit: L10n.text("Агент изменил список изменений напрямую.", "The agent edited the changelog directly.", language: language)
         case .realDiffConflict: L10n.text("Более ранняя задача изменила те же файлы.", "An earlier task changed the same files.", language: language)
         case .mergeConflict: L10n.text("Изменения конфликтуют с основной веткой.", "The changes conflict with the base branch.", language: language)
+        case .rebaseConflict: L10n.text("Ветка, которую ты принял, конфликтует с новой основной веткой.", "The branch that you accepted conflicts with the new base branch.", language: language)
         case .diffTooLarge: L10n.text("Изменений слишком много для автоматической проверки.", "The changes are too large for an automatic check.", language: language)
         case .diffTooLargeForAutoPublish: L10n.text("Изменений слишком много для автоматической публикации.", "The changes are too large to publish automatically.", language: language)
         case .autoReadyScopeExceeded: L10n.text("Авто-ready задача изменила больше 5 файлов и переведена на решение пользователя.", "The auto-ready task changed more than 5 files and waits for your decision.", language: language)
@@ -614,6 +617,18 @@ public struct AutonomyBacklogRun: Codable, Hashable, Sendable {
     public var windowFailureAttempts: Int?
     /// Since when the branch has waited for the user to be away; it is built again only in such a moment.
     public var windowWaitSince: Date?
+    /// The worker already got its one return for red files in this epoch (`AutonomyPathZonePolicy.postTurnRedAction`).
+    public var redPathRetried: Bool?
+    /// Returns to the worker in this epoch; counted only with a list of three zones.
+    public var epochRetries: Int?
+    /// Red files that the item would change or the worker changed.
+    public var redProtectedFiles: [String]?
+    /// Yellow files in the change, which only the user may let out.
+    public var yellowProtectedFiles: [String]?
+    /// The user's click on this very change; new work of the worker takes it back.
+    public var userApprovedYellowDelivery: Bool?
+    public var isYellowBranch: Bool { !(yellowProtectedFiles ?? []).isEmpty }
+    public var awaitsYellowApproval: Bool { isYellowBranch && userApprovedYellowDelivery != true }
     public let createdAt: Date
     public var updatedAt: Date
     public init(runID: UUID = UUID(), itemKey: String, projectID: UUID, contentHash: String, epoch: Int = 0, state: AutonomyBacklogExecutionState = .queued,

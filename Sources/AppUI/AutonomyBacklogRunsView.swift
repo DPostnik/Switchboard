@@ -222,7 +222,7 @@ struct AutonomyBacklogRunsView: View {
                     .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id) || run.revertNonce != nil).fixedSize()
                     .help(L10n.text("Сначала проверит, не дошла ли прошлая публикация.", "First checks whether the earlier publication arrived."))
             }
-            if run.state == .quarantined && (run.quarantineReason == .protectedPathsPredicted || run.quarantineReason == .protectedPathViolation) {
+            if Self.goesToCoordinator(run) {
                 Button(L10n.text("Запустить через координатора", "Run via Coordinator")) { perform(id) { _ = try await executor.routeQuarantinedRunToCoordinator(id) } }
                     .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).disabled(isActing(id)).fixedSize()
                     .help(L10n.text("Задача меняет защищённые файлы, поэтому сама она не запустится. Координатор получит её и подготовит запуск.",
@@ -461,10 +461,14 @@ struct AutonomyBacklogRunsView: View {
         default: L10n.text("Сборка установлена, но публикация не выполнена (\(code ?? "unknown")).", "The build is installed, but its publication failed (\(code ?? "unknown")).", language: language)
         }
     }
+    /// Protected files stopped the run, so the user hands it to the coordinator.
+    static func goesToCoordinator(_ run: AutonomyBacklogRun) -> Bool {
+        run.state == .quarantined && [.protectedPathsPredicted, .protectedPathViolation, .rebaseConflict].contains(run.quarantineReason)
+    }
     /// An agent may repair whatever stopped the run, unless it touched files that only the user may change.
     static func isFixAndMerge(_ run: AutonomyBacklogRun) -> Bool {
-        let blocked: [AutonomyBacklogQuarantineReason] = [.protectedPathsPredicted, .protectedPathViolation, .cloneTampered, .unsafeFiles]
-        return run.state == .quarantined && !(run.quarantineReason.map(blocked.contains) ?? false)
+        let blocked: [AutonomyBacklogQuarantineReason] = [.cloneTampered, .unsafeFiles]
+        return run.state == .quarantined && !goesToCoordinator(run) && !(run.quarantineReason.map(blocked.contains) ?? false)
     }
     static func retryTitle(_ run: AutonomyBacklogRun, language: AppLanguage = L10n.language) -> String {
         isFixAndMerge(run)

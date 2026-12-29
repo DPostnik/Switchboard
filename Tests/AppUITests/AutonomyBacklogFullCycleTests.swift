@@ -687,7 +687,8 @@ private typealias State = AutonomyBacklogExecutionState
     @Test func onlyTextsAndMediaCountAsNoCode() {
         func isNonCode(_ files: [String]) -> Bool { AutonomyVerificationRunner.isNonCodeDiff(files, changelogFragment: "changelog.d/e4-1.md") }
         #expect(isNonCode(["docs/a.md", "guides/b.md", "media/c.png", "design/d.md", "README.md", "changelog.d/e4-1.md"]))
-        for file in ["Sources/A.swift", "Web/README.md", "Tests/a.md", "scripts/a.py", "VERSION", "Package.swift", "Skills/a.md", "guides/permissions/protected-paths.json"] {
+        for file in ["Sources/A.swift", "Web/README.md", "Tests/a.md", "scripts/a.py", "VERSION", "Package.swift", "Skills/a.md", "guides/permissions/protected-paths.json", "guides/permissions/channel3-tools.md",
+                     "PERMISSIONS.md", "AGENTS.md", "agents.md"] {
             #expect(!isNonCode(["docs/a.md", file]), "\(file)")
         }
         #expect(!isNonCode([]))

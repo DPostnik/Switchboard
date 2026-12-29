@@ -393,6 +393,7 @@ public struct RemoteBacklogCard: Codable, Identifiable, Sendable, Equatable {
     public static let projectLimit = 30
     public static let textLimit = 500
     public static let questionLimit = 5, optionLimit = 6, answerLimit = 1_000
+    public static let matchedFilesLimit = 20
     public struct Question: Codable, Sendable, Equatable {
         public var question: String
         public var options: [String]
@@ -447,15 +448,23 @@ public struct RemoteBacklogCard: Codable, Identifiable, Sendable, Equatable {
     public var error: String?
     public var chatID: String?
     public var canRestoreChat: Bool?
+    /// Stable code of why the card waits or stopped; the web words it itself.
+    public var reasonCode: String?
+    /// The first `matchedFilesLimit` protected files behind `reasonCode`.
+    public var matchedFiles: [String]?
+    /// An `https` page with the change of the branch.
+    public var diffURL: String?
     public init(id: String, category: String, tag: String, warns: Bool? = nil, title: String, detail: String? = nil, chips: [String] = [], questions: [Question] = [],
                 digest: String, actions: [Action] = [], secondaryActions: [Action] = [], confirmation: Confirmation? = nil, batch: Bool? = nil, busy: Bool? = nil, error: String? = nil,
-                chatID: String? = nil, canRestoreChat: Bool? = nil) {
+                chatID: String? = nil, canRestoreChat: Bool? = nil, reasonCode: String? = nil, matchedFiles: [String]? = nil, diffURL: String? = nil) {
         func cut(_ text: String) -> String { String(text.prefix(Self.textLimit)) }
         self.id = id; self.category = category; self.tag = cut(tag); self.warns = warns; self.title = cut(title); self.detail = detail.map(cut)
         self.chips = chips.map(cut); self.questions = Array(questions.prefix(Self.questionLimit)); self.digest = digest
         self.actions = actions.map(\.rawValue); self.secondaryActions = secondaryActions.isEmpty ? nil : secondaryActions.map(\.rawValue)
         self.confirmation = confirmation; self.batch = batch; self.busy = busy; self.error = error.map(cut)
         self.chatID = chatID; self.canRestoreChat = canRestoreChat
+        self.reasonCode = reasonCode; self.diffURL = diffURL
+        self.matchedFiles = matchedFiles.flatMap { $0.isEmpty ? nil : $0.prefix(Self.matchedFilesLimit).map(cut) }
     }
     /// Takes the texts of the same card built in another language.
     public mutating func translate(from card: RemoteBacklogCard, _ language: AppLanguage) {

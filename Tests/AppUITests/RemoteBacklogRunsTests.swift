@@ -153,6 +153,89 @@ struct RemoteBacklogRunsTests {
         #expect(ready.detail?.contains("automatically") == true || ready.texts?["en"]?.detail?.contains("automatically") == true)
     }
 
+    @Test @MainActor func protectedPathCardsCarryTheirReasonFilesAndDiff() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-zones-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var (model, project) = Self.makeModel(folder: folder)
+        project.autonomyProtectedPaths = ["Sources/Legacy.swift"]
+        model.state.projects = [project]
+
+        let files = (0..<25).map { "Sources/Yellow\($0).swift" }
+        let yellow = try await Self.seedRun(model: model, project: project, title: "Yellow") { run in
+            run.state = .branchReady; run.candidateTree = "tree"; run.branch = "autonomy/yellow"; run.deliveryMode = .branchOnly; run.yellowProtectedFiles = files
+        }
+        let green = try await Self.seedRun(model: model, project: project, title: "Green") { run in
+            run.state = .branchReady; run.candidateTree = "tree"; run.branch = "autonomy/green"
+        }
+        func stop(_ title: String, _ reason: AutonomyBacklogQuarantineReason, _ configure: (inout AutonomyBacklogRun) -> Void) async throws -> AutonomyBacklogRun {
+            try await Self.seedRun(model: model, project: project, title: title) { $0.state = .quarantined; $0.quarantineReason = reason; configure(&$0) }
+        }
+        let predicted = try await stop("Predicted", .protectedPathsPredicted) { $0.redProtectedFiles = ["Package.swift"] }
+        let changed = try await stop("Changed", .protectedPathViolation) { $0.redProtectedFiles = ["AGENTS.md"]; $0.yellowProtectedFiles = ["Sources/Y.swift"] }
+        let legacy = try await stop("Legacy", .protectedPathViolation) { $0.actualChangedFiles = ["Sources/Legacy.swift", "Sources/Free.swift"] }
+        let conflict = try await stop("Conflict", .rebaseConflict) { $0.yellowProtectedFiles = ["Sources/Y.swift"]; $0.userApprovedYellowDelivery = true }
+        let merge = try await stop("Merge", .mergeConflict) { _ in }
+
+        await model.autonomyBacklogExecutor.recover()
+        let cards = model.remoteBacklogCards(projectID: project.id)
+        func card(_ run: AutonomyBacklogRun, _ kind: String = "run-stopped") throws -> RemoteBacklogCard {
+            try #require(cards.first { $0.id == "\(kind):\(run.runID.uuidString)" })
+        }
+        let ready = try card(yellow, "run-ready")
+        #expect(ready.reasonCode == "yellowProtectedPaths" && ready.matchedFiles == Array(files.prefix(RemoteBacklogCard.matchedFilesLimit)) && ready.warns == nil)
+        #expect(ready.actions == ["deliver"] && ready.diffURL == nil)
+        let plain = try card(green, "run-ready")
+        #expect(plain.reasonCode == nil && plain.matchedFiles == nil && plain.diffURL == nil)
+
+        for (run, code, matched) in [(predicted, "protectedPathsPredicted", ["Package.swift"]), (changed, "protectedPathViolation", ["AGENTS.md"]),
+                                     (legacy, "protectedPathViolation", ["Sources/Legacy.swift"]), (conflict, "rebaseConflict", ["Sources/Y.swift"])] {
+            let stopped = try card(run)
+            #expect(stopped.reasonCode == code && stopped.matchedFiles == matched && stopped.warns == nil)
+            #expect(stopped.actions == ["coordinator"] && stopped.secondaryActions == ["discard"])
+            #expect(AutonomyBacklogRunsView.goesToCoordinator(run) && !AutonomyBacklogRunsView.isFixAndMerge(run))
+        }
+        let other = try card(merge)
+        #expect(other.reasonCode == nil && other.matchedFiles == nil && other.actions == ["fixMerge"])
+
+        func waiting(_ reason: AutonomyBacklogExecutor.WaitReason) -> RemoteBacklogCard {
+            model.remoteRunCard(.active(.init(id: "key", projectID: project.id, title: "Wait", run: nil, reason: reason)), .english)
+        }
+        let held = waiting(.yellowBranchesWaitForUser)
+        #expect(held.reasonCode == "yellowBranchesWaitForUser" && held.warns == nil && held.actions.isEmpty && held.detail?.isEmpty == false)
+        #expect(waiting(.slot).reasonCode == nil)
+
+        let item = BacklogHostItem(source: "local", title: "Red", details: "text", readiness: "needs_decision", itemKey: "k", contentHash: "h")
+        func decision(_ protection: AutonomyBacklogGroomer.ProtectedPathAssessment) -> RemoteBacklogCard {
+            let entry = AutonomyBacklogDecisionEntry(projectID: project.id, projectName: "P", item: item, spec: nil, isUnconfirmedReady: false, protection: protection, protectedFiles: files)
+            return model.remoteDecisionCard(.backlog(entry, isReady: false), .english)
+        }
+        let red = decision(.confirmedProtected)
+        #expect(red.reasonCode == "protectedPathsPredicted" && red.matchedFiles?.count == RemoteBacklogCard.matchedFilesLimit && red.warns == nil && red.actions == ["coordinator", "postpone"])
+        #expect(decision(.clear).reasonCode == nil && decision(.clear).matchedFiles == nil)
+    }
+
+    @Test @MainActor func aDiffLinkNeedsABranchOnGitHubAndNeverCarriesASignIn() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-diff-\(UUID().uuidString)")
+        let refs = folder.appendingPathComponent(".git/refs/remotes/origin/autonomy")
+        try FileManager.default.createDirectory(at: refs, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var run = AutonomyBacklogRun(itemKey: "k", projectID: UUID(), contentHash: "h", baseBranch: "main", baseSHA: "s", createdAt: Date())
+        func link(_ address: String, branch: String? = "autonomy/x") throws -> String? {
+            try "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = \(address)\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+                .write(to: folder.appendingPathComponent(".git/config"), atomically: true, encoding: .utf8)
+            run.branch = branch
+            return WorkspaceModel.remoteDiffURL(run, repository: folder.path)
+        }
+        #expect(try link("https://github.com/o/r.git") == nil)
+        try Data("abc\n".utf8).write(to: refs.appendingPathComponent("x"))
+        for address in ["https://github.com/o/r.git", "https://user:secret@github.com/o/r", "git@github.com:o/r.git"] {
+            #expect(try link(address) == "https://github.com/o/r/compare/main...autonomy/x")
+        }
+        for address in ["https://example.com/o/r.git", "javascript:alert(1)", "/tmp/r.git", "https://github.com.example.com/o/r"] { #expect(try link(address) == nil) }
+        for branch in [nil, "autonomy", "../x", "autonomy/x?y"] { #expect(try link("https://github.com/o/r.git", branch: branch) == nil) }
+    }
+
     @Test @MainActor func remoteBacklogActionsExecuteDiscardAndStopWithDigestChecks() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-runs-act-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

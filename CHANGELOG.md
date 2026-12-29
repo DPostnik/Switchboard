@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Add a 3-zone protected-paths policy engine (`AutonomyPathZonePolicy`, backward-compatible with `schemaVersion: 1` and ready for `schemaVersion: 2` Red/Yellow/Green) with Red prompt injection, separate 1-retry post-turn Red recovery, Yellow `branchReady` routing with a 6-branch cap and `rebaseConflict` handling, and RU/EN Web Overview cards showing structured zone reasons, matched files, and safe diff links.
+
 - Wake unpaused chat queues on agent connect/auth (retrying deferred connects after busy turns while preserving paused/uncertain turns), publish explicit `queueWaitReasonCode` hints with 60 s alerts and Web Retry/Clear actions, mark/archive chats atomically on backlog clone deletion, and handle `worktreeMissing` chats without swallowing messages via safe Archive and New Chat recovery actions.
 
 - Fix Switchboard Web showing "The chat is starting on the Mac" forever: a new chat that already replied now appears even when its updates were lost, and one that was archived or closed says so.

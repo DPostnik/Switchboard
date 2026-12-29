@@ -173,7 +173,7 @@ public enum AutonomyBacklogGroomer {
     }
 
     public enum ProtectedPathAssessment: Equatable, Sendable {
-        /// The prepared spec names protected files, so the item needs a person.
+        /// The prepared spec names protected files (with three zones: red ones), so the item needs a person.
         case confirmedProtected
         /// Only the text of the item names one: worth another look and a warning, never a stop.
         case suspectedFromText
@@ -185,7 +185,7 @@ public enum AutonomyBacklogGroomer {
     public static func protectedPathAssessment(item: (title: String, details: String?), spec: AutonomyTaskSpec?, protectedPaths: AutonomyProtectedPaths?,
                                                isHost: Bool) -> ProtectedPathAssessment {
         if let spec {
-            if spec.touchesProtectedPaths || touchesProtectedPaths(spec.predictedFiles, protectedPaths) { return .confirmedProtected }
+            if AutonomyPathZonePolicy.shouldBlockPreFlight(spec, protectedPaths: protectedPaths) { return .confirmedProtected }
             if !spec.predictedFiles.isEmpty { return .clear }
         }
         guard isHost else { return .clear }
@@ -196,26 +196,21 @@ public enum AutonomyBacklogGroomer {
     /// Nil when nothing changed, or when only a new preparation can name the files.
     public static func reassessed(_ spec: AutonomyTaskSpec, protectedPaths: AutonomyProtectedPaths) -> AutonomyTaskSpec? {
         guard !spec.predictedFiles.isEmpty else { return nil }
-        // The old verdict may rest on a file that was refused and is not in the spec, so it is never taken back.
-        let touches = spec.touchesProtectedPaths || touchesProtectedPaths(spec.predictedFiles, protectedPaths)
-        guard spec.isOutdated || touches != spec.touchesProtectedPaths else { return nil }
+        // The old verdict may rest on a file that was refused and is not in the spec, so it is taken back only once: for the first list with three zones.
+        let isZoned = AutonomyPathZonePolicy.isJudgedWithoutZones(spec, protectedPaths)
+        let touches = AutonomyPathZonePolicy.shouldBlockPreFlight(spec, protectedPaths: protectedPaths)
+        guard spec.isOutdated || isZoned || touches != spec.touchesProtectedPaths else { return nil }
         var spec = spec
         spec.touchesProtectedPaths = touches
-        spec.specVersion = AutonomyTaskSpec.currentSpecVersion
+        spec.specVersion = specVersion(protectedPaths)
         return spec
     }
 
-    /// Predicted paths that intersect `protectedPaths`, normalized and deduplicated in their original order.
+    private static func specVersion(_ list: AutonomyProtectedPaths) -> Int { list.isThreeZone ? AutonomyTaskSpec.threeZoneSpecVersion : AutonomyTaskSpec.currentSpecVersion }
+
+    /// Predicted paths that only the user may change, normalized and deduplicated in their original order. Yellow files are not among them.
     public static func matchedProtectedFiles(_ paths: [String], protectedPaths: AutonomyProtectedPaths?) -> [String] {
-        guard let protectedPaths else { return [] }
-        var matched: [String] = []
-        for path in paths {
-            let normalized = OverviewModule.components(path)?.joined(separator: "/") ?? path
-            if protectedPaths.pattern(covering: normalized) != nil, !matched.contains(normalized) {
-                matched.append(normalized)
-            }
-        }
-        return matched
+        protectedPaths.map { AutonomyPathZonePolicy.classify(paths, protectedPaths: $0).redFiles } ?? []
     }
 
     private static func touchesProtectedPaths(_ paths: [String], _ list: AutonomyProtectedPaths?) -> Bool {
@@ -284,7 +279,7 @@ public enum AutonomyBacklogGroomer {
         public let status: AutonomyBacklogStatus
         public let provenance: AutonomyBacklogProvenance
         /// Deterministic Swift predicate for rollout-safe auto-ready `light`: groomed, `effort == "light"`, 1...5 verified non-symlink non-secret
-        /// predicted files inside project, no rejected paths, no protected paths, 0 decision questions, 0 keychain/proxy hints, and no dev `.env*` files.
+        /// predicted files inside project, no rejected paths, no red or yellow paths, 0 decision questions, 0 keychain/proxy hints, and no dev `.env*` files.
         public let isAutoReadyLightEligible: Bool
         public init(spec: AutonomyTaskSpec, status: AutonomyBacklogStatus, provenance: AutonomyBacklogProvenance, isAutoReadyLightEligible: Bool = false) {
             self.spec = spec; self.status = status; self.provenance = provenance; self.isAutoReadyLightEligible = isAutoReadyLightEligible
@@ -300,10 +295,11 @@ public enum AutonomyBacklogGroomer {
         let spec = AutonomyTaskSpec(summary: outcome.summary, predictedFiles: check.valid, touchedModules: outcome.touchedModules,
                                     decisionQuestions: outcome.decisionQuestions.map { .init(question: $0.question, options: $0.options, recommendation: $0.recommendation) },
                                     keychainHints: hints, requiresDevEnvFiles: outcome.requiresDevEnvFiles, touchesProtectedPaths: isProtected, effort: outcome.effort,
-                                    specVersion: AutonomyTaskSpec.currentSpecVersion)
+                                    specVersion: specVersion(protectedPaths))
         let isReady = outcome.action == .groomed && !check.valid.isEmpty && check.rejected.isEmpty && !isProtected && hints.isEmpty
             && !outcome.requiresDevEnvFiles && outcome.decisionQuestions.isEmpty
         let isAutoReadyLightEligible = isReady && outcome.effort == "light" && (1...Self.autoReadyLightMaxFiles).contains(check.valid.count)
+            && AutonomyPathZonePolicy.classify(outcome.predictedFiles, protectedPaths: protectedPaths).highestZone == .green
         return Evaluation(spec: spec, status: isReady ? .ready : .needsDecision, provenance: isReady ? .groomerReady : .fileTag,
                           isAutoReadyLightEligible: isAutoReadyLightEligible)
     }

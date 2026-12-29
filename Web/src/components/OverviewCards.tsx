@@ -23,6 +23,8 @@ export interface OverviewItem {
   project?: RemoteProject
   at?: string | null
   meta?: ReactNode
+  /** What the review shows instead of `meta`. */
+  reviewMeta?: ReactNode
   /** The chat it belongs to, if it is on the list. */
   chat?: RemoteChat
   busy?: boolean
@@ -167,6 +169,37 @@ const hasOptions = (question: RemoteBacklogQuestion) => question.options.length 
 export const recommendedAnswers = (card: RemoteBacklogCard): number[] => card.questions.map((question) => question.recommended ?? -1)
 export function recommendationText(card: RemoteBacklogCard): string | null {
   return card.questions.map((question) => (question.recommended != null ? question.options[question.recommended] : question.recommendation)).filter(Boolean).join('; ') || null
+}
+
+// A Map, so that a code named like an Object.prototype member is unknown too.
+const backlogReasonTexts = new Map<string, StringKey>([
+  ['yellowProtectedPaths', 'backlogReasonYellow'], ['protectedPathsPredicted', 'backlogReasonPredicted'], ['protectedPathViolation', 'backlogReasonViolation'],
+  ['rebaseConflict', 'backlogReasonRebaseConflict'], ['yellowBranchesWaitForUser', 'backlogReasonYellowWait'],
+])
+export function backlogReasonText(code: string | null | undefined): string | null {
+  return code ? s(backlogReasonTexts.get(code) ?? 'backlogReasonUnknown') : null
+}
+
+const cardFileLimit = 4
+/** Why a backlog card waits, the protected files behind it and the link to its diff. With `onReview` it lists only the first files,
+ *  and "+N" opens the review, which lists every file. */
+export function backlogMeta(card: RemoteBacklogCard, onReview?: () => void): ReactNode {
+  const reason = backlogReasonText(card.reasonCode), files = card.matchedFiles ?? [], shown = onReview ? files.slice(0, cardFileLimit) : files
+  if (!reason && files.length === 0 && !safeLink(card.diffURL)) return null
+  return (
+    <>
+      {reason && <span className="backlog-reason">{reason}</span>}
+      {files.length > 0 && (
+        <ul className="backlog-files" aria-label={s('backlogMatchedFiles')}>
+          {shown.map((file, index) => <li key={index}>{file}</li>)}
+          {files.length > shown.length && <li>
+            <button type="button" className="button text small" aria-label={t(`Показать все файлы: ${files.length}`, `Show all files: ${files.length}`)} onClick={onReview}>+{files.length - shown.length}</button>
+          </li>}
+        </ul>
+      )}
+      <SiteLink url={card.diffURL} label={s('viewDiff')} />
+    </>
+  )
 }
 
 const backlogActionTexts: Record<RemoteBacklogActionID, StringKey> = {
@@ -416,12 +449,12 @@ function CardActions({ card, digest, bodyVisible, online, blocked, send, submitt
 }
 
 /** The site is part of the link's text, so the user sees where it leads. */
-export function SiteLink({ url }: { url: string | null | undefined }) {
+export function SiteLink({ url, label }: { url: string | null | undefined; label?: string }) {
   const link = safeLink(url)
   if (!link) return null
   return (
     <a className="overview-link" href={link.href} target="_blank" rel="noopener noreferrer" title={link.href}>
-      <Icon name="external" size={12} />{link.hostname}
+      <Icon name="external" size={12} />{[label, link.hostname].filter(Boolean).join(' · ')}
     </a>
   )
 }

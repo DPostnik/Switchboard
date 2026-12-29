@@ -18,7 +18,12 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
 @MainActor private final class FakeBacklogVerification: AutonomyBacklogVerifying {
     var checks: [AutonomyProjectCheck] = [], pushed: [String] = []
     var onCheck: (AutonomyProjectCheck) async throws(AutonomyVerificationFailure) -> Void = { _ in }
-    func runTests(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String { throw .noTests }
+    /// Whether the app's own tests find something to run.
+    var hasTests = false
+    func runTests(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String {
+        guard hasTests else { throw .noTests }
+        return "ok"
+    }
     func runProjectCheck(_ check: AutonomyProjectCheck) async throws(AutonomyVerificationFailure) -> String {
         checks.append(check)
         try await onCheck(check)
@@ -116,6 +121,21 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         base = try await commit("base")
         await model.connect(connection)
         try await eventually { self.model.agentState(self.connection).limits != nil }
+    }
+    /// Makes the project the app's own one, with a list of three zones. Its checks pass, and nobody reviews until a test asks for it.
+    func useZones() async throws {
+        let id = project.id, list = file.deletingLastPathComponent().appendingPathComponent(AutonomyProtectedPaths.repositoryPath)
+        try write(AutonomyProtectedPaths.repositoryPath, #"{"schemaVersion": 2, "yellow": ["Yellow*.swift", "Red*.swift"], "red": ["AGENTS.md", "Red.swift"]}"#)
+        for name in ["Red.swift", "Yellow.swift"] { try write(name, "let value = 1\n") }
+        base = try await commit("zones")
+        executor.hostProjectID = { id }; executor.protectedPaths = { try AutonomyProtectedPaths(url: list) }
+        executor.reviewers = { _ in .init(connected: [], targets: []) }
+        verification.hasTests = true
+    }
+    /// An edit with the test that the checks of this app want.
+    func editTested(_ run: Run, _ paths: String...) throws {
+        for path in paths { try edit(run, path) }
+        try edit(run, "Tests/AppTests/ValueTests.swift", "import Testing\n\n@Test func valueIsTwo() {\n    #expect(value == 2)\n}\n")
     }
     func finish() async {
         await model.stopCoordinatorAutomation(); model.stopTurnChecks(); model.stopAllTurnStallWatches()
@@ -1451,7 +1471,7 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
                                                    .baseTestsFailing, .tooManyUnreviewed, .lowDisk]
         for blocker in blockers { check("\(blocker)") { blocker.localizedDescription(language: $0) } }
         #expect(Set(blockers.map { $0.localizedDescription(language: .english) }).count == blockers.count)
-        let waits: [Executor.WaitReason] = [.otherWork, .conflict(title: "X"), .slot, .refused(.quotaLow), .backlogUnreadable, .checks, .review, .retry, .needsReconfirmation, .needsConfirmation, .branchesWaitForBuild]
+        let waits: [Executor.WaitReason] = [.otherWork, .conflict(title: "X"), .slot, .refused(.quotaLow), .backlogUnreadable, .checks, .review, .retry, .needsReconfirmation, .needsConfirmation, .branchesWaitForBuild, .yellowBranchesWaitForUser]
         for wait in waits { check("\(wait)") { wait.localizedDescription(language: $0) } }
         let failures: [Failure] = [.unavailable, .backlogUnreadable, .itemChanged, .notConfirmed, .recheckStarted, .confirmationNeeded, .otherBranch("main"), .uncommittedChanges, .operationInProgress,
                                    .mergeConflict, .checksFailed, .baseTestsFailing, .baseMoved, .protectedFiles, .noIdentity, .checkRunning, .noGitHub, .uncertainPush, .failed("code")]
@@ -1989,6 +2009,135 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         #expect(model.handoffPlanControl(for: planID).queueState == nil)
 
         gateTwo.isOpen = true
+        await fixture.finish()
+    }
+
+    // MARK: Three zones
+
+    @Test(arguments: [false, true]) func aPredictedRedFileEndsTheItemQuietlyBeforeAnyTurn(isAutoReady: Bool) async throws {
+        let fixture = try await Fixture(tag: isAutoReady ? "raw" : "ready")
+        try await fixture.useZones()
+        if isAutoReady {
+            fixture.model.state.backlogAutoReadyLightEnabled = true
+            fixture.model.state.autoReadyLightEnabledAt = Date().addingTimeInterval(-60)
+        }
+        var row = try await fixture.confirm(files: ["Yellow.swift", "./Red.swift"], by: isAutoReady ? .groomerReadyLight : .userUI)
+        row.groomedAt = Date()
+        try await fixture.ledger.upsertBacklogWorkItem(row)
+        try await fixture.start()
+        let run = try await fixture.reach(.quarantined)
+        #expect(run.quarantineReason == .protectedPathsPredicted && run.redProtectedFiles == ["Red.swift"] && run.clonePath == nil && fixture.worked.isEmpty)
+        #expect(try await fixture.ledger.backlogRun(run.runID)?.redProtectedFiles == ["Red.swift"] && run.isAutoReadyLight == (isAutoReady ? true : nil))
+        #expect(try await fixture.ledger.backlogAttemptCount(run) == 0)
+        #expect(try await fixture.ledger.recentOverviewEvents().isEmpty)
+        await fixture.finish()
+    }
+
+    /// What a turn changes beside its own work.
+    enum Slip: Sendable { case red, changelog, none }
+    struct Slips: Sendable { let turns: [Slip], attempts: Int, retries: Int, reason: AutonomyBacklogQuarantineReason? }
+
+    @Test(arguments: [
+        Slips(turns: [.none], attempts: 1, retries: 0, reason: nil),
+        Slips(turns: [.red, .none], attempts: 1, retries: 1, reason: nil),
+        Slips(turns: [.red, .changelog, .none], attempts: 2, retries: 2, reason: nil),
+        Slips(turns: [.changelog, .red, .none], attempts: 2, retries: 2, reason: nil),
+        Slips(turns: [.red, .red], attempts: 1, retries: 1, reason: .protectedPathViolation),
+        Slips(turns: [.changelog, .red, .changelog], attempts: 2, retries: 2, reason: .directChangelogEdit),
+    ]) func redFilesGoBackToTheWorkerOnce(_ slips: Slips) async throws {
+        let fixture = try await Fixture(), executor = fixture.executor
+        try await fixture.useZones()
+        try await fixture.confirm()
+        fixture.work = { [weak fixture] run in
+            guard let fixture else { return .uncertain }
+            try fixture.editTested(run, "A.swift")
+            switch slips.turns[fixture.worked.count - 1] {
+            case .red: try fixture.edit(run, "Red.swift")
+            case .changelog: try fixture.edit(run, "CHANGELOG.md")
+            case .none: break
+            }
+            return .finished
+        }
+        try await fixture.start()
+        let run = try await fixture.reach(slips.reason == nil ? .branchReady : .quarantined)
+        #expect(run.quarantineReason == slips.reason && fixture.worked.count == slips.turns.count && (run.epochRetries ?? 0) == slips.retries)
+        #expect(try await fixture.ledger.backlogAttemptCount(run) == slips.attempts)
+        #expect(try await fixture.ledger.recentOverviewEvents().isEmpty)
+        #expect(run.redPathRetried == (slips.turns.contains(.red) ? true : nil) && run.redProtectedFiles == (slips.reason == .protectedPathViolation ? ["Red.swift"] : nil))
+        #expect(try await fixture.reasons().contains("autonomyProtectedPathBlocked") == slips.turns.contains(.red))
+        #expect(fixture.prompts.allSatisfy { $0.contains("`AGENTS.md`, `Red.swift`") && !$0.contains("Yellow*.swift") })
+        for (index, slip) in slips.turns.dropLast().enumerated() where slip == .red { #expect(fixture.prompts[index + 1].contains("red_protected_path")) }
+        if slips.reason == nil {
+            #expect(run.actualChangedFiles == ["A.swift", "Tests/AppTests/ValueTests.swift"] && run.yellowProtectedFiles == nil)
+        } else {
+            // The user's retry is a new epoch with nothing used up.
+            fixture.work = { [weak fixture] in try fixture?.editTested($0, "A.swift"); return .finished }
+            try await executor.retryRun(run.runID)
+            let next = try await fixture.reach(.branchReady)
+            #expect(next.epoch == 1 && next.redPathRetried == nil && next.epochRetries == nil && next.redProtectedFiles == nil && next.yellowProtectedFiles == nil && next.userApprovedYellowDelivery == nil)
+        }
+        await fixture.finish()
+    }
+
+    @Test func waitingYellowBranchesHoldBackOnlyPredictedYellowWork() async throws {
+        let old = (1...Executor.maximumUnreviewed).map { "Old \($0)" }
+        let fixture = try await Fixture(old + ["Predicted", "Surprise", "Web"]), executor = fixture.executor
+        try await fixture.useZones()
+        for (index, title) in old.enumerated() {
+            _ = try await fixture.store(.branchReady, title: title) { $0.actualChangedFiles = ["Yellow\(index).swift"]; $0.actualTouchedModules = []; $0.yellowProtectedFiles = ["Yellow\(index).swift"] }
+        }
+        let predicted = try await fixture.confirm("Predicted", files: ["YellowNew.swift"])
+        let surprise = try await fixture.confirm("Surprise", files: ["C.swift"]), web = try await fixture.confirm("Web", files: ["Web/src/a.ts"])
+        fixture.work = { [weak fixture] run in
+            if run.itemKey == web.itemKey { try fixture?.edit(run, "Web/src/a.ts") } else { try fixture?.editTested(run, "C.swift", "Yellow.swift") }
+            return .finished
+        }
+        try await fixture.start()
+        func state(_ key: String) -> State? { executor.runs.first { $0.itemKey == key }?.state }
+        try await fixture.eventually { state(surprise.itemKey) == .branchReady && [.branchReady, .branchReadyUnverified].contains(state(web.itemKey)) }
+        try await fixture.look()
+        let late = try #require(executor.runs.first { $0.itemKey == surprise.itemKey })
+        #expect(late.yellowProtectedFiles == ["Yellow.swift"] && late.deliveryMode == .branchOnly && late.quarantineReason == nil)
+        #expect(state(predicted.itemKey) == nil && fixture.worked.count == 2 && executor.blockers.isEmpty)
+        #expect(executor.waiting.map(\.reason) == [.yellowBranchesWaitForUser] && executor.waiting.map(\.itemKey) == [predicted.itemKey])
+        await fixture.finish()
+    }
+
+    enum Moved: CaseIterable { case elsewhere, sameLines, notAtAll }
+
+    @Test(arguments: Moved.allCases) func aYellowBranchGoesOutOnlyAfterTheUsersClick(_ moved: Moved) async throws {
+        let fixture = try await Fixture(), executor = fixture.executor
+        try await fixture.useZones()
+        fixture.model.state.projects[0].autonomyMode = .fullCycle; fixture.model.state.projects[0].accessPresets = ["apple-signing", "github"]
+        fixture.model.autonomyDeployment.watchdogStatus = { .current }
+        executor.reviewers = { _ in .init(connected: [.codex], targets: [.init(connection: .originalCodex, model: "m", route: .direct)]) }
+        var reviews = 0
+        executor.evaluationOverride = { _ in
+            reviews += 1
+            return AgentFixEvaluation(verdict: .approve, fixesRootCause: true, testCoversFix: true, summary: "ok")
+        }
+        try await fixture.confirm(files: ["Yellow.swift"])
+        fixture.work = { [weak fixture] in try fixture?.editTested($0, "Yellow.swift"); return .finished }
+        try await fixture.start()
+        let run = try await fixture.reach(.branchReady)
+        try await fixture.look()
+        #expect(run.deliveryMode == .branchOnly && run.yellowProtectedFiles == ["Yellow.swift"] && run.skippedReview != true && reviews == 1)
+        #expect(executor.readyBranches.map(\.needsConfirmation) == [true])
+
+        if moved != .notAtAll { try fixture.write(moved == .sameLines ? "Yellow.swift" : "C.swift", "let value = 3\n") }
+        let tip = moved == .notAtAll ? fixture.base : try await fixture.commit("user")
+        if moved == .sameLines {
+            #expect(await failure { try await executor.installAndPublish(run.runID) } == .mergeConflict)
+            let stopped = try await fixture.reach(.quarantined)
+            #expect(stopped.quarantineReason == .rebaseConflict && stopped.clonePath != nil && fixture.worked.count == 1)
+            #expect(try await fixture.git(["rev-parse", "main"]) == tip)
+        } else {
+            try await executor.installAndPublish(run.runID)
+            try await fixture.eventually { executor.runs.first?.state == .branchReady && executor.runs.first?.deliveryMode == .fullCycle }
+            let accepted = try #require(executor.runs.first)
+            // A new base means new checks and a new review, but no second click.
+            #expect(accepted.userApprovedYellowDelivery == true && accepted.baseSHA == tip && reviews == (moved == .elsewhere ? 2 : 1) && fixture.worked.count == 1)
+        }
         await fixture.finish()
     }
 }

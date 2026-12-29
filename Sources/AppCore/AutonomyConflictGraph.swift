@@ -14,7 +14,7 @@ public struct AutonomyHotspotPolicy: Sendable {
     private let list: AutonomyProtectedPaths
 
     /// - Parameters:
-    ///   - protectedPaths: the list that applies to the project; its files are hotspots too.
+    ///   - protectedPaths: the list that applies to the project; its red and yellow files are hotspots too.
     ///   - extraPatterns: `Project.autonomyHotspots`; one that could never match throws, because the user expects it to hold.
     public init(isSwitchboard: Bool, protectedPaths: AutonomyProtectedPaths, extraPatterns: [String] = []) throws(AutonomyProtectedPaths.Failure) {
         self.isSwitchboard = isSwitchboard

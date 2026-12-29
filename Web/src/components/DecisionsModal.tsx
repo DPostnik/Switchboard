@@ -133,6 +133,7 @@ export function DecisionsModal({ engine, state, device, title, items, first, coo
 }
 
 function ReviewCard({ item, now }: { item: OverviewItem; now: number }) {
+  const meta = item.reviewMeta ?? item.meta
   const [armed, setArmed] = useState(false)
   useEffect(() => {
     const timer = window.setTimeout(() => setArmed(true), armDelay)
@@ -144,7 +145,7 @@ function ReviewCard({ item, now }: { item: OverviewItem; now: number }) {
       <h2 className="decision-title">{item.title}</h2>
       {item.detail && <p className="decision-detail">{item.detail}</p>}
       <ItemChips item={item} />
-      {item.meta && <div className="attention-card-meta">{item.meta}</div>}
+      {meta && <div className="attention-card-meta">{meta}</div>}
       <div className="decision-actions" inert={!armed || undefined}>{item.actions(true)}</div>
     </article>
   )

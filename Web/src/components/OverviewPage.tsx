@@ -16,7 +16,7 @@ import { DeliveryNotice, Dock } from './Dock'
 import { EmptyState } from './EmptyState'
 import type { EngineLike } from './engineLike'
 import { Icon } from './Icon'
-import { AutonomyBanners, autoReadyStateTexts, BacklogActions, categoryTitles, CategoryTile, dateText, formatMeta, ItemCard, kindTitle, ProjectCardForm, reasonText, recommendationText, recommendedAnswers, SiteLink, toneText, VerificationTrainStrip, waitingItemText, type AutonomyBannerEntry, type CardProps, type OverviewItem, type Progress } from './OverviewCards'
+import { AutonomyBanners, autoReadyStateTexts, BacklogActions, backlogMeta, categoryTitles, CategoryTile, dateText, formatMeta, ItemCard, kindTitle, ProjectCardForm, reasonText, recommendationText, recommendedAnswers, SiteLink, toneText, VerificationTrainStrip, waitingItemText, type AutonomyBannerEntry, type CardProps, type OverviewItem, type Progress } from './OverviewCards'
 import { findCoordinatorHome, NewConversationButton, NewCoordinatorView, useCoordinatorStart } from './NewCoordinatorView'
 import { QuickMessage } from './QuickMessage'
 import { store, stored } from './storage'
@@ -329,14 +329,16 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
   const backlogItem = ({ card: published, category, project: owner }: ReturnType<typeof backlogCards>[number]): OverviewItem => {
     const card = { ...published, ...published.texts?.[language()] }
     const key = `backlog:${owner.id}:${card.id}`, commandKey = chatKey(device.id, backlogChatPrefix + card.id)
+    const onReview = () => openReview({ category, project: page?.project, key })
     return {
       key, category, kind: card.tag, warns: card.warns === true, banner: isRunBannerCard(card), title: card.title, detail: card.detail, brief: card.questions.map((question) => question.question).join('\n') || null,
       recommendation: recommendationText(card), chips: card.chips, project: owner, chat: listedChat(card.chatID), busy: card.busy === true || category === 'working',
+      meta: backlogMeta(card, onReview), reviewMeta: backlogMeta(card),
       actions: (inReview) => (
         <>
           {/* A new version starts with its own recommendations and without the answers to the old one. */}
           <BacklogActions key={card.digest} card={card} review={inReview} unavailable={!online || engine.isBlocked(commandKey)} send={backlogSend(card)}
-            onAction={(...click) => void performBacklog(card, owner, ...click)} onReview={() => openReview({ category, project: page?.project, key })}>
+            onAction={(...click) => void performBacklog(card, owner, ...click)} onReview={onReview}>
             {openButton(card.chatID, card.canRestoreChat === true, owner.id, 'openChat')}
           </BacklogActions>
           <DeliveryNotice engine={engine} state={state} keyValue={commandKey} />

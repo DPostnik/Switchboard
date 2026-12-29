@@ -200,6 +200,12 @@ export interface RemoteBacklogCard {
   error?: string | null
   chatID?: string | null
   canRestoreChat?: boolean | null
+  /** Stable code of why the card waits or stopped; a newer Mac can send one this client does not know. */
+  reasonCode?: string | null
+  /** Protected files behind `reasonCode`, at most 20. */
+  matchedFiles?: string[] | null
+  /** A page with the change of the branch; only `https` opens. */
+  diffURL?: string | null
 }
 
 /** One rollout-safe auto-ready light backlog item shown in the Overview Auto-ready section. */

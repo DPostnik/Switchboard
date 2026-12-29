@@ -673,8 +673,9 @@ enum AutonomyGit {
     /// Texts and media that neither the app, the Web app, the tests nor a script use. Any other path counts as code.
     nonisolated static func isNonCodeDiff(_ files: [String], changelogFragment: String?) -> Bool {
         !files.isEmpty && files.allSatisfy { file in
-            // The one file of `guides` that is built into the app.
-            guard file != AutonomyProtectedPaths.repositoryPath else { return false }
+            // Rules for agents and access; one of them is also built into the app.
+            let key = file.lowercased()
+            guard !key.hasPrefix("guides/permissions/"), key != "permissions.md", key != "agents.md" else { return false }
             return file == changelogFragment || ["design/", "media/", "guides/", "docs/", "changelog.d/"].contains(where: file.hasPrefix) || !file.contains("/") && file.hasSuffix(".md")
         }
     }

@@ -445,7 +445,8 @@ import Foundation
     private func verifyOnce(_ id: UUID, _ diagnosis: AgentIncidentDiagnosis, base: String, tree: String, repository: String) async throws -> Feedback? {
         await move(id, .verifying)
         let check: AutonomyFixEvaluator.Check
-        do { check = try await AutonomyFixEvaluator.check(from: base, to: tree, in: repository, protectedPaths: protectedPaths()) }
+        do { check = try await AutonomyFixEvaluator.check(from: base, to: tree, in: repository, protectedPaths: protectedPaths(),
+                                                               enforceProtectedPaths: true, allowYellow: false) }
         catch { throw Quarantine(reason: "protected_paths_unreadable") }
         let diff: AutonomyFixEvaluator.CheckedDiff
         switch check {

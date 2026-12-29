@@ -205,6 +205,18 @@ private func checked(_ diff: String = source + test) throws -> Evaluator.Checked
         let linked = try await commit()
         #expect(try await Evaluator.check(from: base, to: linked, in: root.path, protectedPaths: paths, enforceProtectedPaths: false)
             == .quarantined([.protectedPath(.init(path: "AGENTS.md", reason: .symlink))]))
+
+        // With three zones a backlog run may change yellow files, and self-repair neither yellow nor red ones.
+        try write(AutonomyProtectedPaths.repositoryPath, #"{"schemaVersion": 2, "red": ["Red.md"], "yellow": ["*.md"]}"#)
+        let zones = try AutonomyProtectedPaths(url: root.appendingPathComponent(AutonomyProtectedPaths.repositoryPath)), start = try await commit()
+        try write("Yellow.md", "text\n")
+        let yellow = try await commit(), refused = Evaluator.Refusal.protectedPath(.init(path: "Yellow.md", reason: .protected(pattern: "*.md"), zone: .yellow))
+        #expect(try await Evaluator.check(from: start, to: yellow, in: root.path, protectedPaths: zones) == .quarantined([refused]))
+        guard case .passed = try await Evaluator.check(from: start, to: yellow, in: root.path, protectedPaths: zones, allowYellow: true) else { Issue.record("Refused"); return }
+        try write("Red.md", "text\n")
+        let red = try await commit()
+        #expect(try await Evaluator.check(from: start, to: red, in: root.path, protectedPaths: zones, allowYellow: true)
+            == .quarantined([.protectedPath(.init(path: "Red.md", reason: .protected(pattern: "Red.md")))]))
     }
 
     // MARK: Provider

@@ -558,6 +558,13 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   - **Protected files:** they decide only before the start (`protectedPathsPredicted`) and in the conflict graph, not about a finished change.
     `protectedPathViolation` stays for runs of older builds, which can be retried. Switchboard uses `protected-paths.json`; other projects use `AutonomyProtectedPaths.universal` with
     `Project.autonomyProtectedPaths`. An empty or impossible pattern stops the check.
+  - **Three zones (`AutonomyPathZonePolicy`, 2026-12-29):** only when `protected-paths.json` has `schemaVersion` 2 (`red`, `yellow`). Version 1 keeps the
+    rules above, and `universal` lists are always red with these same rules. Red wins over yellow, whatever the order.
+    - Red: a predicted file ends the item before the first turn (`protectedPathsPredicted`). A changed one is restored once and goes back to the worker
+      without a new counted attempt (at most 2 returns per `epoch`); the next time the run ends with `protectedPathViolation`. Red files are never delivered.
+    - Yellow: tests and review run, but the branch waits as `branchReady` for the user's click. From 6 such branches on, new items with predicted
+      yellow files wait; they do not count toward the limit of unreviewed branches. After a click on an outdated branch it is rebased and checked
+      again, then delivered; a conflict ends in `rebaseConflict`, which only the user's click hands to the coordinator. Self-repair refuses red and yellow files.
   - Capability ledger, `source: autonomy`, tool `autonomy_backlog_exec`: `autonomyBacklogExecLaunched`,
     `autonomyBacklogExecBranchReady`, `autonomyBacklogExecPublished`, `autonomyBacklogAutoReadyCancelled`, and `denied` `autonomyBacklogExecQuarantined` and
     `autonomyCircuitBreakerTripped`. Tool `autonomy_publish`: `autonomyAutoPublishAllowed` before each push of `fullCycle`.

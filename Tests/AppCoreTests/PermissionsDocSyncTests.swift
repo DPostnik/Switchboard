@@ -425,7 +425,7 @@ struct PermissionsDocSyncTests {
             "PERMISSIONS.md", "AGENTS.md", "app-identity.json", AutonomyProtectedPaths.repositoryPath,
             "Sources/AppCore/AppStore.swift", "Sources/AppCore/CapabilityLedger.swift",
             "Sources/AppCore/AutonomyLedger.swift", "Sources/AppCore/AutonomyModels.swift",
-            "Sources/AppCore/AutonomyProtectedPaths.swift", "Sources/AppCore/AutonomyWatchdog.swift",
+            "Sources/AppCore/AutonomyProtectedPaths.swift", "Sources/AppCore/AutonomyPathZonePolicy.swift", "Sources/AppCore/AutonomyWatchdog.swift",
             "Sources/AppUI/AppRestart.swift", "Sources/AppUI/AutonomyIncidentIntake.swift", "Sources/AppUI/AutonomyWatchdogHandling.swift",
             "Sources/AppUI/RootSettingsView.swift", "Sources/AppUI/VerificationQueueObserver.swift", "Sources/AppUI/WorkspaceApp.swift",
             "Sources/AppUI/CoordinatorPlanControlHandling.swift", "Sources/AppUI/CoordinatorChatControlHandling.swift",

@@ -12,25 +12,43 @@ public struct AutonomyProtectedPaths: Sendable {
     public struct Violation: Equatable, Sendable {
         public let path: String
         public let reason: Reason
+        /// Everything but a file on the yellow list is red.
+        public let zone: AutonomyPathZone
+        public init(path: String, reason: Reason, zone: AutonomyPathZone = .red) { self.path = path; self.reason = reason; self.zone = zone }
         /// The list covers the path; every other reason is about the kind of the file.
         public var isListed: Bool { if case .protected = reason { true } else { false } }
     }
 
     private struct List: Decodable {
         let schemaVersion: Int
-        let patterns: [String]
+        /// Version 1: one zone.
+        let patterns: [String]?
+        /// Version 2.
+        let red: [String]?, yellow: [String]?
     }
+    /// Red ones first, so the first match also has the zone that counts.
     public let patterns: [String]
+    private let redCount: Int
+    /// The list tells red files from yellow ones; else every pattern is red and the rules of version 1 apply.
+    public let isThreeZone: Bool
+    public var redPatterns: [String] { Array(patterns.prefix(redCount)) }
+    public var yellowPatterns: [String] { Array(patterns.dropFirst(redCount)) }
     private let compiled: [[Segment]]
     /// Nil for a list that no commit holds (`universal`).
     private let sha256: SHA256.Digest?
 
     public init(url: URL? = Bundle.main.resourceURL?.appendingPathComponent(resourceName)) throws(Failure) {
         guard let url, let data = try? Data(contentsOf: url) else { throw .listMissing }
-        guard let list = try? JSONDecoder().decode(List.self, from: data), list.schemaVersion == 1, !list.patterns.isEmpty,
-              list.patterns.allSatisfy({ !$0.isEmpty }) else { throw .listInvalid }
-        patterns = list.patterns
-        compiled = list.patterns.map(Self.compile)
+        guard let list = try? JSONDecoder().decode(List.self, from: data) else { throw .listInvalid }
+        let red: [String], yellow: [String]
+        switch (list.schemaVersion, list.patterns, list.red, list.yellow) {
+        case (1, let all?, _, _): (red, yellow) = (all, [])
+        case (2, _, let first?, let second?): (red, yellow) = (first, second)
+        default: throw .listInvalid
+        }
+        guard !red.isEmpty, (red + yellow).allSatisfy({ !$0.isEmpty }) else { throw .listInvalid }
+        patterns = red + yellow; redCount = red.count; isThreeZone = list.schemaVersion == 2
+        compiled = patterns.map(Self.compile)
         sha256 = SHA256.hash(data: data)
     }
 
@@ -48,7 +66,7 @@ public struct AutonomyProtectedPaths: Sendable {
         let extra = extraPatterns.map { Self.compile($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
         guard !patterns.isEmpty, extra.allSatisfy({ !$0.isEmpty }),
               !extraPatterns.contains(where: { $0.split(separator: "/").contains("..") }) else { throw .listInvalid }
-        self.patterns = patterns + extraPatterns
+        self.patterns = patterns + extraPatterns; redCount = self.patterns.count; isThreeZone = false
         compiled = patterns.map(Self.compile) + extra.map { $0 + [.any] }
         sha256 = nil
     }
@@ -58,10 +76,17 @@ public struct AutonomyProtectedPaths: Sendable {
     private enum Segment { case any, name([Unicode.Scalar]) }
 
     /// The pattern that covers `path`, or nil. `*` and `?` stay inside a folder name; `**` covers any number of folders.
-    public func pattern(covering path: String) -> String? { patterns(covering: path).first }
-    func patterns(covering path: String) -> [String] {
+    public func pattern(covering path: String) -> String? { redPattern(covering: path) ?? yellowPattern(covering: path) }
+    public func redPattern(covering path: String) -> String? { patterns(covering: path, in: 0..<redCount).first }
+    public func yellowPattern(covering path: String) -> String? { patterns(covering: path, in: redCount..<patterns.count).first }
+    /// Red wins over yellow, whatever the order in the file.
+    public func zone(for path: String) -> AutonomyPathZone {
+        redPattern(covering: path) != nil ? .red : yellowPattern(covering: path) != nil ? .yellow : .green
+    }
+    func patterns(covering path: String) -> [String] { patterns(covering: path, in: patterns.indices) }
+    private func patterns(covering path: String, in range: Range<Int>) -> [String] {
         let parts = Self.key(path).split(separator: "/").map { Array($0.unicodeScalars) }
-        return zip(patterns, compiled).filter { Self.matches($0.1[...], parts[...]) }.map(\.0)
+        return zip(patterns[range], compiled[range]).filter { Self.matches($0.1[...], parts[...]) }.map(\.0)
     }
 
     /// APFS treats names that differ in case or Unicode form as one file. Uppercase covers more than lowercase: "ſ" is also "S".
@@ -148,7 +173,7 @@ public struct AutonomyProtectedPaths: Sendable {
             guard let path = String(data: Data(fields[index + 1]), encoding: .utf8) else {
                 found.append(Violation(path: String(decoding: fields[index + 1], as: UTF8.self), reason: .unreadableName)); continue
             }
-            if let pattern = pattern(covering: path) { found.append(Violation(path: path, reason: .protected(pattern: pattern))) }
+            if let pattern = pattern(covering: path) { found.append(Violation(path: path, reason: .protected(pattern: pattern), zone: zone(for: path))) }
             if old == "120000" || new == "120000" { found.append(Violation(path: path, reason: .symlink)) }
             if old == "160000" || new == "160000" { found.append(Violation(path: path, reason: .submodule)) }
             if (old == "100644" && new == "100755") || (old == "100755" && new == "100644") { found.append(Violation(path: path, reason: .modeChange)) }

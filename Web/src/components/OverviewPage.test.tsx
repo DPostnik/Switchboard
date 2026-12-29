@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { readFileSync } from 'node:fs'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,7 +10,7 @@ import type { RemoteBacklogCard, RemoteChat, RemoteCommand, RemoteDevice, Remote
 import { Engine } from '../sync/engine'
 import { ChatView } from './ChatView'
 import { armDelay } from './DecisionsModal'
-import { trainStateText } from './OverviewCards'
+import { backlogReasonText, trainStateText } from './OverviewCards'
 import { OverviewPage } from './OverviewPage'
 
 const owner = '11111111-1111-4111-8111-111111111111'
@@ -447,6 +448,66 @@ describe('decisions and the coordinator', () => {
     expect(container.textContent).toContain('Pushes nothing.')
     await act(async () => button(container, 'Merge branch').click())
     expect(controls()).toEqual([{ action: 'backlog_action', card: 'branch', cardAction: 'deliver', digest: 'v1' }])
+  })
+
+  const longPath = 'Sources/AppUI/' + 'VeryLongPathWithoutSpaces'.repeat(12) + '.swift'
+  const yellowFiles = [longPath, 'b.swift', 'c.swift', 'd.swift', 'e.swift', 'f.swift']
+  const run = (id: string, extra: Partial<RemoteBacklogCard>): RemoteBacklogCard => decision(id, { questions: [], batch: null, actions: [], ...extra })
+
+  it.each([['en', 390], ['ru', 390], ['en', 1440], ['ru', 1440]] as const)('shows a yellow branch with its reason, files and diff in %s at %i px', async (lang, width) => {
+    const style = document.head.appendChild(document.createElement('style'))
+    style.textContent = readFileSync('src/styles.css', 'utf8')
+    setLanguage(lang)
+    setViewport(width)
+    const yellow = run('run-ready:y', { category: 'merge', tag: 'Verified', actions: ['deliver'], reasonCode: 'yellowProtectedPaths', matchedFiles: yellowFiles, diffURL: 'https://github.com/o/r/compare/main...b' })
+    await renderBacklog(yellow, run('run-ready:bad', { category: 'merge', matchedFiles: ['x'], diffURL: 'javascript:alert(1)' }))
+    await openTile(container, 'merge')
+    const files = (parent: Element) => [...parent.querySelectorAll('.backlog-files li')].map((item) => item.textContent)
+    const cards = [...container.querySelectorAll('.item-card')]
+    expect(files(cards[0]!)).toEqual([...yellowFiles.slice(0, 4), '+2'])
+    expect(files(cards[1]!)).toEqual(['x'])
+    expect(cards[1]!.querySelector('a')).toBeNull()
+    const list = cards[0]!.querySelector('.backlog-files')!
+    expect(getComputedStyle(list.querySelector('li')!).overflowWrap).toBe('anywhere')
+    expect([getComputedStyle(list).maxWidth, getComputedStyle(list).minWidth]).toEqual(['100%', '0'])
+
+    // The review lists every file.
+    await act(async () => button(cards[0]!, '+2').click())
+    expect(files(dialog())).toEqual(yellowFiles)
+    expect(dialog().textContent).toContain(lang === 'ru' ? 'только после твоего решения' : 'only after your decision')
+    const link = dialog().querySelector<HTMLAnchorElement>('.overview-link')!
+    expect([link.href, link.textContent]).toEqual([yellow.diffURL, `${lang === 'ru' ? 'Посмотреть diff' : 'View diff'} · github.com`])
+    style.remove()
+  })
+
+  it.each([
+    ['en', 'Run via Coordinator', ['The task changes protected files', 'The agent changed protected files', 'The accepted branch conflicts with the new base branch']],
+    ['ru', 'Запустить через координатора', ['Задача меняет защищённые файлы', 'Агент изменил защищённые файлы', 'Принятая ветка конфликтует с новой основной веткой']],
+  ] as const)('hands a calm stopped card to the coordinator in one click in %s', async (lang, label, reasons) => {
+    setLanguage(lang)
+    setViewport(390)
+    const codes = ['protectedPathsPredicted', 'protectedPathViolation', 'rebaseConflict']
+    await renderBacklog(...codes.map((reasonCode) => run(`run-stopped:${reasonCode}`, { category: 'attention', digest: reasonCode, actions: ['coordinator'], secondaryActions: ['discard'], reasonCode, matchedFiles: ['Package.swift'] })))
+    await openTile(container, 'attention')
+    const cards = [...container.querySelectorAll('.item-card')]
+    expect(cards.map((card) => card.querySelector('.backlog-reason')?.textContent)).toEqual(reasons)
+    expect(container.querySelector('.item-chip.warning, .attention-error')).toBeNull()
+    for (const [index, card] of cards.entries()) {
+      stored.clear()
+      await act(async () => button(card, label).click())
+      expect(controls()).toEqual([{ action: 'backlog_action', card: `run-stopped:${codes[index]}`, cardAction: 'coordinator', digest: codes[index] }])
+    }
+  })
+
+  it('words a wait for yellow branches and falls back for a code it does not know', async () => {
+    await renderBacklog(run('run-active:w', { category: 'working', reasonCode: 'yellowBranchesWaitForUser' }), run('run-active:n', { category: 'working' }))
+    await openTile(container, 'working')
+    expect([...container.querySelectorAll('.item-card')].map((card) => card.querySelector('.attention-card-meta')?.textContent)).toEqual(['Decide on the finished branches first', undefined])
+    for (const [index, lang] of (['ru', 'en'] as const).entries()) {
+      setLanguage(lang)
+      for (const code of ['from_a_newer_mac', 'constructor', 'toString', '__proto__']) expect(backlogReasonText(code)).toBe(['Другая причина, смотри описание', 'Another reason, see the description'][index])
+      for (const code of ['', null, undefined]) expect(backlogReasonText(code)).toBeNull()
+    }
   })
 
   it('shows autonomous run blocker banners, plain-language statuses, 1 primary action + Open chat, and secondary actions in an overflow menu without batch merge', async () => {

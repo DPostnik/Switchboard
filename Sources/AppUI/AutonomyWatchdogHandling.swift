@@ -360,7 +360,7 @@ extension WorkspaceModel {
     /// An autonomous change stopped because it touches files that only the user may change.
     func recordProtectedPathBlock(_ violations: [AutonomyProtectedPaths.Violation], incidentID: UUID?, projectID: UUID?, chatID: String? = nil) async {
         guard !violations.isEmpty else { return }
-        await recordAutonomyDecision(tool: "autonomy_protected_paths", target: violations.map(\.path).joined(separator: " "), decision: .denied, outcome: nil,
+        await recordAutonomyDecision(tool: "autonomy_protected_paths", target: violations.map { $0.zone == .yellow ? $0.path + " [yellow]" : $0.path }.joined(separator: " "), decision: .denied, outcome: nil,
                                      reason: "autonomyProtectedPathBlocked", requestID: incidentID?.uuidString, projectID: projectID, chatID: chatID)
     }
     func recordAutonomyDecision(tool: String, target: String, decision: AgentCapabilityRecord.Decision, outcome: AgentCapabilityRecord.Outcome?,
