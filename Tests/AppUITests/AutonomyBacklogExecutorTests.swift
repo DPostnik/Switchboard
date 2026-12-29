@@ -1532,6 +1532,28 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         #expect(cherryExecutor.run(cherryRun.runID) == nil)
         #expect(try await cherryFixture.ledger.backlogRun(cherryRun.runID)?.state == .mergedByUser)
         await cherryFixture.finish()
+
+        // 4) Switchboard run whose changelog fragment was folded into CHANGELOG.md and removed on main -> still auto-cleared.
+        let foldedFixture = try await Fixture(["FoldedItem"]), foldedExecutor = foldedFixture.executor
+        try await foldedFixture.confirm("FoldedItem")
+        let fragment = "changelog.d/e4-folded.md"
+        foldedFixture.work = { run in
+            let clone = try #require(run.clonePath)
+            try foldedFixture.write("A.swift", "let value = 2\n", in: clone)
+            try foldedFixture.write(fragment, "- Folded item.\n", in: clone)
+            return .finished
+        }
+        try await foldedFixture.start()
+        var foldedRun = try await foldedFixture.reach(.branchReadyUnverified)
+        foldedRun.changelogFragmentPath = fragment
+        try await foldedFixture.ledger.updateBacklogRun(foldedRun, from: .branchReadyUnverified)
+        // Only A.swift lands on main; changelog.d fragment is folded into CHANGELOG.md and omitted.
+        try foldedFixture.write("A.swift", "let value = 2\n")
+        _ = try await foldedFixture.commit("publish with folded changelog")
+        try await foldedFixture.look()
+        #expect(foldedExecutor.run(foldedRun.runID) == nil)
+        #expect(try await foldedFixture.ledger.backlogRun(foldedRun.runID)?.state == .mergedByUser)
+        await foldedFixture.finish()
     }
 
     @Test func autoReconcileNeverClearsRunningRunWhileInProgress() async throws {

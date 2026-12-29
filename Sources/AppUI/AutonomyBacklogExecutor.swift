@@ -450,6 +450,8 @@ extension AutonomyVerificationFailure {
     /// Since when the list of a project has differed, and the branches that the user was reminded of.
     private var differingSince: [UUID: Date] = [:]
     private var reminded: Set<UUID> = []
+    /// Last logged gate summary per project, so the 60 s pass only logs when something changes.
+    private var lastPassDiagnostic: [UUID: String] = [:]
 
     init(model: WorkspaceModel) { self.model = model }
     deinit {
@@ -791,19 +793,32 @@ extension AutonomyVerificationFailure {
         guard let script = model.autonomyBacklogGrooming.script else { throw ActionFailure.backlogUnreadable }
         return try await BacklogHostReader(script: script).list(project: project, hub: model.backlogHub)
     }
-    /// The item in its file, when the user confirmed it or rollout-safe auto-ready `light` promoted it after `enabledAt`; nil in every other case.
-    private static func eligible(_ row: AutonomyBacklogWorkItem?, in snapshot: BacklogHostSnapshot,
-                                 allowAutoReadyLight: Bool = true, enabledAt: Date? = nil) -> BacklogHostItem? {
-        guard let row, row.backlogStatus == .ready, row.routedToCoordinatorAt == nil else { return nil }
+    /// Why `eligible` returns nil for an item; nil when the item is eligible.
+    private static func ineligibilityReason(_ row: AutonomyBacklogWorkItem?, item: BacklogHostItem?, in snapshot: BacklogHostSnapshot,
+                                            allowAutoReadyLight: Bool = true, enabledAt: Date? = nil) -> String? {
+        guard let row else { return "no_ledger_row" }
+        guard row.backlogStatus == .ready else { return "ledger_status:\(row.backlogStatus.rawValue)" }
+        guard row.routedToCoordinatorAt == nil else { return "routed_to_coordinator" }
         let authorized = row.statusProvenance.isUserConfirmed || (
             allowAutoReadyLight && row.statusProvenance == .groomerReadyLight
                 && row.groomedAt.map { groomedAt in enabledAt.map { groomedAt >= $0 } ?? true } == true
         )
-        guard authorized else { return nil }
+        guard authorized else { return "not_confirmed:\(row.statusProvenance.rawValue)" }
         let items = snapshot.items.filter { $0.itemKey == row.itemKey }
-        guard items.count == 1, let item = items.first, !item.duplicateTitle, !item.pendingClose, row.covers(item.contentHash),
-              AutonomyBacklogWorkItem.effectiveStatus(fileTag: item.fileTag, fileChecked: false, currentContentHash: item.contentHash, ledgerItem: row) == .ready else { return nil }
-        return item
+        guard items.count == 1, let matched = items.first ?? item else { return items.isEmpty ? "missing_in_snapshot" : "duplicate_key" }
+        guard !matched.duplicateTitle else { return "duplicate_title" }
+        guard !matched.pendingClose else { return "pending_close" }
+        guard row.covers(matched.contentHash) else { return "hash_mismatch" }
+        let effective = AutonomyBacklogWorkItem.effectiveStatus(fileTag: matched.fileTag, fileChecked: false, currentContentHash: matched.contentHash, ledgerItem: row)
+        guard effective == .ready else { return "effective_status:\(effective?.rawValue ?? "nil")" }
+        return nil
+    }
+
+    /// The item in its file, when the user confirmed it or rollout-safe auto-ready `light` promoted it after `enabledAt`; nil in every other case.
+    private static func eligible(_ row: AutonomyBacklogWorkItem?, in snapshot: BacklogHostSnapshot,
+                                 allowAutoReadyLight: Bool = true, enabledAt: Date? = nil) -> BacklogHostItem? {
+        guard ineligibilityReason(row, item: nil, in: snapshot, allowAutoReadyLight: allowAutoReadyLight, enabledAt: enabledAt) == nil, let row else { return nil }
+        return snapshot.items.first { $0.itemKey == row.itemKey }
     }
     /// Whether the user changed, deferred or closed the item since the run started. False while its backlog cannot be read.
     private static func isChanged(_ run: Run, _ row: AutonomyBacklogWorkItem?, in snapshot: BacklogHostSnapshot) -> Bool {
@@ -951,10 +966,14 @@ extension AutonomyVerificationFailure {
             return "clone_head_ancestor"
         }
         if let tree = run.candidateTree, !tree.isEmpty, !run.baseSHA.isEmpty,
-           let files = try? await AutonomyGit.changedFiles(from: run.baseSHA, to: tree, in: repository), !files.isEmpty {
-            for target in targets where target != run.baseSHA {
-                if (try? await AutonomyGit.run(["diff", "--quiet", "--no-ext-diff", "--ignore-submodules=none", target, tree, "--"] + files, in: repository)) != nil {
-                    return "tree_in_base"
+           let allFiles = try? await AutonomyGit.changedFiles(from: run.baseSHA, to: tree, in: repository) {
+            // `verify-project.py publish` folds `changelogFragmentPath` into CHANGELOG.md and removes it.
+            let files = allFiles.filter { $0 != run.changelogFragmentPath }
+            if !files.isEmpty {
+                for target in targets where target != run.baseSHA {
+                    if (try? await AutonomyGit.run(["diff", "--quiet", "--no-ext-diff", "--ignore-submodules=none", target, tree, "--"] + files, in: repository)) != nil {
+                        return "tree_in_base"
+                    }
                 }
             }
         }
@@ -1057,6 +1076,7 @@ extension AutonomyVerificationFailure {
         await reload()
         var queues: [AutonomyConflictGraph.ProjectQueue] = [], blockers: [UUID: [ProjectBlocker]] = [:], folders: Set<String> = []
         var candidates: [String: (row: AutonomyBacklogWorkItem, contentHash: String, run: Run?)] = [:], reasons: [WaitingItem] = [], notices: [UUID: DeliveryNotice] = [:]
+        var itemGates: [UUID: [String: String]] = [:], projectMeta: [UUID: (name: String, blockers: [ProjectBlocker], runs: Int)] = [:]
         for project in model.state.projects where !project.isRemoved {
             let isActive = project.resolvedAutonomyMode >= .branchOnly, hasRuns = runs.contains { $0.projectID == project.id }
             guard isActive || hasRuns, let rows = try? await intake.ledger.backlogWorkItems(projectID: project.id) else { continue }
@@ -1091,26 +1111,53 @@ extension AutonomyVerificationFailure {
             }
             guard !Task.isCancelled, isActive, let snapshot else { continue }
 
+            var gates: [String: String] = [:]
             var ready: [AutonomyConflictGraph.Candidate] = []
             for row in confirmed {
+                if let why = Self.ineligibilityReason(row, item: nil, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) {
+                    gates[row.itemKey] = "ineligible:" + why
+                    continue
+                }
                 guard let item = Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) else { continue }
                 let own = runs.first { $0.itemKey == row.itemKey }
-                guard own.map({ [.queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait].contains($0.state) && tasks[$0.runID] == nil }) ?? true,
-                      (try? await intake.ledger.completedBacklogOutcome(itemKey: row.itemKey, contentHash: item.contentHash)) == .some(nil) else { continue }
+                if let own, !([.queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait].contains(own.state) && tasks[own.runID] == nil) {
+                    gates[row.itemKey] = "run:" + own.state.rawValue
+                    continue
+                }
+                if (try? await intake.ledger.completedBacklogOutcome(itemKey: row.itemKey, contentHash: item.contentHash)) != .some(nil) {
+                    gates[row.itemKey] = "already_completed"
+                    continue
+                }
                 candidates[row.itemKey] = (row, item.contentHash, own)
                 if let date = notBefore[row.itemKey], date > Date() {
-                    reasons.append(.init(itemKey: row.itemKey, projectID: project.id, title: row.title, reason: refusals[row.itemKey].map(WaitReason.refused) ?? .retry))
+                    let waitReason = refusals[row.itemKey].map(WaitReason.refused) ?? .retry
+                    reasons.append(.init(itemKey: row.itemKey, projectID: project.id, title: row.title, reason: waitReason))
+                    gates[row.itemKey] = "not_before:\(refusals[row.itemKey].map { String(describing: $0) } ?? "retry")"
                     lookAgain(after: date.timeIntervalSinceNow)
                     continue
                 }
                 ready.append(.init(itemKey: row.itemKey, spec: row.spec, queuedAt: row.userDecision?.decidedAt ?? row.groomedAt ?? row.updatedAt))
             }
             for item in snapshot.items {
+                if item.fileTag == .ready, gates[item.itemKey] == nil, candidates[item.itemKey] == nil {
+                    gates[item.itemKey] = "ineligible:" + (Self.ineligibilityReason(byKey[item.itemKey], item: item, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) ?? "unknown")
+                }
                 guard let reason = Self.confirmationReason(item, byKey[item.itemKey], in: snapshot), !runs.contains(where: { $0.itemKey == item.itemKey }),
                       (try? await intake.ledger.completedBacklogOutcome(itemKey: item.itemKey, contentHash: item.contentHash)) == .some(nil) else { continue }
                 reasons.append(.init(itemKey: item.itemKey, projectID: project.id, title: item.title, reason: reason, contentHash: item.contentHash))
             }
-            guard found.isEmpty, let policy = try? AutonomyHotspotPolicy(isSwitchboard: isSwitchboard(project), protectedPaths: protectedList(project), extraPatterns: project.autonomyHotspots ?? []) else { continue }
+            projectMeta[project.id] = (project.name, found, runs.count { $0.projectID == project.id })
+            if !found.isEmpty {
+                for item in ready { gates[item.itemKey] = "project_blocked" }
+                itemGates[project.id] = gates
+                continue
+            }
+            guard let policy = try? AutonomyHotspotPolicy(isSwitchboard: isSwitchboard(project), protectedPaths: protectedList(project), extraPatterns: project.autonomyHotspots ?? []) else {
+                for item in ready { gates[item.itemKey] = "hotspot_policy_invalid" }
+                itemGates[project.id] = gates
+                continue
+            }
+            itemGates[project.id] = gates
             queues.append(.init(projectID: project.id, policy: policy, candidates: ready, claims: slotRuns.filter { $0.projectID == project.id }.map { .init(run: $0, spec: byKey[$0.itemKey]?.spec, isWorkerAlive: isWorkerAlive($0)) },
                                 // A run has its own clone, so the user's work in the project folder does not hold it.
                                 hasOtherWork: model.autonomyEngine.isFixWorkerActive && model.autonomyEngine.project?.id == project.id))
@@ -1133,31 +1180,45 @@ extension AutonomyVerificationFailure {
             startReview()
         }
         guard !Task.isCancelled else { return }
-        let isDraining = deployment.isDrainingForAutonomousRestart
-        let plan = AutonomyConflictGraph.schedule(queues, freeSlots: freeSlots, after: lastProject)
+        let isDraining = deployment.isDrainingForAutonomousRestart, slots = freeSlots
+        let plan = AutonomyConflictGraph.schedule(queues, freeSlots: slots, after: lastProject)
         for key in plan.launches where !isDraining {
             // Read again: an event during the checks may have started or ended something.
             guard let candidate = candidates[key], !runs.contains(where: { $0.itemKey == key && $0.runID != candidate.run?.runID }), freeSlots > 0 else { continue }
+            itemGates[candidate.row.projectID, default: [:]][key] = "launching"
             launch(candidate.row, contentHash: candidate.contentHash, candidate.run)
         }
-        func wait(_ key: String, _ reason: WaitReason) {
+        func wait(_ key: String, _ reason: WaitReason, _ gate: String) {
             guard let row = candidates[key]?.row else { return }
+            itemGates[row.projectID, default: [:]][key] = gate
             reasons.append(.init(itemKey: key, projectID: row.projectID, title: row.title, reason: reason))
         }
-        if isDraining { for key in plan.launches { wait(key, .restart) } }
-        for key in plan.waitingForSlot { wait(key, isDraining ? .restart : .slot) }
+        if isDraining { for key in plan.launches { wait(key, .restart, "draining_restart") } }
+        for key in plan.waitingForSlot { wait(key, isDraining ? .restart : .slot, isDraining ? "draining_restart" : "waiting_slot") }
         for (key, blocker) in plan.blocked {
             switch blocker {
-            case .otherWork: wait(key, .otherWork)
-            case .run(let id): wait(key, .conflict(title: run(id).map(title) ?? ""))
-            case .item(let other): wait(key, .conflict(title: titles[other] ?? ""))
+            case .otherWork: wait(key, .otherWork, "blocked_other_work")
+            case .run(let id): wait(key, .conflict(title: run(id).map(title) ?? ""), "blocked_run:\(id.uuidString.prefix(8))")
+            case .item(let other): wait(key, .conflict(title: titles[other] ?? ""), "blocked_item:\(other.prefix(8))")
             }
         }
         for run in runs where run.state == .queuedForVerify || run.state == .queuedForEvaluation {
             reasons.append(.init(itemKey: run.itemKey, projectID: run.projectID, title: title(of: run), reason: isDraining ? .restart : run.state == .queuedForVerify ? .checks : .review))
         }
+        logPassDiagnostics(projectMeta: projectMeta, itemGates: itemGates, freeSlots: slots, isDraining: isDraining)
         reasons.sort { $0.itemKey < $1.itemKey }
         if waiting != reasons { waiting = reasons }
+    }
+
+    private func logPassDiagnostics(projectMeta: [UUID: (name: String, blockers: [ProjectBlocker], runs: Int)], itemGates: [UUID: [String: String]], freeSlots: Int, isDraining: Bool) {
+        for (projectID, meta) in projectMeta {
+            let blockerList = meta.blockers.map { String(describing: $0) }.joined(separator: ",")
+            let gates = (itemGates[projectID] ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key.prefix(8))=\($0.value)" }.joined(separator: " ")
+            let summary = "slots=\(freeSlots) draining=\(isDraining) runs=\(meta.runs) blockers=[\(blockerList)] items=[\(gates)]"
+            guard lastPassDiagnostic[projectID] != summary else { continue }
+            lastPassDiagnostic[projectID] = summary
+            AppLog.lifecycle.notice("Backlog pass \(meta.name, privacy: .public): \(summary, privacy: .public)")
+        }
     }
 
     /// A serious incident that is ready for its repair and has no slot yet keeps one free.
@@ -1630,12 +1691,16 @@ extension AutonomyVerificationFailure {
         switch halt {
         case .quitting: if isStopping { return } else { return await wait(run, .retry, .queued, until: nil) }
         case .dropped:
+            AppLog.lifecycle.notice("Backlog run \(run.runID.uuidString.prefix(8), privacy: .public) (\(run.itemKey.prefix(8), privacy: .public)) dropped before start")
             // The user changed the item while the run was prepared; a claim that the ledger never had just disappears.
             if !provisional.contains(id) { await finishStopped(id, .itemChanged) }
-        case .wait(let reason, let state, let until): await wait(run, reason, state, until: until)
+        case .wait(let reason, let state, let until):
+            AppLog.lifecycle.notice("Backlog run \(run.runID.uuidString.prefix(8), privacy: .public) (\(run.itemKey.prefix(8), privacy: .public)) waits in \(state.rawValue, privacy: .public): \(String(describing: reason), privacy: .public)")
+            await wait(run, reason, state, until: until)
         case .quarantine(let why): await quarantine(id, reason == .pendingAction && why == .uncertainOutcome ? .pendingAction : why)
         case .stopped(let reason): await finishStopped(id, reason)
         case .notPrepared:
+            AppLog.lifecycle.notice("Backlog run \(run.runID.uuidString.prefix(8), privacy: .public) (\(run.itemKey.prefix(8), privacy: .public)) not prepared")
             guard !provisional.contains(id) else { return await wait(run, .retry, .queued, until: Date().addingTimeInterval(retryInterval)) }
             await returnToQueue(run)
         }

@@ -123,6 +123,12 @@ struct AutonomyConflictGraphTests {
             == .init(launches: ["d"], blocked: ["a": .run(working.runID), "b": .run(working.runID), "c": .item("b")]))
         // A branch that waits for the user may wait for days, so what it blocks does not block others.
         #expect(schedule([a, b, c, d], claims: [.init(run: ready, spec: nil)]) == .init(launches: ["c", "d"], blocked: ["a": .run(ready.runID), "b": .run(ready.runID)]))
+        // An unpredicted or module-only candidate is not deadlocked by a finished branch waiting for the user, while an active run still serializes it.
+        let unverified = run("u", .branchReadyUnverified, files: ["design/inventory.md"])
+        let unpredicted = item("unpred", nil, at: 1), modOnly = item("mod", spec(modules: ["AppUI"]), at: 2)
+        #expect(schedule([unpredicted], claims: [.init(run: unverified, spec: nil)]) == .init(launches: ["unpred"]))
+        #expect(schedule([modOnly], claims: [.init(run: unverified, spec: nil)]) == .init(launches: ["mod"]))
+        #expect(schedule([unpredicted], claims: [.init(run: working, spec: spec(["x.ts"]))]) == .init(blocked: ["unpred": .run(working.runID)]))
     }
 
     @Test func projectsTakeTurns() {

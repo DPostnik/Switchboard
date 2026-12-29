@@ -39,6 +39,13 @@ public enum AutonomyConflictGraph {
             // Only files of one and only modules of the other cannot be compared.
             return (files.isEmpty || other.files.isEmpty) && (modules.isEmpty || other.modules.isEmpty)
         }
+
+        /// Concrete overlap only: used against branches that wait for the user, so an unpredicted item is not deadlocked by an unrelated finished branch.
+        func overlapsExplicitly(with other: Self) -> Bool {
+            if projectWide { return true }
+            if other.projectWide { return false }
+            return !modules.isDisjoint(with: other.modules) || !hotspots.isDisjoint(with: other.hotspots) || AutonomyConflictGraph.overlap(files, other.files)
+        }
     }
 
     /// A run of the project with the prediction for its item, if that is still known.
@@ -179,7 +186,7 @@ public enum AutonomyConflictGraph {
             var earlier: [(itemKey: String, locks: Locks)] = [], free: [String] = []
             for candidate in queue.candidates.sorted(by: { ($0.queuedAt, $0.itemKey) < ($1.queuedAt, $1.itemKey) }) {
                 let wanted = locks(predictedBy: candidate.spec, itemKey: candidate.itemKey, policy: queue.policy)
-                let conflicts = held.filter { $0.locks.conflicts(with: wanted) }.map(\.claim.run)
+                let conflicts = held.filter { $0.claim.run.state.waitsForUser ? $0.locks.overlapsExplicitly(with: wanted) : $0.locks.conflicts(with: wanted) }.map(\.claim.run)
                 if queue.hasOtherWork {
                     result.blocked[candidate.itemKey] = .otherWork
                 } else if let run = conflicts.first(where: \.state.waitsForUser) {

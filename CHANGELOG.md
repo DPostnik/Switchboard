@@ -4,6 +4,7 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed autonomous backlog runs stalling behind unreviewed branches: waiting branches no longer deadlock unpredicted items, auto-reconcile ignores folded `changelog.d/` fragments when detecting landed changes, and the executor now logs per-item gate decisions.
 - Documented Phase 1 Web UX inventory of all 12 current phone and browser screens, user workflows, redesign decisions, and 23 PNG screenshots (`media/web-inventory/`) in `design/WEB_UX_INVENTORY.md`.
 - Overview coordinator: requested tasks and plans are now launched automatically in the same turn by default (unless you ask only to prepare or show a card), and launches requested while a Switchboard restart is pending are queued and started once after the restart.
 - Web: you can now start a new Coordinator conversation and send its first message from Overview or the Coordinator chat header, on phone and desktop.
