@@ -171,6 +171,8 @@ another worktree. Nothing answers a request from this verdict yet.
 
 Check this list before treating a failure as a new defect.
 
+- **Codex plan reviewer has no file tools:** with the shell off, Codex 0.160.0 offers no read-only file or
+  search item, so a Codex `/cross-review` gets only `list_backlog`; Claude and Antigravity also read files.
 - **Claude 5-minute OAuth fallback window:** the CLI cannot refresh its fd-3 token inside `nono`;
   within ~5 minutes of expiry a new launch falls back to the CLI Seatbelt sandbox so the CLI renews
   the Keychain item itself (CoreSimulator and other Mach services stay closed there, and a boundary

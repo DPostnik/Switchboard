@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- `/cross-review` reviewers can now check a plan against the project: they run inside the external boundary with read-only project files (Claude, Antigravity) and `list_backlog`, or without tools when the boundary is unavailable, and also check that plan steps are cohesive vertical slices against a wider checklist; a layout guard keeps `ViewThatFits` away from cards that hold state.
+
 - Verification runs independent checks in parallel, and `verify-project.py submit-commits --range <base>..<tip>` verifies a stack of commits in one batch and publishes each as its own commit.
 
 - Removed the "Remove the chat's worktree?" confirmation alert on chat archive and delete, so worktree chats never open a blocking macOS modal; the worktree and its branch stay on disk.

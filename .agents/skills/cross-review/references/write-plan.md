@@ -4,10 +4,13 @@ Use the task, acceptance criteria and project instructions as the source of scop
 
 Produce a self-contained Markdown plan in the user's language. Describe the outcome, the ordered implementation steps and the checks that prove the acceptance criteria. Include failure, compatibility or rollout handling where it changes the work. Label decisions that require the user before implementation.
 
-Size the work on two separate levels:
+Reviewers can inspect project files (read-only) and `list_backlog`. Keep the plan concise: cite exact files and lines instead of pasting code.
 
-- *Handoff step* (one chat): about 15–35 cohesive files that ship together, with one verification batch and one app restart.
-- *Coding-worker slice* (one `run_coding_worker` call inside a step): about 8–15 files for architectural work, up to 20 for mechanical edits. The tree compiles after each slice. A step may need several slices; do not split a step only to fit one worker run.
+Size steps as vertical slices:
+
+- One handoff step is one cohesive, shippable vertical slice, typically one coding-worker run.
+- Step 1 delivers a minimal working end-to-end path; later steps extend it.
+- Avoid mixing 2–3 unrelated tasks in one step. This is guidance, not a file-count ceiling.
 
 ## Mandatory planning checklist
 
@@ -16,6 +19,7 @@ Include a concise check of these five gates in every plan (omit conditional sect
 1. **Vertical end-to-end delivery (no unjustified "wait for data" pauses):**
    - Each phase must leave a working, user-usable end-to-end loop rather than an unusable infrastructure half-layer.
    - Do not propose waiting days to "observe" or "gather data" when a safe default can ship now and be calibrated later. An observation pause is allowed only when a specific irreversible decision cannot be covered by a safe default — name that exact decision.
+   - Dry-run every new gate or filter against the current ready backlog items and state which ones it would pass or block.
 2. **Five user-scenario walkthrough (E2E):**
    Walk through the user's real flow across five cases and flag every missing tool, dead end or extra manual step:
    - *Happy path:* start to finish, including click/confirmation count.
@@ -26,12 +30,15 @@ Include a concise check of these five gates in every plan (omit conditional sect
 3. **Statechart (required for queues, background work, retries, schedules or autonomy):**
    - Add a short Mermaid `stateDiagram-v2` (or transition table) covering all states and triggers.
    - Every waiting or in-progress state (`working`, `queued`, `restart_pending`, `waiting`, etc.) must define a timeout, watchdog reconciliation or explicit recovery exit so no state can hang silently forever.
+   - For every stop, lock, cap or quarantine, state who clears it, after how long, who is notified, and what happens to the next item while the user is away.
 4. **UX, content and Web sanity (required when changing UI, cards, Overview or Web):**
    - Separate compact list/strip items from full detail/discussion screens — never dump truncated raw markdown or UUIDs into strips.
    - Check overflow and bounds: 5–10 long items, badge collisions, bottom composer visibility and narrow Web/phone viewports when Web is touched.
    - Minimize manual clicks/round-trips and state explicitly what must *not* be shown (e.g., skip already-ready items with zero questions).
 5. **Lightweight blast radius and live verification:**
    - Using `guides/FEATURE_MAP.md` (single read) and quick caller checks, list 3–5 adjacent screens, contracts or tests this change can affect (including prompt-budget or layout invariants).
+   - For each value that crosses a boundary, name both ends (`file:line` of producer and consumer). Pass codes, not localized text.
+   - When adding a chat, work or run kind, audit the existing kind and `isBusy` predicates. After a bug fix, report the sibling places checked.
    - Ensure verification tests do not depend on an unlocked Mac display, and define one concrete live check of the real user flow alongside targeted unit tests.
 
 ## Revising after independent review

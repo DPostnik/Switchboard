@@ -93,11 +93,25 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   (ephemeral exchange folder outside project grants; bounded text, optional `summary`/
   `feedback_summary` `<= 600` B, locked CLI flags, unknown targets fail closed; `wakeup: true` with
   one idempotent wakeup per round into `cross-reviews/<chatID>/<reviewID>` `0700` and
-  `Chat.crossReview`). Reviewers run isolated with tools disabled and no chat/file/credential access;
-  Antigravity reviews run one-shot in `ACPGenerationRunner` inside `nono`, stopping on the first
-  tool call or permission request (unavailable when `AntigravityExternalBoundaryOff`). Stopping,
-  failing, finishing, or resetting immediately revokes `review_plan`. Scheduled turns and
-  chat-search chats stay excluded.
+  `Chat.crossReview`). Stopping, failing, finishing, or resetting immediately revokes `review_plan`.
+  Scheduled turns and chat-search chats stay excluded.
+  - **Reviewer access (2026-12-29):** on Claude, Codex and Antigravity a reviewer runs inside `nono` with
+    the author chat's folder read-only: no shell, file writes (`research/` included), extra roots, Keychain
+    items, `.env*`, web search or browser. The only MCP server is `switchboard_chats` behind the relay, with
+    `list_backlog` alone (`planReviewProjectAccess`). The budget is 15 (`PlanReview.maxReadOnlyTurns`):
+    turns on Claude (`--max-turns`), tool calls on Codex and Antigravity.
+  - **Claude:** `--tools Read,Glob,Grep`, `--permission-mode dontAsk`, `shell: .off`. Exception:
+    `denyShellExecution` stays `false`, because the token launcher is a zsh script; the CLI has no shell tool.
+  - **Codex:** `denyShellExecution: true`, `shell_tool` and `unified_exec` off, every other configured MCP
+    server disabled and the enabled list checked before the turn. A server request, or any item except
+    `list_backlog`, stops the review. Gap: Codex 0.160.0 reads files only through `commandExecution`, so
+    without a shell its reviewer has `list_backlog` and the supplied material, not the project files.
+  - **Antigravity:** `denyShellExecution: true`; `read` and `search` calls and `list_backlog` run. A
+    permission request gets `allow_once` only for the structured `switchboard_chats`/`list_backlog` call
+    without a shell command; every other call, request or elicitation stops the review.
+  - **Fallback:** when `nono` is unavailable or refuses the plan, the review runs without tools in the empty
+    `.plan-review-workspace`, and the reason is logged. Project access never leaves `nono`. Antigravity runs
+    that review only inside `nono` too, so without the helper it fails before anything is sent.
 - **Cross-agent coding worker (`run_coding_worker`, 2026-12-22):** interactive Antigravity chats in
   built-in `Developer`/`Operator` (when enabled in App/Project Settings, default Claude Opus 5.6
   medium, `--max-turns 45`, 20-min timeout, `useSubagents != false`, never coordinator). `server.py`

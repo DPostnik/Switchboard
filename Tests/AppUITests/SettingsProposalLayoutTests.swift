@@ -362,7 +362,7 @@ struct SplitPaneScanner {
         }
     }
 
-    private func occurrences(of name: String) -> [Int] {
+    func occurrences(of name: String) -> [Int] {
         let name = Array(name.utf8)
         return code.indices.filter { start in
             code[start] == name[0] && code[start...].starts(with: name)
@@ -476,4 +476,24 @@ struct SplitPaneScanner {
     }
     #expect(containers >= 5)
     #expect(offenders.isEmpty, "Wrap every pane in SplitColumn: \(offenders)")
+}
+
+/// `ViewThatFits` builds every candidate, and around a view with `@State` it can make a layout cycle that freezes the app.
+/// Add a file here only after a review of its candidates.
+@Test func noUnreviewedViewThatFitsInAppUI() throws {
+    let reviewed: Set<String> = ["ActionView.swift", "ArchiveView.swift", "ChatFilesView.swift", "ComposerAttachmentsBar.swift",
+                                 "GitBranchViews.swift", "OverviewQuestionRow.swift"]
+    #expect(SplitPaneScanner("// ViewThatFits(in: .vertical) {}\n/* ViewThatFits { a } */").occurrences(of: "ViewThatFits").isEmpty)
+    #expect(SplitPaneScanner("ViewThatFits(in: .vertical) { a }\nViewThatFits { b }").occurrences(of: "ViewThatFits").count == 2)
+    let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/AppUI")
+    var used: Set<String> = []
+    let files = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)
+    while let file = files?.nextObject() as? URL {
+        guard file.pathExtension == "swift" else { continue }
+        let source = try String(contentsOf: file, encoding: .utf8)
+        guard source.contains("ViewThatFits"), !SplitPaneScanner(source).occurrences(of: "ViewThatFits").isEmpty else { continue }
+        used.insert(file.lastPathComponent)
+    }
+    #expect(used.subtracting(reviewed).isEmpty, "Review ViewThatFits before adding it here: \(used.subtracting(reviewed).sorted())")
+    #expect(reviewed.subtracting(used).isEmpty, "Remove files that no longer use ViewThatFits: \(reviewed.subtracting(used).sorted())")
 }

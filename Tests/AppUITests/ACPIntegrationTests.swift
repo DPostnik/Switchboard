@@ -36,6 +36,8 @@ for line in sys.stdin:
                 update(session, {'sessionUpdate': 'tool_call_update', 'toolCallId': tool, 'status': 'in_progress'})
             update(session, {'sessionUpdate': 'tool_call_update', 'toolCallId': tool, 'status': status,
                              'content': [{'type': 'content', 'content': {'type': 'text', 'text': 'wrote it' if status == 'completed' else 'refused'}}]})
+            if config.get('reviewPermission') and status == 'completed':
+                update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'Findings'}})
             if config.get('replyAfterReject') and status == 'failed':
                 update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'Continued without the refused command.'}})
             pending.pop(session, None); reply(prompt, {'stopReason': 'end_turn'})
@@ -151,6 +153,18 @@ for line in sys.stdin:
         elif config.get('incidentResponse') and ('Incident evidence:' in text or 'Backlog item block:' in text):
             update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': config['incidentResponse']}})
             reply(i, {'stopReason': 'end_turn'})
+        elif 'reviewUpdates' in config and 'Plan review JSON' in text:
+            for item in config['reviewUpdates']: update(session, item)
+            if config.get('reviewPermission'):
+                ask = config['reviewPermission']
+                asked['rp1'] = (session, i, ask['toolCall']['toolCallId']); pending[session] = i
+                send({'jsonrpc': '2.0', 'id': 'rp1', 'method': ask.get('method', 'session/request_permission'), 'params': {
+                    'sessionId': session, 'toolCall': ask['toolCall'],
+                    'options': [{'optionId': 'always', 'name': 'Always', 'kind': 'allow_always'}]
+                        + ([] if ask.get('noOnce') else [{'optionId': 'yes', 'name': 'Allow', 'kind': 'allow_once'}])}})
+            else:
+                update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'Findings'}})
+                reply(i, {'stopReason': 'end_turn'})
         elif config.get('reviewToolCall') and 'Plan review JSON' in text:
             update(session, {'sessionUpdate': 'tool_call', 'toolCallId': 'bad3', 'title': 'Read plan', 'kind': 'read', 'status': 'in_progress'})
             pending[session] = i
@@ -2509,6 +2523,125 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     #expect(failure.delivery == .notSent)
     #expect(fixture.methods().filter { $0 == "session/prompt" }.count == prompts)
     await bounded.disconnect()
+}
+
+@Test func acpPlanReviewReadsTheProjectOnlyInsideTheBoundary() async throws {
+    let configOptions: [[String: Any]] = [
+        ["id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "gemini-4-neon",
+         "options": [["value": "gemini-4-neon", "name": "Gemini Neon"]]],
+        ["id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select", "currentValue": "high",
+         "options": [["value": "high", "name": "High"]]]
+    ]
+    func call(_ id: String, _ kind: String?, input: [String: Any]? = nil) -> [String: Any] {
+        var result: [String: Any] = ["sessionUpdate": "tool_call", "toolCallId": id, "title": id, "status": "in_progress"]
+        result["kind"] = kind; result["rawInput"] = input
+        return result
+    }
+    func done(_ id: String) -> [String: Any] { ["sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed"] }
+    func backlog(_ tool: String, server: String = ChatDirectory.serverName) -> [String: Any] {
+        call("mcp", "execute", input: ["ServerName": server, "ToolName": tool, "Arguments": [String: String]()])
+    }
+    func run(_ updates: [[String: Any]], permission: [String: Any]? = nil, projectAccess: Bool = true) async throws
+        -> (result: AgentResult<AgentGenerationOutput>, opened: JSONValue, prompt: String, answer: JSONValue, project: URL, workspace: URL) {
+        var config: [String: Any] = ["configOptions": configOptions, "reviewUpdates": updates]
+        config["reviewPermission"] = permission
+        let fixture = try ACPFixture(config,
+                                     connection: AntigravityProfile.connection, supportsExternalBoundary: true)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        try ACPAccountState(authenticated: true).save(home: fixture.home)
+        let nono = fixture.root.appendingPathComponent("fake-nono")
+        try """
+        #!\(fixturePython)
+        import os, sys
+        command = sys.argv[sys.argv.index('--') + 1:]
+        os.execv(command[0], command)
+        """.write(to: nono, atomically: true, encoding: .utf8)
+        try installFixtureExecutable(at: nono)
+        let resources = fixture.root.appendingPathComponent("Resources", isDirectory: true)
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        try FileManager.default.copyItem(at: repository.appendingPathComponent("SandboxRuntime"), to: resources.appendingPathComponent("SandboxRuntime"))
+        let workspace = fixture.root.appendingPathComponent(".plan-review-workspace", isDirectory: true)
+        // Without project access the review keeps the empty workspace and stops at the first tool call.
+        let access = projectAccess ? AgentReadOnlyProjectAccess(projectDirectory: fixture.project, backlogServerArguments: ["/server.py", "--chat", ""]) : nil
+        let adapter = ACPIntegration(profile: fixture.profile, drift: fixture.drift,
+                                     boundaryHelper: { .success(ExternalSandboxHelper(executable: nono, version: "0.83.0-test")) })
+        let context = try await adapter.connect(.init(executable: fixture.executable, home: fixture.home, resources: resources)).value().context
+        let request = AgentGenerationRequest(source: nil, recipe: .planReviewV1, historicalInput: #"{"material":"plan"}"#,
+                                             model: .init(context: context, model: "gemini-4-neon", effort: "high"), route: .direct, language: "en")
+        let result = await adapter.generate(request, environment: .init(executable: fixture.executable, home: fixture.home, workspace: workspace,
+                                                                        readOnlyProject: access, resources: resources), willStart: {})
+        await adapter.disconnect()
+        let received = fixture.received()
+        return (result, try #require(received.last { $0["method"].string == "session/new" })["params"],
+                received.last { $0["method"].string == "session/prompt" }?["params"]["prompt"].array.first?["text"].string ?? "",
+                received.last { $0["id"].string == "rp1" } ?? .null, fixture.project, workspace)
+    }
+
+    let reads = (0..<14).map { call("r\($0)", $0.isMultiple(of: 2) ? "read" : "search") }
+    let allowed = try await run(reads + [done("r0"), backlog("list_backlog"), done("mcp")])
+    guard case .success(.planReview(let findings)) = allowed.result else { Issue.record("\(allowed.result)"); return }
+    #expect(findings == "Findings")
+    #expect(allowed.opened["cwd"].string == allowed.project.path)
+    let servers = allowed.opened["mcpServers"].array
+    #expect(servers.compactMap { $0["name"].string } == [ChatDirectory.serverName])
+    #expect(servers.first?["args"].array.contains { $0.string?.hasSuffix("mcp_relay.py") == true } == true)
+    #expect(allowed.prompt.contains(PlanReview.plainTextInstructions(language: .english, readOnlyTools: true)))
+
+    // Antigravity asks before an MCP call; only the exact `list_backlog` call gets the allow-once option.
+    func ask(_ id: String, _ kind: String? = "execute", input: [String: Any]? = nil) -> [String: Any] {
+        ["toolCall": call(id, kind, input: input).filter { $0.key != "sessionUpdate" }]
+    }
+    let input: [String: Any] = ["ServerName": ChatDirectory.serverName, "ToolName": "list_backlog", "Arguments": [String: String]()]
+    for (name, updates, permission) in [("known call", [backlog("list_backlog")], ask("mcp", nil)), ("new call", [], ask("p", input: input)),
+                                        ("last in budget", reads + [backlog("list_backlog")], ask("mcp", input: input))] {
+        let asked = try await run(updates, permission: permission)
+        guard case .success(.planReview("Findings")) = asked.result else { Issue.record("\(name): \(asked.result)"); continue }
+        #expect(asked.answer["result"]["outcome"]["optionId"].string == "yes", "\(name)")
+    }
+
+    let refused: [(String, [[String: Any]], [String: Any]?)] = [
+        ("cap", reads + [call("r14", "read"), call("r15", "read")], nil),
+        ("write", [call("w", "edit")], nil),
+        ("shell", [call("x", "execute", input: ["CommandLine": "ls"])], nil),
+        ("unknown", [call("u", nil)], nil),
+        ("changed kind", [call("r0", "read"), ["sessionUpdate": "tool_call_update", "toolCallId": "r0", "kind": "edit"]], nil),
+        ("backlog write", [backlog("add_backlog_item")], nil),
+        ("other server", [backlog("list_backlog", server: "other")], nil),
+        ("read permission", [call("r0", "read")], ask("r0", nil)),
+        ("shell permission", [], ask("p", input: ["CommandLine": "ls"])),
+        ("shell in a backlog call", [], ask("p", input: input.merging(["CommandLine": "ls"]) { $1 })),
+        ("backlog write permission", [], ask("p", input: input.merging(["ToolName": "add_backlog_item"]) { $1 })),
+        ("other server permission", [], ask("p", input: input.merging(["ServerName": "other"]) { $1 })),
+        ("changed input", [backlog("list_backlog")], ask("mcp", input: ["CommandLine": "ls"])),
+        ("title only", [], ask("list_backlog")),
+        ("permission over the cap", reads + [call("r14", "read")], ask("p", input: input)),
+        ("no allow-once option", [], ask("p", input: input).merging(["noOnce": true]) { $1 }),
+        ("elicitation", [], ask("p", input: input).merging(["method": "elicitation/create"]) { $1 })
+    ]
+    for (name, updates, permission) in refused {
+        let stopped = try await run(updates, permission: permission)
+        guard case .failed(let failure) = stopped.result else { Issue.record("\(name) was allowed"); continue }
+        #expect(failure.delivery == .confirmed, "\(name)")
+        #expect(stopped.answer["result"] == .null, "\(name)")
+    }
+
+    let closed = try await run([call("r0", "read")], projectAccess: false)
+    guard case .failed = closed.result else { Issue.record("A tool ran without project access"); return }
+    #expect(closed.opened["cwd"].string == closed.workspace.path && closed.opened["mcpServers"].array.isEmpty)
+    #expect(closed.prompt.contains(PlanReview.plainTextInstructions(language: .english)))
+
+    // The boundary: project read-only, no shell executables, nothing else of the user's.
+    let folder = FileManager.default.temporaryDirectory
+    let boundary = ACPGenerationRunner.isolationBoundaryInput(workspace: folder, home: folder, executable: folder, resources: nil)
+    #expect(boundary.project == folder.path && boundary.denyShellExecution && boundary.profile.filesystem == .readOnly)
+    #expect(boundary.profile.extraRoots.isEmpty && boundary.profile.scratch == nil && boundary.profile.developmentEnvFiles == nil)
+    #expect(boundary.extraReads.isEmpty && boundary.extraWrites.isEmpty)
+    // An unavailable helper plans no project access, so the caller keeps the review without tools.
+    guard case .failure = ACPGenerationRunner.ReadOnlyReview.plan(.init(projectDirectory: folder), home: folder, executable: folder, resources: nil,
+                                                                 helper: { .failure(.missing("test")) }) else {
+        Issue.record("Planned without a helper"); return
+    }
 }
 
 @Test func acpIncidentDiagnosisPinsTheModelAndNeedsTheBoundary() async throws {

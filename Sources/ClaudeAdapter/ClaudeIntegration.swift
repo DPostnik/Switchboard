@@ -1876,7 +1876,8 @@ public actor ClaudeIntegration: AgentIntegration {
         guard !cancelledGenerations.contains(request.id), consumed.insert(request.id).inserted else { return .rejected(.unknownRequest) }
         let language = AppLanguage(rawValue: request.language) ?? .english
         let languageLine = language == .russian ? "Russian." : "English."
-        let input: String, instructions: String, schema: JSONValue
+        let input: String, schema: JSONValue
+        var instructions: String
         var recipe: ArchiveSummaryRecipe?, chunk: SummarySource.Chunk?
         do {
             switch request.recipe {
@@ -1884,7 +1885,7 @@ public actor ClaudeIntegration: AgentIntegration {
                 input = String(decoding: try JSONEncoder().encode(["firstMessage": request.historicalInput]), as: UTF8.self)
                 instructions = ChatTitle.instructions; schema = ChatTitle.schema
             case .planReviewV1:
-                input = request.historicalInput; instructions = PlanReview.instructions + "\nWrite in " + languageLine
+                input = request.historicalInput; instructions = PlanReview.instructions(readOnlyTools: false) + "\nWrite in " + languageLine
                 schema = PlanReview.schema
             case .turnTriageV1:
                 input = request.historicalInput
@@ -1949,11 +1950,23 @@ public actor ClaudeIntegration: AgentIntegration {
         }
         do {
             let timeout = Self.generationTimeout(for: request.recipe)
-            let output = try await withTaskCancellationHandler {
-                try await runner.run(executable: executable, home: home, workspace: environment.workspace, input: input,
-                                     instructions: instructions, schema: schema, model: request.model.model,
-                                     effort: effort, timeout: timeout, willStart: start)
-            } onCancel: { Task { await runner.stop() } }
+            var review: ClaudeReadOnlyReview?
+            if request.recipe == .planReviewV1, let access = environment.readOnlyProject {
+                let open = PlanReview.instructions(readOnlyTools: true) + "\nWrite in " + languageLine
+                review = await readOnlyReview(access, home: home, executable: executable, resources: environment.resources ?? resources, timeout: timeout,
+                                              arguments: try ClaudeGenerationRunner.arguments(model: request.model.model, instructions: open, schema: schema,
+                                                                                              effort: effort, readOnly: access))
+                if review != nil { instructions = open }
+            }
+            let output: ClaudeGenerationRunner.Output
+            do {
+                output = try await withTaskCancellationHandler { [review, instructions] in
+                    try await runner.run(executable: executable, home: home, workspace: environment.workspace, input: input,
+                                         instructions: instructions, schema: schema, model: request.model.model,
+                                         effort: effort, timeout: timeout, review: review, willStart: start)
+                } onCancel: { Task { await runner.stop() } }
+                await review?.finish()
+            } catch { await review?.finish(); throw error }
             guard context == epoch else { return .failed(.init(delivery: .confirmed, diagnostic: L10n.text("Аккаунт изменился во время подготовки итога", "The account changed during summarization"))) }
             do {
                 switch request.recipe {
@@ -1997,6 +2010,22 @@ public actor ClaudeIntegration: AgentIntegration {
         } catch let failure as ClaudeGenerationFailure {
             return .failed(.init(delivery: failure.delivery, diagnostic: failure.message))
         } catch { return failed(error) }
+    }
+    /// The review inside the external boundary, or nil for the review without tools: project access never leaves the boundary.
+    private func readOnlyReview(_ access: AgentReadOnlyProjectAccess, home: URL, executable: URL, resources: URL?, timeout: TimeInterval,
+                                arguments: [String]) async -> ClaudeReadOnlyReview? {
+        guard let boundaryRuntime else {
+            ExternalSandboxLog.logger.notice("Claude plan review runs without tools: the external boundary is off")
+            return nil
+        }
+        do {
+            return try await ClaudeReadOnlyReview.prepare(access, runtime: boundaryRuntime, home: home, executable: executable, resources: resources,
+                                                          arguments: arguments, timeout: timeout)
+        } catch {
+            let reason = (error as? ClaudeBoundaryFallback)?.description(language: .english) ?? error.localizedDescription
+            ExternalSandboxLog.logger.notice("Claude plan review runs without tools: \(reason, privacy: .public)")
+            return nil
+        }
     }
     private func checkGeneration(_ id: UUID, context epoch: AgentContext) throws {
         try Task.checkCancellation()

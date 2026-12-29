@@ -14,7 +14,8 @@ struct ACPGenerationRejection: Error, Sendable {
 
 /// Dedicated, read-only, tool-free ACP generation worker for Antigravity live progress digests, isolated plan reviews, incident diagnoses, fix evaluations, backlog grooming and wakeup triage.
 /// Runs inside a minimal `nono` external boundary when available (empty `0o700` workspace, no project access,
-/// no shell, no MCP servers, no Keychain) and fails closed on any tool call or permission prompt.
+/// no shell, no MCP servers, no Keychain) and fails closed on any tool call or permission prompt. A plan review with
+/// `ReadOnlyReview` reads the project and `list_backlog` inside the same boundary; every other call or prompt still stops it.
 actor ACPGenerationRunner {
     /// What the worker generates: limits, output contract and user-facing wording.
     enum Purpose: Sendable {
@@ -113,14 +114,58 @@ actor ACPGenerationRunner {
     static let defaultMaxSessionReuses = 8
     private static let maxReleasedTombstones = 256
 
+    /// A plan review inside a planned external boundary, with the project folder read-only and `list_backlog` behind the relay.
+    struct ReadOnlyReview: Sendable {
+        let directory: URL
+        let launch: ExternalSandboxLaunch
+        let servers: [String: ExternalSandboxServer]
+        let maxToolCalls: Int
+
+        static func plan(_ access: AgentReadOnlyProjectAccess, home: URL, executable: URL, resources: URL?,
+                         helper: () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>) -> Result<Self, ExternalSandboxPlanner.Ineligible> {
+            let input = isolationBoundaryInput(workspace: access.projectDirectory, home: home, executable: executable, resources: resources)
+            return ACPIntegration.boundaryDecision(input, helper: helper).map { launch in
+                let backlog = SwitchboardMCPServers.chatDirectoryArguments(access.backlogServerArguments)
+                return Self(directory: access.projectDirectory, launch: launch,
+                            servers: backlog.map { [SwitchboardMCPServers.chats: .init(command: SwitchboardMCPServers.pythonExecutable, arguments: $0)] } ?? [:],
+                            maxToolCalls: access.maxTurns)
+            }
+        }
+
+        /// File reads, listings and searches, and `list_backlog`. A call without a recognized kind is refused.
+        func allows(_ call: ACPTurn.ACPToolState) -> Bool {
+            switch call.kind {
+            case "read", "search": true
+            default: isBacklogCall(call)
+            }
+        }
+
+        /// The exact structured MCP call, never a shell command. The only call whose permission request is granted.
+        func isBacklogCall(_ call: ACPTurn.ACPToolState) -> Bool {
+            ACPIntegration.attachedMCPServer(call, attachedServers: Set(servers.keys)) == SwitchboardMCPServers.chats
+                && call.rawInput?["ToolName"].string == "list_backlog"
+        }
+    }
+
     private struct ActivePrompt {
         let id: UUID
         let sessionID: String
         let scopeKey: String?
         var requestID: JSONValue?
         var text = ""
+        var review: ReadOnlyReview?
+        var tools: [String: ACPTurn.ACPToolState] = [:]
         var continuation: CheckedContinuation<String, any Error>?
         var settled: Result<String, any Error>?
+
+        /// Merges a call's fields into its known state; each distinct call uses one unit of the tool budget.
+        mutating func observe(_ call: ACPToolCall) -> ACPTurn.ACPToolState {
+            var state = tools[call.toolCallId] ?? .init(title: call.title ?? call.toolCallId, started: Date())
+            if let kind = call.kind { state.kind = kind }
+            if let input = call.rawInput { state.rawInput = input }
+            tools[call.toolCallId] = state
+            return state
+        }
     }
 
     private struct CachedSession {
@@ -215,7 +260,7 @@ actor ACPGenerationRunner {
         id: UUID, input: String, instructions: String, model: String, effort: String?,
         home: URL, executable: URL, workspace: URL, resources: URL?,
         boundaryHelper: (@Sendable () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>)?,
-        scopeKey: String? = nil,
+        scopeKey: String? = nil, review: ReadOnlyReview? = nil,
         willStart: @Sendable () async throws -> Void
     ) async throws -> String {
         guard !cancelledIDs.contains(id) else { throw CancellationError() }
@@ -241,10 +286,13 @@ actor ACPGenerationRunner {
             scheduleIdleStop()
         }
 
-        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
-        let worker = try await ensureWorker(home: home, executable: executable, workspace: workspace,
-                                            resources: resources, boundaryHelper: boundaryHelper)
+        if review == nil {
+            try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+        }
+        let directory = review?.directory ?? workspace
+        let worker = try await ensureWorker(home: home, executable: executable, workspace: directory,
+                                            resources: resources, boundaryHelper: boundaryHelper, review: review)
         try Task.checkCancellation()
         guard !cancelledIDs.contains(id) else { throw CancellationError() }
 
@@ -269,8 +317,9 @@ actor ACPGenerationRunner {
         if let reused = reusedSession {
             sessionID = reused.sessionID
         } else {
+            let servers = try review.map { try ACPIntegration.mcpServers(servers: $0.servers, plan: $0.launch.plan) } ?? []
             let sessionRaw = try await worker.request("session/new",
-                params: ACPCodec.encode(ACPSessionRequest(cwd: workspace.path, mcpServers: [], meta: meta)),
+                params: ACPCodec.encode(ACPSessionRequest(cwd: directory.path, mcpServers: servers, meta: meta)),
                 timeout: profile.sessionTimeout, closeOnTimeout: true)
             guard let openedID = sessionRaw["sessionId"].string, !openedID.isEmpty else {
                 throw ACPGenerationFailure(delivery: .notSent,
@@ -303,7 +352,7 @@ actor ACPGenerationRunner {
             : instructions + "\n\n" + purpose.inputHeading.inline + "\n" + input
         let params = try ACPCodec.encode(ACPPromptRequest(sessionId: sessionID, prompt: [.text(promptText)]))
 
-        active = ActivePrompt(id: id, sessionID: sessionID, scopeKey: effectiveScopeKey)
+        active = ActivePrompt(id: id, sessionID: sessionID, scopeKey: effectiveScopeKey, review: review)
         earlyResponses.removeAll()
         var dispatched = false
         let timeout = purpose.timeout
@@ -475,12 +524,13 @@ actor ACPGenerationRunner {
     }
 
     private func ensureWorker(home: URL, executable: URL, workspace: URL, resources: URL?,
-                              boundaryHelper: (@Sendable () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>)?) async throws -> ACPConnection {
+                              boundaryHelper: (@Sendable () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>)?,
+                              review: ReadOnlyReview?) async throws -> ACPConnection {
         if let existing = connection, await existing.isRunning { return existing }
         await stop()
 
-        var launch: ExternalSandboxLaunch?
-        if profile.supportsExternalBoundary, let boundaryHelper {
+        var launch = review?.launch
+        if launch == nil, profile.supportsExternalBoundary, let boundaryHelper {
             let input = Self.isolationBoundaryInput(workspace: workspace, home: home, executable: executable, resources: resources)
             switch ACPIntegration.boundaryDecision(input, helper: boundaryHelper) {
             case .success(let planned): launch = planned
@@ -652,6 +702,17 @@ actor ACPGenerationRunner {
         }
     }
 
+    /// The allow-once option for a `list_backlog` call of the active review within its budget; nil refuses the request.
+    private func backlogPermission(_ params: JSONValue) -> String? {
+        guard let request = ACPPermissionRequest(json: params), var current = active, current.settled == nil,
+              current.sessionID == request.sessionId, let review = current.review,
+              let option = request.options.first(where: { $0.kind == "allow_once" }) else { return nil }
+        let state = current.observe(request.toolCall)
+        guard review.isBacklogCall(state), current.tools.count <= review.maxToolCalls else { return nil }
+        active = current
+        return option.optionId
+    }
+
     private func receive(_ event: ACPConnection.Event, from source: ACPConnection) async {
         guard connection === source else { return }
         switch event {
@@ -678,7 +739,12 @@ actor ACPGenerationRunner {
             let method = raw["method"].string ?? ""
             let requestID = raw["id"]
             if requestID != .null {
-                // Fail closed on any agent request (including session/request_permission and elicitations).
+                if method == "session/request_permission", let option = backlogPermission(raw["params"]) {
+                    ExternalSandboxLog.logger.notice("\(self.profile.productName, privacy: .public) plan review: allowed list_backlog once")
+                    try? await source.respond(id: requestID, result: ACPPermissionOutcome.selected(option))
+                    return
+                }
+                // Fail closed on every other agent request (other permission prompts and elicitations).
                 try? await source.respondError(id: requestID, code: -32601, message: "Prohibited in isolated \(purpose.en.inline)")
                 if active != nil {
                     let sessionID = active?.sessionID
@@ -707,9 +773,21 @@ actor ACPGenerationRunner {
                 current.text += chunk
                 active = current
             case "tool_call", "tool_call_update":
+                if let review = current.review, let call = ACPToolCall(json: update) {
+                    let state = current.observe(call)
+                    if review.allows(state), current.tools.count <= review.maxToolCalls {
+                        // Text before and after a call is separate; the findings are the whole answer.
+                        if !current.text.isEmpty, !current.text.hasSuffix("\n") { current.text += "\n\n" }
+                        active = current
+                        return
+                    }
+                }
                 settleActive(.failure(ACPGenerationFailure(delivery: .confirmed,
-                    message: L10n.text("\(purpose.ru.name) попыталась вызвать инструмент; запрос остановлен.",
-                                       "\(purpose.en.name) attempted a tool call; stopped."))))
+                    message: current.review == nil
+                        ? L10n.text("\(purpose.ru.name) попыталась вызвать инструмент; запрос остановлен.",
+                                    "\(purpose.en.name) attempted a tool call; stopped.")
+                        : L10n.text("\(purpose.ru.name) вызвала запрещённый инструмент или превысила лимит вызовов; запрос остановлен.",
+                                    "\(purpose.en.name) called a prohibited tool or exceeded the tool call limit; stopped."))))
                 await abortWorker(sessionID: sessionID)
             default:
                 break

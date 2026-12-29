@@ -82,7 +82,7 @@ enum CodexProtocolSurface {
         "notification:thread/closed": ["threadId"],
         "response:thread/items/list": ["data.*.item", "nextCursor"],
         "response:config/read": ["config", "config.mcp_servers"],
-        "response:mcpServerStatus/list": ["data", "nextCursor"],
+        "response:mcpServerStatus/list": ["data", "data.*.name", "nextCursor"],
         "response:thread/unsubscribe": ["status"],
         "response:thread/loaded/list": ["data"],
         "notification:account/login/completed": ["success", "error"],

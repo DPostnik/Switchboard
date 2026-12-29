@@ -14,6 +14,8 @@ Create a structured multi-step handoff plan so each stage runs in a fresh chat w
 
 1. **Inspect context first.** Read the relevant files or spec document before proposing steps. If the task spans multiple projects, call `list_projects` to get exact registered project names or IDs (arbitrary paths are never accepted).
 2. **Design independent, verifiable steps (1–15 steps).**
+   - Make each step one cohesive, shippable vertical slice, typically one coding-worker run. Step 1 delivers a minimal working end-to-end path. Avoid mixing 2–3 unrelated tasks in one step; there is no rigid file-count ceiling.
+   - Also without `/cross-review`, check the plan against the five gates: end-to-end delivery, user scenarios, state exits, UX/Web sanity, and blast radius with live verification. Details: `.agents/skills/cross-review/references/write-plan.md`, when the project has it.
    - Each step must have a clear scope, concrete files/symbols, and testable `acceptance_criteria`.
    - Keep `title` concise (`<= 240` UTF-8 bytes), `prompt` self-contained (`<= 16 KiB`), `acceptance_criteria` concise (`<= 4 KiB`), and `shared_context` focused (`<= 8 KiB`).
    - If the plan references a spec file in the current repository, pass its repository-relative path in `document_path` (no leading `/`, `~`, `\`, or `..`).

@@ -5,7 +5,7 @@ and approvals. Read this file and the relevant topic guide from section 5 before
 these areas, including a one-line fix. If a change makes a statement false, update the doc in the
 same commit.
 
-State described: 2026-12-26. Sections 1–4 are the model; section 5 routes to topic guides
+State described: 2026-12-29. Sections 1–4 are the model; section 5 routes to topic guides
 (`guides/permissions/*.md`). Historical rollout logs live in
 [`guides/archive/permissions-history.md`](guides/archive/permissions-history.md); local design
 notes live in `docs/improvements.md`. Where any older document disagrees with this file, this file
@@ -203,7 +203,8 @@ Do not reopen these without the user. Full specifications live in the topic guid
   `fullCycle` in Switchboard (current watchdog): the app builds, restarts when idle, watches 10 min and publishes; new autonomous work waits at most 45 min for it. Texts and media are published without a restart.
   `fullCycle` in another project (2026-12-29): a branch that passed `autonomyVerifyCommand` is merged on this Mac and, with the `github` set, pushed.
 - **Other standing decisions:** sub-agents inherit parent rights; newer stored rights fail closed on
-  downgrade; other surfaces (dictation, Web, plans, cross-review, backlog, cards) live in section 5 guides.
+  downgrade; a plan reviewer reads the project only inside `nono` (no shell or writes, `list_backlog` as the only MCP
+  tool, 15 turns or calls), else runs without tools; other surfaces (dictation, Web, plans, backlog, cards): section 5 guides.
 
 ## 5. Current state and topic guides
 

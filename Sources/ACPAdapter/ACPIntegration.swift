@@ -2089,10 +2089,19 @@ public actor ACPIntegration: AgentIntegration {
         }
         let epoch = request.model.context
         let language = AppLanguage(rawValue: request.language) ?? .english
+        let resources = purpose == .planReview ? environment.resources ?? self.resources : self.resources
+        var review: ACPGenerationRunner.ReadOnlyReview?
+        if purpose == .planReview, let access = environment.readOnlyProject, profile.supportsExternalBoundary, let boundaryHelper {
+            switch ACPGenerationRunner.ReadOnlyReview.plan(access, home: home, executable: executable, resources: resources, helper: boundaryHelper) {
+            case .success(let planned): review = planned
+            case .failure(let reason):
+                ExternalSandboxLog.logger.notice("\(self.profile.productName, privacy: .public) plan review runs without tools: \(reason.description(language: .english), privacy: .public)")
+            }
+        }
         let instructions: String, defaultEffort: String
         switch purpose {
         case .turnProgress: (instructions, defaultEffort) = (TurnProgress.instructions(language: language), AntigravityProfile.progressSummaryEffort)
-        case .planReview: (instructions, defaultEffort) = (PlanReview.plainTextInstructions(language: language), "high")
+        case .planReview: (instructions, defaultEffort) = (PlanReview.plainTextInstructions(language: language, readOnlyTools: review != nil), "high")
         case .autonomyIncidentTriage: (instructions, defaultEffort) = (AutonomyIncidentTriage.instructions(language: language), AntigravityProfile.defaultEffort)
         case .autonomyFixEvaluate: (instructions, defaultEffort) = (AutonomyFixEvaluator.instructions(for: request.historicalInput, language: language), AntigravityProfile.defaultEffort)
         case .autonomyBacklogGroom: (instructions, defaultEffort) = (AutonomyBacklogGroomer.instructions(language: language), AntigravityProfile.defaultEffort)
@@ -2121,7 +2130,7 @@ public actor ACPIntegration: AgentIntegration {
                 id: id, input: request.historicalInput, instructions: instructions,
                 model: request.model.model, effort: request.model.effort ?? defaultEffort,
                 home: home, executable: executable, workspace: environment.workspace,
-                resources: resources, boundaryHelper: boundaryHelper, scopeKey: effectiveScopeKey, willStart: check
+                resources: resources, boundaryHelper: boundaryHelper, scopeKey: effectiveScopeKey, review: review, willStart: check
             )
             guard context == epoch else {
                 return .failed(.init(delivery: .confirmed, diagnostic:

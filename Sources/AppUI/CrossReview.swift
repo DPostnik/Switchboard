@@ -576,6 +576,21 @@ extension WorkspaceModel {
         return AgentIntegrationFactory.planReview.title(of: modelID) ?? modelID
     }
 
+    /// What a reviewer may inspect: the author chat's folder, read-only, and `list_backlog` for it. The server gets no chat,
+    /// snapshot, index, root, diagnostics, control or write flags. The adapter grants this only inside the external boundary.
+    func planReviewProjectAccess(chatID: String,
+                                 script: URL? = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/server.py")) -> AgentReadOnlyProjectAccess? {
+        guard let chat = chat(chatID), let project = project(chat.projectID),
+              let directory = workingDirectory(forChat: chatID) else { return nil }
+        let backlog = script.flatMap { script -> [String]? in
+            guard FileManager.default.fileExists(atPath: script.path) else { return nil }
+            return ChatDirectory.serverArguments(script: script.path, snapshot: nil, chat: "",
+                                                 backlog: .init(projectPath: directory, projectName: project.name, hub: backlogHub, allowWrites: false))
+        }
+        return .init(projectDirectory: URL(fileURLWithPath: directory, isDirectory: true), backlogServerArguments: backlog,
+                     maxTurns: PlanReview.maxReadOnlyTurns)
+    }
+
     func runPlanReview(_ request: CrossReview.RoundRequest, author: AgentConnectionID, authorContext: AgentContext?,
                        chatID: String, review: CrossReview) async throws -> CrossReview.RoundResponse {
         do {
@@ -620,7 +635,8 @@ extension WorkspaceModel {
             review.targetContexts[target] = context
             let generationRequest = AgentGenerationRequest(source: nil, recipe: .planReviewV1, historicalInput: request.input,
                 model: .init(context: context, model: model, effort: effort), route: .direct, language: L10n.language.rawValue)
-            let environment = generationEnvironment(connection: target, workspace: ".plan-review-workspace")
+            let environment = generationEnvironment(connection: target, workspace: ".plan-review-workspace",
+                                                    readOnlyProject: planReviewProjectAccess(chatID: chatID))
             let validate: @MainActor @Sendable () throws -> Void = { [self] in
                 try Task.checkCancellation()
                 guard !shuttingDown, crossReviews[chatID] === review, authorContext != nil,

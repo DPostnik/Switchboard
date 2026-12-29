@@ -714,12 +714,17 @@ public actor CodexIntegration: AgentIntegration {
                         route: route, executable: executable, home: environment.home, workspace: environment.workspace,
                         providerArguments: [], willStart: start))
                 case .planReviewV1:
-                    let answer = try await runner.structured(input: request.historicalInput,
-                        instructions: PlanReview.instructions + (request.language == "ru" ? "\nWrite in Russian." : "\nWrite in English."),
-                        schema: PlanReview.schema, model: request.model.model, route: route, effort: request.model.effort ?? "high",
-                        responseTimeout: Self.generationTimeout(for: request.recipe),
-                        executable: executable, home: environment.home, workspace: environment.workspace,
-                        providerArguments: [], willStart: start)
+                    let review = await readOnlyReview(environment, executable: executable)
+                    let answer: ArchiveSummaryRunner.Output
+                    do {
+                        answer = try await runner.structured(input: request.historicalInput,
+                            instructions: PlanReview.instructions(readOnlyTools: review != nil, projectFiles: false) + (request.language == "ru" ? "\nWrite in Russian." : "\nWrite in English."),
+                            schema: PlanReview.schema, model: request.model.model, route: route, effort: request.model.effort ?? "high",
+                            responseTimeout: Self.generationTimeout(for: request.recipe),
+                            executable: executable, home: environment.home, workspace: environment.workspace,
+                            providerArguments: [], review: review, willStart: start)
+                        await review?.finish()
+                    } catch { await review?.finish(); throw error }
                     do { output = .planReview(try PlanReview.findings(answer.text)) }
                     catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
                 case .turnTriageV1:
@@ -832,6 +837,18 @@ public actor CodexIntegration: AgentIntegration {
         } catch {
             if let failure = error as? SummaryRunFailure { return .failed(.init(delivery: failure.uncertain ? .uncertain : .confirmed, diagnostic: failure.message)) }
             return failure(error, delivery: .notSent)
+        }
+    }
+    /// The review inside the external boundary, or nil for the review without tools: project access never leaves the boundary.
+    private func readOnlyReview(_ environment: AgentGenerationEnvironment, executable: URL) async -> CodexReadOnlyReview? {
+        guard let access = environment.readOnlyProject else { return nil }
+        do {
+            return try await CodexReadOnlyReview.prepare(access, home: environment.home, executable: executable,
+                                                         resources: environment.resources ?? resources, helper: boundaryHelper)
+        } catch {
+            let reason = (error as? ExternalSandboxPlanner.Ineligible)?.description(language: .english) ?? error.localizedDescription
+            ExternalSandboxLog.logger.notice("Codex plan review runs without tools: \(reason, privacy: .public)")
+            return nil
         }
     }
     private func checkGeneration(_ id: UUID, context: AgentContext, source: AgentSessionReference?) async throws {

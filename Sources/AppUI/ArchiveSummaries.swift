@@ -98,11 +98,13 @@ extension WorkspaceModel {
         generationEnvironment(connection: connectionOfChat(id), workspace: workspace, recipe: recipe)
     }
 
-    func generationEnvironment(connection: AgentConnectionID?, workspace: String, recipe: String? = nil) -> AgentGenerationEnvironment {
+    func generationEnvironment(connection: AgentConnectionID?, workspace: String, recipe: String? = nil,
+                               readOnlyProject: AgentReadOnlyProjectAccess? = nil) -> AgentGenerationEnvironment {
         let registration = connection.flatMap { self.registration($0) }
         return .init(executable: registration?.generationExecutable, home: registration?.generationHome ?? summaryHome,
                      workspace: summarySkillsDirectory.appendingPathComponent(workspace),
-                     recipeDirectory: recipe.map { summarySkillsDirectory.appendingPathComponent($0) })
+                     recipeDirectory: recipe.map { summarySkillsDirectory.appendingPathComponent($0) },
+                     readOnlyProject: readOnlyProject, resources: Bundle.main.resourceURL)
     }
 
     /// The chat's own model; an empty one falls back to its own agent's default, never to another agent's model.

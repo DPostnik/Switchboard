@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 import AgentContract
 @testable import AppCore
 @testable import ClaudeAdapter
@@ -704,5 +705,300 @@ import AgentContract
         ] {
             #expect(PlanReview.instructions.contains(phrase), "Missing reviewer checklist gate: \(phrase)")
         }
+    }
+
+    @Test func readOnlyToolsModeAddsBoundedAccessToTheSharedChecks() {
+        let closed = PlanReview.instructions(readOnlyTools: false), open = PlanReview.instructions(readOnlyTools: true)
+        #expect(PlanReview.instructions == closed)
+        #expect(!closed.contains("read-only access") && !closed.contains("list_backlog"))
+        for phrase in ["mixes unrelated tasks", "not a rigid file count", "what happens to the next item", "producer and consumer", "isBusy predicates"] {
+            #expect(closed.contains(phrase) && open.contains(phrase), "Missing reviewer check: \(phrase)")
+        }
+        #expect(PlanReview.maxReadOnlyTurns == 15)
+        for phrase in ["read-only access to the project root", "at most 15 tool turns", "guides/permissions/", "protected-paths.json",
+                       "1-2 targeted greps", "list_backlog", "Do not scan the whole repository, edit files or run commands"] {
+            #expect(open.contains(phrase), "Missing read-only tools rule: \(phrase)")
+        }
+    }
+
+    @Test(arguments: [(AppLanguage.english, "Write in English."), (.russian, "Write in Russian.")])
+    func plainTextInstructionsForbidToolsOnlyWithoutReadOnlyAccess(_ language: AppLanguage, _ line: String) {
+        let closed = PlanReview.plainTextInstructions(language: language)
+        let open = PlanReview.plainTextInstructions(language: language, readOnlyTools: true)
+        #expect(closed == PlanReview.plainTextInstructions(language: language, readOnlyTools: false))
+        #expect(closed.hasPrefix(PlanReview.instructions(readOnlyTools: false)) && closed.contains("Do not call any tools"))
+        #expect(open.hasPrefix(PlanReview.instructions(readOnlyTools: true)) && !open.contains("Do not call any tools"))
+        #expect(open.contains("Do not search the web or spawn subagents."))
+        for text in [closed, open] { #expect(text.contains("at most 3000 words") && text.hasSuffix(line)) }
+    }
+
+    @MainActor @Test func reviewerProjectAccessUsesTheChatFolderAndAReadOnlyBacklogServer() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let script = root.appendingPathComponent("server.py")
+        try Data().write(to: script)
+        let model = WorkspaceModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")))
+        let project = Project(path: root.path)
+        let chat = Chat(id: "author", projectID: project.id, title: "Author", model: "")
+        model.state.projects = [project]; model.state.chats = [chat]
+        let access = try #require(model.planReviewProjectAccess(chatID: chat.id, script: script))
+        #expect(access.projectDirectory.path == root.path && access.maxTurns == 15)
+        let arguments = try #require(access.backlogServerArguments)
+        #expect(Array(arguments.prefix(7)) == [script.path, "--chat", "", "--backlog-project", root.path, "--backlog-project-name", project.name])
+        #expect(Set(arguments.filter { $0.hasPrefix("--") }).isSubset(of: ["--chat", "--backlog-project", "--backlog-project-name",
+                                                                          "--backlog-hub", "--backlog-hub-file", "--backlog-hub-inbox"]))
+        var backlogOnly = ChatDirectory.Capabilities()
+        backlogOnly.backlogRead = true
+        #expect(ChatDirectory.Capabilities.from(serverArguments: arguments) == backlogOnly)
+        #expect(model.planReviewProjectAccess(chatID: chat.id, script: root.appendingPathComponent("missing.py"))?.backlogServerArguments == nil)
+        #expect(model.planReviewProjectAccess(chatID: "gone", script: script) == nil)
+        // Every other recipe takes the same environment without project access.
+        #expect(model.generationEnvironment(connection: .appClaude, workspace: "w").readOnlyProject == nil)
+    }
+
+    @Test func claudeReadOnlyReviewArgumentsAndBoundaryAreStrict() throws {
+        let project = FileManager.default.temporaryDirectory
+        func arguments(_ access: AgentReadOnlyProjectAccess?) throws -> [String] {
+            try ClaudeGenerationRunner.arguments(model: "m", instructions: "i", schema: PlanReview.schema, readOnly: access)
+        }
+        func value(_ flag: String, _ arguments: [String]) -> String? { arguments.firstIndex(of: flag).map { arguments[$0 + 1] } }
+        let open = try arguments(.init(projectDirectory: project, backlogServerArguments: ["/server.py", "--chat", ""]))
+        #expect(value("--tools", open) == "Read,Glob,Grep")
+        #expect(value("--allowedTools", open) == "Read,Glob,Grep,mcp__switchboard_chats__list_backlog")
+        #expect(value("--max-turns", open) == "15" && value("--setting-sources", open) == "" && value("--permission-mode", open) == "dontAsk")
+        #expect(open.contains("--strict-mcp-config") && open.contains("--disable-slash-commands") && open.contains("--no-chrome"))
+        #expect(!open.contains("--safe-mode"))
+        let servers = try JSONDecoder().decode(JSONValue.self, from: Data(#require(value("--mcp-config", open)).utf8))["mcpServers"]
+        #expect(Array(servers.object.keys) == ["switchboard_chats"])
+        #expect(servers["switchboard_chats"]["args"].array.compactMap(\.string) == ["-I", "/server.py", "--chat", ""])
+
+        let filesOnly = try arguments(.init(projectDirectory: project))
+        #expect(value("--allowedTools", filesOnly) == "Read,Glob,Grep" && value("--mcp-config", filesOnly) == #"{"mcpServers":{}}"#)
+        let closed = try arguments(nil)
+        #expect(value("--tools", closed) == "" && closed.contains("--safe-mode") && value("--mcp-config", closed) == #"{"mcpServers":{}}"#)
+        #expect(!closed.contains("--allowedTools") && !closed.contains("--max-turns"))
+
+        let input = ClaudeReadOnlyReview.boundaryInput(.init(projectDirectory: project), home: project, executable: project, resources: nil, userHome: project)
+        #expect(input.project == project.path && input.profile.filesystem == .readOnly && input.profile.shell == .off && input.profile.approvals == .blocked)
+        #expect(input.profile.extraRoots.isEmpty && input.profile.scratch == nil && input.profile.developmentEnvFiles == nil && input.profile.commandSandbox == nil)
+        #expect(input.extraReads.isEmpty && input.extraWrites.isEmpty && input.attachmentDirectories.isEmpty && input.workflowDirectories.isEmpty)
+        // The token launcher is a zsh script.
+        #expect(!input.denyShellExecution)
+    }
+
+    enum ClaudeReviewCase: CaseIterable { case bounded, refreshed, tokenMissing, tokenExpiring, noHelper, boundaryOff }
+
+    @Test(arguments: ClaudeReviewCase.allCases)
+    func claudeReviewReadsTheProjectOnlyInsideTheBoundary(_ mode: ClaudeReviewCase) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = root.appendingPathComponent("home"), project = root.appendingPathComponent("project")
+        let resources = root.appendingPathComponent("resources"), workspace = root.appendingPathComponent(".plan-review-workspace")
+        for folder in [home, project, resources] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        try FileManager.default.copyItem(at: repository.appendingPathComponent("SandboxRuntime"), to: resources.appendingPathComponent("SandboxRuntime"))
+        let nono = root.appendingPathComponent("nono"), binary = root.appendingPathComponent("claude.py")
+        try Data(#"""
+        #!\#(fixturePython)
+        import os,sys,json
+        a=sys.argv; i=a.index('--')
+        open(os.environ['CLAUDE_CONFIG_DIR']+'/nono-args','w').write(json.dumps(a[1:i]))
+        os.execv(a[i+1], a[i+1:])
+        """#.utf8).write(to: nono)
+        try Data(#"""
+        #!\#(fixturePython)
+        import os,sys,json
+        a=sys.argv
+        if '--version' in a: print('2.1.292 (Claude Code)'); sys.exit(0)
+        if a[1:3]==['auth','status']:
+            print(json.dumps({'loggedIn':True,'apiProvider':'firstParty','authMethod':'oauth','email':'fixture'})); sys.exit(0)
+        try: token=os.read(3,4096).decode().strip() if 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR' in os.environ else None
+        except OSError: token=None
+        text=sys.stdin.read()
+        json.dump({'args':a,'cwd':os.getcwd(),'input':text,'token':token,'bounded':os.environ.get('SWITCHBOARD_EXTERNAL_SANDBOX'),
+            'leaked':bool(token) and (any(token in v for v in list(os.environ.values())+a) or token in text)},
+            open(os.environ['CLAUDE_CONFIG_DIR']+'/review','w'))
+        print(json.dumps({'type':'result','subtype':'success','is_error':False,'structured_output':{'findings':'Finding'},'permission_denials':[]}))
+        """#.utf8).write(to: binary)
+        for file in [nono, binary] { try installFixtureExecutable(at: file) }
+        let runtime = ClaudeBoundaryRuntime(
+            helper: { mode == .noHelper ? .failure(.missing("test")) : .success(ExternalSandboxHelper(executable: nono, version: "0.83.0")) },
+            tokens: ClaudeBoundaryToken.source({ _ in
+                switch mode {
+                case .tokenMissing: .missing
+                case .tokenExpiring, .refreshed: .expiring
+                default: .valid(value: "fixture-token")
+                }
+            }, refresher: { _, _ in
+                mode == .refreshed ? .success(.init(value: "fixture-token", expiresAt: Date().addingTimeInterval(3600))) : .failure(.httpStatus(400))
+            }),
+            home: root, binary: { $0 })
+        let adapter = ClaudeIntegration(boundary: mode == .boundaryOff ? nil : runtime)
+        let context = try await adapter.connect(.init(executable: binary, home: home, resources: resources)).value().context
+        // Larger than a pipe's buffer.
+        let input = #"{"material":""# + String(repeating: "x", count: 100_000) + #""}"#
+        let request = AgentGenerationRequest(source: nil, recipe: .planReviewV1, historicalInput: input,
+                                             model: .init(context: context, model: "claude-test", effort: "high"), route: .direct, language: "en")
+        let environment = AgentGenerationEnvironment(executable: binary, home: home, workspace: workspace,
+            readOnlyProject: .init(projectDirectory: project, backlogServerArguments: ["/server.py", "--chat", ""]), resources: resources)
+        guard case .planReview(let findings) = try await adapter.generate(request, environment: environment, willStart: {}).value() else {
+            Issue.record("No review"); return
+        }
+        await adapter.disconnect()
+        #expect(findings == "Finding")
+        let call = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: home.appendingPathComponent("review")))
+        let arguments = call["args"].array.compactMap(\.string), bounded = mode == .bounded || mode == .refreshed
+        #expect(call["input"].string == input && call["leaked"] == .bool(false))
+        #expect(call["token"].string == (bounded ? "fixture-token" : nil) && call["bounded"].string == (bounded ? "1" : nil))
+        #expect(call["cwd"].string.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path } == (bounded ? project : workspace).path)
+        #expect(arguments.contains("--safe-mode") == !bounded && arguments.contains("Read,Glob,Grep") == bounded)
+        #expect(arguments.contains { $0.contains(PlanReview.instructions(readOnlyTools: bounded) + "\nWrite in") })
+        guard bounded else {
+            #expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent("nono-args").path))
+            return
+        }
+        // The backlog server runs behind the relay, and the project is granted read-only.
+        let config = try JSONDecoder().decode(JSONValue.self, from: Data(arguments[#require(arguments.firstIndex(of: "--mcp-config")) + 1].utf8))
+        let server = config["mcpServers"]["switchboard_chats"]["args"].array.compactMap(\.string)
+        #expect(config["mcpServers"].object.count == 1 && server.contains { $0.hasSuffix("mcp_relay.py") } && !server.contains("/server.py"))
+        let grants = try JSONDecoder().decode([String].self, from: Data(contentsOf: home.appendingPathComponent("nono-args")))
+        #expect(grants[try #require(grants.firstIndex(of: project.path)) - 1] == ExternalSandboxPlan.Mode.read.rawValue)
+        #expect(grants.filter { $0 == project.path }.count == 1)
+    }
+
+    enum CodexReviewCase: CaseIterable {
+        case bounded, filesOnly, noHelper, resourcesMissing
+        case overCap, otherTool, otherServer, noServerCall, shell, fileChange, webSearch, approval, extraServer
+        var runsBounded: Bool { self != .noHelper && self != .resourcesMissing }
+        var succeeds: Bool { [.bounded, .filesOnly, .noHelper, .resourcesMissing].contains(self) }
+        var attachesBacklog: Bool { runsBounded && self != .filesOnly && self != .noServerCall }
+        /// The thread items and server requests the fixture sends before its answer.
+        var events: [[String: Any]] {
+            func mcp(_ id: String, server: String = "switchboard_chats", tool: String = "list_backlog") -> [String: Any] {
+                ["item": ["id": id, "type": "mcpToolCall", "server": server, "tool": tool]]
+            }
+            switch self {
+            case .bounded: return (0..<15).map { mcp("c\($0)") }
+            case .overCap: return (0..<16).map { mcp("c\($0)") }
+            case .otherTool: return [mcp("c", tool: "add_backlog_item")]
+            case .otherServer: return [mcp("c", server: "configured")]
+            case .noServerCall: return [mcp("c")]
+            case .shell: return [["item": ["id": "c", "type": "commandExecution", "command": "ls"]]]
+            case .fileChange: return [["item": ["id": "c", "type": "fileChange"]]]
+            case .webSearch: return [["item": ["id": "c", "type": "webSearch"]]]
+            case .approval: return [["request": "mcpServer/elicitation/request"]]
+            case .filesOnly, .noHelper, .resourcesMissing, .extraServer: return []
+            }
+        }
+    }
+
+    @Test(arguments: CodexReviewCase.allCases)
+    func codexReviewUsesOnlyTheBacklogInsideTheBoundary(_ mode: CodexReviewCase) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = root.appendingPathComponent("home"), project = root.appendingPathComponent("project")
+        let resources = root.appendingPathComponent("resources"), workspace = root.appendingPathComponent(".plan-review-workspace")
+        for folder in [home, project, resources] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        if mode != .resourcesMissing {
+            let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            try FileManager.default.copyItem(at: repository.appendingPathComponent("SandboxRuntime"), to: resources.appendingPathComponent("SandboxRuntime"))
+        }
+        try JSONSerialization.data(withJSONObject: ["events": mode.events, "extra": mode == .extraServer]).write(to: home.appendingPathComponent("fixture.json"))
+        let nono = root.appendingPathComponent("nono"), binary = root.appendingPathComponent("codex.py")
+        try Data(#"""
+        #!\#(fixturePython)
+        import os,sys,json
+        a=sys.argv; i=a.index('--')
+        open(os.environ['CODEX_HOME']+'/nono-args','w').write(json.dumps(a[1:i]))
+        os.environ['FIXTURE_NONO']='1'
+        os.execv(a[i+1], a[i+1:])
+        """#.utf8).write(to: nono)
+        try Data(#"""
+        #!\#(fixturePython)
+        import json,sys,os,pathlib
+        home=pathlib.Path(os.environ['CODEX_HOME']); config=json.loads((home/'fixture.json').read_text()); servers=[]
+        def out(value): print(json.dumps(value),flush=True)
+        for line in sys.stdin:
+            m=json.loads(line)
+            if 'id' not in m or 'method' not in m: continue
+            method=m['method']; p=m.get('params',{}); result={}
+            with (home/'requests.jsonl').open('a') as f:
+                f.write(json.dumps({'method':method,'params':p,'args':sys.argv[1:],'bounded':os.environ.get('FIXTURE_NONO')})+'\n')
+            if method=='initialize': result={'userAgent':'codex/0.160.0 fixture'}
+            if method=='account/read': result={'account':{'planType':'fixture'}}
+            if method=='config/read': result={'config':{'mcp_servers':{'configured':{},'switchboard_chats':{}}}}
+            if method=='thread/start':
+                servers=[k[len('mcp_servers.'):] for k,v in p['config'].items() if isinstance(v,dict) and v.get('enabled')]
+                result={'thread':{'id':'iso','ephemeral':p['ephemeral'],'environments':p['environments']},'sandbox':{'type':'readOnly'},
+                        'modelProvider':p['modelProvider'],'model':p['model']}
+            if method=='mcpServerStatus/list':
+                result={'data':[{'name':n} for n in servers+(['configured'] if config['extra'] else [])],'nextCursor':None}
+            if method=='turn/start': result={'turn':{'id':'turn'}}
+            out({'id':m['id'],'result':result})
+            if method!='turn/start': continue
+            for event in config['events']:
+                if 'request' in event: out({'id':'ask','method':event['request'],'params':{'threadId':'iso','turnId':'turn'}}); continue
+                for step in ['item/started','item/completed']: out({'method':step,'params':{'threadId':'iso','turnId':'turn','item':event['item']}})
+            out({'method':'item/completed','params':{'threadId':'iso','turnId':'turn','item':{'id':'a','type':'agentMessage','text':json.dumps({'findings':'Finding'})}}})
+            out({'method':'turn/completed','params':{'threadId':'iso','turn':{'id':'turn','status':'completed','error':None}}})
+        """#.utf8).write(to: binary)
+        for file in [nono, binary] { try installFixtureExecutable(at: file) }
+        let adapter = CodexIntegration(boundaryHelper: {
+            mode == .noHelper ? .failure(.missing("test")) : .success(ExternalSandboxHelper(executable: nono, version: "0.83.0"))
+        })
+        let context = try await adapter.connect(.init(executable: binary, home: home, resources: resources)).value().context
+        let request = AgentGenerationRequest(source: nil, recipe: .planReviewV1, historicalInput: #"{"material":"plan"}"#,
+                                             model: .init(context: context, model: "fixture", effort: "high"), route: .direct, language: "en")
+        let backlog = mode == .filesOnly || mode == .noServerCall ? nil : ["/server.py", "--chat", ""]
+        let result = await adapter.generate(request, environment: .init(executable: binary, home: home, workspace: workspace,
+            readOnlyProject: .init(projectDirectory: project, backlogServerArguments: backlog), resources: resources), willStart: {})
+        await adapter.disconnect()
+
+        let calls = try String(contentsOf: home.appendingPathComponent("requests.jsonl"), encoding: .utf8).split(separator: "\n")
+            .map { try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
+        // An unexpected server stops the review before anything is sent; a prohibited action stops it after.
+        #expect(calls.contains { $0["method"].string == "turn/start" } == (mode != .extraServer))
+        switch result {
+        case .success(.planReview(let findings)): #expect(mode.succeeds && findings == "Finding")
+        case .failed(let failure): #expect(!mode.succeeds && failure.delivery == (mode == .extraServer ? .confirmed : .uncertain))
+        default: Issue.record("\(mode): \(result)")
+        }
+
+        let start = try #require(calls.last { $0["method"].string == "thread/start" }), thread = start["params"], bounded = mode.runsBounded
+        #expect(start["bounded"].string == (bounded ? "1" : nil))
+        #expect(thread["cwd"].string == (bounded ? project : workspace).path)
+        #expect(thread["sandbox"].string == "read-only" && thread["approvalPolicy"].string == "untrusted" && thread["environments"] == .array([]))
+        #expect(thread["developerInstructions"].string == PlanReview.instructions(readOnlyTools: bounded, projectFiles: false) + "\nWrite in English.")
+        #expect(thread["baseInstructions"].string == (bounded ? ArchiveSummaryRunner.readOnlyInstructions : ArchiveSummaryRunner.baseInstructions))
+        let arguments = start["args"].array.compactMap(\.string)
+        #expect(arguments.contains("features.shell_tool=false") && arguments.contains("features.unified_exec=false"))
+        let config = thread["config"].object
+        #expect(config["mcp_servers.\"configured\".enabled"] == .bool(false))
+        #expect(config["mcp_servers.\"switchboard_chats\".enabled"] == (mode.attachesBacklog ? nil : .bool(false)))
+        let server = config["mcp_servers.switchboard_chats"]
+        #expect((server != nil) == mode.attachesBacklog)
+        if let server {
+            let relay = server["args"].array.compactMap(\.string)
+            #expect(relay.contains { $0.hasSuffix("mcp_relay.py") } && !relay.contains("/server.py"))
+        }
+        guard bounded else {
+            #expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent("nono-args").path))
+            return
+        }
+        #expect(!FileManager.default.fileExists(atPath: workspace.path))
+        let grants = try JSONDecoder().decode([String].self, from: Data(contentsOf: home.appendingPathComponent("nono-args")))
+        #expect(grants[try #require(grants.firstIndex(of: project.path)) - 1] == ExternalSandboxPlan.Mode.read.rawValue)
+        #expect(grants.filter { $0 == project.path }.count == 1)
+    }
+
+    @Test func codexReadOnlyReviewBoundaryIsStrict() {
+        let folder = FileManager.default.temporaryDirectory
+        let input = CodexReadOnlyReview.boundaryInput(.init(projectDirectory: folder), home: folder, executable: folder, resources: nil)
+        #expect(input.project == folder.path && input.denyShellExecution && input.modelDomains == CodexIntegration.modelDomains)
+        #expect(input.profile == AgentPermissionProfile(filesystem: .readOnly, network: true, webSearch: false, shell: .off,
+                                                        browser: .off, connectors: .off, approvals: .blocked))
+        #expect(input.profile.extraRoots.isEmpty && input.profile.scratch == nil && input.profile.developmentEnvFiles == nil && input.profile.commandSandbox == nil)
+        #expect(input.extraReads.isEmpty && input.extraWrites.isEmpty && input.attachmentDirectories.isEmpty && input.workflowDirectories.isEmpty)
     }
 }
