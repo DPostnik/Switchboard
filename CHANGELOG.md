@@ -4,6 +4,7 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Import cookies only: the window now names the real reason when Chrome profiles cannot be loaded (macOS denied access, the profile list is missing or damaged), and a problem with the chat's saved browser data no longer hides the Chrome profile list.
 - Web settings: add an on/off switch for the WebRemarq design feedback overlay in Tools (persisted per browser, synced with `?remarq=1`/`?remarq=0`, and preserving saved annotations).
 
 - Fix Node 24 `SIGABRT` in `AutonomyVerificationRunner` under `nono` by piping stdout/stderr into `output.log` instead of passing an ungranted log file descriptor, and classify verification environment crashes separately from `testsFailed` without burning worker attempts or looping.

@@ -49,7 +49,7 @@ struct ScheduledBrowserImportEditor: View {
                 profiles = try await Task.detached { try ChromeCookieSource.profiles() }.value
                 if !profiles.contains(where: { $0.id == selection }) { selection = profiles.first?.id ?? "" }
             } catch {
-                self.error = L10n.text("Не удалось прочитать список профилей Chrome.", "Could not read the Chrome profile list.")
+                self.error = (error as? ChromeCookieError ?? .unavailable).localizedDescription
             }
         }
     }

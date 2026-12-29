@@ -111,10 +111,20 @@ struct ChromeCookieImportView: View {
 
     private func loadProfiles() {
         loading = true; error = nil; result = nil
+        receipt = nil; automaticPolicy = nil; sharedPolicy = nil
         Task {
             defer { loading = false }
             do {
                 profiles = try await Task.detached { try ChromeCookieSource.profiles() }.value
+            } catch {
+                profiles = []; selection = ""
+                AppLog.browser.error("Chrome profile list was not loaded: \(String(describing: error), privacy: .public)")
+                self.error = (error as? ChromeCookieError ?? .unavailable).localizedDescription
+                return
+            }
+            // A failure below concerns this chat's saved data, so the Chrome profile list stays usable:
+            // an unconfirmed permission can only be repaired by enabling it again here.
+            do {
                 sharedPolicy = try ChromeSessionImportPolicy.loadShared()
                 if let environment = try BrowserEnvironmentStore.existingEnvironment(session: session) {
                     receipt = try ChromeCookieImportReceipt.last(environment: environment)
@@ -125,13 +135,14 @@ struct ChromeCookieImportView: View {
                     automaticAllChats = automaticPolicy == nil
                     if !current.coversAnySite { automaticSite = current.site }
                 }
-                let preferred = automaticPolicy?.profile ?? sharedPolicy?.profile ?? lastProfile
-                selection = profiles.contains(where: { $0.id == preferred }) ? preferred : profiles.first?.id ?? ""
-                if profiles.isEmpty { error = L10n.text("Профили обычного Google Chrome не найдены.", "No regular Google Chrome profiles were found.") }
             } catch {
-                profiles = []; selection = ""
-                self.error = (error as? ChromeCookieError ?? .unavailable).localizedDescription
+                self.error = (error as? BrowserProfileError)?.localizedDescription ?? (error as? ChromeCookieError)?.localizedDescription ??
+                    L10n.text("Не удалось прочитать сохранённые данные браузера этого чата.", "Could not read this chat's saved browser data.")
+                AppLog.browser.error("Saved browser data of the chat was not loaded: \(error.localizedDescription, privacy: .public)")
             }
+            let preferred = automaticPolicy?.profile ?? sharedPolicy?.profile ?? lastProfile
+            selection = profiles.contains(where: { $0.id == preferred }) ? preferred : profiles.first?.id ?? ""
+            if profiles.isEmpty { error = L10n.text("Профили обычного Google Chrome не найдены.", "No regular Google Chrome profiles were found.") }
         }
     }
 

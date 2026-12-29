@@ -191,6 +191,19 @@ private func emptySnapshotRoot() throws -> URL {
     }
 }
 
+@Test func chromeProfileListFailuresNameTheirCause() throws {
+    let root = try temporaryCookies()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("Local State")
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+    #expect(throws: ChromeCookieError.accessDenied) { try ChromeCookieSource.profiles(root: root) }
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    try Data("{".utf8).write(to: file)
+    #expect(throws: ChromeCookieError.profileListDamaged) { try ChromeCookieSource.profiles(root: root) }
+    try FileManager.default.removeItem(at: file)
+    #expect(throws: ChromeCookieError.profileListMissing) { try ChromeCookieSource.profiles(root: root) }
+}
+
 @Test func chromeUnknownSchemaAndSymlinkFailClosed() throws {
     let root = try temporaryCookies(), other = try temporaryCookies()
     defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: other) }
@@ -231,7 +244,8 @@ private func emptySnapshotRoot() throws -> URL {
 
 @Test func chromeImportErrorsProvideBothLanguagesWithoutSecretValues() {
     let errors: [ChromeCookieError] = [.sourceRunning, .unavailable, .invalidProfile, .unsupportedSchema, .keychain, .sourceChanged, .tooLarge,
-                                     .browserBusy, .destinationRunning, .uncertain, .connection, .missingEnvironment, .empty]
+                                     .browserBusy, .destinationRunning, .uncertain, .connection, .missingEnvironment, .empty,
+                                     .accessDenied, .profileListMissing, .profileListDamaged]
     for error in errors {
         #expect(!error.message(language: .russian).isEmpty)
         #expect(!error.message(language: .english).isEmpty)

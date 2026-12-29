@@ -11,12 +11,17 @@ public enum ChromeCookieError: Error, LocalizedError, Sendable {
     case unsignedPolicy
     /// This site was imported into this chat browser within the last hour, or too many sites were.
     case recentlyImported, importLimit
+    /// Chrome's `Local State`, the source of the profile list, was refused by macOS, is absent or cannot be parsed.
+    case accessDenied, profileListMissing, profileListDamaged
 
     public var errorDescription: String? { message(language: L10n.language) }
     public func message(language: AppLanguage) -> String {
         switch self {
         case .sourceRunning: return L10n.text("Chrome не дал прочитать файл cookies. Заверши обычный Google Chrome через Cmd+Q и повтори импорт.", "Chrome did not allow reading its cookie file. Quit regular Google Chrome with Cmd+Q, then import again.", language: language)
         case .unavailable: return L10n.text("Не удалось прочитать cookies выбранного профиля Chrome.", "Could not read cookies from the selected Chrome profile.", language: language)
+        case .accessDenied: return L10n.text("macOS не разрешила Switchboard прочитать данные Google Chrome. Проверь доступ Switchboard в «Системные настройки» → «Конфиденциальность и безопасность», затем перезапусти Switchboard.", "macOS did not allow Switchboard to read Google Chrome data. Check Switchboard's access in System Settings → Privacy & Security, then restart Switchboard.", language: language)
+        case .profileListMissing: return L10n.text("Список профилей Google Chrome не найден. Установи обычный Google Chrome, запусти его один раз и обнови список профилей.", "The Google Chrome profile list was not found. Install regular Google Chrome, open it once, then refresh the profile list.", language: language)
+        case .profileListDamaged: return L10n.text("Список профилей Google Chrome (файл Local State) повреждён или имеет неподдерживаемый формат.", "The Google Chrome profile list (the Local State file) is damaged or has an unsupported format.", language: language)
         case .recentlyImported: return L10n.text("Сессию этого сайта уже импортировали в браузер чата за последний час. Повторного импорта не будет: проверь вход на странице.", "This site's session was already imported into the chat browser within the last hour. It will not be imported again: check sign-in on the page.", language: language)
         case .importLimit: return L10n.text("За последний час в браузер чата импортировали сессии слишком многих сайтов. Новый импорт будет доступен позже.", "Too many sites were imported into the chat browser within the last hour. A new import will be available later.", language: language)
         case .unsignedPolicy: return L10n.text("Разрешение на импорт не подтверждено приложением. Включи его заново в Браузер → Импортировать только cookies.", "The import permission was not confirmed by the app. Enable it again in Browser → Import cookies only.", language: language)
@@ -97,8 +102,14 @@ public enum ChromeCookieSource {
     }
     public static func profiles(root: URL = directory) throws -> [ChromeCookieProfile] {
         let file = try checked("Local State", root: root)
-        guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 4 * 1024 * 1024,
-              let data = try? Data(contentsOf: file), let json = try? JSONDecoder().decode(JSONValue.self, from: data) else { throw ChromeCookieError.unavailable }
+        let data: Data
+        do {
+            guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 4 * 1024 * 1024 else { throw ChromeCookieError.profileListDamaged }
+            data = try Data(contentsOf: file)
+        } catch CocoaError.fileReadNoPermission { throw ChromeCookieError.accessDenied
+        } catch CocoaError.fileReadNoSuchFile { throw ChromeCookieError.profileListMissing
+        } catch { throw error as? ChromeCookieError ?? .unavailable }
+        guard let json = try? JSONDecoder().decode(JSONValue.self, from: data) else { throw ChromeCookieError.profileListDamaged }
         return try json["profile"]["info_cache"].object.keys.filter(profileID).sorted().compactMap { id in
             let folder = try checked(id, root: root)
             guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
