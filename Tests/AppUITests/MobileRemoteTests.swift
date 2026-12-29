@@ -40,9 +40,11 @@ import AppCore
 }
 
 @Test @MainActor func remoteHostPublishesRarelyUntilAPhoneAppearsAndForAnHourAfterIt() throws {
-    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: file) }
-    let host = MobileRemoteHost(setupFile: file)
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let file = folder.appendingPathComponent("setup.json"), config = folder.appendingPathComponent("mobile-remote.json")
+    let host = MobileRemoteHost(setupFile: file, configFile: config)
     let start = Date()
     // Defaults: quiet publishing on, 30 minutes between updates while no phone was seen.
     #expect(host.quietPublishing && host.quietIntervalMinutes == 30)
@@ -64,14 +66,13 @@ import AppCore
     host.quietPublishing = false
     #expect(host.publicationDelay(now: start.addingTimeInterval(9 * 3600)) == .seconds(1))
     // Settings persist in the host's configuration and reload; unknown intervals fall back to the default.
-    let reloaded = MobileRemoteHost(setupFile: file)
+    let reloaded = MobileRemoteHost(setupFile: file, configFile: config)
     #expect(!reloaded.quietPublishing && reloaded.quietIntervalMinutes == 10)
     reloaded.quietPublishing = true
-    let config = Locations.root.appendingPathComponent("mobile-remote.json")
     var json = try JSONSerialization.jsonObject(with: Data(contentsOf: config)) as! [String: Any]
     json["quietIntervalMinutes"] = 7
     try JSONSerialization.data(withJSONObject: json).write(to: config)
-    let fallback = MobileRemoteHost(setupFile: file)
+    let fallback = MobileRemoteHost(setupFile: file, configFile: config)
     #expect(fallback.quietPublishing && fallback.quietIntervalMinutes == 30)
     fallback.quietIntervalMinutes = 30; fallback.quietPublishing = true
 }
