@@ -89,6 +89,7 @@ function sameChatViewState(key: string) {
       a.macs === b.macs &&
       a.receipts === b.receipts &&
       a.outgoing === b.outgoing &&
+      a.settledCreations === b.settledCreations &&
       a.undelivered === b.undelivered &&
       a.inFlight === b.inFlight &&
       a.chatErrors === b.chatErrors &&
@@ -114,7 +115,7 @@ export function ChatView({ engine, state: stateProp, device, chatID, covered = f
   if (!chat) {
     const creation = pendingCreations(state, device).find((command) => command.chat === chatID)
       ?? state.commands.find((command) => command.chat === chatID && state.own.has(command.id))
-      ?? chatOutgoing(state, key)[0]?.command
+      ?? chatOutgoing(state, key).map((item) => ({ ...item.command, status: item.status }))[0]
     return (
       <section className="chat">
         <Toolbar title={(creation && displayPastedTexts(creation.text).split('\n')[0].slice(0, 80)) || s('newChat')} subtitle={findProject(device, creation?.project)?.name} />
@@ -124,8 +125,9 @@ export function ChatView({ engine, state: stateProp, device, chatID, covered = f
               {creation ? (
                 <>
                   <Message message={{ id: creation.id, role: 'user', text: displayPastedTexts(creation.text), truncated: false, full: true }} />
-                  {creation.status === 'rejected'
+                  {creation.status === 'rejected' || creation.status === 'uncertain'
                     ? <p className={'status-line ' + statusTone(creation.status)}>{commandStatusText(creation)}</p>
+                    : state.settledCreations.has(creation.id) ? <p className="transcript-note">{s('chatNoLongerListed')}</p>
                     : <div className="working-row" role="status"><span className="pulse-dot" aria-hidden="true" /><span className="working-text">{s('chatStarting')}</span></div>}
                 </>
               ) : <p className="transcript-note">{s('chatMissing')}</p>}

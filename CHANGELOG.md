@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fix Switchboard Web showing "The chat is starting on the Mac" forever: a new chat that already replied now appears even when its updates were lost, and one that was archived or closed says so.
+
 - `/cross-review` reviewers can now check a plan against the project: they run inside the external boundary with read-only project files (Claude, Antigravity) and `list_backlog`, or without tools when the boundary is unavailable, and also check that plan steps are cohesive vertical slices against a wider checklist; a layout guard keeps `ViewThatFits` away from cards that hold state.
 
 - Verification runs independent checks in parallel, and `verify-project.py submit-commits --range <base>..<tip>` verifies a stack of commits in one batch and publishes each as its own commit.

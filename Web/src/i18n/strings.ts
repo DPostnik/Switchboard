@@ -135,6 +135,7 @@ export const strings = {
   imageMessagePreview: ['Изображение', 'Image'],
   chatMissing: ['Чат не найден. Возможно, он истёк в облаке или закрыт на Mac.', 'Chat not found. It may have expired in the cloud or been closed on the Mac.'],
   chatStarting: ['Чат запускается на Mac. Он появится здесь через несколько секунд.', 'The chat is starting on the Mac. It will appear here in a few seconds.'],
+  chatNoLongerListed: ['Mac создал этот чат, но его уже нет в списке. Скорее всего, чат в архиве или закрыт.', 'The Mac created this chat, but no longer lists it. It was most likely archived or closed.'],
   you: ['Ты', 'You'],
   coordinator: ['Координатор', 'Coordinator'],
   coordinatorAutoReply: ['Авто-ответ координатора', 'Coordinator auto-reply'],

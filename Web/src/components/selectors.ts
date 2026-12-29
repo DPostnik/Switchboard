@@ -16,7 +16,7 @@ export function pendingCreations(state: EngineState, device: RemoteDevice): Remo
   return candidates.filter((command) => {
     if (seen.has(command.id) || !createsChat(command) || command.device.toLowerCase() !== device.id.toLowerCase()) return false
     seen.add(command.id)
-    return !listed.has(command.chat) && command.status !== 'rejected' && command.status !== 'uncertain'
+    return !listed.has(command.chat) && !state.settledCreations.has(command.id) && command.status !== 'rejected' && command.status !== 'uncertain'
   })
 }
 

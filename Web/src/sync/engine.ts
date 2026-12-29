@@ -4,7 +4,7 @@ import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js'
 import type { Bilingual } from '../i18n'
 import { fetchOriginal, prepareUpload, uploadAttachment, type AttachmentUpload } from '../protocol/attachment'
 import { RemoteAPI, RemoteError } from '../protocol/api'
-import { commands, newCommandID, queueRemovePrefix, validateCommand } from '../protocol/commands'
+import { commands, createsChat, newCommandID, queueRemovePrefix, validateCommand } from '../protocol/commands'
 import {
   MAX_VOICE_BASE64_LENGTH,
   MAX_VOICE_SEQUENCE,
@@ -93,6 +93,8 @@ export interface EngineState {
   receipts: Receipts
   /** Messages sent from this browser that the published transcript does not settle yet, oldest first. */
   outgoing: readonly Outgoing[]
+  /** Creation commands that no longer wait for their chat: the Mac listed it, or a later read did not find it. */
+  settledCreations: ReadonlySet<string>
   /** Receipts the cloud lookup did not find after their send had ended. */
   undelivered: ReadonlySet<string>
   /** Chat or creation keys with a submission in flight. */
@@ -156,6 +158,8 @@ const checkWindowMs = 15_000
 /** On a connected channel a present Mac shows up within this time. */
 const checkSettleMs = 3000
 const restoredResultMs = 4000
+/** The Mac publishes its chat list right after it reports a command as done; a list read later than this without the chat means it is archived or closed. */
+export const creationListingMs = 30_000
 /** "Checked just now" is not shown longer than this. */
 const unreachableResultMs = 60_000
 const webDebounce = 300
@@ -291,6 +295,10 @@ export class Engine {
   private checkDevice: string | null = null
   private checkTimer: ReturnType<typeof setTimeout> | null = null
   private settleTimer: ReturnType<typeof setTimeout> | null = null
+  /** Creations that wait for their chat -> when the Mac was first known to have run them. */
+  private creationWaits = new Map<string, number | null>()
+  private creationTimer: ReturnType<typeof setTimeout> | null = null
+  private creationStep = 0
   private resultTimer: ReturnType<typeof setTimeout> | null = null
   private generation = 0
   private work = new SerialWork()
@@ -348,7 +356,7 @@ export class Engine {
     const outgoing = parseOutgoing(sent)
     this.state = {
       connection: 'stopped', error: null, checkingConnection: false, checkResult: null, synced: false, devices: [], commands: [], own: new Set(outgoing.map((item) => item.command.id)), macs: new Map(),
-      receipts: Receipts.parse(stored), outgoing, undelivered: new Set(), inFlight: new Set(), chatErrors: {}, web: {}, lastActive: {}, webTables: null,
+      receipts: Receipts.parse(stored), outgoing, settledCreations: new Set(), undelivered: new Set(), inFlight: new Set(), chatErrors: {}, web: {}, lastActive: {}, webTables: null,
       readCompletions: {}, voice: idleVoice, live: {},
     }
   }
@@ -364,10 +372,83 @@ export class Engine {
   private set(patch: Partial<EngineState>): void {
     const next = { ...this.state, ...patch }
     if (patch.outgoing || patch.commands || patch.devices || patch.web) next.outgoing = settledOutgoing(next)
+    if (patch.commands || patch.devices || patch.receipts || patch.outgoing || patch.settledCreations) this.followCreations(next)
     const save = next.outgoing !== this.state.outgoing || (next.receipts !== this.state.receipts && next.outgoing.length > 0)
     this.state = next
     if (save) this.saveOutgoing()
     for (const listener of this.listeners) listener()
+  }
+
+  // MARK: New chats
+
+  /** Settles creations whose chat is listed and keeps the others under observation. The Mac stops listing an archived
+   *  chat, so an unlisted chat is not always one that is still starting. Changes `next` before it is published. */
+  private followCreations(next: EngineState): void {
+    const creations = new Map<string, Pick<RemoteCommand, 'id' | 'device' | 'chat' | 'kind' | 'status'>>()
+    for (const command of next.receipts.commands) creations.set(command.id, command)
+    for (const { command, status } of next.outgoing) creations.set(command.id, { ...command, status })
+    for (const command of next.commands) if (next.own.has(command.id)) creations.set(command.id, command)
+    const settled = new Set(next.settledCreations)
+    const gone = new Set<string>()
+    const waits = new Map<string, number | null>()
+    let progressed = false
+    for (const command of creations.values()) {
+      const { id, status } = command
+      if (!createsChat(command)) continue
+      const device = next.devices.find((value) => value.id.toLowerCase() === command.device.toLowerCase())
+      if (device?.snapshot.chats.some((chat) => chat.id === command.chat)) settled.add(id)
+      else if (settled.has(id)) gone.add(id)
+      else if (['pending', 'claimed', 'submitted'].includes(status)) {
+        const known = this.creationWaits.get(id)
+        const ran = status === 'submitted' ? known ?? Date.now() : null
+        if (known === undefined || known !== ran) progressed = true
+        waits.set(id, ran)
+      }
+    }
+    if (settled.size !== next.settledCreations.size) next.settledCreations = settled
+    // Without its stored copy, a reloaded page does not wait for the chat again.
+    if (next.outgoing.some((item) => gone.has(item.command.id))) next.outgoing = next.outgoing.filter((item) => !gone.has(item.command.id))
+    this.creationWaits = waits
+    if (progressed || !waits.size) {
+      this.clearCreationTimer()
+      this.creationStep = 0
+    }
+    if (waits.size && !this.creationTimer) this.scheduleCreationCheck()
+  }
+
+  private clearCreationTimer(): void {
+    if (this.creationTimer) clearTimeout(this.creationTimer)
+    this.creationTimer = null
+  }
+
+  /** Broadcasts can be lost on a channel that looks connected, so a waiting creation is read again with growing pauses. */
+  private scheduleCreationCheck(): void {
+    if (this.stopped) return
+    const delay = probeBackoffMs[Math.min(this.creationStep, probeBackoffMs.length - 1)]!
+    this.creationTimer = setTimeout(() => {
+      this.creationTimer = null
+      this.creationStep += 1
+      this.scheduleCreationCheck()
+      // A hidden or offline page reads everything when it is back.
+      if (document.visibilityState === 'hidden' || navigator.onLine === false || ['signedOut', 'failed'].includes(this.state.connection)) return
+      for (const device of this.state.devices) {
+        const waiting = [...this.state.receipts.commands, ...this.state.outgoing.map((item) => item.command), ...this.state.commands]
+          .filter((command) => this.creationWaits.has(command.id) && command.device.toLowerCase() === device.id.toLowerCase())
+        if (!waiting.length) continue
+        this.dirtyDevices.add(device.id)
+        waiting.forEach((command) => this.dirtyCommands.add(command.id))
+      }
+      this.requestUpdates()
+    }, delay)
+  }
+
+  /** After a read of `devices` that began at `started`: a chat the Mac created well before and does not list is archived or closed. */
+  private settleUnlistedCreations(started: number, devices: ReadonlySet<string>): void {
+    const ended = this.state.commands.filter((command) => {
+      const ran = this.creationWaits.get(command.id)
+      return ran != null && started - ran >= creationListingMs && devices.has(command.device.toLowerCase())
+    })
+    if (ended.length) this.set({ settledCreations: new Set([...this.state.settledCreations, ...ended.map((command) => command.id)]) })
   }
 
   // MARK: Connection
@@ -434,6 +515,9 @@ export class Engine {
     for (const timer of [...this.webTimers.values(), ...this.activeTimers.values()]) clearTimeout(timer)
     this.webTimers.clear()
     this.activeTimers.clear()
+    this.clearCreationTimer()
+    this.creationWaits.clear()
+    this.creationStep = 0
     this.sentReads.clear()
     this.prefetchQueue.length = 0
     this.prefetchActiveKey = null
@@ -900,11 +984,15 @@ export class Engine {
 
   private async applyChanges(): Promise<void> {
     const ticket = this.generation
+    const started = Date.now()
+    const readDevices = new Set<string>()
     if (this.needsFullSync) {
       this.needsFullSync = false
       await this.synchronize()
+      for (const device of this.state.devices) readDevices.add(device.id.toLowerCase())
     }
     const deviceIDs = [...this.dirtyDevices]
+    for (const id of deviceIDs) readDevices.add(id.toLowerCase())
     this.dirtyDevices.clear()
     const commandIDs = [...this.dirtyCommands]
     this.dirtyCommands.clear()
@@ -952,6 +1040,7 @@ export class Engine {
       this.set({ commands })
     }
     this.resolveDelivery()
+    this.settleUnlistedCreations(started, readDevices)
     if (this.state.commands.length > 600) this.set({ commands: this.state.commands.slice(0, 600) })
     const connection = this.connectionAfterRead()
     if (this.state.connection !== connection) {
@@ -1670,9 +1759,9 @@ export class Engine {
     this.setChatError(key, describeError(error))
   }
 
-  /** A receipt is resolved once the queue reports its command, whatever its status. */
+  /** A receipt is resolved once the queue reports its command, whatever its status, or the Mac lists the chat it created. */
   private resolveDelivery(): void {
-    const { receipts, removed } = this.state.receipts.resolve(this.state.commands.map((command) => command.id))
+    const { receipts, removed } = this.state.receipts.resolve([...this.state.commands.map((command) => command.id), ...this.state.settledCreations])
     if (!removed.length) return
     try {
       this.saveReceipts(receipts)

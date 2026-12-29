@@ -43,6 +43,7 @@ function sameSidebarState(a: EngineState, b: EngineState): boolean {
       a.commands === b.commands &&
       a.own === b.own &&
       a.receipts === b.receipts &&
+      a.settledCreations === b.settledCreations &&
       a.lastActive === b.lastActive &&
       a.readCompletions === b.readCompletions
     )
@@ -115,7 +116,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   const hiddenProjects = useMemo(() => projects.filter((project) => project.hidden === true), [projects])
   const hiddenOpen = expansion[hiddenSectionID] ?? false
   const quietOpen = expansion[quietSectionID] ?? false
-  const pending = useMemo(() => (device ? pendingCreations(state, device) : noCreations), [device, state.commands, state.own, state.receipts])
+  const pending = useMemo(() => (device ? pendingCreations(state, device) : noCreations), [device, state.commands, state.own, state.receipts, state.settledCreations])
   const canCreate = projects.some((project) => project.canUseWeb === true && project.canCreateChat !== false)
   const anyWeb = projects.some((project) => project.canUseWeb === true)
   const chatsByProject = useMemo(() => {

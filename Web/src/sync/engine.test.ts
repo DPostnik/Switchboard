@@ -3,12 +3,14 @@
 import 'fake-indexeddb/auto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { pendingCreations } from '../components/selectors'
+import { RemoteError } from '../protocol/api'
 import { mergeLive } from '../protocol/live'
 import { mergeTranscript } from '../protocol/messages'
 import { commands } from '../protocol/commands'
-import { chatKey } from '../protocol/receipts'
+import { chatKey, creationKey } from '../protocol/receipts'
 import type { RemoteChat, RemoteCommand, RemoteDevice, WebMessage } from '../protocol/types'
-import { Engine } from './engine'
+import { Engine, creationListingMs } from './engine'
 import {
   CACHE_MAX_BYTES,
   CACHE_MAX_CHATS,
@@ -105,6 +107,7 @@ interface MockHarness {
   setNextWebStatus(status: number | null): void
   broadcastWebChanged(): void
   broadcastDeviceChanged(deviceID?: string): void
+  broadcastCommandChanged(id: string): void
   /** The channel's Presence state changed. */
   presence(state: Record<string, unknown[]>): void
   /** A `live` packet from the Mac. */
@@ -354,6 +357,9 @@ function createMockSupabase(
     },
     broadcastDeviceChanged(deviceID = DEVICE) {
       broadcastHandler?.({ payload: { entity: 'device', device: deviceID } })
+    },
+    broadcastCommandChanged(id) {
+      broadcastHandler?.({ payload: { entity: 'command', device: DEVICE, id } })
     },
     presence(state) {
       presenceState = state
@@ -687,6 +693,119 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
     expect(engine.getState().outgoing.map((item) => item.status)).toEqual(['submitted'])
     expect(submitted).toEqual([sent!.id])
     engine.stop()
+  })
+
+  describe('a chat that is still starting', () => {
+    async function openCreation() {
+      const { mock, engine } = await openIdle(macMeta)
+      const stored = new Map<string, RemoteCommand>()
+      engine.api.submit = async (command) => { stored.set(command.id, command) }
+      engine.api.command = async (id) => stored.get(id) ?? null
+      engine.api.commands = async () => [...stored.values()]
+      const creation = (await engine.perform((owner) => commands.create({ owner, device: DEVICE, project: PROJECT }, 'Build it', { model: 'm' })))!
+      await settle()
+      const base = makeDevice(1, false)
+      const replied: RemoteChat = { ...base.snapshot.chats[0]!, id: creation.chat, messages: [{ id: 'a', role: 'assistant', text: 'Done' }] }
+      return {
+        mock, engine, creation, stored,
+        finish: () => stored.set(creation.id, { ...creation, status: 'submitted' }),
+        list: (listed: boolean, revision = 2) => mock.setDevices([{ ...base, revision, snapshot: { ...base.snapshot, chats: listed ? [replied] : [] } }]),
+        waiting: () => pendingCreations(engine.getState(), engine.getState().devices[0]!).length === 1,
+        reply: () => engine.getState().devices[0]!.snapshot.chats.find((chat) => chat.id === creation.chat)?.messages[0]?.text,
+      }
+    }
+
+    it.each(['CLOSED', 'CHANNEL_ERROR'])('appears after a %s channel comes back when the Mac replied meanwhile', async (status) => {
+      const { mock, engine, finish, list, waiting, reply } = await openCreation()
+      expect(waiting()).toBe(true)
+      mock.channelStatus(status)
+      finish()
+      list(true)
+      // The engine replaces a closed channel; the client joins a failed one again by itself.
+      if (status === 'CHANNEL_ERROR') mock.channelStatus('SUBSCRIBED')
+      await settle(2000)
+      expect(mock.connections.opened).toBe(status === 'CLOSED' ? 2 : 1)
+      expect([engine.getState().connection, waiting(), reply()]).toEqual(['connected', false, 'Done'])
+      engine.stop()
+    })
+
+    it('stops waiting after a reconnect when the Mac replied and archived it meanwhile', async () => {
+      const { mock, engine, creation, finish, list, waiting } = await openCreation()
+      mock.channelStatus('CLOSED')
+      finish()
+      list(false)
+      await settle(2000)
+      expect(waiting()).toBe(true)
+      await settle(creationListingMs)
+      expect(waiting()).toBe(false)
+      expect(engine.getState().settledCreations.has(creation.id)).toBe(true)
+      engine.stop()
+
+      const reloaded = new Engine(mock.client, OWNER)
+      expect(reloaded.getState().own.size).toBe(0)
+      expect(reloaded.getState().receipts.commands).toEqual([])
+    })
+
+    it('appears without any broadcast on a channel that looks connected', async () => {
+      const { engine, finish, list, waiting, reply } = await openCreation()
+      finish()
+      list(true)
+      await settle(creationListingMs - 1000)
+      expect(waiting()).toBe(true)
+      await settle(1500)
+      expect([waiting(), reply()]).toEqual([false, 'Done'])
+      engine.stop()
+    })
+
+    it('is not given up while the list cannot be read', async () => {
+      const { mock, engine, creation, finish, list, waiting, reply } = await openCreation()
+      finish()
+      mock.broadcastCommandChanged(creation.id)
+      await settle()
+      const { changes, devices } = engine.api
+      engine.api.changes = engine.api.devices = async () => { throw new RemoteError('request') }
+      await settle(creationListingMs * 3)
+      expect(waiting()).toBe(true)
+      Object.assign(engine.api, { changes, devices })
+      list(true)
+      await settle(creationListingMs * 2)
+      expect([waiting(), reply()]).toEqual([false, 'Done'])
+      engine.stop()
+    })
+
+    it('is read with growing pauses, not while hidden and not once it is listed', async () => {
+      const { engine, list, waiting } = await openCreation()
+      const read = vi.spyOn(engine.api, 'changes')
+      await settle(211_000)
+      expect(read).toHaveBeenCalledTimes(3)
+      setVisibility('hidden')
+      await settle(300_000)
+      expect(read).toHaveBeenCalledTimes(3)
+      setVisibility('visible')
+      await settle()
+      list(true, 3)
+      await settle(121_000)
+      expect(waiting()).toBe(false)
+      read.mockClear()
+      await settle(600_000)
+      expect(read).not.toHaveBeenCalled()
+      engine.stop()
+    })
+
+    it('clears an unconfirmed creation once the Mac lists its chat', async () => {
+      const { mock, engine } = await openIdle(macMeta)
+      let id = ''
+      engine.api.submit = async (command) => { id = command.id; throw new RemoteError('uncertain') }
+      await engine.perform((owner) => commands.create({ owner, device: DEVICE, project: PROJECT }, 'Build it', { model: 'm' }))
+      await settle()
+      expect(engine.isBlocked(creationKey(DEVICE, PROJECT))).toBe(true)
+      const base = makeDevice(1, false)
+      mock.setDevices([{ ...base, revision: 2, snapshot: { ...base.snapshot, chats: [{ ...base.snapshot.chats[0]!, id: 'web:' + id }] } }])
+      await settle(creationListingMs + 100)
+      expect(engine.isBlocked(creationKey(DEVICE, PROJECT))).toBe(false)
+      expect(pendingCreations(engine.getState(), engine.getState().devices[0]!)).toEqual([])
+      engine.stop()
+    })
   })
 
   async function openRunningChat() {

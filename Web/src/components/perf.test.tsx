@@ -70,6 +70,7 @@ function makeState(device: RemoteDevice, messages: WebMessage[]): EngineState {
     macs: new Map([[DEVICE_ID, null]]),
     receipts: new Receipts(),
     outgoing: [],
+    settledCreations: new Set(),
     undelivered: new Set(),
     inFlight: new Set(),
     chatErrors: {},

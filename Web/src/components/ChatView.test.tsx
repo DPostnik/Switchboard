@@ -6,10 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
 import { s } from '../i18n/strings'
 import { mergeTranscript } from '../protocol/messages'
+import { commands } from '../protocol/commands'
 import type { RemoteChat, RemoteCommand, RemoteDevice } from '../protocol/types'
-import { Engine } from '../sync/engine'
+import { Engine, creationListingMs } from '../sync/engine'
 import { ChatView } from './ChatView'
 import { imageRefHash } from './markdown'
+import { pendingCreations } from './selectors'
 import type { ThemeController } from './theme'
 import { WorkspaceShell } from './Workspace'
 
@@ -130,6 +132,89 @@ describe('restoring a chat from an archive-search answer', () => {
     await press()
     expect([...stored.values()].map((command) => [command.kind, command.chat])).toEqual([['restore', prefix + archived]])
     expect(button().textContent).toBe(s('opening'))
+  })
+})
+
+describe('a chat created from this page', () => {
+  let stored: Map<string, RemoteCommand>, chats: RemoteChat[], engine: Engine, root: Root, container: HTMLElement
+  let creation: RemoteCommand
+
+  const sync = () => act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+  const render = () => act(async () =>
+    root.render(<ChatView engine={engine} device={engine.getState().devices[0]} chatID={creation.chat} onOpen={() => {}} />))
+  const refresh = async (status?: string) => {
+    if (status) stored.set(creation.id, { ...creation, status })
+    await sync()
+    await render()
+  }
+  const starting = () => container.textContent!.includes(s('chatStarting'))
+  const inSidebar = () => pendingCreations(engine.getState(), engine.getState().devices[0]).length
+
+  beforeEach(async () => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    vi.useFakeTimers()
+    localStorage.clear()
+    setLanguage('en')
+    stored = new Map()
+    chats = []
+    engine = testEngine(() => chats, stored)
+    // The engine reads by itself here.
+    delete (engine as unknown as { requestUpdates?: unknown }).requestUpdates
+    engine.api.changes = async () => {
+      const [device] = await engine.api.devices()
+      return { device: { ...device, snapshot: { ...device.snapshot, chats: [] } }, chats, order: chats.map((value) => value.id) }
+    }
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+    await sync()
+    await act(async () => { creation = (await engine.perform((id) => commands.create({ owner: id, device: deviceID, project }, 'Build it', { model: 'm' })))! })
+    await render()
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove(); engine.stop(); vi.useRealTimers() })
+
+  it('stops waiting as soon as a chat that was listed leaves the list', async () => {
+    expect([starting(), inSidebar()]).toEqual([true, 1])
+    chats = [chat(creation.chat, 'Done')]
+    await refresh('submitted')
+    expect(container.textContent).toContain('Done')
+    chats = []
+    await refresh()
+    expect([starting(), inSidebar()]).toEqual([false, 0])
+    expect(container.textContent).toContain(s('chatNoLongerListed'))
+  })
+
+  it('stops waiting for a created chat that this page never saw listed', async () => {
+    await refresh('submitted')
+    expect([starting(), inSidebar()]).toEqual([true, 1])
+    await act(() => vi.advanceTimersByTimeAsync(creationListingMs + 100))
+    expect([starting(), inSidebar()]).toEqual([false, 0])
+    expect(container.textContent).toContain(s('chatNoLongerListed'))
+    expect(engine.getState().outgoing).toEqual([])
+
+    chats = [chat(creation.chat, 'Late answer')]
+    await refresh()
+    expect(container.textContent).toContain('Late answer')
+  })
+
+  it('shows the reply when the broadcasts about the chat were lost', async () => {
+    stored.set(creation.id, { ...creation, status: 'submitted' })
+    chats = [chat(creation.chat, 'Already answered')]
+    await act(() => vi.advanceTimersByTimeAsync(creationListingMs + 100))
+    await render()
+    expect(container.textContent).toContain('Already answered')
+    expect([starting(), inSidebar()]).toEqual([false, 0])
+  })
+
+  it('keeps waiting while the Mac has not run the command', async () => {
+    await refresh('claimed')
+    await act(() => vi.advanceTimersByTimeAsync(creationListingMs * 10))
+    expect([starting(), inSidebar()]).toEqual([true, 1])
+  })
+
+  it('shows an unknown outcome instead of waiting', async () => {
+    await refresh('uncertain')
+    expect(starting()).toBe(false)
+    expect(container.textContent).toContain(s('statusUncertain'))
   })
 })
 
