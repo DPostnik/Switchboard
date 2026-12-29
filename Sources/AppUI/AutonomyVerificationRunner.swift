@@ -295,6 +295,12 @@ enum AutonomyGit {
     /// Shared SwiftPM cache checked before seeding a per-run cache from the repository's `.build/repositories`.
     var swiftPMCache = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/org.swift.swiftpm", isDirectory: true)
     private var preparedCopies: [String: String] = [:]
+    /// Warm checkouts with fixed paths: SwiftPM builds everything again when the path of a package changes.
+    var verifySlotsRoot = AutonomyVerificationRunner.defaultCacheRoot().appendingPathComponent("autonomy-verify-slots", isDirectory: true)
+    /// After this time without a free slot the check runs in a cold copy.
+    var verifySlotWaitTimeout: TimeInterval = 30
+    /// Slots in which a process may still write. They stay locked until the app ends.
+    private static var abandonedLeases: [VerifySlotLease] = []
 
     init(model: WorkspaceModel, project: @escaping () -> Project?) { self.model = model; self.project = project }
 
@@ -539,10 +545,11 @@ enum AutonomyGit {
         } catch { throw .files(error.localizedDescription) }
     }
     static func extract(_ paths: [String], of commit: String, from repository: String, to folder: URL) async throws(AutonomyVerificationFailure) {
-        let archive = try await AutonomyGit.run(["archive", "--format=tar", commit, "--"] + paths, in: repository)
+        let archive = try await AutonomyGit.run(["--literal-pathspecs", "archive", "--format=tar", commit, "--"] + paths, in: repository)
         try createFolder(folder)
+        // With `-m` each file gets the current time, so a warm build also notices a file that returns to an older text.
         let tar = GitRunner(executable: "/usr/bin/tar", timeout: 120, passesDirectoryFlag: false)
-        guard let result = try? await tar.run(["-xf", "-"], in: folder.path, input: archive), result.succeeded else { throw .files("tar") }
+        guard let result = try? await tar.run(["-xmf", "-"], in: folder.path, input: archive), result.succeeded else { throw .files("tar") }
     }
     static let requiredScriptPaths = ["scripts", "app-identity.json"]
     static let optionalScriptPaths = ["ChatDirectoryRuntime/host_locks.py", "ChatDirectoryRuntime/host_resources.py"]
@@ -605,20 +612,21 @@ enum AutonomyGit {
     }
 
     /// Offline SwiftPM flags for isolated verification checkouts: pinned versions stay on local caches, macro plugins skip nested sandboxes.
-    static func swiftTestArguments(filter: String?, cachePath: String? = nil) -> [String] {
+    static func swiftTestArguments(filter: String?, cachePath: String? = nil, jobs: Int) -> [String] {
         var arguments = [
             "swift", "test",
             "--disable-sandbox",
             "--force-resolved-versions",
             "--disable-index-store",
             "-Xswiftc", "-Xfrontend", "-Xswiftc", "-disable-sandbox",
+            "-j", String(jobs),
         ]
         if let cachePath { arguments += ["--cache-path", cachePath] }
         if let filter { arguments += ["--filter", filter] }
         return arguments
     }
 
-    /// Seeds a per-run SwiftPM cache inside `folder` from `repository/.build/repositories` when `defaultCache` does not yet hold every dependency.
+    /// Seeds a SwiftPM cache inside `folder`, or uses the one of an earlier run there, from `repository/.build/repositories` when `defaultCache` does not yet hold every dependency.
     static func prepareOfflineSwiftPMCache(repository: String, in folder: URL, defaultCache: URL) async -> String? {
         let manager = FileManager.default
         let sourceRepos = URL(fileURLWithPath: repository).appendingPathComponent(".build/repositories", isDirectory: true)
@@ -627,6 +635,10 @@ enum AutonomyGit {
         if entries.allSatisfy({ manager.fileExists(atPath: sharedRepos.appendingPathComponent($0).path) }) { return nil }
         let cacheRoot = folder.appendingPathComponent(".swiftpm-cache", isDirectory: true)
         let targetRepos = cacheRoot.appendingPathComponent("repositories", isDirectory: true)
+        if isKind(S_IFDIR, cacheRoot.path), isKind(S_IFDIR, targetRepos.path),
+           entries.allSatisfy({ isKind(S_IFDIR, targetRepos.appendingPathComponent($0).path) }) { return cacheRoot.path }
+        // `cp` would copy into a folder that exists, and through a link the host would write somewhere else.
+        guard removeTree(cacheRoot.path) else { return nil }
         guard (try? manager.createDirectory(at: cacheRoot, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])) != nil else { return nil }
         let copy = GitRunner(executable: "/bin/cp", timeout: 120, passesDirectoryFlag: false)
         if let result = try? await copy.run(["-cR", sourceRepos.path, targetRepos.path], in: cacheRoot.path), result.succeeded {
@@ -636,27 +648,252 @@ enum AutonomyGit {
         return cacheRoot.path
     }
 
-    /// The files of the base commit with the change, without a repository.
-    private static func copy(_ candidate: AutonomyCandidate, from repository: String, to folder: URL) async throws(AutonomyVerificationFailure) {
-        try await extract([], of: candidate.baseSHA, from: repository, to: folder)
-        let patch = try await AutonomyGit.patch(from: candidate.baseSHA, to: candidate.tree, in: repository)
-        // Outside a repository `git apply` changes plain files; the ceiling keeps it from finding one above.
-        _ = try await AutonomyGit.run(["apply", "--whitespace=nowarn", "-"], in: folder.path, input: patch,
-                                      environment: ["GIT_CEILING_DIRECTORIES": folder.deletingLastPathComponent().path])
-    }
-
     func runTests(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String {
         let session = session, repository = try currentProject().path
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("autonomy-test-" + UUID().uuidString.lowercased(), isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
         let filter = try await Self.testFilter(candidate, in: repository)
-        try await Self.copy(candidate, from: repository, to: folder)
-        let cachePath = await Self.prepareOfflineSwiftPMCache(repository: repository, in: folder, defaultCache: swiftPMCache)
-        let workspace = Workspace(stage: .tests, path: folder.path, reads: [], workerID: Self.workerID())
-        let result = try await run(workspace, "/usr/bin/xcrun", Self.swiftTestArguments(filter: filter, cachePath: cachePath), timeout: Self.testTimeout, session: session)
-        guard result.status == 0 else { throw Self.failure(for: result) }
-        guard result.provesTests ?? Self.provesTests(result.log) else { throw .noTests }
-        return result.log
+        return try await withCheckout(of: candidate.tree, from: repository, session: session) { folder async throws(AutonomyVerificationFailure) in
+            let cachePath = await Self.prepareOfflineSwiftPMCache(repository: repository, in: folder, defaultCache: swiftPMCache)
+            guard let model else { throw .revoked }
+            let jobs = model.hostResources.effectiveBuildJobs(weight: 1, hardware: model.hostResourceProvider.hardwareProfile())
+            let workspace = Workspace(stage: .tests, path: folder.path, reads: [], workerID: Self.workerID())
+            let result = try await run(workspace, "/usr/bin/xcrun", Self.swiftTestArguments(filter: filter, cachePath: cachePath, jobs: jobs), timeout: Self.testTimeout, session: session)
+            guard result.status == 0 else { throw Self.failure(for: result) }
+            guard result.provesTests ?? Self.provesTests(result.log) else { throw .noTests }
+            return result.log
+        }
+    }
+
+    // MARK: - V1: verify slots
+
+    /// The exclusive use of one slot. The lock ends with `release`, with this object, or with the app.
+    final class VerifySlotLease {
+        private var descriptor: Int32
+        private init(_ descriptor: Int32) { self.descriptor = descriptor }
+        deinit { release() }
+        func release() {
+            guard descriptor >= 0 else { return }
+            flock(descriptor, LOCK_UN)
+            close(descriptor)
+            descriptor = -1
+        }
+        /// Nil when somebody else has the lock, or when the file is not a plain file of this user.
+        static func acquire(_ path: String) -> VerifySlotLease? {
+            let file = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard file >= 0 else { return nil }
+            var held = stat(), named = stat()
+            // Another file may have taken the name meanwhile; its lock would be a different one.
+            guard fstat(file, &held) == 0, held.st_mode & S_IFMT == S_IFREG, held.st_uid == getuid(), flock(file, LOCK_EX | LOCK_NB) == 0,
+                  lstat(path, &named) == 0, named.st_dev == held.st_dev, named.st_ino == held.st_ino else { close(file); return nil }
+            return VerifySlotLease(file)
+        }
+    }
+    private struct VerifySlot { let lease: VerifySlotLease, folder: URL, state: URL }
+    private struct TreeFile: Sendable { let mode: String, blob: String }
+
+    /// What the host knows about a slot. It is kept in the data folder, which is closed to the tests.
+    struct VerifySlotState: Codable, Equatable, Sendable {
+        struct File: Codable, Equatable, Sendable {
+            let blobSHA: String, mode: String
+            let size: Int64, mtimeSec: Int, mtimeNsec: Int
+            /// Code of a candidate can set the modification time back, but not these.
+            let ctimeSec: Int, ctimeNsec: Int, inode: UInt64
+            let linkTarget: String?
+
+            /// The file as it is now; nil when it has another type than in the tree.
+            init?(at path: String, blobSHA: String, mode: String) {
+                var info = stat()
+                let isLink = mode == "120000"
+                guard lstat(path, &info) == 0, info.st_mode & S_IFMT == (isLink ? S_IFLNK : S_IFREG) else { return nil }
+                self.blobSHA = blobSHA; self.mode = mode
+                size = info.st_size; mtimeSec = info.st_mtimespec.tv_sec; mtimeNsec = info.st_mtimespec.tv_nsec
+                ctimeSec = info.st_ctimespec.tv_sec; ctimeNsec = info.st_ctimespec.tv_nsec; inode = info.st_ino
+                linkTarget = isLink ? try? FileManager.default.destinationOfSymbolicLink(atPath: path) : nil
+            }
+        }
+        /// True from before a run until its end was clean; then nothing in the build folder counts.
+        var dirty: Bool
+        var files: [String: File]
+    }
+
+    private nonisolated static let slotBuildFolders = [".build", ".swiftpm-cache"], slotWebCache = ".vite-cache"
+
+    /// A sibling of a replaced data folder and never inside it, because that folder is closed to the tests.
+    static func defaultCacheRoot(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        guard let path = environment["SWITCHBOARD_DATA_ROOT"], !path.isEmpty else {
+            return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/Switchboard", isDirectory: true)
+        }
+        let data = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+        return data.deletingLastPathComponent().appendingPathComponent(data.lastPathComponent + "-caches", isDirectory: true)
+    }
+    static func verifyProjectHash(_ repository: String) -> String {
+        String(CoordinatorSentMessageRecord.sha256(URL(fileURLWithPath: repository).resolvingSymlinksInPath().path).prefix(16))
+    }
+
+    /// Runs `body` on the files of `tree`, in a free slot or, without one, in a copy that is removed afterwards.
+    private func withCheckout<Output>(of tree: String, from repository: String, session: UUID,
+                                      _ body: (URL) async throws(AutonomyVerificationFailure) -> Output) async throws(AutonomyVerificationFailure) -> Output {
+        guard let slot = try await acquireSlot(for: repository, session: session) else {
+            AppLog.lifecycle.notice("No free verify slot; the check runs in a cold copy")
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("autonomy-test-" + UUID().uuidString.lowercased(), isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            try await Self.extract([], of: tree, from: repository, to: folder)
+            return try await body(folder)
+        }
+        var mayStillRun = false
+        defer { if mayStillRun { Self.abandonedLeases.append(slot.lease) } else { slot.lease.release() } }
+        do {
+            try await Self.sync(slot, to: tree, from: repository)
+            let output = try await body(slot.folder)
+            await Self.settle(slot, wipesBuild: false)
+            return output
+        } catch {
+            mayStillRun = error == .processesAlive
+            await Self.settle(slot, wipesBuild: true, staysDirty: mayStillRun)
+            throw error
+        }
+    }
+
+    /// Nil when every slot stays in use for `verifySlotWaitTimeout`.
+    private func acquireSlot(for repository: String, session: UUID) async throws(AutonomyVerificationFailure) -> VerifySlot? {
+        let hash = Self.verifyProjectHash(repository), project = verifySlotsRoot.appendingPathComponent(hash, isDirectory: true)
+        let deadline = ContinuousClock.now + .seconds(verifySlotWaitTimeout)
+        while true {
+            guard session == self.session, !Task.isCancelled, let model else { throw .revoked }
+            try Self.makeRealFolder(verifySlotsRoot)
+            try Self.makeRealFolder(project)
+            for index in 0..<max(1, model.hostResources.maxVerifySlots) {
+                guard let lease = VerifySlotLease.acquire(project.appendingPathComponent("slot-\(index).lock").path) else { continue }
+                return VerifySlot(lease: lease, folder: project.appendingPathComponent("slot-\(index)", isDirectory: true),
+                                  state: model.autonomyWatchdog.dataFolder.appendingPathComponent("autonomy-verify-state/\(hash)/slot-\(index).state.json"))
+            }
+            guard ContinuousClock.now < deadline else { return nil }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    /// Makes the slot equal to `tree`. A file that is already right keeps its inode and time, so that the build stays warm.
+    private static func sync(_ slot: VerifySlot, to tree: String, from repository: String) async throws(AutonomyVerificationFailure) {
+        let wanted = try treeFiles(try await AutonomyGit.run(["ls-tree", "-r", "-z", tree], in: repository))
+        let folder = slot.folder, stored = readState(slot.state), known = stored?.files ?? [:]
+        // From here to the end of the run a crash of the app leaves a slot that is not trusted.
+        try createFolder(slot.state.deletingLastPathComponent())
+        try write(VerifySlotState(dirty: true, files: known), to: slot.state)
+        let purge = await Task.detached { () -> Result<[String], AutonomyVerificationFailure> in
+            do throws(AutonomyVerificationFailure) {
+                try makeRealFolder(folder)
+                guard cleanSlot(folder, wipesBuild: stored?.dirty != false) else { throw .files("verify slot") }
+                return .success(try purgeSlot(folder, wanted: wanted, known: known))
+            } catch { return .failure(error) }
+        }.value
+        let changed = try purge.get()
+        if changed.count == wanted.count {
+            try await extract([], of: tree, from: repository, to: folder)
+        } else {
+            // The system limits the length of an argument list.
+            for start in stride(from: 0, to: changed.count, by: 500) {
+                try await extract(Array(changed[start..<min(start + 500, changed.count)]), of: tree, from: repository, to: folder)
+            }
+        }
+        var files = known.filter { wanted[$0.key] != nil }
+        for path in changed {
+            guard let file = wanted[path], let record = VerifySlotState.File(at: folder.path + "/" + path, blobSHA: file.blob, mode: file.mode) else { throw .files("archive") }
+            files[path] = record
+        }
+        try write(VerifySlotState(dirty: true, files: files), to: slot.state)
+    }
+
+    /// Ends a run. The slot counts as clean only once everything that had to go is gone.
+    private static func settle(_ slot: VerifySlot, wipesBuild: Bool, staysDirty: Bool = false) async {
+        let folder = slot.folder
+        let isClean = await Task.detached { cleanSlot(folder, wipesBuild: wipesBuild) }.value
+        guard isClean, !staysDirty, var state = readState(slot.state) else {
+            AppLog.lifecycle.error("Verify slot stays dirty: \(folder.lastPathComponent, privacy: .public)")
+            return
+        }
+        state.dirty = false
+        do { try write(state, to: slot.state) } catch { AppLog.lifecycle.error("Verify slot state not written: \(error.code, privacy: .public)") }
+    }
+
+    private static func readState(_ url: URL) -> VerifySlotState? {
+        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(VerifySlotState.self, from: $0) }
+    }
+    private static func write(_ state: VerifySlotState, to url: URL) throws(AutonomyVerificationFailure) {
+        do { try JSONEncoder().encode(state).write(to: url, options: .atomic) } catch { throw .files(error.localizedDescription) }
+    }
+
+    private static func treeFiles(_ listing: Data) throws(AutonomyVerificationFailure) -> [String: TreeFile] {
+        var files: [String: TreeFile] = [:]
+        for entry in String(decoding: listing, as: UTF8.self).split(separator: "\0") {
+            let parts = entry.split(separator: "\t", maxSplits: 1), fields = parts[0].split(separator: " ")
+            guard parts.count == 2, fields.count == 3 else { throw .git("ls-tree") }
+            // Through a link of the change in place of these folders the host would write somewhere else.
+            let top = parts[1].prefix { $0 != "/" }.lowercased()
+            guard top != slotWebCache, !slotBuildFolders.contains(top) else { throw .files("reserved name") }
+            if fields[1] == "blob" { files[String(parts[1])] = TreeFile(mode: String(fields[0]), blob: String(fields[2])) }
+        }
+        return files
+    }
+
+    /// Removes the Web leftovers of a run and, when asked, everything that was built. True once nothing of it is left.
+    private nonisolated static func cleanSlot(_ folder: URL, wipesBuild: Bool) -> Bool {
+        let project = folder.deletingLastPathComponent()
+        // Any sandbox may write to the cache folder; behind a link in its path these names would belong to something else.
+        guard isKind(S_IFDIR, project.deletingLastPathComponent().path), isKind(S_IFDIR, project.path), isKind(S_IFDIR, folder.path) else { return false }
+        var paths = [slotWebCache] + (wipesBuild ? slotBuildFolders : [])
+        // A link in place of a build folder is never one of ours.
+        paths += slotBuildFolders.filter { !wipesBuild && !isKind(S_IFDIR, folder.path + "/" + $0) }
+        if isKind(S_IFDIR, folder.path + "/Web") { paths.append("Web/node_modules") }
+        return paths.map { removeTree(folder.path + "/" + $0) }.allSatisfy(\.self)
+    }
+
+    /// Deletes what does not belong to the tree or is not exactly as the host left it. Returns the files to write.
+    private nonisolated static func purgeSlot(_ folder: URL, wanted: [String: TreeFile], known: [String: VerifySlotState.File]) throws(AutonomyVerificationFailure) -> [String] {
+        var folders: Set<String> = [], kept: Set<String> = [], pending = [""]
+        for path in wanted.keys {
+            var parent = (path as NSString).deletingLastPathComponent
+            while !parent.isEmpty, folders.insert(parent).inserted { parent = (parent as NSString).deletingLastPathComponent }
+        }
+        while let parent = pending.popLast() {
+            let names: [String]
+            do { names = try FileManager.default.contentsOfDirectory(atPath: folder.path + "/" + parent) } catch { throw .files(error.localizedDescription) }
+            for name in names where !(parent.isEmpty && slotBuildFolders.contains(name)) {
+                let path = parent.isEmpty ? name : parent + "/" + name, full = folder.path + "/" + path
+                if folders.contains(path), isKind(S_IFDIR, full) { unlock(full); pending.append(path); continue }
+                if let file = wanted[path], let record = known[path], record == VerifySlotState.File(at: full, blobSHA: file.blob, mode: file.mode) { kept.insert(path); continue }
+                guard removeTree(full) else { throw .files("verify slot") }
+            }
+        }
+        return wanted.keys.filter { !kept.contains($0) }.sorted()
+    }
+
+    /// A folder of this name that is no link. Whatever else has the name goes; the target of a link stays untouched.
+    private nonisolated static func makeRealFolder(_ url: URL) throws(AutonomyVerificationFailure) {
+        if !isKind(S_IFDIR, url.path) {
+            guard removeTree(url.path) else { throw .files("verify slot") }
+            do { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) } catch { throw .files(error.localizedDescription) }
+        }
+        unlock(url.path)
+    }
+    /// Code of a candidate may have closed its files to the next run.
+    private nonisolated static func unlock(_ path: String) {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return }
+        if info.st_flags != 0 { lchflags(path, 0) }
+        if info.st_mode & S_IFMT == S_IFDIR, info.st_mode & 0o700 != 0o700 { lchmod(path, 0o700) }
+    }
+    /// Removes a file, a link or a whole folder and follows no link. True when nothing is left.
+    nonisolated static func removeTree(_ path: String) -> Bool {
+        var info = stat()
+        func isGone() -> Bool { lstat(path, &info) != 0 && errno == ENOENT }
+        if isGone() { return true }
+        try? FileManager.default.removeItem(atPath: path)
+        if isGone() { return true }
+        unlock(path)
+        if isKind(S_IFDIR, path) {
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? [] { _ = removeTree(path + "/" + name) }
+            rmdir(path)
+        } else { unlink(path) }
+        return isGone()
     }
 
     // MARK: - V1: the Web app
@@ -693,7 +930,7 @@ enum AutonomyGit {
         return modules
     }
     /// The type of the entry itself; a link is no folder.
-    private static func isKind(_ kind: mode_t, _ path: String) -> Bool {
+    private nonisolated static func isKind(_ kind: mode_t, _ path: String) -> Bool {
         var info = stat()
         return lstat(path, &info) == 0 && info.st_mode & S_IFMT == kind
     }
@@ -747,30 +984,29 @@ enum AutonomyGit {
         let session = session, project = try currentProject(), repository = project.path
         guard project.accessPresets?.contains("node") == true else { throw .notAllowed("node") }
         let modules = try await Self.verifyWebNodeModules(candidate, in: repository), filters = try await Self.webTestFilters(candidate, in: repository)
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("autonomy-test-" + UUID().uuidString.lowercased(), isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        try await Self.copy(candidate, from: repository, to: folder)
-        let web = folder.appendingPathComponent("Web", isDirectory: true), cache = folder.appendingPathComponent(".vite-cache", isDirectory: true)
-        // Through a link in its place the host would write somewhere else.
-        guard Self.isKind(S_IFDIR, web.path) else { throw .files("Web") }
-        let temporary = cache.appendingPathComponent("tmp", isDirectory: true)
-        try Self.createFolder(temporary)
-        do { try FileManager.default.createSymbolicLink(atPath: web.path + "/node_modules", withDestinationPath: modules) } catch { throw .files(error.localizedDescription) }
-        var environment = ["TMPDIR": temporary.path, "VITE_CACHE_DIR": cache.appendingPathComponent("vite").path, "npm_config_cache": cache.appendingPathComponent("npm").path]
-        func npm(_ arguments: [String]) async throws(AutonomyVerificationFailure) -> Completion {
-            let workspace = Workspace(stage: .tests, path: folder.path, reads: [modules], workerID: Self.workerID(), directory: web.path, extraEnvironment: environment)
-            // The default loader writes the bundled configuration into node_modules, which is read-only here.
-            let result = try await run(workspace, "/usr/bin/env", ["npm"] + arguments + ["--", "--configLoader", "runner"] + (arguments == ["test"] ? filters : []),
-                                       timeout: Self.projectCheckTimeout, session: session)
-            guard result.status == 0 else { throw Self.failure(for: result) }
-            return result
+        return try await withCheckout(of: candidate.tree, from: repository, session: session) { folder async throws(AutonomyVerificationFailure) in
+            let web = folder.appendingPathComponent("Web", isDirectory: true), cache = folder.appendingPathComponent(".vite-cache", isDirectory: true)
+            // Through a link in its place the host would write somewhere else.
+            guard Self.isKind(S_IFDIR, web.path) else { throw .files("Web") }
+            let temporary = cache.appendingPathComponent("tmp", isDirectory: true)
+            try Self.createFolder(temporary)
+            do { try FileManager.default.createSymbolicLink(atPath: web.path + "/node_modules", withDestinationPath: modules) } catch { throw .files(error.localizedDescription) }
+            var environment = ["TMPDIR": temporary.path, "VITE_CACHE_DIR": cache.appendingPathComponent("vite").path, "npm_config_cache": cache.appendingPathComponent("npm").path]
+            @MainActor func npm(_ arguments: [String]) async throws(AutonomyVerificationFailure) -> Completion {
+                let workspace = Workspace(stage: .tests, path: folder.path, reads: [modules], workerID: Self.workerID(), directory: web.path, extraEnvironment: environment)
+                // The default loader writes the bundled configuration into node_modules, which is read-only here.
+                let result = try await run(workspace, "/usr/bin/env", ["npm"] + arguments + ["--", "--configLoader", "runner"] + (arguments == ["test"] ? filters : []),
+                                           timeout: Self.projectCheckTimeout, session: session)
+                guard result.status == 0 else { throw Self.failure(for: result) }
+                return result
+            }
+            let tests = try await npm(["test"])
+            guard tests.provesTests ?? Self.provesTests(tests.log) else { throw .noTests }
+            // The copy has no history to count the version from, and nobody uses this build.
+            environment["SWITCHBOARD_APP_VERSION"] = "0.0.0"
+            _ = try await npm(["run", "build"])
+            return tests.log
         }
-        let tests = try await npm(["test"])
-        guard tests.provesTests ?? Self.provesTests(tests.log) else { throw .noTests }
-        // The copy has no history to count the version from, and nobody uses this build.
-        environment["SWITCHBOARD_APP_VERSION"] = "0.0.0"
-        _ = try await npm(["run", "build"])
-        return tests.log
     }
 
     // MARK: - V1: the project's own command

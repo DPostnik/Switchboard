@@ -1,4 +1,5 @@
 import AgentContract
+import Darwin
 import Foundation
 import TestSupport
 import Testing
@@ -28,6 +29,9 @@ private let realHelper: ExternalSandboxHelper? = {
         let runner: Runner
         let candidate: AutonomyCandidate
         let state: URL
+        /// Beside the data folder of the test, which is closed to the sandbox of the tests.
+        let caches: URL
+        var slot: URL { slot(0) }
         var model: WorkspaceModel { repair.model }
 
         init() async throws {
@@ -43,6 +47,8 @@ private let realHelper: ExternalSandboxHelper? = {
             model.state.projects[0].accessPresets = ["github", "apple-signing", "swift"]
             model.autonomyWatchdog.readSignature = { _ in .init(teamID: "TEAM", cdHash: String(repeating: "a", count: 40)) }
             runner = Runner(model: model) { [weak model] in model?.state.projects.first }
+            caches = root.deletingLastPathComponent().appendingPathComponent(root.lastPathComponent + "-caches", isDirectory: true)
+            runner.verifySlotsRoot = caches.appendingPathComponent("autonomy-verify-slots", isDirectory: true)
 
             let work = root.appendingPathComponent("candidate").path
             try await repair.git(["worktree", "add", "-q", "--detach", work, "main"])
@@ -51,7 +57,18 @@ private let realHelper: ExternalSandboxHelper? = {
             try repair.edit(run)
             candidate = .init(incidentID: run.incidentID, baseSHA: repair.base, tree: try await AutonomyGit.snapshot(of: work, base: repair.base), title: "Fix")
         }
-        func finish() async { await repair.finish() }
+        func finish() async {
+            await repair.finish()
+            _ = Runner.removeTree(caches.path)
+        }
+        func slot(_ index: Int) -> URL {
+            runner.verifySlotsRoot.appendingPathComponent(Runner.verifyProjectHash(repair.repository.path) + "/slot-\(index)", isDirectory: true)
+        }
+        func slotState() throws -> Runner.VerifySlotState {
+            let hash = Runner.verifyProjectHash(repair.repository.path)
+            return try JSONDecoder().decode(Runner.VerifySlotState.self, from: Data(contentsOf: repair.automation.root.appendingPathComponent("autonomy-verify-state/\(hash)/slot-0.state.json")))
+        }
+        func exists(_ path: String) -> Bool { var info = stat(); return lstat(slot.appendingPathComponent(path).path, &info) == 0 }
         func text(_ name: String) -> String? { try? String(contentsOf: state.appendingPathComponent(name), encoding: .utf8) }
         func slow(_ command: String, _ seconds: Double) throws { try repair.write("slow-" + command, String(seconds), in: state) }
         /// The started command, once it runs.
@@ -158,7 +175,7 @@ private let realHelper: ExternalSandboxHelper? = {
         }
         #expect(try await fixture.runner.runTests(fixture.candidate).contains("passed"))
         let copy = try #require(folder)
-        #expect(copy.lastPathComponent.hasPrefix("autonomy-test-") && !FileManager.default.fileExists(atPath: copy.path))
+        #expect(copy.path == fixture.slot.path && fixture.exists("Sources/App/Value.swift"))
         #expect(fixture.text("status.json") == nil)
         // No executed test is no proof.
         fixture.runner.execute = { _ in .init(status: 0, log: "Test run with 0 tests passed") }
@@ -195,7 +212,7 @@ private let realHelper: ExternalSandboxHelper? = {
         #expect(try await filter(["Sources/AppCore/A.swift", "Sources/ClaudeAdapter/A.swift"]) == nil)
         #expect(try await filter(["Sources/Other/A.swift"]) == nil)
         await #expect(throws: Failure.noTests) { try await filter(["docs/a.md"]) }
-        #expect(!Runner.swiftTestArguments(filter: nil).contains("--filter"))
+        #expect(!Runner.swiftTestArguments(filter: nil, jobs: 1).contains("--filter"))
         await fixture.finish()
     }
 
@@ -225,6 +242,181 @@ private let realHelper: ExternalSandboxHelper? = {
         _ = try await fixture.runner.runTests(fixture.candidate)
         #expect(seenCachePath == nil)
         await fixture.finish()
+    }
+
+    // MARK: Verify slots
+
+    private struct Stamp: Equatable { let inode: UInt64, seconds: Int, nanoseconds: Int }
+    private func stamp(_ url: URL) throws -> Stamp {
+        var info = stat()
+        try #require(lstat(url.path, &info) == 0)
+        return .init(inode: info.st_ino, seconds: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec)
+    }
+    private nonisolated static let passed = Runner.Completion(status: 0, log: "Test run with 1 test in 1 suite passed")
+
+    @Test func aWarmSlotKeepsUnchangedFilesAndItsBuild() async throws {
+        let fixture = try await RunnerFixture(), repair = fixture.repair, runner = fixture.runner
+        for path in ["Sources/App/Same.swift", "Sources/App/Touched.swift", "Sources/App/Forged.swift"] { try repair.write(path, "let a = 1\n") }
+        try FileManager.default.createSymbolicLink(atPath: repair.repository.path + "/link", withDestinationPath: "Sources")
+        let base = try await repair.commit("files"), test = "@Test func one() {}\n"
+        let first = try await change(fixture, base, ["Tests/AppTests/ValueTests.swift": test, "Sources/App/Value.swift": "let value = 2\n", "Sources/App/OnlyFirst.swift": "let b = 1\n"])
+        let second = try await change(fixture, base, ["Tests/AppTests/ValueTests.swift": test])
+        let outside = repair.automation.root.appendingPathComponent("outside")
+        try repair.write("keep", "x", in: outside)
+        func text(_ path: String) -> String? { try? String(contentsOf: fixture.slot.appendingPathComponent(path), encoding: .utf8) }
+
+        runner.execute = { command throws(Failure) in
+            do {
+                let slot = URL(fileURLWithPath: command.directory)
+                #expect(try fixture.slotState().dirty)
+                try repair.write(".build/object", "warm", in: slot)
+                // What the tests of a candidate may leave: strays, changed files, closed folders and links to elsewhere.
+                try repair.write("Sources/Stray/Stray.swift", "x", in: slot); try repair.write("stray", "x", in: slot)
+                #expect(chmod(slot.path + "/Sources/Stray", 0o500) == 0)
+                try FileManager.default.createSymbolicLink(at: slot.appendingPathComponent("escape"), withDestinationURL: outside)
+                try repair.write("Sources/App/Touched.swift", "changed\n", in: slot)
+                // Same size and time as before; only the change time tells.
+                let forged = slot.appendingPathComponent("Sources/App/Forged.swift")
+                var info = stat()
+                #expect(lstat(forged.path, &info) == 0)
+                let handle = try FileHandle(forWritingTo: forged)
+                try handle.write(contentsOf: Data("let a = 9\n".utf8)); try handle.close()
+                var times = [info.st_atimespec, info.st_mtimespec]
+                #expect(utimensat(AT_FDCWD, forged.path, &times, 0) == 0)
+            } catch { Issue.record(error) }
+            return Self.passed
+        }
+        _ = try await runner.runTests(first)
+        #expect(try !fixture.slotState().dirty)
+        let same = fixture.slot.appendingPathComponent("Sources/App/Same.swift"), value = fixture.slot.appendingPathComponent("Sources/App/Value.swift")
+        let before = try stamp(same), old = try stamp(value), link = try stamp(fixture.slot.appendingPathComponent("link"))
+
+        runner.execute = { _ in
+            #expect(text(".build/object") == "warm" && text("Sources/App/Value.swift") == "let value = 1\n")
+            #expect(text("Sources/App/Touched.swift") == "let a = 1\n" && text("Sources/App/Forged.swift") == "let a = 1\n")
+            for path in ["Sources/Stray", "stray", "escape", "Sources/App/OnlyFirst.swift"] { #expect(!fixture.exists(path), "\(path)") }
+            return Self.passed
+        }
+        _ = try await runner.runTests(second)
+        #expect(try stamp(same) == before && stamp(fixture.slot.appendingPathComponent("link")) == link)
+        // A file that returns to its older text is newer than the build that saw the other one.
+        let new = try stamp(value)
+        #expect((new.seconds, new.nanoseconds) > (old.seconds, old.nanoseconds))
+        #expect(FileManager.default.fileExists(atPath: outside.path + "/keep"))
+        await fixture.finish()
+    }
+
+    @Test func aFailedRunLeavesNoBuildForTheNextOne() async throws {
+        let fixture = try await RunnerFixture(), runner = fixture.runner, repair = fixture.repair
+        let failures: [(Runner.Completion?, Failure)] = [
+            (.init(status: 1, log: "failed"), .testsFailed(log: "failed")), (.init(status: 134, log: ""), .environmentFailure(status: 134, log: "")),
+            (.init(status: 0, log: "Test run with 0 tests passed"), .noTests), (nil, .timedOut),
+        ]
+        for (completion, failure) in failures {
+            runner.execute = { command throws(Failure) in
+                #expect(!fixture.exists(".build") && !fixture.exists(".swiftpm-cache"), "\(failure)")
+                do { for name in [".build/poison", ".swiftpm-cache/poison"] { try repair.write(name, "x", in: URL(fileURLWithPath: command.directory)) } } catch { Issue.record(error) }
+                guard let completion else { throw failure }
+                return completion
+            }
+            await #expect(throws: failure) { try await runner.runTests(fixture.candidate) }
+            #expect(!fixture.exists(".build") && !fixture.exists(".swiftpm-cache"), "\(failure)")
+            #expect(try !fixture.slotState().dirty)
+        }
+
+        // An app that ended during a run leaves a dirty slot; a slot without a state is no better.
+        let state = repair.automation.root.appendingPathComponent("autonomy-verify-state/\(Runner.verifyProjectHash(repair.repository.path))/slot-0.state.json")
+        for hasState in [true, false] {
+            try repair.write(".build/poison", "x", in: fixture.slot)
+            if hasState {
+                var dirty = try fixture.slotState()
+                dirty.dirty = true
+                try JSONEncoder().encode(dirty).write(to: state)
+            } else { try FileManager.default.removeItem(at: state) }
+            runner.execute = { _ in #expect(!fixture.exists(".build")); return Self.passed }
+            _ = try await runner.runTests(fixture.candidate)
+        }
+        await fixture.finish()
+    }
+
+    @Test func linksInTheCacheFolderAreNeverFollowed() async throws {
+        let fixture = try await RunnerFixture(), runner = fixture.runner, repair = fixture.repair, manager = FileManager.default
+        let outside = repair.automation.root.appendingPathComponent("outside")
+        try repair.write(".build/keep", "x", in: outside); try repair.write("Sources/App/Value.swift", "mine", in: outside)
+        try manager.createDirectory(at: fixture.slot.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try manager.createSymbolicLink(at: fixture.slot, withDestinationURL: outside)
+        runner.execute = { command throws(Failure) in
+            // The candidate puts a link in place of its build and then fails.
+            do { try manager.createSymbolicLink(atPath: command.directory + "/.build", withDestinationPath: outside.path + "/.build") } catch { Issue.record(error) }
+            return .init(status: 1, log: "failed")
+        }
+        await #expect(throws: Failure.testsFailed(log: "failed")) { try await runner.runTests(fixture.candidate) }
+        #expect(!fixture.exists(".build") && (try? manager.destinationOfSymbolicLink(atPath: fixture.slot.path)) == nil)
+        #expect(try String(contentsOf: outside.appendingPathComponent("Sources/App/Value.swift"), encoding: .utf8) == "mine")
+        #expect(manager.fileExists(atPath: outside.path + "/.build/keep"))
+        await fixture.finish()
+    }
+
+    @Test func aStopEndsTheProcessAndFreesTheSlot() async throws {
+        let fixture = try await RunnerFixture(), runner = fixture.runner, candidate = fixture.candidate
+        let helper = fixture.repair.automation.root.appendingPathComponent("nono-slow")
+        try Data("#!\(fixturePython)\nimport os, time\nos.makedirs('.build')\nopen('.build/pid.tmp', 'w').write(str(os.getpid()))\nos.rename('.build/pid.tmp', '.build/pid')\ntime.sleep(60)\n".utf8).write(to: helper)
+        try installFixtureExecutable(at: helper)
+        fixture.model.proposalBoundaryHelper = { .success(ExternalSandboxHelper(executable: helper, version: "fixture")) }
+        let work = Task { () -> Failure? in do { _ = try await runner.runTests(candidate); return nil } catch { return error as? Failure } }
+        func pid() -> Int32? { (try? String(contentsOf: fixture.slot.appendingPathComponent(".build/pid"), encoding: .utf8)).flatMap(Int32.init) }
+        for _ in 0..<1000 where pid() == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let process = try #require(pid()), lock = fixture.slot.path + ".lock"
+        #expect(Runner.VerifySlotLease.acquire(lock) == nil)
+        runner.stop()
+        #expect(await work.value == .revoked)
+        #expect(kill(process, 0) != 0 && !fixture.exists(".build"))
+        let lease = try #require(Runner.VerifySlotLease.acquire(lock))
+        lease.release(); lease.release()
+        await fixture.finish()
+    }
+
+    @Test func aBusySlotSendsTheRunToTheNextOneOrToAColdCopy() async throws {
+        let fixture = try await RunnerFixture(), runner = fixture.runner, candidate = fixture.candidate
+        try FileManager.default.createDirectory(at: fixture.slot.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let lease = try #require(Runner.VerifySlotLease.acquire(fixture.slot.path + ".lock"))
+        var folders: [String] = []
+        runner.execute = { command in folders.append(command.directory); return Self.passed }
+        fixture.model.hostResources.maxVerifySlots = 2
+        _ = try await runner.runTests(candidate)
+        #expect(folders == [fixture.slot(1).path])
+
+        fixture.model.hostResources.maxVerifySlots = 1
+        runner.verifySlotWaitTimeout = 0.1
+        _ = try await runner.runTests(candidate)
+        let cold = URL(fileURLWithPath: try #require(folders.last))
+        #expect(cold.lastPathComponent.hasPrefix("autonomy-test-") && !FileManager.default.fileExists(atPath: cold.path))
+
+        // A stop also ends the wait for a slot.
+        runner.verifySlotWaitTimeout = 60
+        let work = Task { () -> Failure? in do { _ = try await runner.runTests(candidate); return nil } catch { return error as? Failure } }
+        try await Task.sleep(for: .milliseconds(300))
+        runner.stop()
+        #expect(await work.value == .revoked && folders.count == 2)
+        lease.release()
+        await fixture.finish()
+    }
+
+    @Test func theTestsGetTheCompilerJobsOfOneHeavySlot() async throws {
+        let fixture = try await RunnerFixture()
+        fixture.model.hostResources.buildJobsPerTask = 3
+        fixture.runner.execute = { command in
+            let flag = command.arguments.firstIndex(of: "-j")
+            #expect(flag.map { command.arguments[$0 + 1] } == "3")
+            return Self.passed
+        }
+        _ = try await fixture.runner.runTests(fixture.candidate)
+        await fixture.finish()
+    }
+
+    @Test func theSlotsStayOutsideOfAReplacedDataFolder() {
+        for path in ["/tmp/x/data", "/tmp/x/data/"] { #expect(Runner.defaultCacheRoot(environment: ["SWITCHBOARD_DATA_ROOT": path]).path == "/tmp/x/data-caches") }
+        for environment in [[:], ["SWITCHBOARD_DATA_ROOT": ""]] { #expect(Runner.defaultCacheRoot(environment: environment).path == NSHomeDirectory() + "/Library/Caches/Switchboard") }
     }
 
     // MARK: Web
@@ -279,7 +471,8 @@ private let realHelper: ExternalSandboxHelper? = {
         }
         #expect(try await fixture.runner.runWebChecks(candidate).contains("1 passed"))
         #expect(commands == [["npm", "test", "--", "--configLoader", "runner", "src/a.test.ts"], ["npm", "run", "build", "--", "--configLoader", "runner"]])
-        #expect(!FileManager.default.fileExists(atPath: folder) && FileManager.default.fileExists(atPath: modules + "/.package-lock.json"))
+        #expect(folder == fixture.slot.path && !fixture.exists("Web/node_modules") && !fixture.exists(".vite-cache"))
+        #expect(FileManager.default.fileExists(atPath: modules + "/.package-lock.json"))
 
         // Without a changed test all of them run, and none that ran is no proof.
         let plain = try await change(fixture, base, ["Web/src/a.ts": "3\n"])
@@ -289,6 +482,7 @@ private let realHelper: ExternalSandboxHelper? = {
         #expect(commands == [["npm", "test", "--", "--configLoader", "runner"]])
         fixture.runner.execute = { command in .init(status: command.arguments.contains("build") ? 2 : 0, log: " Tests  1 passed (1)") }
         await #expect(throws: Failure.testsFailed(log: " Tests  1 passed (1)")) { try await fixture.runner.runWebChecks(plain) }
+        #expect(!fixture.exists("Web/node_modules") && !fixture.exists(".vite-cache") && FileManager.default.fileExists(atPath: modules + "/.package-lock.json"))
         // A runtime/sandbox abort (e.g. Node 24 SIGABRT in init) is classified as an environment failure, not testsFailed.
         fixture.runner.execute = { _ in .init(status: 134, log: "") }
         await #expect(throws: Failure.environmentFailure(status: 134, log: "")) { try await fixture.runner.runWebChecks(plain) }

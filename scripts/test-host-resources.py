@@ -29,7 +29,8 @@ host_resources = host_locks.host_resources
 Hardware = host_resources.HardwareProfile
 LOW, MEDIUM, HIGH, STUDIO = Hardware(16, 8), Hardware(32, 10), Hardware(64, 16), Hardware(64, 18)
 NUMBERS = ('maxConcurrentAutonomousWorkers', 'backlogGroomingConcurrency', 'maxHeavyJobs', 'buildJobsPerTask', 'fullAppBuildSlotWeight',
-           'maxBatchSize', 'trainDebounceSeconds', 'maxPendingBranchReady', 'minFreeDiskGB', 'slotWaitTimeoutSeconds', 'buildTimeoutSeconds')
+           'maxBatchSize', 'trainDebounceSeconds', 'maxPendingBranchReady', 'minFreeDiskGB', 'slotWaitTimeoutSeconds', 'buildTimeoutSeconds',
+           'maxVerifySlots')
 BUILD_KEYS = (host_resources.BUILD_TOKEN_KEY, host_resources.BUILD_JOBS_KEY, host_locks.HELD_LOCKS_KEY, host_locks.LEGACY_KEY)
 
 
@@ -59,23 +60,23 @@ class LimitTests(unittest.TestCase):
 
     def test_each_tier_has_its_defaults_and_ceilings(self):
         defaults = host_resources.default_config
-        self.assertEqual(numbers(defaults(LOW)), [2, 2, 1, 0, 1, 2, 15, 2, 20, 600, 1200])
-        self.assertEqual(numbers(defaults(MEDIUM)), [4, 2, 2, 0, 2, 3, 15, 4, 25, 600, 1200])
+        self.assertEqual(numbers(defaults(LOW)), [2, 2, 1, 0, 1, 2, 15, 2, 20, 600, 1200, 1])
+        self.assertEqual(numbers(defaults(MEDIUM)), [4, 2, 2, 0, 2, 3, 15, 4, 25, 600, 1200, 1])
         for hardware in (HIGH, STUDIO):
-            self.assertEqual(numbers(defaults(hardware)), [6, 3, 3, 0, 2, 4, 15, 6, 30, 600, 1200])
-            self.assertEqual(numbers(defaults(hardware, 'mac-studio-local-llm')), [5, 2, 2, 6, 2, 4, 15, 6, 30, 600, 1200])
-        self.assertEqual(numbers(defaults(LOW, 'mac-studio-local-llm')), [4, 2, 2, 4, 2, 4, 15, 2, 20, 600, 1200])
+            self.assertEqual(numbers(defaults(hardware)), [6, 3, 3, 0, 2, 4, 15, 6, 30, 600, 1200, 2])
+            self.assertEqual(numbers(defaults(hardware, 'mac-studio-local-llm')), [5, 2, 2, 6, 2, 4, 15, 6, 30, 600, 1200, 2])
+        self.assertEqual(numbers(defaults(LOW, 'mac-studio-local-llm')), [4, 2, 2, 4, 2, 4, 15, 2, 20, 600, 1200, 1])
         self.assertEqual(defaults(HIGH)['liveCpuBusyFactor'], 0.75)
         tiers = [host_resources.LOW, host_resources.MEDIUM, host_resources.HIGH]
-        self.assertEqual([(tier.max_workers, tier.max_grooming) for tier in tiers], [(4, 3), (8, 4), (12, 6)])
+        self.assertEqual([(tier.max_workers, tier.max_grooming, tier.max_verify_slots) for tier in tiers], [(4, 3, 1), (8, 4, 2), (12, 6, 4)])
         self.assertEqual([tier.max_heavy(16) for tier in tiers] + [tiers[2].max_heavy(8)], [2, 4, 6, 4])
         self.assertEqual([tier.max_total_threads(16) for tier in tiers], [16, 18, 18])
 
     def test_every_field_is_clamped(self):
         def clamped(value, factor):
             return host_resources.clamp_config({**host_resources.default_config(HIGH), **dict.fromkeys(NUMBERS, value), 'liveCpuBusyFactor': factor}, HIGH)
-        self.assertEqual(numbers(clamped(100_000, 7)), [12, 6, 6, 3, 6, 6, 120, 12, 100, 1800, 3600])
-        self.assertEqual(numbers(clamped(-5, 0)), [1, 1, 1, 0, 1, 1, 0, 1, 10, 60, 120])
+        self.assertEqual(numbers(clamped(100_000, 7)), [12, 6, 6, 3, 6, 6, 120, 12, 100, 1800, 3600, 4])
+        self.assertEqual(numbers(clamped(-5, 0)), [1, 1, 1, 0, 1, 1, 0, 1, 10, 60, 120, 1])
         self.assertEqual([clamped(1, factor)['liveCpuBusyFactor'] for factor in (7, 0, float('nan'), float('inf'))], [0.95, 0.50, 0.75, 0.75])
 
     def test_compiler_jobs_stay_in_the_share_of_their_slots(self):

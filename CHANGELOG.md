@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Replace cold `/tmp` autonomous verification checkouts with a `maxVerifySlots` pool of fixed-path isolated verify slots (`2` on high-tier Macs, `1` on low/medium) using `flock` leasing, in-place diff sync preserving mtimes/inodes, `-j <effectiveBuildJobs>`, mandatory `.build` wipe after any failure, and clean `Web/node_modules` symlink cleanup.
+
 - Switch `guides/permissions/protected-paths.json` to `schemaVersion: 2` (Red/Yellow/Green zones), keeping security, enforcement, verification, `scripts/**`, `**/AppEntry.swift`, and `**/AppStore.swift` in Red, routing `**/Autonomy*.swift`, provider adapters, and coordinator/handoff orchestration to Yellow, and opening `Web/**`, `Models.swift`, `MobileRemote.swift`, and regular UI/tests to Green.
 
 - Add a 3-zone protected-paths policy engine (`AutonomyPathZonePolicy`, backward-compatible with `schemaVersion: 1` and ready for `schemaVersion: 2` Red/Yellow/Green) with Red prompt injection, separate 1-retry post-turn Red recovery, Yellow `branchReady` routing with a 6-branch cap and `rebaseConflict` handling, and RU/EN Web Overview cards showing structured zone reasons, matched files, and safe diff links.
