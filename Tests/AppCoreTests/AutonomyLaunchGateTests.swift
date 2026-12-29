@@ -16,7 +16,7 @@ import Testing
     /// The app around the gate: a state that allows everything, which each test then limits.
     @MainActor private final class App {
         var state = SavedState()
-        var liveSlots = 0
+        var liveSlots = 0, ceiling = AutonomyConcurrencyPolicy.limits.upperBound
         var attempts: Int? = 0
         var unknownLaunches: [AgentConnectionID: Int]? = [:]
         var access: [AgentConnectionID: AutonomyLaunchGate.RouteAccess] = [:]
@@ -31,7 +31,8 @@ import Testing
         func decide(_ entry: AutonomyLaunchEntryPoint, _ step: HandoffPlanApprovedStep, order: [AgentID] = AutonomyQuotaRouter.defaultOrder, now: Date) async -> AutonomyLaunchGate.Decision {
             await AutonomyLaunchGate.evaluate(
                 entry, step: step, order: order, now: now,
-                conditions: { .init(state: self.state, liveSlots: self.liveSlots, realAttempts: self.attempts, unknownQuotaLaunches: self.unknownLaunches) },
+                conditions: { .init(state: self.state, liveSlots: self.liveSlots, realAttempts: self.attempts, unknownQuotaLaunches: self.unknownLaunches,
+                                    maxWorkerCeiling: self.ceiling) },
                 access: { connection, _ in self.access[connection] }, quota: { connection, _ in self.quota[connection] ?? .unknown },
                 refreshQuota: onRefresh.map { change in { connection, _ in
                     self.refreshed.append(connection)
@@ -84,8 +85,9 @@ import Testing
         #expect(try await refusal { $0.state.autonomyCircuitBreaker = try JSONDecoder().decode(AutonomyCircuitBreaker.self, from: Data(#""damaged""#.utf8)) } == .breakerCorrupt)
         #expect(await refusal { $0.liveSlots = 1 } == nil)
         #expect(await refusal { $0.liveSlots = 2 } == .noFreeSlot)
-        #expect(await refusal { $0.liveSlots = 2; $0.state.maxConcurrentAutonomousWorkers = 9 } == nil)
-        #expect(await refusal { $0.liveSlots = 3; $0.state.maxConcurrentAutonomousWorkers = 9 } == .noFreeSlot)
+        #expect(await refusal { $0.liveSlots = 8; $0.state.maxConcurrentAutonomousWorkers = 9 } == nil)
+        #expect(await refusal { $0.liveSlots = 9; $0.state.maxConcurrentAutonomousWorkers = 9 } == .noFreeSlot)
+        #expect(await refusal { $0.liveSlots = 4; $0.state.maxConcurrentAutonomousWorkers = 9; $0.ceiling = 4 } == .noFreeSlot)
         #expect(await refusal { $0.attempts = 1 } == nil)
         #expect(await refusal { $0.attempts = 2 } == .attemptsSpent)
         #expect(await refusal { $0.attempts = nil } == .attemptsSpent)
@@ -226,12 +228,13 @@ import Testing
     }
 
     @Test func theWorkerLimitIsClampedInEveryStoredState() throws {
-        #expect([-1, 0, 1, 2, 3, 4, .max].map(AutonomyConcurrencyPolicy.clamp) == [1, 1, 1, 2, 3, 3, 3])
+        #expect([-1, 0, 1, 2, 3, 4, .max].map { AutonomyConcurrencyPolicy.clamp($0) } == [1, 1, 1, 2, 3, 4, 12])
+        #expect([-1, 4, 9].map { AutonomyConcurrencyPolicy.clamp($0, max: 4) } == [1, 4, 4])
         var state = SavedState()
         #expect(state.resolvedMaxConcurrentAutonomousWorkers == 2)
-        state.maxConcurrentAutonomousWorkers = 4
-        #expect(state.maxConcurrentAutonomousWorkers == 3)
-        for (stored, expected) in [(4, 3), (0, 1), (2, 2)] {
+        state.maxConcurrentAutonomousWorkers = 40
+        #expect(state.maxConcurrentAutonomousWorkers == 12 && state.resolvedMaxConcurrentAutonomousWorkers(clampedTo: 4) == 4)
+        for (stored, expected) in [(40, 12), (0, 1), (2, 2)] {
             var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(SavedState())) as? [String: Any])
             json["maxConcurrentAutonomousWorkers"] = stored
             let loaded = try JSONDecoder().decode(SavedState.self, from: JSONSerialization.data(withJSONObject: json))

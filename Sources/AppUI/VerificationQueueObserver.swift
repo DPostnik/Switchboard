@@ -53,6 +53,11 @@ struct VerificationHostDirectives: Codable, Equatable, Sendable {
     var reservedWaitlist: ReservedWaitlist?
     /// Heavy jobs on this Mac, sampled at or after `observerAliveAt`. The queue cannot run `ps` under the external boundary.
     var heavyJobCount: Int?
+    /// The two parts of `heavyJobCount`: slots in use, and jobs that take none.
+    var weightedHeavySlotsUsed: Int?
+    var externalHeavyJobCount: Int?
+    /// `HostMemoryPressure`.
+    var memoryPressure: String?
     var rolledBackBatches: [RolledBackBatch] = []
 }
 
@@ -807,7 +812,7 @@ enum VerificationQueuePolicy {
         for path in Array(snapshots.keys) where !validPaths.contains(path) {
             snapshots.removeValue(forKey: path)
         }
-        var heavyJobCount: Int?
+        var load: (slots: Int, external: Int, pressure: HostMemoryPressure)?
         let scannedByPath = Dictionary(uniqueKeysWithValues: scannedProjects.map { ($0.path, $0) })
 
         for project in model.state.projects {
@@ -872,7 +877,12 @@ enum VerificationQueuePolicy {
             }
 
             if directivesChanged || !wakesToDeliver.isEmpty {
-                if heavyJobCount == nil { heavyJobCount = await onIOQueue { ProcessTable.heavyJobCount() } }
+                if load == nil {
+                    load = await onIOQueue { [provider = model.hostResourceProvider] in
+                        let probe = provider.probeHeavySlots()
+                        return (probe.occupiedSlots, ProcessTable.externalHeavyJobCount(excludingTokens: probe.activeTokens, holderPIDs: probe.holderPIDs), provider.memoryPressure())
+                    }
+                }
                 let directives = VerificationHostDirectives(
                     appPid: ProcessInfo.processInfo.processIdentifier,
                     supportsQueueWake: true,
@@ -883,7 +893,10 @@ enum VerificationQueuePolicy {
                     removedWaitlistIds: projectState.removedWaitlistIds,
                     demotedWaitlistIds: projectState.demotedWaitlistIds,
                     reservedWaitlist: projectState.reservedWaitlist,
-                    heavyJobCount: heavyJobCount,
+                    heavyJobCount: load.map { $0.slots + $0.external },
+                    weightedHeavySlotsUsed: load?.slots,
+                    externalHeavyJobCount: load?.external,
+                    memoryPressure: load?.pressure.rawValue,
                     rolledBackBatches: projectState.rolledBackBatches
                 )
                 let rev = nextDirectivesRevision(for: path)

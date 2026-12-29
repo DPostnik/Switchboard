@@ -18,9 +18,11 @@ public enum AutonomyLaunchEntryPoint: CaseIterable, Sendable {
 /// How many agents may work at once without the user. The number in use always comes from the live state, never from a
 /// counter, so it cannot drift after a crash.
 public enum AutonomyConcurrencyPolicy {
-    public static let limits = 1...3
+    /// What any Mac may store; `HostHardwareTier.maxWorkers` is the limit of this one.
+    public static let limits = 1...12
     public static let defaultLimit = 2
-    public static func clamp(_ value: Int) -> Int { min(max(value, limits.lowerBound), limits.upperBound) }
+    public static func clamp(_ value: Int) -> Int { clamp(value, max: limits.upperBound) }
+    public static func clamp(_ value: Int, max maxWorkers: Int) -> Int { Swift.min(Swift.max(value, limits.lowerBound), Swift.max(limits.lowerBound, maxWorkers)) }
 
     /// How many agents may work at once for this kind of launch. The user's own request gets one place more, so it never waits for
     /// background work. A serious incident that waits for its repair keeps one place free of backlog work, also the only one.
@@ -188,9 +190,11 @@ public enum AutonomyLaunchGate {
         /// `liveSlots` is `AutonomyConcurrencyPolicy.liveSlotCount`; `realAttempts` is 0 for a card outside a plan.
         /// `reserveSlotForSeriousIncident`: a P0 or P1 incident is ready for its repair, which has no slot yet.
         /// `unknownQuotaLaunches`: `AutonomyLedger.unknownQuotaLaunches`; nil when unreadable, which allows none.
-        public init(state: SavedState, liveSlots: Int, realAttempts: Int?, reserveSlotForSeriousIncident: Bool = false, unknownQuotaLaunches: [AgentConnectionID: Int]?) {
+        /// `maxWorkerCeiling`: the limit of this Mac.
+        public init(state: SavedState, liveSlots: Int, realAttempts: Int?, reserveSlotForSeriousIncident: Bool = false, unknownQuotaLaunches: [AgentConnectionID: Int]?,
+                    maxWorkerCeiling: Int = AutonomyConcurrencyPolicy.limits.upperBound) {
             mayLaunch = state.coordinatorMayLaunch; breaker = state.autonomyCircuitBreaker
-            maxConcurrent = state.resolvedMaxConcurrentAutonomousWorkers
+            maxConcurrent = state.resolvedMaxConcurrentAutonomousWorkers(clampedTo: maxWorkerCeiling)
             coordinatorBudget = state.coordinatorWakeupBudget ?? .init(); queueBudget = state.autonomyQueueBudget ?? .init()
             self.liveSlots = liveSlots; self.realAttempts = realAttempts; self.reserveSlotForSeriousIncident = reserveSlotForSeriousIncident
             allowsUnknownQuota = state.isUnattendedUnknownQuotaAllowed; self.unknownQuotaLaunches = unknownQuotaLaunches

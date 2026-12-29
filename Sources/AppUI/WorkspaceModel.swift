@@ -93,6 +93,14 @@ struct ChatRunState: Equatable {
     let hostHealthWatcher = HostHealthWatcher()
     @Published var hostHealthAlert: HostHealthAlert?
     var isHostHealthPaused: Bool { hostHealthAlert != nil }
+    /// This Mac's hardware and the file with its limits (`HostResourcesWatching`).
+    let hostResourceProvider: any HostResourceProvider
+    let hostResourcesWatcher = HostResourcesWatcher()
+    @Published var hostResources: HostResourceConfig
+    /// Own writes of the file that have not ended, and the last of them.
+    var hostResourceWrites = 0
+    var hostResourceWrite: Task<Void, Never>?
+    var hostResourceWriteFailed = false
     /// Wall-clock checks for armed "continue after limit reset" requests (`LimitResumeScheduling`).
     let limitResumeClock = LimitResumeClock()
     let scheduledQuota = ScheduledQuotaState()
@@ -875,8 +883,10 @@ struct ChatRunState: Equatable {
     /// `agents` comes from `AgentIntegrationFactory.registrations` (the convenience initializer there builds it).
     init(agents: [AgentRegistration], store: AppStore, capabilityLedger: CapabilityLedger, autonomyLedger: AutonomyLedger? = nil,
          uiActionLedger: UIActionLedger? = nil,
-         summaryResources: URL?, summaryHome: URL, jobStore: JobStore) {
+         summaryResources: URL?, summaryHome: URL, jobStore: JobStore, hostResourceProvider: any HostResourceProvider = WorkspaceModel.defaultHostResourceProvider()) {
         self.jobStore = jobStore
+        self.hostResourceProvider = hostResourceProvider
+        self.hostResources = .defaults(for: hostResourceProvider.hardwareProfile())
         self.attentionStore = AttentionStore(file: jobStore.file.deletingLastPathComponent().appendingPathComponent("attention.json"))
         self.pullRequests = PullRequestStore(file: jobStore.file.deletingLastPathComponent().appendingPathComponent(PullRequestWatchStore.fileName))
         self.chatSearchIndex = ChatSearchIndex(file: jobStore.file.deletingLastPathComponent().appendingPathComponent(ChatSearchIndex.fileName))
@@ -1024,6 +1034,7 @@ struct ChatRunState: Equatable {
         if state.applyCodexSol62Default() { persist() }
         if state.applyClaudeOpus56Default() { persist() }
         if state.applyAutoArchive20MinDefault() { persist() }
+        bootHostResources()
         normalizeInterruptedCrossReviewsOnLaunch()
         await bootNormalizeInterruptedCodingWorkers()
         archiveOlderCoordinators()
@@ -1085,6 +1096,7 @@ struct ChatRunState: Equatable {
         if isAppBundle {
             orphanProcesses.start()
             startHostHealthWatcher()
+            startHostResourcesWatcher()
             let activeBrowserSessions = Set(state.chats.filter { !$0.isArchived }.compactMap { $0.nativeSession.map(BrowserProfileStore.key) })
             Task.detached(priority: .utility) {
                 let dropped = DroppedFiles.sweep()
@@ -3045,6 +3057,7 @@ struct ChatRunState: Equatable {
         step("autonomy ledger"); await autonomyIntake.flush()
         step("orphan processes"); await orphanProcesses.shutdown()
         hostHealthWatcher.stop()
+        hostResourcesWatcher.stop()
         step("done")
     }
     func saveAgentChoice() { persist() }

@@ -49,8 +49,7 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
 /// Running preparation of raw backlog items and what Overview shows of the backlogs. What must survive a restart is in
 /// `AutonomyLedger` and `SavedState.autonomyGroomingBudget`.
 @MainActor final class AutonomyBacklogGroomingRuntime: ObservableObject {
-    static let maxConcurrentRuns = 2
-    /// Prepared items that one look at the backlogs may prepare again.
+    /// Prepared items that one look at the backlogs may prepare again, or as many as run at once when that is more.
     static let maximumRegroomsPerPass = 2
 
     @Published fileprivate(set) var decisions: [AutonomyBacklogDecisionEntry] = []
@@ -400,7 +399,7 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
     /// Fills the free places. The project that waited longest comes first, also counting what runs now.
     private func startBacklogGrooming() {
         let runtime = autonomyBacklogGrooming
-        while mayGroomBacklog, runtime.runs.count < AutonomyBacklogGroomingRuntime.maxConcurrentRuns {
+        while mayGroomBacklog, runtime.runs.count < hostResources.backlogGroomingConcurrency {
             var budget = state.autonomyGroomingBudget ?? .init()
             let now = Date()
             for run in runtime.runs.values where run.isUncounted { _ = budget.consume(run.projectID, now: now) }
@@ -408,7 +407,7 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
             func next(_ id: UUID) -> (item: BacklogHostItem, again: Bool)? {
                 func first(_ items: [BacklogHostItem]?) -> BacklogHostItem? { items?.first { !runtime.attempted.contains($0.itemKey) } }
                 if let item = first(runtime.candidates[id]) { return (item, false) }
-                guard runtime.regroomed.count < AutonomyBacklogGroomingRuntime.maximumRegroomsPerPass else { return nil }
+                guard runtime.regroomed.count < max(AutonomyBacklogGroomingRuntime.maximumRegroomsPerPass, hostResources.backlogGroomingConcurrency) else { return nil }
                 return first(runtime.regroomCandidates[id]).map { ($0, true) }
             }
             let waiting = state.projects.map(\.id).filter { groomableProject($0) != nil && !runtime.blocked.contains($0) && next($0) != nil }

@@ -32,15 +32,14 @@ import Testing
         #expect(placed == CGRect(x: 400, y: 300, width: 400, height: 300))
     }
 
-    @Test func preferenceDefaultsToOn() {
-        let key = MainWindowScreen.preferenceKey
-        let saved = UserDefaults.standard.object(forKey: key)
-        defer { if let saved { UserDefaults.standard.set(saved, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
-        UserDefaults.standard.removeObject(forKey: key)
-        #expect(MainWindowScreen.enabled)
-        UserDefaults.standard.set(false, forKey: key)
-        #expect(!MainWindowScreen.enabled)
-        UserDefaults.standard.set(true, forKey: key)
-        #expect(MainWindowScreen.enabled)
+    @Test func preferenceDefaultsToOn() throws {
+        let key = MainWindowScreen.preferenceKey, suite = "MainWindowScreenTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(MainWindowScreen.isEnabled(defaults: defaults))
+        defaults.set(false, forKey: key)
+        #expect(!MainWindowScreen.isEnabled(defaults: defaults))
+        defaults.set(true, forKey: key)
+        #expect(MainWindowScreen.isEnabled(defaults: defaults))
     }
 }

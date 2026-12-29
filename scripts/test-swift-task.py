@@ -124,15 +124,29 @@ def test_build_only_targets():
     assert select([], ['QueueTests'], ['Sources/AppMain/main.swift']) == both
 
 
+class FakeHold:
+    """The locks of a task without any lock."""
+    build_jobs, build_timeout, own_token = 3, 60, None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def environment(self):
+        return {'SWITCHBOARD_BUILD_TOKEN': 'token'}
+
+
 def run_main(*arguments, selection=(None, 'x'), changed=()):
     """Run main() with a fake toolchain; return the commands that would build or test, and the printed text."""
-    commands, printed = [], io.StringIO()
+    commands, printed, held = [], io.StringIO(), []
     sys.path.insert(0, str(ROOT / 'scripts'))
     import affected_tests
     with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(printed), \
             mock.patch.object(sys, 'argv', ['swift-task.py', *arguments]), \
             mock.patch.object(swift_task, 'OUT', Path(root)), mock.patch.object(swift_task, 'LOG', Path(root) / 'log'), \
-            mock.patch.object(swift_task, 'take_build_lock') as lock, \
+            mock.patch.object(swift_task, 'take_build_lock', side_effect=lambda app_build: held.append(app_build) or FakeHold()), \
             mock.patch.object(swift_task.Child, 'handle_signals'), \
             mock.patch.object(swift_task, 'capture', side_effect=lambda args: f'{root}/{args[-1]}'), \
             mock.patch.object(swift_task.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')), \
@@ -142,7 +156,7 @@ def run_main(*arguments, selection=(None, 'x'), changed=()):
             mock.patch.dict(os.environ, {'SWITCHBOARD_EXTERNAL_SANDBOX': '1', 'SWITCHBOARD_DATA_ROOT': root}):
         os.environ.pop('SWITCHBOARD_INDEX_STORE', None)
         swift_task.main()
-        assert lock.called or not commands
+        assert held == ['--app-build' in arguments]
     return commands, printed.getvalue()
 
 
@@ -163,6 +177,7 @@ def test_build_only_compiles_and_runs_nothing():
         assert all(flag in commands[0] for flag in ['--sdk', '--force-resolved-versions', '--disable-index-store', '--disable-sandbox'])
         start = commands[0].index(expected[0])
         assert commands[0][start:start + len(expected)] == expected, (arguments, commands[0])
+        assert commands[0][commands[0].index('-j') + 1] == '3'
         assert ('--build-tests' in commands[0]) != ('--target' in commands[0])
         assert 'no tests ran' in printed
     commands, printed = run_main('test', '--changed', selection=([], '0/2'))
@@ -172,7 +187,7 @@ def test_build_only_compiles_and_runs_nothing():
 
 
 def test_invalid_option_combinations_are_refused():
-    for arguments in (['build', '--build-only'], ['build', '--target', 'AppUITests'], ['test', '--build-only', '--target', 'Other'],
+    for arguments in (['build', '--build-only'], ['test', '--app-build'], ['build', '--target', 'AppUITests'], ['test', '--build-only', '--target', 'Other'],
                       ['test', '--critical', '--target', 'AppUITests'], ['test', '--target', 'AppUITests', '--filter', 'A']):
         with contextlib.redirect_stderr(io.StringIO()):
             try:
@@ -184,16 +199,18 @@ def test_invalid_option_combinations_are_refused():
 
 
 STOPPED_TASK = """
-import importlib.util, io, sys
+import importlib.util, io, signal, sys
 from pathlib import Path
 spec = importlib.util.spec_from_file_location('swift_task', sys.argv[1])
 task = importlib.util.module_from_spec(spec); spec.loader.exec_module(task)
-task.STOP_GRACE = 0.3
-task.BUILD_LOCK = Path(sys.argv[2]) / 'build.lock'
+task.host_locks.STOP_GRACE = 0.3
+task.host_resources.free_disk_gb = lambda path=None: 500
+task.CACHES = Path(sys.argv[2])
 task.Child.handle_signals()
-lock = task.take_build_lock()
 command = [sys.executable, '-c', sys.argv[4], sys.argv[2]]
-task.run(command) if sys.argv[3] == 'run' else task.run_logged(command, False, io.StringIO())
+with task.take_build_lock() as hold, task.Child.limits(hold):
+    if sys.argv[3] == 'timeout': signal.setitimer(signal.ITIMER_REAL, 1.5)
+    task.run_logged(command, False, io.StringIO()) if sys.argv[3] == 'run_logged' else task.run(command)
 """
 # A compiler that ignores SIGTERM, with a child that does the same.
 STUBBORN_BUILD = """
@@ -207,8 +224,35 @@ time.sleep(60)
 """
 
 
+def test_the_app_build_takes_more_slots_and_excludes_other_app_builds():
+    with tempfile.TemporaryDirectory() as root, mock.patch.object(swift_task, 'CACHES', Path(root)):
+        config = swift_task.host_resources.load_config(root)
+        everyday, app = swift_task.take_build_lock(), swift_task.take_build_lock(True)
+        assert (everyday.weight, everyday.app_build) == (1, False)
+        assert (app.weight, app.app_build) == (config['fullAppBuildSlotWeight'], True)
+        assert everyday.checkout == app.checkout == str(ROOT)
+        # The caller may ask for fewer compiler jobs, never for more than its share.
+        for value, expected in [('1', 1), ('9999', swift_task.host_resources.effective_build_jobs(config, 1, everyday.hardware, 9999))]:
+            with mock.patch.dict(os.environ, {'SWITCHBOARD_BUILD_JOBS': value}):
+                assert everyday.build_jobs == expected
+
+
+def test_a_busy_host_ends_the_task_with_75():
+    with tempfile.TemporaryDirectory() as home:
+        caches = Path(home) / 'Library/Caches/Switchboard'
+        caches.mkdir(parents=True)
+        (caches / 'host-resources.json').write_text('{"minFreeDiskGB": 100}')
+        code = ('import runpy, sys\nsys.path.insert(0, sys.argv[1] + "/scripts")\nimport os\n'
+                'os.statvfs = lambda path: type("Info", (), {"f_bavail": 1, "f_frsize": 4096})()\n'
+                'script = sys.argv[1] + "/scripts/swift-task.py"\nsys.argv = [script, "build"]\nrunpy.run_path(script, run_name="__main__")')
+        environment = {key: value for key, value in os.environ.items() if key not in ('SWITCHBOARD_HELD_LOCKS', 'SWITCHBOARD_LEGACY_BUILD_LOCK')}
+        result = subprocess.run([sys.executable, '-B', '-c', code, str(ROOT)], capture_output=True, text=True,
+                                env=dict(environment, HOME=home, SWITCHBOARD_IGNORE_HOST_HEALTH='1'))
+        assert result.returncode == 75 and 'low_disk_space' in result.stderr, result
+
+
 def test_a_stop_ends_the_build_and_frees_the_lock():
-    for runner, number in [('run', signal.SIGTERM), ('run_logged', signal.SIGTERM), ('run_logged', signal.SIGINT)]:
+    for runner, number in [('run', signal.SIGTERM), ('run_logged', signal.SIGTERM), ('run_logged', signal.SIGINT), ('timeout', None)]:
         with tempfile.TemporaryDirectory() as root:
             task = subprocess.Popen([sys.executable, '-c', STOPPED_TASK, str(ROOT / 'scripts/swift-task.py'), root, runner, STUBBORN_BUILD])
             pids = []
@@ -218,14 +262,16 @@ def test_a_stop_ends_the_build_and_frees_the_lock():
                     assert task.poll() is None and time.monotonic() < deadline, 'the build did not start'
                     time.sleep(0.02)
                 pids = [int(pid) for pid in (Path(root) / 'pids').read_text().split()]
-                task.send_signal(number)
-                assert task.wait(timeout=15) == 128 + number
+                if number:
+                    task.send_signal(number)
+                assert task.wait(timeout=15) == (128 + number if number else 124)
                 deadline = time.monotonic() + 5
                 while any(alive(pid) for pid in pids):
                     assert time.monotonic() < deadline, 'a build process outlived the stop'
                     time.sleep(0.02)
-                with (Path(root) / 'build.lock').open('a') as handle:
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                for name in ('build.lock', 'locks/heavy-slot-0.lock'):
+                    with (Path(root) / name).open('r+') as handle:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             finally:
                 task.kill()
                 task.wait()
@@ -288,6 +334,7 @@ def test_host_health_hold_and_fixture_launcher_recording():
         out = subprocess.check_output([str(fixture_bin)], env=env, text=True).strip()
         assert out == 'ok'
         assert fixture_file.read_text().strip() == str(fixture_bin)
+        assert [path.name for path in fixture_file.parent.iterdir()] == ['last-fixture.txt']
 
         # Below threshold (2 recent + 1 old + 1 unrelated) -> allowed.
         touch('syspolicyd-2026-12-28-150500.ips', 200)
@@ -319,6 +366,8 @@ if __name__ == '__main__':
     test_build_only_targets()
     test_build_only_compiles_and_runs_nothing()
     test_invalid_option_combinations_are_refused()
+    test_the_app_build_takes_more_slots_and_excludes_other_app_builds()
+    test_a_busy_host_ends_the_task_with_75()
     test_a_stop_ends_the_build_and_frees_the_lock()
     test_a_stop_during_the_start_still_ends_the_child()
     test_host_health_hold_and_fixture_launcher_recording()

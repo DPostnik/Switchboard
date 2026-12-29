@@ -451,9 +451,9 @@ struct CoordinatorAutonomySettings: View {
             Text(Self.unknownQuotaSummary).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             AppLabeledSelect(
                 title: Self.workersTitle,
-                selection: Binding(get: { model.state.resolvedMaxConcurrentAutonomousWorkers },
-                                   set: { model.state.maxConcurrentAutonomousWorkers = $0; model.persist() }),
-                options: AutonomyConcurrencyPolicy.limits.map { AppSelectOption(value: $0, title: String($0)) }
+                selection: Binding(get: { model.state.resolvedMaxConcurrentAutonomousWorkers(clampedTo: model.tierMaxWorkers) },
+                                   set: { model.updateMaxConcurrentAutonomousWorkers($0) }),
+                options: (1...max(1, model.tierMaxWorkers)).map { AppSelectOption(value: $0, title: String($0)) }
             )
             Text(Self.workersSummary).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Toggle(Self.wakeupTitle, isOn: Binding(get: { model.state.isCoordinatorWakeupEnabled }, set: { model.setCoordinatorWakeupEnabled($0) }))

@@ -9,7 +9,8 @@ import Observation
     public static let steps: [Double] = [0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2]
 
     public private(set) var scale: Double
-    @ObservationIgnored private let defaults: UserDefaults
+    /// Variable only for tests that zoom `shared`, which the views read.
+    @ObservationIgnored var defaults: UserDefaults
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults

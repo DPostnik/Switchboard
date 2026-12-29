@@ -103,10 +103,14 @@ public struct NativeTranscript: NSViewRepresentable {
     // shortcut: rollback flag for Wave 3A incremental block streaming; remove after Wave 4C final AC report confirms stability.
     public static let incrementalTranscriptKey = "switchboard.incrementalTranscript"
     var incrementalTranscriptOverride: Bool?
+    /// Where the flag is read; tests use a suite of their own.
+    var incrementalTranscriptDefaults = UserDefaults.standard
     var isIncrementalTranscriptEnabled: Bool {
         if let override = incrementalTranscriptOverride { return override }
-        if UserDefaults.standard.object(forKey: Self.incrementalTranscriptKey) == nil { return true }
-        return UserDefaults.standard.bool(forKey: Self.incrementalTranscriptKey)
+        return Self.isIncrementalTranscriptEnabled(defaults: incrementalTranscriptDefaults)
+    }
+    static func isIncrementalTranscriptEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: incrementalTranscriptKey) == nil || defaults.bool(forKey: incrementalTranscriptKey)
     }
     /// Number of incremental block-level `NSTextStorage` updates performed (diagnostic / tests).
     public private(set) var incrementalEditCount = 0

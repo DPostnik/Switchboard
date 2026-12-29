@@ -116,6 +116,7 @@ struct AutonomyProjectCheck: Equatable, Sendable {
     var tree: String?
     let command: String
     let prepareCommand: String?
+    var environment: [String: String] = [:]
 }
 
 /// What the backlog executor needs from the verification; tests replace it.
@@ -764,7 +765,7 @@ enum AutonomyGit {
             _ = try await AutonomyGit.run(["apply", "--whitespace=nowarn", "-"], in: folder.path, input: patch,
                                           environment: ["GIT_CEILING_DIRECTORIES": folder.deletingLastPathComponent().path])
         }
-        let result = try await runShell(check.command, in: folder, subfolder: check.subfolder, opensNetwork: false, session: session)
+        let result = try await runShell(check.command, in: folder, check, opensNetwork: false, session: session)
         guard result.status == 0 else { throw Self.failure(for: result) }
         return result.log
     }
@@ -778,15 +779,15 @@ enum AutonomyGit {
         // Copies of older commits have no use.
         try? FileManager.default.removeItem(at: project)
         try await Self.extract([], of: check.baseSHA, from: check.repository, to: folder)
-        let result = try await runShell(command, in: folder, subfolder: check.subfolder, opensNetwork: true, session: session)
+        let result = try await runShell(command, in: folder, check, opensNetwork: true, session: session)
         guard result.status == 0 else { throw .commandFailed(status: result.status, log: result.log) }
         guard let hash = await digest() else { throw .files("prepared copy") }
         preparedCopies[key] = hash
         return folder
     }
-    private func runShell(_ command: String, in folder: URL, subfolder: String?, opensNetwork: Bool, session: UUID) async throws(AutonomyVerificationFailure) -> Completion {
-        let workspace = Workspace(stage: .tests, path: folder.path, reads: [], workerID: Self.workerID(), opensNetwork: opensNetwork)
-        return try await run(workspace, "/bin/sh", ["-c", "cd \"$1\" && exec /bin/sh -c \"$2\"", "sh", subfolder ?? ".", command], timeout: Self.projectCheckTimeout, session: session)
+    private func runShell(_ command: String, in folder: URL, _ check: AutonomyProjectCheck, opensNetwork: Bool, session: UUID) async throws(AutonomyVerificationFailure) -> Completion {
+        let workspace = Workspace(stage: .tests, path: folder.path, reads: [], workerID: Self.workerID(), opensNetwork: opensNetwork, extraEnvironment: check.environment)
+        return try await run(workspace, "/bin/sh", ["-c", "cd \"$1\" && exec /bin/sh -c \"$2\"", "sh", check.subfolder ?? ".", command], timeout: Self.projectCheckTimeout, session: session)
     }
 
     private static func workerID() -> String { "verify-" + UUID().uuidString.lowercased().prefix(8) }

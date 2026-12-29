@@ -7,7 +7,7 @@ executable_name="$(python3 -B scripts/app_identity.py --get display.executableNa
 bundle_name="$(python3 -B scripts/app_identity.py --get display.bundleName)"
 bundle_id="$(python3 -B scripts/app_identity.py --get stableIds.bundleId)"
 product_name="$(python3 -B scripts/app_identity.py --get stableIds.swiftProductName)"
-python3 scripts/swift-task.py build "$@"
+python3 scripts/swift-task.py build --app-build "$@"
 # Release identity: the release in VERSION plus a patch step per commit; the commit count is the build number.
 # Read after the Swift build and kept out of its inputs, so a new version never recompiles anything.
 version="$(python3 -B scripts/app-version.py)"
@@ -64,7 +64,8 @@ cp -R Skills "$app/Contents/Resources/Skills"
 cp -R .agents/skills/cross-review "$app/Contents/Resources/Skills/"
 # MCP servers run under /usr/bin/python3; a source it cannot read breaks every chat at startup.
 # Parse every ChatDirectoryRuntime module under /usr/bin/python3 -B, verify server.py under -I -B
-# with both --help and a stdin JSON-RPC initialize + tools/list round-trip, and assert no __pycache__ is created.
+# with both --help and a stdin JSON-RPC initialize + tools/list round-trip, start the two host command-line tools,
+# and assert no __pycache__ is created.
 /usr/bin/python3 -B - "$app/Contents/Resources/ChatDirectoryRuntime" <<'PY'
 import ast
 import json
@@ -88,6 +89,8 @@ proc = subprocess.run(["/usr/bin/python3", "-I", "-B", str(server)], input=reque
 replies = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
 if len(replies) != 2 or replies[0].get("id") != 1 or "tools" not in (replies[1].get("result") or {}):
     sys.exit("error: ChatDirectoryRuntime/server.py JSON-RPC round-trip failed")
+for name, *arguments in (("host_resources.py", "show", "--json"), ("host_locks.py", "--help")):
+    subprocess.run(["/usr/bin/python3", "-I", "-B", str(runtime_dir / name), *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True)
 if list(runtime_dir.rglob("__pycache__")) or list(runtime_dir.rglob("*.pyc")):
     sys.exit("error: bytecode artifacts created in staged ChatDirectoryRuntime")
 PY

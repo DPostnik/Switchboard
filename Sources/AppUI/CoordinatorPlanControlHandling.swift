@@ -223,7 +223,7 @@ import Foundation
                 // Before a restart for an autonomous change no slot is free; a launch that the user asks for goes on.
                 let isDraining = entryPoint != .coordinator && autonomyDeployment.isDrainingForAutonomousRestart
                 return .init(state: state, liveSlots: isDraining ? .max : autonomousSlotsInUse(excluding: reserved ? ref : nil, cardID: cardID), realAttempts: attempts,
-                             unknownQuotaLaunches: unknownLaunches)
+                             unknownQuotaLaunches: unknownLaunches, maxWorkerCeiling: tierMaxWorkers)
             },
             access: { agent, model in
                 // The project may have gained secrets since the approval, so its rights are found again, not only the role.

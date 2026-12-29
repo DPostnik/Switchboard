@@ -3,8 +3,8 @@
 import argparse
 import copy
 import ctypes
-import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -22,6 +22,11 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import changelog
 from app_identity import DISPLAY
+sys.dont_write_bytecode = True  # The build copies ChatDirectoryRuntime into the app.
+_spec = importlib.util.spec_from_file_location('host_locks', ROOT / 'ChatDirectoryRuntime/host_locks.py')
+host_locks = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(host_locks)
+host_resources = host_locks.host_resources
 BUNDLE = DISPLAY['bundleName']
 EXECUTABLE = DISPLAY['executableName']
 BUNDLE_EXECUTABLE = f'{BUNDLE}/Contents/MacOS/{EXECUTABLE}'
@@ -38,12 +43,14 @@ APP_CODE_DIRS = ('Sources', 'Assets', 'BrowserRuntime', 'ChatDirectoryRuntime', 
                  'SandboxRuntime', 'UserChromeExtension', 'UserChromeRuntime', 'WatchdogRuntime', 'Skills',
                  '.agents/skills/cross-review')
 APP_CODE_FILES = frozenset(('Package.swift', 'Package.resolved', 'VERSION', 'app-identity.json',
+                            'ChatDirectoryRuntime/host_locks.py', 'ChatDirectoryRuntime/host_resources.py',
                             'guides/permissions/protected-paths.json', 'scripts/app-version.py',
                             'scripts/app_identity.py', 'scripts/build-app.sh',
                             'scripts/build-icon.sh', 'scripts/prepare-nono.py', 'scripts/swift-task.py'))
 # Only a change to these files justifies the full native suite without an explicit --allow-full-native-tests.
 BUILD_TOOLCHAIN_PATHS = frozenset(('Package.swift', 'Package.resolved', 'scripts/build-app.sh', 'scripts/test.sh',
-                                   'scripts/swift-task.py', 'scripts/verify-project.py', 'scripts/verification_snapshot.py'))
+                                   'scripts/swift-task.py', 'scripts/verify-project.py', 'scripts/verification_snapshot.py',
+                                   'ChatDirectoryRuntime/host_locks.py', 'ChatDirectoryRuntime/host_resources.py'))
 WEB_CHECKS = frozenset(('web-build', 'web-tests'))
 WEB_CACHES = ('.vite', '.cache')
 NOT_APP_CODE = re.compile(r'(?:^|/)(?:README\.md|test_[^/]+\.py|[^/]+\.test\.js)$')
@@ -129,17 +136,20 @@ LAST_FIXTURE_FILE = Path.home() / 'Library/Caches/Switchboard/last-fixture.txt'
 SYSPOLICYD_CRASH_THRESHOLD = 3
 SYSPOLICYD_CRASH_WINDOW_SECONDS = 3600
 JOBS_NOT_COUNTED = ('heavy jobs not counted: ps cannot run here (for example under the external boundary) and Switchboard '
-                    'reported no fresh count; the shared build lock still runs builds and tests one at a time')
+                    'reported no fresh count; the heavy slots, which replace the shared build lock, still limit builds and tests')
 
 
 def heavy_job_count(state_dir=None, since=0.0):
-    """Running heavy jobs, or None when nobody can count them. `ps` is setuid and nono refuses it, so under the
-    external boundary the count comes from the running app (`heavyJobCount` in host-directives.json)."""
+    """Heavy slots in use plus heavy jobs outside them, or None when nobody can count the latter. `ps` is setuid and nono
+    refuses it, so under the external boundary the count comes from the running app (host-directives.json)."""
+    probe = host_resources.probe_heavy_slots()
     try:
         processes = subprocess.check_output(['ps', '-axo', 'pid,command'], text=True, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.CalledProcessError):
-        return app_heavy_job_count(state_dir, since)
-    return sum(bool(HEAVY_JOB.search(line)) for line in processes.splitlines())
+        count = app_heavy_job_count(state_dir, since)
+        return count if count is None else max(count, probe.occupied)
+    tracked = host_resources.tracked_pids(probe)
+    return probe.occupied + sum(bool(HEAVY_JOB.search(line)) and int(line.split(None, 1)[0]) not in tracked for line in processes.splitlines())
 
 
 def app_heavy_job_count(state_dir, since=0.0):
@@ -151,8 +161,11 @@ def app_heavy_job_count(state_dir, since=0.0):
     directives = read_host_directives(state_dir)
     if not directives or not directives['_app_alive'] or directives['observerAliveAt'] < since:
         return None
-    count = directives.get('heavyJobCount')
-    return count if type(count) is int and count >= 0 else None
+    def number(key):
+        value = directives.get(key)
+        return value if type(value) is int and value >= 0 else None
+    slots, external = number('weightedHeavySlotsUsed'), number('externalHeavyJobCount')
+    return number('heavyJobCount') if slots is None or external is None else slots + external
 
 
 def syspolicyd_crash_hold(reports_dir=None, fixture_file=None, now=None):
@@ -197,9 +210,14 @@ def syspolicyd_crash_hold(reports_dir=None, fixture_file=None, now=None):
     return count, fixture or 'none recorded'
 
 
-def preflight(state_dir=None, since=0.0):
-    """A courtesy check before heavy checks, not a security control: at most two heavy jobs on this Mac. The 1-minute
-    load is reported but never defers, because it stays high for a minute after the last job ends."""
+def slot_weight(check):
+    """The heavy slots that a check takes, before the limit of this Mac."""
+    return host_resources.load_config()['fullAppBuildSlotWeight'] if check['kind'] == 'build' else 1
+
+
+def preflight(state_dir=None, since=0.0, weight=1):
+    """A courtesy check before heavy checks, not a security control: whether this Mac has room for `weight` more heavy slots.
+    The 1-minute load is reported but never defers, because it stays high for a minute after the last job ends."""
     if platform.system() != 'Darwin':
         raise ValueError('heavy verification requires the configured macOS host')
     hold = syspolicyd_crash_hold()
@@ -211,12 +229,24 @@ def preflight(state_dir=None, since=0.0):
             f'(threshold: {SYSPOLICYD_CRASH_THRESHOLD}); last fixture: {fixture}; no check launched'
         )
     host = f'load {os.getloadavg()[0]:.2f}, cores {os.cpu_count() or 1}'
+    config, free, pressure = host_resources.load_config(), host_resources.free_disk_gb(), host_resources.current_memory_pressure()
     count = heavy_job_count(state_dir, since)
+    used = host_resources.probe_heavy_slots().occupied if count is None else count
+    slots = host_resources.effective_weight(config, weight)
+    reason = None
+    if free is not None and free < config['minFreeDiskGB']:
+        reason = f"low_disk_space: {free} GB free, {config['minFreeDiskGB']} GB required"
+    elif pressure in ('warn', 'critical'):
+        reason = f'memory_pressure: {pressure}'
+    elif host_resources.probe_legacy_build_lock_exclusive():
+        reason = 'legacy_build_running: a checkout from before the heavy slots holds build.lock'
+    elif used + slots > config['maxHeavyJobs']:
+        reason = f"heavy jobs {used}, {slots} more needed, limit {config['maxHeavyJobs']}"
+    if reason:
+        from verification_queue import VerificationDeferred
+        raise VerificationDeferred(f'host busy: {reason}, {host}; no check launched')
     if count is None:
         print(f'preflight: {host}; {JOBS_NOT_COUNTED}', file=sys.stderr, flush=True)
-    elif count >= 2:
-        from verification_queue import VerificationDeferred
-        raise VerificationDeferred(f'host busy: heavy jobs {count}, {host}; no check launched')
 
 
 EPHEMERAL_SHIMS = re.compile(r'(?:/private)?/tmp/nono-tool-sandbox-[^/]+/shims/?')
@@ -1610,10 +1640,7 @@ def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.ti
         subprocess.run(['codesign', '--verify', '--deep', '--strict', str(artifact)], check=True)
         build = repo / 'build'
         build.mkdir(exist_ok=True)
-        lock_path = Path.home() / 'Library/Caches/Switchboard/build.lock'
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        with lock_path.open('a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with host_locks.acquire_app_install_lock(timeout_seconds=host_resources.load_config()['slotWaitTimeoutSeconds']):
             marker = directory / 'install-attempt.json'
             record = {'state': 'installing', 'executable_sha256': digest(executable), 'started_at': time.time()}
             if displaced:
@@ -1994,7 +2021,7 @@ def make_runner(repo, state_dir, queue=None):
         reason = batch.get('scope_reason') or next((t.get('scope_reason') for t in batch['tasks'] if t.get('scope_reason')), None)
         argv, relative = command_for(check, reason)
         if check['kind'] != 'verification-tests':
-            preflight(state_dir, since=last_check_ended)
+            preflight(state_dir, since=last_check_ended, weight=slot_weight(check))
         if check['kind'] in WEB_CHECKS:
             _purge_web_caches(checkout / 'Web/node_modules')
         log = Path(log_path)
@@ -2009,6 +2036,12 @@ def make_runner(repo, state_dir, queue=None):
                 process = run_check(argv, cwd=checkout / relative, stdout=output, stderr=subprocess.STDOUT, lease_fd=batch.get('lease_fd'))
             verify_checkout(repo, manifest_path, checkout)
             record['exit_code'] = process.returncode
+            if process.returncode == host_locks.EXIT_BUSY and check['kind'] in ('build', 'native-tests'):
+                # The wait for the locks ended without a start, so the check has no result. The queue reuses the empty log.
+                from verification_queue import VerificationDeferred
+                waited = (log.read_text(errors='replace').strip().splitlines() or ['no reason given'])[-1]
+                log.write_text('')
+                raise VerificationDeferred(f'host busy: {waited[:300]}; no check launched')
             output_text = log.read_text(errors='replace')
             if check['kind'] == 'native-tests' and re.search(r'Test run with\s+0\s+tests?\b', output_text, re.I):
                 record['zero_selected_tests'] = True
@@ -2035,7 +2068,11 @@ def make_runner(repo, state_dir, queue=None):
             if check['kind'] == 'native-tests' and native_log.exists():
                 shutil.copyfile(native_log, str(log) + '.native.log')
             metadata.write_text(json.dumps(record, indent=2, default=str))
-    runner.admit = lambda batch: preflight(state_dir, since=last_check_ended) if any(c['kind'] != 'verification-tests' for c in batch['checks']) else None
+    def admit(batch):
+        heavy = [c for c in batch['checks'] if c['kind'] != 'verification-tests']
+        if heavy:
+            preflight(state_dir, since=last_check_ended, weight=max(map(slot_weight, heavy)))
+    runner.admit = admit
     runner.resolve_identity = resolve_identity
     return runner
 

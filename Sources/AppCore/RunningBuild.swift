@@ -9,6 +9,7 @@ public enum RunningBuild {
                                  "SandboxRuntime", "UserChromeExtension", "UserChromeRuntime", "WatchdogRuntime", "Skills",
                                  ".agents/skills/cross-review"]
     static let appCodeFiles: Set<String> = ["Package.swift", "Package.resolved", "VERSION", "app-identity.json",
+                                            "ChatDirectoryRuntime/host_locks.py", "ChatDirectoryRuntime/host_resources.py",
                                             "guides/permissions/protected-paths.json", "scripts/app-version.py",
                                             "scripts/app_identity.py", "scripts/build-app.sh",
                                             "scripts/build-icon.sh", "scripts/prepare-nono.py", "scripts/swift-task.py"]

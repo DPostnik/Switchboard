@@ -128,6 +128,9 @@ class AppCodeTests(unittest.TestCase):
                      'Skills/verify-app/SKILL.md', '.agents/skills/cross-review/SKILL.md', 'scripts/build-app.sh',
                      'scripts/app-version.py'):
             self.assertTrue(module.is_app_code(path), path)
+        for path in ('ChatDirectoryRuntime/host_resources.py', 'ChatDirectoryRuntime/host_locks.py'):
+            self.assertIn(path, module.APP_CODE_FILES)
+            self.assertIn(path, module.BUILD_TOOLCHAIN_PATHS)
         for path in ('Tests/AppCoreTests/CoreTests.swift', 'scripts/verify-project.py', 'scripts/test.sh', 'AGENTS.md', 'CHANGELOG.md', 'changelog.d/e4-abc.md',
                      'scripts/test-app-version.py', 'Web/src/App.tsx', '.github/workflows/ci.yml', 'SandboxRuntime/test_mcp_host.py', 'SandboxRuntime/README.md',
                      'UserChromeExtension/controller.test.js', '.agents/skills/access-review/SKILL.md', 'SourcesOld/x.swift'):
@@ -217,13 +220,18 @@ class BoundaryTests(unittest.TestCase):
         from verification_queue import VerificationDeferred
         self.deferred = VerificationDeferred
 
-    def preflight(self, load, ps, state_dir=None, since=0.0):
-        with patch.object(module.platform, 'system', return_value='Darwin'), \
+    def preflight(self, load, ps, state_dir=None, since=0.0, weight=1, heavy=2, slots=(), free=500.0, pressure='normal', legacy=False):
+        resources = module.host_resources
+        config = {**resources.default_config(resources.HardwareProfile(64, 18)), 'maxHeavyJobs': heavy}
+        with patch.multiple(resources, load_config=lambda *_: config, free_disk_gb=lambda *_: free, current_memory_pressure=lambda: pressure,
+                            probe_heavy_slots=lambda *_: resources.SlotProbe(len(slots), list(slots)),
+                            probe_legacy_build_lock_exclusive=lambda *_: legacy), \
+             patch.object(module.platform, 'system', return_value='Darwin'), \
              patch.object(module.os, 'getloadavg', return_value=(load, 0.0, 0.0)), \
              patch.object(module.os, 'cpu_count', return_value=8), \
              patch.object(module.subprocess, 'check_output', side_effect=ps) as check, \
              patch('sys.stderr') as stderr:
-            module.preflight(state_dir, since)
+            module.preflight(state_dir, since, weight)
         return check, ''.join(str(call.args[0]) for call in stderr.write.call_args_list)
 
     def test_load_comes_from_the_kernel_and_ps_is_optional(self):
@@ -242,6 +250,42 @@ class BoundaryTests(unittest.TestCase):
         for load in (1.0, 9.5):
             with self.assertRaisesRegex(self.deferred, 'heavy jobs 2'):
                 self.preflight(load, two)
+
+    def test_the_limits_of_this_mac_defer(self):
+        idle = lambda argv, **kwargs: ''
+        one = lambda argv, **kwargs: '  PID COMMAND\n    1 python3 scripts/swift-task.py build\n'
+        no_ps = PermissionError(1, 'Operation not permitted', 'ps')
+        slot = {'token': 'a', 'pid': 999_999}
+        for state, reason in [({'free': 29.9}, 'low_disk_space'), ({'pressure': 'warn'}, 'memory_pressure: warn'),
+                              ({'pressure': 'critical'}, 'memory_pressure: critical'), ({'legacy': True}, 'legacy_build_running'),
+                              ({'slots': [slot, slot]}, 'heavy jobs 2, 1 more needed, limit 2'), ({'slots': [slot], 'weight': 2}, 'heavy jobs 1, 2 more needed')]:
+            for ps in (idle, no_ps):
+                with self.assertRaisesRegex(self.deferred, reason):
+                    self.preflight(1.0, ps, **state)
+        with self.assertRaisesRegex(self.deferred, 'heavy jobs 2'):
+            self.preflight(1.0, one, slots=[slot])
+        for state in ({'free': None}, {'pressure': 'unknown'}, {'slots': [slot]}, {'weight': 9}, {'slots': [slot, slot], 'heavy': 3}):
+            self.assertEqual(self.preflight(1.0, idle, **state)[1], '')
+
+    def test_the_build_that_holds_a_slot_is_counted_once(self):
+        ps = lambda argv, **kwargs: f'{os.getpid()} python3 scripts/swift-task.py build\n'
+        me = module.host_resources.process(os.getpid())
+        slot = {'token': 'a', 'pid': me.pid, 'start_time': me.started}
+        self.assertEqual(self.preflight(1.0, ps, slots=[slot])[1], '')
+        with self.assertRaisesRegex(self.deferred, 'heavy jobs 2'):
+            self.preflight(1.0, ps, slots=[{**slot, 'start_time': 1.0}])
+
+    def test_the_app_reports_slots_and_other_jobs(self):
+        no_ps = PermissionError(1, 'Operation not permitted', 'ps')
+        with tempfile.TemporaryDirectory() as directory:
+            def app_reports(**counts):
+                (Path(directory) / 'host-directives.json').write_text(json.dumps(
+                    {'schemaVersion': 1, 'appPid': os.getpid(), 'observerAliveAt': time.time(), 'heavyJobCount': 0, **counts}))
+            app_reports(weightedHeavySlotsUsed=1, externalHeavyJobCount=1)
+            with self.assertRaisesRegex(self.deferred, 'heavy jobs 2'):
+                self.preflight(1.0, no_ps, directory)
+            app_reports(weightedHeavySlotsUsed=1, externalHeavyJobCount=None)
+            self.assertEqual(self.preflight(1.0, no_ps, directory)[1], '')  # Half a report: `heavyJobCount` counts.
 
     def test_syspolicyd_crash_loop_defers_preflight(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1237,6 +1281,20 @@ class SubmitGuardrailTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'npm ci'):
                 self.queue.execute_next(runner, resolve_identity=runner.resolve_identity)
         self.assertEqual(self.queue.consecutive_failures(None, self.base), 0)
+
+    def test_a_build_that_found_no_free_slot_is_tried_again(self):
+        self.submit('--build')
+        codes = [75, 1]
+        def check(argv, stdout, **kwargs):
+            stdout.write('Waiting: x\nNot started: waited 600 s: heavy_slots_full\n')
+            return subprocess.CompletedProcess(argv, codes.pop(0))
+        with patch.object(module, 'preflight') as preflight, patch.object(module, 'run_check', side_effect=check):
+            for status, detail in [('planned', 'heavy_slots_full; no check launched'), ('failed', 'build returned 1')]:
+                runner = module.make_runner(self.repo, self.state, self.queue)
+                batch = self.queue.execute_next(runner, resolve_identity=runner.resolve_identity)
+                self.assertEqual(batch['status'], status)
+                self.assertIn(detail, batch['detail'])
+        self.assertEqual({call.kwargs['weight'] for call in preflight.call_args_list}, {module.host_resources.load_config()['fullAppBuildSlotWeight']})
 
 
 if __name__ == '__main__':

@@ -303,7 +303,7 @@ import Foundation
             agent: connection, model: model.dispatchModel(chat), effort: model.dispatchEffort(chat), now: now,
             conditions: {
                 .init(state: model.state, liveSlots: model.autonomyDeployment.isDrainingForAutonomousRestart ? .max : model.autonomousSlotsInUse(), realAttempts: 0,
-                      unknownQuotaLaunches: unknownLaunches)
+                      unknownQuotaLaunches: unknownLaunches, maxWorkerCeiling: model.tierMaxWorkers)
             },
             access: {
                 guard let current = model.chat(chat.id), let project = model.project(current.projectID), let support = model.agentState(connection).descriptor?.permissions else { return nil }

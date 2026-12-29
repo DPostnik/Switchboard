@@ -48,8 +48,8 @@ private func temporaryParent() throws -> URL {
 }
 
 @Test(.tags(.critical)) func preferencesAreCopiedFromTheOldBundleIdOnce() throws {
-    // Fixed names: cfprefsd keeps an empty plist for every removed domain, so unique names would pile up.
-    let legacy = "SwitchboardTests.LegacyPreferences.old", current = "SwitchboardTests.LegacyPreferences.new"
+    // Unique names: test processes of several checkouts share cfprefsd and would change each other's domains.
+    let id = UUID().uuidString, legacy = "SwitchboardTests.LegacyPreferences.old.\(id)", current = "SwitchboardTests.LegacyPreferences.new.\(id)"
     let defaults = UserDefaults.standard
     let reset = { [legacy, current].forEach(defaults.removePersistentDomain(forName:)) }
     reset()

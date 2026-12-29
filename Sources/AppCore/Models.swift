@@ -627,8 +627,24 @@ public struct SavedState: Codable, Sendable {
     public var maxConcurrentAutonomousWorkers: Int? {
         didSet { maxConcurrentAutonomousWorkers = maxConcurrentAutonomousWorkers.map(AutonomyConcurrencyPolicy.clamp) }
     }
-    public var resolvedMaxConcurrentAutonomousWorkers: Int {
-        AutonomyConcurrencyPolicy.clamp(maxConcurrentAutonomousWorkers ?? AutonomyConcurrencyPolicy.defaultLimit)
+    public var resolvedMaxConcurrentAutonomousWorkers: Int { resolvedMaxConcurrentAutonomousWorkers(clampedTo: AutonomyConcurrencyPolicy.limits.upperBound) }
+    /// `maxWorkers` is the limit of this Mac.
+    public func resolvedMaxConcurrentAutonomousWorkers(clampedTo maxWorkers: Int) -> Int {
+        AutonomyConcurrencyPolicy.clamp(maxConcurrentAutonomousWorkers ?? AutonomyConcurrencyPolicy.defaultLimit, max: maxWorkers)
+    }
+    /// The last valid `host-resources.json`. The file lies in a cache folder that may be emptied at any time.
+    public var lastValidHostResources: HostResourceConfig?
+    /// One-time move of the old default of 2 workers to the default of a large Mac (`applyHostResourceTierDefault`).
+    public var hostResourceTierHWorkersDefaultApplied: Bool?
+    /// True when the number of workers changed. A Mac of another tier leaves the state as it is.
+    @discardableResult public mutating func applyHostResourceTierDefault(for hardware: HostHardwareProfile) -> Bool {
+        guard hardware.tier == .high, hostResourceTierHWorkersDefaultApplied != true else { return false }
+        hostResourceTierHWorkersDefaultApplied = true
+        // The first start on a large Mac: a saved copy can only describe the smaller one that the data came from.
+        lastValidHostResources = nil
+        guard maxConcurrentAutonomousWorkers == nil || maxConcurrentAutonomousWorkers == AutonomyConcurrencyPolicy.defaultLimit else { return false }
+        maxConcurrentAutonomousWorkers = HostHardwareTier.high.defaultWorkers
+        return true
     }
     public var autonomyQueueBudget: AutonomyQueueBudget?
     public var autonomyGroomingBudget: AutonomyGroomingBudget?

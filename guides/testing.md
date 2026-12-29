@@ -21,7 +21,7 @@ Run `zsh scripts/test.sh --changed --paths FILE...` (or `--base REV`, `--filter 
 
 - Output is compact; the full log is `.build/local-build/test-last.log`. Read it on failure instead of rerunning, then rerun only failing filters.
 - Use `--verbose` only when passing output is needed.
-- `scripts/swift-task.py` holds `~/Library/Caches/Switchboard/build.lock` and passes `--disable-index-store` (`SWITCHBOARD_INDEX_STORE=1` opts in).
+- `scripts/swift-task.py` coordinates heavy slots and checkout/app-build locks via `ChatDirectoryRuntime/host_locks.py` (`~/Library/Caches/Switchboard/locks/`, driven by `host-resources.json`, with `SWITCHBOARD_LEGACY_BUILD_LOCK=1` break-glass) and passes clamped `-j` and `--disable-index-store` (`SWITCHBOARD_INDEX_STORE=1` opts in).
 
 ## Tags & Failure Triage
 

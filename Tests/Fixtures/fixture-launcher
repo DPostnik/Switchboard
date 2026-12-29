@@ -12,7 +12,10 @@ if [ -n "$_sb_fixture_file" ]; then
       [ -d "$_sb_fixture_dir" ] || mkdir -p "$_sb_fixture_dir" 2>/dev/null || true
       ;;
   esac
-  printf '%s\n' "$0" > "$_sb_fixture_file" 2>/dev/null || true
+  # Parallel tests share the file; a rename keeps every reader from a half-written line. A fixture may run without PATH.
+  _sb_fixture_temp="${_sb_fixture_file}.tmp.$$"
+  { printf '%s\n' "$0" > "$_sb_fixture_temp" && /bin/mv -f "$_sb_fixture_temp" "$_sb_fixture_file"; } 2>/dev/null \
+    || /bin/rm -f "$_sb_fixture_temp" 2>/dev/null || true
 fi
 script="$0.fixture"
 IFS= read -r first < "$script" || exit 127

@@ -2,21 +2,25 @@
 """Prefer SwiftPM; support the locally broken CLT installation without changing it."""
 import argparse
 import datetime
-import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
 import platform
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
 import time
 
+sys.dont_write_bytecode = True  # The build copies ChatDirectoryRuntime into the app.
 ROOT = Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location('host_locks', ROOT / 'ChatDirectoryRuntime/host_locks.py')
+host_locks = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(host_locks)
+host_resources, Child = host_locks.host_resources, host_locks.Child
 OUT = ROOT / '.build/local-build'
 LOG = OUT / 'test-last.log'
 # Lines worth showing in compact test output; everything goes to LOG.
@@ -31,73 +35,12 @@ TAGGED_PATTERN = re.compile(r'^\^(' + '|'.join(TEST_TARGETS) + r')\\\.')
 SWIFT_TEXT = re.compile(r'#""".*?"""#|""".*?"""|#"[^\n]*?"#|"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*.*?\*/', re.S)
 SWIFT_TYPE = r'\b(?:struct|class|actor|enum|extension)\s+(\w+)'
 RETRY_LIMIT = 8
-# Shared by every checkout, worktree and project (see the shared AGENTS.md): heavy builds
-# and test runs execute one at a time, which limits peak memory, swap and SSD writes.
-BUILD_LOCK = Path.home() / 'Library/Caches/Switchboard/build.lock'
+# The limits and locks shared by every checkout, worktree and project.
+CACHES = host_resources.default_caches_dir()
 DIAGNOSTIC_REPORTS_DIR = Path('/Library/Logs/DiagnosticReports')
 LAST_FIXTURE_FILE = Path.home() / 'Library/Caches/Switchboard/last-fixture.txt'
 SYSPOLICYD_CRASH_THRESHOLD = 3
 SYSPOLICYD_CRASH_WINDOW_SECONDS = 3600
-# Shorter than the 3 s after which Switchboard kills a stopped worker's processes, this script included.
-STOP_GRACE = 2.0
-
-
-class Child:
-    """The build or test command that runs now, in its own process group so that a stop reaches everything it started."""
-    process = None
-    starting = False
-    stop_signal = None
-
-    @classmethod
-    def start(cls, args, **kwargs):
-        # A stop during the start waits until the process is known; otherwise nothing would end it.
-        cls.starting = True
-        try:
-            cls.process = subprocess.Popen([str(x) for x in args], start_new_session=True, **kwargs)
-        finally:
-            cls.starting = False
-        if cls.stop_signal:
-            cls.stop()
-        return cls.process
-
-    @classmethod
-    def on_signal(cls, number, frame):
-        if cls.stop_signal:
-            return
-        cls.stop_signal = number
-        if not cls.starting:
-            cls.stop()
-
-    @classmethod
-    def stop(cls):
-        """End the group (SIGTERM, then SIGKILL) and leave; the exit releases the build lock."""
-        process = cls.process
-        if process and process.returncode is None:
-            deadline = time.monotonic() + STOP_GRACE
-            alive = signal_group(process.pid, signal.SIGTERM)
-            while alive and time.monotonic() < deadline:
-                time.sleep(0.05)
-                process.poll()
-                alive = signal_group(process.pid, 0)
-            if alive:
-                signal_group(process.pid, signal.SIGKILL)
-        sys.exit(128 + cls.stop_signal)
-
-    @classmethod
-    def handle_signals(cls):
-        # The child's own session keeps Ctrl-C and a closed terminal from reaching it, so those are passed on as well.
-        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-            if signal.getsignal(number) != signal.SIG_IGN:
-                signal.signal(number, cls.on_signal)
-
-
-def signal_group(group, number):
-    """False when no live process is left; macOS answers EPERM for a group that holds only zombies."""
-    try:
-        os.killpg(group, number)
-        return True
-    except (ProcessLookupError, PermissionError):
-        return False
 
 
 def format_fixture_display(raw):
@@ -164,16 +107,10 @@ def check_host_health(reports_dir=None, fixture_file=None, now=None):
     )
 
 
-def take_build_lock():
-    """Hold the shared build lock until this process exits; the kernel releases it on any exit."""
-    BUILD_LOCK.parent.mkdir(parents=True, exist_ok=True)
-    handle = BUILD_LOCK.open('a')
-    try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        print(f'Waiting for another build or test run ({BUILD_LOCK})...', flush=True)
-        fcntl.flock(handle, fcntl.LOCK_EX)
-    return handle
+def take_build_lock(app_build=False):
+    """The locks for one task: a heavy slot and this checkout, for the app build also the only app build of this Mac."""
+    weight = host_resources.load_config(CACHES)['fullAppBuildSlotWeight'] if app_build else 1
+    return host_locks.HoldContext(weight, ROOT, app_build, kind='app-build' if app_build else 'swift-task', caches_dir=CACHES)
 
 
 def run(args):
@@ -362,6 +299,8 @@ def main():
     tagged.add_argument('--quarantine', action='store_true', help='Run only tests tagged .quarantine')
     parser.add_argument('--include-quarantine', action='store_true', help='Do not skip tests tagged .quarantine')
     parser.add_argument('--verbose', action='store_true', help='Stream full test output instead of failures and the summary')
+    parser.add_argument('--app-build', action='store_true',
+                        help='With build: the full app build of scripts/build-app.sh; one at a time on this Mac, with more heavy slots')
     parser.add_argument('--release', action='store_true',
                         help='Build the app optimized (releases, packaging, performance probes). The everyday build is debug: '
                              'incremental per file and sharing its build products with the debug test build')
@@ -369,6 +308,8 @@ def main():
     tag = 'critical' if args.critical else 'quarantine' if args.quarantine else None
     if args.task != 'test' and (args.build_only or args.target):
         parser.error('--build-only and --target need the test task')
+    if args.task != 'build' and args.app_build:
+        parser.error('--app-build needs the build task')
     if tag and (args.task != 'test' or args.filter or args.changed or args.target):
         parser.error(f'--{tag} selects tests by itself; do not combine it with build, --filter, --target or --changed')
     if args.target and not args.build_only and (args.filter or args.changed):
@@ -385,7 +326,12 @@ def main():
     skips = [] if args.task != 'test' or args.quarantine or args.include_quarantine else tagged_test_patterns('quarantine')
     os.chdir(ROOT)
     check_host_health()
-    lock = take_build_lock()  # noqa: F841 - kept open for the whole task
+    with take_build_lock(args.app_build) as hold, Child.limits(hold):
+        os.environ.update(hold.environment())
+        run_task(args, filters, skips, hold.build_jobs)
+
+
+def run_task(args, filters, skips, build_jobs):
     OUT.mkdir(parents=True, exist_ok=True)
     changed = []
     if args.changed:
@@ -492,6 +438,8 @@ def main():
     # Under Switchboard's external boundary (nono) SwiftPM cannot start its own nested sandbox for manifests and plugins.
     if os.environ.get('SWITCHBOARD_EXTERNAL_SANDBOX') == '1':
         index_flags = index_flags + ['--disable-sandbox'] + [arg for flag in macro_flags for arg in ('-Xswiftc', flag)]
+    jobs_flag = ['-j', str(build_jobs)]
+    index_flags = index_flags + jobs_flag
     if not direct:
         # A source/build/test failure must fail, never trigger a fallback or reuse an old binary.
         if args.task == 'build':
@@ -539,7 +487,7 @@ def main():
         # Rebuild all modules in an empty directory so compiler/SDK changes cannot reuse stale objects.
         with tempfile.TemporaryDirectory(prefix='compile-', dir=OUT) as tmp:
             work = Path(tmp)
-            base = [compiler] + macro_flags + ['-sdk', sdk, '-swift-version', '6', '-target', target, '-parse-as-library', '-I', work, '-I', ROOT / 'Sources/CSQLite', '-L', work]
+            base = [compiler] + jobs_flag + macro_flags + ['-sdk', sdk, '-swift-version', '6', '-target', target, '-parse-as-library', '-I', work, '-I', ROOT / 'Sources/CSQLite', '-L', work]
             base += ['-O'] if args.task == 'build' and args.release else ['-Onone', '-enable-testing']
             modules = [('AgentContract', 'Sources/AgentContract'), ('FringeProtocol', 'Sources/FringeProtocol'), ('AppCore', 'Sources/AppCore'), ('CodexAdapter', 'Sources/CodexAdapter'), ('ClaudeAdapter', 'Sources/ClaudeAdapter'), ('ACPAdapter', 'Sources/ACPAdapter'), ('AppTranscript', 'Sources/AppTranscript'), ('AppUI', 'Sources/AppUI')]
             if args.task != 'build':
@@ -581,6 +529,9 @@ def main():
 if __name__ == '__main__':
     try:
         main()
+    except host_locks.LockBusy as error:
+        print(f'Not started: {error}', file=sys.stderr)
+        sys.exit(host_locks.EXIT_BUSY)
     except subprocess.CalledProcessError as error:
         if LOG.exists() and sys.argv[1:2] == ['test']:
             sys.exit(f'FAILED (exit {error.returncode}). Full log: {LOG.relative_to(ROOT)} — read it instead of rerunning.')

@@ -39,15 +39,20 @@ run. The queue's executor lock serializes the persistent checkout. A waiting gua
 the lease until the check command finishes, including after coordinator exit. The
 command and its persistent helpers do not inherit the lease. If the guard itself
 is forcibly killed, this protection no longer applies. Native scripts
-still acquire the existing global build lock; the CLI never acquires that lock itself.
-It counts active heavy jobs before every check and defers when 2 or more run. The 1-minute load
+coordinate heavy slots, checkout locks and `app-build.lock` through `ChatDirectoryRuntime/host_locks.py`
+and `~/Library/Caches/Switchboard/host-resources.json` (with a shared-lock bridge on legacy `build.lock`
+and `SWITCHBOARD_LEGACY_BUILD_LOCK=1` break-glass). Before every check the CLI probes the slot pool
+(`LOCK_SH|LOCK_NB`), external heavy jobs, memory pressure and free disk against the hardware-tiered
+`maxHeavyJobs` and `minFreeDiskGB` limits, deferring when capacity is full, disk is low, memory pressure
+is elevated, a legacy exclusive `build.lock` is held (`legacy_build_running`), or a check exits `75`. The 1-minute load
 is printed for information and never defers a check: it stays high for a minute after the last job ends.
 A busy host leaves admission planned without consuming an attempt; it does not launch
-a background retry. Heavy jobs are counted with `ps`. Under Switchboard's external boundary `ps` cannot
-run, so the count comes from the running app: `heavyJobCount` in `host-directives.json`, sampled about
-every 30 seconds. A sample older than 120 seconds, or older than the end of the batch's previous check, is
-not used. Without a count the check starts and the diagnostic text says so; the shared
-build lock still serializes builds. The count is a courtesy, not a security control: builds and
+a background retry. External heavy jobs are counted with `ps` (excluding active `SWITCHBOARD_BUILD_TOKEN`
+slot holders). Under Switchboard's external boundary `ps` cannot run, so the counts come from the running
+app: `weightedHeavySlotsUsed`, `externalHeavyJobCount`, `heavyJobCount` and `memoryPressure` in
+`host-directives.json`, sampled about every 30 seconds. A sample older than 120 seconds, or older than the
+end of the batch's previous check, is not used. Without a count the check starts and the diagnostic text
+says so; the shared slot pool still coordinates builds. The count is a courtesy, not a security control: builds and
 tests always run inside the chat's boundary. Capacity loss after completed checks blocks the batch rather than
 replaying its build. A later explicit run can admit still-planned work.
 
@@ -134,8 +139,8 @@ python3 scripts/verify-project.py publish BATCH_ID /absolute/path/messages.json 
 python3 scripts/verify-project.py reconcile BATCH_ID
 ```
 
-`install` validates the archived signature and executable identity, takes the existing
-global build lock without nesting a build, stages the bundle, and preserves the replaced
+`install` validates the archived signature and executable identity, takes a bounded lock on
+`~/Library/Caches/Switchboard/locks/app-install.lock` without nesting a build, stages the bundle, and preserves the replaced
 bundle in `build/.replaced` for the old running process. It writes durable install and
 restart intent before acting. It requests a restart exactly once, then returns
 `waiting_for_restart`. Under the external boundary (`SWITCHBOARD_EXTERNAL_SANDBOX=1`) it does not run

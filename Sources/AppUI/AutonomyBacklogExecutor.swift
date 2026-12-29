@@ -182,6 +182,8 @@ extension AutonomyVerificationFailure {
     enum WaitReason: Equatable, Sendable {
         case otherWork, conflict(title: String), slot, refused(AutonomyLaunchGate.Refusal), backlogUnreadable, checks, review, retry, restart
         case needsReconfirmation, needsConfirmation
+        /// Enough finished branches of this app wait for their build (`maxPendingBranchReady`).
+        case branchesWaitForBuild
 
         /// Only the user's confirmation lets the item start.
         var waitsForConfirmation: Bool { self == .needsReconfirmation || self == .needsConfirmation }
@@ -198,6 +200,8 @@ extension AutonomyVerificationFailure {
             case .retry: L10n.text("Повторит попытку позже.", "Will try again later.", language: language)
             case .restart: L10n.text("Ждёт перезапуска в новую сборку.", "Waits for the restart into a new build.", language: language)
             case .needsReconfirmation: L10n.text("Задача изменилась после подтверждения — нужно повторно подтвердить.", "The item changed after confirmation — confirm it again.", language: language)
+            case .branchesWaitForBuild: L10n.text("Новая задача начнётся, когда готовые ветки Switchboard будут собраны и опубликованы.",
+                                                  "A new task starts after the finished Switchboard branches are built and published.", language: language)
             case .needsConfirmation: L10n.text("Помечено ready в файле — подтверди в Switchboard для автозапуска.", "Marked ready in the file — confirm in Switchboard to run autonomously.", language: language)
             }
         }
@@ -366,7 +370,8 @@ extension AutonomyVerificationFailure {
         while !FileManager.default.fileExists(atPath: folder.path), folder.path != "/" { folder.deleteLastPathComponent() }
         return (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
     }
-    var heavyTasks: () async -> Int = { await Task.detached(priority: .utility) { AutonomyBacklogExecutor.countHeavyTasks(ProcessTable.current().map(\.command)) }.value }
+    /// Replaces the count of heavy processes outside the slots.
+    var heavyTasks: (() async -> Int)?
     var workerOverride: (@MainActor (Run, String) async -> TurnResult)?
     var evaluationOverride: (@MainActor (String) async throws -> AutonomyFixEvaluator.Outcome)?
     /// The providers that are connected and allowed for a project, and those of them with quota.
@@ -400,11 +405,8 @@ extension AutonomyVerificationFailure {
     var soak: TimeInterval = AutonomyFixRun.soak
     var idleWindow = AutonomyIdleWindow()
     lazy var readyForRestart: () -> Bool = { [unowned model] in model.readyForRestart }
-    lazy var verification: any AutonomyBacklogVerifying = AutonomyVerificationRunner(model: model) { [weak self] in
-        guard let self, let id = self.checkedProject else { return nil }
-        // The user may publish an installed build again while autonomy is off.
-        return self.checksForUser ? self.model.project(id) : self.activeProject(id)
-    }
+    /// Replaces the runners of all projects.
+    var verification: (any AutonomyBacklogVerifying)?
 
     // MARK: Work under way
 
@@ -416,13 +418,20 @@ extension AutonomyVerificationFailure {
     private var limitsTimer: Task<Void, Never>?
     private var watchers: [String: any DispatchSourceFileSystemObject] = [:]
     private var tasks: [UUID: Task<Void, Never>] = [:]
-    private var checkTask: Task<Void, Never>?
+    /// The check, build, merge or publication under way in each project.
+    private var checkTasks: [UUID: Task<Void, Never>] = [:]
+    /// The heavy slots that those tasks count for. A process may not run yet, or be one that takes no slot by itself.
+    private var inAppHeavyReservations: [UUID: Int] = [:]
+    /// Runs whose check has begun but is not `verifying` in the ledger yet.
+    private var checking: Set<UUID> = []
+    /// Each does one thing at a time, for its own project.
+    private var runners: [UUID: AutonomyVerificationRunner] = [:]
+    private var lastHeavyRefusal: String?
     private var reviewTask: Task<Void, Never>?
     private var evaluator: AgentGenerationRunner?
-    /// The project whose candidate `verification` checks now.
-    private var checkedProject: UUID?
-    private var checksForUser = false
-    private var isPushingMerge = false
+    /// Projects whose installed build the user publishes again.
+    private var checksForUser: Set<UUID> = []
+    private var pushingMerges: Set<UUID> = []
     private var soakTask: Task<Void, Never>?
     private var heartbeat: Task<Void, Never>?
     private var installTimer: Task<Void, Never>?
@@ -479,6 +488,7 @@ extension AutonomyVerificationFailure {
         runs.map { run in
             var run = run
             if stops[run.runID] == .userTookOver { run.state = .quarantined } else if launching.contains(run.runID) { run.state = .preparing }
+            if run.state == .queuedForVerify, checking.contains(run.runID) { run.state = .verifying }
             return run
         }
     }
@@ -544,7 +554,7 @@ extension AutonomyVerificationFailure {
     /// Nothing is being looked at, prepared, done or checked.
     var isSettled: Bool { passTask == nil && isQuiet }
     /// No worker, check or review runs that a restart would cut off.
-    var isQuiet: Bool { tasks.isEmpty && checkTask == nil && reviewTask == nil }
+    var isQuiet: Bool { tasks.isEmpty && checkTasks.isEmpty && reviewTask == nil }
 
     private func lookAgain(after seconds: TimeInterval) {
         let date = Date().addingTimeInterval(seconds)
@@ -576,7 +586,7 @@ extension AutonomyVerificationFailure {
     /// Autonomy was switched off: workers stop, and checks go back to their queues.
     func cancel() {
         for run in runs where tasks[run.runID] != nil { requestStop(run.runID, .autonomyOff) }
-        verification.stop()
+        stopRunners()
         if let evaluator { Task { await evaluator.stop() } }
         reviewTask?.cancel()
         Task { await settleSwitches() }
@@ -585,7 +595,7 @@ extension AutonomyVerificationFailure {
     func projectModeChanged(_ id: UUID) {
         if activeProject(id) == nil {
             for run in runs where run.projectID == id && tasks[run.runID] != nil { requestStop(run.runID, .autonomyOff) }
-            if checkedProject == id { verification.stop() }
+            if checkTasks[id] != nil { runner(for: id).stop() }
         }
         Task { await settleSwitches() }
         reconcile()
@@ -606,14 +616,15 @@ extension AutonomyVerificationFailure {
         limitsTimer?.cancel(); limitsTimer = nil
         for watcher in watchers.values { watcher.cancel() }
         watchers = [:]
-        verification.stop()
+        stopRunners()
         // The push has its own time limit, and the next start asks the remote; the quit does not wait for it.
-        let isPublishing = isPushingMerge || runs.contains { $0.state == .publishing && $0.deliveryMode == .fullCycle }
-        let running = [passTask, reviewTask].compactMap(\.self) + Array(tasks.values) + (isPublishing ? [] : [checkTask, soakTask].compactMap(\.self))
+        let publishing = pushingMerges.union(runs.filter { $0.state == .publishing && $0.deliveryMode == .fullCycle }.map(\.projectID))
+        let running = [passTask, reviewTask, publishing.isEmpty ? soakTask : nil].compactMap(\.self) + Array(tasks.values)
+            + checkTasks.filter { !publishing.contains($0.key) }.map(\.value)
         for task in running { task.cancel() }
         if let evaluator { await evaluator.stop() }
         for task in running { await task.value }
-        passTask = nil; checkTask = nil; reviewTask = nil; soakTask = nil; tasks = [:]
+        passTask = nil; checkTasks = [:]; inAppHeavyReservations = [:]; checking = []; reviewTask = nil; soakTask = nil; tasks = [:]
         needsAnotherPass = false; isReady = false
         await intake.settle()
     }
@@ -1043,7 +1054,7 @@ extension AutonomyVerificationFailure {
         guard let run = run(id), stops[id] == nil else { return }
         stops[id] = reason
         switch run.state {
-        case .verifying: verification.stop()
+        case .verifying: runner(for: run.projectID).stop()
         case .evaluating:
             if let evaluator { Task { await evaluator.stop() } }
             reviewTask?.cancel()
@@ -1156,6 +1167,15 @@ extension AutonomyVerificationFailure {
                 itemGates[project.id] = gates
                 continue
             }
+            if hasFullBranchQueue(project) {
+                for item in ready {
+                    gates[item.itemKey] = "pending_branch_ready"
+                    guard let row = candidates[item.itemKey]?.row else { continue }
+                    reasons.append(.init(itemKey: row.itemKey, projectID: project.id, title: row.title, reason: .branchesWaitForBuild))
+                }
+                itemGates[project.id] = gates
+                continue
+            }
             guard let policy = try? AutonomyHotspotPolicy(isSwitchboard: isSwitchboard(project), protectedPaths: protectedList(project), extraPatterns: project.autonomyHotspots ?? []) else {
                 for item in ready { gates[item.itemKey] = "hotspot_policy_invalid" }
                 itemGates[project.id] = gates
@@ -1230,9 +1250,18 @@ extension AutonomyVerificationFailure {
         !model.autonomyEngine.isFixWorkerActive && model.autonomyEngine.project != nil
             && intake.incidents.contains { $0.state == .detected && $0.diagnosis != nil && ($0.severity == .p0 || $0.severity == .p1) }
     }
+    /// More finished branches of this app would only wait for their builds, which run one after another, and go stale meanwhile.
+    /// Branches that wait for the user do not count here; `maximumUnreviewed` limits them.
+    private func hasFullBranchQueue(_ project: Project) -> Bool {
+        guard project.resolvedAutonomyMode == .fullCycle, isSwitchboard(project) else { return false }
+        return runs.count { run in
+            run.projectID == project.id && run.state == .branchReady && run.deliveryMode == .fullCycle && run.autoReadyManualReview != true && !run.isSupersededContent
+        } >= model.hostResources.maxPendingBranchReady
+    }
+    private var maximumSlots: Int { model.state.resolvedMaxConcurrentAutonomousWorkers(clampedTo: model.tierMaxWorkers) }
     /// A plan that is about to start goes before the backlog.
     private var freeSlots: Int {
-        AutonomyConcurrencyPolicy.limit(model.state.resolvedMaxConcurrentAutonomousWorkers, for: .backlogExecutor, reserveSlotForSeriousIncident: reservesSlot) - model.autonomousSlotsInUse()
+        AutonomyConcurrencyPolicy.limit(maximumSlots, for: .backlogExecutor, reserveSlotForSeriousIncident: reservesSlot) - model.autonomousSlotsInUse()
             - model.planQueue.readyLaunchablePlanDemand(now: model.coordinatorAutomation.clock())
     }
     /// The worker of a cancelled or quarantined run may still change its checkout.
@@ -1449,7 +1478,7 @@ extension AutonomyVerificationFailure {
             routes: routes, chatAgents: used, order: order, now: model.coordinatorAutomation.clock(),
             project: { model.project(project.id) },
             conditions: { .init(state: model.state, liveSlots: model.autonomousSlotsInUse(backlogRun: run.runID), realAttempts: attempts, reserveSlotForSeriousIncident: reservesSlot,
-                                unknownQuotaLaunches: unknownLaunches) },
+                                unknownQuotaLaunches: unknownLaunches, maxWorkerCeiling: model.tierMaxWorkers) },
             access: { agent, _ in
                 guard let target = model.project(project.id), let support = model.agentState(agent).descriptor?.permissions,
                       let role = AgentRoleCatalog.internalRole(AgentRoleID.autonomyBacklogWorker) else { return nil }
@@ -1884,26 +1913,90 @@ extension AutonomyVerificationFailure {
         return commands.count { $0.firstMatch(of: heavy) != nil }
     }
 
-    /// Starts the oldest waiting check. One runs at a time, because each of them keeps the Mac busy.
+    /// The heavy work on this Mac in slots. What this app's own checks run is visible only after a while, and then twice, as a reservation
+    /// and as a slot or a process; the larger number counts.
+    nonisolated static func heavyLoad(_ probe: HeavySlotProbe, records: [ProcessRecord], reserved: Int, instance: String = ProcessLabels.instance) -> Int {
+        func isOwn(_ record: ProcessRecord) -> Bool { record.instance == instance && record.chat?.hasPrefix("autonomy:") == true }
+        let own = records.filter(isOwn), tokens = Set(own.compactMap(\.buildToken)), pids = Set(own.map(\.pid))
+        let ownSlots = probe.holders.count { $0.token.map(tokens.contains) == true || $0.pid.map(pids.contains) == true }
+        let outside = ProcessTable.outsideHeavySlots(records, tokens: probe.activeTokens, holderPIDs: probe.holderPIDs)
+        let ownTasks = countHeavyTasks(outside.filter(isOwn).map(\.command)), others = countHeavyTasks(outside.filter { !isOwn($0) }.map(\.command))
+        return probe.occupiedSlots - ownSlots + others + max(ownSlots + ownTasks, reserved)
+    }
+
+    /// Whether a task of `weight` slots fits beside the heavy work of all chats and projects, with enough memory and disk.
+    func canStartHeavyWork(weight: Int) async -> Bool {
+        let provider = model.hostResourceProvider, counted = await heavyTasks?()
+        let sample = await Task.detached(priority: .utility) {
+            let probe = provider.probeHeavySlots()
+            return (probe: probe, records: counted == nil ? ProcessTable.current() : [], pressure: provider.memoryPressure())
+        }.value
+        // The settings and the reservations as they are after the wait.
+        let config = model.hostResources, needed = config.effectiveWeight(requested: weight)
+        let load = Self.heavyLoad(sample.probe, records: sample.records, reserved: inAppHeavyReservations.values.reduce(0, +)) + (counted ?? 0)
+        let refusal: String? = if !sample.pressure.allowsHeavyWork { "memory pressure \(sample.pressure.rawValue)" }
+            else if let free = freeDisk(clonesRoot), free < Int64(config.minFreeDiskGB) * 1_073_741_824 { "less than \(config.minFreeDiskGB) GB of disk space free" }
+            else if load + needed > config.maxHeavyJobs { "no free heavy slot" }
+            else { nil }
+        if refusal != lastHeavyRefusal {
+            lastHeavyRefusal = refusal
+            AppLog.lifecycle.notice("Backlog heavy work: \(refusal ?? "allowed", privacy: .public)")
+        }
+        return refusal == nil
+    }
+
+    private func runner(for id: UUID) -> any AutonomyBacklogVerifying {
+        if let verification { return verification }
+        if let known = runners[id] { return known }
+        let runner = AutonomyVerificationRunner(model: model) { [weak self] in
+            guard let self else { return nil }
+            // The user may publish an installed build again while autonomy is off.
+            return self.checksForUser.contains(id) ? self.model.project(id) : self.activeProject(id)
+        }
+        runners[id] = runner
+        return runner
+    }
+    private func stopRunners() {
+        verification?.stop()
+        for runner in runners.values { runner.stop() }
+    }
+
+    /// Takes the project, which must have no other check, and `weight` heavy slots until `work` ends.
+    private func beginCheck(of project: UUID, weight: Int, _ work: @escaping @MainActor (AutonomyBacklogExecutor) async -> Void) {
+        inAppHeavyReservations[project] = weight
+        checkTasks[project] = Task { [weak self] in
+            guard let self else { return }
+            do {
+                defer { self.endCheck(of: project) }
+                await work(self)
+            }
+            if !self.isStopping { self.reconcile() }
+        }
+    }
+    /// The same for work whose result the caller needs. The caller ends it with `endCheck`.
+    private func holdCheck<Output: Sendable>(of project: UUID, weight: Int, until work: Task<Output, any Error>) {
+        inAppHeavyReservations[project] = weight
+        checkTasks[project] = Task { _ = await work.result }
+    }
+    private func endCheck(of project: UUID) { checkTasks[project] = nil; inAppHeavyReservations[project] = nil }
+
+    /// Starts the oldest waiting check of every project, as long as there is room. A project has one at a time.
     private func startCheck() async {
-        guard checkTask == nil else { return }
         func next() -> Run? {
             runs.first { run in
-                run.state == .queuedForVerify && notBefore[run.runID.uuidString].map { $0 <= Date() } != false && activeProject(run.projectID) != nil
+                run.state == .queuedForVerify && checkTasks[run.projectID] == nil && notBefore[run.runID.uuidString].map { $0 <= Date() } != false && activeProject(run.projectID) != nil
                     && !(redBases[run.projectID] != nil && redBases[run.projectID] == tips[run.projectID])
                     && !(differingLists[run.projectID] != nil && differingLists[run.projectID] == tips[run.projectID])
             }
         }
-        guard next() != nil else { return }
-        guard !model.isHostHealthPaused else { return lookAgain(after: min(retryInterval, 30)) }
-        guard model.autonomousSlotsInUse() < model.state.resolvedMaxConcurrentAutonomousWorkers, await heavyTasks() < 2 else { return lookAgain(after: min(retryInterval, 30)) }
-        guard checkTask == nil, !isStopping, let run = next() else { return }
-        checkedProject = run.projectID
-        checkTask = Task { [weak self] in
-            await self?.check(run.runID)
-            guard let self else { return }
-            self.checkTask = nil; self.checkedProject = nil
-            if !self.isStopping { self.reconcile() }
+        while next() != nil {
+            guard !model.isHostHealthPaused, model.autonomousSlotsInUse() < maximumSlots, await canStartHeavyWork(weight: 1) else { return lookAgain(after: min(retryInterval, 30)) }
+            guard !isStopping, !Task.isCancelled, let run = next() else { return }
+            checking.insert(run.runID)
+            beginCheck(of: run.projectID, weight: 1) { executor in
+                await executor.check(run.runID)
+                executor.checking.remove(run.runID)
+            }
         }
     }
 
@@ -1930,8 +2023,8 @@ extension AutonomyVerificationFailure {
                 let files = try await AutonomyGit.changedFiles(from: run.baseSHA, to: tree, in: place.repository)
                 var logs: [String] = []
                 do {
-                    if !AutonomyVerificationRunner.isWebOnlyDiff(files, changelogFragment: run.changelogFragmentPath) { logs.append(try await verification.runTests(candidate)) }
-                    if AutonomyVerificationRunner.hasWebFiles(files) { logs.append(try await verification.runWebChecks(candidate)) }
+                    if !AutonomyVerificationRunner.isWebOnlyDiff(files, changelogFragment: run.changelogFragmentPath) { logs.append(try await runner(for: project.id).runTests(candidate)) }
+                    if AutonomyVerificationRunner.hasWebFiles(files) { logs.append(try await runner(for: project.id).runWebChecks(candidate)) }
                 } catch AutonomyVerificationFailure.noTests {
                     // A change without a test, such as a script, was not proved by a run. Texts and media have nothing to run.
                     guard AutonomyVerificationRunner.isNonCodeDiff(files, changelogFragment: run.changelogFragmentPath) else { return await finish(id, verified: false) }
@@ -2012,7 +2105,9 @@ extension AutonomyVerificationFailure {
     /// Runs the user's command on the change. A failure counts only when the unchanged base passes the same command.
     private func checkProject(_ run: Run, _ project: Project, _ place: (repository: String, subfolder: String?), tree: String, _ command: String) async throws {
         let prepare = project.autonomyVerifyPrepareCommand.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
-        var check = AutonomyProjectCheck(projectID: project.id, repository: place.repository, subfolder: place.subfolder, baseSHA: run.baseSHA, tree: tree, command: command, prepareCommand: prepare)
+        var check = AutonomyProjectCheck(projectID: project.id, repository: place.repository, subfolder: place.subfolder, baseSHA: run.baseSHA, tree: tree, command: command, prepareCommand: prepare,
+                                         environment: ["SWITCHBOARD_BUILD_JOBS": String(model.hostResources.effectiveBuildJobs(hardware: model.hostResourceProvider.hardwareProfile()))])
+        let verification = runner(for: project.id)
         do { _ = try await verification.runProjectCheck(check) } catch {
             let key = [project.id.uuidString, run.baseSHA, command, prepare ?? ""].joined(separator: "\0")
             switch error {
@@ -2098,7 +2193,7 @@ extension AutonomyVerificationFailure {
 
     private func startReview() {
         guard reviewTask == nil, let run = runs.first(where: { $0.state == .queuedForEvaluation && notBefore[$0.runID.uuidString].map { $0 <= Date() } != false && activeProject($0.projectID) != nil }),
-              model.autonomousSlotsInUse() < model.state.resolvedMaxConcurrentAutonomousWorkers else { return }
+              model.autonomousSlotsInUse() < maximumSlots else { return }
         reviewTask = Task { [weak self] in
             await self?.review(run.runID)
             guard let self else { return }
@@ -2286,15 +2381,17 @@ extension AutonomyVerificationFailure {
         func next(restarts: Bool = true) -> Run? {
             runs.first { run in
                 run.state == .branchReady && run.deliveryMode == .fullCycle && run.autoReadyManualReview != true && !run.isSupersededContent && !acting.contains(run.runID)
-                    && notBefore[run.runID.uuidString].map { $0 <= Date() } != false && deliversByItself(run) && !mergesByItself(run.projectID)
+                    && checkTasks[run.projectID] == nil && notBefore[run.runID.uuidString].map { $0 <= Date() } != false && deliversByItself(run) && !mergesByItself(run.projectID)
                     && (needsNoRestart(run) || restarts && (run.windowWaitSince == nil || isUserAway))
             }
         }
-        guard checkTask == nil, !startMerge(), next() != nil else { return }
+        startMerges()
+        guard next() != nil else { return }
         let cooldownEnd = await deployment.backlogCooldownEnd(), restarts = cooldownEnd == nil
         if let cooldownEnd { lookAgain(after: cooldownEnd.timeIntervalSinceNow) }
-        guard next(restarts: restarts) != nil else { return }
-        guard model.autonomousSlotsInUse() < model.state.resolvedMaxConcurrentAutonomousWorkers, await heavyTasks() < 2 else { return lookAgain(after: min(retryInterval, 30)) }
+        func weight(_ run: Run) -> Int { needsNoRestart(run) ? 1 : model.hostResources.fullAppBuildSlotWeight }
+        guard let waiting = next(restarts: restarts) else { return }
+        guard model.autonomousSlotsInUse() < maximumSlots, await canStartHeavyWork(weight: weight(waiting)) else { return lookAgain(after: min(retryInterval, 30)) }
         guard let first = next(restarts: restarts) else { return }
         let isDirect = needsNoRestart(first), mayBuild = isDirect ? true : await mayReplaceInstalledBuild(first)
         guard mayBuild else {
@@ -2303,16 +2400,12 @@ extension AutonomyVerificationFailure {
             return lookAgain(after: remoteRetry)
         }
         if !isDirect { installedAhead.remove(first.projectID) }
-        guard checkTask == nil, !isStopping, !model.restartRequested, let run = next(restarts: restarts), run.runID == first.runID else { return lookAgain(after: retryInterval) }
+        guard !isStopping, !model.restartRequested, let run = next(restarts: restarts), run.runID == first.runID else { return lookAgain(after: retryInterval) }
         let owner = AutonomyDeploymentCoordinator.Owner.backlog(run.runID)
         guard deployment.claimBuild(owner) else { return lookAgain(after: retryInterval) }
-        checkedProject = run.projectID
-        checkTask = Task { [weak self] in
-            if isDirect { await self?.publishWithoutRestart(run.runID) } else { await self?.buildAndStage(run.runID) }
-            guard let self else { return }
-            self.deployment.releaseBuild(owner)
-            self.checkTask = nil; self.checkedProject = nil
-            if !self.isStopping { self.reconcile() }
+        beginCheck(of: run.projectID, weight: model.hostResources.effectiveWeight(requested: weight(run))) { executor in
+            if isDirect { await executor.publishWithoutRestart(run.runID) } else { await executor.buildAndStage(run.runID) }
+            executor.deployment.releaseBuild(owner)
         }
     }
 
@@ -2333,7 +2426,7 @@ extension AutonomyVerificationFailure {
             guard try await tip(run.baseBranch, project) == run.baseSHA else { throw AutonomyVerificationFailure.staleBase }
             try await requireRemoteBase(run, project)
             let integrity = try AutonomyGit.integrity(of: project.path)
-            let staged = try await verification.build(.init(incidentID: id, baseSHA: run.baseSHA, tree: tree, title: title(of: run)))
+            let staged = try await runner(for: project.id).build(.init(incidentID: id, baseSHA: run.baseSHA, tree: tree, title: title(of: run)))
             let isStored = stops[id] == nil && !isStopping ? await move(id, to: .awaitingWindow, from: .verifying) {
                 $0.bootNonce = staged.bootNonce; $0.batchID = staged.batchID; $0.bundleSHA256 = staged.bundleSHA256; $0.gitIntegrity = integrity; $0.awaitingWindowSince = Date()
             } : false
@@ -2364,7 +2457,7 @@ extension AutonomyVerificationFailure {
             try await requireRemoteBase(run, project)
             let integrity = try AutonomyGit.integrity(of: project.path)
             let candidate = AutonomyCandidate(incidentID: id, baseSHA: run.baseSHA, tree: tree, title: title(of: run))
-            let batch = try await isNonCode ? verification.buildBranch(candidate) : verification.buildWebOnly(candidate)
+            let verification = runner(for: project.id), batch = try await isNonCode ? verification.buildBranch(candidate) : verification.buildWebOnly(candidate)
             // The batch is stored before the push, so a restart can ask the remote about it.
             guard stops[id] == nil, !isStopping, isAllowed(), await move(id, to: .publishing, from: .verifying, { $0.batchID = batch }) else {
                 await discardStage(nonce: nil, batch: batch, run, "stopped")
@@ -2407,20 +2500,14 @@ extension AutonomyVerificationFailure {
             : L10n.text("Проверки прошли. Изменения есть только на этом Mac.", "The checks passed. The changes are only on this Mac.", language: language)
     }
 
-    /// Merges the oldest verified branch of another project that may go on without the user. False when there is none.
-    private func startMerge() -> Bool {
-        guard let run = runs.first(where: { run in
+    /// Merges the oldest verified branch of each other project that may go on without the user. Git alone takes no heavy slot.
+    private func startMerges() {
+        while let run = runs.first(where: { run in
             run.state == .branchReady && run.deliveryMode == .fullCycle && run.autoReadyManualReview != true && !run.isSupersededContent && !acting.contains(run.runID)
-                && notBefore[run.runID.uuidString].map { $0 <= Date() } != false && mergesByItself(run.projectID)
-        }) else { return false }
-        checkedProject = run.projectID
-        checkTask = Task { [weak self] in
-            await self?.mergeByItself(run)
-            guard let self else { return }
-            self.checkTask = nil; self.checkedProject = nil
-            if !self.isStopping { self.reconcile() }
+                && checkTasks[run.projectID] == nil && notBefore[run.runID.uuidString].map { $0 <= Date() } != false && mergesByItself(run.projectID)
+        }) {
+            beginCheck(of: run.projectID, weight: 0) { await $0.mergeByItself(run) }
         }
-        return true
     }
     private func mergeByItself(_ run: Run) async {
         let id = run.runID
@@ -2459,8 +2546,8 @@ extension AutonomyVerificationFailure {
               project.accessPresets?.contains("github") == true else { return false }
         await model.recordAutonomyDecision(tool: "autonomy_publish", target: merged.commit, decision: .allowed, outcome: nil, reason: "autonomyAutoPublishAllowed", requestID: id.uuidString,
                                            projectID: project.id, chatID: nil)
-        isPushingMerge = true
-        defer { isPushingMerge = false }
+        pushingMerges.insert(project.id)
+        defer { pushingMerges.remove(project.id) }
         do { try await act(id) { try await push(merged, project) }; return true } catch { return false }
     }
     static func webPublishedTitle(_ title: String, language: AppLanguage = L10n.language) -> String {
@@ -2810,13 +2897,13 @@ extension AutonomyVerificationFailure {
 
     // MARK: - Full cycle: publication
 
-    /// Waits until no other check uses the runner, which does one thing at a time.
+    /// Waits until no other check uses the runner of the project, which does one thing at a time.
     private func withRunner<Output: Sendable>(_ project: UUID, forUser: Bool, _ body: @escaping @MainActor () async throws -> Output) async throws -> Output {
-        while checkTask != nil { try await Task.sleep(for: .milliseconds(100)) }
+        while checkTasks[project] != nil { try await Task.sleep(for: .milliseconds(100)) }
         let work = Task { try await body() }
-        checkedProject = project; checksForUser = forUser
-        checkTask = Task { _ = await work.result }
-        defer { checkTask = nil; checkedProject = nil; checksForUser = false }
+        if forUser { checksForUser.insert(project) }
+        holdCheck(of: project, weight: 0, until: work)
+        defer { endCheck(of: project); checksForUser.remove(project) }
         return try await work.value
     }
 
@@ -2840,7 +2927,7 @@ extension AutonomyVerificationFailure {
                                            projectID: project.id, chatID: run.chatID)
         let candidate = AutonomyCandidate(incidentID: id, baseSHA: run.baseSHA, tree: tree, title: name)
         do {
-            let commit = try await withRunner(project.id, forUser: forUser) { try await self.verification.publish(candidate, batchID: batch, bundleSHA256: hash, gitIntegrity: integrity) }
+            let commit = try await withRunner(project.id, forUser: forUser) { try await self.runner(for: project.id).publish(candidate, batchID: batch, bundleSHA256: hash, gitIntegrity: integrity) }
             await finishPublication(id, commit)
             return nil
         } catch {
@@ -2897,7 +2984,7 @@ extension AutonomyVerificationFailure {
         for run in runs where !acting.contains(run.runID) {
             guard let date = deliveryRetry(run) else { continue }
             guard date <= Date() else { lookAgain(after: date.timeIntervalSinceNow); continue }
-            guard run.state == .publishedClosePending || (checkTask == nil && deployment.holder == nil) else { lookAgain(after: retryInterval); continue }
+            guard run.state == .publishedClosePending || (checkTasks[run.projectID] == nil && deployment.holder == nil) else { lookAgain(after: retryInterval); continue }
             let id = run.runID
             // The delivery keeps the model alive to its end.
             Task { [weak self, model] in
@@ -3085,14 +3172,13 @@ extension AutonomyVerificationFailure {
     /// The checks of a verified branch once more, on the commit it is really merged into.
     private func checkAgain(_ id: UUID, _ project: Project, _ repository: String) async throws {
         guard let run = run(id), let tree = run.candidateTree, run.state == .branchReady, let command = project.autonomyVerifyCommand, !command.isEmpty else { return }
-        guard checkTask == nil else { throw ActionFailure.checkRunning }
+        guard checkTasks[project.id] == nil else { throw ActionFailure.checkRunning }
         let work = Task {
             let place = try await AutonomyBacklogClone.locate(project)
             try await checkProject(run, project, place, tree: tree, command)
         }
-        checkedProject = project.id
-        checkTask = Task { _ = await work.result }
-        defer { checkTask = nil; checkedProject = nil }
+        holdCheck(of: project.id, weight: 1, until: work)
+        defer { endCheck(of: project.id) }
         do { try await work.value } catch AutonomyVerificationFailure.testsFailed, AutonomyVerificationFailure.timedOut {
             await move(id, to: .branchReadyUnverified)
             throw ActionFailure.checksFailed
@@ -3141,15 +3227,13 @@ extension AutonomyVerificationFailure {
         try await act(id) {
             guard let merged = unpushedMerges.first(where: { $0.id == id }), let project = model.project(merged.projectID) else { throw ActionFailure.unavailable }
             guard project.accessPresets?.contains("github") == true else { throw ActionFailure.noGitHub }
-            guard checkTask == nil else { throw ActionFailure.checkRunning }
-            checkedProject = project.id
-            defer { checkedProject = nil }
+            guard checkTasks[project.id] == nil else { throw ActionFailure.checkRunning }
             try await push(merged, project)
         }
     }
     private func push(_ merged: UnpushedMerge, _ project: Project) async throws {
         let repository = try await AutonomyBacklogClone.locate(project).repository
-        do { try await verification.pushCommit(merged.commit, to: merged.branch, repository: repository) } catch {
+        do { try await runner(for: project.id).pushCommit(merged.commit, to: merged.branch, repository: repository) } catch {
             switch error {
             case .timedOut, .revoked, .processesAlive, .uncertain: throw ActionFailure.uncertainPush
             default: throw error
@@ -3163,16 +3247,17 @@ extension AutonomyVerificationFailure {
         try await act(id) {
             let (_, project, repository) = try await requireDeliverable(id, confirmed: confirmedUnverified)
             guard isSwitchboard(project) else { throw ActionFailure.unavailable }
-            guard checkTask == nil, !model.autonomyEngine.isFixWorkerActive else { throw ActionFailure.checkRunning }
+            guard checkTasks[project.id] == nil, !model.autonomyEngine.isFixWorkerActive else { throw ActionFailure.checkRunning }
             let integrity = try AutonomyGit.integrity(of: repository)
             try await moveToCurrentBase(id, project, repository)
             guard let run = run(id), let tree = run.candidateTree else { throw ActionFailure.unavailable }
             let candidate = AutonomyCandidate(incidentID: id, baseSHA: run.baseSHA, tree: tree, title: title(of: run))
-            checkedProject = project.id
-            let isWebOnly = try await isWebOnly(run, tree: tree, repository: repository)
+            let isWebOnly = try await isWebOnly(run, tree: tree, repository: repository), verification = runner(for: project.id)
+            // Another check may have begun during the waits.
+            guard checkTasks[project.id] == nil else { throw ActionFailure.checkRunning }
             let work = Task { try await isWebOnly ? verification.buildWebOnly(candidate) : verification.buildBranch(candidate) }
-            checkTask = Task { _ = await work.result }
-            defer { checkTask = nil; checkedProject = nil }
+            holdCheck(of: project.id, weight: isWebOnly ? 1 : model.hostResources.fullAppBuildSlotWeight, until: work)
+            defer { endCheck(of: project.id) }
             let batch: String
             do { batch = try await work.value } catch AutonomyVerificationFailure.queueBusy { throw ActionFailure.checkRunning } catch AutonomyVerificationFailure.staleBase { throw ActionFailure.baseMoved }
             catch AutonomyVerificationFailure.nodeModulesMismatch {

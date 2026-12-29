@@ -62,7 +62,8 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
     var repository: URL { URL(fileURLWithPath: project.path) }
     var file: URL { repository.appendingPathComponent("BACKLOG.md") }
 
-    init(_ titles: [String] = ["Fix"], tag: String = "ready", profile: AgentProfile = AgentIntegrationFactory.claudeProfile) async throws {
+    init(_ titles: [String] = ["Fix"], tag: String = "ready", profile: AgentProfile = AgentIntegrationFactory.claudeProfile,
+         resources: any HostResourceProvider = StaticHostResourceProvider()) async throws {
         root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("backlog-executor-\(UUID().uuidString)")
         let folder = root.appendingPathComponent("Shop")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -76,7 +77,8 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         await agent.setLimits(AccountLimits(buckets: ["all", "codex", "gemini"].map { .init(id: $0, name: $0, windows: [window]) }, ordinaryUsageAllowed: nil, fetchedAt: Date()))
         model = WorkspaceModel(agents: [AgentRegistration(profile: profile, integration: agent, home: root, generationHome: root, generationExecutable: nil)],
                                store: AppStore(file: root.appendingPathComponent("meta.sqlite")), capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
-                               summaryResources: nil, summaryHome: root.appendingPathComponent("claude"), jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+                               summaryResources: nil, summaryHome: root.appendingPathComponent("claude"), jobStore: JobStore(file: root.appendingPathComponent("jobs.json")),
+                               hostResourceProvider: resources)
         model.handoffPlansDirectory = root.appendingPathComponent("plans"); model.handoffProposalDirectory = root.appendingPathComponent("proposals")
         model.chatArchiveDirectory = root.appendingPathComponent("archive"); model.chatControlDirectory = root.appendingPathComponent("control")
         model.turnCheckDelay = .seconds(60)
@@ -1182,6 +1184,142 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
 
     // MARK: Checks and review
 
+    private static let studio = HostHardwareProfile(ramGB: 64, cpuCores: 18)
+
+    @Test func projectsAreCheckedAtOnceButEachHasOneCheck() async throws {
+        let resources = StaticHostResourceProvider(hardware: Self.studio), gate = Gate()
+        let fixture = try await Fixture(["Fix", "Two"], resources: resources), executor = fixture.executor, model = fixture.model, script = Fixture.script
+        model.state.maxConcurrentAutonomousWorkers = 6
+        model.state.projects[0].autonomyVerifyCommand = "make test"
+        let folder = fixture.root.appendingPathComponent("Other").path
+        try fixture.write("A.swift", "let value = 1\n", in: folder)
+        try fixture.write("BACKLOG.md", Fixture.backlog(["Elsewhere"]), in: folder)
+        try await fixture.git(["init", "-q", "-b", "main"], in: folder)
+        try await fixture.git(["add", "-A"], in: folder); try await fixture.git(["commit", "-q", "-m", "base"], in: folder)
+        var other = Project(path: folder)
+        other.chatRoleID = AgentRoleID.developer; other.autonomyMode = .branchOnly; other.autonomyAllowedProviders = [fixture.connection.agent.rawValue]; other.autonomyVerifyCommand = "make check"
+        model.state.projects.append(other)
+        model.autonomyBacklogGrooming.listOverride = { try await BacklogHostReader(script: script).list(project: $0, hub: nil) }
+        let item = try #require(try await BacklogHostReader(script: script).list(project: other, hub: nil).items.first)
+        try await fixture.ledger.upsertBacklogWorkItem(.init(itemKey: item.itemKey, projectID: other.id, source: item.source, section: item.section, title: item.title, contentHash: item.contentHash,
+                                                             backlogStatus: .ready, statusProvenance: .userUI, spec: .init(summary: "Do it", predictedFiles: ["A.swift"]), updatedAt: Date()))
+        try await fixture.confirm("Fix", files: ["A.swift"])
+        let two = try await fixture.confirm("Two", files: ["B.swift"])
+        fixture.work = { [weak fixture] run in try fixture?.edit(run, run.itemKey == two.itemKey ? "B.swift" : "A.swift"); return .finished }
+        fixture.verification.onCheck = { _ in await gate.pass() }
+        try await fixture.start()
+        try await fixture.eventually { fixture.verification.checks.count == 2 && executor.runs.map(\.state.rawValue).sorted() == [State.queuedForVerify, .verifying, .verifying].map(\.rawValue).sorted() }
+        #expect(Set(fixture.verification.checks.map(\.projectID)) == [fixture.project.id, other.id] && !executor.isQuiet)
+        #expect(fixture.verification.checks.allSatisfy { $0.environment == ["SWITCHBOARD_BUILD_JOBS": "6"] })
+        // Two of the three slots are reserved, also while no process of the checks can be seen.
+        #expect(await executor.canStartHeavyWork(weight: 1))
+        #expect(await !executor.canStartHeavyWork(weight: 2))
+
+        gate.isOpen = true
+        try await fixture.eventually { executor.runs.count == 3 && executor.runs.allSatisfy { $0.state == .branchReady } }
+        try await fixture.settle()
+        #expect(fixture.verification.checks.count == 3 && executor.isQuiet)
+        #expect(await executor.canStartHeavyWork(weight: 3))
+        await fixture.finish()
+    }
+
+    @Test func heavyWorkNeedsSlotsMemoryAndDisk() async throws {
+        let resources = StaticHostResourceProvider(hardware: Self.studio)
+        let fixture = try await Fixture(resources: resources), executor = fixture.executor
+        #expect(await executor.canStartHeavyWork(weight: 99))
+        resources.probe = .init(occupiedSlots: 1)
+        #expect(await executor.canStartHeavyWork(weight: 2))
+        executor.heavyTasks = { 1 }
+        #expect(await executor.canStartHeavyWork(weight: 1))
+        #expect(await !executor.canStartHeavyWork(weight: 2))
+        for pressure in [HostMemoryPressure.warn, .critical] {
+            resources.pressure = pressure
+            #expect(await !executor.canStartHeavyWork(weight: 1))
+        }
+        resources.pressure = .unknown
+        #expect(await executor.canStartHeavyWork(weight: 1))
+        executor.freeDisk = { _ in 30 * 1_073_741_824 - 1 }
+        #expect(await !executor.canStartHeavyWork(weight: 1))
+        await fixture.finish()
+    }
+
+    @Test func theSameHeavyWorkIsCountedOnce() {
+        func process(_ pid: Int32, _ command: String, chat: String? = nil, token: String? = nil) -> ProcessRecord {
+            ProcessRecord(pid: pid, parent: 1, started: Date(), path: "", command: command, chat: chat, instance: "me", buildToken: token)
+        }
+        let slot = HeavySlotProbe(occupiedSlots: 1, holders: [.init(token: "t", pid: 10)])
+        func load(_ probe: HeavySlotProbe, _ records: [ProcessRecord], reserved: Int = 0) -> Int { Executor.heavyLoad(probe, records: records, reserved: reserved, instance: "me") }
+        // The owner of the slot has no token itself.
+        #expect(load(slot, [process(10, "python3 scripts/swift-task.py test"), process(11, "swift test", token: "t")]) == 1)
+        #expect(load(slot, [process(12, "xcodebuild")]) == 2)
+        // A check of this app is a reservation first, then also a process or a slot.
+        #expect(load(.init(), [], reserved: 1) == 1)
+        #expect(load(.init(), [process(13, "xcodebuild", chat: "autonomy:verify-1")], reserved: 1) == 1)
+        #expect(load(slot, [process(10, "python3 scripts/swift-task.py test", chat: "autonomy:verify-1")], reserved: 1) == 1)
+        #expect(load(slot, [process(12, "xcodebuild")], reserved: 1) == 3)
+    }
+
+    @Test func newWorkOnThisAppWaitsWhileFinishedBranchesDo() async throws {
+        let fixture = try await Fixture(["One", "Two", "Three"]), executor = fixture.executor, id = fixture.project.id
+        let list = Fixture.script.deletingLastPathComponent().appendingPathComponent("../guides/permissions/protected-paths.json").standardizedFileURL
+        try fixture.write("guides/permissions/protected-paths.json", String(contentsOf: list, encoding: .utf8))
+        try await fixture.commit("list")
+        fixture.model.state.projects[0].autonomyMode = .fullCycle
+        executor.hostProjectID = { id }; executor.protectedPaths = { try AutonomyProtectedPaths(url: list) }
+        let first = try await fixture.store(.branchReady, title: "One") { $0.deliveryMode = .fullCycle; $0.actualChangedFiles = ["A.swift"]; $0.actualTouchedModules = [] }
+        _ = try await fixture.store(.branchReady, title: "Two") { $0.deliveryMode = .fullCycle; $0.actualChangedFiles = ["B.swift"]; $0.actualTouchedModules = [] }
+        let third = try await fixture.confirm("Three", files: ["C.swift"])
+        try await fixture.start()
+        try await fixture.look()
+        #expect(fixture.worked.isEmpty && executor.waiting.map(\.itemKey) == [third.itemKey] && executor.waiting.map(\.reason) == [.branchesWaitForBuild])
+
+        try await executor.discardRun(first.runID)
+        executor.reconcile()
+        try await fixture.eventually { fixture.worked.count == 1 }
+        #expect(fixture.worked.first?.itemKey == third.itemKey)
+        await fixture.finish()
+    }
+
+    @Test func theLimitsOfThisMacSurviveALostFile() async throws {
+        let caches = FileManager.default.temporaryDirectory.appendingPathComponent("host-resources-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: caches) }
+        let resources = LiveHostResourceProvider(cachesDirectory: caches, hardware: Self.studio)
+        let fixture = try await Fixture(resources: resources), model = fixture.model
+        func file() -> HostResourceConfig? { if case .loaded(let config) = resources.loadConfig() { config } else { nil } }
+        model.state.maxConcurrentAutonomousWorkers = 2
+        model.bootHostResources()
+        await model.hostResourceWrite?.value
+        #expect(model.state.maxConcurrentAutonomousWorkers == 6 && file()?.maxConcurrentAutonomousWorkers == 6 && model.state.lastValidHostResources?.maxHeavyJobs == 3)
+
+        // The CLI writes the file.
+        var edited = try #require(file())
+        edited.maxHeavyJobs = 2; edited.maxConcurrentAutonomousWorkers = 4
+        try resources.saveConfig(edited, updatedBy: "cli")
+        model.syncHostResources()
+        #expect(model.hostResources.maxHeavyJobs == 2 && model.state.maxConcurrentAutonomousWorkers == 4 && model.state.lastValidHostResources?.maxHeavyJobs == 2)
+
+        // A choice in Settings keeps the other fields.
+        model.updateMaxConcurrentAutonomousWorkers(40)
+        #expect(model.state.maxConcurrentAutonomousWorkers == 12)
+        await model.hostResourceWrite?.value
+        #expect(file()?.maxConcurrentAutonomousWorkers == 12 && file()?.maxHeavyJobs == 2 && file()?.updatedBy == "settings")
+
+        try Data("{".utf8).write(to: resources.configURL)
+        model.syncHostResources()
+        #expect(model.hostResources.maxHeavyJobs == 2)
+        await model.hostResourceWrite?.value
+        #expect(file()?.maxHeavyJobs == 2 && file()?.updatedBy == "mirror")
+
+        // The watcher sees that the whole folder is gone.
+        let watcher = HostResourcesWatcher(pollInterval: .milliseconds(20))
+        watcher.start(provider: resources, onChange: { model.syncHostResources() })
+        try FileManager.default.removeItem(at: caches)
+        try await fixture.eventually { file()?.maxConcurrentAutonomousWorkers == 12 }
+        watcher.stop()
+        await model.hostResourceWrite?.value
+        await fixture.finish()
+    }
+
     @Test func theCompilerProcessesOfOneBuildAreNoHeavyTasks() {
         #expect(Executor.countHeavyTasks(["/usr/bin/swiftc a.swift", "swiftc", "codex swift build", "/usr/bin/swift-frontend -c"]) == 0)
         #expect(Executor.countHeavyTasks(["/usr/bin/swift test --filter A", "xcodebuild -scheme A", "/usr/bin/python3 scripts/swift-task.py test"]) == 3)
@@ -1302,7 +1440,7 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
                                                    .baseTestsFailing, .tooManyUnreviewed, .lowDisk]
         for blocker in blockers { check("\(blocker)") { blocker.localizedDescription(language: $0) } }
         #expect(Set(blockers.map { $0.localizedDescription(language: .english) }).count == blockers.count)
-        let waits: [Executor.WaitReason] = [.otherWork, .conflict(title: "X"), .slot, .refused(.quotaLow), .backlogUnreadable, .checks, .review, .retry, .needsReconfirmation, .needsConfirmation]
+        let waits: [Executor.WaitReason] = [.otherWork, .conflict(title: "X"), .slot, .refused(.quotaLow), .backlogUnreadable, .checks, .review, .retry, .needsReconfirmation, .needsConfirmation, .branchesWaitForBuild]
         for wait in waits { check("\(wait)") { wait.localizedDescription(language: $0) } }
         let failures: [Failure] = [.unavailable, .backlogUnreadable, .itemChanged, .notConfirmed, .recheckStarted, .confirmationNeeded, .otherBranch("main"), .uncommittedChanges, .operationInProgress,
                                    .mergeConflict, .checksFailed, .baseTestsFailing, .baseMoved, .protectedFiles, .noIdentity, .checkRunning, .noGitHub, .uncertainPush, .failed("code")]

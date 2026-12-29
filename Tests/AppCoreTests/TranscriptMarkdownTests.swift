@@ -747,13 +747,10 @@ private let cacheFixture = sampleAnswer + """
 
 @Test @MainActor func incrementalTranscriptFeatureFlagDefaultsTrueAndAllowsRollback() {
     let key = TranscriptScrollView.incrementalTranscriptKey
-    let prior = UserDefaults.standard.object(forKey: key)
-    defer {
-        if let prior { UserDefaults.standard.set(prior, forKey: key) }
-        else { UserDefaults.standard.removeObject(forKey: key) }
-    }
-    UserDefaults.standard.removeObject(forKey: key)
+    let suite = "TranscriptMarkdownTests-\(UUID().uuidString)", defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
     let defaultView = TranscriptScrollView()
+    defaultView.incrementalTranscriptDefaults = defaults
     defaultView.frame = NSRect(x: 0, y: 0, width: 760, height: 600)
     defaultView.layoutSubtreeIfNeeded()
     #expect(defaultView.isIncrementalTranscriptEnabled == true)
@@ -763,8 +760,9 @@ private let cacheFixture = sampleAnswer + """
                        conversationID: "flag", followOutput: false, isWorking: true)
     #expect(defaultView.incrementalEditCount == 1)
 
-    UserDefaults.standard.set(false, forKey: key)
+    defaults.set(false, forKey: key)
     let rollbackView = TranscriptScrollView()
+    rollbackView.incrementalTranscriptDefaults = defaults
     rollbackView.frame = NSRect(x: 0, y: 0, width: 760, height: 600)
     rollbackView.layoutSubtreeIfNeeded()
     #expect(rollbackView.isIncrementalTranscriptEnabled == false)

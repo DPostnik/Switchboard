@@ -7,6 +7,8 @@ public enum ProcessLabels {
     public static let instanceKey = "SWITCHBOARD_INSTANCE"
     public static let chatKey = "SWITCHBOARD_CHAT_ID"
     public static let ownerKey = "SWITCHBOARD_OWNER_PID"
+    /// One value per build or test run that holds a heavy slot; its lock files name it too.
+    public static let buildToken = "SWITCHBOARD_BUILD_TOKEN"
     /// One value per app (or test) process.
     public static let instance = UUID().uuidString.lowercased()
     /// Labels for a launch; `chat` is the chat's native session ID or `scheduled-<run id>` for a print run.
@@ -32,10 +34,12 @@ public struct ProcessRecord: Sendable, Equatable {
     /// nil when the environment could not be read (the PPID fallback applies).
     public var labelsRead: Bool
     public var cpuSeconds: Double
+    public let buildToken: String?
     public init(pid: Int32, parent: Int32, started: Date, path: String, command: String, chat: String? = nil, instance: String? = nil,
-                owner: Int32? = nil, labelsRead: Bool = true, cpuSeconds: Double = 0) {
+                owner: Int32? = nil, labelsRead: Bool = true, cpuSeconds: Double = 0, buildToken: String? = nil) {
         self.pid = pid; self.parent = parent; self.started = started; self.path = path; self.command = command
         self.chat = chat; self.instance = instance; self.owner = owner; self.labelsRead = labelsRead; self.cpuSeconds = cpuSeconds
+        self.buildToken = buildToken
     }
 }
 
@@ -84,6 +88,11 @@ public enum ProcessSelection {
         let orphans = targets(in: workers, scope: .inactive(active: activeLabels), instance: instance, selfPID: selfPID, ownerAlive: ownerAlive)
         return withUnreadableDescendants(of: Dictionary(uniqueKeysWithValues: orphans.map { ($0.pid, $0) }), in: table, selfPID: selfPID)
     }
+    /// Processes of builds whose lock files nobody holds any more. Only the token selects them.
+    public static func orphanedBuildTokenProcesses(in table: [ProcessRecord], staleTokens: Set<String>,
+                                                   selfPID: Int32 = ProcessInfo.processInfo.processIdentifier) -> [ProcessRecord] {
+        table.filter { record in record.labelsRead && !excluded(record, selfPID: selfPID) && record.buildToken.map { !$0.isEmpty && staleTokens.contains($0) } == true }
+    }
     /// Unreadable environment: a descendant of a selected process still attached to it goes with it.
     private static func withUnreadableDescendants(of roots: [Int32: ProcessRecord], in table: [ProcessRecord], selfPID: Int32) -> [ProcessRecord] {
         var selected = roots
@@ -130,7 +139,8 @@ public enum ProcessTable {
             let path = (labels == nil || labelled) ? (executablePath(pid) ?? "") : ""
             var record = ProcessRecord(pid: pid, parent: info.parent, started: info.started, path: path,
                                        command: labels?.command ?? "", labelsRead: labels != nil,
-                                       cpuSeconds: labelled ? cpuSeconds(pid) : 0)
+                                       cpuSeconds: labelled ? cpuSeconds(pid) : 0,
+                                       buildToken: labels?.environment[ProcessLabels.buildToken])
             if let labels {
                 record.chat = labels.environment[ProcessLabels.chatKey]
                 record.instance = labels.environment[ProcessLabels.instanceKey]
@@ -157,7 +167,22 @@ public enum ProcessTable {
         // p_stat 5 is SZOMB (sys/proc.h).
         return Info(parent: proc.kp_eproc.e_ppid, uid: proc.kp_eproc.e_ucred.cr_uid, started: started, zombie: proc.kp_proc.p_stat == 5)
     }
-    /// Builds, test runs and performance probes running now, for the verification queue's limit of two. Commands are
+    /// When this Mac started, in seconds since 1970.
+    public static func bootTimeSeconds() -> Int64? {
+        var value = timeval(), size = MemoryLayout<timeval>.size
+        var mib: [Int32] = [CTL_KERN, KERN_BOOTTIME]
+        guard sysctl(&mib, 2, &value, &size, nil, 0) == 0, value.tv_sec > 0 else { return nil }
+        return Int64(value.tv_sec)
+    }
+    /// The processes outside the heavy slots. The owner of a slot sets the token only for its children, so it is known by its PID.
+    public static func outsideHeavySlots(_ records: [ProcessRecord], tokens: Set<String>, holderPIDs: Set<Int32> = []) -> [ProcessRecord] {
+        records.filter { record in !holderPIDs.contains(record.pid) && record.buildToken.map(tokens.contains) != true }
+    }
+    /// Heavy jobs that take no slot. Those with one of `tokens` are already counted there.
+    public static func externalHeavyJobCount(in records: [ProcessRecord] = current(), excludingTokens tokens: Set<String>, holderPIDs: Set<Int32> = []) -> Int {
+        heavyJobCount(in: outsideHeavySlots(records, tokens: tokens, holderPIDs: holderPIDs))
+    }
+    /// Builds, test runs and performance probes running now. Commands are
     /// anchored, so an agent prompt that mentions a build does not count.
     public static func heavyJobCount(in records: [ProcessRecord] = current()) -> Int {
         let heavy = #/^(?:\S*/)?(?:[Pp]ython[0-9.]*(?: -\w+)* (?:\S*/)?(?:swift-task\.py(?: |$)|scripts/perf/\S)|xcodebuild(?: |$))/#
@@ -286,6 +311,36 @@ public final class ProcessSweeper: @unchecked Sendable {
             return ProcessSelection.orphanedCodingWorkers(in: records, activeLabels: activeLabels.union(active), instance: instance)
         }.value
         return await terminate(targets, reason: "coding worker of a previous launch")
+    }
+    /// Stops what a build left behind when its owner died: the lock files are free, but still name the token of this start of the Mac.
+    /// The files stay locked until the processes are gone, so no new build shares the machine with them.
+    @discardableResult public func sweepStaleBuildTokens(locksDirectory: URL) async -> [Outcome] {
+        let (files, targets) = await Task.detached(priority: .utility) { [self] in
+            let files = Self.lockStaleBuildFiles(in: locksDirectory)
+            return (files, files.isEmpty ? [] : ProcessSelection.orphanedBuildTokenProcesses(in: table(), staleTokens: Set(files.map(\.token))))
+        }.value
+        defer { for file in files { close(file.descriptor) } }
+        let outcomes = await terminate(targets, reason: "build without an owner")
+        let alive = Set(outcomes.filter { $0.result == "survived" }.compactMap(\.record.buildToken))
+        for file in files where !alive.contains(file.token) { ftruncate(file.descriptor, 0) }
+        return outcomes
+    }
+    /// The free lock files with a token of this start of the Mac, now locked by the caller. A build that still holds another file is alive.
+    private static func lockStaleBuildFiles(in directory: URL) -> [(descriptor: Int32, token: String)] {
+        guard let boot = ProcessTable.bootTimeSeconds(), let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return [] }
+        var free: [(descriptor: Int32, token: String)] = [], held: Set<String> = []
+        for name in names where name == "app-build.lock" || name.hasSuffix(".lock") && (name.hasPrefix("heavy-slot-") || name.hasPrefix("checkout-")) {
+            let file = open(directory.appendingPathComponent(name).path, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard file >= 0 else { continue }
+            let isFree = HostResourceConfig.isOwnRegularFile(file) && flock(file, LOCK_EX | LOCK_NB) == 0
+            let holder = HostResourceConfig.isOwnRegularFile(file) ? HeavySlotHolder.read(from: file) : nil
+            if let token = holder?.token, !token.isEmpty {
+                if !isFree { held.insert(token) } else if holder?.bootTime == boot { free.append((file, token)); continue }
+            }
+            close(file)
+        }
+        for file in free where held.contains(file.token) { close(file.descriptor) }
+        return free.filter { !held.contains($0.token) }
     }
     /// Leftovers alive right now, for the Settings counter. Read-only.
     public func orphans() -> [ProcessRecord] {

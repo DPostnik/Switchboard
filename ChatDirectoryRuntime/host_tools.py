@@ -7,6 +7,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
+import importlib.util
 import json
 import os
 import plistlib
@@ -16,6 +17,10 @@ import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location("_swb_host_resources", Path(__file__).resolve().parent / "host_resources.py")
+host_resources = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(host_resources)
 
 LOG_BINARY = "/usr/bin/log"  # Fixed; tests replace the module attribute, never an argument or the environment.
 LOG_TIMEOUT = 20
@@ -309,6 +314,8 @@ HEAVY_TASK_SEVERITY = {
     "performance-probe": 4,
     "funes": 5,
 }
+# The limits a caller needs to understand the answer; `_trim_composite_diagnostics` gives up the others first.
+ESSENTIAL_LIMITS = ("maxHeavyJobs", "weightedSlotsUsed", "externalHeavyJobs")
 
 
 def _diag_load():
@@ -385,10 +392,25 @@ def _parse_ps_line(line):
     return pid, None, fields[1]
 
 
-def _diag_heavy_tasks(composite=False):
+def _external_job_count(tasks, table):
+    """Jobs, not processes: a recognized process below another one belongs to the same job."""
+    pids, count = {task["pid"] for task in tasks}, 0
+    for task in tasks:
+        seen, entry = set(), table.get(task["pid"])
+        while entry and entry.pid not in seen and entry.parent not in pids:
+            seen.add(entry.pid)
+            entry = table.get(entry.parent)
+        count += not (entry and entry.parent in pids)
+    return count
+
+
+def _diag_heavy_tasks(composite=False, probe=None):
+    """`probe`: the heavy slots in use. Their processes are listed, but left out of the external numbers."""
     output = diagnostic_command(["/bin/ps", "-axo", "pid=,pcpu=,args="])
     tasks = []
-    live_cpu_sum = 0.0
+    table = host_resources.process_table() if probe else {}
+    tracked = host_resources.tracked_pids(probe, table) if probe else set()
+    live_cpu_sum = external_cpu_sum = 0.0
     saw_pcpu = False
     saw_any_line = False
     for line in output.splitlines():
@@ -400,6 +422,7 @@ def _diag_heavy_tasks(composite=False):
         if pcpu is not None:
             saw_pcpu = True
             live_cpu_sum += pcpu
+            external_cpu_sum += 0.0 if pid in tracked else pcpu
         # Anchored executable/script shapes avoid matching agent prompts containing these words.
         kind = None
         if re.match(r"^(?:\S*/)?[Pp]ython[0-9.]*(?: -I)? (?:[^ ]*/)?swift-task\.py(?: |$)", command):
@@ -423,13 +446,49 @@ def _diag_heavy_tasks(composite=False):
         if live_cpu is not None:
             res["liveCpuPercent"] = live_cpu
         return res
+    external_jobs = _external_job_count([task for task in tasks if task["pid"] not in tracked], table)
     tasks.sort(key=lambda item: (HEAVY_TASK_SEVERITY.get(item["kind"], 99), item["pid"]))
     kept = tasks[:100]
     omitted = len(tasks) - len(kept)
-    res = {"tasks": kept, "total": len(tasks), "omitted": omitted, "truncated": omitted > 0, "scope": scope}
+    res = {"tasks": kept, "total": len(tasks), "omitted": omitted, "truncated": omitted > 0, "scope": scope,
+           "externalHeavyJobs": external_jobs}
     if live_cpu is not None:
         res["liveCpuPercent"] = live_cpu
+        res["externalCpuPercent"] = round(external_cpu_sum, 1)
     return res
+
+
+def _diag_limits(probe, heavy):
+    hardware = host_resources.HardwareProfile.current()
+    config = host_resources.load_config(hardware=hardware)
+    limits = {"tier": hardware.tier.name, "weightedSlotsUsed": probe.occupied, "externalHeavyJobs": heavy.get("externalHeavyJobs"),
+              "effectiveBuildJobs": host_resources.effective_build_jobs(config, 1, hardware), "freeDiskGB": host_resources.free_disk_gb(),
+              "memoryPressure": host_resources.current_memory_pressure(), "cliPath": host_resources.cli_path()}
+    limits.update((key, config[key]) for key in ("profile", "maxConcurrentAutonomousWorkers", "backlogGroomingConcurrency", "maxHeavyJobs",
+                                                 "buildJobsPerTask", "fullAppBuildSlotWeight", "liveCpuBusyFactor", "minFreeDiskGB"))
+    return limits
+
+
+def _heavy_work_decision(load, heavy, health, limits):
+    """Whether one more heavy slot fits now: `(canStartHeavy, heavyWorkReason)`."""
+    cores = max(1, int(load.get("cores") or 1))
+    load_1m = float((load.get("loadAverage") or [0.0])[0])
+    free, external_cpu = limits["freeDiskGB"], heavy.get("externalCpuPercent")
+    if health.get("paused"):
+        return False, "syspolicyd_crash_loop"
+    if free is not None and free < limits["minFreeDiskGB"]:
+        return False, "low_disk_space"
+    if limits["memoryPressure"] in ("warn", "critical"):
+        return False, "memory_pressure_" + limits["memoryPressure"]
+    if host_resources.probe_legacy_build_lock_exclusive():
+        return False, "legacy_build_running"
+    if limits["weightedSlotsUsed"] + limits["externalHeavyJobs"] + 1 > limits["maxHeavyJobs"]:
+        return False, "heavy_slots_full"
+    if external_cpu is None:
+        return (True, "ok") if load_1m <= cores else (False, "high_1m_load")
+    if external_cpu >= cores * 100.0 * limits["liveCpuBusyFactor"]:
+        return False, "live_cpu_busy"
+    return True, "decaying_1m_load_cpu_idle" if load_1m > cores else "ok"
 
 
 def _diag_app(root):
@@ -485,7 +544,7 @@ def _trim_composite_diagnostics(result, max_bytes=None):
     if isinstance(heavy, dict) and isinstance(heavy.get("tasks"), list):
         total = int(heavy.get("total", len(heavy["tasks"])))
         tasks = heavy["tasks"]
-        while tasks and _serialized_utf8_size(result) > max_bytes:
+        while len(tasks) > 1 and _serialized_utf8_size(result) > max_bytes:
             # Drop least severe entries first; tasks are sorted by severity ascending.
             drop = max(1, len(tasks) // 4) if len(tasks) > 8 else 1
             del tasks[-drop:]
@@ -497,6 +556,12 @@ def _trim_composite_diagnostics(result, max_bytes=None):
         while apps and _serialized_utf8_size(result) > max_bytes:
             apps.pop()
             app_section["truncated"] = True
+    limits = result.get("limits")
+    if isinstance(limits, dict):
+        for key in [key for key in limits if key not in ESSENTIAL_LIMITS]:
+            if _serialized_utf8_size(result) <= max_bytes:
+                break
+            del limits[key]
     return result
 
 
@@ -521,7 +586,9 @@ def project_diagnostics(project, arguments):
     elif operation == "app":
         result.update(_diag_app(root))
     else:
-        sections = [("load", _diag_load), ("heavy_tasks", lambda: _diag_heavy_tasks(composite=True)), ("host_health", _diag_host_health)]
+        probe = host_resources.probe_heavy_slots()
+        sections = [("load", _diag_load), ("heavy_tasks", lambda: _diag_heavy_tasks(composite=True, probe=probe)), ("host_health", _diag_host_health),
+                    ("limits", lambda: _diag_limits(probe, result["heavy_tasks"]))]
         if operation == "all":
             sections.append(("app", lambda: _diag_app(root)))
         complete = True
@@ -532,28 +599,7 @@ def project_diagnostics(project, arguments):
                 complete = False
                 result[name] = {"error": str(exc)[:200] or type(exc).__name__}
         result["complete"] = complete
-        if complete and isinstance(result.get("load"), dict) and isinstance(result.get("heavy_tasks"), dict):
-            cores = max(1, int(result["load"].get("cores") or 1))
-            load_avg = result["load"].get("loadAverage") or [0.0]
-            load_1m = float(load_avg[0]) if load_avg else 0.0
-            heavy_total = int(result["heavy_tasks"].get("total", len(result["heavy_tasks"].get("tasks", []))))
-            live_cpu = result["heavy_tasks"].get("liveCpuPercent")
-            host_health = result.get("host_health") if isinstance(result.get("host_health"), dict) else {}
-            if host_health.get("paused"):
-                result["canStartHeavy"] = False
-                result["heavyWorkReason"] = "syspolicyd_crash_loop"
-            elif heavy_total >= 2:
-                result["canStartHeavy"] = False
-                result["heavyWorkReason"] = "two_or_more_heavy_tasks_running"
-            elif live_cpu is not None:
-                if float(live_cpu) >= cores * 75.0:
-                    result["canStartHeavy"] = False
-                    result["heavyWorkReason"] = "live_cpu_busy"
-                else:
-                    result["canStartHeavy"] = True
-                    result["heavyWorkReason"] = "decaying_1m_load_cpu_idle" if load_1m > cores else "ok"
-            else:
-                result["canStartHeavy"] = load_1m <= cores
-                result["heavyWorkReason"] = "ok" if result["canStartHeavy"] else "high_1m_load"
+        if complete:
+            result["canStartHeavy"], result["heavyWorkReason"] = _heavy_work_decision(result["load"], result["heavy_tasks"], result["host_health"], result["limits"])
         _trim_composite_diagnostics(result)
     return result

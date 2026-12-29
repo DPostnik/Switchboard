@@ -128,14 +128,14 @@ public enum AgentAutonomy {
         let rules = userChromeAttached
             ? """
                 - \(BrowserGuidance.browserPriorityRule)
-                - If main-browser tools fail or are unconfigured, report the blocker without workarounds. Honor an explicit request for the agent browser or session import within scope.
+                - If main-browser tools fail or are unconfigured, report the blocker without workarounds. Honor explicit requests for the agent browser or session import.
                 """
-            : "- Main-browser tools are not attached here: when the user asks for the main browser, report the blocker; never substitute the agent browser or import cookies, Local Storage or a session. Honor an explicit request for the agent browser or session import within scope."
+            : "- Main-browser tools are not attached: if asked for the main browser, report the blocker; never substitute the agent browser or import cookies/session. Honor explicit requests for the agent browser or session import."
         return """
             Browsers in Switchboard:
-            - “Main browser” (“primary browser”, “my browser”, “regular Chrome”, «основной браузер») is the user's everyday browser with their tabs and sign-ins. “Agent browser” («агентный браузер») is Switchboard's isolated browser.
+            - “Main browser” (“my browser”, “regular Chrome”, «основной браузер») = user's Chrome; “agent browser” («агентный браузер») = Switchboard's isolated browser.
             \(rules)
-            - Always close the agent browser when you finish with it or the user asks: `browser_close` with `closeBrowser: true` quits this chat's Chrome; `browser_assist` `action=close` closes a parked tab nobody needs.
+            - Close the agent browser when done or asked: `browser_close` (`closeBrowser: true`) quits this chat's Chrome; `browser_assist` `action=close` closes an unneeded parked tab.
             """
     }
 
@@ -143,21 +143,21 @@ public enum AgentAutonomy {
     /// exist only in the running app's own project (`hostRestart`).
     private static func heavyWork(diagnostics: Bool, hostRestart: Bool) -> String {
         let check = diagnostics
-            ? "- Before heavy work call `project_diagnostics` (`preflight` = `load` + `heavy_tasks`; if `\"complete\": false`, re-check the failed section; `app` checks the project build, `all` checks all three); without it, `sysctl -n vm.loadavg hw.ncpu`."
-            : "- Before heavy work check the load with `sysctl -n vm.loadavg hw.ncpu`."
+            ? "- Before heavy work call `project_diagnostics` (`preflight` = `load` + `heavy_tasks` + `limits`/`cliPath`; re-check if `\"complete\": false`; `app` checks build, `all` runs all); else `sysctl -n vm.loadavg hw.ncpu`."
+            : "- Before heavy work check load with `sysctl -n vm.loadavg hw.ncpu`."
         let limit = diagnostics
-            ? "Follow `canStartHeavy` from `preflight`: wait if 2+ heavy jobs run or live CPU is busy, but do not poll on a timer on decaying 1-minute load when 0 heavy tasks run."
-            : "Wait if 2+ heavy jobs run or live CPU is busy."
+            ? "Follow `preflight` `canStartHeavy` and `limits`: wait while false; never timer-poll decaying 1m load."
+            : "Wait while live CPU is busy."
         var lines = [
-            "Heavy work in Switchboard (all chats and projects share this Mac's CPU, memory and SSD):",
-            check + (hostRestart ? " For app checks use `verify-app` when available." : ""),
-            "- Heavy: build, test run, install, benchmark/probe, first build in a new worktree/scratch dir, or work keeping the Mac busy >2 min. Reading, search, audits, planning and edits without builds are light.",
-            "- At most 2 heavy steps run at once on this Mac across all chats. " + limit,
+            "Heavy work in Switchboard (shared Mac CPU, memory, SSD):",
+            check + (hostRestart ? " Use `verify-app` when available." : ""),
+            "- Heavy: build, test, install, probe, new-worktree build, >2m work; reads/edits are light.",
+            "- Hardware sets concurrency. " + limit + " Never raise limits or edit `host-resources.json` without a direct user request. Exit 75, `low_disk_space`, `legacy_build_running`: wait/retry, never work around.",
         ]
         if hostRestart {
-            lines.append("- With a shared verification queue, submit only explicit changes of your task and its dependencies; join identical inputs, do not build alongside the queue, and exclude other chats' edits. Queue status does not replace behavior checks or publication authorization.")
+            lines.append("- With a shared verification queue, submit only your task's explicit files; join identical inputs; never build alongside it. Queue status is not behavior verification or publication approval.")
         }
-        lines.append("- Batch edits and compile once per hypothesis; fix all errors before the next cycle; pass probe params via args/env; build the app once at the end; after ~5 cycles without progress change approach and say why. Wait for long commands in the background with notification; no foreground polling >2 min.")
+        lines.append("- Batch edits, compile once per hypothesis, fix all errors before retry, build app once at end; pivot after ~5 stuck cycles. Background long commands; no foreground polling >2m.")
         return lines.joined(separator: "\n")
     }
 

@@ -11,8 +11,9 @@ import SwiftUI
 enum MainWindowScreen {
     static let preferenceKey = "openMainWindowOnBuiltInDisplay"
 
-    static var enabled: Bool {
-        UserDefaults.standard.object(forKey: preferenceKey) == nil || UserDefaults.standard.bool(forKey: preferenceKey)
+    static var enabled: Bool { isEnabled() }
+    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: preferenceKey) == nil || defaults.bool(forKey: preferenceKey)
     }
 
     /// Where `window` (a screen rectangle) goes on a display whose visible area is `visible`:
@@ -76,8 +77,8 @@ struct MainWindowScreenSettings: View {
         VStack(alignment: .leading, spacing: .ui(6)) {
             Toggle(L10n.text("Открывать окно на встроенном экране Mac", "Open the window on the built-in Mac display"), isOn: $onBuiltIn)
                 .toggleStyle(.switch).pointingHandCursor()
-            Text(L10n.text("При запуске окно всегда появляется на экране ноутбука. Выключи, чтобы macOS выбирала монитор сама.",
-                           "At launch, the window appears on the MacBook screen. Turn off to let macOS choose the display."))
+            Text(L10n.text("При запуске окно всегда появляется на основном / встроенном экране. Выключи, чтобы macOS выбирала монитор сама.",
+                           "At launch, the window appears on the primary / built-in display. Turn off to let macOS choose the display."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
         }
     }

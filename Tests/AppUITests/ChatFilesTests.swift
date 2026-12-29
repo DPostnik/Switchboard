@@ -212,7 +212,6 @@ private func turn(_ number: Int, _ id: String, otherChats: Bool? = nil) -> ChatT
     for _ in 0..<100 where files.changed.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
     #expect(files.files.count == 17 && files.changed.count == 4)
     for open in [false, true] {
-        UserDefaults.standard.set(open, forKey: "chatFilesPanelOpen")
         let host = NSHostingView(rootView: ChatFilesOverlay(files: files, model: model, open: { _, _ in }, addToMessage: { _ in })
             .frame(width: 520, height: 640).background(AppPalette.canvas))
         host.frame = NSRect(x: 0, y: 0, width: 520, height: 640)
@@ -223,5 +222,4 @@ private func turn(_ number: Int, _ id: String, otherChats: Bool? = nil) -> ChatT
             try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + (open ? ".panel.png" : ".tile.png")))
         }
     }
-    UserDefaults.standard.removeObject(forKey: "chatFilesPanelOpen")
 }

@@ -6,6 +6,7 @@ import Testing
     @Test func appCodeIsWhatTheBuildScriptReads() {
         for path in ["Sources/AppUI/AppVersion.swift", "Package.swift", "VERSION", "scripts/build-app.sh", "Skills/verify-app/SKILL.md",
                      "BrowserRuntime/server.py", ".agents/skills/cross-review/SKILL.md", "scripts/app-version.py",
+                     "ChatDirectoryRuntime/host_locks.py", "ChatDirectoryRuntime/host_resources.py",
                      "app-identity.json", "scripts/app_identity.py", "WatchdogRuntime/switchboard-watchdog.sh",
                      "guides/permissions/protected-paths.json"] {
             #expect(RunningBuild.isAppCode(path), "\(path)")
@@ -28,6 +29,7 @@ import Testing
         }
         #expect(try values("\nAPP_CODE_DIRS = (", ")\n").sorted() == RunningBuild.appCodeFolders.sorted())
         #expect(try Set(values("\nAPP_CODE_FILES = frozenset((", "))\n")) == RunningBuild.appCodeFiles)
+        #expect(RunningBuild.appCodeFiles.isSuperset(of: ["ChatDirectoryRuntime/host_locks.py", "ChatDirectoryRuntime/host_resources.py"]))
         #expect(script.contains(#"NOT_APP_CODE = re.compile(r'(?:^|/)(?:README\.md|test_[^/]+\.py|[^/]+\.test\.js)$')"#))
     }
 

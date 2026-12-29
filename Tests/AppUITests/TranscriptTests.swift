@@ -2,7 +2,7 @@ import CodexAdapter
 import AppKit
 import Testing
 import SwiftUI
-import AppCore
+@testable import AppCore
 @testable import AppTranscript
 @testable import AppUI
 
@@ -1174,8 +1174,10 @@ private struct TranscriptOrLoading: View {
     func find(_ view: NSView) -> TranscriptScrollView? { (view as? TranscriptScrollView) ?? view.subviews.lazy.compactMap(find).first }
     let scroll = try #require(find(host))
     let editor = try #require(scroll.documentView)
+    let suite = "TranscriptTests-\(UUID().uuidString)", zoomDefaults = InterfaceZoom.shared.defaults, testDefaults = try #require(UserDefaults(suiteName: suite))
+    InterfaceZoom.shared.defaults = testDefaults
     InterfaceZoom.shared.set(1.1)
-    defer { InterfaceZoom.shared.set(1); UserDefaults.standard.removeObject(forKey: InterfaceZoom.preferenceKey) }
+    defer { InterfaceZoom.shared.set(1); InterfaceZoom.shared.defaults = zoomDefaults; testDefaults.removePersistentDomain(forName: suite) }
     settle()
     var widths: [CGFloat] = []
     editor.postsFrameChangedNotifications = true

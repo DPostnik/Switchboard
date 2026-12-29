@@ -149,6 +149,16 @@ private func section(_ heading: String, in text: String) -> String {
     #expect(heavy.contains("queue") && heavy.contains("publication"))
 }
 
+@Test func heavyWorkLimitComesFromTheMacAndNotFromThePrompt() {
+    let full = section("Heavy work in Switchboard", in: AgentAutonomy.instructions())
+    let bare = section("Heavy work in Switchboard", in: AgentAutonomy.instructions(.init(chatDirectory: nil)))
+    for name in ["canStartHeavy", "limits", "cliPath"] { #expect(full.contains(name), "\(name)") }
+    for text in [full, bare] {
+        #expect(!text.contains("At most 2") && !text.contains("2+ heavy"))
+        for name in ["host-resources.json", "direct user request", "75", "low_disk_space", "legacy_build_running"] { #expect(text.contains(name), "\(name)") }
+    }
+}
+
 @Test func heavyWorkNamesOnlyWhatTheChatHas() {
     let bare = section("Heavy work in Switchboard", in: AgentAutonomy.instructions(.init(chatDirectory: nil)))
     #expect(bare.contains("sysctl -n vm.loadavg hw.ncpu"))

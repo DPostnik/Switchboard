@@ -15,7 +15,17 @@ spec = importlib.util.spec_from_file_location("directory_runtime", Path(__file__
 runtime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runtime)
 host_tools = runtime.load_sibling("host_tools")
+host_resources = host_tools.host_resources
 
+
+def host(slots=(), heavy=2, free=500.0, pressure="normal", legacy=False, table=None, tokens=None):
+    """A Mac with 64 GB and 18 cores in the given state; nothing of the real one is read."""
+    hardware = host_resources.HardwareProfile(64, 18)
+    config = {**host_resources.default_config(hardware), "maxHeavyJobs": heavy}
+    return patch.multiple(host_resources, load_config=lambda *_, **__: config, free_disk_gb=lambda *_: free,
+                          current_memory_pressure=lambda: pressure, probe_legacy_build_lock_exclusive=lambda *_: legacy,
+                          probe_heavy_slots=lambda *_: host_resources.SlotProbe(len(slots), list(slots)),
+                          process_table=lambda: table or {}, build_token=lambda pid: (tokens or {}).get(pid))
 
 class ProjectDiagnosticsTests(unittest.TestCase):
     def setUp(self):
@@ -23,6 +33,9 @@ class ProjectDiagnosticsTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
         host_tools.DIAGNOSTIC_ROOTS.clear()
+        state = host()
+        state.start()
+        self.addCleanup(state.stop)
 
     def app(self):
         bundle = self.root / "build/App.app/Contents"
@@ -133,6 +146,7 @@ class ProjectDiagnosticsTests(unittest.TestCase):
             401 - len(result["heavy_tasks"]["tasks"]),
         )
         self.assertTrue(result["heavy_tasks"]["truncated"])
+        self.assertEqual(len(result["limits"]), 15)
 
         # Tight ceiling exercises byte-level trimming inside _trim_composite_diagnostics.
         with patch.object(host_tools, "DIAGNOSTICS_COMPOSITE_MAX_BYTES", 700):
@@ -141,6 +155,7 @@ class ProjectDiagnosticsTests(unittest.TestCase):
         self.assertLessEqual(len(json.dumps(tight, ensure_ascii=False).encode("utf-8")), 700)
         self.assertEqual(tight["heavy_tasks"]["tasks"][0]["kind"], "xcodebuild")
         self.assertGreater(tight["heavy_tasks"]["omitted"], 300)
+        self.assertLessEqual(set(host_tools.ESSENTIAL_LIMITS), set(tight["limits"]))
 
     def test_preflight_can_start_heavy_distinguishes_decaying_load_from_busy_cpu(self):
         idle_ps = "100 1.2 /usr/sbin/syslogd\n101 4.5 /Applications/Switchboard.app/Contents/MacOS/Switchboard\n"
@@ -165,7 +180,47 @@ class ProjectDiagnosticsTests(unittest.TestCase):
             with patch.object(host_tools, "diagnostic_command", return_value=two_heavy_ps):
                 full = runtime.project_diagnostics(str(self.root), {"operation": "preflight"})
             self.assertFalse(full["canStartHeavy"])
-            self.assertEqual(full["heavyWorkReason"], "two_or_more_heavy_tasks_running")
+            self.assertEqual(full["heavyWorkReason"], "heavy_slots_full")
+
+    def preflight(self, ps="10 0.5 /bin/zsh\n", **state):
+        with host(**state), patch.object(host_tools, "_diag_load", return_value={"cores": 18, "loadAverage": [1.0, 1.0, 1.0]}), \
+                patch.object(host_tools, "_diag_host_health", return_value={"readable": True, "paused": False}), \
+                patch.object(host_tools, "diagnostic_command", return_value=ps):
+            return runtime.project_diagnostics(str(self.root), {"operation": "preflight"})
+
+    def test_preflight_names_the_limit_that_stops_heavy_work(self):
+        slot = {"token": "a", "pid": 10}
+        cases = [({}, "ok"), ({"free": None}, "ok"), ({"pressure": "unknown"}, "ok"), ({"slots": [slot]}, "ok"),
+                 ({"free": 29.9, "pressure": "warn"}, "low_disk_space"), ({"pressure": "warn", "legacy": True}, "memory_pressure_warn"),
+                 ({"pressure": "critical"}, "memory_pressure_critical"), ({"legacy": True, "slots": [slot, slot]}, "legacy_build_running"),
+                 ({"slots": [slot, slot]}, "heavy_slots_full"), ({"slots": [slot, slot], "heavy": 3}, "ok"), ({"slots": [slot], "heavy": 1}, "heavy_slots_full")]
+        for state, reason in cases:
+            result = self.preflight(**state)
+            self.assertEqual((result["heavyWorkReason"], result["canStartHeavy"]), (reason, reason == "ok"), state)
+        limits = result["limits"]
+        self.assertEqual(limits, {"tier": limits["tier"], "profile": "auto", "maxConcurrentAutonomousWorkers": 6, "backlogGroomingConcurrency": 3,
+                                  "maxHeavyJobs": 1, "weightedSlotsUsed": 1, "externalHeavyJobs": 0, "buildJobsPerTask": 0,
+                                  "effectiveBuildJobs": limits["effectiveBuildJobs"], "fullAppBuildSlotWeight": 2, "liveCpuBusyFactor": 0.75,
+                                  "minFreeDiskGB": 30, "freeDiskGB": 500.0, "memoryPressure": "normal", "cliPath": host_resources.cli_path()})
+        self.assertTrue(os.path.isabs(limits["cliPath"]) and os.path.isfile(limits["cliPath"]))
+
+    def test_the_processes_of_a_slot_are_not_counted_twice(self):
+        def process(pid, parent):
+            return host_resources.Process(pid, parent, pid, 1.0)
+        table = {entry.pid: entry for entry in [process(10, 1), process(11, 10), process(12, 11), process(13, 1), process(20, 1), process(21, 20), process(22, 21)]}
+        ps = ("10 1.0 /usr/bin/python3 scripts/swift-task.py test\n11 5.0 /usr/bin/swift build\n12 800.0 /usr/bin/swiftc a.swift\n"
+              "13 700.0 /usr/bin/swiftc b.swift\n20 1.0 /usr/bin/swift build\n21 0.5 /bin/sh x\n22 100.0 /usr/bin/swiftc c.swift\n30 2.0 /bin/zsh\n")
+        slots = [{"token": "a", "pid": 10, "start_time": 1.0}]
+        result = self.preflight(ps, slots=slots, heavy=3, table=table, tokens={13: "a"})
+        heavy = result["heavy_tasks"]
+        # 20 and its compiler are one job; 13 left the process tree of its build, but has its token.
+        self.assertEqual((heavy["externalHeavyJobs"], heavy["externalCpuPercent"], heavy["liveCpuPercent"], heavy["total"]), (1, 103.5, 1609.5, 6))
+        self.assertEqual(result["heavyWorkReason"], "ok")
+        # The same processes without a slot.
+        self.assertEqual(self.preflight(ps, heavy=6, table=table)["heavyWorkReason"], "live_cpu_busy")
+        # A lock file cannot claim every process, or one that came later with the same number.
+        for claim in ({"pid": 1}, {"pid": 10, "start_time": 2.0}):
+            self.assertEqual(self.preflight(ps, slots=[claim], heavy=6, table=table)["heavy_tasks"]["externalHeavyJobs"], 3)
 
 
 class HostToolsTests(unittest.TestCase):

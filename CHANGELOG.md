@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Add hardware-tiered dynamic host resource configuration (`~/Library/Caches/Switchboard/host-resources.json`, `SavedState` mirror, atomic `host_resources.py` CLI) and unified build slot-pool locking (`host_locks.py`) so high-RAM Macs scale up to 6 autonomous workers and 3 concurrent heavy builds without new Settings UI controls.
+
+- Replace hardcoded 16 GB / 2-job limits across `project_diagnostics`, `verify-project.py`, `swift-task.py`, `AutonomyLaunchGate`, backlog grooming, and parallel per-project backlog checks with slot-pool, external-CPU, memory-pressure, and free-disk gating; isolate `UserDefaults.standard` in tests and use neutral primary/built-in display wording in Main Window settings.
+
 - Web: added a read-only Usage & limits page (`#/limits`) showing Mac account limits for all installed providers (Codex, Claude Code, Antigravity) with per-provider and refresh-all controls on desktop and mobile.
 
 - Agents now close their browser when done: they can quit their own chat's Chrome for Testing with leftover or parked tabs, close a parked tab nobody needs, and blank browsers waiting to quit no longer block a new one at the browser limit.

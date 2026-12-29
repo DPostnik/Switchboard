@@ -23,7 +23,7 @@ All channel 3 servers run outside the external boundary behind the MCP relay (`S
 | `--recipe` | Chat-search chats only | Search instructions handoff |
 | `--root` | Interactive chats (omitted when `scheduled == true`) | `inspect_chat` (app data folder) |
 | `--references` | Scoped reference-only chats | Limits `inspect_chat` to referenced chats |
-| `--diagnostics-project` | Roles with shell (`Developer`, `Routine operator`, `Operator`) | `project_diagnostics` (`preflight`, `all`, `load`, `heavy_tasks`, `app`, `<= 8 000` B) |
+| `--diagnostics-project` | Roles with shell (`Developer`, `Routine operator`, `Operator`) | `project_diagnostics` (`preflight`, `all`, `load`, `heavy_tasks`, `app`, `limits` + `cliPath`, `<= 8 000` B) |
 | `--host-app` | Project containing running app bundle or verified git worktree | Enables host tools (`app_log`; `request_app_restart` unless `--no-restart`) |
 | `--log-subsystem` | Paired with `--host-app` | Unified log subsystem for `app_log` |
 | `--no-restart` | `scheduled == true` (2026-12-25) or internal `autonomy-fix-worker` (2026-12-26) | Keeps `app_log`, removes and refuses `request_app_restart` |
@@ -400,7 +400,8 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   runs index-free (`GIT_OPTIONAL_LOCKS=0`), rejects secrets/`docs/`/build artifacts; `confirm-live`
   auto-assembles `live-evidence.json` via `libproc` and mediated `codesign --verify --deep --strict`,
   enforcing `restart_pending == false`, matching `install_lease`, and
-  `process_started_at >= install_lease.installed_at`; app writes heavy job count (no commands) to
+  `process_started_at >= install_lease.installed_at`; app writes heavy job counts (`heavyJobCount`,
+  `weightedHeavySlotsUsed`, `externalHeavyJobCount`, `memoryPressure`, no commands) to
   `host-directives.json`. Running build check (channel 3) compares running build with `main` via
   read-only git in the app's own project and may queue one fixed RU/EN continuation per `main` tip
   to the chat that moved `main` (never grants tools/rights/approvals, never after stopped/failed
