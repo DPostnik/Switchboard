@@ -231,6 +231,8 @@ import TestSupport
 
     // 1. Revoking a chat with no coordinator and no persisted grant is a no-op and does not start the daemon.
     try await control.revoke(chat: "chat-never-granted")
+    // Neither does a launch while Chrome control is off.
+    #expect(try await !control.startIfConfigured())
     #expect(!FileManager.default.fileExists(atPath: socketPath))
 
     // 2. Starting via status() and toggling enabled + issuing grant over direct AF_UNIX socket.
@@ -286,6 +288,16 @@ import TestSupport
     #expect(log.contains("coordinator_started revision="))
     #expect(log.contains("coordinator_exited"))
     #expect(!log.contains(token) && !log.contains("secret-token-value"))
+
+    // 7. The next app launch starts it again, and a chat that asks during the start waits for the same process.
+    let relaunchLog = LogLines()
+    let relaunched = UserChromeControl(root: root) { relaunchLog.append($0) }
+    async let launch = relaunched.startIfConfigured()
+    async let chat = relaunched.status()
+    let (didStart, relaunchedStatus) = try await (launch, chat)
+    #expect(didStart && relaunchedStatus.enabled)
+    #expect(relaunchLog.all.filter { $0.hasPrefix("coordinator_launched") }.count == 1)
+    await relaunched.shutdownIfIdle()
 }
 
 private final class LogLines: Sendable {

@@ -2469,6 +2469,11 @@ extension RemoteFailure {
         guard case .request(let code) = self else { return false }
         return (400..<500).contains(code) && ![401, 403, 408, 429].contains(code)
     }
+    /// The Keychain cannot answer right now (a locked screen, an early boot); the same call can succeed later.
+    public var isTransientKeychain: Bool {
+        guard case .keychain(let code) = self else { return false }
+        return code == errSecInteractionNotAllowed || code == errSecNotAvailable
+    }
 }
 /// A command submit failed in a way that proves the queue does not hold it.
 public struct RemoteNotStored: Error, LocalizedError {
@@ -2593,11 +2598,12 @@ public actor RemoteAPI {
         // uncertain refresh, and never restore a session after sign-out. Only a
         // refresh that was never sent gives the old session back.
         let generation = authGeneration
-        session = nil
         // Invalidate the old refresh token before sending, but preserve the
         // Keychain item and its user-granted ACL. Delete/re-add loses that ACL.
         // Empty data restores as signed out after a crash or uncertain refresh.
+        // If this write fails (a locked Keychain), nothing was sent and the session stays usable.
         try storage.write(Data(), account)
+        session = nil
         let task = Task<Session, Error> {
             do {
                 let data = try await self.request("auth/v1/token?grant_type=refresh_token", method: "POST",
@@ -2639,7 +2645,10 @@ public actor RemoteAPI {
         if let prefer { req.setValue(prefer, forHTTPHeaderField: "Prefer") }
         let (data, response) = try await transport.data(for: req)
         guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
-            throw RemoteFailure.request((response as? HTTPURLResponse)?.statusCode ?? 0)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            // The server refused this token before its local expiry: the next request refreshes it. This one is never retried.
+            if status == 401, let credentials, session?.access_token == credentials.access_token { session?.expires_at = 0 }
+            throw RemoteFailure.request(status)
         }
         return data
     }

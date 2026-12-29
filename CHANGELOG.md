@@ -4,6 +4,7 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed phone and web access staying off until a manual restart after an expired token, a locked Keychain or a failed launch, and My Chrome staying disconnected after a Mac or Switchboard restart; one click on Reconnect in the extension popup is now enough. Update the extension files in Settings > Browser > My Chrome and reload the extension in Chrome.
 - Fixed autonomous backlog runs stalling behind unreviewed branches: waiting branches no longer deadlock unpredicted items, auto-reconcile ignores folded `changelog.d/` fragments when detecting landed changes, and the executor now logs per-item gate decisions.
 - Documented Phase 1 Web UX inventory of all 12 current phone and browser screens, user workflows, redesign decisions, and 23 PNG screenshots (`media/web-inventory/`) in `design/WEB_UX_INVENTORY.md`.
 - Overview coordinator: requested tasks and plans are now launched automatically in the same turn by default (unless you ask only to prepare or show a card), and launches requested while a Switchboard restart is pending are queued and started once after the restart.

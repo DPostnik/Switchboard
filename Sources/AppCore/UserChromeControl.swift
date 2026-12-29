@@ -111,6 +111,19 @@ public actor UserChromeControl {
             .write(to: hosts.appendingPathComponent(Self.hostName + ".json"), options: .atomic)
     }
 
+    /// Starts the coordinator at app launch when Chrome control is on and a profile is paired, so the extension
+    /// reconnects without waiting for a chat. Returns false when there is nothing to start.
+    @discardableResult
+    public func startIfConfigured() async throws -> Bool {
+        guard hasControlToken,
+              let data = try? Data(contentsOf: root.appendingPathComponent("state.json")),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["enabled"] as? Bool == true,
+              let profiles = object["profiles"] as? [String: Any], !profiles.isEmpty else { return false }
+        try await ensureStarted()
+        return true
+    }
+
     public func status() async throws -> Status {
         try await ensureStarted()
     }
@@ -197,7 +210,15 @@ public actor UserChromeControl {
         let script = root.appendingPathComponent("runtime/server.py")
         guard FileManager.default.fileExists(atPath: script.path) else { throw failure("Сначала установи расширение в настройках браузера.", "Install the extension in browser settings first.") }
         if let current = try? await rawStatus() { return current }
-        if coordinator?.isRunning == true { throw failure("Соединение с расширением ещё не готово.", "The extension connection is not ready yet.") }
+        if let running = coordinator, running.isRunning {
+            // Another caller (the launch in `startIfConfigured`) has just started it: wait for that start.
+            let deadline = ContinuousClock.now + .seconds(2)
+            while running.isRunning, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+                if let current = try? await rawStatus(timeout: 1) { return current }
+            }
+            throw failure("Соединение с расширением ещё не готово.", "The extension connection is not ready yet.")
+        }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         process.arguments = ["-B", script.path, "serve", "--state-dir", root.path, "--extension-id", Self.extensionID]

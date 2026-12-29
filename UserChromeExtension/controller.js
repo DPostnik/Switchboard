@@ -80,6 +80,9 @@ export class Controller {
     // Safe code of the first failure since the last welcome; later failed attempts do not replace it.
     this.lastDisconnectReason = null;
     this.quarantined = false;
+    // Settled when the current port is welcomed or dropped.
+    this.handshake = Promise.resolve();
+    this.settleHandshake = () => {};
   }
   async initialize() {
     const stored = await this.chrome.storage.local.get(['profileId', 'profileName', 'pairingSecret', 'journal']);
@@ -106,6 +109,7 @@ export class Controller {
     this.error = null;
     this.lastDisconnectReason = null;
     this.clearReconnect();
+    this.settleHandshake();
   }
   status() {
     return {profileId: this.profileId, profileName: this.profileName, pairingCode: this.session ? null : this.pairingCode,
@@ -122,6 +126,8 @@ export class Controller {
   async connect() {
     if (this.quarantined) { this.error = 'previous_operation_still_pending'; this.scheduleReconnect(); return; }
     if (this.port) return;
+    this.error = null;
+    this.handshake = new Promise(resolve => { this.settleHandshake = resolve; });
     try {
       const port = this.chrome.runtime.connectNative(HOST);
       this.port = port;
@@ -133,6 +139,14 @@ export class Controller {
       port.postMessage(this.hello());
     } catch (error) { this.dropPort('connect_error', error.message); }
   }
+  // For the popup: reports the outcome of this attempt, not the error of an earlier one.
+  async reconnect(timeoutMs = 1500) {
+    await this.connect();
+    let timer;
+    await Promise.race([this.handshake, new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); })]);
+    clearTimeout(timer);
+    return this.status();
+  }
   dropPort(reason, message = reason) {
     const port = this.port;
     this.port = null; this.session = null;
@@ -142,6 +156,7 @@ export class Controller {
     try { port?.disconnect(); } catch { /* Already disconnected. */ }
     void this.revoke();
     this.scheduleReconnect();
+    this.settleHandshake();
   }
   // Reconnection only re-establishes transport. No request or mutation is retried.
   scheduleReconnect() {
@@ -182,7 +197,7 @@ export class Controller {
       this.generation++;
       const port = this.port;
       // A welcome that waited behind a hung operation may outlive its port.
-      this.queue = this.queue.then(() => { if (this.port === port) return this.welcome(message); }).catch(error => { this.error = error.code || error.message; });
+      this.queue = this.queue.then(() => { if (this.port === port) return this.welcome(message); }).catch(error => { this.error = error.code || error.message; this.settleHandshake(); });
     } else if (message.type === 'pong') {
       this.clearPongTimer();
     } else if (message.type === 'request') {

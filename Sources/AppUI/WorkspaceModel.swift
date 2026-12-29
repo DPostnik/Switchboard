@@ -1114,6 +1114,12 @@ struct ChatRunState: Equatable {
                 guard let self else { return }
                 await self.mobileRemote.restoreOnLaunch(model: self)
             }
+            if state.userChromeEnabled != false {
+                Task.detached(priority: .utility) {
+                    do { try await UserChromeControl.shared.startIfConfigured() }
+                    catch { AppLog.lifecycle.error("Chrome coordinator did not start at launch: \(error.localizedDescription, privacy: .public)") }
+                }
+            }
         }
         startLimitResumeClock()
         if isAppBundle {

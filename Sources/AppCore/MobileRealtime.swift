@@ -306,7 +306,9 @@ public enum RemoteRealtimeEvent: Equatable, Sendable {
     public static func terminalState(for error: Error) -> RemoteConnectionState? {
         guard let error = error as? RemoteFailure else { return nil }
         switch error {
-        case .signedOut, .request(401): return .authenticationRequired
+        // A 401 is not terminal: the next attempt refreshes the token, and a refused refresh ends in `.signedOut`.
+        case .signedOut: return .authenticationRequired
+        case .keychain where error.isTransientKeychain: return nil
         // Transient `phx_join` rejections, malformed frames, and 403 blips retry with backoff instead of ending the worker.
         case .configuration, .realtimeSetup, .keychain: return .failed
         default: return nil
@@ -319,6 +321,7 @@ public enum RemoteRealtimeEvent: Equatable, Sendable {
         online = !monitorNetwork
         networkRoute = nil
         if monitorNetwork {
+            monitor?.cancel()
             let monitor = NWPathMonitor(); self.monitor = monitor
             monitor.pathUpdateHandler = { [weak self] path in
                 let available = path.status == .satisfied
@@ -336,7 +339,10 @@ public enum RemoteRealtimeEvent: Equatable, Sendable {
     /// A satisfied path can change from Wi-Fi to cellular without becoming offline.
     /// Only the transport is replaced; durable commands are never resubmitted here.
     func networkChanged(available: Bool, route: String) {
-        guard worker != nil else { return }
+        guard worker != nil else {
+            if state == .failed, available { start() }
+            return
+        }
         let routeChanged = networkRoute != nil && networkRoute != route
         let changed = online != available || routeChanged
         online = available; networkRoute = route
@@ -375,7 +381,13 @@ public enum RemoteRealtimeEvent: Equatable, Sendable {
     }
     private func run(ticket: UUID) async {
         var attempt = 0
-        defer { if generation == ticket { worker = nil; monitor?.cancel(); monitor = nil } }
+        defer {
+            if generation == ticket {
+                worker = nil
+                // After `.failed` the monitor stays, so that a network change can start the channel again.
+                if state != .failed { monitor?.cancel(); monitor = nil }
+            }
+        }
         while generation == ticket, !Task.isCancelled {
             let revision = networkRevision
             do {

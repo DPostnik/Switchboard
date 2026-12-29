@@ -309,7 +309,11 @@ private let remoteTestDevice = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     #expect(attempts == 1)
     #expect(RemoteRealtime.terminalState(for: RemoteFailure.realtimeSetup) == .failed)
     #expect(RemoteRealtime.terminalState(for: RemoteFailure.realtimeProtocol) == nil)
+    #expect(RemoteRealtime.terminalState(for: RemoteFailure.request(401)) == nil)
     #expect(RemoteRealtime.terminalState(for: RemoteFailure.request(403)) == nil)
+    #expect(RemoteRealtime.terminalState(for: RemoteFailure.keychain(errSecInteractionNotAllowed)) == nil)
+    #expect(RemoteRealtime.terminalState(for: RemoteFailure.keychain(errSecNotAvailable)) == nil)
+    #expect(RemoteRealtime.terminalState(for: RemoteFailure.keychain(errSecAuthFailed)) == .failed)
     #expect(RemoteRealtime.terminalState(for: RemoteFailure.request(503)) == nil)
     for attempt in 0...100 { #expect((0.8...30).contains(RemoteRealtime.retryDelay(attempt: attempt))) }
 }
@@ -349,6 +353,21 @@ private let remoteTestDevice = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     try await eventually { signedOut.state == .authenticationRequired }
     signedOut.probe()
     #expect(signedOut.state == .authenticationRequired)
+}
+
+@Test @MainActor func realtimeNetworkReturnRestartsAFailedChannel() async throws {
+    var shouldFail = true
+    let client = RemoteRealtime(role: "mac", device: remoteTestDevice, credentials: { credentials() }, ready: {
+        if shouldFail { throw RemoteFailure.realtimeSetup }
+    }, factory: { _ in ScriptedRemoteSocket() }, monitorNetwork: false)
+    client.start(); defer { client.stop() }
+    try await eventually { client.state == .failed }
+    shouldFail = false
+    client.networkChanged(available: false, route: "")
+    #expect(client.state == .failed)
+    // The worker ends just after it reports the state.
+    try await eventually { client.networkChanged(available: true, route: "wifi:en0"); return client.state != .failed }
+    try await eventually { client.state == .connected }
 }
 
 @Test @MainActor func eventWorkRetainsChangesArrivingDuringReadAndStopsWhenClean() async throws {

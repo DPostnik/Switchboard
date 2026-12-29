@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import AppCore
 
@@ -14,6 +15,8 @@ private final class RemoteAuthFixture: @unchecked Sendable {
     var writes: [Data?] = []
     var submitStatus = 201
     var submits = 0
+    var deviceStatus = 200
+    var deviceReads = 0
     /// Schema version functions the fixture project has (`remote_settings_version` and the like); the others answer 404.
     var versions: [String: Int] = [:]
     var versionRequests: [String] = []
@@ -38,7 +41,7 @@ private final class RemoteAuthFixture: @unchecked Sendable {
                 "user":["id":"11111111-1111-1111-1111-111111111111"]
             ]))
         }
-        return (200, Data("[]".utf8))
+        return lock.withLock { deviceReads += 1; return (deviceStatus, Data("[]".utf8)) }
     }
     var storage: RemoteSessionStorage {
         RemoteSessionStorage(read: { _ in self.lock.withLock { self.saved } }, write: { data, _ in
@@ -244,6 +247,46 @@ private extension RemoteAPI {
     do { _ = try await api.realtimeCredentials(); Issue.record("Refresh escaped failed invalidation") }
     catch RemoteFailure.keychain(let code) { #expect(code == -25293) }
     #expect(fixture.lock.withLock { fixture.refreshes } == 0)
+}
+
+@Test func remoteRefusedTokenIsRefreshedByTheNextRequestAndNeverRetried() async throws {
+    let fixture = RemoteAuthFixture(); let host = UUID().uuidString.lowercased() + ".invalid"
+    let api = try fixtureAPI(fixture, host: host)
+    defer { AuthURLProtocol.registry.set(host, nil) }
+    try await api.signIn(email: "fixture", password: "fixture")
+    _ = try await api.devices()
+    fixture.lock.withLock { fixture.deviceStatus = 401 }
+    do { _ = try await api.devices(); Issue.record("Expected 401") }
+    catch RemoteFailure.request(401) {}
+    #expect(fixture.lock.withLock { fixture.deviceReads } == 2)
+    #expect(fixture.lock.withLock { fixture.refreshes } == 1)
+    fixture.lock.withLock { fixture.deviceStatus = 200 }
+    _ = try await api.devices()
+    #expect(fixture.lock.withLock { fixture.refreshes } == 2)
+}
+
+@Test func remoteLockedKeychainBeforeARefreshKeepsTheSession() async throws {
+    let fixture = RemoteAuthFixture(); let host = UUID().uuidString.lowercased() + ".invalid"
+    let initial = try fixtureAPI(fixture, host: host)
+    defer { AuthURLProtocol.registry.set(host, nil) }
+    try await initial.signIn(email: "fixture", password: "fixture")
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [AuthURLProtocol.self]
+    let storage = fixture.storage, locked = OSAllocatedUnfairLock(initialState: true)
+    let api = try RemoteAPI(url: "https://" + host, key: "sb_publishable_fixture",
+                            transport: URLSession(configuration: configuration),
+                            storage: RemoteSessionStorage(read: storage.read, write: { data, account in
+        if locked.withLock({ $0 }) { throw RemoteFailure.keychain(errSecInteractionNotAllowed) }
+        try storage.write(data, account)
+    }))
+    for _ in 0..<2 {
+        do { _ = try await api.realtimeCredentials(); Issue.record("Refresh escaped a locked Keychain") }
+        catch RemoteFailure.keychain(let code) { #expect(code == errSecInteractionNotAllowed) }
+    }
+    #expect(fixture.lock.withLock { fixture.refreshes } == 0)
+    locked.withLock { $0 = false }
+    #expect(try await api.realtimeCredentials().token == "new")
+    #expect(fixture.lock.withLock { fixture.refreshes } == 1)
 }
 
 @Test func remoteSubmitReportsOnlyProvenNonStorage() async throws {

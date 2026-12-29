@@ -1509,6 +1509,30 @@ test('failed connection attempts back off, keep the alarm and report the first r
   assert.ok(controller.port, 'a late event of the old port does not affect the new one');
 });
 
+test('one popup reconnect waits for the welcome or the disconnect and drops the stale error', async () => {
+  const {ports, controller} = await connected({reconnectDelaysMs: []});
+  ports[0].drop();
+  assert.equal(controller.status().error, 'native_disconnected');
+  const welcomed = controller.reconnect();
+  assert.equal(controller.error, null);
+  ports[1].message(welcomeFor(controller, {sessionId: 'session2', capability: 'cap2'}));
+  const state = await welcomed;
+  assert.deepEqual([state.connected, state.paired, state.error], [true, true, null]);
+  // Already connected: no new port and no wait.
+  assert.equal((await controller.reconnect(60000)).connected, true);
+  assert.equal(ports.length, 2);
+  ports[1].drop();
+  const dropped = controller.reconnect(60000);
+  ports[2].drop();
+  assert.deepEqual([(await dropped).connected, controller.error], [false, 'native_disconnected']);
+  const mismatched = controller.reconnect(60000);
+  ports[3].message(welcomeFor(controller, {version: 2}));
+  assert.equal((await mismatched).error, 'protocol_mismatch');
+  ports[3].drop();
+  const silent = await controller.reconnect(10);
+  assert.deepEqual([silent.connected, silent.paired, silent.error], [true, false, null]);
+});
+
 test('heartbeat keeps an answering port and replaces a silent one', async () => {
   const {ports, controller} = await connected({heartbeatTimeoutMs: 15});
   await select(controller);

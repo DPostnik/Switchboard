@@ -24,7 +24,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (message?.type === 'release-tab' && typeof message.leaseId === 'string' && message.leaseId.length <= 160) {
       return controller.releaseFromPopup(message.leaseId);
     }
-    if (message?.type === 'connect') { await controller.connect(); return controller.status(); }
+    if (message?.type === 'connect') return controller.reconnect();
     if (message?.type === 'rename' && typeof message.name === 'string' && message.name.trim().length <= 80) {
       return controller.rename(message.name);
     }

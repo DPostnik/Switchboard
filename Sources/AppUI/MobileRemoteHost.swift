@@ -44,6 +44,11 @@ import UniformTypeIdentifiers
         guard active else { return false }
         return needsReauth || startupFailed || connectionState == .authenticationRequired || connectionState == .failed
     }
+    /// Pauses before the repeated attempts to restore access after a transient launch failure.
+    private static let restoreRetryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(30), .seconds(60)]
+    private var restoreRetryTask: Task<Void, Never>?
+    /// The last `enable` failed for a reason that can pass by itself (locked Keychain, network).
+    private var startupFailureIsTransient = false
     private var realtime: RemoteRealtime?
     private var voiceID: String?
     private var voiceSession: (any DictationSession)?
@@ -268,7 +273,26 @@ import UniformTypeIdentifiers
     func restoreOnLaunch(model: WorkspaceModel) async {
         guard autoEnable, active, !url.isEmpty, !key.isEmpty else { return }
         await enable(model: model)
+        scheduleRestoreRetry(model: model)
     }
+    private var shouldRetryRestore: Bool {
+        !enabled && !needsReauth && autoEnable && active && startupFailureIsTransient
+    }
+    private func scheduleRestoreRetry(model: WorkspaceModel) {
+        guard shouldRetryRestore else { return }
+        let url = url, key = key
+        restoreRetryTask?.cancel()
+        restoreRetryTask = Task { [weak self, weak model] in
+            for delay in Self.restoreRetryDelays {
+                do { try await Task.sleep(for: delay) } catch { return }
+                // Stop when the user edits the connection in Settings: a retry must not use half-typed values.
+                guard let self, let model, shouldRetryRestore, self.url == url, self.key == key, password.isEmpty else { return }
+                AppLog.remote.notice("Remote access: retrying after a failed launch")
+                await enable(model: model)
+            }
+        }
+    }
+    private func cancelRestoreRetry() { restoreRetryTask?.cancel(); restoreRetryTask = nil }
     // Disabling access stops transport, not authentication. Reuse the actor so
     // re-enabling does not reread Keychain or race a second token refresh.
     func connectionClient() throws -> RemoteAPI {
@@ -292,11 +316,14 @@ import UniformTypeIdentifiers
     func enable(model: WorkspaceModel) async {
         guard !enabled, !transitioning else { return }
         transitioning = true
+        startupFailureIsTransient = false
         defer { transitioning = false }
         do {
             let client = try connectionClient()
             if !password.isEmpty { try await client.signIn(email: email, password: password); password = "" }
             _ = try await client.owner()
+            // The user turned access off while a launch retry was running.
+            guard !Task.isCancelled else { return }
             active = true
             try FileManager.default.createDirectory(at: configFile.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(currentConfig()).write(to: configFile, options: .atomic)
@@ -339,10 +366,12 @@ import UniformTypeIdentifiers
             updateActivity()
             channel.start()
             configurePush()
+            cancelRestoreRetry()
         } catch {
             password = ""
             AppLog.remote.error("Remote access not enabled: \(Self.logSummary(error), privacy: .public)")
             startupFailed = true
+            startupFailureIsTransient = RemoteRealtime.terminalState(for: error) == nil
             if case RemoteFailure.signedOut = error { needsReauth = true }
             fail(error.localizedDescription)
         }
@@ -986,6 +1015,7 @@ import UniformTypeIdentifiers
         await disable()
     }
     func disable() async {
+        cancelRestoreRetry()
         pushSetup?.cancel(); pushSetup = nil; push.reset()
         enabled = false; sleeping = false
         realtime?.stop(); realtime = nil
