@@ -204,6 +204,22 @@ python3 scripts/verify-project.py dequeue [ENTRY_ID]
 - Only the Switchboard app uses `claim-autonomous-restart BATCH_ID [--ttl 900]` and `renew-slot BATCH_ID [--ttl 900]`. A staged autonomous build frees the slot with `release-slot BATCH_ID` while it waits for an idle moment, so manual batches never wait for it; the batch stays `awaiting_live`. The app claims the slot in stage `awaiting_restart` right before the restart, renews it during the observation and before the push, and frees it at every end. A claim refuses a slot that another chat holds and an installed batch that still waits for its live check (exit `3`); a renewal works only for the batch that holds the slot.
 - `needs_live: false` tasks do not claim `release_slot` and run whenever `executor.lock` is free, except while `restartPending: true` (when they queue as `non_live` and wake after restart).
 
+## Commit stacks
+
+To integrate several finished tasks, cherry-pick or rebase each one as its own commit in a separate worktree, then submit the range.
+Never flatten several tasks into one commit.
+
+```sh
+python3 scripts/verify-project.py submit-commits --range origin/main..HEAD --worktree PATH [--title "Stack name"] [--allow-dirty] [check, policy and live flags of submit-files] [--run]
+python3 scripts/verify-project.py publish BATCH_ID --expected-remote-base FULL_COMMIT
+```
+
+- Each commit becomes one task that depends on the task before it. All tasks share the base, the checks and `needs_live`, so one batch verifies the stack with one build. `publish` then creates one commit per task with the stored messages.
+- App code in any commit adds a build and defaults the stack to `needs_live`. A build/toolchain input in any commit permits `--full-native-tests`.
+- The range must be linear, with its base an ancestor of its tip. The command refuses merge and empty commits, a missing message, `Co-Authored-By:`, `docs/`, build folders, secret env files, symlinks, submodules, newly added gitignored files and invalid `changelog.d/` fragments. It also refuses uncommitted changes to tracked files without `--allow-dirty`; they never enter the stack.
+- A stack never rides a train. A repeated command finds its queued tasks; after a failure it creates `-r2` tasks. If a commit cannot be submitted, the command cancels the tasks it added before it.
+- Keep local `main` at the base. Published commits have new IDs, so a stack committed directly on local `main` blocks the local synchronization after `publish`.
+
 ## Bors-style train batching and culprit finding (SQLite schema v3)
 
 The queue database uses `PRAGMA user_version = 3` with an additive migration from v2 and a fail-fast version gate: an older script refuses to open a v3 database rather than mutating it.
@@ -228,7 +244,7 @@ python3 scripts/verify-project.py mark-train-state TRAIN_ID --state STATE [--det
 
 After restart, `confirm-live` accepts either an explicit JSON evidence file (`confirm-live BATCH_ID evidence.json`) or CLI flags (`confirm-live BATCH_ID --check "Observed check" [--verified-by ...] [--pid INT]`). In CLI flag mode, it auto-assembles `live-evidence.json` (`evidence_source: "cli_auto_assembled"`) via `libproc`, requires at least one non-empty `--check`, `restart_pending == false`, an active matching `install_lease`, exact archived bundle/executable digest and `codesign --verify --deep --strict` parity, and `process_started_at >= install_lease.installed_at` (rejecting confirmation before restart). Evidence is saved under the batch directory.
 
-`publish` accepts either `messages.json` or `--message "Commit message"` (for single-task batches) with a mandatory `--expected-remote-base FULL_COMMIT`. It requires verified tasks, allowed publication policy and recorded live evidence when requested. It creates per-task commits with the exact final verified tree, then pushes with an exact remote-base lease. After confirmation, it fast-forwards the checked-out target branch. Never chain `git reset --hard` after `publish`: it triggers `askList` and risks wiping parallel chats' uncommitted edits.
+`publish` uses the commit messages stored at submission (`--commit-message`, `submit-commits`), or accepts either `messages.json` or `--message "Commit message"` (for single-task batches), with a mandatory `--expected-remote-base FULL_COMMIT`. It requires verified tasks, allowed publication policy and recorded live evidence when requested. It creates per-task commits with the exact final verified tree, then pushes with an exact remote-base lease. After confirmation, it fast-forwards the checked-out target branch. Never chain `git reset --hard` after `publish`: it triggers `askList` and risks wiping parallel chats' uncommitted edits.
 Edits already present in the published commit stop appearing in `git status`, and
 unrelated staged, unstaged, and untracked work stays in place. The result reports
 `local_sync.state` separately from remote publication. A different checked-out branch,
@@ -262,9 +278,21 @@ For coordinator Python changes, request `verification-tests` in the task manifes
 ```
 
 This fixed check runs `python3 -B scripts/test-verification.py`, which invokes only the
-four lightweight queue, snapshot, CLI policy and integration suites. It accepts no
+four lightweight queue, snapshot, CLI policy and integration suites, all at the same time
+(the integration suite in four `--shard INDEX/TOTAL` parts). It accepts no
 arbitrary test paths and does not recurse into itself. Native checks remain separate.
 The `allow_tests: false` restriction also blocks this check.
+
+## Check lanes
+
+A batch or train runs its checks in up to three lanes at the same time: `build` then `native-tests`,
+`web-build` then `web-tests`, and `verification-tests`. After a failure no further check starts, but
+the running ones end. A lane that finds no room on the host runs again after the other lanes, one
+check at a time; only then does the batch become `planned` or `blocked`.
+
+`native-tests` skips the Python contract checks (`scripts/run-python-checks.py`) when no path of the
+batch is an input of them (`affects_python_checks` in `verify-project.py`). A direct
+`scripts/test.sh` always runs them.
 
 ## Delivery scope
 

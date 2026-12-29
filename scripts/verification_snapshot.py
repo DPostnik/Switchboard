@@ -141,6 +141,39 @@ def _validate_task_changelog(repo, base, before, after):
     fold_changelog(repo, base, after)
 
 
+def read_commit_stack(repo, commit_range):
+    """`(base, tip, commits)` of `<base>..<tip>`, oldest commit first.
+
+    Each commit is a dict with its id, message, patch and `entries`: the `(old_mode, new_mode, path)` it changes.
+    A range that is not a linear stack of non-empty commits on top of the base is refused."""
+    ends = commit_range.split('..')
+    if len(ends) != 2 or '...' in commit_range or any(not end or end.startswith('-') for end in ends):
+        raise SnapshotError('The range must be <base>..<tip>: ' + commit_range)
+    base, tip = (git(repo, 'rev-parse', '--verify', end + '^{commit}').decode().strip() for end in ends)
+    if base == tip:
+        raise SnapshotError('The range has no commits: ' + commit_range)
+    try:
+        git(repo, 'merge-base', '--is-ancestor', base, tip)
+    except SnapshotError as error:
+        raise SnapshotError(f'The range base {base[:12]} is not an ancestor of {tip[:12]}') from error
+    commits = []
+    for line in git(repo, 'rev-list', '--reverse', '--topo-order', '--parents', f'{base}..{tip}').decode().splitlines():
+        commit, *parents = line.split()
+        if len(parents) != 1:
+            raise SnapshotError(f'Commit {commit[:12]} is a merge; the range must be linear')
+        parent = parents[0]
+        fields = git(repo, 'diff-tree', '-r', '--no-renames', '--raw', '-z', parent, commit).split(b'\0')[:-1]
+        entries = [(*meta.decode().lstrip(':').split()[:2], os.fsdecode(path)) for meta, path in zip(fields[::2], fields[1::2])]
+        if not entries:
+            raise SnapshotError(f'Commit {commit[:12]} is empty')
+        _validate_task_changelog(repo, base, parent, commit)
+        commits.append({
+            'commit': commit, 'entries': entries,
+            'message': git(repo, '-c', 'log.showSignature=false', 'log', '-1', '--encoding=UTF-8', '--format=%B', commit).decode().strip(),
+            'patch': git(repo, 'diff', '--binary', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--full-index', parent, commit)})
+    return base, tip, commits
+
+
 def check_patches_compatible(repo, head_sha, patch_paths):
     """`(compatible_indices, skipped_indices)` of patches applied in order on `head_sha`, in an isolated index.
 

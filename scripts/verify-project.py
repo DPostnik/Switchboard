@@ -58,6 +58,16 @@ BUILD_TOOLCHAIN_PATHS = frozenset(('Package.swift', 'Package.resolved', 'scripts
                                    'scripts/swift-task.py', 'scripts/verify-project.py', 'scripts/verification_snapshot.py',
                                    'ChatDirectoryRuntime/host_locks.py', 'ChatDirectoryRuntime/host_resources.py'))
 WEB_CHECKS = frozenset(('web-build', 'web-tests'))
+# The inputs of scripts/run-python-checks.py, which compare the Python runtimes with these Swift sources too.
+PYTHON_CHECK_DIRS = frozenset(('scripts', '.agents', 'changelog.d', 'Skills'))
+PYTHON_CHECK_FILES = frozenset((
+    'CHANGELOG.md', 'app-identity.json', '.swiftlint.yml',
+    'Sources/ACPAdapter/AntigravityProfile.swift', 'Sources/AgentContract/AgentRuntimeEvents.swift',
+    'Sources/AgentContract/AgentValues.swift', 'Sources/AppCore/AccessPresets.swift',
+    'Sources/AppCore/AccountLimitsSnapshot.swift', 'Sources/AppCore/AppIdentity.swift',
+    'Sources/AppCore/CoordinatorAutomation.swift', 'Sources/AppCore/CoordinatorChatControlRequests.swift',
+    'Sources/AppCore/HostResourceConfig.swift', 'Sources/ClaudeAdapter/ClaudeModels.swift',
+    'Sources/CodexAdapter/CodexProtocolCompatibility.swift'))
 WEB_CACHES = ('.vite', '.cache')
 NOT_APP_CODE = re.compile(r'(?:^|/)(?:README\.md|test_[^/]+\.py|[^/]+\.test\.js)$')
 BUILD_FROM_MAIN_STEP = 'run `zsh scripts/build-app.sh` from main, then call request_app_restart once'
@@ -79,6 +89,13 @@ os.set_inheritable(lease_fd, False)
 result = subprocess.run(sys.argv[2:], close_fds=True)
 sys.exit(result.returncode if result.returncode >= 0 else 128 - result.returncode)
 '''
+
+
+def affects_python_checks(path):
+    """Whether a changed path can change the result of scripts/run-python-checks.py."""
+    parts = Path(path).parts
+    return path in PYTHON_CHECK_FILES or path.startswith(('Package.', 'Tests/Fixtures/')) \
+        or len(parts) > 1 and (parts[0] in PYTHON_CHECK_DIRS or parts[0].endswith('Runtime'))
 
 
 def run_check(argv, *, lease_fd=None, **kwargs):
@@ -569,8 +586,10 @@ def touched_target(path):
     return parts[1] if parts[0] in ('Sources', 'Tests') and len(parts) > 2 else parts[0]
 
 
-def submit_task_object(queue, repo, state_dir, task, requester=None):
-    """Validate checks/restrictions, materialize snapshot, fingerprint toolchain and submit task."""
+def submit_task_object(queue, repo, state_dir, task, requester=None, policy_paths=None):
+    """Validate checks/restrictions, materialize snapshot, fingerprint toolchain and submit task.
+
+    `policy_paths` are the paths that may justify the full native suite; by default those of the task itself."""
     for check in task.get('checks', []):
         # The changed paths, and so a missing scope_reason of a full native run, are known only after the snapshot below.
         pending_reason = is_full_native(check) and task.get('scope_reason') is None
@@ -608,7 +627,7 @@ def submit_task_object(queue, repo, state_dir, task, requester=None):
         from verification_queue import canonical_snapshot_tasks
         snapshot_tasks, aliases = canonical_snapshot_tasks(ancestors + [task])
         manifest = create_snapshot(repo, task['base'], snapshot_tasks, destination)
-    scope_reason = full_native_scope_reason(task['checks'], manifest['tasks'][-1]['paths'],
+    scope_reason = full_native_scope_reason(task['checks'], manifest['tasks'][-1]['paths'] if policy_paths is None else policy_paths,
                                             task.get('allow_full_native_tests', False), task.get('scope_reason'))
     if scope_reason is not None:
         task['scope_reason'] = scope_reason
@@ -620,6 +639,16 @@ def submit_task_object(queue, repo, state_dir, task, requester=None):
     if any(c['kind'] == 'native-tests' for c in task['checks']) and not any(c['kind'] == 'build' for c in task['checks']):
         task['checks'].insert(0, {'kind': 'build', 'filters': []})
     return queue.submit(task, requester=requester)
+
+
+def refuse_private_path(rel):
+    """Refuse a repo-relative path in a forbidden folder and a secret env file."""
+    parts = Path(rel).parts
+    if parts[0] in FORBIDDEN_SUBMIT_TOP_DIRS:
+        raise ValueError(f'forbidden path: {rel}')
+    for part in parts:
+        if part == '.env' or (part.startswith('.env.') and part not in ALLOWED_ENV_TEMPLATES):
+            raise ValueError(f'secret env file cannot be submitted: {rel}')
 
 
 def validate_submit_file(src_root, raw_path):
@@ -638,12 +667,8 @@ def validate_submit_file(src_root, raw_path):
         rel = rel[2:]
     if not rel or rel == '.':
         raise ValueError(f'invalid file path: {raw_path!r}')
+    refuse_private_path(rel)
     parts = Path(rel).parts
-    if parts[0] in FORBIDDEN_SUBMIT_TOP_DIRS:
-        raise ValueError(f'forbidden path in --files: {rel}')
-    for part in parts:
-        if part == '.env' or (part.startswith('.env.') and part not in ALLOWED_ENV_TEMPLATES):
-            raise ValueError(f'secret env file cannot be submitted: {rel}')
     src_resolved = src_root.resolve()
     full = src_root / rel
     cur = src_root
@@ -743,17 +768,8 @@ def list_omitted_dirty_files(src_root, included_files):
     return sorted(omitted)
 
 
-def handle_submit_files(queue, repo, state_dir, args, requester, directives, now):
-    from verification_queue import TERMINAL, requester_key
-    if args.commit_message is not None and not args.commit_message.strip():
-        raise ValueError('--commit-message must be non-empty')
-    src_root = validate_worktree(repo, args.worktree) if args.worktree else repo.resolve()
-    rel_files = [validate_submit_file(src_root, raw) for raw in args.files]
-    base_sha = subprocess.check_output(
-        ['git', '-C', str(src_root), 'rev-parse', '--verify', args.base + '^{commit}'],
-        text=True, env=_git_env(),
-    ).strip()
-
+def requested_checks(args):
+    """The checks that the flags of a submit command name."""
     checks = []
     if args.build:
         checks.append({'kind': 'build', 'filters': []})
@@ -768,7 +784,56 @@ def handle_submit_files(queue, repo, state_dir, args, requester, directives, now
     if args.verification_tests:
         checks.append({'kind': 'verification-tests', 'filters': []})
     if not checks:
-        raise ValueError('submit-files requires at least one check flag (--build, --native-tests, --web-build, --web-tests, --verification-tests)')
+        raise ValueError(f'{args.action} requires at least one check flag (--build, --native-tests, --web-build, --web-tests, --verification-tests)')
+    return checks
+
+
+def apply_app_code_defaults(args, checks, paths):
+    """`(app_code_paths, needs_live)`; app code adds a build to `checks` when none is named."""
+    app_code = [f for f in paths if is_app_code(f)]
+    if app_code and not any(c['kind'] in ('build', 'native-tests') for c in checks):
+        checks.insert(0, {'kind': 'build', 'filters': []})
+    return app_code, bool(args.needs_live or (app_code and not args.no_live))
+
+
+def policy_fields(args):
+    """The optional policy fields of a task, as the flags of a submit command give them."""
+    fields = {}
+    if args.scope_reason is not None:
+        fields['scope_reason'] = args.scope_reason
+    if args.allow_full_native_tests:
+        fields['allow_full_native_tests'] = True
+    if args.override_failure_cap:
+        fields['override_failure_cap'] = True
+    return fields
+
+
+def app_code_fields(args, app_code):
+    """What the response of a submit command says about app code."""
+    fields = {'app_code': bool(app_code)}
+    if app_code and not args.needs_live:
+        fields['app_code_note'] = (
+            '--no-live: no live check, but still install this batch and call request_app_restart once.' if args.no_live else
+            'needs_live defaulted to true because the files include app code (for example ' + app_code[0] + ').')
+    return fields
+
+
+def task_slug(title):
+    return re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')[:32] or 'task'
+
+
+def handle_submit_files(queue, repo, state_dir, args, requester, directives, now):
+    from verification_queue import TERMINAL, requester_key
+    if args.commit_message is not None and not args.commit_message.strip():
+        raise ValueError('--commit-message must be non-empty')
+    src_root = validate_worktree(repo, args.worktree) if args.worktree else repo.resolve()
+    rel_files = [validate_submit_file(src_root, raw) for raw in args.files]
+    base_sha = subprocess.check_output(
+        ['git', '-C', str(src_root), 'rev-parse', '--verify', args.base + '^{commit}'],
+        text=True, env=_git_env(),
+    ).strip()
+
+    checks = requested_checks(args)
     full_native_scope_reason(checks, rel_files, args.allow_full_native_tests, args.scope_reason)
     web_checks = any(c['kind'] in WEB_CHECKS for c in checks)
     if web_checks:
@@ -778,10 +843,7 @@ def handle_submit_files(queue, repo, state_dir, args, requester, directives, now
     patch_digest = hashlib.sha256(patch_bytes).hexdigest()
     omitted_dirty = list_omitted_dirty_files(src_root, rel_files)
 
-    app_code = [f for f in rel_files if is_app_code(f)]
-    if app_code and not any(c['kind'] in ('build', 'native-tests') for c in checks):
-        checks.insert(0, {'kind': 'build', 'filters': []})
-    needs_live = bool(args.needs_live or (app_code and not args.no_live))
+    app_code, needs_live = apply_app_code_defaults(args, checks, rel_files)
     caller_key = requester_key(requester)
     previous_attempt = None
     deduplicated = False
@@ -796,8 +858,7 @@ def handle_submit_files(queue, repo, state_dir, args, requester, directives, now
             if existing['status'] in TERMINAL:
                 raise ValueError(f'task ID {task_id} is already terminal ({existing["status"]}); omit --id or choose a new ID')
     else:
-        slug = re.sub(r'[^a-z0-9]+', '-', args.title.lower()).strip('-')[:32] or 'task'
-        base_id = f'{slug}-{base_sha[:8]}-{patch_digest[:10]}'
+        base_id = f'{task_slug(args.title)}-{base_sha[:8]}-{patch_digest[:10]}'
         existing = queue.status(base_id)
         if existing is not None and requester_key(queue.task_requester(base_id)) != caller_key:
             owner_hash = hashlib.sha256((caller_key or 'manual').encode()).hexdigest()[:4]
@@ -839,12 +900,7 @@ def handle_submit_files(queue, repo, state_dir, args, requester, directives, now
             'restrictions': {},
             'dependencies': list(args.dep or []),
         }
-        if args.scope_reason is not None:
-            task['scope_reason'] = args.scope_reason
-        if args.allow_full_native_tests:
-            task['allow_full_native_tests'] = True
-        if args.override_failure_cap:
-            task['override_failure_cap'] = True
+        task.update(policy_fields(args))
         if web_checks and args.worktree:
             task['web_source_root'] = str(src_root)
         if args.commit_message is not None:
@@ -869,11 +925,7 @@ def handle_submit_files(queue, repo, state_dir, args, requester, directives, now
         else:
             submitted = submit_task_object(queue, repo, state_dir, task, requester=requester)
 
-    response = dict(submitted, omitted_dirty_files=omitted_dirty, app_code=bool(app_code))
-    if app_code and not args.needs_live:
-        response['app_code_note'] = (
-            '--no-live: no live check, but still install this batch and call request_app_restart once.' if args.no_live else
-            'needs_live defaulted to true because the files include app code (for example ' + app_code[0] + ').')
+    response = dict(submitted, omitted_dirty_files=omitted_dirty, **app_code_fields(args, app_code))
     if previous_attempt is not None:
         response['previous_attempt'] = previous_attempt
     if deduplicated:
@@ -884,6 +936,122 @@ def handle_submit_files(queue, repo, state_dir, args, requester, directives, now
     code, run_payload = handle_run(queue, repo, state_dir, False, requester, directives, time.time(), emit_output=False)
     emit({'task': response, 'run': run_payload, 'omitted_dirty_files': omitted_dirty})
     return code
+
+
+def validate_stack_commit(src_root, commit):
+    """Apply the rules of submit-files to one commit of a stack. The commit is read from Git, not from the working tree."""
+    from verification_snapshot import validate_path
+    name = commit['commit'][:12]
+    if not commit['message']:
+        raise ValueError(f'commit {name} has no message')
+    if 'co-authored-by:' in commit['message'].lower():
+        raise ValueError(f'commit {name}: agent attribution (Co-Authored-By) is prohibited')
+    added = []
+    for old_mode, new_mode, path in commit['entries']:
+        validate_path(path)
+        refuse_private_path(path)
+        if new_mode in ('120000', '160000'):
+            raise ValueError(f"commit {name}: {'symlinks' if new_mode == '120000' else 'submodules'} cannot be submitted: {path}")
+        if old_mode == '000000':
+            added.append(path)
+    if not added:
+        return
+    # --no-index: a file that was force-added is in the index, where check-ignore otherwise skips it.
+    ignored = subprocess.run(['git', '-C', str(src_root), 'check-ignore', '--no-index', '-z', '--stdin'],
+                             input=b'\0'.join(map(os.fsencode, added)) + b'\0', capture_output=True, env=_git_env())
+    if ignored.returncode not in (0, 1):
+        raise RuntimeError('git check-ignore failed: ' + ignored.stderr.decode(errors='replace').strip())
+    if ignored.stdout:
+        raise ValueError(f'commit {name}: gitignored file cannot be submitted: ' + os.fsdecode(ignored.stdout.split(b'\0')[0]))
+
+
+def handle_submit_commits(queue, repo, state_dir, args, requester, directives):
+    """Submit each commit of a linear range as its own task. The tasks form a chain, so one batch verifies them all."""
+    from verification_queue import TERMINAL, requester_key
+    from verification_snapshot import git, read_commit_stack
+    src_root = validate_worktree(repo, args.worktree) if args.worktree else repo.resolve()
+    base_sha, tip_sha, commits = read_commit_stack(src_root, args.range)
+    for commit in commits:
+        validate_stack_commit(src_root, commit)
+    if not args.allow_dirty and git(src_root, 'status', '--porcelain', '--untracked-files=no', env=_git_env()):
+        raise ValueError(f'{src_root} has uncommitted changes to tracked files, which the range does not contain; '
+                         'commit them or pass --allow-dirty')
+    paths = sorted({path for commit in commits for *_, path in commit['entries']})
+    checks = requested_checks(args)
+    full_native_scope_reason(checks, paths, args.allow_full_native_tests, args.scope_reason)
+    web_checks = any(c['kind'] in WEB_CHECKS for c in checks)
+    if web_checks:
+        resolve_web_source(src_root, repo, submitted_web_lock(src_root, tip_sha, []))
+    app_code, needs_live = apply_app_code_defaults(args, checks, paths)
+    shared = dict(policy_fields(args), base=base_sha, needs_live=needs_live, restrictions={})
+    if web_checks and args.worktree:
+        shared['web_source_root'] = str(src_root)
+
+    # The IDs name every shared input, so a repeated command finds its own tasks and never different ones.
+    identity = hashlib.sha256(canonical([tip_sha, checks, shared, fingerprint(repo), requester_key(requester)]).encode()).hexdigest()
+    stack_id, attempt = f'{task_slug(args.title)}-{base_sha[:8]}-{identity[:10]}', 1
+    while True:
+        prefix = stack_id if attempt == 1 else f'{stack_id}-r{attempt}'
+        task_ids = [f'{prefix}-{number:03d}' for number in range(1, len(commits) + 1)]
+        existing = [queue.status(task_id) for task_id in task_ids]
+        if not any(task and task['status'] in TERMINAL for task in existing):
+            break
+        attempt += 1
+    if not all(existing):
+        queue.check_failure_cap(requester, base_sha, args.override_failure_cap, args.scope_reason)
+
+    submitted = []
+    with tempfile.TemporaryDirectory(prefix='submit-commits-') as tmp_dir:
+        patch_path = Path(tmp_dir) / 'task.patch'
+        try:
+            for index, (task_id, commit) in enumerate(zip(task_ids, commits)):
+                patch_path.write_bytes(commit['patch'])
+                task = dict(shared, id=task_id, title=commit['message'].splitlines()[0], patch=str(patch_path), checks=list(checks),
+                            dependencies=task_ids[index - 1:index] if index else [], commit_message=commit['message'], train_eligible=False)
+                submitted.append(submit_task_object(queue, repo, state_dir, task, requester=requester, policy_paths=paths))
+        except BaseException:
+            # A part of the stack must not be verified and published on its own.
+            for task_id, old in zip(task_ids, existing):
+                if old is None and queue.status(task_id):
+                    try:
+                        queue.cancel(task_id, reason='the rest of the commit stack was not submitted')
+                    except ValueError:
+                        pass  # Another process already runs it.
+            raise
+
+    response = dict(app_code_fields(args, app_code), base=base_sha, tip=tip_sha, checks=submitted[0]['spec']['checks'], needs_live=needs_live,
+                    tasks=[{'id': task['id'], 'status': task['status'], 'commit': commit['commit'], 'title': task['spec']['title']}
+                           for task, commit in zip(submitted, commits)],
+                    omitted_dirty_files=list_omitted_dirty_files(src_root, []))
+    if all(existing):
+        response['deduplicated'] = True
+    if not args.run:
+        emit(response)
+        return 0
+    code, run_payload = handle_run(queue, repo, state_dir, False, requester, directives, time.time(), emit_output=False)
+    emit({'stack': response, 'run': run_payload})
+    return code
+
+
+def add_check_flags(command):
+    """The check, policy and live flags that submit-files and submit-commits share."""
+    command.add_argument('--build', action='store_true')
+    command.add_argument('--native-tests', nargs='+', action='extend', default=[])
+    command.add_argument('--full-native-tests', action='store_true',
+                    help='run every native test; refused unless the change includes build/toolchain inputs')
+    command.add_argument('--allow-full-native-tests', action='store_true',
+                    help='permit --full-native-tests for other changes; requires --scope-reason')
+    command.add_argument('--web-build', action='store_true')
+    command.add_argument('--web-tests', nargs='+', action='extend', default=[], metavar='FILE', help='src/...test.ts(x) files, or `all`')
+    command.add_argument('--verification-tests', action='store_true')
+    command.add_argument('--scope-reason', default=None)
+    command.add_argument('--override-failure-cap', action='store_true',
+                    help='submit after 2 consecutive failed batches on the same base; requires --scope-reason')
+    live_choice = command.add_mutually_exclusive_group()
+    live_choice.add_argument('--needs-live', action='store_true', help='require a live check; the default when the change includes app code')
+    live_choice.add_argument('--no-live', action='store_true',
+                             help='app code without a live check: only when the running app cannot show the change; install and restart still apply')
+    command.add_argument('--run', action='store_true')
 
 
 def main():
@@ -899,27 +1067,17 @@ def main():
     sf.add_argument('--base', default='HEAD')
     sf.add_argument('--worktree', type=Path, default=None)
     sf.add_argument('--id', default=None)
-    sf.add_argument('--build', action='store_true')
-    sf.add_argument('--native-tests', nargs='+', action='extend', default=[])
-    sf.add_argument('--full-native-tests', action='store_true',
-                    help='run every native test; refused unless --files include build/toolchain inputs')
-    sf.add_argument('--allow-full-native-tests', action='store_true',
-                    help='permit --full-native-tests for other files; requires --scope-reason')
-    sf.add_argument('--web-build', action='store_true')
-    sf.add_argument('--web-tests', nargs='+', action='extend', default=[], metavar='FILE', help='src/...test.ts(x) files, or `all`')
-    sf.add_argument('--verification-tests', action='store_true')
-    sf.add_argument('--scope-reason', default=None)
-    sf.add_argument('--override-failure-cap', action='store_true',
-                    help='submit after 2 consecutive failed batches on the same base; requires --scope-reason')
-    live_choice = sf.add_mutually_exclusive_group()
-    live_choice.add_argument('--needs-live', action='store_true', help='require a live check; the default when --files include app code')
-    live_choice.add_argument('--no-live', action='store_true',
-                             help='app code without a live check: only when the running app cannot show the change; install and restart still apply')
+    add_check_flags(sf)
     sf.add_argument('--dep', action='append', default=[])
     sf.add_argument('--commit-message', default=None,
                     help='message of the published commit; with a live check the task then rides a train with tasks of other chats')
     sf.add_argument('--solo', action='store_true', help='do not join a train; verify and publish this task on its own')
-    sf.add_argument('--run', action='store_true')
+    sc = subs.add_parser('submit-commits', help='submit each commit of a linear range as its own task; one batch verifies all of them')
+    sc.add_argument('--range', required=True, metavar='BASE..TIP')
+    sc.add_argument('--worktree', type=Path, default=None, help='checkout that resolves the range, for example its HEAD')
+    sc.add_argument('--title', default='commits', help='name of the stack in its task IDs; each task takes its title from its commit')
+    sc.add_argument('--allow-dirty', action='store_true', help='submit although tracked files have uncommitted changes, which stay out')
+    add_check_flags(sc)
     status_cmd = subs.add_parser('status')
     status_cmd.add_argument('--full', action='store_true', help='print the full projection without compact trimming')
     status_cmd.add_argument('--batch', dest='batch_id', default=None, help='inspect one batch by ID')
@@ -982,7 +1140,7 @@ def main():
     install.add_argument('--claim-expired', action='store_true', help=claim_help)
     publish = subs.add_parser('publish')
     publish.add_argument('batch_id')
-    publish.add_argument('messages', nargs='?', type=Path, default=None, help='JSON map of task IDs to commit messages')
+    publish.add_argument('messages', nargs='?', type=Path, default=None, help='JSON map of task IDs to commit messages; default: the messages stored at submission')
     publish.add_argument('--message', default=None, help='single-task commit message (alternative to messages.json)')
     publish.add_argument('--expected-remote-base', required=True)
     publish.add_argument('--branch', default='main')
@@ -1017,6 +1175,10 @@ def main():
             emit(submit_task_object(queue, args.repo, args.state_dir, task, requester=requester))
         elif args.action == 'submit-files':
             code = handle_submit_files(queue, args.repo, args.state_dir, args, requester, directives, now)
+            if code:
+                sys.exit(code)
+        elif args.action == 'submit-commits':
+            code = handle_submit_commits(queue, args.repo, args.state_dir, args, requester, directives)
             if code:
                 sys.exit(code)
         elif args.action == 'status':
@@ -1548,9 +1710,9 @@ def previous_attempts(marker):
         return 1
 
 
-from verification_queue import (CancelRefused, HOST_DIRECTIVES_FRESH_SECONDS, INSTALL_LEASE_LIMIT_SECONDS, MAX_TRAIN_SKIPS,
+from verification_queue import (CHECK_LANES, CancelRefused, HOST_DIRECTIVES_FRESH_SECONDS, INSTALL_LEASE_LIMIT_SECONDS, MAX_TRAIN_SKIPS,
                                 MAX_TRAIN_WAIT_SECONDS, SlotDisplaced, TRAIN_MARKABLE, VerificationConflict, VerificationDeferred,
-                                canonical, normalize_checks)
+                                canonical, normalize_checks, run_lanes)
 
 
 class InstallRefused(ValueError):
@@ -1955,8 +2117,8 @@ def publish_batch(queue, repo, state_dir, batch_id, messages_path=None, expected
                   claim_expired=False):
     from verification_snapshot import SnapshotError, publication_plan, publish_plan, reconcile_publication
     train = queue.train_for_batch(batch_id)
-    if messages_path is None and message is None and train is None or messages_path is not None and message is not None:
-        raise ValueError('publish requires either messages.json or --message (not both)')
+    if messages_path is not None and message is not None:
+        raise ValueError('publish accepts either messages.json or --message, not both')
     with queue.executor():
         now = time.time()
         batch = queue.batch(batch_id)
@@ -1987,7 +2149,7 @@ def publish_batch(queue, repo, state_dir, batch_id, messages_path=None, expected
             messages = {task_id: queue.status(task_id)['commit_message'] for task_id in batch['spec']['task_ids']}
             missing = [task_id for task_id, text in messages.items() if not text]
             if missing:
-                raise ValueError('no stored commit message for ' + ', '.join(missing) + '; pass a messages.json map')
+                raise ValueError('no stored commit message for ' + ', '.join(missing) + '; pass a messages.json map, or --message for a single task')
         from verification_snapshot import prepare_checkout
         prepare_checkout(repo, directory / 'snapshot/manifest.json', checkout=state_dir / 'worktree')
         plan = publication_plan(repo, directory / 'snapshot/manifest.json', messages,
@@ -2188,6 +2350,7 @@ def make_runner(repo, state_dir, queue=None, checkout=None, probe=False):
     checkout = Path(checkout) if checkout else state_dir / 'worktree'
     prepared = {}
     last_check_ended = 0.0
+    ended_lock = threading.Lock()  # The lanes of a batch end checks in different threads.
     def prepare(batch):
         from verification_snapshot import create_snapshot, prepare_checkout
         batch_id = batch['id']
@@ -2248,6 +2411,12 @@ def make_runner(repo, state_dir, queue=None, checkout=None, probe=False):
             preflight(state_dir, since=last_check_ended, weight=slot_weight(check))
         if check['kind'] in WEB_CHECKS:
             _purge_web_caches(checkout / 'Web/node_modules')
+        options = {}
+        if check['kind'] == 'native-tests':
+            options['env'] = {k: v for k, v in os.environ.items() if k != 'SWITCHBOARD_SKIP_PYTHON_CHECKS'}
+            # A probe leaves tasks out, so its paths do not say which checks the failed batch ran.
+            if not probe and not any(affects_python_checks(path) for task in manifest['tasks'] for path in task['paths']):
+                options['env']['SWITCHBOARD_SKIP_PYTHON_CHECKS'] = '1'
         log = Path(log_path)
         log.parent.mkdir(parents=True, exist_ok=True)
         start = time.time()
@@ -2257,7 +2426,7 @@ def make_runner(repo, state_dir, queue=None, checkout=None, probe=False):
         metadata.write_text(json.dumps(record, indent=2, default=str))
         try:
             with log.open('w') as output:
-                process = run_check(argv, cwd=checkout / relative, stdout=output, stderr=subprocess.STDOUT, lease_fd=batch.get('lease_fd'))
+                process = run_check(argv, cwd=checkout / relative, stdout=output, stderr=subprocess.STDOUT, lease_fd=batch.get('lease_fd'), **options)
             verify_checkout(repo, manifest_path, checkout)
             record['exit_code'] = process.returncode
             if process.returncode == host_locks.EXIT_BUSY and check['kind'] in ('build', 'native-tests'):
@@ -2286,7 +2455,9 @@ def make_runner(repo, state_dir, queue=None, checkout=None, probe=False):
                 (artifact.parent / 'identity.json').write_text(json.dumps({'tree': manifest['tree'], 'bundle_sha256': bundle_digest(artifact), 'executable_sha256': record['artifact_sha256']}))
             return process.returncode
         finally:
-            record['finished_at'] = last_check_ended = time.time()
+            record['finished_at'] = time.time()
+            with ended_lock:
+                last_check_ended = max(last_check_ended, record['finished_at'])
             record['elapsed_seconds'] = record['finished_at'] - start
             # Preserve the full native test log before the next check overwrites it.
             native_log = checkout / '.build/local-build/test-last.log'
@@ -2404,18 +2575,36 @@ class TrainEngine:
         spec = self.queue.start_train_batch(self.id, head, task_ids, toolchain)
         spec['lease_fd'] = self.lease_fd
         flaky = []
-        for index, check in enumerate(spec['checks']):
-            name = f"{spec['id']}-{index:03d}-{check['kind']}"
-            result = self.settle_timeout(self.check(runner, spec, check, name))
-            if result.verdict == 'test' and len(task_ids) > 1:
-                self.queue.update_train(self.id, state='flake_check', detail=result.detail)
-                result = self.settle_timeout(self.check(runner, spec, check, name + '-retry'))
-                if result.verdict == 'pass':
-                    flaky.append(check['kind'])
-                    self.queue.update_train(self.id, state='running', detail=None)
-            if result.verdict == 'infra':
-                raise TrainPaused(result.detail, True)
-            if result.verdict != 'pass':
+        def run(index, check, suffix=''):
+            return self.check(runner, spec, check, f"{spec['id']}-{index:03d}-{check['kind']}{suffix}")
+        def passed(result):
+            return result.verdict == 'pass'
+        pending = list(enumerate(spec['checks']))
+        serial = len({CHECK_LANES[check['kind']] for _, check in pending}) == 1
+        while pending:
+            ended = run_lanes(pending, run, passed, serial)
+            for *_, error in ended:
+                if error is not None:
+                    raise error
+            pending = [item for item in pending if item[0] not in {index for index, _, result, _ in ended if passed(result)}]
+            unsettled, was_serial = [e for e in ended if not passed(e[2])], serial
+            # A failure of the code decides before a host problem of another lane.
+            for index, check, result, _ in sorted(unsettled, key=lambda e: e[2].verdict in ('infra', 'timeout')):
+                if result.verdict == 'infra' and not was_serial:
+                    # The lanes may not fit on this Mac together; the check that found no room runs again alone.
+                    serial = True
+                    continue
+                result = self.settle_timeout(result)
+                if result.verdict == 'test' and len(task_ids) > 1:
+                    self.queue.update_train(self.id, state='flake_check', detail=result.detail)
+                    result = self.settle_timeout(run(index, check, '-retry'))
+                    if passed(result):
+                        flaky.append(check['kind'])
+                        self.queue.update_train(self.id, state='running', detail=None)
+                        pending = [item for item in pending if item[0] != index]
+                        continue
+                if result.verdict == 'infra':
+                    raise TrainPaused(result.detail, True)
                 targets = failing_targets(result.text)
                 suspects = [t for t in task_ids if targets.intersection(self.queue.status(t)['touched_targets'])]
                 split = dict(self.queue.train(self.id)['split_state'], failing={

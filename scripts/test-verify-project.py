@@ -6,6 +6,8 @@ import io
 import fcntl
 import json
 import os
+import re
+import runpy
 import sys
 import time
 from pathlib import Path
@@ -950,6 +952,126 @@ class ChangelogFragmentTests(unittest.TestCase):
         self.write({'a.txt': 'new\n', 'changelog.d/e4-abc.md': '- New.\n'})
         self.assertEqual(self.queue.status(self.submit_files('a.txt', 'changelog.d/e4-abc.md'))['status'], 'queued')
 
+    def commit(self, message, files, repo=None):
+        """A commit of `files`, including ignored ones; a Path makes a symlink."""
+        repo = repo or self.repo
+        for path, content in files.items():
+            target = repo / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(content, Path):
+                target.symlink_to(content)
+            else:
+                target.write_text(content)
+        subprocess.run(['git', '-C', str(repo), 'add', '-Af', '--', *files], check=True)
+        subprocess.run(['git', '-C', str(repo), 'commit', '-q', '--allow-empty-message', '-m', message], check=True)
+
+    def submit_commits(self, commit_range, *args, checks=('--verification-tests',)):
+        argv = ['verify-project.py', '--repo', str(self.repo), '--state-dir', str(self.state), 'submit-commits', '--range=' + commit_range, *checks, *args]
+        with patch.object(sys, 'argv', argv), patch.object(module, 'emit') as emitted:
+            module.main()
+        return emitted.call_args[0][0]
+
+    def stack_worktree(self):
+        worktree = Path(self.temp.name) / 'stack'
+        self.git('worktree', 'add', '-q', '-b', 'stack', str(worktree), self.base)
+        self.commit('First\n\nWhy it matters.', {'a.txt': 'one\n', 'changelog.d/bb.md': '- B.\n'}, worktree)
+        self.commit('Second', {'a.txt': 'one\ntwo\n', 'b [1].txt': 'new\n'}, worktree)
+        self.commit('Third', {'a.txt': 'three\n', 'changelog.d/aa.md': '- A.\n'}, worktree)
+        return worktree
+
+    def test_a_commit_stack_is_verified_once_and_published_as_separate_commits(self):
+        worktree = self.stack_worktree()
+        response = self.submit_commits(self.base + '..HEAD', '--worktree', str(worktree))
+        ids = [task['id'] for task in response['tasks']]
+        self.assertEqual([task['title'] for task in response['tasks']], ['First', 'Second', 'Third'])
+        self.assertEqual([self.queue.status(task_id)['spec']['dependencies'] for task_id in ids], [[], ids[:1], ids[1:2]])
+        repeated = self.submit_commits('main..stack')
+        self.assertTrue(repeated['deduplicated'])
+        self.assertEqual([task['id'] for task in repeated['tasks']], ids)
+
+        manifest, plan = self.publish(message=None)
+        self.assertEqual([task['id'] for task in manifest['tasks']], ids)
+        self.assertEqual(manifest['tree'], self.git('rev-parse', 'stack^{tree}'))
+        self.assertEqual(self.git('log', '--reverse', '--format=%B%x00', f'{self.base}..main').replace('\n\0', '\0').split('\0')[:-1],
+                         ['First\n\nWhy it matters.', '\nSecond', '\nThird'])
+        self.assertEqual(self.git('rev-list', '--count', '--merges', f'{self.base}..main'), '0')
+        first, second, third = (commit['commit'] for commit in plan['commits'])
+        self.assertEqual(self.git('show', first + ':a.txt'), 'one')
+        self.assertEqual(self.git('show', second + ':a.txt'), 'one\ntwo')
+        self.assertEqual(self.git('diff', '--name-only', second, third).split(), ['CHANGELOG.md', 'a.txt'])
+        self.assertNotIn('changelog.d', self.git('ls-tree', '-r', '--name-only', third))
+        self.assertIn('- A.\n\n- B.\n\n- Old.\n', (self.repo / 'CHANGELOG.md').read_text())
+        self.assertEqual({self.queue.status(task_id)['status'] for task_id in ids}, {'published'})
+
+    def test_a_stack_is_judged_by_the_paths_of_all_its_commits(self):
+        self.commit('Docs', {'a.txt': 'one\n'})
+        self.commit('Toolchain', {'Package.swift': '// new\n'})
+        response = self.submit_commits(self.base + '..HEAD', checks=('--full-native-tests',))
+        self.assertTrue(response['app_code'] and response['needs_live'])
+        self.assertEqual([check['kind'] for check in response['checks']], ['build', 'native-tests'])
+        for task in response['tasks']:
+            spec = self.queue.status(task['id'])['spec']
+            self.assertEqual((spec['scope_reason'], spec['needs_live']), ('build/toolchain change: Package.swift', True))
+
+    def test_a_partly_submitted_stack_is_cancelled_and_can_be_retried(self):
+        self.stack_worktree()
+        submit, calls = module.submit_task_object, []
+
+        def fail_second(*args, **kwargs):
+            calls.append(args)
+            if len(calls) == 2:
+                raise OSError('disk')
+            return submit(*args, **kwargs)
+        with patch.object(module, 'submit_task_object', side_effect=fail_second), self.assertRaisesRegex(OSError, 'disk'):
+            self.submit_commits('main..stack')
+        self.assertEqual([task['status'] for task in self.queue.status()], ['cancelled'])
+        retried = self.submit_commits('main..stack')
+        self.assertTrue(all('-r2-' in task['id'] and task['status'] == 'queued' for task in retried['tasks']))
+
+    def test_unusable_commit_stacks_are_refused(self):
+        def merge():
+            self.git('checkout', '-q', '-b', 'side')
+            self.commit('Side', {'side.txt': 'x\n'})
+            self.git('checkout', '-q', 'case')
+            self.commit('Main', {'a.txt': 'x\n'})
+            self.git('merge', '-q', '--no-edit', 'side')
+
+        def submodule():
+            self.git('update-index', '--add', '--cacheinfo', '160000,' + self.base + ',sub')
+            self.git('commit', '-qm', 'Sub')
+        one = lambda message: lambda: self.commit(message, {'a.txt': 'x\n'})
+        path = lambda name, content='x\n': lambda: self.commit('Change', {name: content})
+        cases = {
+            'merge': (merge, 'is a merge'), 'empty': (lambda: self.git('commit', '-q', '--allow-empty', '-m', 'Empty'), 'is empty'),
+            'message': (one(''), 'has no message'), 'attribution': (one('Change\n\nCo-Authored-By: Bot <b@example.test>'), 'attribution'),
+            'docs': (path('docs/a.md'), 'forbidden path'), 'build': (path('build/a'), 'build'), 'env': (path('Web/.env.local'), 'secret env'),
+            'symlink': (path('link', Path('a.txt')), 'symlinks'), 'submodule': (submodule, 'submodules'),
+            'fragment': (path('changelog.d/ab.md', 'Text\n'), 'bullet'), 'ignored': (path('sub/.build/x'), 'gitignored'),
+        }
+        for name, (make, pattern) in cases.items():
+            with self.subTest(name=name):
+                self.git('checkout', '-q', '-B', 'case', self.base)
+                make()
+                with self.assertRaisesRegex(ValueError, pattern):
+                    self.submit_commits(self.base + '..HEAD')
+        self.git('checkout', '-q', '-B', 'case', self.base)
+        self.commit('Good', {'a.txt': 'x\n', '.env.example': 'A=\n'})
+        self.git('branch', '-f', 'other', self.base)
+        self.git('checkout', '-q', 'other')
+        self.commit('Other', {'a.txt': 'y\n'})
+        for commit_range, pattern in {'case': 'must be', 'main...case': 'must be', '..case': 'must be', 'main..': 'must be', '--all..case': 'must be',
+                                      'main..main': 'no commits', 'other..case': 'not an ancestor', 'case..main': 'not an ancestor'}.items():
+            with self.subTest(range=commit_range), self.assertRaisesRegex(ValueError, pattern):
+                self.submit_commits(commit_range)
+        with self.assertRaisesRegex(ValueError, 'at least one check'):
+            self.submit_commits('main..case', checks=())
+        (self.repo / 'a.txt').write_text('dirty\n')
+        with self.assertRaisesRegex(ValueError, 'uncommitted changes'):
+            self.submit_commits('main..case')
+        self.assertEqual(self.queue.status(), [])
+        response = self.submit_commits('main..case', '--allow-dirty')
+        self.assertEqual((len(response['tasks']), response['omitted_dirty_files']), (1, ['a.txt']))
+
     def test_bad_fragments_are_refused_by_both_commands(self):
         for name, files in {'mixed': {'CHANGELOG.md': '## [Unreleased]\n\n- X.\n', 'changelog.d/ab.md': '- A.\n'}, 'header': {'changelog.d/ab.md': '## [2.0.0]\n'},
                             'large': {'changelog.d/ab.md': '- ' + 'x' * 2047}, 'empty': {'changelog.d/ab.md': '\n'}, 'lines': {'changelog.d/ab.md': '- x\n' * 6},
@@ -1308,6 +1430,36 @@ class SubmitGuardrailTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'npm ci'):
                 self.queue.execute_next(runner, resolve_identity=runner.resolve_identity)
         self.assertEqual(self.queue.consecutive_failures(None, self.base), 0)
+
+    def test_native_tests_skip_the_python_checks_only_for_unrelated_paths(self):
+        (self.repo / 'scripts').mkdir()
+        (self.repo / 'scripts/x.py').write_text('new\n')
+        check = {'kind': 'native-tests', 'filters': ['One']}
+        for path, probe, skipped in (('a', False, '1'), ('scripts/x.py', False, None), ('a', True, None)):
+            with self.subTest(path=path, probe=probe):
+                spec = self.submit('--native-tests', 'One', '--no-live', files=(path,))['spec']
+                batch = {'id': f'batch-{probe}-{Path(path).stem}', 'base': self.base, 'tasks': [spec], 'checks': [check], 'restrictions': {}}
+                checkout = self.state / 'bisect-worktrees/bisect-1' if probe else None
+                runner = module.make_runner(self.repo, self.state, checkout=checkout, probe=probe)
+                with patch.object(module, 'preflight'), patch.dict(os.environ, {'SWITCHBOARD_SKIP_PYTHON_CHECKS': '1'}), \
+                     patch.object(module, 'run_check', return_value=subprocess.CompletedProcess([], 0)) as run:
+                    self.assertEqual(runner(batch, check, self.state / 'logs/x.log'), 0)
+                self.assertEqual(run.call_args.kwargs['env'].get('SWITCHBOARD_SKIP_PYTHON_CHECKS'), skipped)
+                self.assertIn('PATH', run.call_args.kwargs['env'])
+
+    def test_every_source_that_the_python_checks_read_makes_them_run(self):
+        root = module.ROOT
+        checks = runpy.run_path(str(root / 'scripts/run-python-checks.py'))['CHECKS']
+        read = set()
+        for script in (*checks, 'scripts/compat-check.py', '.agents/skills/access-review/scripts/access_requests.py'):
+            read.update(re.findall(r"""/ ["'](Sources/[^"'{]+)["']""", (root / script).read_text()))
+        read = {path for path in read if (root / path).is_file()}
+        self.assertGreater(len(read), 5)
+        for path in (*read, 'scripts/x.py', 'MailRuntime/server.py', 'CHANGELOG.md', 'changelog.d/x.md', 'app-identity.json', 'Package.resolved',
+                     '.agents/skills/x', 'Skills/x/y.py', 'Tests/Fixtures/saved-state.json'):
+            self.assertTrue(module.affects_python_checks(path), path)
+        for path in ('Sources/AppUI/ChatView.swift', 'Web/src/a.ts', 'Tests/AppUITests/a.swift', 'README.md'):
+            self.assertFalse(module.affects_python_checks(path), path)
 
     def test_a_build_that_found_no_free_slot_is_tried_again(self):
         self.submit('--build')

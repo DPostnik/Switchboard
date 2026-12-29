@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 import tempfile
+import threading
 import time
 import subprocess
 import sys
@@ -136,6 +137,72 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(batch['status'], 'blocked')
         self.assertIsNone(self.queue.execute_next(runner))
         self.assertEqual(calls, ['build', 'native-tests'])
+
+    LANES = [dict(kind='build'), dict(kind='native-tests', filters=['One']), dict(kind='web-build'), dict(kind='verification-tests')]
+
+    def test_lanes_run_together_and_keep_their_own_order(self):
+        self.task('a', checks=self.LANES)
+        together, ended, logs = threading.Barrier(3, timeout=30), [], []
+        def runner(batch, check, log):
+            if check['kind'] == 'native-tests':
+                self.assertIn('build', ended)
+            else:
+                together.wait()
+            logs.append(log.name)
+            ended.append(check['kind'])
+            return 0
+        batch = self.queue.execute_next(runner)
+        self.assertEqual(batch['status'], 'verified')
+        self.assertEqual(sorted(logs), [f"{batch['id']}-{i:03d}-{kind}.log" for i, kind in
+                                        enumerate(('build', 'native-tests', 'verification-tests', 'web-build'))])
+
+    def test_a_failed_lane_waits_for_running_checks_and_starts_none(self):
+        self.task('a', checks=[*self.LANES, dict(kind='web-tests', filters=['src/a.test.ts'])])
+        together, calls = threading.Barrier(3, timeout=30), []
+        def runner(batch, check, log):
+            calls.append(check['kind'])
+            together.wait()
+            if check['kind'] != 'build':
+                time.sleep(0.2)
+            return int(check['kind'] != 'web-build')
+        batch = self.queue.execute_next(runner)
+        self.assertEqual((batch['status'], batch['detail']), ('failed', 'build returned 1; verification-tests returned 1'))
+        self.assertEqual(sorted(calls), ['build', 'verification-tests', 'web-build'])
+
+    def test_a_lane_without_room_runs_again_after_the_others(self):
+        checks = [dict(kind='build'), dict(kind='web-build')]
+        for name, room, status in (('a', True, 'verified'), ('b', False, 'blocked')):
+            with self.subTest(name=name):
+                self.task(name, checks=checks)
+                together, calls = threading.Barrier(2, timeout=30), []
+                def runner(batch, check, log):
+                    calls.append(check['kind'])
+                    if len(calls) <= 2:
+                        together.wait()
+                    if check['kind'] == 'web-build' and not (room and len(calls) == 3):
+                        raise module.VerificationDeferred('host busy')
+                    return 0
+                self.assertEqual(self.queue.execute_next(runner)['status'], status)
+                self.assertEqual(calls[2:], ['web-build'])
+
+    def test_lanes_without_any_room_stay_planned(self):
+        self.task('a', checks=self.LANES)
+        def busy(*args):
+            raise module.VerificationDeferred('host busy')
+        batch = self.queue.execute_next(busy)
+        self.assertEqual((batch['status'], batch['detail']), ('planned', 'host busy'))
+        self.assertEqual(list((self.queue.root / 'logs').iterdir()), [])
+        self.assertEqual(self.queue.execute_next(lambda *args: 0)['status'], 'verified')
+
+    def test_a_conflict_in_one_lane_outranks_a_failure_in_another(self):
+        self.task('a', checks=self.LANES)
+        def runner(batch, check, log):
+            if check['kind'] == 'web-build':
+                raise module.VerificationConflict('patches collide')
+            return 1
+        with self.assertRaises(module.VerificationConflict):
+            self.queue.execute_next(runner)
+        self.assertEqual(self.queue.status('a')['status'], 'conflict')
 
     def test_lease_exclusion(self):
         other = module.VerificationQueue(self.temp.name)

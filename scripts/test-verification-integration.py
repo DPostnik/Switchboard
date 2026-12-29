@@ -6,11 +6,13 @@ import importlib.util
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -681,6 +683,28 @@ class VerificationIntegrationTests(unittest.TestCase):
         commit_msg = self.git('log', '-1', '--format=%B', plans[0]['commits'][0]['commit']).strip()
         self.assertEqual(commit_msg, 'Fix fixture cleanly')
         self.assertEqual(self.queue.status('one')['status'], 'published')
+
+    def test_a_commit_stack_from_a_worktree_builds_once_and_publishes_every_commit(self):
+        self.git('branch', '-M', 'main')
+        worktree = Path(self.temp.name) / 'stack'
+        self.git('worktree', 'add', '-q', '--detach', str(worktree), self.base)
+        for number in (1, 2, 3):
+            (worktree / 'a').write_text(f'step {number}\n')
+            self.git('-C', str(worktree), 'commit', '-qam', f'Step {number}')
+        output = io.StringIO()
+        argv = ['verify-project.py', '--repo', str(self.repo), '--state-dir', str(self.state), 'submit-commits',
+                '--range', self.base + '..HEAD', '--worktree', str(worktree), '--build', '--run']
+        with patch.object(sys, 'argv', argv), contextlib.redirect_stdout(output):
+            project.main()
+        result = json.loads(output.getvalue())
+        ids = [task['id'] for task in result['stack']['tasks']]
+        self.assertEqual((result['run']['status'], result['run']['spec']['task_ids']), ('verified', ids))
+        self.assertEqual([kind for kind, _ in self.calls], ['build'])
+        with contextlib.redirect_stderr(io.StringIO()):
+            published = project.publish_batch(self.queue, self.repo, self.state, result['run']['id'], expected_base=self.base)
+        self.assertEqual((published['state'], published['local_sync']['state']), ('published', 'synced'))
+        self.assertEqual(self.git('log', '--reverse', '--format=%s', self.base + '..main').split('\n')[:-1], ['Step 1', 'Step 2', 'Step 3'])
+        self.assertEqual((self.repo / 'a').read_text(), 'step 3\n')
 
     def test_end_to_end_fixing_failed_retry_rebinds_slot_for_install(self):
         self.restarts, self.clock = [], 1_900_000_000.0
@@ -1393,6 +1417,28 @@ class TrainIntegrationTests(unittest.TestCase):
                 self.assertEqual(self.queue.status(name)['status'], 'escalated')
                 self.assertEqual(self.caps(), [0, 0, 0, 0])
 
+    def test_lanes_retry_a_flaky_test_and_a_lane_without_room(self):
+        checks = [{'kind': 'native-tests', 'filters': ['T']}, {'kind': 'verification-tests'}]
+        self.submit_train_task('tA', 'Sources/ModA/a.swift', 'okA', self.A, checks=checks)
+        self.submit_train_task('tB', 'Sources/ModB/b.swift', 'okB', self.B)
+        calls, main = [], threading.get_ident()
+        together = threading.Barrier(2, timeout=30)
+        answers = {'native-tests': ['test', 'pass'], 'verification-tests': ['infra', 'pass']}
+
+        def check(engine, runner, spec, check, log_name):
+            kind = check['kind']
+            calls.append((kind, threading.get_ident() == main))
+            if len(calls) <= 2:
+                together.wait()
+            return project.CheckResult(answers[kind].pop(0) if kind in answers else 'pass', kind)
+
+        with patch.object(project.TrainEngine, 'check', check):
+            code, payload = project.handle_train_run(self.queue, self.repo, self.state, self.A, None, no_debounce=True, emit_output=False)
+        self.assertEqual((code, payload['state'], payload['train']['infra_retries']), (0, 'awaiting_install', 0))
+        self.assertIn('native-tests', payload['train']['detail'])
+        self.assertEqual({call for call in calls[:2]}, {('build', False), ('verification-tests', False)})
+        self.assertEqual(calls[2:], [('native-tests', True), ('native-tests', True), ('verification-tests', True)])
+
     def test_cleaning_probes_ignores_other_files(self):
         folder = self.state / 'bisect-worktrees'
         folder.mkdir(parents=True)
@@ -1401,5 +1447,20 @@ class TrainIntegrationTests(unittest.TestCase):
         self.assertTrue((folder / '.DS_Store').exists())
 
 
+def run_shard(shard):
+    """Run every TOTAL-th test, from INDEX on; the shards 0/TOTAL to TOTAL-1/TOTAL together run each test once."""
+    index, total = map(int, shard.split('/'))
+    if not 0 <= index < total:
+        raise SystemExit(f'--shard {shard}: INDEX must be from 0 to TOTAL-1')
+    tests = [test for case in unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]) for test in case][index::total]
+    if not tests:
+        raise SystemExit(f'--shard {shard}: no tests selected')
+    return 0 if unittest.TextTestRunner().run(unittest.TestSuite(tests)).wasSuccessful() else 1
+
+
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['--shard']:
+        if len(sys.argv) != 3 or not re.fullmatch(r'\d+/\d+', sys.argv[2]):
+            raise SystemExit('usage: test-verification-integration.py --shard INDEX/TOTAL')
+        raise SystemExit(run_shard(sys.argv[2]))
     unittest.main()

@@ -5,6 +5,7 @@ A runner receives (batch, check, log_path) and returns an exit code. It must
 verify/materialize batch['snapshot_id'] before executing allowlisted checks.
 """
 import argparse
+import concurrent.futures
 import contextlib
 import ctypes
 import fcntl
@@ -195,6 +196,46 @@ def canonical_snapshot_tasks(tasks):
             canonical_tasks.append(item)
         aliases[task['id']] = representative
     return canonical_tasks, aliases
+
+
+# Checks of different lanes share no output, so they may run at the same time. Native tests reuse the build of their lane.
+CHECK_LANES = {'build': 'native', 'native-tests': 'native', 'web-build': 'web', 'web-tests': 'web', 'verification-tests': 'verification'}
+
+
+def run_lanes(pending, run, passed, serial=False):
+    """Run `run(index, check)` for the `(index, check)` pairs in `pending`: lanes at the same time, each lane in order.
+
+    After a result that is not `passed`, or an exception, no further check starts, but the running ones end. Returns
+    `(index, check, result, error)` for each check that ran, by index. `run` may be called in a pool thread; `passed` is
+    called on the calling thread."""
+    lanes = {}
+    for index, check in pending:
+        lanes.setdefault(None if serial else CHECK_LANES[check['kind']], []).append((index, check))
+    ended = []
+
+    def attempt(item):
+        try:
+            return (*item, run(*item), None)
+        except BaseException as error:
+            return (*item, None, error)
+
+    def accept(outcome):
+        ended.append(outcome)
+        return outcome[3] is None and passed(outcome[2])
+
+    if len(lanes) == 1:
+        all(accept(attempt(item)) for item in pending)
+        return ended
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(lanes)) as pool:
+        running = {pool.submit(attempt, lane[0]): lane[1:] for lane in lanes.values()}
+        healthy = True
+        while running:
+            for future in concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED).done:
+                rest = running.pop(future)
+                healthy = accept(future.result()) and healthy
+                if healthy and rest:
+                    running[pool.submit(attempt, rest[0])] = rest[1:]
+    return sorted(ended, key=lambda outcome: outcome[0])
 
 
 class VerificationDeferred(RuntimeError):
@@ -1409,7 +1450,6 @@ class VerificationQueue:
             batch['spec']['lease_fd'] = lease_fd
             outcome, detail = ('awaiting_live' if batch['spec']['needs_live'] else 'verified'), None
             completed_checks = 0
-            reserved_log = None
             try:
                 resolved_identity = resolve_identity(batch['spec']) if resolve_identity else None
                 cached = self.cached_result(resolved_identity, batch['spec']['checks'], batch['spec']['toolchain'], batch['spec']['restrictions']) if resolved_identity else None
@@ -1417,20 +1457,40 @@ class VerificationQueue:
                     with self.transaction():
                         self._finish(batch_id, outcome, 'Exact machine-check input reused from ' + cached['id'])
                     return self.batch(batch_id)
-                for index, check in enumerate(batch['spec']['checks']):
+                def run(index, check):
                     log_path = self.root / 'logs' / f'{batch_id}-{index:03d}-{check["kind"]}.log'
                     # Reserve the path exclusively, even when a runner writes nothing.
                     log_path.touch(exist_ok=False)
-                    reserved_log = log_path
-                    code = runner(batch['spec'], check, log_path)
-                    completed_checks += 1
-                    reserved_log = None
-                    if type(code) is not int or code != 0:
-                        outcome, detail = 'failed', f'{check["kind"]} returned {code!r}'
+                    try:
+                        return runner(batch['spec'], check, log_path)
+                    except VerificationDeferred:
+                        if log_path.exists() and log_path.stat().st_size == 0:
+                            log_path.unlink()
+                        raise
+
+                def passed(code):
+                    return type(code) is int and code == 0
+
+                pending = list(enumerate(batch['spec']['checks']))
+                serial = len({CHECK_LANES[check['kind']] for _, check in pending}) == 1
+                while pending:
+                    ended = run_lanes(pending, run, passed, serial)
+                    errors = [error for *_, error in ended if error is not None]
+                    completed = {index for index, _, _, error in ended if error is None}
+                    completed_checks += len(completed)
+                    for error in errors:
+                        if not isinstance(error, VerificationDeferred):
+                            raise error
+                    failures = [f'{check["kind"]} returned {code!r}' for _, check, code, error in ended if error is None and not passed(code)]
+                    if failures:
+                        outcome, detail = 'failed', '; '.join(failures)
                         break
+                    if errors and (serial or not completed_checks):
+                        raise errors[0]
+                    # A check that found no room may have met only the other lanes of this batch; the rest runs one by one.
+                    serial = serial or bool(errors)
+                    pending = [item for item in pending if item[0] not in completed]
             except VerificationDeferred as error:
-                if reserved_log and reserved_log.exists() and reserved_log.stat().st_size == 0:
-                    reserved_log.unlink()
                 outcome = 'planned' if completed_checks == 0 else 'blocked'
                 detail = str(error) if completed_checks == 0 else 'Capacity unavailable after completed checks; explicit new task required: ' + str(error)
                 with self.transaction():
