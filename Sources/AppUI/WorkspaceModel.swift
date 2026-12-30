@@ -93,6 +93,8 @@ struct ChatRunState: Equatable {
     /// Watches `/Library/Logs/DiagnosticReports/syspolicyd-*.ips` for crash loops (`HostHealthWatching`).
     let hostHealthWatcher = HostHealthWatcher()
     @Published var hostHealthAlert: HostHealthAlert?
+    /// `HostHealthAlert.eventID` that the web hid; only the web's copy of the alert follows it.
+    @Published var dismissedHostHealthEventID: String?
     var isHostHealthPaused: Bool { hostHealthAlert != nil }
     /// This Mac's hardware and the file with its limits (`HostResourcesWatching`).
     let hostResourceProvider: any HostResourceProvider
@@ -821,12 +823,13 @@ struct ChatRunState: Equatable {
     }
     static func stopKey(threadID: String, task: String?) -> String { threadID + ":" + (task ?? "*") }
     /// Stops one background task or sub-agent of a chat (`task`), or all of them (`nil`). The request is sent once.
-    func stopBackgroundTasks(threadID: String, task: String? = nil) async {
+    /// False when the agent did not confirm it.
+    @discardableResult func stopBackgroundTasks(threadID: String, task: String? = nil) async -> Bool {
         let key = Self.stopKey(threadID: threadID, task: task)
-        guard stoppingTasks.insert(key).inserted else { return }
+        guard stoppingTasks.insert(key).inserted else { return true }
         defer { stoppingTasks.remove(key) }
-        do { try await clientForChat(threadID).stopTasks(task, session: sessionForChat(threadID)) }
-        catch { self.error = error.localizedDescription }
+        do { try await clientForChat(threadID).stopTasks(task, session: sessionForChat(threadID)); return true }
+        catch { self.error = error.localizedDescription; return false }
     }
     /// The end of a background task's output; read-only, so a panel may poll it.
     func taskOutput(threadID: String, task: String) async throws -> AgentTaskOutput {

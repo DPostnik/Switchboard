@@ -139,6 +139,6 @@ function DirectApp({ lang, ...screen }: ModeProps) {
     return <DirectPairScreen onPaired={restart} onProtocolMismatch={mismatch} {...screen} />
   }
   if (state.status === 'loading') return <LoadingScreen key={lang} />
-  if (state.status === 'error') return <DirectUnreachableScreen onRetry={restart} {...screen} />
+  if (state.status === 'error') return <DirectUnreachableScreen httpStatus={state.httpStatus} onRetry={restart} {...screen} />
   return <DirectWorkspace lang={lang} transport={transport!} owner={`direct:${state.bootstrap.environmentId}`} updateAvailable={updateAvailable} onSignedOut={restart} {...screen} />
 }

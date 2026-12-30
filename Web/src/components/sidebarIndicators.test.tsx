@@ -66,7 +66,7 @@ describe('Sidebar indicators on a phone', () => {
 
   const show = (device: RemoteDevice) => {
     state = {
-      connection: 'connected', error: null, checkingConnection: false, checkResult: null, synced: true, devices: [device], commands: [], own: new Set(), macs: new Map([[deviceID, null]]),
+      connection: 'connected', error: null, checkingConnection: false, checkResult: null, synced: true, devices: [device], commands: [], own: new Set(), macs: new Map([[deviceID, null]]), macOfflineReason: new Map(), linkFailure: null,
       receipts: new Receipts(), outgoing: [], settledCreations: new Set(), undelivered: new Set(), inFlight: new Set(), chatErrors: {}, web: {}, lastActive: {},
       webTables: true, readCompletions: {}, voice: idleVoice, live: {},
     }

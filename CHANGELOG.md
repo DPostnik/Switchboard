@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Switchboard Web: show model refusals in chat, stop running cross-reviews (including reviewer stages), retry stalled turns safely without auto-resending, manage "Continue after limit reset" (enable, cancel, hide), stop background tasks and coding workers (with on-demand coding worker details and stop without an active chat turn), toggle automatic long-turn summaries, display dismissible Mac host errors/warnings and `syspolicyd` health alerts, and show known Mac unreachable reasons (sleep, shutdown, paused, Direct/server errors).
+
 - Add Direct Tailscale read-only file, diff, and signed media previews (`DirectFilePreviewHandler` with canonical root containment, `.git`/secret exclusions, hardened git diff, and `Range`/`206` signed media streaming), the `DirectFileDrawer` slide-over reusing the `MessageImages` lightbox, and the MacBook ↔ Mac Studio Tailscale setup guide (`docs/macbook-mac-studio-setup.md`).
 
 - Switchboard starts its host services at launch without waiting for the main window (`--no-window` launches without one on macOS 15 and later), always restores remote access that was left on, and always keeps the Mac awake on external power; the launch toggles and the sleep setting are gone.

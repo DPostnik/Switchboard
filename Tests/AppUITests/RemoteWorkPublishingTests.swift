@@ -157,7 +157,7 @@ import AppTranscript
     // Reconnect (`watch`) resends current live work immediately.
     let workCountBeforeWatch = bench.livePackets.filter { $0["kind"] == "work" }.count
     try await bench.watch()
-    #expect(bench.livePackets.filter { $0["kind"] == "work" }.count > workCountBeforeWatch)
+    try await bench.wait { bench.livePackets.filter { $0["kind"] == "work" }.count > workCountBeforeWatch }
 
     // On-demand `work_detail` returns sub-agent transcript and `notFound` for missing IDs.
     let detailPacket = try await bench.requestDetail(req: "req-1", target: "subagent", id: "sub-1")
@@ -206,4 +206,26 @@ import AppTranscript
     #expect(try invocation(reply("none")) == "/project:remote-demo ")
     #expect(bench.livePackets.filter { $0["kind"] == "skills_list" }.count == 3)
     #expect(bench.snapshotRequests.count == writes)
+}
+
+@Test @MainActor func phonesOpenACodingWorkerAndHearWhyTheMacLeaves() async throws {
+    let bench = try await RemoteWorkBench()
+    defer { bench.close() }
+    bench.model.state.chats[0].beginCodingWorker(CodingWorkerState(id: "w", goal: "Fix", model: "m", effort: "high", maxTurns: 9, timeoutSeconds: 60))
+    bench.model.items.append(TranscriptItem(id: "no", kind: "refusal", text: "Declined"))
+    try await bench.host.publishCurrentNow()
+    #expect(bench.host.lastPublishedSnapshot?.chats.first?.messages.last?.role == "refusal")
+    // The cloud table refuses any other role.
+    let uploads = bench.recorder.lock.withLock { bench.recorder.requests.compactMap { $0.body.map { String(decoding: $0, as: UTF8.self) } }.filter { $0.contains("Declined") && $0.contains("\"seq\"") } }
+    #expect(!uploads.isEmpty && uploads.allSatisfy { !$0.contains("\"role\":\"refusal\"") })
+
+    let reply = try #require(try await bench.requestDetail(req: "r", target: "coding_worker", id: "w"))
+    #expect(try JSONDecoder().decode(RemoteWorkDetail.self, from: Data(try #require(reply["data"]).utf8)).prompt == "Fix")
+
+    func reasons() -> [String?] { bench.livePackets.filter { $0["kind"] == "host_status" }.map { $0["reason"] } }
+    bench.host.systemWillSleep()
+    try await bench.wait { bench.channel.state == .stopped }
+    #expect(reasons() == ["sleep"])
+    await bench.host.disable()
+    #expect(reasons() == ["sleep"], "A closed channel carries nothing")
 }

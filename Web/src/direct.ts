@@ -11,6 +11,10 @@ export const DIRECT_SESSION_ID_KEY = 'switchboard.direct.sessionId'
 
 const unauthorizedClose = 4001
 const serviceRestartClose = 1012
+/** The user turned Direct Tailscale off on the Mac. */
+export const directGoingAwayClose = 1001
+/** Tailscale answers with these itself when the app behind it does not. */
+export const isGatewayError = (status: number) => status >= 502 && status <= 504
 const reconnectBaseMs = 1000
 const reconnectMaxMs = 30_000
 const unpairTimeoutMs = 5000
@@ -146,7 +150,8 @@ export type DirectBootstrapResult =
   | { status: 'ok'; bootstrap: DirectBootstrap }
   | { status: 'unauthenticated' }
   | { status: 'protocol_mismatch'; serverVersion: number }
-  | { status: 'error' }
+  /** Without `httpStatus` nothing answered; `reason` is the error code of the Mac. */
+  | { status: 'error'; httpStatus?: number; reason?: string }
 
 export async function fetchDirectBootstrap(fetchFn: Fetch = fetch): Promise<DirectBootstrapResult> {
   const credentials = readDirectCredentials()
@@ -157,7 +162,11 @@ export async function fetchDirectBootstrap(fetchFn: Fetch = fetch): Promise<Dire
       clearDirectCredentials(credentials.originToken)
       return { status: 'unauthenticated' }
     }
-    const body = response.ok ? await readObject(response) : null
+    if (!response.ok) {
+      const code = (await readObject(response).catch(() => null))?.errorCode
+      return { status: 'error', httpStatus: response.status, ...(isText(code) ? { reason: code } : {}) }
+    }
+    const body = await readObject(response)
     if (typeof body?.protocolVersion !== 'number') return { status: 'error' }
     if (body.protocolVersion !== DIRECT_PROTOCOL_VERSION) return { status: 'protocol_mismatch', serverVersion: body.protocolVersion }
     if (!isText(body.environmentId) || !isText(body.bridgeState)) return { status: 'error' }
@@ -200,6 +209,8 @@ export interface DirectEventsOptions {
   onRevoked: () => void
   /** The Mac app restarts; `onStatus` follows. */
   onServiceRestart?: () => void
+  /** The WebSocket close code of every lost or failed connection; `onStatus` follows. */
+  onClosed?: (code: number) => void
   /** Every message after the sign-in, unchecked. */
   onPacket?: (type: unknown, payload: unknown) => void
   wsFactory?: (url: string) => DirectSocket
@@ -211,7 +222,7 @@ export interface DirectEventsConnection {
   close: () => void
 }
 
-export function connectDirectEvents({ originToken, onStatus, onRevoked, onServiceRestart, onPacket, wsFactory = (url) => new WebSocket(url) }: DirectEventsOptions): DirectEventsConnection {
+export function connectDirectEvents({ originToken, onStatus, onRevoked, onServiceRestart, onClosed, onPacket, wsFactory = (url) => new WebSocket(url) }: DirectEventsOptions): DirectEventsConnection {
   const url = new URL('/api/v1/events', window.location.href)
   url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:'
   let socket: DirectSocket
@@ -246,6 +257,7 @@ export function connectDirectEvents({ originToken, onStatus, onRevoked, onServic
       }
       timer = setTimeout(open, Math.min(reconnectBaseMs * 2 ** failures, reconnectMaxMs))
       failures += 1
+      onClosed?.(event.code)
       if (event.code === serviceRestartClose) onServiceRestart?.()
       onStatus('reconnecting')
     }

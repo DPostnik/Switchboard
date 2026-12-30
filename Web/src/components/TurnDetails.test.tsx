@@ -141,7 +141,7 @@ describe('history of the open chat', () => {
     const device: RemoteDevice = { id: deviceID, owner: 'o', name: 'Mac', seen: '', projects: [project], snapshot: { version: 1, projects: [{ id: project, name: 'p' }], chats: [chat] } }
     const state: EngineState = {
       connection: 'connected', error: null, checkingConnection: false, checkResult: null, synced: true, devices: [device], commands: [], own: new Set(),
-      macs: new Map(online ? [[deviceID, null]] : []), receipts: new Receipts(), outgoing: [], settledCreations: new Set(), undelivered: new Set(), inFlight: new Set(), chatErrors: {},
+      macs: new Map(online ? [[deviceID, null]] : []), macOfflineReason: new Map(), linkFailure: null, receipts: new Receipts(), outgoing: [], settledCreations: new Set(), undelivered: new Set(), inFlight: new Set(), chatErrors: {},
       web: web ? { [chatKey(deviceID, chat.id)]: { messages: web, loading: false, stale: false, error: null } } : {},
       lastActive: {}, webTables: true, readCompletions: {}, voice: idleVoice, live: {},
     }

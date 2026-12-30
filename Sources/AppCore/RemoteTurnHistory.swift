@@ -190,7 +190,9 @@ public enum RemoteTurnHistory {
     static let rowLocations = 3
     static let stepLocations = 10
 
-    public static func isMessage(_ item: TranscriptItem) -> Bool { item.kind == "user" || item.kind == "assistant" }
+    /// What the user and the agent wrote, and a model's refusal to answer.
+    public static func isMessage(_ item: TranscriptItem) -> Bool { isMessage(kind: item.kind) }
+    static func isMessage(kind: String) -> Bool { kind == "user" || kind == "assistant" || kind == "refusal" }
 
     /// When each of `messages` was written: an answer when it was completed, a user message when its turn started.
     /// `turnID` and `runningSince` describe the running turn.
@@ -202,7 +204,7 @@ public enum RemoteTurnHistory {
         }
         if running, let turnID, let runningSince, starts[turnID] == nil { starts[turnID] = runningSince }
         return messages.enumerated().map { index, item in
-            if item.kind == "assistant" { return (item.timing?.completedAt ?? item.createdAt, item.timing?.resolvedDurationSeconds) }
+            if item.kind != "user" { return (item.timing?.completedAt ?? item.createdAt, item.timing?.resolvedDurationSeconds) }
             var nextTurnStart: Date?
             var cursor = index + 1
             while cursor < messages.count && messages[cursor].kind != "user" {

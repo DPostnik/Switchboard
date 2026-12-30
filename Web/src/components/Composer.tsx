@@ -415,9 +415,10 @@ export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
       if (sentOriginal) refreshDelivery()
     } else if (!shown()) writeSentDraft(key, null)
   }
+  // Without a turn the Mac stops the coding worker or cross-review that runs.
   const stop = () => {
     uiActions.record({ element: UIElementID.chatInterrupt, action: 'cancel', category: 'chat', friction: 'turn_interrupted', project: chat.project, chat: chat.id })
-    void engine.perform(() => commands.stop(base, chat.id, chat.turn))
+    void engine.perform(() => commands.stop(base, chat.id, chat.turn ?? undefined))
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { applyLiveText, clearLiveTexts, emptyLive, hasLiveGap, mergeLive, parseLivePacket, settleLive, withLiveActivity, withLiveWork, type LiveChat, type LiveTextPacket } from './live'
+import { applyLiveText, clearLiveTexts, emptyLive, hasLiveGap, mergeLive, parseLivePacket, settleLive, withLiveActivity, withLiveWork, type LiveChat, type LiveTextPacket, type LiveWorkPacket } from './live'
 import type { TranscriptMessage } from './messages'
 import type { RemoteChat, WebMessage } from './types'
 
@@ -254,5 +254,36 @@ describe('chat history and turn details', () => {
     expect(merged[0]?.id).toBe('stage-1')
     expect(merged[0]?.at).toBeTruthy()
     expect(Number.isFinite(Date.parse(merged[0]!.at!))).toBe(true)
+  })
+})
+
+describe('stuck turns, coding workers and a Mac that leaves', () => {
+  const worker = { id: 'w1', goal: 'Fix', model: 'Opus', effort: 'high', status: 'running', currentTurn: 3, maxTurns: 45, startedAt: '2026-12-29T10:00:00Z' }
+
+  it('carries whether the Mac can retry the stuck turn', () => {
+    const packet = { device, chat: 'c', kind: 'activity', turn: 't', text: 'x', tool: '' }
+    expect(parseLivePacket({ ...packet, canRetryStuckTurn: '1' })).toMatchObject({ canRetryStuckTurn: true })
+    expect(parseLivePacket({ ...packet, canRetryStuckTurn: '' })).toMatchObject({ canRetryStuckTurn: false })
+    expect(parseLivePacket(packet)).not.toHaveProperty('canRetryStuckTurn')
+    const chat = { id: 'c', running: true, turn: 't', canRetryStuckTurn: true } as unknown as RemoteChat
+    expect(withLiveActivity(chat, { turn: 't', text: '', tool: '', canRetryStuckTurn: false }).canRetryStuckTurn).toBe(false)
+    expect(withLiveActivity(chat, { turn: 't', text: '', tool: '' }).canRetryStuckTurn).toBe(true)
+  })
+
+  it('merges coding workers and their details', () => {
+    const work = parseLivePacket({ device, chat: 'c', kind: 'work', data: JSON.stringify({ subagents: [], backgroundTasks: [], codingWorkers: [worker] }) })
+    expect(work).toMatchObject({ codingWorkers: [worker] })
+    const chat = { id: 'c', codingWorkers: [{ ...worker, currentTurn: 1 }] } as unknown as RemoteChat
+    expect(withLiveWork(chat, work as LiveWorkPacket).codingWorkers).toEqual([worker])
+    expect(withLiveWork(chat, { subagents: [], backgroundTasks: [] }).codingWorkers).toBeNull()
+    expect(parseLivePacket({ device, chat: 'c', kind: 'work_detail', phone: device, req: 'r', target: 'coding_worker', id: 'w1', data: '{"diffStat":"a | 1 +"}' }))
+      .toMatchObject({ target: 'coding_worker', detail: { diffStat: 'a | 1 +' } })
+  })
+
+  it('parses why the Mac leaves', () => {
+    const packet = { kind: 'host_status', device: device.toUpperCase(), reason: 'sleep', at: '2026-12-29T10:00:00Z' }
+    expect(parseLivePacket(packet)).toEqual({ ...packet, device })
+    expect(parseLivePacket({ ...packet, reason: 'bored' })).toBeNull()
+    expect(parseLivePacket({ ...packet, device: 'x' })).toBeNull()
   })
 })

@@ -671,3 +671,46 @@ describe('plan steps, plan queue, events and loaded cards', () => {
     expect(sent()).toEqual({ action: 'card_action', card: 'M-1', digest, cardAction: 'send' })
   })
 })
+
+describe('stops, retries and notices of the Mac', () => {
+  const base = { owner: 'o', device: '22222222-2222-4222-8222-222222222222', project: '3333333A-3333-4333-8333-333333333333' }
+  const lower = base.project.toLowerCase()
+
+  it('builds the exact control rows', () => {
+    const rows = [
+      commands.stopCrossReview(base, 'c'), commands.retryStuckTurn(base, 'c', 't1'), commands.limitResume(base, 'c', 'arm'),
+      commands.stopBackgroundTask(base, 'c', 'b1'), commands.stopBackgroundTask(base, 'c'), commands.stopCodingWorker(base, 'c'),
+      commands.setTurnProgressAutoSummary(base, false), commands.dismissHostNotice(base, 'error', 'Disk full'), commands.dismissHostNotice(base, 'warning'),
+      commands.dismissHostHealthAlert(base, 'e1'),
+    ]
+    for (const row of rows) expect(() => validateCommand(row)).not.toThrow()
+    expect(rows.map((row) => [row.kind, row.chat, JSON.parse(row.text)])).toEqual([
+      ['control', 'cross-review-stop:c', { action: 'stop_cross_review', chat: 'c' }],
+      ['control', 'retry-stuck-turn:c', { action: 'retry_stuck_turn', chat: 'c', digest: 't1' }],
+      ['control', 'limit-resume:c', { action: 'limit_resume', chat: 'c', input: 'arm' }],
+      ['control', 'stop-task:c', { action: 'stop_background_task', chat: 'c', input: 'b1' }],
+      ['control', 'stop-task:c', { action: 'stop_background_task', chat: 'c' }],
+      ['control', 'stop-coding-worker:c', { action: 'stop_coding_worker', chat: 'c' }],
+      ['control', 'turn-progress-auto:' + lower, { action: 'set_turn_progress_auto_summary', enabled: false }],
+      ['control', 'host-notice-dismiss:' + lower, { action: 'dismiss_host_notice', input: 'error', digest: 'Disk full' }],
+      ['control', 'host-notice-dismiss:' + lower, { action: 'dismiss_host_notice', input: 'warning' }],
+      ['control', 'host-health-dismiss:' + lower, { action: 'dismiss_host_health_alert', digest: 'e1' }],
+    ])
+  })
+
+  it('refuses what the Mac would refuse', () => {
+    const changed = (command: RemoteCommand, patch: Record<string, unknown>) => ({ ...command, text: JSON.stringify({ ...JSON.parse(command.text), ...patch }) })
+    for (const bad of [
+      commands.retryStuckTurn(base, 'c', ''), changed(commands.limitResume(base, 'c', 'arm'), { input: 'later' }),
+      changed(commands.stopCrossReview(base, 'c'), { chat: 'other' }), commands.stopBackgroundTask(base, 'c', 'x'.repeat(201)),
+      changed(commands.setTurnProgressAutoSummary(base, true), { enabled: 'yes' }), changed(commands.dismissHostNotice(base, 'error'), { input: 'info' }),
+      commands.dismissHostHealthAlert(base, ''), { ...commands.dismissHostHealthAlert(base, 'e1'), chat: 'host-health-dismiss:other' },
+    ]) expect(() => validateCommand(bad)).toThrow(InvalidCommandError)
+  })
+
+  it('stops a chat without a turn', () => {
+    const row = commands.stop(base, 'c', undefined)
+    expect(() => validateCommand(row)).not.toThrow()
+    expect(commandRow(row)).not.toHaveProperty('turn')
+  })
+})

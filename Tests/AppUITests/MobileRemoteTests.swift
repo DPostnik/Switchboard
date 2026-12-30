@@ -864,7 +864,11 @@ private actor CompactionStubAgent: AgentIntegration {
         let session = request.session ?? AgentSessionReference(connection: connection, nativeID: "native")
         return .success(AgentExecutionHandle(context: request.model.context, requestID: request.id, session: session, turnID: "turn-1"))
     }
-    func cancel(_ execution: AgentExecutionHandle) async -> AgentResult<AgentCancellation> { .success(.confirmed) }
+    private(set) var cancelledTurns: [String?] = []
+    func cancel(_ execution: AgentExecutionHandle) async -> AgentResult<AgentCancellation> {
+        cancelledTurns.append(execution.turnID)
+        return losesAnswers ? .unavailable : .success(.confirmed)
+    }
     func answer(_ id: UUID, session: AgentSessionReference, context: AgentContext, response: AgentInteractionResponse) async -> AgentResult<Void> { .success(()) }
     func rejectInteraction(_ id: UUID) async {}
     func history(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<[AgentHistoryTurn]> { .success([]) }
@@ -887,6 +891,11 @@ private actor CompactionStubAgent: AgentIntegration {
         .rejected(.unsupported(.isolatedGeneration))
     }
     func cancelGeneration(_ id: UUID) async {}
+    private(set) var stoppedTasks: [String?] = []
+    func stopTasks(_ task: String?, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
+        stoppedTasks.append(task)
+        return changeResult
+    }
 }
 
 @Test @MainActor func remoteSessionDefaultEffortPrefersProfileMediumOverRawHigh() async throws {
@@ -2794,4 +2803,198 @@ private func isUncertain(_ error: any Error) -> Bool { if case RemoteFailure.unc
     #expect(merged[1].at == fmt.string(from: t0.addingTimeInterval(-540)) && merged[1].duration == 60)
     #expect(merged[3].at == fmt.string(from: t1) && merged[3].duration == nil)
     await model.shutdown()
+}
+
+private struct IdleWorker: CodingWorkerExecuting {
+    func run(_ input: CodingWorkerExecutionInput, onProgress: @escaping @Sendable (CodingWorkerProgress) -> Void,
+             onCapability: @escaping @Sendable (AgentCapabilityRecord) -> Void) async -> CodingWorkerResult { fatalError("Never started") }
+    func cancel() async {}
+}
+extension RemoteChatMenuFixture {
+    func startWorker(_ chat: String) {
+        update(chat) { $0.beginCodingWorker(CodingWorkerState(id: "w-" + chat, goal: "Fix", model: "m", effort: "high", maxTurns: 9, timeoutSeconds: 60)) }
+        model.codingWorkers[chat] = CodingWorkerRun(id: "w-" + chat, projectID: project.id, runner: IdleWorker())
+    }
+    func startTurn(_ chat: String, _ turn: String) {
+        model.runs[chat] = { var run = ChatRunState(); run.running = true; run.turnID = turn; return run }()
+    }
+    func published(_ chat: String) async throws -> RemoteChat {
+        try #require(await model.remoteSnapshot(projects: [id]).chats.first { $0.id == chat })
+    }
+    func stop(_ chat: String, turn: String? = nil) async throws -> String {
+        try await model.executeRemote(RemoteCommand(owner: owner, device: device, project: id, chat: chat, kind: "stop", turn: turn))
+    }
+}
+
+@Test(.tags(.critical)) @MainActor func remoteStopReachesCodingWorkersAndCrossReviews() async throws {
+    let fixture = try await RemoteChatMenuFixture(["worker", "review", "both", "idle"])
+    let model = fixture.model, owner = fixture.owner, device = fixture.device, id = fixture.id
+    await #expect(throws: RemoteFailure.self) { try await fixture.stop("idle") }
+    await #expect(throws: RemoteFailure.self) { try await model.executeRemote(.stopCodingWorker(owner: owner, device: device, project: id, chat: "idle")) }
+    await #expect(throws: RemoteFailure.self) { try await model.executeRemote(.stopCrossReview(owner: owner, device: device, project: id, chat: "idle")) }
+
+    fixture.startWorker("worker")
+    #expect(try await fixture.published("worker").codingWorkers?.map(\.status) == ["running"])
+    // A turn the client still sees has ended meanwhile.
+    await #expect(throws: RemoteFailure.self) { try await fixture.stop("worker", turn: "old") }
+    #expect(model.isCodingWorkerActive(chatID: "worker"))
+    #expect(try await fixture.stop("worker") == "stop_requested")
+    #expect(!model.isCodingWorkerActive(chatID: "worker") && model.queuePauseOwner(threadID: "worker") == .user)
+    #expect(try await fixture.published("worker").codingWorkers?.map(\.status) == ["cancelled"])
+    fixture.startWorker("idle")
+    #expect(try await model.executeRemote(.stopCodingWorker(owner: owner, device: device, project: id, chat: "idle")) == "submitted")
+    #expect(!model.isCodingWorkerActive(chatID: "idle") && model.queuePauseOwner(threadID: "idle") == .user)
+
+    // The reviewer works: the chat has no turn.
+    let state = CrossReviewState(id: "r", task: "Check", totalRounds: 1, defaultReviewerModel: "m", defaultReviewerEffort: "high", rounds: [])
+    fixture.update("review") { $0.crossReview = state }
+    #expect(try await fixture.published("review").crossReview?.canStop == nil)
+    model.crossReviews["review"] = try testCrossReview(chatID: "review", root: fixture.folder)
+    #expect(try await fixture.published("review").crossReview?.canStop == true)
+    #expect(try await model.executeRemote(.stopCrossReview(owner: owner, device: device, project: id, chat: "review")) == "submitted")
+    #expect(model.crossReviews["review"] == nil && model.chat("review")?.crossReview?.status != .running)
+    #expect(await fixture.agent.cancelledTurns.isEmpty)
+
+    // The author works: its turn ends too.
+    fixture.update("both") { $0.crossReview = state }
+    model.crossReviews["both"] = try testCrossReview(chatID: "both", root: fixture.folder)
+    fixture.startWorker("both")
+    fixture.startTurn("both", "t")
+    await #expect(throws: RemoteFailure.self) { try await fixture.stop("both") }
+    #expect(try await fixture.stop("both", turn: "t") == "stop_requested")
+    #expect(model.crossReviews.isEmpty && model.codingWorkers.isEmpty && model.runs["both"]?.stopRequested == true)
+    #expect(await fixture.agent.cancelledTurns == ["t"])
+    model.runs["both"] = nil
+    await fixture.close()
+}
+
+@Test(.tags(.critical)) @MainActor func remoteRetryRepeatsOnlyTheStuckTurnTheUserSaw() async throws {
+    let fixture = try await RemoteChatMenuFixture(["a"]), model = fixture.model, now = Date()
+    func retry(_ turn: String) async throws -> String {
+        try await model.executeRemote(.retryStuckTurn(owner: fixture.owner, device: fixture.device, project: fixture.id, chat: "a", turn: turn))
+    }
+    fixture.startTurn("a", "t")
+    model.beginTurnStallWatch(chatID: "a", turnID: "t", now: now.addingTimeInterval(-600))
+    model.noteTurnPrompt("Fix it", chatID: "a", turnID: "t")
+    #expect(try await fixture.published("a").canRetryStuckTurn == nil)
+    await #expect(throws: RemoteFailure.self) { try await retry("t") }
+    model.turnStallClock.lastCheck = now
+    model.checkStalledTurns(now: now)
+    #expect(try await fixture.published("a").canRetryStuckTurn == true)
+    await #expect(throws: RemoteFailure.self) { try await retry("older") }
+    #expect(await fixture.agent.cancelledTurns.isEmpty)
+
+    // Without a confirmed interruption nothing is sent again.
+    await fixture.agent.loseAnswers(true)
+    do { _ = try await retry("t"); Issue.record("Not refused") } catch { #expect(isUncertain(error)) }
+    #expect(model.queuedMessages.isEmpty)
+    await fixture.agent.loseAnswers(false)
+    #expect(try await retry("t") == "submitted")
+    #expect(model.queuedMessages.map(\.text) == ["Fix it"] && model.runs["a"]?.priorityMessageID == model.queuedMessages.first?.id)
+    #expect(try await fixture.published("a").canRetryStuckTurn == nil)
+    await #expect(throws: RemoteFailure.self) { try await retry("t") }
+    #expect(model.queuedMessages.count == 1)
+    model.state.queuedMessages = []
+    model.runs["a"] = nil
+    await fixture.close()
+}
+
+@Test @MainActor func remoteLimitResumeArmsCancelsAndDismisses() async throws {
+    let fixture = try await RemoteChatMenuFixture(["a"]), model = fixture.model
+    func choose(_ choice: String) async throws -> String {
+        try await model.executeRemote(.limitResume(owner: fixture.owner, device: fixture.device, project: fixture.id, chat: "a", choice: choice))
+    }
+    #expect(try await fixture.published("a").limitResume == nil)
+    await #expect(throws: RemoteFailure.self) { try await choose("arm") }
+    // Without a known reset only a dismissal works.
+    fixture.update("a") { $0.limitResume = LimitResume(resetsAt: nil) }
+    #expect(try await fixture.published("a").limitResume == RemoteLimitResume(canArm: false))
+    await #expect(throws: RemoteFailure.self) { try await choose("arm") }
+
+    let reset = Date(timeIntervalSince1970: 4_000_000_000), format = WorkspaceModel.remoteTimestampFormatter.string(from:)
+    fixture.update("a") { $0.limitResume = LimitResume(resetsAt: reset) }
+    await #expect(throws: RemoteFailure.self) { try await choose("cancel") }
+    #expect(try await choose("arm") == "submitted")
+    let armed = try await fixture.published("a")
+    #expect(armed.limitResume == RemoteLimitResume(resetsAt: format(reset), continueAt: format(reset.addingTimeInterval(LimitResume.margin)), canArm: false))
+    #expect(armed.limitContinueAt == armed.limitResume?.continueAt)
+    await #expect(throws: RemoteFailure.self) { try await choose("arm") }
+    #expect(try await choose("cancel") == "submitted")
+    #expect(try await fixture.published("a").limitResume?.canArm == true)
+    fixture.startTurn("a", "t")
+    #expect(try await fixture.published("a").limitResume == nil)
+    await #expect(throws: RemoteFailure.self) { try await choose("dismiss") }
+    model.runs["a"] = nil
+    #expect(try await choose("dismiss") == "submitted")
+    #expect(model.chat("a")?.limitResume == nil)
+    await fixture.close()
+}
+
+@Test @MainActor func remoteStopsOneRunningBackgroundTaskOrAll() async throws {
+    let fixture = try await RemoteChatMenuFixture(["a"]), model = fixture.model
+    func stop(_ task: String?) async throws -> String {
+        try await model.executeRemote(.stopBackgroundTask(owner: fixture.owner, device: fixture.device, project: fixture.id, chat: "a", task: task))
+    }
+    model.activity.replaceBackgroundTasks(["a": [AgentBackgroundTask(id: "b", kind: .shell, title: "build", startedAt: Date()),
+                                                 AgentBackgroundTask(id: "old", kind: .shell, title: "done", status: .completed, startedAt: Date())]])
+    for unknown in ["old", "missing"] { await #expect(throws: RemoteFailure.self) { try await stop(unknown) } }
+    #expect(try await stop("b") == "submitted")
+    #expect(try await stop(nil) == "submitted")
+    #expect(await fixture.agent.stoppedTasks == ["b", nil])
+    await fixture.agent.loseAnswers(true)
+    do { _ = try await stop("b"); Issue.record("Not refused") } catch { #expect(isUncertain(error)) }
+    fixture.update("a") { $0.archived = true }
+    await #expect(throws: RemoteFailure.self) { try await stop("b") }
+    #expect(await fixture.agent.stoppedTasks.count == 3)
+    await fixture.close()
+}
+
+@Test @MainActor func remoteHostNoticesHealthAlertAndAutoSummary() async throws {
+    let fixture = try await RemoteChatMenuFixture(["a"]), model = fixture.model, owner = fixture.owner, device = fixture.device, id = fixture.id
+    let second = Project(path: fixture.folder.appendingPathComponent("second").path)
+    model.state.projects.append(second)
+    func projects() async -> [RemoteProject] { await model.remoteSnapshot(projects: [id, second.id.uuidString]).projects }
+    func dismiss(_ notice: String, _ text: String?) async throws -> String {
+        try await model.executeRemote(.dismissHostNotice(owner: owner, device: device, project: id, notice: notice, text: text))
+    }
+    model.error = nil; model.warning = nil
+    #expect(await projects().allSatisfy { $0.hostNotices == nil && $0.hostHealthAlert == nil })
+    model.error = String(repeating: "x", count: 600); model.warning = "Careful"
+    let notices = await projects().map(\.hostNotices)
+    let seen = try #require(notices.first??.error)
+    #expect(seen.count == 500 && notices.first??.warning == "Careful" && notices.last == .some(nil))
+    model.error = "Newer"
+    await #expect(throws: RemoteFailure.self) { try await dismiss("error", seen) }
+    #expect(model.error == "Newer")
+    #expect(try await dismiss("error", "Newer") == "submitted")
+    #expect(model.error == nil && model.warning == "Careful")
+    #expect(try await dismiss("warning", nil) == "submitted")
+    #expect(model.warning == nil)
+
+    func alert(_ seconds: Double) -> HostHealthAlert {
+        HostHealthAlert(crashCount: 3, latestCrashAt: Date(timeIntervalSince1970: seconds), latestReportName: "syspolicyd.ips", lastFixture: nil)
+    }
+    func hide(_ event: String) async throws -> String {
+        try await model.executeRemote(.dismissHostHealthAlert(owner: owner, device: device, project: id, id: event))
+    }
+    model.handleHostHealthUpdate(alert: alert(1), shouldNotify: false)
+    let shown = await projects().map(\.hostHealthAlert)
+    #expect(shown.first??.id == alert(1).eventID && shown.first??.crashCount == 3 && shown.last == .some(nil))
+    await #expect(throws: RemoteFailure.self) { try await hide("other") }
+    #expect(try await hide(alert(1).eventID) == "submitted")
+    model.handleHostHealthUpdate(alert: alert(1), shouldNotify: false)
+    #expect(await projects().first?.hostHealthAlert == nil && model.hostHealthAlert != nil)
+    model.handleHostHealthUpdate(alert: alert(2), shouldNotify: false)
+    #expect(await projects().first?.hostHealthAlert?.id == alert(2).eventID && model.dismissedHostHealthEventID == nil)
+    model.handleHostHealthUpdate(alert: nil, shouldNotify: false)
+
+    let key = TurnProgress.autoSummaryPreferenceKey, previous = UserDefaults.standard.object(forKey: key)
+    defer { UserDefaults.standard.set(previous, forKey: key) }
+    let enabled = !TurnProgress.isAutoSummaryEnabled
+    #expect(try await model.executeRemote(.setTurnProgressAutoSummary(owner: owner, device: device, project: id, enabled: enabled)) == "submitted")
+    #expect(TurnProgress.isAutoSummaryEnabled == enabled)
+    UserDefaults.standard.set(previous, forKey: key)
+    let summaries = await projects().map(\.turnProgressAutoSummary)
+    #expect(summaries == [TurnProgress.isAutoSummaryEnabled, nil])
+    await fixture.close()
 }

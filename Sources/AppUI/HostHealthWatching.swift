@@ -92,6 +92,7 @@ import UserNotifications
     func handleHostHealthUpdate(alert: HostHealthAlert?, shouldNotify: Bool) {
         let previous = hostHealthAlert
         hostHealthAlert = alert
+        if dismissedHostHealthEventID != nil, dismissedHostHealthEventID != alert?.eventID { dismissedHostHealthEventID = nil }
         if let alert, shouldNotify {
             AppLog.lifecycle.error(
                 "Host health alert: syspolicyd crashed \(alert.crashCount, privacy: .public) times in 1h; pausing new builds and test runs; last fixture: \(alert.lastFixture ?? "none", privacy: .public)"

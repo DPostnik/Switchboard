@@ -233,18 +233,68 @@ public struct RemoteBackgroundTask: Codable, Identifiable, Sendable, Equatable {
     }
 }
 
-/// Live-channel payload (`kind: "work"`) carrying frequent progress for a watched chat's sub-agents and background tasks.
+/// Compact remote state of one coding worker run. Its goal, steps and result come with `RemoteWorkDetail`.
+public struct RemoteCodingWorker: Codable, Identifiable, Sendable, Equatable {
+    public static let chatLimit = 5
+    public static let goalLimit = 160
+    public static let activityLimit = 120
+    public static let errorLimit = 160
+
+    public var id: String
+    public var goal: String
+    public var model: String
+    public var effort: String
+    /// `CodingWorkerStatus`.
+    public var status: String
+    public var currentTurn: Int
+    public var maxTurns: Int
+    public var activity: String?
+    /// ISO 8601 timestamps.
+    public var startedAt: String
+    public var finishedAt: String?
+    public var changedFilesCount: Int?
+    public var error: String?
+    /// `CodingWorkerVerificationStatus`; nil when unknown.
+    public var verificationStatus: String?
+
+    public init(_ worker: CodingWorkerState, formatDate: (Date) -> String) {
+        id = worker.id; goal = String(worker.goal.prefix(Self.goalLimit)); model = worker.model; effort = worker.effort
+        status = worker.status.rawValue; currentTurn = worker.currentTurn; maxTurns = worker.maxTurns
+        activity = worker.activity.map { String($0.prefix(Self.activityLimit)) }
+        startedAt = formatDate(worker.startedAt); finishedAt = worker.finishedAt.map(formatDate)
+        changedFilesCount = worker.workerChangedCount ?? worker.changedFiles?.count
+        error = worker.error.map { String($0.prefix(Self.errorLimit)) }
+        verificationStatus = worker.verificationStatus?.rawValue
+    }
+
+    /// True when only the progress that also travels over the live channel differs.
+    public func sameLifecycle(as other: RemoteCodingWorker) -> Bool {
+        var copy = self
+        copy.currentTurn = other.currentTurn; copy.activity = other.activity
+        return copy == other
+    }
+
+    /// The latest of `workers`, which come newest first; nil when there are none.
+    public static func compact(_ workers: [CodingWorkerState], formatDate: (Date) -> String) -> [RemoteCodingWorker]? {
+        workers.isEmpty ? nil : workers.prefix(chatLimit).map { RemoteCodingWorker($0, formatDate: formatDate) }
+    }
+}
+
+/// Live-channel payload (`kind: "work"`) carrying frequent progress for a watched chat's sub-agents, background tasks and coding workers.
 public struct RemoteLiveWork: Codable, Sendable, Equatable {
     public static let maxEncodedBytes = 32_768
     public var subagents: [RemoteSubagent]
     public var backgroundTasks: [RemoteBackgroundTask]
+    /// Nil when none or on older hosts.
+    public var codingWorkers: [RemoteCodingWorker]?
 
-    public init(subagents: [RemoteSubagent] = [], backgroundTasks: [RemoteBackgroundTask] = []) {
+    public init(subagents: [RemoteSubagent] = [], backgroundTasks: [RemoteBackgroundTask] = [], codingWorkers: [RemoteCodingWorker]? = nil) {
         self.subagents = subagents
         self.backgroundTasks = backgroundTasks
+        self.codingWorkers = codingWorkers
     }
 
-    public var isEmpty: Bool { subagents.isEmpty && backgroundTasks.isEmpty }
+    public var isEmpty: Bool { subagents.isEmpty && backgroundTasks.isEmpty && codingWorkers?.isEmpty != false }
 
     public func encodedJSON() -> String? {
         guard let data = try? JSONEncoder().encode(self), data.count <= Self.maxEncodedBytes else { return nil }
@@ -252,7 +302,7 @@ public struct RemoteLiveWork: Codable, Sendable, Equatable {
     }
 }
 
-/// On-demand detail payload (`kind: "work_detail"`) for one sub-agent transcript or background task output, strictly size-limited.
+/// On-demand detail payload (`kind: "work_detail"`) for one sub-agent transcript, background task output or coding worker run, strictly size-limited.
 public struct RemoteWorkDetail: Codable, Sendable, Equatable {
     public static let maxEncodedBytes = 32_768
     public static let maxPromptChars = 3_000
@@ -262,6 +312,7 @@ public struct RemoteWorkDetail: Codable, Sendable, Equatable {
     public static let maxSteps = 40
     public static let maxStepTextChars = 600
     public static let maxStepResultChars = 400
+    public static let maxChangedFileChars = 300
 
     public struct Step: Codable, Identifiable, Sendable, Equatable {
         public var id: String
@@ -307,6 +358,13 @@ public struct RemoteWorkDetail: Codable, Sendable, Equatable {
     public var outputError: String?
     public var truncated: Bool?
     public var notFound: Bool?
+    /// Coding workers only, like the three below: `git diff --stat` of the workspace after the run.
+    public var diffStat: String?
+    /// `git status --short` lines of the workspace after the run.
+    public var changedFiles: [String]?
+    public var error: String?
+    /// `CodingWorkerVerificationStatus`.
+    public var verificationStatus: String?
 
     public init(
         prompt: String? = nil,
@@ -319,7 +377,11 @@ public struct RemoteWorkDetail: Codable, Sendable, Equatable {
         outputTruncated: Bool? = nil,
         outputError: String? = nil,
         truncated: Bool? = nil,
-        notFound: Bool? = nil
+        notFound: Bool? = nil,
+        diffStat: String? = nil,
+        changedFiles: [String]? = nil,
+        error: String? = nil,
+        verificationStatus: String? = nil
     ) {
         self.prompt = prompt
         self.report = report
@@ -332,6 +394,10 @@ public struct RemoteWorkDetail: Codable, Sendable, Equatable {
         self.outputError = outputError
         self.truncated = truncated
         self.notFound = notFound
+        self.diffStat = diffStat
+        self.changedFiles = changedFiles
+        self.error = error
+        self.verificationStatus = verificationStatus
     }
 
     public static func forSubagent(_ agent: AgentSubagent) -> RemoteWorkDetail {
@@ -359,7 +425,21 @@ public struct RemoteWorkDetail: Codable, Sendable, Equatable {
             report = nil
         }
 
-        let blocks = SubagentTimeline.blocks(for: agent)
+        let (steps, extraDropped) = Self.steps(SubagentTimeline.blocks(for: agent), clipped: &clipped)
+
+        var detail = RemoteWorkDetail(
+            prompt: prompt,
+            report: report,
+            droppedSteps: (agent.droppedSteps + extraDropped) > 0 ? (agent.droppedSteps + extraDropped) : nil,
+            steps: steps,
+            truncated: clipped ? true : nil
+        )
+        detail.fitWithinByteLimit()
+        return detail
+    }
+
+    /// The latest `maxSteps` steps with clipped texts, and how many older ones were left out.
+    private static func steps(_ blocks: [SubagentTimeline.Block], clipped: inout Bool) -> (steps: [Step], dropped: Int) {
         var flatSteps: [Step] = []
         for block in blocks {
             switch block {
@@ -403,13 +483,25 @@ public struct RemoteWorkDetail: Codable, Sendable, Equatable {
             flatSteps = Array(flatSteps.suffix(maxSteps))
             clipped = true
         }
+        return (flatSteps, extraDropped)
+    }
 
+    /// `timeline` lives only until the app quits; the outcome of the run stays with the chat. The worker's texts are already redacted.
+    public static func forCodingWorker(_ worker: CodingWorkerState, timeline: CodingWorkerTimeline?) -> RemoteWorkDetail {
+        var clipped = false
+        let blocks = SubagentTimeline.blocks(steps: timeline?.steps ?? [], isRunning: worker.isActive, pendingToolIDs: Set((timeline?.pendingTools ?? []).map(\.id)))
+        let (steps, extraDropped) = Self.steps(blocks, clipped: &clipped)
+        let dropped = (timeline?.droppedSteps ?? 0) + extraDropped
         var detail = RemoteWorkDetail(
-            prompt: prompt,
-            report: report,
-            droppedSteps: (agent.droppedSteps + extraDropped) > 0 ? (agent.droppedSteps + extraDropped) : nil,
-            steps: flatSteps,
-            truncated: clipped ? true : nil
+            prompt: worker.goal,
+            report: worker.isActive ? nil : worker.summary,
+            droppedSteps: dropped > 0 ? dropped : nil,
+            steps: steps,
+            truncated: clipped ? true : nil,
+            diffStat: worker.diffStat,
+            changedFiles: worker.changedFiles?.map { String($0.prefix(maxChangedFileChars)) },
+            error: worker.error,
+            verificationStatus: worker.verificationStatus?.rawValue
         )
         detail.fitWithinByteLimit()
         return detail
@@ -471,6 +563,8 @@ public struct RemoteWorkDetail: Codable, Sendable, Equatable {
                 report = String(text.prefix(text.count / 2))
             } else if let text = prompt, text.count > 512 {
                 prompt = String(text.prefix(text.count / 2))
+            } else if let files = changedFiles, files.count > 1 {
+                changedFiles = Array(files.prefix(files.count / 2))
             } else {
                 steps = nil
                 break

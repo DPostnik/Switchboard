@@ -15,6 +15,7 @@ import { ChatView } from './ChatView'
 import { DirectBridgeProvider } from './DirectBridgeContext'
 import type { EngineLike } from './engineLike'
 import { EmptyState } from './EmptyState'
+import { HostBanners } from './HostBanners'
 import { Icon } from './Icon'
 import { LimitsPage } from './LimitsPage'
 import { OverviewPage } from './OverviewPage'
@@ -30,7 +31,7 @@ import { formatRelative } from './format'
 import { useEngineSelector, shallowEqual } from './useEngineSelector'
 import { narrowQuery, useMediaQuery, useVisualViewportHeight } from './useMediaQuery'
 import { useNow } from './useNow'
-import { useReachability, useRestart } from './useReachability'
+import { reasonText, reasonTitle, unreachableReason, useReachability, useRestart } from './useReachability'
 import { commands } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 
@@ -119,6 +120,8 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
     error: s.error,
     devices: s.devices,
     macs: s.macs,
+    macOfflineReason: s.macOfflineReason,
+    linkFailure: s.linkFailure,
     checkingConnection: s.checkingConnection,
     checkResult: s.checkResult,
   }), shallowEqual)
@@ -313,13 +316,15 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   const closeDrawer = useCallback(() => setDrawerOpen(false), [])
   const reach = useReachability(state, device)
   const restart = useRestart(state, device)
+  const reason = unreachableReason(state, device)
+  const reasonDetail = reason && reasonText[reason]
   const now = useNow(30_000, reach === 'mac')
   const checked = device && state.checkResult?.device === device.id.toLowerCase() ? state.checkResult.outcome : null
   const seen = reach === 'mac' ? formatRelative(device?.seen, now) : null
 
   let main
   // Before the sync check: signing out must work without a connection or a Mac.
-  if (view.kind === 'settings') main = <SettingsPage engine={engine} lang={lang} theme={theme} push={push} connection={state.connection} error={state.error} device={device} devices={state.devices}
+  if (view.kind === 'settings') main = <SettingsPage engine={engine} lang={lang} theme={theme} push={push} connection={state.connection} reason={reason} error={state.error} device={device} devices={state.devices}
     online={device !== undefined && state.macs.has(device.id.toLowerCase())} onChooseDevice={chooseDevice} onToggleLanguage={onToggleLanguage} onSignOut={onSignOut} />
   else if (!state.synced) main = <Page title={s('appName')}><EmptyState icon="desktop" title={state.error ? tx(state.error) : s('waitingForData')} busy={!state.error} /></Page>
   else if (!device) main = <Page title={s('appName')}><EmptyState icon="desktop" title={s('noMacs')} /></Page>
@@ -375,14 +380,17 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
             <div className="banner problem" role="alert">
               <Icon name="warning" />
               <div className="banner-body">
-                <strong>{s('serverUnreachableTitle')}</strong>
-                <span>{state.error ? tx(state.error) : s('serverUnreachableText')}</span>
+                <strong>{s(reason ? reasonTitle[reason] : 'serverUnreachableTitle')}</strong>
+                <span>{reasonDetail ? s(reasonDetail) : state.error ? tx(state.error) : s('serverUnreachableText')}</span>
               </div>
             </div>
           ) : state.error && state.connection !== 'connected' && state.synced && (
             <div className="banner problem" role="alert">
               <Icon name="warning" />
-              <span>{tx(state.error)}</span>
+              <div className="banner-body">
+                {reason === 'sessionExpired' && <strong>{s('reasonSessionExpired')}</strong>}
+                <span>{tx(state.error)}</span>
+              </div>
             </div>
           )}
           {restart && (
@@ -407,8 +415,8 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
             <div className="banner attention" role="alert">
               <Icon name="warning" />
               <div className="banner-body">
-                <strong>{s('macUnreachableTitle')}</strong>
-                <span>{s('macUnreachableText')}</span>
+                <strong>{s(reason ? reasonTitle[reason] : 'macUnreachableTitle')}</strong>
+                <span>{s(reasonDetail ?? 'macUnreachableText')}</span>
                 {seen && <span>{t(`Последние данные от Mac: ${seen}`, `Last data from the Mac: ${seen}`)}</span>}
                 {checked === 'unreachable' && <span>{s('macStillUnreachable')}</span>}
               </div>
@@ -417,6 +425,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
               </div>
             </div>
           )}
+          {state.synced && device && <HostBanners engine={engine} device={device} />}
           {main}
         </main>
       </div>

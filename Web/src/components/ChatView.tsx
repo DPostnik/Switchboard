@@ -2,7 +2,7 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { createPortal } from 'react-dom'
 import { language, t, tx } from '../i18n'
 import { s, sourcesTitle } from '../i18n/strings'
-import { commands } from '../protocol/commands'
+import { commands, retryStuckTurnPrefix, stopCrossReviewPrefix } from '../protocol/commands'
 import { chatLinkID, chatReferenceLink, chatReferencePattern, extractChatLinkIDs } from '../protocol/links'
 import { mentionsLocalhost, parseLocalhostURL, type LocalhostLookup } from '../protocol/localhostLinks'
 import { mergeLive, withLiveActivity, withLiveWork } from '../protocol/live'
@@ -23,6 +23,7 @@ import { isActivePlan } from '../protocol/overview'
 import { DevServersStrip } from './DevServersStrip'
 import { useDirectBridge } from './DirectBridgeContext'
 import { DirectFileDrawer } from './DirectFileDrawer'
+import { ControlNotice, useControlCommand } from './ControlNotice'
 import { DeliveryNotice, Dock, isWorktreeMissing } from './Dock'
 import { HandoffLinks } from './HandoffCard'
 import type { EngineLike } from './engineLike'
@@ -283,6 +284,7 @@ function withHistory(stored: TranscriptMessage[], history: readonly RemoteMessag
     return {
       ...message,
       ...(longer ? { text: known.text, truncated: known.truncated === true } : {}),
+      ...(known.role === 'refusal' ? { role: known.role } : {}),
       at: message.at ?? known.at, duration: message.duration ?? known.duration,
     }
   }))
@@ -296,7 +298,7 @@ function placeTurnSummaries(history: readonly RemoteTurnSummary[], snapshot: rea
   for (const summary of [...history, ...snapshot]) {
     const place = places.get(summary.id)
     // A turn moves its summary from the user message to the first answer; the old place is then out of date.
-    const moved = summary.after === true && !current.has(summary.id) && place !== undefined && messages[place + 1]?.role === 'assistant'
+    const moved = summary.after === true && !current.has(summary.id) && place !== undefined && (messages[place + 1]?.role ?? 'user') !== 'user'
     if (!moved) byMessage.set(summary.id, summary)
   }
   const latestPlan = messages.findLast((message) => byMessage.get(message.id)?.planTotal != null)?.id
@@ -1078,7 +1080,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
             {chat.running && chat.progress && (
               <TurnProgressCard engine={engine} device={device} chat={chat} progress={chat.progress} hideSteps={Boolean(chat.plan?.steps.length)} lang={currentLang} />
             )}
-            {chat.running && <WorkingRow chat={chat} />}
+            {chat.running && <WorkingRow engine={engine} device={device.id} chat={chat} />}
           </div>
         </div>
         <ChatMinimap scrollerRef={scroller} messages={messages} author={author} lang={currentLang} onJump={jumpToMessage} />
@@ -1205,7 +1207,8 @@ const ChatDock = memo(function ChatDock({ engine, state, device, chat, onOpen, o
 const CrossReviewCard = memo(function CrossReviewCard({ engine, device, chat, review }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; review: RemoteCrossReview; lang: string }) {
   const [open, setOpen] = useState(review.status === 'paused' || review.status === 'failed')
   const [acting, setActing] = useState(false)
-  const isRunning = review.status === 'running' && chat.running
+  const isRunning = review.status === 'running' && (review.canStop ?? chat.running)
+  const stopping = useControlCommand(engine, device.id, stopCrossReviewPrefix + chat.id)
   const resumable = review.resumable && !isWorktreeMissing(chat)
   const now = useNow(1000, isRunning)
 
@@ -1278,6 +1281,11 @@ const CrossReviewCard = memo(function CrossReviewCard({ engine, device, chat, re
     }
   }
 
+  const stop = () => {
+    uiActions.record({ element: UIElementID.chatCrossReviewStop, action: 'cancel', category: 'chat', project: chat.project, chat: chat.id, target: review.id })
+    void engine.perform((owner) => commands.stopCrossReview({ owner, device: device.id, project: chat.project }, chat.id))
+  }
+
   const dismiss = async () => {
     if (acting || isRunning) return
     uiActions.record({ element: UIElementID.chatCrossReviewDismiss, action: 'dismiss', category: 'chat', friction: 'cross_review_dismissed', project: chat.project, chat: chat.id, target: review.id })
@@ -1314,6 +1322,11 @@ const CrossReviewCard = memo(function CrossReviewCard({ engine, device, chat, re
           <Icon name="chevronRight" size={14} className={'turn-progress-chevron' + (open ? ' open' : '')} />
         </button>
         <div className="cross-review-head-actions">
+          {isRunning && (
+            <button type="button" className="cross-review-action-btn" onClick={stop} disabled={stopping.busy}>
+              {s('crossReviewStop')}
+            </button>
+          )}
           {resumable && !chat.running && (
             <button type="button" className="cross-review-action-btn" onClick={() => { void resume() }} disabled={acting}>
               {s('crossReviewResume')}
@@ -1333,6 +1346,7 @@ const CrossReviewCard = memo(function CrossReviewCard({ engine, device, chat, re
           )}
         </div>
       </div>
+      {isRunning && <ControlNotice engine={engine} control={stopping} />}
       {open && (
         <div className="turn-progress-body">
           {review.task && (
@@ -1539,7 +1553,7 @@ const TurnProgressCard = memo(function TurnProgressCard({ engine, device, chat, 
 })
 
 /** The last row of the transcript while the agent works: pulsing dot, latest activity, elapsed turn time, and last-activity/stall timestamp. */
-const WorkingRow = memo(function WorkingRow({ chat }: { chat: RemoteChat }) {
+const WorkingRow = memo(function WorkingRow({ engine, device, chat }: { engine: EngineLike; device: string; chat: RemoteChat }) {
   const now = useNow(1000, true)
   const startMs = chat.runningSince ? Date.parse(chat.runningSince) : Number.NaN
   const elapsedSeconds = Number.isFinite(startMs) ? Math.max(0, Math.floor((now - startMs) / 1000)) : null
@@ -1581,9 +1595,25 @@ const WorkingRow = memo(function WorkingRow({ chat }: { chat: RemoteChat }) {
             : t(`активность ${lastActivityClock}`, `active ${lastActivityClock}`)}
         </span>
       ) : null}
+      {isStalled && chat.canRetryStuckTurn && chat.turn && !chat.readOnly && <RetryStuckTurn key={chat.turn} engine={engine} device={device} chat={chat} turn={chat.turn} />}
     </div>
   )
 })
+
+/** Interrupts the stuck turn and sends its request again. A delivered command keeps the button off until the turn changes. */
+function RetryStuckTurn({ engine, device, chat, turn }: { engine: EngineLike; device: string; chat: RemoteChat; turn: string }) {
+  const control = useControlCommand(engine, device, retryStuckTurnPrefix + chat.id, turn)
+  const retry = () => {
+    uiActions.record({ element: UIElementID.chatRetryStuckTurn, action: 'click', category: 'chat', project: chat.project, chat: chat.id })
+    void engine.perform((owner) => commands.retryStuckTurn({ owner, device, project: chat.project }, chat.id, turn))
+  }
+  return (
+    <>
+      <button type="button" className="cross-review-action-btn" disabled={control.busy || control.sent?.status === 'submitted'} onClick={retry}>{s('retryStuckTurn')}</button>
+      <ControlNotice engine={engine} control={control} />
+    </>
+  )
+}
 
 /** Delivery of a message sent from this browser, under its bubble. With `worktreeMissing` the recovery card holds its text. */
 export function Delivery({ engine, state, item, worktreeMissing }: { engine: EngineLike; state: EngineState; item: Outgoing; worktreeMissing: boolean }) {
@@ -1765,6 +1795,32 @@ export const Message = memo(function Message({ message, links: allLinks = null, 
   const durationLabel = !user && typeof message.duration === 'number' && Number.isFinite(message.duration) && message.duration >= 0
     ? formatWorked(message.duration)
     : null
+  const meta = (clockTime || durationLabel) && (
+    <div className="message-meta">
+      {durationLabel && <span className="message-duration">{durationLabel}</span>}
+      {durationLabel && clockTime && <span className="message-meta-sep" aria-hidden="true">·</span>}
+      {clockTime && (
+        <time className="message-time" dateTime={message.at ?? undefined} title={fullTime ?? undefined}>
+          {clockTime}
+        </time>
+      )}
+    </div>
+  )
+  // Not an answer: no Copy, sources or images.
+  if (message.role === 'refusal') {
+    return (
+      <article className="message assistant refusal" data-message-id={message.id}>
+        <div className="refusal-card" role="note">
+          <Icon name="warning" size={16} />
+          <div className="refusal-body">
+            <h3>{s('refusalTitle')}</h3>
+            {message.text.trim() && <div className="refusal-text">{message.text}</div>}
+          </div>
+        </div>
+        {meta && <div className="message-footer">{meta}</div>}
+      </article>
+    )
+  }
   return (
     <article className={'message ' + (user ? 'user' : 'assistant')} data-message-id={message.id}>
       <h3 className="sr-only">{fromCoordinator ? coordinatorLabel : user ? s('you') : author ?? s('agent')}</h3>
@@ -1809,17 +1865,7 @@ export const Message = memo(function Message({ message, links: allLinks = null, 
       {message.truncated && <div className="message-note">{s('messageTruncated')}</div>}
       {delivery}
       <div className="message-footer">
-        {(clockTime || durationLabel) && (
-          <div className="message-meta">
-            {durationLabel && <span className="message-duration">{durationLabel}</span>}
-            {durationLabel && clockTime && <span className="message-meta-sep" aria-hidden="true">·</span>}
-            {clockTime && (
-              <time className="message-time" dateTime={message.at ?? undefined} title={fullTime ?? undefined}>
-                {clockTime}
-              </time>
-            )}
-          </div>
-        )}
+        {meta}
         <div className="message-tools">
           <button type="button" className="icon-button small" onClick={copy} aria-label={copied ? s('copied') : s('copyMessage')} title={copied ? s('copied') : s('copyMessage')}>
             <Icon name={copied ? 'check' : 'copy'} size={14} />

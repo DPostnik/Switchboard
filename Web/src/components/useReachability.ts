@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import { directGoingAwayClose, isDirectMode, isGatewayError } from '../direct'
+import type { StringKey } from '../i18n/strings'
 import type { MacRestart } from '../protocol/realtime'
 import type { RemoteDevice } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
@@ -22,6 +24,39 @@ export function reachability(state: ReachabilityState, device: RemoteDevice | un
   if (state.connection === 'retrying') return 'server'
   if (state.connection !== 'connected' || !device) return 'ok'
   return present ? 'ok' : 'mac'
+}
+
+export type UnreachableReason =
+  | 'browserOffline' | 'sessionExpired' | 'sleep' | 'shutdown' | 'disabled' | 'restarting' | 'directNoApp' | 'directNoAnswer' | 'supabase'
+
+type ReasonState = Pick<EngineState, 'connection' | 'macs' | 'macOfflineReason' | 'linkFailure'>
+
+/** Why the Mac cannot be reached, as far as it is known; null when nothing is wrong or nobody told the reason. */
+export function unreachableReason(state: ReasonState, device: RemoteDevice | undefined, direct = isDirectMode()): UnreachableReason | null {
+  const { connection, linkFailure } = state
+  if (connection === 'offline') return 'browserOffline'
+  if (connection === 'signedOut') return 'sessionExpired'
+  const id = device?.id.toLowerCase() ?? ''
+  if (state.macs.has(id)) return null
+  // Without the cloud, what the Mac said last does not explain why the cloud is away.
+  const announced = direct || connection === 'connected' ? state.macOfflineReason.get(id) : undefined
+  if (announced) return announced
+  if (direct && linkFailure && connection === 'retrying') {
+    if (linkFailure.closeCode === directGoingAwayClose) return 'disabled'
+    if (linkFailure.httpStatus === 0) return 'directNoAnswer'
+    if (linkFailure.httpStatus !== undefined && isGatewayError(linkFailure.httpStatus)) return 'directNoApp'
+  }
+  return !direct && (connection === 'retrying' || connection === 'failed') ? 'supabase' : null
+}
+
+export const reasonTitle: Record<UnreachableReason, StringKey> = {
+  browserOffline: 'reasonBrowserOffline', sessionExpired: 'reasonSessionExpired', sleep: 'reasonSleep', shutdown: 'reasonShutdown', disabled: 'reasonDisabled',
+  restarting: 'reasonRestarting', directNoApp: 'reasonDirectNoApp', directNoAnswer: 'reasonDirectNoAnswer', supabase: 'reasonSupabase',
+}
+/** `supabase` has none: the engine's own error tells more. */
+export const reasonText: Partial<Record<UnreachableReason, StringKey>> = {
+  browserOffline: 'reasonBrowserOfflineText', sessionExpired: 'reasonSessionExpiredText', sleep: 'macAwayText', shutdown: 'macAwayText', disabled: 'macAwayText',
+  restarting: 'macAwayText', directNoApp: 'reasonDirectNoAppText', directNoAnswer: 'reasonDirectNoAnswerText',
 }
 
 /** The reachability problem once it has lasted `reachabilityGrace`, a check after `checkingDelay`; recovery shows at once. */

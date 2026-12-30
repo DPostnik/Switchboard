@@ -150,6 +150,9 @@ export const UIElementID = {
   chatAttachOpen: 'chat.attach.open',
   chatCrossReviewDismiss: 'chat.cross_review.dismiss',
   chatCrossReviewResume: 'chat.cross_review.resume',
+  chatCrossReviewStop: 'chat.cross_review.stop',
+  chatRetryStuckTurn: 'chat.retry_stuck_turn',
+  chatLimitResume: 'chat.limit_resume',
   chatTurnProgressToggle: 'chat.turn_progress.toggle',
   chatPlanSheetOpen: 'chat.plan_sheet.open',
   chatLightboxOpen: 'chat.lightbox.open',
@@ -157,6 +160,7 @@ export const UIElementID = {
   chatWorkPanelClose: 'chat.work_panel.close',
   chatWorkPanelSelect: 'chat.work_panel.select',
   chatWorkPanelRetry: 'chat.work_panel.retry',
+  chatWorkStop: 'chat.work_panel.stop',
   chatScrollBottom: 'chat.scroll_bottom',
   chatCopyMessage: 'chat.copy_message',
   chatPinToggle: 'chat.pin.toggle',
@@ -176,6 +180,8 @@ export const UIElementID = {
   settingsDeviceSelect: 'settings.device.select',
   settingsBackupRun: 'settings.backup.run',
   settingsBackupSave: 'settings.backup.save',
+  settingsAutoSummaryToggle: 'settings.auto_summary.toggle',
+  hostNoticeDismiss: 'host_notice.dismiss',
 } as const
 
 const MAX_TOKEN_LEN = 64

@@ -1,10 +1,10 @@
 // Transcript of a web chat: full text from `remote_web_messages`, completed by the snapshot's
 // clipped messages that the Mac has not written to the table yet (live streamed text).
-import type { MessageOrigin, RemoteImage, RemoteMessage, WebMessage } from './types'
+import type { MessageOrigin, MessageRole, RemoteImage, RemoteMessage, WebMessage } from './types'
 
 export interface TranscriptMessage {
   id: string
-  role: string
+  role: MessageRole
   text: string
   /** The text was cut (by the 100,000-character cloud limit, or the snapshot's 2,000-character limit). */
   truncated: boolean
@@ -49,7 +49,8 @@ export function mergeTranscript(full: WebMessage[] | null | undefined, snapshot:
       images: row.images ?? live.images, imageError: live.imageError ?? row.imageError, origin, at, duration })
     const images = row.images ?? live?.images
     const imageError = live?.imageError ?? row.imageError
-    return { id: row.id, role: row.role, text: row.text, truncated: row.truncated === true, full: true,
+    // The table has no refusal role; only the snapshot names a refusal.
+    return { id: row.id, role: live?.role === 'refusal' ? live.role : row.role, text: row.text, truncated: row.truncated === true, full: true,
       ...(images ? { images } : {}), ...(imageError ? { imageError: true } : {}), ...(origin ? { origin } : {}),
       ...(at ? { at } : {}), ...(duration !== undefined ? { duration } : {}) }
   })

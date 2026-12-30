@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
 import { s } from '../i18n/strings'
-import type { RemoteChat, RemoteDevice, RemoteWorkDetail } from '../protocol/types'
+import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteWorkDetail } from '../protocol/types'
 import { Engine } from '../sync/engine'
 import { ChatWorkBar } from './ChatWorkBar'
 import type { EngineLike } from './engineLike'
@@ -45,7 +45,7 @@ describe('ChatWorkBar', () => {
   })
 
   it('shows sub-agent and background task summary, chat-ready pill, and loads on-demand details', async () => {
-    const fetchWorkDetail = vi.fn(async (_device: string, _chat: string, target: 'subagent' | 'task'): Promise<RemoteWorkDetail> => (
+    const fetchWorkDetail = vi.fn(async (_device: string, _chat: string, target: string): Promise<RemoteWorkDetail> => (
       target === 'subagent'
         ? { prompt: 'Check CSS tokens', steps: [{ id: 's1', kind: 'tool', title: 'Read styles.css', status: 'completed' }], report: 'All good.' }
         : { command: 'npm test', output: 'PASS 12 tests\n', outputTotalBytes: 14, outputTruncated: false }
@@ -123,5 +123,46 @@ describe('ChatWorkBar', () => {
     expect(fetchWorkDetail).not.toHaveBeenCalled()
     expect(document.body.textContent).toContain(s('workOfflineDetail'))
     expect(document.body.textContent).toContain(s('workStalledBanner'))
+  })
+
+  it('shows a coding worker with its details, and stops it and the background tasks', async () => {
+    const fetchWorkDetail = vi.fn(async (): Promise<RemoteWorkDetail> => ({
+      prompt: 'Whole goal', steps: [{ id: 's1', kind: 'tool', title: 'Edit a.ts', status: 'completed' }], changedFiles: [' M a.ts'], diffStat: 'a.ts | 2 +-',
+    }))
+    const task = { kind: 'shell', status: 'running', startedAt: '2026-12-29T10:00:00Z' }
+    const chat: RemoteChat = {
+      id: 'chat-3', project, title: 'Workers', running: true, messages: [], approvals: [],
+      codingWorkers: [
+        { id: 'w2', goal: 'Implement', model: 'Opus', effort: 'high', status: 'running', currentTurn: 3, maxTurns: 45, activity: 'Edit a.ts', startedAt: '2026-12-29T10:00:00Z' },
+        { id: 'w1', goal: 'Earlier', model: 'Opus', effort: 'high', status: 'max_turns', currentTurn: 45, maxTurns: 45, startedAt: '2026-12-29T09:00:00Z', finishedAt: '2026-12-29T09:30:00Z', error: 'Out of turns', verificationStatus: 'not_run' },
+      ],
+      backgroundTasks: [{ ...task, id: 't1', title: 'One' }, { ...task, id: 't2', title: 'Two' }],
+    }
+    const baseEngine = new Engine({} as SupabaseClient, owner)
+    const sent: unknown[] = []
+    const engine: EngineLike = Object.assign(baseEngine, {
+      fetchWorkDetail, perform: async (make: (owner: string) => RemoteCommand) => { const command = make(owner); sent.push([command.chat, JSON.parse(command.text)]); return command },
+    })
+    const state = { ...baseEngine.getState(), macs: new Map([[deviceID, null]]) }
+    await act(async () => root.render(<ChatWorkBar engine={engine} state={state} device={makeDevice(chat)} chat={chat} />))
+    expect(container.textContent).toContain('Coding workers: Opus, step 3/45 1 stopped')
+    await act(async () => container.querySelector<HTMLButtonElement>('.work-bar-show')!.click())
+    expect(fetchWorkDetail).toHaveBeenCalledWith(deviceID, 'chat-3', 'coding_worker', 'w2')
+    const detail = () => document.querySelector('.work-detail')!
+    for (const text of ['Opus · high', 'Edit a.ts', 'M a.ts', 'a.ts | 2 +-', 'Whole goal']) expect(detail().textContent).toContain(text)
+    const press = (scope: Element, label: string) => act(async () => [...scope.querySelectorAll('button')].find((item) => item.textContent === label)!.click())
+    const select = (index: number) => act(async () => document.querySelectorAll<HTMLButtonElement>('.work-item')[index]!.click())
+    await press(detail(), s('workStop'))
+    await press(document.querySelector('.work-list')!, s('workStopAll'))
+    await select(2)
+    await press(detail(), s('workStop'))
+    expect(sent).toEqual([
+      ['stop-coding-worker:chat-3', { action: 'stop_coding_worker', chat: 'chat-3' }],
+      ['stop-task:chat-3', { action: 'stop_background_task', chat: 'chat-3' }],
+      ['stop-task:chat-3', { action: 'stop_background_task', chat: 'chat-3', input: 't1' }],
+    ])
+    await select(1)
+    for (const text of [s('workerMaxTurns'), 'Out of turns', s('workerVerifyNotRun')]) expect(detail().textContent).toContain(text)
+    expect(detail().querySelector('.work-stop')).toBeNull()
   })
 })

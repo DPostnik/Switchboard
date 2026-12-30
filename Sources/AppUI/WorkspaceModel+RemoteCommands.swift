@@ -352,6 +352,66 @@ extension RemoteCommand {
             // An unknown result stays unknown: the journal refuses this command again, and nothing here repeats it.
             guard await deleteChat(id) else { throw RemoteFailure.uncertain }
             return "submitted"
+        case RemoteControl.stopCrossReview:
+            let id = try remoteControlChat(command, control, prefix: RemoteControl.stopCrossReviewPrefix)
+            guard crossReviews[id] != nil else { throw RemoteFailure.invalidCommand }
+            try await stopRemoteWork(id)
+            return "submitted"
+        case RemoteControl.stopCodingWorker:
+            let id = try remoteControlChat(command, control, prefix: RemoteControl.stopCodingWorkerPrefix)
+            guard isCodingWorkerActive(chatID: id) else { throw RemoteFailure.invalidCommand }
+            // Before the stop, which lets the queue go on once the worker's process is gone.
+            pauseQueue(id, owner: .user)
+            stopCodingWorker(chatID: id, reason: .userStopped)
+            return "submitted"
+        case RemoteControl.retryStuckTurn:
+            let id = try remoteControlChat(command, control, prefix: RemoteControl.retryStuckTurnPrefix)
+            guard let turn = control.digest, runs[id]?.turnID == turn, canRetryStuckTurn(id), !isChangingChat(id) else { throw RemoteFailure.invalidCommand }
+            // An unconfirmed interruption sends nothing again.
+            guard await retryStuckTurn(id) else { throw RemoteFailure.uncertain }
+            return "submitted"
+        case RemoteControl.limitResume:
+            let id = try remoteControlChat(command, control, prefix: RemoteControl.limitResumePrefix)
+            guard let chat = chat(id), let resume = chat.limitResume, !isBusy(threadID: id) else { throw RemoteFailure.invalidCommand }
+            switch control.input {
+            case RemoteControl.armLimitResume where !resume.isArmed && limitResumeReset(chat) != nil: armLimitResume(id)
+            case RemoteControl.cancelLimitResume where resume.isArmed: cancelLimitResume(id)
+            case RemoteControl.dismissLimitResume: dropLimitResume(id)
+            default: throw RemoteFailure.invalidCommand
+            }
+            try await store.save(state)
+            return "submitted"
+        case RemoteControl.stopBackgroundTask:
+            let id = try remoteControlChat(command, control, prefix: RemoteControl.stopBackgroundTaskPrefix)
+            let task = control.input.flatMap { $0.isEmpty ? nil : $0 }
+            if let task {
+                guard backgroundTasks[id]?.contains(where: { $0.id == task && $0.status == .running }) == true
+                        || subagents[id]?.contains(where: { $0.id == task && $0.status == .running }) == true else { throw RemoteFailure.invalidCommand }
+            }
+            guard await stopBackgroundTasks(threadID: id, task: task) else { throw RemoteFailure.uncertain }
+            return "submitted"
+        case RemoteControl.setTurnProgressAutoSummary:
+            try requireRemoteProject(command)
+            guard let enabled = control.enabled else { throw RemoteFailure.invalidCommand }
+            objectWillChange.send()
+            UserDefaults.standard.set(enabled, forKey: TurnProgress.autoSummaryPreferenceKey)
+            return "submitted"
+        case RemoteControl.dismissHostNotice:
+            try requireRemoteProject(command)
+            // A newer notice than the one the user saw stays.
+            func isSeen(_ text: String?) -> Bool { text == nil || control.digest == nil || RemoteHostNotices.clip(text) == control.digest }
+            switch control.input {
+            case RemoteControl.errorNotice where isSeen(error): error = nil
+            case RemoteControl.warningNotice where isSeen(warning): warning = nil
+            default: throw RemoteFailure.invalidCommand
+            }
+            return "submitted"
+        case RemoteControl.dismissHostHealthAlert:
+            try requireRemoteProject(command)
+            guard let alert = hostHealthAlert else { return "submitted" }
+            guard control.digest == alert.eventID else { throw RemoteFailure.invalidCommand }
+            dismissedHostHealthEventID = alert.eventID
+            return "submitted"
         default: throw RemoteFailure.invalidCommand
         }
     }
@@ -384,7 +444,24 @@ extension RemoteCommand {
         state.chats[index].webSince = Date()
         try await store.save(state)
     }
-    /// The shared, active chat that a queue or archive control names. Its agent may be offline.
+    private func requireRemoteProject(_ command: RemoteCommand) throws {
+        guard state.remoteProjectIDs.contains(command.project),
+              state.projects.contains(where: { $0.id.uuidString == command.project && !$0.isRemoved }) else { throw RemoteFailure.invalidCommand }
+    }
+    /// Stops the chat's coding worker, cross-review and turn, whichever run. Its queue waits for the user.
+    private func stopRemoteWork(_ id: String) async throws {
+        pauseQueue(id, owner: .user)
+        if isCodingWorkerActive(chatID: id) { stopCodingWorker(chatID: id, reason: .userStopped) }
+        if crossReviews[id] != nil {
+            stopActiveCrossReview(chatID: id)
+            discardCrossReviewRequests(for: id)
+        }
+        // A turn that is still starting has no ID yet and ends on this flag.
+        if isBusy(threadID: id) || runs[id]?.turnID != nil { runs[id, default: ChatRunState()].stopRequested = true }
+        guard let turn = runs[id]?.turnID else { return }
+        try await clientForChat(id).interrupt(sessionForChat(id), turn: turn)
+    }
+    /// The shared, active chat that a queue, archive or stop control names. Its agent may be offline.
     private func remoteControlChat(_ command: RemoteCommand, _ control: RemoteControl, prefix: String) throws -> String {
         guard let id = control.chat, !id.isEmpty, command.chat == prefix + id, state.remoteProjectIDs.contains(command.project),
               state.chats.contains(where: {
@@ -1074,10 +1151,10 @@ extension RemoteCommand {
             try await answerRemote(action, response: .answers(answers))
             return "submitted"
         case "stop":
-            guard let turn = runs[chat.id]?.turnID, command.turn == turn else { throw RemoteFailure.invalidCommand }
-            pauseQueue(chat.id, owner: .user)
-            runs[chat.id, default: ChatRunState()].stopRequested = true
-            try await clientForChat(chat.id).interrupt(sessionForChat(chat.id), turn: turn)
+            // Without a turn a coding worker or a reviewer may still work.
+            guard command.turn == runs[chat.id]?.turnID,
+                  command.turn != nil || isCodingWorkerActive(chatID: chat.id) || crossReviews[chat.id] != nil else { throw RemoteFailure.invalidCommand }
+            try await stopRemoteWork(chat.id)
             return "stop_requested"
         case "deny" where remoteRequest(command, chat: chat.id).map({ if case .approval = $0.interaction.kind { false } else { true } }) == true:
             // The desktop's Decline of a form, link or unsupported request. Questions have no Decline there, so none here.

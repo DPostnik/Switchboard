@@ -1,20 +1,21 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { language, t, tx } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
-import { allowChatDecision, allowTurnDecision, commands, isValidAnswers, projectSettingsDecision, queueClearChatPrefix, queueRetryChatPrefix, validateAnswers } from '../protocol/commands'
+import { allowChatDecision, allowTurnDecision, commands, isValidAnswers, limitResumePrefix, projectSettingsDecision, queueClearChatPrefix, queueRetryChatPrefix, validateAnswers } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { isActivePlan } from '../protocol/overview'
 import { chatKey } from '../protocol/receipts'
 import { deliveryPhase, waitsInQueue } from '../protocol/outgoing'
 import { displayPastedTexts } from '../protocol/pastedText'
-import type { QueueWaitReasonCode, RemoteApproval, RemoteChat, RemoteDevice, RemoteInteraction, RemoteQuestion, RemoteQueuedMessageDetail } from '../protocol/types'
+import type { LimitResumeChoice, QueueWaitReasonCode, RemoteApproval, RemoteChat, RemoteDevice, RemoteInteraction, RemoteLimitResume, RemoteQuestion, RemoteQueuedMessageDetail } from '../protocol/types'
 import { describeError } from '../sync/errors'
 import type { EngineState } from '../sync/engine'
 import type { EngineLike } from './engineLike'
-import { commandStatusText, statusTone } from './format'
+import { commandStatusText, formatClockTime, statusTone } from './format'
 import { HandoffCard, useOpenLaunchedChat } from './HandoffCard'
 import { HandoffPlanCard } from './HandoffPlanCard'
 import { ChatWorkBar } from './ChatWorkBar'
+import { ControlNotice, useControlCommand } from './ControlNotice'
 import { Icon } from './Icon'
 import { shouldSubmitOnEnter } from './keys'
 import { approvalCommand, chatOutgoing, deliveryText, handoffCommand, latestOwnCommand, unlistedQueueCommands } from './selectors'
@@ -57,8 +58,37 @@ export function Dock({ engine, state, device, chat, onOpen, children }: { engine
           locked={engine.isBlocked(key)} sentCommands={state.commands} lang={language()} />
       )}
       <ChatWorkBar engine={engine} state={state} device={device} chat={chat} />
+      {chat.limitResume && !chat.running && !chat.readOnly && <LimitResumeBar key={chat.id} engine={engine} device={device} chat={chat} resume={chat.limitResume} />}
       <QueueList engine={engine} state={state} device={device} chat={chat} />
       {children}
+    </div>
+  )
+}
+
+/** The chat stopped on a usage limit: when the limit resets, and one click to continue after it. */
+function LimitResumeBar({ engine, device, chat, resume }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; resume: RemoteLimitResume }) {
+  const control = useControlCommand(engine, device.id, limitResumePrefix + chat.id)
+  const due = formatClockTime(resume.continueAt)
+  const reset = formatClockTime(resume.resetsAt)
+  const choose = (choice: LimitResumeChoice) => {
+    uiActions.record({ element: UIElementID.chatLimitResume, action: 'click', category: 'chat', project: chat.project, chat: chat.id, outcome: choice })
+    void engine.perform((owner) => commands.limitResume({ owner, device: device.id, project: chat.project }, chat.id, choice))
+  }
+  return (
+    <div className="limit-resume" role="group" aria-label={s('limitContinue')}>
+      <Icon name={due ? 'clock' : 'hourglass'} size={14} />
+      <span className="limit-resume-text">
+        {due ? t(`Чат продолжится: ${due}`, `The chat continues: ${due}`) : reset ? t(`Лимит исчерпан. Сброс: ${reset}`, `Usage limit reached. Resets: ${reset}`) : s('limitReached')}
+      </span>
+      <div className="limit-resume-actions">
+        {due
+          ? <button type="button" className="button" disabled={control.busy} onClick={() => choose('cancel')}>{s('cancel')}</button>
+          : resume.canArm && <button type="button" className="button" disabled={control.busy} onClick={() => choose('arm')}>{s('limitContinue')}</button>}
+        <button type="button" className="icon-button small" disabled={control.busy} onClick={() => choose('dismiss')} aria-label={s('dismiss')} title={s('dismiss')}>
+          <Icon name="close" size={13} />
+        </button>
+      </div>
+      <ControlNotice engine={engine} control={control} />
     </div>
   )
 }

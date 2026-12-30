@@ -1,5 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
-import { DIRECT_PROTOCOL_VERSION, formatPairingCode, isValidPairingCode, pairDirectBrowser } from '../direct'
+import { DIRECT_PROTOCOL_VERSION, formatPairingCode, isGatewayError, isValidPairingCode, pairDirectBrowser } from '../direct'
 import { s } from '../i18n/strings'
 import { LanguageToggle } from './LanguageToggle'
 import type { ThemeController } from './theme'
@@ -101,12 +101,18 @@ export function DirectProtocolMismatchScreen({ serverVersion, onReload = () => w
 }
 
 /** The browser is paired, but the Mac did not answer the first request. */
-export function DirectUnreachableScreen({ onRetry, ...screen }: ScreenProps & { onRetry: () => void }) {
+export function DirectUnreachableScreen({ httpStatus, onRetry, ...screen }: ScreenProps & {
+  /** Missing when nothing answered. */
+  httpStatus?: number
+  onRetry: () => void
+}) {
+  // Tailscale answers itself when the app behind it does not.
+  const noApp = httpStatus !== undefined && isGatewayError(httpStatus)
   return (
     <div className="center-screen">
       <div className="card narrow sign-in">
-        <CardTop title={s('macUnreachableTitle')} {...screen} />
-        <p className="error" role="alert">{s('directUnreachable')}</p>
+        <CardTop title={s(noApp ? 'reasonDirectNoApp' : 'macUnreachableTitle')} {...screen} />
+        <p className="error" role="alert">{s(noApp ? 'reasonDirectNoAppText' : 'directUnreachable')}</p>
         <button type="button" className="button primary wide" onClick={onRetry}>{s('retryQueue')}</button>
       </div>
     </div>

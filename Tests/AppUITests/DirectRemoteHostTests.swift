@@ -192,7 +192,7 @@ import Testing
         #expect(rig.assertions == 1 && rig.activities == 1)
         await rig.reach(.running(Self.endpoint(443)))
         #expect(rig.server.starts.value == 1, "The loopback server stays up")
-        #expect(rig.server.origins.value.last == "https://studio.test.ts.net")
+        await rig.eventually { rig.server.origins.value.last == "https://studio.test.ts.net" }
 
         rig.system?(.displayDidWake)
         await rig.eventually { rig.serve.rechecks.value == 1 }
@@ -426,6 +426,31 @@ import Testing
         #expect(rig.packets("live", "project_chats").map { $0["req"] } == ["r1"])
         rig.content.restart = .pending
         #expect(rig.packets("restart") == [["device": rig.device, "status": "pending"]])
+        rig.content.stop()
+    }
+
+    @Test func aTabOpensACodingWorkerAndHearsWhyTheMacLeaves() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (model, _) = try workspace(chats: 1, in: folder), rig = ContentRig(model, folder)
+        model.state.chats[0].beginCodingWorker(CodingWorkerState(id: "w", goal: "Fix", model: "m", effort: "high", maxTurns: 9, timeoutSeconds: 60))
+        model.items.append(TranscriptItem(id: "no", kind: "refusal", text: "Declined"))
+        #expect(await rig.content.messages(chat: "chat-0")?.last?.role == "refusal")
+        await rig.content.connected(rig.peer)
+        let phone = UUID().uuidString
+        for (req, id) in [("r1", "w"), ("r2", "missing")] {
+            await rig.receive("live", ["kind": "work_detail", "chat": "chat-0", "target": "coding_worker", "id": id, "phone": phone, "req": req])
+        }
+        await rig.eventually { rig.packets("live", "work_detail").count == 2 }
+        func detail(_ req: String) throws -> RemoteWorkDetail {
+            let data = try #require(rig.packets("live", "work_detail").first { $0["req"] == req }?["data"])
+            return try JSONDecoder().decode(RemoteWorkDetail.self, from: Data(data.utf8))
+        }
+        #expect(try detail("r1").prompt == "Fix" && detail("r2").notFound == true)
+        rig.content.announceStop(.sleep)
+        let notice = try #require(rig.sent.value.last)
+        #expect(notice.0.type == "live" && notice.0.payload["kind"] == "host_status" && notice.0.payload["reason"] == "sleep" && notice.0.payload["at"] != nil)
+        #expect(notice.1 == nil, "Every open page hears it")
         rig.content.stop()
     }
 

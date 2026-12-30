@@ -231,6 +231,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
                 await clearPairingCode()
                 await binding?.value
                 if restarting { content?.restart = .restarting }
+                content?.announceStop(restarting ? .restarting : model?.shuttingDown == true ? .shutdown : .disabled)
                 await detachContent()
                 // Clients get the close code while the address still works.
                 await services.server.stop(restarting: restarting)
@@ -429,6 +430,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         bindTask?.cancel()
         state = .sleeping
         updatePower()
+        content?.announceStop(.sleep)
         stopServe()
     }
     func systemDidWake() {
@@ -941,6 +943,11 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         send(DirectEventsPacket(type: DirectEventsPacket.restart, payload: ["device": device, "status": restart?.rawValue ?? "none"]), connections)
     }
 
+    /// Tells every open page why the Mac leaves, while its address still works.
+    func announceStop(_ reason: RemoteHostStopReason) {
+        send(DirectEventsPacket(type: DirectEventsPacket.live, payload: reason.packet(device: device, at: WorkspaceModel.remoteTimestampFormatter.string(from: Date()))), nil)
+    }
+
     func receive(_ packet: DirectEventsPacket, from peer: DirectEventsPeer) async {
         guard tabs.contains(peer.connection), packet.payload["device"]?.lowercased() == device else { return }
         if packet.type == DirectEventsPacket.voice { receiveVoice(packet.payload, from: peer.connection); return }
@@ -994,6 +1001,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
                 }
             }
             detail = .forBackgroundTask(task, output: output, outputError: problem)
+        case "coding_worker": detail = model.remoteCodingWorkerDetail(chat: chat, id: id)
         default: return nil
         }
         return ["chat": chat, "target": target, "id": id, "data": detail.encodedJSON()]
@@ -1091,7 +1099,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         stream(event, thread: thread)
         switch event.payload {
         case .item(let item) where item.kind == "activity": tools[thread] = String(TranscriptScrollView.activityHeadline(item.text).prefix(RemoteChat.activityLimit))
-        case .item(let item) where item.kind == "assistant": tools[thread] = nil
+        case .item(let item) where item.kind != "user" && RemoteTurnHistory.isMessage(item): tools[thread] = nil
         case .started, .delta: tools[thread] = nil
         default: break
         }
@@ -1128,7 +1136,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         var entries = streamed[thread] ?? []
         func stamp(_ date: Date?) -> String { WorkspaceModel.remoteTimestampFormatter.string(from: date ?? Date()) }
         switch event.payload {
-        case .item(let item) where ["user", "assistant"].contains(item.kind):
+        case .item(let item) where RemoteTurnHistory.isMessage(item):
             let at = stamp(item.timing?.completedAt ?? item.createdAt), duration = item.timing?.resolvedDurationSeconds
             if let index = entries.firstIndex(where: { $0.id == item.id }) {
                 entries[index].text = item.text
@@ -1160,18 +1168,20 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         for (chat, tabs) in Dictionary(grouping: watched.keys, by: { watched[$0] ?? "" }) {
             var packets = endedReplies[chat] ?? []
             packets += replies[chat]?.packets() ?? []
-            var activity = ["kind": "activity", "turn": "", "text": "", "tool": "", "at": "", "stalledSince": ""]
+            var activity = ["kind": "activity", "turn": "", "text": "", "tool": "", "at": "", "stalledSince": "", "canRetryStuckTurn": ""]
             if let run = model.runs[chat], run.running, let turn = run.turnID {
                 activity["turn"] = turn
                 activity["text"] = String((tools[chat] ?? model.activity.statuses[chat] ?? "").prefix(RemoteChat.activityLimit))
                 activity["tool"] = model.activity.turnProgress[chat].flatMap { $0.turnID == turn ? $0.activeToolTitle : nil }.map { String($0.prefix(140)) }
                 activity["at"] = (model.turnStallClock.turns[chat]?.lastEventAt ?? model.runActivity(threadID: chat).1).map(format) ?? ""
+                activity["canRetryStuckTurn"] = model.canRetryStuckTurn(chat) ? "1" : ""
                 activity["stalledSince"] = model.activity.turnStalls[chat].map { format($0.since) } ?? ""
             }
             if sentActivity[chat] != activity { sentActivity[chat] = activity; packets.append(activity) }
             let work = RemoteLiveWork(
                 subagents: RemoteSubagent.compact(model.subagents[chat] ?? [], stalled: model.stalledSubagents[chat] ?? [], now: now, formatDate: format),
-                backgroundTasks: RemoteBackgroundTask.compact(model.backgroundTasks[chat] ?? [], stalled: model.activity.stalledBackgroundTasks[chat] ?? [], now: now, formatDate: format))
+                backgroundTasks: RemoteBackgroundTask.compact(model.backgroundTasks[chat] ?? [], stalled: model.activity.stalledBackgroundTasks[chat] ?? [], now: now, formatDate: format),
+                codingWorkers: RemoteCodingWorker.compact(model.codingWorkersForDisplay(chatID: chat), formatDate: format))
             let data = work.isEmpty ? "" : work.encodedJSON() ?? ""
             if (sentWork[chat] ?? "") != data { sentWork[chat] = data; packets.append(["kind": "work", "data": data]) }
             for packet in packets {

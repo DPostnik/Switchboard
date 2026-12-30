@@ -262,22 +262,30 @@ import AppCore
         return stall.turnID == turnID && runningTurnID(for: chatID) == turnID && !isSending(threadID: chatID) && !hasWorkBesideTurn(chatID)
     }
 
+    /// The Retry of the web, which shows it only when it would work now.
+    func canRetryStuckTurn(_ chatID: String) -> Bool {
+        guard let turn = runs[chatID]?.turnID else { return false }
+        return isTurnStalled(chatID: chatID, turnID: turn) && turnStallClock.prompts[chatID]?.turnID == turn
+            && runs[chatID]?.priorityMessageID == nil && !turnStallClock.retrying.contains(chatID)
+    }
+
     /// The user's Retry: interrupts the stuck turn and sends its request again only after the turn ended cleanly.
     /// After an uncertain or failed end the request stays in the paused queue for the user to decide.
-    func retryStuckTurn(_ chatID: String) async {
+    /// False when nothing was queued.
+    @discardableResult func retryStuckTurn(_ chatID: String) async -> Bool {
         guard !shuttingDown, let turn = runningTurnID(for: chatID), isTurnStalled(chatID: chatID, turnID: turn),
-              runs[chatID]?.priorityMessageID == nil, let chat = chat(chatID), !chat.isArchived, !isChangingChat(chatID) else { return }
+              runs[chatID]?.priorityMessageID == nil, let chat = chat(chatID), !chat.isArchived, !isChangingChat(chatID) else { return false }
         guard let prompt = turnStallClock.prompts[chatID], prompt.turnID == turn else {
             error = L10n.text("Агент начал этот ход сам, повторять нечего. Останови его и напиши новое сообщение.",
                               "The agent started this turn itself, so there is no request to retry. Stop it and write a new message.")
-            return
+            return false
         }
-        guard turnStallClock.retrying.insert(chatID).inserted else { return }
+        guard turnStallClock.retrying.insert(chatID).inserted else { return false }
         defer { turnStallClock.retrying.remove(chatID) }
         // The repeated request keeps the authority of the turn it repeats.
         let trigger = chatID == coordinator.chat?.id ? coordinator.activeTurn?.trigger : nil
         // An unconfirmed interruption must not leave a claim that repeats the request when the turn completes later.
-        guard await interruptThread(chatID), hasChat(chatID), !isChangingChat(chatID) else { return }
+        guard await interruptThread(chatID), hasChat(chatID), !isChangingChat(chatID) else { return false }
         let message = QueuedMessage(id: "local-user:" + UUID().uuidString, threadID: chatID, projectID: chat.projectID,
                                     text: prompt.text, model: dispatchModel(chat), effort: dispatchEffort(chat), origin: prompt.origin)
         if let trigger { coordinator.registerTrigger(trigger, for: message.id, chatID: chatID) }
@@ -292,5 +300,6 @@ import AppCore
             scheduleQueue(threadID: chatID)
         }
         persist()
+        return true
     }
 }

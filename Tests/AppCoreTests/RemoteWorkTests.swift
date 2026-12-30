@@ -343,3 +343,93 @@ private func archivedChat(_ index: Int = 0, snippet: String? = nil) -> RemoteArc
     broken.text = #"{"action":"set_default_model","model":"m"}"#
     #expect(throws: RemoteFailure.self) { try broken.validate() }
 }
+
+@Test func remoteCodingWorkersStayCompactAndTheirDetailFitsOnePacket() throws {
+    let start = Date(timeIntervalSince1970: 1_800_000_000), format = ISO8601DateFormatter().string(from:)
+    let running = CodingWorkerState(id: "w1", goal: String(repeating: "g", count: 280), model: "m", effort: "high", maxTurns: 40, timeoutSeconds: 60,
+                                    currentTurn: 3, activity: "Edit A.swift", startedAt: start)
+    let done = CodingWorkerState(id: "w0", goal: "Fix", model: "m", effort: "low", maxTurns: 10, timeoutSeconds: 60, status: .failed, startedAt: start,
+                                 finishedAt: start.addingTimeInterval(5), summary: "Report", diffStat: "2 files", changedFiles: [" M a", " M b"],
+                                 error: String(repeating: "e", count: 270), verificationStatus: .passedThenModified)
+    #expect(RemoteCodingWorker.compact([], formatDate: format) == nil)
+    let compact = try #require(RemoteCodingWorker.compact([running, done] + Array(repeating: done, count: 9), formatDate: format))
+    #expect(compact.count == RemoteCodingWorker.chatLimit && compact[0].goal.count == RemoteCodingWorker.goalLimit)
+    #expect(compact[0].status == "running" && compact[0].currentTurn == 3 && compact[0].activity == "Edit A.swift" && compact[0].finishedAt == nil)
+    #expect(compact[1].changedFilesCount == 2 && compact[1].error?.count == RemoteCodingWorker.errorLimit && compact[1].verificationStatus == "passed_then_modified")
+    var next = compact[0]
+    next.currentTurn = 4; next.activity = "Read"
+    #expect(next.sameLifecycle(as: compact[0]))
+    next.status = "completed"
+    #expect(!next.sameLifecycle(as: compact[0]))
+
+    let work = RemoteLiveWork(codingWorkers: compact)
+    #expect(!work.isEmpty && RemoteLiveWork(codingWorkers: nil).isEmpty)
+    #expect(try JSONDecoder().decode(RemoteLiveWork.self, from: Data(try #require(work.encodedJSON()).utf8)) == work)
+    // A payload of an older host.
+    #expect(try JSONDecoder().decode(RemoteLiveWork.self, from: Data(#"{"subagents":[],"backgroundTasks":[]}"#.utf8)).codingWorkers == nil)
+
+    let steps = (0..<60).map { AgentSubagent.Step(id: "s\($0)", kind: .text, text: String(repeating: "я", count: 900)) }
+    let timeline = CodingWorkerTimeline(CodingWorkerProgress(turn: 3, activity: nil, steps: steps, droppedSteps: 2))
+    let live = RemoteWorkDetail.forCodingWorker(running, timeline: timeline)
+    #expect(live.prompt == running.goal && live.report == nil && live.steps?.last?.id == "s59" && live.truncated == true)
+    #expect((live.droppedSteps ?? 0) + (live.steps?.count ?? 0) == 62)
+    #expect(live.encodedJSON().utf8.count <= RemoteWorkDetail.maxEncodedBytes)
+    // After a restart of the app only the outcome is left.
+    let finished = RemoteWorkDetail.forCodingWorker(done, timeline: nil)
+    #expect(finished.report == "Report" && finished.diffStat == "2 files" && finished.changedFiles == [" M a", " M b"] && finished.steps == [])
+    #expect(finished.error == done.error && finished.verificationStatus == "passed_then_modified")
+    #expect(try JSONDecoder().decode(RemoteWorkDetail.self, from: Data(finished.encodedJSON().utf8)) == finished)
+    var wide = done
+    wide.changedFiles = Array(repeating: String(repeating: "\u{1F600}", count: 400), count: 40)
+    #expect(RemoteWorkDetail.forCodingWorker(wide, timeline: nil).encodedJSON().utf8.count <= RemoteWorkDetail.maxEncodedBytes)
+}
+
+@Test func remoteStopRetryAndDismissCommandsValidate() throws {
+    let project = "AAAAAAAA-1111-2222-3333-444444444444", column = project.lowercased()
+    let commands: [(RemoteCommand, String, String)] = [
+        (try .stopCrossReview(owner: "o", device: "d", project: project, chat: "c"), "cross-review-stop:c", "stop_cross_review"),
+        (try .retryStuckTurn(owner: "o", device: "d", project: project, chat: "c", turn: "t"), "retry-stuck-turn:c", "retry_stuck_turn"),
+        (try .limitResume(owner: "o", device: "d", project: project, chat: "c", choice: "arm"), "limit-resume:c", "limit_resume"),
+        (try .stopBackgroundTask(owner: "o", device: "d", project: project, chat: "c"), "stop-task:c", "stop_background_task"),
+        (try .stopCodingWorker(owner: "o", device: "d", project: project, chat: "c"), "stop-coding-worker:c", "stop_coding_worker"),
+        (try .setTurnProgressAutoSummary(owner: "o", device: "d", project: project, enabled: false), "turn-progress-auto:" + column, "set_turn_progress_auto_summary"),
+        (try .dismissHostNotice(owner: "o", device: "d", project: project, notice: "error", text: "x"), "host-notice-dismiss:" + column, "dismiss_host_notice"),
+        (try .dismissHostHealthAlert(owner: "o", device: "d", project: project, id: "e"), "host-health-dismiss:" + column, "dismiss_host_health_alert"),
+    ]
+    for (command, chat, action) in commands {
+        try command.validate()
+        #expect(command.chat == chat)
+        #expect(try command.control().action == action)
+        var broken = command
+        broken.chat += "x"
+        #expect(throws: RemoteFailure.self) { try broken.validate() }
+        // Without its parameters each one is refused.
+        broken = command
+        broken.text = "{\"action\":\"\(action)\"}"
+        #expect(throws: RemoteFailure.self) { try broken.validate() }
+    }
+    #expect(throws: RemoteFailure.self) { try RemoteCommand.limitResume(owner: "o", device: "d", project: project, chat: "c", choice: "send").validate() }
+    #expect(throws: RemoteFailure.self) { try RemoteCommand.dismissHostNotice(owner: "o", device: "d", project: project, notice: "all", text: nil).validate() }
+}
+
+@Test func aModelRefusalIsAMessageButNoReplyEnd() {
+    let at = Date(timeIntervalSince1970: 1_800_000_000)
+    let items = [TranscriptItem(id: "u", kind: "user", text: "Go"), TranscriptItem(id: "a", kind: "assistant", text: "Hm"),
+                 TranscriptItem(id: "r", kind: "refusal", text: "Declined", createdAt: at)]
+    let page = RemoteChatHistoryPage(items: items)
+    #expect(page.messages.map(\.role) == ["user", "assistant", "refusal"] && page.total == 3 && page.messages.last?.at == ISO8601DateFormatter().string(from: at))
+    #expect(RemoteMessage.resolveTimestamps(for: items, formatDate: { "\(Int($0.timeIntervalSince1970))" }).last?.at == "1800000000")
+    var chat = RemoteChat(id: "c", project: "p", title: "t", running: false, messages: page.messages, approvals: [])
+    #expect(chat.answerEnds == ["a"])
+    // The cloud table stores it as an agent message.
+    let rows = [RemoteWebMessage(id: "r", seq: 1, role: "assistant", fullText: "Declined", origin: nil, at: nil, duration: nil)]
+    #expect(chat.transcript(full: rows).first?.role == "refusal")
+    chat.messages = [page.messages[0], page.messages[2]]
+    #expect(chat.answerEnds.isEmpty)
+}
+
+@Test func hostNoticesAreClippedAndAbsentWhenEmpty() {
+    #expect(RemoteHostNotices(error: nil, warning: "") == nil)
+    let notices = RemoteHostNotices(error: String(repeating: "x", count: 900), warning: nil)
+    #expect(notices?.error?.count == RemoteHostNotices.textLimit && notices?.warning == nil)
+}

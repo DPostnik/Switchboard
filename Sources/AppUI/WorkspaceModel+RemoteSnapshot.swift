@@ -72,6 +72,10 @@ struct RemoteChatCacheKey: Equatable {
     var compactions: [RemoteCompactionMarker]?
     var totalMessages: Int?
     var turnSummaries: [RemoteTurnSummary]?
+    var canStopCrossReview: Bool
+    var canRetryStuckTurn: Bool?
+    var limitResume: RemoteLimitResume?
+    var codingWorkers: [RemoteCodingWorker]?
 }
 
 @MainActor extension WorkspaceModel {
@@ -319,7 +323,11 @@ struct RemoteChatCacheKey: Equatable {
                 context: context,
                 compactions: compactions.isEmpty ? nil : compactions,
                 totalMessages: chat.isWakeupAudit || totalMessages == 0 ? nil : totalMessages, // `chat_history` refuses a wakeup log.
-                turnSummaries: chat.isWakeupAudit || turnSummaries.isEmpty ? nil : turnSummaries
+                turnSummaries: chat.isWakeupAudit || turnSummaries.isEmpty ? nil : turnSummaries,
+                canStopCrossReview: crossReviews[chat.id] != nil,
+                canRetryStuckTurn: canRetryStuckTurn(chat.id) ? true : nil,
+                limitResume: remoteLimitResume(chat, now: snapshotNow),
+                codingWorkers: RemoteCodingWorker.compact(codingWorkersForDisplay(chatID: chat.id), formatDate: Self.remoteTimestampFormatter.string(from:))
             )
             if useCache, let cached = remoteChatCache[slot], cached.key == cacheKey {
                 chats.append(cached.value)
@@ -359,6 +367,7 @@ struct RemoteChatCacheKey: Equatable {
             if let reviewState = chat.crossReview {
                 remote.crossReview = RemoteCrossReview(
                     state: reviewState,
+                    canStop: cacheKey.canStopCrossReview,
                     formatDate: Self.remoteTimestampFormatter.string(from:),
                     modelTitle: { crossReviewTitles[$0] ?? self.crossReviewModelTitle($0) }
                 )
@@ -395,6 +404,9 @@ struct RemoteChatCacheKey: Equatable {
             remote.compactions = cacheKey.compactions
             remote.totalMessages = cacheKey.totalMessages
             remote.turnSummaries = cacheKey.turnSummaries
+            remote.canRetryStuckTurn = cacheKey.canRetryStuckTurn
+            remote.limitResume = cacheKey.limitResume
+            remote.codingWorkers = cacheKey.codingWorkers
             if useCache {
                 remoteChatCache[slot] = (cacheKey, remote)
             }
@@ -460,7 +472,14 @@ struct RemoteChatCacheKey: Equatable {
             var project = RemoteProject(id: selectedProject.id.uuidString, name: selectedProject.name, canCreateChat: canCreateRemoteChat)
             project.canSearchChats = canStartChatSearch ? true : nil
             project.appVersion = appVersion
-            if index == 0 { project.accountLimits = accountLimits; project.backupStatus = remoteBackupStatus() }
+            if index == 0 {
+                project.accountLimits = accountLimits; project.backupStatus = remoteBackupStatus()
+                project.turnProgressAutoSummary = TurnProgress.isAutoSummaryEnabled
+                project.hostNotices = RemoteHostNotices(error: error, warning: warning)
+                if let alert = hostHealthAlert, alert.eventID != dismissedHostHealthEventID {
+                    project.hostHealthAlert = RemoteHostHealthAlert(alert, formatDate: Self.remoteTimestampFormatter.string(from:))
+                }
+            }
             project.models = settingsOptions
             project.newChatModels = newChatModels
             let projectRole = selectedProject.chatRole(roleCatalog)
@@ -491,6 +510,16 @@ struct RemoteChatCacheKey: Equatable {
             project.chatCount = activeChatsByProject[selectedProject.id]?.count ?? 0
             return project
         }, chats: chats)
+    }
+    private func remoteLimitResume(_ chat: Chat, now: Date) -> RemoteLimitResume? {
+        guard let resume = chat.limitResume, !chat.isArchived, !isBusy(threadID: chat.id) else { return nil }
+        let format = Self.remoteTimestampFormatter.string(from:), reset = limitResumeReset(chat, now: now)
+        return RemoteLimitResume(resetsAt: reset.map(format), continueAt: resume.continueAt.map(format), canArm: !resume.isArmed && reset != nil)
+    }
+    /// Steps and result of one coding worker of `chat`, for the web client that opens it.
+    func remoteCodingWorkerDetail(chat: String, id: String) -> RemoteWorkDetail {
+        guard let worker = codingWorkersForDisplay(chatID: chat).first(where: { $0.id == id }) else { return RemoteWorkDetail(notFound: true) }
+        return .forCodingWorker(worker, timeline: activity.codingWorkerTimelines[chat]?[id])
     }
     /// Roles each agent refuses in this project, so the web can say so before the user sends; nil when there are none.
     func remoteRoleRefusals(_ project: Project, agents: [AgentConnectionID], sharedRoots: [AgentPermissionProfile.Root]) -> [String: [String: [String]]]? {
@@ -728,11 +757,11 @@ struct RemoteChatCacheKey: Equatable {
         return (stored.messages, stored.plan)
     }
 
-    /// Full user and assistant messages of a published chat, the latest `limit`: the open chat from memory,
+    /// Full messages of a published chat, the latest `limit`: the open chat from memory,
     /// others from the store, decoded again only when the stored transcript changed. Nil for an unknown chat.
     func webMessages(_ id: String, limit: Int) async -> [TranscriptItem]? {
         guard let chat = chat(id) else { return nil }
-        if id == chatID { return Array(items.filter { ["user", "assistant"].contains($0.kind) }.suffix(limit)) }
+        if id == chatID { return Array(items.filter(RemoteTurnHistory.isMessage).suffix(limit)) }
         let revision = await store.transcriptRevision(conversationID: id)
         if let cached = webHistoryCache[id], cached.revision == revision, cached.session == chat.nativeSession, cached.limit == limit { return cached.messages }
         // A failed read publishes nothing rather than an empty chat.

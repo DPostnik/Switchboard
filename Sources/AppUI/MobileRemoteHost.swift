@@ -6,6 +6,7 @@ import AgentContract
 import Combine
 import IOKit.pwr_mgt
 import IOKit.ps
+import SwitchboardShared
 import UniformTypeIdentifiers
 
 @MainActor final class MobileRemoteHost: ObservableObject {
@@ -600,6 +601,7 @@ import UniformTypeIdentifiers
             if !overviewReady { snapshot.projects[index].canStartCoordinator = nil }
             if !overviewReady { snapshot.projects[index].accountLimits?.canRefresh = nil }
             if !overviewReady { snapshot.projects[index].backupStatus?.canControl = nil }
+            if !overviewReady { snapshot.projects[index].turnProgressAutoSummary = nil }
         }
         Self.applyInteractionSchema(interactionsReady, to: &snapshot)
         for index in snapshot.chats.indices where snapshot.chats[index].running {
@@ -626,6 +628,11 @@ import UniformTypeIdentifiers
                    current.count == prior.count,
                    zip(current, prior).allSatisfy({ $0.sameLifecycle(as: $1) }) {
                     chat.backgroundTasks = prior
+                }
+                if let current = chat.codingWorkers, let prior = old.codingWorkers,
+                   current.count == prior.count,
+                   zip(current, prior).allSatisfy({ $0.sameLifecycle(as: $1) }) {
+                    chat.codingWorkers = prior
                 }
                 if chat == old { snapshot.chats[index] = old }
             }
@@ -772,6 +779,8 @@ import UniformTypeIdentifiers
                             "To show this image in the browser, update the Switchboard cloud schema (web images)."), limit: RemoteWebMessage.textLimit)
                     }
                 }
+                // shortcut: the table takes only `user` and `assistant` (`remote_web_messages.role`); drop this once a migration adds `refusal`.
+                for messageIndex in built.indices where built[messageIndex].role == "refusal" { built[messageIndex].role = "assistant" }
                 let digests = await Self.hashWebMessages(built)
                 try Task.checkCancellation()
                 guard generation == publishGeneration, enabled, !sleeping else { return }
@@ -871,8 +880,8 @@ import UniformTypeIdentifiers
             liveActivity[thread] = String(TranscriptScrollView.activityHeadline(item.text).prefix(RemoteChat.activityLimit))
         case .started:
             liveActivity[thread] = nil
-        case .item(let item) where ["user", "assistant"].contains(item.kind):
-            if item.kind == "assistant" { liveActivity[thread] = nil }
+        case .item(let item) where RemoteTurnHistory.isMessage(item):
+            if item.kind != "user" { liveActivity[thread] = nil }
             let timestamp = WorkspaceModel.remoteTimestampFormatter.string(from: item.timing?.completedAt ?? item.createdAt ?? Date())
             let message = RemoteMessage(id: item.id, role: item.kind, fullText: item.text, origin: item.origin,
                                         at: timestamp, duration: item.timing?.resolvedDurationSeconds)
@@ -989,7 +998,7 @@ import UniformTypeIdentifiers
               let phone = packet["phone"], UUID(uuidString: phone) != nil,
               let chat = packet["chat"],
               let req = packet["req"], !req.isEmpty, req.count <= 64,
-              let target = packet["target"], target == "subagent" || target == "task",
+              let target = packet["target"], ["subagent", "task", "coding_worker"].contains(target),
               let id = packet["id"], !id.isEmpty, id.count <= 200,
               let model, let record = model.chat(chat), record.takesMessages,
               projects.contains(record.projectID.uuidString) else { return }
@@ -997,7 +1006,9 @@ import UniformTypeIdentifiers
         Task { [weak self] in
             guard let self, self.enabled, !self.sleeping, let model = self.model, let realtime = self.realtime, realtime.canSendPackets else { return }
             let detail: RemoteWorkDetail
-            if target == "subagent" {
+            if target == "coding_worker" {
+                detail = model.remoteCodingWorkerDetail(chat: chat, id: id)
+            } else if target == "subagent" {
                 if let agent = model.subagents[chat]?.first(where: { $0.id == id }) {
                     detail = RemoteWorkDetail.forSubagent(agent)
                 } else {
@@ -1200,7 +1211,8 @@ import UniformTypeIdentifiers
         let format = WorkspaceModel.remoteTimestampFormatter.string(from:)
         let subagents = RemoteSubagent.compact(model.subagents[chat] ?? [], stalled: model.stalledSubagents[chat] ?? [], now: now, formatDate: format)
         let tasks = RemoteBackgroundTask.compact(model.backgroundTasks[chat] ?? [], stalled: model.activity.stalledBackgroundTasks[chat] ?? [], now: now, formatDate: format)
-        let work = RemoteLiveWork(subagents: subagents, backgroundTasks: tasks)
+        let work = RemoteLiveWork(subagents: subagents, backgroundTasks: tasks,
+                                  codingWorkers: RemoteCodingWorker.compact(model.codingWorkersForDisplay(chatID: chat), formatDate: format))
         return work.isEmpty ? "" : (work.encodedJSON() ?? "")
     }
     private func requestLiveForWatchedWork() {
@@ -1234,13 +1246,14 @@ import UniformTypeIdentifiers
         for chat in Set(phoneChats.values) where isWatched(chat) {
             var own = endedReplies[chat] ?? []
             own += replies[chat]?.packets() ?? []
-            var activity = ["kind": "activity", "turn": "", "text": "", "tool": "", "at": "", "stalledSince": ""]
+            var activity = ["kind": "activity", "turn": "", "text": "", "tool": "", "at": "", "stalledSince": "", "canRetryStuckTurn": ""]
             if let run = model.runs[chat], run.running, let turn = run.turnID {
                 activity["turn"] = turn
                 activity["text"] = String((liveActivity[chat] ?? model.activity.statuses[chat] ?? "").prefix(RemoteChat.activityLimit))
                 activity["tool"] = model.activity.turnProgress[chat].flatMap { $0.turnID == turn ? $0.activeToolTitle : nil }.map { String($0.prefix(140)) }
                 let lastAt = model.turnStallClock.turns[chat]?.lastEventAt ?? model.runActivity(threadID: chat).since
                 activity["at"] = lastAt.map { WorkspaceModel.remoteTimestampFormatter.string(from: $0) } ?? ""
+                activity["canRetryStuckTurn"] = model.canRetryStuckTurn(chat) ? "1" : ""
                 activity["stalledSince"] = model.activity.turnStalls[chat].map { WorkspaceModel.remoteTimestampFormatter.string(from: $0.since) } ?? ""
             }
             if sentActivity[chat] != activity { sentActivity[chat] = activity; own.append(activity) }
@@ -1258,7 +1271,7 @@ import UniformTypeIdentifiers
     private func observeWeb(_ event: AgentEvent, thread: String) {
         var entries = webLive[thread] ?? []
         switch event.payload {
-        case .item(let item) where ["user", "assistant"].contains(item.kind):
+        case .item(let item) where RemoteTurnHistory.isMessage(item):
             let timestamp = WorkspaceModel.remoteTimestampFormatter.string(from: item.timing?.completedAt ?? item.createdAt ?? Date())
             let duration = item.timing?.resolvedDurationSeconds
             if let i = entries.firstIndex(where: { $0.id == item.id }) {
@@ -1379,7 +1392,14 @@ import UniformTypeIdentifiers
     func disable() async {
         cancelRestoreRetry()
         pushSetup?.cancel(); pushSetup = nil; push.reset()
-        enabled = false; sleeping = false
+        enabled = false; sleeping = false; stopsAfterSleepNotice = false
+        if let channel = realtime {
+            // The state is cleared after the notice, so `enable` is refused until then.
+            let wasTransitioning = transitioning
+            transitioning = true
+            await announceStop(model?.shuttingDown != true ? .disabled : model?.restartRequested == true ? .restarting : .shutdown, over: channel)
+            transitioning = wasTransitioning
+        }
         realtime?.stop(); realtime = nil
         connectionState = .stopped
         publication.cancel(); commandWork.cancel(); liveWork.cancel(); modelChanges = nil
@@ -1394,6 +1414,22 @@ import UniformTypeIdentifiers
         releaseSleepAssertion(); updateActivity()
         status = L10n.text("Удалённый доступ выключен. Очередь в облаке сохранена.", "Remote access disabled. Cloud queue retained.")
     }
+    /// How long a stop waits for its last packet.
+    private static let stopNoticeLimit: Duration = .seconds(1)
+    /// Tells the open clients why the Mac leaves, best effort: a dead connection must not hold the stop.
+    private func announceStop(_ reason: RemoteHostStopReason, over channel: RemoteRealtime) async {
+        guard hasListeners(channel) else { return }
+        let packet = reason.packet(device: device, at: WorkspaceModel.remoteTimestampFormatter.string(from: Date()))
+        let (done, signal) = AsyncStream.makeStream(of: Void.self)
+        Task {
+            do { try await channel.sendLive(packet) } catch { AppLog.remote.notice("Stop notice not sent: \(Self.logSummary(error), privacy: .public)") }
+            signal.finish()
+        }
+        let limit = Task { try? await ContinuousClock().sleep(for: Self.stopNoticeLimit); signal.finish() }
+        for await _ in done {}
+        limit.cancel()
+    }
+    private func hasListeners(_ channel: RemoteRealtime) -> Bool { channel.canSendPackets && !channel.presence.livePhones.isEmpty }
     private func observePowerAndSleep() {
         let center = NSWorkspace.shared.notificationCenter
         workspaceObservers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
@@ -1418,12 +1454,21 @@ import UniformTypeIdentifiers
     func systemWillSleep() {
         guard enabled else { return }
         AppLog.remote.notice("Mac goes to sleep, remote channel stops")
-        sleeping = true; publication.cancel(); commandWork.cancel(); realtime?.stop(reason: .sleep)
+        sleeping = true; publication.cancel(); commandWork.cancel()
+        if let channel = realtime, hasListeners(channel) {
+            stopsAfterSleepNotice = true
+            Task {
+                await announceStop(.sleep, over: channel)
+                if stopsAfterSleepNotice { stopsAfterSleepNotice = false; channel.stop(reason: .sleep) }
+            }
+        } else { realtime?.stop(reason: .sleep) }
         releaseSleepAssertion(); updateActivity()
     }
     func systemDidWake() {
         guard enabled else { return }
         AppLog.remote.notice("Mac woke, remote channel starts")
+        // The Mac slept before the notice went out.
+        if stopsAfterSleepNotice { stopsAfterSleepNotice = false; realtime?.stop(reason: .sleep) }
         sleeping = false; updateSleepAssertion(); updateActivity(); realtime?.start()
     }
     /// The Mac kept running with its display off; someone is back, so a dead connection must not wait for the next heartbeat.
@@ -1456,6 +1501,8 @@ import UniformTypeIdentifiers
                 IOPMAssertionLevel(kIOPMAssertionLevelOn), "Switchboard Remote Access" as CFString, &assertion)
         } else if !onAC { releaseSleepAssertion() }
     }
+    /// The sleep notice is on its way and the channel stops after it.
+    private var stopsAfterSleepNotice = false
     private func releaseSleepAssertion() {
         if assertion != 0 { IOPMAssertionRelease(assertion); assertion = 0 }
     }

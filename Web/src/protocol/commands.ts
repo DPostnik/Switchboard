@@ -1,6 +1,7 @@
 // Command construction and validation, mirroring RemoteCommand in MobileRemote.swift.
 // A command ID is generated once; the row is immutable once stored.
-import type { RemoteBacklogActionID,
+import type { LimitResumeChoice,
+  RemoteBacklogActionID,
   RemoteBackupConfig,
   RemoteChatOptions,
   RemoteChatSettings,
@@ -45,6 +46,7 @@ export const limits = {
   handoffAgentBytes: 64,
   handoffPlanSummaryBytes: 2_048,
   controlBytes: 65_536,
+  taskIDLength: 200,
 } as const
 
 /** Kinds that bring a message to the agent; the cloud queue runs them one at a time per chat. */
@@ -149,9 +151,23 @@ export const queueClearChatPrefix = 'queue-clear:'
 export const archiveChatPrefix = 'archive-chat:'
 export const deleteChatPrefix = 'delete-chat:'
 export const compactChatPrefix = 'compact-chat:'
+export const stopCrossReviewPrefix = 'cross-review-stop:'
+export const retryStuckTurnPrefix = 'retry-stuck-turn:'
+export const limitResumePrefix = 'limit-resume:'
+export const stopBackgroundTaskPrefix = 'stop-task:'
+export const stopCodingWorkerPrefix = 'stop-coding-worker:'
+/** Synthetic chat columns before the lowercase project ID. */
+export const turnProgressAutoPrefix = 'turn-progress-auto:'
+export const hostNoticeDismissPrefix = 'host-notice-dismiss:'
+export const hostHealthDismissPrefix = 'host-health-dismiss:'
+const limitResumeChoices = new Set<unknown>(['arm', 'cancel', 'dismiss'] satisfies LimitResumeChoice[])
 const chatControlPrefixes = new Map([
   ['retry_queue', queueRetryChatPrefix], ['clear_queue', queueClearChatPrefix], ['archive_chat', archiveChatPrefix], ['delete_chat', deleteChatPrefix],
-  ['compact_chat', compactChatPrefix],
+  ['compact_chat', compactChatPrefix], ['stop_cross_review', stopCrossReviewPrefix], ['retry_stuck_turn', retryStuckTurnPrefix],
+  ['limit_resume', limitResumePrefix], ['stop_background_task', stopBackgroundTaskPrefix], ['stop_coding_worker', stopCodingWorkerPrefix],
+])
+const projectControlPrefixes = new Map([
+  ['set_turn_progress_auto_summary', turnProgressAutoPrefix], ['dismiss_host_notice', hostNoticeDismissPrefix], ['dismiss_host_health_alert', hostHealthDismissPrefix],
 ])
 /** Synthetic chat column of `set_project_hidden`, before the lowercase project ID. */
 export const projectHiddenPrefix = 'project-hidden:'
@@ -341,6 +357,40 @@ export const commands = {
   /** Compacts the context of an idle chat (`RemoteChatContext.canCompact`). */
   compactChat(base: Base, chat: string): RemoteCommand {
     return make(base, compactChatPrefix + chat, 'control', { text: JSON.stringify({ action: 'compact_chat', chat }) })
+  },
+  /** Stops the running cross-review with its current turn (`RemoteCrossReview.canStop`). */
+  stopCrossReview(base: Base, chat: string): RemoteCommand {
+    return make(base, stopCrossReviewPrefix + chat, 'control', { text: JSON.stringify({ action: 'stop_cross_review', chat }) })
+  },
+  /** Interrupts the stuck `turn` and sends its request again (`RemoteChat.canRetryStuckTurn`). */
+  retryStuckTurn(base: Base, chat: string, turn: string): RemoteCommand {
+    return make(base, retryStuckTurnPrefix + chat, 'control', { text: JSON.stringify({ action: 'retry_stuck_turn', chat, digest: turn }) })
+  },
+  /** Arms, cancels or dismisses the continuation of a chat after a usage limit (`RemoteChat.limitResume`). */
+  limitResume(base: Base, chat: string, choice: LimitResumeChoice): RemoteCommand {
+    return make(base, limitResumePrefix + chat, 'control', { text: JSON.stringify({ action: 'limit_resume', chat, input: choice }) })
+  },
+  /** Stops one background task or sub-agent of the chat, or all of them without `taskID`. */
+  stopBackgroundTask(base: Base, chat: string, taskID?: string): RemoteCommand {
+    return make(base, stopBackgroundTaskPrefix + chat, 'control', { text: JSON.stringify({ action: 'stop_background_task', chat, ...(taskID ? { input: taskID } : {}) }) })
+  },
+  /** Stops the chat's running coding worker; its edits stay. */
+  stopCodingWorker(base: Base, chat: string): RemoteCommand {
+    return make(base, stopCodingWorkerPrefix + chat, 'control', { text: JSON.stringify({ action: 'stop_coding_worker', chat }) })
+  },
+  /** Turns the Mac's own summaries of running turns on or off, for all projects. */
+  setTurnProgressAutoSummary(base: Base, enabled: boolean): RemoteCommand {
+    return make(base, turnProgressAutoPrefix + base.project.toLowerCase(), 'control', { text: JSON.stringify({ action: 'set_turn_progress_auto_summary', enabled }) })
+  },
+  /** Clears the Mac's error or warning. `text` is the one the user saw: the Mac keeps a newer one. */
+  dismissHostNotice(base: Base, notice: 'error' | 'warning', text?: string | null): RemoteCommand {
+    return make(base, hostNoticeDismissPrefix + base.project.toLowerCase(), 'control', {
+      text: JSON.stringify({ action: 'dismiss_host_notice', input: notice, ...(text != null ? { digest: text } : {}) }),
+    })
+  },
+  /** Hides the health alert `id` on the web until a newer crash. */
+  dismissHostHealthAlert(base: Base, id: string): RemoteCommand {
+    return make(base, hostHealthDismissPrefix + base.project.toLowerCase(), 'control', { text: JSON.stringify({ action: 'dismiss_host_health_alert', digest: id }) })
   },
   /** Makes `model` the default of new chats: the project's, or every project's when `projectOnly` is false. */
   setDefaultModel(base: Base, model: string, effort: string | null | undefined, projectOnly: boolean): RemoteCommand {
@@ -715,9 +765,9 @@ export function validateCommand(command: RemoteCommand): void {
     if (total > limits.answersTotalBytes) fail('answers size')
   } else if (answers != null) fail('answers')
   if (kind === 'control') {
-    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown, confirmed: unknown, model: unknown, effort: unknown, projectOnly: unknown
+    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown, confirmed: unknown, model: unknown, effort: unknown, projectOnly: unknown, digest: unknown, enabled: unknown
     try {
-      ({ action, input, chat, proposalID, hidden, backupConfig, confirmed, model, effort, projectOnly } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
+      ({ action, input, chat, proposalID, hidden, backupConfig, confirmed, model, effort, projectOnly, digest, enabled } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
     } catch {
       fail('control json')
     }
@@ -737,6 +787,14 @@ export function validateCommand(command: RemoteCommand): void {
       || (effort != null && (typeof effort !== 'string' || utf8Length(effort) > limits.effortBytes)))) fail('default model')
     const chatPrefix = chatControlPrefixes.get(action)
     if (chatPrefix !== undefined && (typeof chat !== 'string' || chat === '' || command.chat !== chatPrefix + chat)) fail('chat control')
+    if (action === 'retry_stuck_turn' && (typeof digest !== 'string' || digest === '' || utf8Length(digest) > limits.turnBytes)) fail('retry stuck turn')
+    if (action === 'limit_resume' && !limitResumeChoices.has(input)) fail('limit resume')
+    if (action === 'stop_background_task' && input !== undefined && (typeof input !== 'string' || input === '' || [...input].length > limits.taskIDLength)) fail('stop task')
+    const projectPrefix = projectControlPrefixes.get(action)
+    if (projectPrefix !== undefined && command.chat !== projectPrefix + command.project.toLowerCase()) fail('project control')
+    if (action === 'set_turn_progress_auto_summary' && typeof enabled !== 'boolean') fail('auto summary')
+    if (action === 'dismiss_host_notice' && ((input !== 'error' && input !== 'warning') || (digest !== undefined && typeof digest !== 'string'))) fail('host notice')
+    if (action === 'dismiss_host_health_alert' && (typeof digest !== 'string' || digest === '')) fail('host health')
     if (action === 'delete_chat' && confirmed !== true) fail('unconfirmed delete')
     if (action === 'refresh_account_limits') {
       const validTarget = input === undefined || (typeof input === 'string' && /^[a-z0-9._-]{1,64}$/i.test(input))

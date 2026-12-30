@@ -18,6 +18,7 @@ import { Icon } from './Icon'
 import { THEMES, type ThemeController } from './theme'
 import { Toolbar } from './Toolbar'
 import { useNow } from './useNow'
+import { reasonTitle, type UnreachableReason } from './useReachability'
 import { VersionInfo } from './VersionInfo'
 
 const connectionText: Record<Connection, StringKey> = {
@@ -35,6 +36,8 @@ interface Props {
   theme: ThemeController
   push?: WebPushController
   connection: Connection
+  /** Why the Mac cannot be reached, when it is known. */
+  reason?: UnreachableReason | null
   error: Bilingual | null
   /** Missing until the first sync, and for an account without a Mac. */
   device: RemoteDevice | undefined
@@ -45,7 +48,7 @@ interface Props {
   onSignOut: () => void
 }
 
-export function SettingsPage({ engine, lang, theme, push, connection, error, device, devices, online, onChooseDevice, onToggleLanguage, onSignOut }: Props) {
+export function SettingsPage({ engine, lang, theme, push, connection, reason = null, error, device, devices, online, onChooseDevice, onToggleLanguage, onSignOut }: Props) {
   const tone = connection === 'connected' ? 'ok' : ['failed', 'signedOut', 'offline'].includes(connection) ? 'bad' : 'wait'
   const remarqOn = useSyncExternalStore(subscribeRemarq, isRemarqEnabled)
   const bridge = useDirectBridge()
@@ -58,6 +61,7 @@ export function SettingsPage({ engine, lang, theme, push, connection, error, dev
     </Row>
   )
   const backupStatus = device?.snapshot.projects.find((project) => project.backupStatus != null)?.backupStatus
+  const autoSummary = device?.snapshot.projects.find((project) => project.turnProgressAutoSummary != null)
   return (
     <section className="page">
       <Toolbar title={s('settings')} />
@@ -127,6 +131,9 @@ export function SettingsPage({ engine, lang, theme, push, connection, error, dev
                 void setRemarqEnabled(!remarqOn)
               }} />
             </Row>
+            {device && autoSummary && (
+              <AutoSummary key={device.id} engine={engine} device={device.id} project={autoSummary.id} online={online} on={autoSummary.turnProgressAutoSummary === true} />
+            )}
           </Group>
 
           {device && backupStatus && <Backups key={device.id} engine={engine} device={device} online={online} status={backupStatus} />}
@@ -134,7 +141,7 @@ export function SettingsPage({ engine, lang, theme, push, connection, error, dev
           <Group title={s('settingsHost')}>
             {device && (
               <Row title={s('host')}>
-                <HostStatus device={device} devices={devices} online={online} onChooseDevice={onChooseDevice} />
+                <HostStatus device={device} devices={devices} online={online} reason={reason} onChooseDevice={onChooseDevice} />
               </Row>
             )}
             <Row title={s('server')} detail={error ? tx(error) : undefined}>
@@ -186,7 +193,7 @@ function DirectSection({ bridge, children }: { bridge: DirectBridge; children: R
 }
 
 /** The Mac this site talks to, with its presence; a picker when the account has several. */
-function HostStatus({ device, devices, online, onChooseDevice }: Pick<Props, 'devices' | 'online' | 'onChooseDevice'> & { device: RemoteDevice }) {
+function HostStatus({ device, devices, online, reason, onChooseDevice }: Pick<Props, 'devices' | 'online' | 'reason' | 'onChooseDevice'> & { device: RemoteDevice }) {
   const now = useNow(30_000, !online)
   const seen = online ? null : formatRelative(device.seen, now)
   return (
@@ -200,7 +207,7 @@ function HostStatus({ device, devices, online, onChooseDevice }: Pick<Props, 'de
       ) : <strong className="ellipsis">{device.name}</strong>}
       <span className="settings-value">
         <span className={'dot ' + (online ? 'ok' : 'off')} aria-hidden="true" />
-        {online ? s('macOnline') : s('macOffline')}
+        {s(online ? 'macOnline' : reason && reason !== 'supabase' ? reasonTitle[reason] : 'macOffline')}
         {seen ? t(` · был в сети ${seen}`, ` · last seen ${seen}`) : ''}
       </span>
     </div>
@@ -232,6 +239,28 @@ function Switch({ label, on, disabled = false, onClick }: { label: string; on: b
   return <button type="button" role="switch" className="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={onClick} />
 }
 
+/** The Mac's own summaries of running turns, for all its projects. */
+function AutoSummary({ engine, device, project, online, on }: { engine: EngineLike | undefined; device: string; project: string; online: boolean; on: boolean }) {
+  const change = useMacCommand(engine)
+  /** The state the user asked for, until the Mac publishes it. */
+  const [wanted, setWanted] = useState<boolean | null>(null)
+  useEffect(() => setWanted(null), [on])
+  const shown = change.failed ? on : wanted ?? on
+  const toggle = () => {
+    uiActions.record({ element: UIElementID.settingsAutoSummaryToggle, action: 'toggle', category: 'navigation', outcome: shown ? 'off' : 'on' })
+    setWanted(!shown)
+    void change.send((owner) => commands.setTurnProgressAutoSummary({ owner, device, project }, !shown))
+  }
+  return (
+    <>
+      <Row title={s('autoSummaryTitle')}>
+        <Switch label={s('autoSummaryTitle')} on={shown} disabled={!engine || !online || change.busy} onClick={toggle} />
+      </Row>
+      {change.failed && <div className="settings-note" role="alert"><span>{s('settingNotChanged')}</span></div>}
+    </>
+  )
+}
+
 /** What the Mac keeps in each place: 5 daily and 2 weekly archives. */
 const backupRetention = 7
 const setCredentialsCommand = '/Applications/Switchboard.app/Contents/MacOS/Switchboard --backup-set-credentials'
@@ -254,7 +283,7 @@ function backupConfigOf(status: RemoteBackupStatus): RemoteBackupConfig {
 const noSubscription = () => () => {}
 
 /** Sends one kind of command and follows it until the Mac takes or refuses it. */
-function useBackupCommand(engine: EngineLike | undefined) {
+function useMacCommand(engine: EngineLike | undefined) {
   const [sending, setSending] = useState(false)
   const [sent, setSent] = useState<string | null>(null)
   const [unsent, setUnsent] = useState(false)
@@ -304,7 +333,7 @@ interface BackupPartProps {
 
 function BackupSummary({ engine, device, project, enabled, status }: BackupPartProps) {
   const now = useNow(30_000)
-  const run = useBackupCommand(engine)
+  const run = useMacCommand(engine)
   const running = status.running || run.busy
   const last = formatRelative(status.lastBackupAt, now)
   const tone = status.lastError || status.remoteStatus === 'error' ? 'bad' : status.running || !last ? 'wait' : 'ok'
@@ -370,7 +399,7 @@ function BackupSettings({ engine, device, project, enabled, online, status }: Ba
   const [draft, setDraft] = useState<RemoteBackupConfig | null>(null)
   /** What was sent last, until the Mac publishes new settings. */
   const [sentKey, setSentKey] = useState<string | null>(null)
-  const save = useBackupCommand(engine)
+  const save = useMacCommand(engine)
   const config = draft ?? stored
   const key = JSON.stringify(normalizeBackupConfig(config))
   const accepted = !save.failed && sentKey === key

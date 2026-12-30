@@ -293,6 +293,24 @@ public struct DirectEventsPacket: Codable, Equatable, Sendable {
     public init(type: String, payload: [String: String]) { self.type = type; self.payload = payload }
 }
 
+/// Why the Mac is about to become unreachable. The last `live` packet on both transports has `kind` = `host_status`.
+public enum RemoteHostStopReason: String, Codable, CaseIterable, Sendable {
+    /// The Mac goes to sleep.
+    case sleep
+    /// The user quits the app.
+    case shutdown
+    /// The user turned this remote access off.
+    case disabled
+    /// The app quits and starts again.
+    case restarting
+
+    public static let packetKind = "host_status"
+    /// `at` is an ISO 8601 date.
+    public func packet(device: String, at: String) -> [String: String] {
+        ["kind": Self.packetKind, "device": device, "reason": rawValue, "at": at]
+    }
+}
+
 // MARK: previews
 
 /// Which addresses a dev server accepts connections on.

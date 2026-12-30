@@ -156,3 +156,31 @@ describe('SettingsPage backups', () => {
     expect(container.querySelector<HTMLInputElement>('.backup-field-bucket input')!.value).toBe('changed-on-mac')
   })
 })
+
+describe('SettingsPage automatic summary', () => {
+  it('follows the Mac, shows the wanted state while it is sent and returns after a refusal', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    setLanguage('en')
+    const engine = new FakeEngine()
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    const show = (value?: boolean) => {
+      const device = makeDevice()
+      if (value !== undefined) device.snapshot.projects[0]!.turnProgressAutoSummary = value
+      return act(async () => root.render(<SettingsPage engine={engine as unknown as EngineLike} lang="en" theme={theme} connection="connected" error={null}
+        device={device} devices={[]} online onChooseDevice={noop} onToggleLanguage={noop} onSignOut={noop} />))
+    }
+    const toggle = () => container.querySelector<HTMLButtonElement>('[aria-label="Automatic summary of long turns"]')
+    await show()
+    expect(toggle()).toBeNull()
+    await show(true)
+    await act(async () => toggle()!.click())
+    expect(JSON.parse(engine.state.commands[0]!.text)).toEqual({ action: 'set_turn_progress_auto_summary', enabled: false })
+    expect([toggle()!.getAttribute('aria-checked'), toggle()!.disabled]).toEqual(['false', true])
+    await act(async () => engine.settle('rejected'))
+    expect([toggle()!.getAttribute('aria-checked'), toggle()!.disabled]).toEqual(['true', false])
+    expect(container.textContent).toContain('The Mac did not change the setting.')
+    act(() => root.unmount())
+    container.remove()
+  })
+})

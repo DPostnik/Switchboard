@@ -250,7 +250,7 @@ public enum LocalHistory {
         }.first
         var messages: [TranscriptItem] = light.items.compactMap { entry in
             let kind = entry.presentation?.kind ?? entry.kind
-            guard kind == "user" || kind == "assistant" else { return nil }
+            guard RemoteTurnHistory.isMessage(kind: kind) else { return nil }
             var item = TranscriptItem(id: entry.id, kind: kind, text: "",
                                       timing: entry.presentation?.timing,
                                       origin: entry.presentation?.origin,

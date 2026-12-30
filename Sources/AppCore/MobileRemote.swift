@@ -268,8 +268,58 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     /// What the user settled within the last hour, the newest first; at most `RemoteRecentDoneItem.snapshotLimit` in all
     /// projects together. Entries of no known project are on the first one. Nil when none or on older hosts.
     public var recentDone: [RemoteRecentDoneItem]?
+    /// The Mac summarizes the progress of running turns on its own; on the first shared project like `accountLimits`, and
+    /// changed with `RemoteControl.setTurnProgressAutoSummary`. Nil on older hosts.
+    public var turnProgressAutoSummary: Bool?
+    /// The error and warning the Mac's window shows now, on the first shared project; nil when none or on older hosts.
+    public var hostNotices: RemoteHostNotices?
+    /// Repeated crashes of a macOS service, on the first shared project; nil when none, after the web dismissed it, or on older hosts.
+    public var hostHealthAlert: RemoteHostHealthAlert?
     public init(id: String, name: String, canCreateChat: Bool? = nil) {
         self.id = id; self.name = name; self.canCreateChat = canCreateChat
+    }
+}
+/// What the Mac's window reports outside the chats. `RemoteControl.dismissHostNotice` clears one of them.
+public struct RemoteHostNotices: Codable, Sendable, Equatable {
+    public static let textLimit = 500
+    public var error: String?
+    public var warning: String?
+    /// Nil when there is nothing to show.
+    public init?(error: String?, warning: String?) {
+        self.error = Self.clip(error); self.warning = Self.clip(warning)
+        if self.error == nil, self.warning == nil { return nil }
+    }
+    /// The published form of a notice, which a dismissal is compared with.
+    public static func clip(_ text: String?) -> String? {
+        guard let text, !text.isEmpty else { return nil }
+        return String(CodingWorkerRedaction.redact(text).prefix(textLimit))
+    }
+}
+/// Mirrors `HostHealthAlert`. The client writes its own localized text.
+public struct RemoteHostHealthAlert: Codable, Identifiable, Sendable, Equatable {
+    /// `HostHealthAlert.eventID`, the `digest` of `RemoteControl.dismissHostHealthAlert`.
+    public var id: String
+    public var crashCount: Int
+    public var threshold: Int
+    /// ISO 8601.
+    public var latestCrashAt: String
+    public var latestReportName: String
+    public var lastFixture: String?
+    public init(_ alert: HostHealthAlert, formatDate: (Date) -> String) {
+        id = alert.eventID; crashCount = alert.crashCount; threshold = alert.threshold
+        latestCrashAt = formatDate(alert.latestCrashAt); latestReportName = alert.latestReportName; lastFixture = alert.lastFixture
+    }
+}
+/// The offer to continue a chat after a usage limit resets (`LimitResume`).
+public struct RemoteLimitResume: Codable, Sendable, Equatable {
+    /// ISO 8601. The reset the continuation waits for; nil when the Mac does not know it.
+    public var resetsAt: String?
+    /// ISO 8601. When the continuation goes out; nil until the user arms it.
+    public var continueAt: String?
+    /// The Mac accepts `RemoteControl.limitResume` with `arm` now.
+    public var canArm: Bool
+    public init(resetsAt: String? = nil, continueAt: String? = nil, canArm: Bool) {
+        self.resetsAt = resetsAt; self.continueAt = continueAt; self.canArm = canArm
     }
 }
 /// One settled entry of the Mac's "Done" page.
@@ -920,6 +970,12 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var totalMessages: Int?
     /// Thinking, actions and plans of the turns that `messages` belong to; nil when none or on older hosts.
     public var turnSummaries: [RemoteTurnSummary]?
+    /// True when the running turn is stuck and the Mac accepts `RemoteControl.retryStuckTurn` for it now; nil otherwise.
+    public var canRetryStuckTurn: Bool?
+    /// Set while the idle chat stopped on a usage limit; nil otherwise and on older hosts.
+    public var limitResume: RemoteLimitResume?
+    /// The chat's latest coding workers, newest first; nil when none or on older hosts.
+    public var codingWorkers: [RemoteCodingWorker]?
     public static let activityLimit = 160
     public init(id: String, project: String, title: String, running: Bool, messages: [RemoteMessage], approvals: [RemoteApproval], turn: String? = nil) { self.id = id; self.project = project; self.title = title; self.running = running; self.messages = messages; self.approvals = approvals; self.turn = turn; supportsPhotos = true }
     public static var readOnlyNotice: String {
@@ -929,9 +985,10 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
 }
 extension RemoteChat {
     /// Agent messages that end a reply: the last one before the user's next message, or the chat's last one once the
-    /// turn is over. Only these get Copy and Share; the agent's progress notes in between do not.
+    /// turn is over. Only these get Copy and Share; the agent's progress notes in between and a model refusal do not.
     public var answerEnds: Set<String> {
         var ends = Set<String>()
+        let messages = messages.filter { $0.role != "refusal" }
         for (index, message) in messages.enumerated() where message.role != "user" {
             let next = messages.index(after: index)
             if next < messages.endIndex ? messages[next].role == "user" : !running { ends.insert(message.id) }
@@ -954,7 +1011,8 @@ extension RemoteChat {
                 merged.duration = duration
                 return merged
             }
-            var message = RemoteMessage(id: row.id, role: row.role, text: row.text, origin: row.origin ?? live?.origin, at: at, duration: duration)
+            // The table has no refusal role, so only the snapshot names it.
+            var message = RemoteMessage(id: row.id, role: live?.role ?? row.role, text: row.text, origin: row.origin ?? live?.origin, at: at, duration: duration)
             message.truncated = row.truncated
             message.images = row.images ?? live?.images
             message.imageError = live?.imageError ?? row.imageError
@@ -1038,7 +1096,7 @@ public struct RemoteCompactionMarker: Codable, Identifiable, Sendable, Equatable
         var markers: [RemoteCompactionMarker] = [], message: String?
         for item in items {
             switch item.kind {
-            case "user", "assistant": message = item.id
+            case _ where RemoteTurnHistory.isMessage(item): message = item.id
             case "compaction":
                 markers.append(.init(id: item.id, afterMessageID: message, before: item.compaction?.before, after: item.compaction?.after,
                                      trigger: item.compaction?.trigger, inProgress: item.phase == "inProgress" ? true : nil))
@@ -1200,9 +1258,11 @@ public struct RemoteCrossReview: Codable, Sendable, Equatable {
     public var pauseReason: String?
     public var finalSummary: String?
     public var resumable: Bool
+    /// The Mac accepts `RemoteControl.stopCrossReview` now; nil otherwise and on older hosts.
+    public var canStop: Bool?
     public var rounds: [Round]
 
-    public init(state: CrossReviewState, formatDate: (Date) -> String, modelTitle: (String) -> String) {
+    public init(state: CrossReviewState, canStop: Bool = false, formatDate: (Date) -> String, modelTitle: (String) -> String) {
         func mapStage(_ stage: CrossReviewStage) -> Stage {
             Stage(
                 kind: stage.kind.rawValue,
@@ -1233,6 +1293,7 @@ public struct RemoteCrossReview: Codable, Sendable, Equatable {
         self.pauseReason = state.pauseReason.map { String($0.prefix(CrossReviewState.maxErrorChars)) }
         self.finalSummary = state.finalSummary.map { String($0.prefix(CrossReviewState.maxSummaryChars)) }
         self.resumable = state.isResumable
+        self.canStop = canStop ? true : nil
         self.rounds = state.rounds.map { round in
             Round(
                 number: round.number,
@@ -1279,6 +1340,7 @@ public struct RemoteMessage: Codable, Identifiable, Sendable, Equatable {
     /// Phone history keeps at most this many characters per message.
     public static let textLimit = 2000
     public var id: String
+    /// `user`, `assistant` or `refusal` (the model declined to answer).
     public var role: String
     public var text: String
     /// Set when the Mac cut the message at `textLimit`; absent on older hosts.
@@ -1326,27 +1388,24 @@ public struct RemoteMessage: Codable, Identifiable, Sendable, Equatable {
             turnStartByID[runningTurnID] = runningSince
         }
         return messages.enumerated().map { index, item in
-            if item.kind == "assistant" {
+            if item.kind != "user" {
                 let date = item.timing?.completedAt ?? item.createdAt
                 return (date.map(formatDate), item.timing?.resolvedDurationSeconds)
             }
-            if item.kind == "user" {
-                var nextTurnStart: Date?
-                var cursor = index + 1
-                while cursor < messages.count && messages[cursor].kind != "user" {
-                    if let startedAt = messages[cursor].timing?.startedAt {
-                        nextTurnStart = startedAt
-                        break
-                    }
-                    cursor += 1
+            var nextTurnStart: Date?
+            var cursor = index + 1
+            while cursor < messages.count && messages[cursor].kind != "user" {
+                if let startedAt = messages[cursor].timing?.startedAt {
+                    nextTurnStart = startedAt
+                    break
                 }
-                let date = item.createdAt
-                    ?? item.turnID.flatMap { turnStartByID[$0] }
-                    ?? nextTurnStart
-                    ?? (running && index == messages.count - 1 ? runningSince : nil)
-                return (date.map(formatDate), nil)
+                cursor += 1
             }
-            return (nil, nil)
+            let date = item.createdAt
+                ?? item.turnID.flatMap { turnStartByID[$0] }
+                ?? nextTurnStart
+                ?? (running && index == messages.count - 1 ? runningSince : nil)
+            return (date.map(formatDate), nil)
         }
     }
     private static let orderedListRegex = try! NSRegularExpression(pattern: #"\d{1,3}[.)] "#)
@@ -3157,9 +3216,49 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.backupConfigChatPrefix, kind: controlKind,
                     text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
     }
+    /// Stops the chat's running `/cross-review` (`RemoteCrossReview.canStop`) with its current turn.
+    public static func stopCrossReview(owner: String, device: String, project: String, chat: String) throws -> Self {
+        try chatControl(RemoteControl.stopCrossReview, prefix: RemoteControl.stopCrossReviewPrefix, owner: owner, device: device, project: project, chat: chat)
+    }
+    /// Interrupts the stuck `turn` and sends its request again (`RemoteChat.canRetryStuckTurn`).
+    public static func retryStuckTurn(owner: String, device: String, project: String, chat: String, turn: String) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.retryStuckTurn, digest: turn, chat: chat), column: RemoteControl.retryStuckTurnPrefix + chat,
+                    owner: owner, device: device, project: project)
+    }
+    /// `choice` is one of `RemoteControl.limitResumeChoices`.
+    public static func limitResume(owner: String, device: String, project: String, chat: String, choice: String) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.limitResume, input: choice, chat: chat), column: RemoteControl.limitResumePrefix + chat,
+                    owner: owner, device: device, project: project)
+    }
+    /// Stops one background task or sub-agent of the chat, or all of them without `task`.
+    public static func stopBackgroundTask(owner: String, device: String, project: String, chat: String, task: String? = nil) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.stopBackgroundTask, input: task, chat: chat), column: RemoteControl.stopBackgroundTaskPrefix + chat,
+                    owner: owner, device: device, project: project)
+    }
+    /// Stops the chat's running coding worker; its edits stay.
+    public static func stopCodingWorker(owner: String, device: String, project: String, chat: String) throws -> Self {
+        try chatControl(RemoteControl.stopCodingWorker, prefix: RemoteControl.stopCodingWorkerPrefix, owner: owner, device: device, project: project, chat: chat)
+    }
+    /// Turns the Mac's own summaries of running turns on or off, for all projects.
+    public static func setTurnProgressAutoSummary(owner: String, device: String, project: String, enabled: Bool) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.setTurnProgressAutoSummary, enabled: enabled),
+                    column: RemoteControl.turnProgressAutoSummaryPrefix + project.lowercased(), owner: owner, device: device, project: project)
+    }
+    /// Clears the Mac's `error` or `warning`; `text` is the one the user saw in `RemoteHostNotices`.
+    public static func dismissHostNotice(owner: String, device: String, project: String, notice: String, text: String?) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.dismissHostNotice, digest: text, input: notice),
+                    column: RemoteControl.dismissHostNoticePrefix + project.lowercased(), owner: owner, device: device, project: project)
+    }
+    /// Hides the alert `id` (`RemoteHostHealthAlert.id`) on the web until a newer crash.
+    public static func dismissHostHealthAlert(owner: String, device: String, project: String, id: String) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.dismissHostHealthAlert, digest: id),
+                    column: RemoteControl.dismissHostHealthAlertPrefix + project.lowercased(), owner: owner, device: device, project: project)
+    }
+    private static func control(_ control: RemoteControl, column: String, owner: String, device: String, project: String) throws -> Self {
+        Self(owner: owner, device: device, project: project, chat: column, kind: controlKind, text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
+    }
     private static func chatControl(_ action: String, prefix: String, owner: String, device: String, project: String, chat: String) throws -> Self {
-        Self(owner: owner, device: device, project: project, chat: prefix + chat, kind: controlKind,
-             text: String(decoding: try JSONEncoder().encode(RemoteControl(action: action, chat: chat)), as: UTF8.self))
+        try control(RemoteControl(action: action, chat: chat), column: prefix + chat, owner: owner, device: device, project: project)
     }
     public static func uiActions(owner: String, device: String, project: String, session: String, events: [RemoteUIActionEvent]) throws -> Self {
         guard !session.isEmpty, session.utf8.count <= UIActionEvent.maxTokenBytes,
@@ -3294,6 +3393,26 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
                 guard chat == RemoteControl.defaultModelPrefix + project.lowercased(), control.projectOnly != nil,
                       let model = control.model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, model.utf8.count <= Self.modelBytes,
                       (control.effort?.utf8.count ?? 0) <= Self.effortBytes else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.stopCrossReview:
+                try requireChat(control, prefix: RemoteControl.stopCrossReviewPrefix)
+            case RemoteControl.stopCodingWorker:
+                try requireChat(control, prefix: RemoteControl.stopCodingWorkerPrefix)
+            case RemoteControl.retryStuckTurn:
+                try requireChat(control, prefix: RemoteControl.retryStuckTurnPrefix)
+                guard let turn = control.digest, !turn.isEmpty, turn.utf8.count <= 500 else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.limitResume:
+                try requireChat(control, prefix: RemoteControl.limitResumePrefix)
+                guard let choice = control.input, RemoteControl.limitResumeChoices.contains(choice) else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.stopBackgroundTask:
+                try requireChat(control, prefix: RemoteControl.stopBackgroundTaskPrefix)
+                guard (control.input?.count ?? 0) <= 200 else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.setTurnProgressAutoSummary:
+                guard control.enabled != nil, chat == RemoteControl.turnProgressAutoSummaryPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.dismissHostNotice:
+                guard let notice = control.input, [RemoteControl.errorNotice, RemoteControl.warningNotice].contains(notice),
+                      chat == RemoteControl.dismissHostNoticePrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.dismissHostHealthAlert:
+                guard control.digest?.isEmpty == false, chat == RemoteControl.dismissHostHealthAlertPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
             default: break
             }
             guard approval == nil, turn == nil, (photos ?? []).isEmpty, settings == nil else { throw RemoteFailure.invalidCommand }
@@ -3314,6 +3433,9 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
                 try expected.validate()
             }
         } else if settings != nil { throw RemoteFailure.invalidCommand }
+    }
+    private func requireChat(_ control: RemoteControl, prefix: String) throws {
+        guard let target = control.chat, !target.isEmpty, chat == prefix + target else { throw RemoteFailure.invalidCommand }
     }
     /// Where the web composer placed photo N (from 1) inside the text.
     private static let photoMarker = try? NSRegularExpression(pattern: #"\[((?:Фото|Image) #?(\d+))\]"#)
@@ -3506,6 +3628,41 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let setDefaultModel = "set_default_model"
     /// Synthetic chat column prefix (`default-model:<lowercase project ID>`).
     public static let defaultModelPrefix = "default-model:"
+    /// Stops the running cross-review of `chat`, whether its author or its reviewer works.
+    public static let stopCrossReview = "stop_cross_review"
+    /// Synthetic chat column prefix (`cross-review-stop:<chatID>`).
+    public static let stopCrossReviewPrefix = "cross-review-stop:"
+    /// Interrupts the stuck turn of `chat` and sends its request again; `digest` is the turn the user saw.
+    public static let retryStuckTurn = "retry_stuck_turn"
+    /// Synthetic chat column prefix (`retry-stuck-turn:<chatID>`).
+    public static let retryStuckTurnPrefix = "retry-stuck-turn:"
+    /// `input` arms, cancels or dismisses the continuation of `chat` after a usage limit.
+    public static let limitResume = "limit_resume"
+    /// Synthetic chat column prefix (`limit-resume:<chatID>`).
+    public static let limitResumePrefix = "limit-resume:"
+    public static let armLimitResume = "arm", cancelLimitResume = "cancel", dismissLimitResume = "dismiss"
+    public static let limitResumeChoices = [armLimitResume, cancelLimitResume, dismissLimitResume]
+    /// Stops the background task or sub-agent `input` of `chat`; without `input` all of them.
+    public static let stopBackgroundTask = "stop_background_task"
+    /// Synthetic chat column prefix (`stop-task:<chatID>`).
+    public static let stopBackgroundTaskPrefix = "stop-task:"
+    /// Stops the running coding worker of `chat`.
+    public static let stopCodingWorker = "stop_coding_worker"
+    /// Synthetic chat column prefix (`stop-coding-worker:<chatID>`).
+    public static let stopCodingWorkerPrefix = "stop-coding-worker:"
+    /// Turns automatic turn summaries on or off (`enabled`).
+    public static let setTurnProgressAutoSummary = "set_turn_progress_auto_summary"
+    /// Synthetic chat column prefix (`turn-progress-auto:<lowercase project ID>`).
+    public static let turnProgressAutoSummaryPrefix = "turn-progress-auto:"
+    /// Clears the Mac's notice `input`; `digest` is the text the user saw.
+    public static let dismissHostNotice = "dismiss_host_notice"
+    /// Synthetic chat column prefix (`host-notice-dismiss:<lowercase project ID>`).
+    public static let dismissHostNoticePrefix = "host-notice-dismiss:"
+    public static let errorNotice = "error", warningNotice = "warning"
+    /// Hides the health alert `digest` on the web.
+    public static let dismissHostHealthAlert = "dismiss_host_health_alert"
+    /// Synthetic chat column prefix (`host-health-dismiss:<lowercase project ID>`).
+    public static let dismissHostHealthAlertPrefix = "host-health-dismiss:"
     public var action: String
     public var job: String?
     public var card: String?
@@ -3516,7 +3673,7 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var request: String?
     /// `AutonomyBacklogWorkItem.itemKey`.
     public var itemKey: String?
-    /// Target chat ID for `presence_heartbeat`, `set_idle_takeover_opt_out`, `dismiss_chat_waiting`, `answer_chat_question`, `retry_queue`, `clear_queue`, `archive_chat`, `compact_chat`, or `delete_chat`; the replaced chat for `start_coordinator`.
+    /// Target chat ID for `presence_heartbeat`, `set_idle_takeover_opt_out`, `dismiss_chat_waiting`, `answer_chat_question`, `retry_queue`, `clear_queue`, `archive_chat`, `compact_chat`, `delete_chat`, `stop_cross_review`, `retry_stuck_turn`, `limit_resume`, `stop_background_task`, or `stop_coding_worker`; the replaced chat for `start_coordinator`.
     public var chat: String?
     /// True when the remote user is actively typing in `chat`.
     public var typing: Bool?
@@ -3544,8 +3701,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var model: String?
     public var effort: String?
     public var projectOnly: Bool?
-    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil, confirmed: Bool? = nil, bodyLoaded: Bool? = nil, model: String? = nil, effort: String? = nil, projectOnly: Bool? = nil) {
-        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.resolved = resolved; self.events = events; self.eventID = eventID; self.answers = answers; self.proposalID = proposalID; self.hidden = hidden; self.backupConfig = backupConfig; self.confirmed = confirmed; self.bodyLoaded = bodyLoaded; self.model = model; self.effort = effort; self.projectOnly = projectOnly
+    /// New state for `set_turn_progress_auto_summary`.
+    public var enabled: Bool?
+    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil, confirmed: Bool? = nil, bodyLoaded: Bool? = nil, model: String? = nil, effort: String? = nil, projectOnly: Bool? = nil, enabled: Bool? = nil) {
+        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.resolved = resolved; self.events = events; self.eventID = eventID; self.answers = answers; self.proposalID = proposalID; self.hidden = hidden; self.backupConfig = backupConfig; self.confirmed = confirmed; self.bodyLoaded = bodyLoaded; self.model = model; self.effort = effort; self.projectOnly = projectOnly; self.enabled = enabled
     }
 }
 public enum RemoteFailure: Error, LocalizedError {

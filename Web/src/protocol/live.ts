@@ -3,7 +3,7 @@
 // the text (`at`, in UTF-16 units) and its `run`; a newer run repeats a message from the start or begins the next one.
 import { isUUID } from './commands'
 import type { TranscriptMessage } from './messages'
-import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBackgroundTask, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCompactionMarker, RemoteMessage, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSidebarChat, RemoteSkillItem, RemoteSkillsList, RemoteSubagent, RemoteTurnActionStep, RemoteTurnDetail, RemoteTurnDetailSection, RemoteTurnSummary, RemoteWorkDetail, WebMessage } from './types'
+import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBackgroundTask, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCodingWorker, RemoteCompactionMarker, RemoteMessage, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSidebarChat, RemoteSkillItem, RemoteSkillsList, RemoteSubagent, RemoteTurnActionStep, RemoteTurnDetail, RemoteTurnDetailSection, RemoteTurnSummary, RemoteWorkDetail, RemoteWorkDetailTarget, WebMessage } from './types'
 
 interface LivePart {
   at: number
@@ -29,11 +29,15 @@ export interface LiveActivity {
   at?: string | null
   /** ISO 8601 timestamp when the turn became stalled; absent or empty when not stalled. */
   stalledSince?: string | null
+  /** The Mac accepts `commands.retryStuckTurn` for this turn; absent on older hosts. */
+  canRetryStuckTurn?: boolean
 }
 
 export interface LiveWork {
   subagents: RemoteSubagent[]
   backgroundTasks: RemoteBackgroundTask[]
+  /** Absent when there are none. */
+  codingWorkers?: RemoteCodingWorker[]
 }
 
 export interface LiveWorkPacket extends LiveWork {
@@ -48,7 +52,7 @@ export interface LiveWorkDetailPacket {
   chat: string
   phone: string
   req: string
-  target: 'subagent' | 'task'
+  target: RemoteWorkDetailTarget
   id: string
   detail: RemoteWorkDetail
 }
@@ -139,6 +143,16 @@ export interface LiveTurnDetailPacket {
   detail: RemoteTurnDetail
 }
 
+export type HostStopReason = 'sleep' | 'shutdown' | 'disabled' | 'restarting'
+
+/** The last packet of a Mac that is about to become unreachable. */
+export interface LiveHostStatusPacket {
+  kind: 'host_status'
+  device: string
+  reason: HostStopReason
+  at: string
+}
+
 export type LivePacket =
   | LiveTextPacket
   | (LiveActivity & { kind: 'activity'; device: string; chat: string })
@@ -153,6 +167,7 @@ export type LivePacket =
   | LiveOverviewCardBodyPacket
   | LiveChatHistoryPacket
   | LiveTurnDetailPacket
+  | LiveHostStatusPacket
 
 export interface LiveText {
   message: string
@@ -373,11 +388,19 @@ function parseHistory(kind: 'chat_history' | 'turn_detail', payload: Fields): Li
   }
 }
 
+const hostStopReasons = new Set<unknown>(['sleep', 'shutdown', 'disabled', 'restarting'] satisfies HostStopReason[])
+
+function parseHostStatus({ device, reason, at }: Fields): LiveHostStatusPacket | null {
+  if (typeof device !== 'string' || !isUUID(device) || !hostStopReasons.has(reason)) return null
+  return { kind: 'host_status', device: device.toLowerCase(), reason: reason as HostStopReason, at: typeof at === 'string' ? at : '' }
+}
+
 /** Parses a `live` broadcast of the Mac; malformed or unknown payloads return null. */
 export function parseLivePacket(payload: unknown): LivePacket | null {
   if (!payload || typeof payload !== 'object') return null
   const fields = payload as Record<string, unknown>
   // These do not belong to a chat on the list.
+  if (fields.kind === 'host_status') return parseHostStatus(fields)
   if (fields.kind === 'skills_list') return parseSkills(fields)
   if (fields.kind === 'project_chats') return parseProjectChats(fields)
   if (fields.kind === 'archive_list' || fields.kind === 'archive_chat') return parseArchive(fields.kind, fields)
@@ -390,11 +413,12 @@ export function parseLivePacket(payload: unknown): LivePacket | null {
     if (typeof data !== 'string' || data.length > maxLiveJSONBytes) return null
     if (data === '') return { kind, ...targetChat, subagents: [], backgroundTasks: [] }
     try {
-      const parsed = JSON.parse(data) as { subagents?: unknown; backgroundTasks?: unknown }
+      const parsed = JSON.parse(data) as { subagents?: unknown; backgroundTasks?: unknown; codingWorkers?: unknown }
       if (!parsed || typeof parsed !== 'object') return null
       const subagents = Array.isArray(parsed.subagents) ? parsed.subagents as RemoteSubagent[] : []
       const backgroundTasks = Array.isArray(parsed.backgroundTasks) ? parsed.backgroundTasks as RemoteBackgroundTask[] : []
-      return { kind, ...targetChat, subagents, backgroundTasks }
+      const codingWorkers = Array.isArray(parsed.codingWorkers) ? parsed.codingWorkers as RemoteCodingWorker[] : []
+      return { kind, ...targetChat, subagents, backgroundTasks, ...(codingWorkers.length ? { codingWorkers } : {}) }
     } catch {
       return null
     }
@@ -408,20 +432,21 @@ export function parseLivePacket(payload: unknown): LivePacket | null {
       if (!detail || typeof detail !== 'object') return null
       const reply = { ...targetChat, phone: phone.toLowerCase(), req, id, detail }
       if (kind === 'queue_detail') return { kind, ...reply }
-      return target === 'subagent' || target === 'task' ? { kind, ...reply, target } : null
+      return target === 'subagent' || target === 'task' || target === 'coding_worker' ? { kind, ...reply, target } : null
     } catch {
       return null
     }
   }
   if (typeof text !== 'string') return null
   if (kind === 'activity') {
-    const { stalledSince } = payload as Record<string, unknown>
+    const { stalledSince, canRetryStuckTurn } = payload as Record<string, unknown>
     return {
       kind, ...targetChat, text,
       turn: typeof turn === 'string' ? turn : '',
       tool: typeof tool === 'string' ? tool : '',
       ...(typeof at === 'string' && at ? { at } : {}),
       ...(typeof stalledSince === 'string' ? { stalledSince: stalledSince || null } : {}),
+      ...(typeof canRetryStuckTurn === 'string' ? { canRetryStuckTurn: canRetryStuckTurn === '1' } : {}),
     }
   }
   const place = Number(at)
@@ -508,16 +533,18 @@ export function withLiveActivity(chat: RemoteChat, activity: LiveActivity | null
     activity: activity.text || null,
     ...(activity.at ? { lastActivityAt: activity.at } : {}),
     ...(activity.stalledSince !== undefined ? { stalledSince: activity.stalledSince } : {}),
+    ...(activity.canRetryStuckTurn !== undefined ? { canRetryStuckTurn: activity.canRetryStuckTurn } : {}),
     ...(chat.progress ? { progress: { ...chat.progress, activeTool: activity.tool || null } } : {}),
   }
 }
 
-/** Applies frequent live sub-agent and background-task progress over the database snapshot copy. */
+/** Applies frequent live progress of sub-agents, background tasks and coding workers over the database snapshot copy. */
 export function withLiveWork(chat: RemoteChat, work: LiveWork | null | undefined): RemoteChat {
   if (!work) return chat
   return {
     ...chat,
     subagents: work.subagents.length > 0 ? work.subagents : null,
     backgroundTasks: work.backgroundTasks.length > 0 ? work.backgroundTasks : null,
+    codingWorkers: work.codingWorkers?.length ? work.codingWorkers : null,
   }
 }

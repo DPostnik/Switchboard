@@ -16,6 +16,8 @@ import type { RemoteCommand, RemoteDevice, RemoteSnapshotDelta, WebMessage, WebM
 const chunkTimeoutMs = 120_000
 /** The Mac waits 3 s for the bridge; the rest is for the way there and back. */
 const openTimeoutMs = 8000
+/** The browser reports this for every broken or refused connection. */
+const abnormalClose = 1006
 /** A restart takes seconds; after this the Mac counts as unreachable. Equal to `restartLimit` of the restart banner. */
 export const directRestartLimitMs = 60_000
 /** Keeps the request line well below the server's 16 KB of headers. */
@@ -140,7 +142,8 @@ export class DirectTailscaleTransport implements RemoteTransport {
         this.options.onProtocolMismatch(result.serverVersion)
         throw new RemoteError('setup')
       case 'error':
-        throw new RemoteError('request')
+        this.handlers?.linkLost?.({ httpStatus: result.httpStatus ?? 0 })
+        throw new RemoteError('request', result.httpStatus, result.reason)
       case 'ok': {
         const { webBuildId, bridgeState, versionStatus = null, bridges = [] } = result.bootstrap
         this.updateBridge({ bridgeState, versionStatus, bridges })
@@ -463,6 +466,9 @@ export class DirectTailscaleTransport implements RemoteTransport {
       originToken: credentials.originToken,
       onRevoked: () => this.revoke(),
       onServiceRestart: () => this.beginRestart(),
+      onClosed: (code) => {
+        if (code !== abnormalClose) handlers.linkLost?.({ closeCode: code })
+      },
       onPacket: (type, payload) => this.receive(type, payload),
       onStatus: (status) => {
         if (status === 'connected') {

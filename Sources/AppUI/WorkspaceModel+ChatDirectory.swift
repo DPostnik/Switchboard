@@ -171,7 +171,7 @@ import AgentContract
             let messages: [TranscriptItem]
             if let cached = directoryHistoryCache[chat.id], cached.updated == chat.updated { messages = cached.messages }
             else {
-                messages = (try? await store.recentMessages(conversationID: chat.id, limit: ChatDirectory.messageCount)) ?? []
+                messages = ((try? await store.recentMessages(conversationID: chat.id, limit: ChatDirectory.messageCount)) ?? []).filter { $0.kind != "refusal" }
                 directoryHistoryCache[chat.id] = (chat.updated, messages)
             }
             let running = isChatWorking(chat.id)

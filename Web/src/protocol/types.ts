@@ -118,6 +118,27 @@ export interface RemoteProject {
   activePlans?: RemoteHandoffPlan[] | null
   /** What the user settled within the last hour, the newest first; absent when none or on older hosts. */
   recentDone?: RemoteRecentDoneItem[] | null
+  /** The Mac summarizes the progress of running turns on its own; on the first shared project, absent on older hosts. */
+  turnProgressAutoSummary?: boolean | null
+  /** What the Mac's window reports outside the chats, on the first shared project; absent when nothing or on older hosts. */
+  hostNotices?: RemoteHostNotices | null
+  /** Repeated crashes of a macOS service, on the first shared project; absent when none, after a dismissal or on older hosts. */
+  hostHealthAlert?: RemoteHostHealthAlert | null
+}
+
+export interface RemoteHostNotices {
+  error?: string | null
+  warning?: string | null
+}
+
+export interface RemoteHostHealthAlert {
+  id: string
+  crashCount: number
+  threshold: number
+  /** ISO 8601. */
+  latestCrashAt: string
+  latestReportName: string
+  lastFixture?: string | null
 }
 
 /** One settled entry of the Mac's "Done" page. */
@@ -483,9 +504,12 @@ export interface RemoteImage {
 /** Who wrote a user message; absent means the user or an older Mac app. */
 export type MessageOrigin = 'user' | 'coordinator' | 'coordinatorAutoReply' | 'system'
 
+/** `refusal`: the model declined to answer. */
+export type MessageRole = 'user' | 'assistant' | 'refusal' | (string & {})
+
 export interface RemoteMessage {
   id: string
-  role: string
+  role: MessageRole
   text: string
   truncated?: boolean | null
   images?: RemoteImage[] | null
@@ -829,6 +853,8 @@ export interface RemoteCrossReview {
   pauseReason?: string | null
   finalSummary?: string | null
   resumable: boolean
+  /** The Mac accepts `commands.stopCrossReview` now; absent otherwise and on older hosts. */
+  canStop?: boolean | null
   rounds: RemoteCrossReviewRound[]
 }
 
@@ -1081,7 +1107,49 @@ export interface RemoteWorkDetail {
   outputError?: string | null
   truncated?: boolean | null
   notFound?: boolean | null
+  /** Coding workers only, like the three below: `git diff --stat` of the workspace after the run. */
+  diffStat?: string | null
+  /** `git status --short` lines of the workspace after the run. */
+  changedFiles?: string[] | null
+  error?: string | null
+  verificationStatus?: RemoteCodingWorkerVerification | (string & {}) | null
 }
+
+export type RemoteWorkDetailTarget = 'subagent' | 'task' | 'coding_worker'
+
+export type RemoteCodingWorkerStatus =
+  | 'running' | 'completed' | 'blocked' | 'max_turns' | 'timed_out' | 'cancelled' | 'rate_limited' | 'auth_error' | 'failed'
+export type RemoteCodingWorkerVerification = 'passed' | 'passed_then_modified' | 'failed' | 'in_flight' | 'ran_unverified' | 'not_run'
+
+/** One coding worker run without its steps and result, which `work_detail` brings. */
+export interface RemoteCodingWorker {
+  id: string
+  goal: string
+  model: string
+  effort: string
+  status: RemoteCodingWorkerStatus | (string & {})
+  currentTurn: number
+  maxTurns: number
+  activity?: string | null
+  startedAt: string
+  finishedAt?: string | null
+  changedFilesCount?: number | null
+  error?: string | null
+  /** Absent when unknown. */
+  verificationStatus?: RemoteCodingWorkerVerification | (string & {}) | null
+}
+
+/** The offer to continue a chat after a usage limit resets. */
+export interface RemoteLimitResume {
+  /** ISO 8601; absent when the Mac does not know the reset time. */
+  resetsAt?: string | null
+  /** ISO 8601 time of the scheduled continuation; absent until the user arms it. */
+  continueAt?: string | null
+  /** The Mac accepts `commands.limitResume` with `arm` now. */
+  canArm: boolean
+}
+
+export type LimitResumeChoice = 'arm' | 'cancel' | 'dismiss'
 
 /** Why a chat's queue does not move (`QueueWaitReasonCode` on the Mac); a newer Mac may send other codes. */
 export type QueueWaitReasonCode =
@@ -1109,6 +1177,8 @@ export interface RemoteChat {
   lastActivityAt?: string | null
   /** ISO 8601 timestamp when the running turn became stalled on the Mac; absent when progressing, idle, or on older hosts. */
   stalledSince?: string | null
+  /** The running turn is stuck and the Mac accepts `commands.retryStuckTurn` for it now. */
+  canRetryStuckTurn?: boolean | null
   interactions?: RemoteInteraction[] | null
   queue?: RemoteQueuedMessage[] | null
   queueCount?: number | null
@@ -1164,6 +1234,10 @@ export interface RemoteChat {
   subagents?: RemoteSubagent[] | null
   /** Compact current state of background tasks in this chat; absent when empty or on older hosts. */
   backgroundTasks?: RemoteBackgroundTask[] | null
+  /** The latest coding workers of this chat, newest first; absent when none or on older hosts. */
+  codingWorkers?: RemoteCodingWorker[] | null
+  /** Set while the idle chat stopped on a usage limit; absent otherwise and on older hosts. */
+  limitResume?: RemoteLimitResume | null
   /** Absent on older hosts. */
   state?: RemoteChatState | null
   /** The Mac accepts `commands.archiveChat` for this chat now; absent on older hosts and for a chat that is never archived this way. */
@@ -1275,7 +1349,7 @@ export interface RemoteCommand {
 export interface WebMessage {
   id: string
   seq: number
-  role: string
+  role: MessageRole
   text: string
   truncated?: boolean | null
   images?: RemoteImage[] | null

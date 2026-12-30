@@ -972,3 +972,82 @@ describe('the chat menu', () => {
     expect(stored.size).toBe(1)
   })
 })
+
+describe('refusals, stops and limits of a chat', () => {
+  let stored: Map<string, RemoteCommand>, engine: Engine, root: Root, container: HTMLElement
+  const show = async (value: Partial<RemoteChat>) => {
+    engine = testEngine(() => [{ ...chat('c', 'Hello'), ...value }], stored)
+    await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+    await act(async () => root.render(<ChatView key={JSON.stringify(value)} engine={engine} device={engine.getState().devices[0]} chatID="c" onOpen={() => {}} />))
+  }
+  const button = (label: string) => [...container.querySelectorAll('button')].find((item) => item.textContent === label || item.getAttribute('aria-label') === label)
+  const press = (label: string) => act(async () => button(label)!.click())
+  const sent = () => [...stored.values()].map((command) => [command.chat, JSON.parse(command.text)])
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    localStorage.clear()
+    setLanguage('en')
+    stored = new Map()
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove() })
+
+  it('keeps the refusal role from the snapshot and shows it as a notice without Copy', async () => {
+    const refusal = { id: 'r', role: 'refusal', text: 'I cannot help with **that**.' }
+    expect(mergeTranscript([{ ...refusal, seq: 1, role: 'assistant' }], [refusal])[0]!.role).toBe('refusal')
+    await show({ messages: [{ id: 'u', role: 'user', text: 'Do it' }, refusal] })
+    const card = container.querySelector('[data-message-id="r"]')!
+    expect(card.querySelector('[role="note"]')?.textContent).toBe(s('refusalTitle') + refusal.text)
+    expect(card.querySelector('button')).toBeNull()
+  })
+
+  it('stops a cross-review that the Mac can stop, also while the author does not run', async () => {
+    const stage = (kind: string, status: string) => ({ kind, status })
+    const review = {
+      id: 'x', task: '', totalRounds: 1, currentRound: 1, status: 'running', defaultReviewerModel: 'm', defaultReviewerModelTitle: 'M', defaultReviewerEffort: 'high', startedAt: '', updatedAt: '',
+      resumable: false, canStop: true, rounds: [{ number: 1, draft: stage('draft', 'completed'), review: stage('review', 'in_progress'), feedback: stage('feedback', 'pending') }],
+    } as unknown as RemoteChat['crossReview']
+    await show({ crossReview: review })
+    expect(button(s('crossReviewDismiss'))).toBeUndefined()
+    await press(s('crossReviewStop'))
+    expect(sent()).toEqual([['cross-review-stop:c', { action: 'stop_cross_review', chat: 'c' }]])
+    await show({ crossReview: { ...review!, canStop: null } })
+    expect(button(s('crossReviewStop'))).toBeUndefined()
+    expect(button(s('crossReviewDismiss'))).toBeDefined()
+  })
+
+  it('retries a stuck turn once', async () => {
+    const stuck = { running: true, turn: 't', stalledSince: new Date().toISOString() }
+    await show(stuck)
+    expect(button(s('retryStuckTurn'))).toBeUndefined()
+    await show({ ...stuck, canRetryStuckTurn: true })
+    await press(s('retryStuckTurn'))
+    expect(sent()).toEqual([['retry-stuck-turn:c', { action: 'retry_stuck_turn', chat: 'c', digest: 't' }]])
+    for (const [id, command] of stored) stored.set(id, { ...command, status: 'submitted' })
+    await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+    expect((button(s('retryStuckTurn')) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('offers, cancels and hides the continuation after a limit', async () => {
+    await show({ limitResume: { canArm: false } })
+    expect(container.querySelector('.limit-resume')?.textContent).toContain(s('limitReached'))
+    expect(button(s('limitContinue'))).toBeUndefined()
+    await show({ limitResume: { resetsAt: '2027-01-01T10:00:00Z', canArm: true } })
+    await press(s('limitContinue'))
+    await show({ limitResume: { continueAt: '2027-01-01T10:01:00Z', canArm: false } })
+    await press(s('cancel'))
+    await show({ limitResume: { resetsAt: null, canArm: false } })
+    await act(async () => container.querySelector<HTMLButtonElement>('.limit-resume .icon-button')!.click())
+    expect(sent().map(([column, control]) => [column, (control as { input: string }).input])).toEqual([['limit-resume:c', 'arm'], ['limit-resume:c', 'cancel'], ['limit-resume:c', 'dismiss']])
+    await show({ running: true, limitResume: { canArm: true } })
+    expect(container.querySelector('.limit-resume')).toBeNull()
+  })
+
+  it('stops a running chat that has no turn', async () => {
+    await show({ running: true, turn: null })
+    await press(s('stopResponse'))
+    expect([...stored.values()].map((command) => [command.kind, command.chat, command.turn ?? null])).toEqual([['stop', 'c', null]])
+  })
+})

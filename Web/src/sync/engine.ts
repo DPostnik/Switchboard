@@ -11,7 +11,7 @@ import {
   bytesToBase64,
   parseVoicePacket,
 } from '../protocol/dictation'
-import { applyLiveText, clearLiveTexts, emptyLive, hasLiveGap, parseLivePacket, settleLive, type LiveChat } from '../protocol/live'
+import { applyLiveText, clearLiveTexts, emptyLive, hasLiveGap, parseLivePacket, settleLive, type HostStopReason, type LiveChat } from '../protocol/live'
 import { Receipts, chatKey, receiptKey } from '../protocol/receipts'
 import { mergeTranscript, normalizeWebMessages, type TranscriptMessage } from '../protocol/messages'
 import {
@@ -30,8 +30,8 @@ import {
 import { parseInvalidation, type MacRestart } from '../protocol/realtime'
 import { changedChats, mergeFetched, pruneReadCompletions, replaceDevice } from '../protocol/snapshot'
 import { SupabaseTransport } from '../protocol/supabaseTransport'
-import type { RemoteTransport } from '../protocol/transport'
-import type { RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCommand, RemoteDevice, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteTurnDetail, RemoteTurnDetailSection, RemoteWorkDetail, WebMessage } from '../protocol/types'
+import type { LinkFailure, RemoteTransport } from '../protocol/transport'
+import type { RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCommand, RemoteDevice, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteTurnDetail, RemoteTurnDetailSection, RemoteWorkDetail, RemoteWorkDetailTarget, WebMessage } from '../protocol/types'
 import { isDirectMode } from '../direct'
 import { dismissChatTurnNotifications } from '../pwa'
 import { DictationCapture, DictationCaptureError } from './dictationCapture'
@@ -92,6 +92,10 @@ export interface EngineState {
   own: ReadonlySet<string>
   /** Macs on the channel, by lowercased device ID, with the app restart each one announces. */
   macs: ReadonlyMap<string, MacRestart | null>
+  /** Why a Mac left, as it announced itself, by lowercased device ID; forgotten once it is back. */
+  macOfflineReason: ReadonlyMap<string, HostStopReason>
+  /** Direct only: what is known about the lost connection; null while connected. */
+  linkFailure: LinkFailure | null
   receipts: Receipts
   /** Messages sent from this browser that the published transcript does not settle yet, oldest first. */
   outgoing: readonly Outgoing[]
@@ -155,6 +159,8 @@ class Cancelled extends Error {}
 
 const replicationWait = 5000
 const presenceIdle = 120_000
+/** Packets of a Mac that said it leaves may still arrive for this time. */
+const leavingMs = 10_000
 /** A check ends after this time at the latest; longer than the 10 s a channel join may take. */
 const checkWindowMs = 15_000
 /** On a connected channel a present Mac shows up within this time. */
@@ -332,6 +338,8 @@ export class Engine {
   private probeInFlight = false
   private activeTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private sentReads = new Map<string, string>()
+  /** When each entry of `macOfflineReason` arrived. */
+  private readonly offlineReasonTimes = new Map<string, number>()
   private watched: { device: string; chat: string } | null = null
   private tracked = false
   /** This tab's Presence says that it takes live packets. */
@@ -371,7 +379,7 @@ export class Engine {
     }
     const outgoing = parseOutgoing(sent)
     this.state = {
-      connection: 'stopped', error: null, checkingConnection: false, checkResult: null, synced: false, devices: [], commands: [], own: new Set(outgoing.map((item) => item.command.id)), macs: new Map(),
+      connection: 'stopped', error: null, checkingConnection: false, checkResult: null, synced: false, devices: [], commands: [], own: new Set(outgoing.map((item) => item.command.id)), macs: new Map(), macOfflineReason: new Map(), linkFailure: null,
       receipts: Receipts.parse(stored), outgoing, settledCreations: new Set(), undelivered: new Set(), inFlight: new Set(), chatErrors: {}, web: {}, lastActive: {}, webTables: null,
       readCompletions: {}, voice: idleVoice, live: {},
     }
@@ -667,6 +675,7 @@ export class Engine {
       changed: (payload) => this.invalidated(payload),
       live: (payload) => this.receiveLive(payload),
       voice: (payload) => this.receiveVoice(payload),
+      linkLost: (failure) => this.set({ linkFailure: { ...this.state.linkFailure, ...failure } }),
       presence: (macs) => this.presenceChanged(macs),
       ready: () => {
         this.replicationReady = true
@@ -677,6 +686,7 @@ export class Engine {
         if (ticket !== this.generation || this.stopped) return
         if (status === 'subscribed') {
           this.channelState = 'subscribed'
+          if (this.state.linkFailure) this.set({ linkFailure: null })
           void this.subscribed(ticket)
         } else if (status === 'failed') {
           this.channelState = 'disconnected'
@@ -705,6 +715,7 @@ export class Engine {
   private presenceChanged(macs: Map<string, MacRestart | null>): void {
     const previous = this.state.macs
     if (macs.size !== previous.size || [...macs].some(([id, restart]) => previous.get(id) !== restart)) this.set({ macs })
+    for (const id of macs.keys()) if (!previous.has(id)) this.forgetOfflineReason(id)
     this.advanceCheck()
     const result = this.state.checkResult
     if (result?.outcome === 'unreachable' && macs.has(result.device)) this.setCheckResult(null)
@@ -713,6 +724,24 @@ export class Engine {
     if (this.voiceSession && !macs.has(this.voiceSession.device)) {
       this.cancelVoice(this.voiceSession.key, { ru: 'Mac вышел из сети.', en: 'The Mac went offline.' }, false)
     }
+  }
+
+  private setOfflineReason(device: string, reason: HostStopReason): void {
+    this.offlineReasonTimes.set(device, Date.now())
+    this.set({ macOfflineReason: new Map(this.state.macOfflineReason).set(device, reason) })
+  }
+
+  private forgetOfflineReason(device: string): void {
+    if (!this.state.macOfflineReason.has(device)) return
+    const macOfflineReason = new Map(this.state.macOfflineReason)
+    macOfflineReason.delete(device)
+    this.set({ macOfflineReason })
+  }
+
+  /** A connection may outlive a short sleep, so news from the Mac also shows that it is back. What was still on the way
+   *  when it left does not. */
+  private heardFrom(device: string): void {
+    if (Date.now() - (this.offlineReasonTimes.get(device) ?? 0) > leavingMs) this.forgetOfflineReason(device)
   }
 
   private scheduleReconnect(): void {
@@ -790,8 +819,10 @@ export class Engine {
   private invalidated(payload: unknown): void {
     const event = parseInvalidation(payload)
     if (!event) return // Unknown events are ignored; events never carry instructions.
-    if (event.entity === 'device') this.dirtyDevices.add(event.device)
-    else if (event.entity === 'command' && event.id) this.dirtyCommands.add(event.id)
+    if (event.entity === 'device') {
+      this.heardFrom(event.device)
+      this.dirtyDevices.add(event.device)
+    } else if (event.entity === 'command' && event.id) this.dirtyCommands.add(event.id)
     else if (event.entity === 'web' && event.chat) {
       this.webChanged(event.device, event.chat)
       return
@@ -1210,8 +1241,8 @@ export class Engine {
     }
   }
 
-  /** Requests on-demand transcript or output for one sub-agent or background task over the live channel. */
-  fetchWorkDetail(device: string, chat: string, target: 'subagent' | 'task', id: string): Promise<RemoteWorkDetail> {
+  /** Requests on-demand transcript or output for one sub-agent, background task or coding worker over the live channel. */
+  fetchWorkDetail(device: string, chat: string, target: RemoteWorkDetailTarget, id: string): Promise<RemoteWorkDetail> {
     return this.requestDetail(this.workDetailWaiters, device, { kind: 'work_detail', chat, target, id })
   }
 
@@ -1305,6 +1336,8 @@ export class Engine {
   private receiveLive(payload: unknown): void {
     const packet = parseLivePacket(payload)
     if (!packet) return
+    if (packet.kind === 'host_status') return this.setOfflineReason(packet.device, packet.reason)
+    this.heardFrom(packet.device)
     if (packet.kind === 'work_detail') return this.settleDetail(this.workDetailWaiters, packet)
     if (packet.kind === 'skills_list') return this.settleDetail(this.skillsWaiters, packet)
     if (packet.kind === 'archive_list') return this.settleDetail(this.archiveListWaiters, packet)
@@ -1330,8 +1363,10 @@ export class Engine {
     const next = packet.kind === 'text'
       ? applyLiveText(live, packet)
       : packet.kind === 'work'
-        ? { ...live, work: { subagents: packet.subagents, backgroundTasks: packet.backgroundTasks } }
-        : { ...live, activity: { turn: packet.turn, text: packet.text, tool: packet.tool } }
+        ? { ...live, work: { subagents: packet.subagents, backgroundTasks: packet.backgroundTasks, codingWorkers: packet.codingWorkers } }
+        : { ...live, activity: {
+            turn: packet.turn, text: packet.text, tool: packet.tool, at: packet.at, stalledSince: packet.stalledSince, canRetryStuckTurn: packet.canRetryStuckTurn,
+          } }
     this.set({ live: { [key]: next } })
     if (hasLiveGap(next) && !this.liveGapTimer) {
       this.liveGapTimer = setTimeout(() => {
