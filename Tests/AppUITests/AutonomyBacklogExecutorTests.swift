@@ -1803,7 +1803,7 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         await fixture.finish()
     }
 
-    @Test func fixAndMergeWithAgentLaunchesChatWithPromptAndLogsUIAction() async throws {
+    @Test func fixAndMergeWithAgentLaunchesInMainCheckoutImportsBranchAndAttachesRestartTool() async throws {
         let fixture = try await Fixture(["Web: show Mac account limits for all models"]), executor = fixture.executor, model = fixture.model
         let run = try await fixture.store(.quarantined, title: "Web: show Mac account limits for all models", clone: true) {
             $0.quarantineReason = .diffTooLargeForAutoPublish
@@ -1815,23 +1815,44 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         let clone = try #require(run.clonePath)
         try fixture.write("A.swift", "let value = 42\n", in: clone)
         let commitSHA = try await fixture.commit("implement web account limits", in: clone)
+        // Place a fake host app bundle inside the main project checkout so `app_log` and `request_app_restart` attach only there.
+        let bundle = URL(fileURLWithPath: fixture.project.path).appendingPathComponent(".build/Switchboard.app")
+        let executable = bundle.appendingPathComponent("Contents/MacOS/Switchboard")
+        try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: executable)
+        model.hostBundle = (bundle, executable)
+        let fakeScript = URL(fileURLWithPath: fixture.project.path).appendingPathComponent("fake-chat-dir.py")
+        try Data("#!/usr/bin/env python3\n".utf8).write(to: fakeScript)
         try await fixture.start()
         // Explicit user click still launches Fix & Merge even when background coordinator autonomy is off.
         model.setCoordinatorAutonomyEnabled(false)
 
         let chat = try #require(try await executor.fixAndMergeWithAgent(run.runID))
-        #expect(chat.worktree?.path == clone)
-        #expect(chat.worktree?.branch == "switchboard/backlog-92556ca7")
+        #expect(chat.worktree == nil)
+        #expect(model.workingDirectory(forChat: chat.id) == fixture.project.path)
         #expect(chat.inheritsProjectAccess == true)
         #expect(model.chatID == chat.id)
         #expect(executor.run(run.runID)?.quarantineReason == .userTookOver)
         #expect(executor.actionErrors[run.runID] == nil)
 
+        // The quarantined run's changes are imported onto the local branch in the main repository without disturbing main's HEAD.
+        let importedFile = try await AutonomyGit.text(["show", "refs/heads/switchboard/backlog-92556ca7:A.swift"], in: fixture.project.path)
+        #expect(importedFile == "let value = 42")
+        let importedCommit = try await AutonomyGit.text(["rev-parse", "refs/heads/switchboard/backlog-92556ca7"], in: fixture.project.path)
+
+        // Because the chat runs in the main project checkout, `app_log` and `request_app_restart` are attached (no `--no-restart`).
+        let directoryArgs = try #require(model.chatDirectoryArguments(for: chat.id, script: fakeScript))
+        let capabilities = ChatDirectory.Capabilities.from(serverArguments: directoryArgs)
+        #expect(capabilities.hostLog && capabilities.hostRestart)
+        #expect(directoryArgs.contains(ChatDirectory.Flag.hostApp))
+        #expect(!directoryArgs.contains(ChatDirectory.Flag.noRestart))
+
         let submitted = await fixture.agent.submitted.map(\.prompt)
         #expect(submitted.count == 1)
         let prompt = try #require(submitted.first)
         #expect(prompt.contains("Web: show Mac account limits for all models"))
-        #expect(prompt.contains("switchboard/backlog-92556ca7"))
+        #expect(prompt.contains("Imported branch (in this main repository): switchboard/backlog-92556ca7"))
+        #expect(prompt.contains(importedCommit))
         #expect(prompt.contains(clone))
         #expect(prompt.contains(commitSHA))
         #expect(prompt.contains("diffTooLargeForAutoPublish"))
@@ -1844,6 +1865,31 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
             let events = (try? await model.uiActionLedger.recent(days: 1)) ?? []
             return events.contains { $0.elementID == UIElementID.autonomyRunFixMerge && $0.targetID == run.runID.uuidString && $0.outcome == "launched" }
         }
+        await fixture.finish()
+    }
+
+    @Test func fixAndMergeWithAgentFromWebAvoidsCheckedOutBranchCollisionAndKeepsActiveMacChat() async throws {
+        let fixture = try await Fixture(["Web fix-merge collision"]), executor = fixture.executor, model = fixture.model
+        let run = try await fixture.store(.quarantined, title: "Web fix-merge collision", clone: true) {
+            $0.quarantineReason = .testsFailed
+            $0.branch = "main"
+        }
+        let clone = try #require(run.clonePath)
+        try fixture.write("B.swift", "let b = 7\n", in: clone)
+        _ = try await fixture.commit("unmerged fix", in: clone)
+        try await fixture.start()
+        let previousChatID = model.chatID
+
+        // Web calls `fixAndMergeWithAgent(id, openChat: false)` and must launch in main checkout without touching checked-out `main`.
+        let chat = try #require(try await executor.fixAndMergeWithAgent(run.runID, openChat: false))
+        #expect(chat.worktree == nil)
+        #expect(model.workingDirectory(forChat: chat.id) == fixture.project.path)
+        #expect(model.chatID == previousChatID)
+        let expectedBranch = "main-fix-\(run.runID.uuidString.prefix(6).lowercased())"
+        let importedFile = try await AutonomyGit.text(["show", "refs/heads/\(expectedBranch):B.swift"], in: fixture.project.path)
+        #expect(importedFile == "let b = 7")
+        let prompt = try #require(await fixture.agent.submitted.first?.prompt)
+        #expect(prompt.contains("Imported branch (in this main repository): \(expectedBranch)"))
         await fixture.finish()
     }
 
@@ -1938,18 +1984,24 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         run.chatID = "6FF12DA1-3E79-4DD8-8ABC-E77574D1FBFF"
 
         let fixPrompt = Executor.quarantinedRunPrompt(run: run, title: "Web limits", projectName: "switchboard", clonePath: "/tmp/wt",
-                                                      headSHA: "65e8076abcdef", isSwitchboard: true, mode: .fixAndMerge)
+                                                      headSHA: "65e8076abcdef", isSwitchboard: true, mode: .fixAndMerge,
+                                                      importedBranch: "switchboard/backlog-92556ca7", importedCommitSHA: "abcdef123456")
         #expect(fixPrompt.contains("Fix, verify, and merge"))
+        #expect(fixPrompt.contains("Imported branch (in this main repository): switchboard/backlog-92556ca7"))
+        #expect(fixPrompt.contains("abcdef123456"))
         #expect(fixPrompt.contains("65e8076abcdef"))
         #expect(fixPrompt.contains("diffTooLargeForAutoPublish"))
         #expect(fixPrompt.contains("verification workflow"))
+        #expect(fixPrompt.contains("request_app_restart"))
 
         run.quarantineReason = .mergeConflict
         let manualPrompt = Executor.quarantinedRunPrompt(run: run, title: "Web limits", projectName: "shop", clonePath: "/tmp/wt",
                                                          headSHA: "65e8076abcdef", isSwitchboard: false, mode: .manualFullAccess)
         #expect(manualPrompt.contains("manually with full project access"))
+        #expect(manualPrompt.contains("isolated shallow clone"))
         #expect(manualPrompt.contains("mergeConflict"))
         #expect(manualPrompt.contains("Rebase or merge against the latest `main`"))
+        #expect(!manualPrompt.contains("call `request_app_restart`"))
         #expect(fixPrompt.contains("close the backlog item") && manualPrompt.contains("close the backlog item"))
 
         run.runSource = .incident(incidentID: UUID(), severity: .p1)

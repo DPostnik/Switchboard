@@ -4125,23 +4125,82 @@ extension AutonomyVerificationFailure {
         return model.agentIDs.first { model.client($0) != nil }
     }
 
+    /// Imports the quarantined run's changes from its isolated clone into a local branch in the main repository without touching
+    /// the main checkout's working tree or `HEAD`.
+    private func importQuarantinedBranch(for run: Run, from clone: String, into repository: String, title: String) async throws -> (branch: String, commitSHA: String) {
+        let base = run.workerBaseSHA
+        _ = try await AutonomyGit.text(["rev-parse", "--verify", "\(base)^{commit}"], in: repository)
+        let desired = run.branch ?? Self.branch(run.itemKey)
+        let folders = GitWorktrees.parseList(String(decoding: try await AutonomyGit.run(["worktree", "list", "--porcelain"], in: repository), as: UTF8.self))
+        let checkedOut = Set(folders.compactMap(\.branch).map { $0.hasPrefix("refs/heads/") ? String($0.dropFirst("refs/heads/".count)) : $0 })
+        var targetBranch = desired
+        if checkedOut.contains(targetBranch) {
+            targetBranch = "\(desired)-fix-\(run.runID.uuidString.prefix(6).lowercased())"
+            if checkedOut.contains(targetBranch) {
+                targetBranch = "\(desired)-fix-\(UUID().uuidString.prefix(6).lowercased())"
+            }
+        }
+        let tree = try await AutonomyGit.snapshot(of: clone, base: base)
+        let baseTree = try await AutonomyGit.text(["rev-parse", base + "^{tree}"], in: repository)
+        let commitSHA: String
+        if tree == baseTree {
+            commitSHA = base
+        } else {
+            let importedTree = try await AutonomyGit.rebase(tree, from: base, onto: base, in: repository, source: clone)
+            let identity = await Self.identity(in: repository) ?? [
+                "GIT_AUTHOR_NAME": "Switchboard",
+                "GIT_AUTHOR_EMAIL": "switchboard@local",
+                "GIT_COMMITTER_NAME": "Switchboard",
+                "GIT_COMMITTER_EMAIL": "switchboard@local",
+            ]
+            commitSHA = try await AutonomyGit.text(
+                ["commit-tree", "--no-gpg-sign", importedTree, "-p", base, "-m", "WIP (quarantined): \(title)"],
+                in: repository,
+                environment: identity
+            )
+        }
+        _ = try await AutonomyGit.run(["update-ref", "refs/heads/\(targetBranch)", commitSHA], in: repository)
+        return (targetBranch, commitSHA)
+    }
+
     private func openTakeoverChat(for run: Run, project: Project, clone: String, mode: TakeoverMode, openChat: Bool) async throws -> Chat {
         guard AutonomyBacklogClone.tampering(in: clone) == nil else { throw Halt.quarantine(.cloneTampered) }
         guard let used = preferredTakeoverConnection(for: run), let client = model.client(used) else { throw ActionFailure.agentUnavailable }
         let headSHA = try? await AutonomyGit.text(["rev-parse", "HEAD"], in: clone)
-        let subfolder = try await AutonomyBacklogClone.locate(project).subfolder
-        let worktree = ChatWorktree(path: clone, branch: run.branch, subfolder: subfolder, existing: true), chatID = UUID().uuidString
+        let place = try await AutonomyBacklogClone.locate(project)
+        let runTitle = title(of: run)
+        let chatID = UUID().uuidString
+        let worktree: ChatWorktree?
+        let sessionProjectPath: String
+        let importedBranch: String?
+        let importedCommitSHA: String?
+        switch mode {
+        case .fixAndMerge:
+            // Import the quarantined clone's changes into the main repository and run the repair chat in the main checkout
+            // so it has `origin`, full git history/tags, `.build/verification`, and `request_app_restart`.
+            let imported = try await importQuarantinedBranch(for: run, from: clone, into: place.repository, title: runTitle)
+            worktree = nil
+            sessionProjectPath = project.path
+            importedBranch = imported.branch
+            importedCommitSHA = imported.commitSHA
+        case .manualFullAccess:
+            let wt = ChatWorktree(path: clone, branch: run.branch, subfolder: place.subfolder, existing: true)
+            worktree = wt
+            sessionProjectPath = wt.workingDirectory
+            importedBranch = nil
+            importedCommitSHA = nil
+        }
         let role = project.chatRole(model.roleCatalog)
         let permissions = role.profile(for: project, addOns: WorkspaceModel.projectAddOns(project), sharedRoots: model.sharedRoots, catalog: model.roleCatalog)
         let choice = model.resolveValidatedHandoffModelAndEffort(agent: used, model: nil, effort: nil, project: project.id)
-        let session = try await client.createSession(projectPath: worktree.workingDirectory, permissions: permissions, model: choice.model, route: .direct,
-            chatDirectory: model.initialChatDirectoryArguments(id: chatID, agent: used, projectPath: worktree.workingDirectory, projectID: project.id, projectName: project.name,
+        let session = try await client.createSession(projectPath: sessionProjectPath, permissions: permissions, model: choice.model, route: .direct,
+            chatDirectory: model.initialChatDirectoryArguments(id: chatID, agent: used, projectPath: sessionProjectPath, projectID: project.id, projectName: project.name,
                                                                permissions: permissions, roleID: role.id))
-        let runTitle = title(of: run)
         var chat = Chat(session: session, projectID: project.id, title: runTitle, model: choice.model)
         chat.id = chatID; chat.effort = choice.effort; chat.route = .direct; chat.worktree = worktree; chat.inheritsProjectAccess = true
         let prompt = Self.quarantinedRunPrompt(run: run, title: runTitle, projectName: project.name, clonePath: clone, headSHA: headSHA,
-                                               isSwitchboard: isSwitchboard(project), mode: mode)
+                                               isSwitchboard: isSwitchboard(project), mode: mode,
+                                               importedBranch: importedBranch, importedCommitSHA: importedCommitSHA)
         model.state.chats.append(chat)
         model.tokenTotals[chatID] = .zero
         model.loadedThreads.insert(chatID)
@@ -4176,7 +4235,8 @@ extension AutonomyVerificationFailure {
 
     /// Self-contained English agent prompt for continuing or fixing and merging a quarantined autonomous run.
     static func quarantinedRunPrompt(run: Run, title: String, projectName: String, clonePath: String, headSHA: String?,
-                                     isSwitchboard: Bool, mode: TakeoverMode) -> String {
+                                     isSwitchboard: Bool, mode: TakeoverMode,
+                                     importedBranch: String? = nil, importedCommitSHA: String? = nil) -> String {
         let reasonCode = run.quarantineReason?.rawValue ?? run.state.rawValue
         let reasonSummary = AutonomyBacklogRunsView.stopReason(run, language: .english)
         let kind = run.source.isIncident ? "incident repair" : "backlog run"
@@ -4192,12 +4252,26 @@ extension AutonomyVerificationFailure {
         lines.append("Context:")
         lines.append("- \(run.source.isIncident ? "Incident" : "Task"): \(title)")
         lines.append("- Project: \(projectName)")
-        lines.append("- Branch: \(run.branch ?? "(detached)") (base: \(run.baseBranch) @ \(String(run.baseSHA.prefix(12))))")
-        lines.append("- Worktree path: \(clonePath)")
-        if let sha = headSHA?.trimmingCharacters(in: .whitespacesAndNewlines), !sha.isEmpty {
-            lines.append("- Commit SHA: \(sha)")
-        } else if let tree = run.candidateTree, !tree.isEmpty {
-            lines.append("- Candidate tree: \(tree)")
+        if mode == .fixAndMerge, let importedBranch, !importedBranch.isEmpty {
+            lines.append("- Imported branch (in this main repository): \(importedBranch) (base: \(run.baseBranch) @ \(String(run.baseSHA.prefix(12))))")
+            if let importedCommitSHA, !importedCommitSHA.isEmpty {
+                lines.append("- Imported commit SHA: \(importedCommitSHA)")
+            }
+            lines.append("- Original quarantined clone (reference only; do not `git fetch` from it): \(clonePath)")
+            if let sha = headSHA?.trimmingCharacters(in: .whitespacesAndNewlines), !sha.isEmpty {
+                lines.append("- Original clone HEAD SHA: \(sha)")
+            }
+        } else {
+            lines.append("- Branch: \(run.branch ?? "(detached)") (base: \(run.baseBranch) @ \(String(run.baseSHA.prefix(12))))")
+            lines.append("- Worktree path: \(clonePath)")
+            if let sha = headSHA?.trimmingCharacters(in: .whitespacesAndNewlines), !sha.isEmpty {
+                lines.append("- Commit SHA: \(sha)")
+            } else if let tree = run.candidateTree, !tree.isEmpty {
+                lines.append("- Candidate tree: \(tree)")
+            }
+            if mode == .manualFullAccess {
+                lines.append("- Checkout note: this is an isolated shallow clone with no `origin` remote, no `.build/verification` queue, and no `request_app_restart` tool.")
+            }
         }
         if let sourceChat = run.chatID, !sourceChat.isEmpty {
             lines.append("- Autonomous run chat: switchboard-chat:\(sourceChat)")
@@ -4216,7 +4290,11 @@ extension AutonomyVerificationFailure {
         }
         lines.append("")
         lines.append("Next steps:")
-        lines.append("1. Inspect `git status`, `git log -n 5`, and `git diff \(run.baseBranch)...HEAD` in this worktree.")
+        if mode == .fixAndMerge, let importedBranch, !importedBranch.isEmpty {
+            lines.append("1. Check `git status` in this main repository checkout first (do not disturb unrelated local work), then inspect `git log -n 5 \(importedBranch)` and `git diff \(run.baseBranch)...\(importedBranch)`.")
+        } else {
+            lines.append("1. Inspect `git status`, `git log -n 5`, and `git diff \(run.baseBranch)...HEAD` in this worktree.")
+        }
         switch run.quarantineReason {
         case .diffTooLargeForAutoPublish, .diffTooLarge, .autoReadyScopeExceeded:
             lines.append("2. Review the diff thoroughly (it exceeded automatic size/scope limits) and trim any unintended changes.")
@@ -4231,8 +4309,10 @@ extension AutonomyVerificationFailure {
         default:
             lines.append("2. Diagnose and resolve the quarantine cause (`\(reasonCode)`) and finish any incomplete work.")
         }
-        if isSwitchboard {
-            lines.append("3. Run the relevant lint, tests, and verification checks for the changed files, then publish/merge via the project's verification workflow and \(ending).")
+        if mode == .manualFullAccess {
+            lines.append("3. Run the relevant local lint and test checks in this clone; perform any merge, install, restart, and publish from the main repository checkout (or use Fix & Merge with Agent) and \(ending).")
+        } else if isSwitchboard {
+            lines.append("3. Run the relevant lint, tests, and verification checks for the changed files, then submit through the project's verification workflow (`python3 scripts/verify-project.py`), install the verified build, call `request_app_restart` once, verify live after restart, publish to `origin/\(run.baseBranch)`, and \(ending).")
         } else {
             lines.append("3. Run the project's relevant tests and build checks, then merge the verified branch into `\(run.baseBranch)` and \(ending).")
         }

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fix & Merge with Agent now imports quarantined autonomous run changes onto a local branch in the main project checkout and launches the repair chat there so `origin`, `.build/verification`, and `request_app_restart` work end-to-end.
+
 - User Chrome extension and runtime (revision 6): enable CDP focus emulation (`Emulation.setFocusEmulationEnabled`) and active page lifecycle (`Page.setWebLifecycleState`) on attached tabs, report `visibilityState` in page observations, and expose opt-in `open({active: true})` and `read`/`screenshot({activate: true})` in `switchboard_user_chrome` for sites and video pages that stall in background tabs.
 
 - Grant all sandboxed chats default read-only access to shared skills (`~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`) without manual per-project `extra_roots`.

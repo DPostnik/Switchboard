@@ -481,8 +481,8 @@ struct AutonomyBacklogRunsView: View {
     }
     static func retryHelp(_ run: AutonomyBacklogRun, language: AppLanguage = L10n.language) -> String {
         isFixAndMerge(run)
-            ? L10n.text("Откроет новый чат агента в рабочей копии с инструкциями для исправления, проверки и слияния ветки.",
-                        "Opens a new agent chat in the checkout with instructions to fix, verify, and merge the branch.", language: language)
+            ? L10n.text("Откроет новый чат агента в проекте с импортированной веткой и инструкциями для исправления, проверки и слияния.",
+                        "Opens a new agent chat in the project with the imported branch and instructions to fix, verify, and merge it.", language: language)
             : L10n.text("Начнёт заново в новой копии от текущей основной ветки.", "Starts again in a new checkout from the current base branch.", language: language)
     }
     static func failureNote(_ detail: String, language: AppLanguage = L10n.language) -> String {
